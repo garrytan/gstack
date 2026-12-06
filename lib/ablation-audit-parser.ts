@@ -323,7 +323,7 @@ function parseClaudeTranscript(text: string, includeSidechain: boolean): ParsedT
   let messages = 0;
   let skippedSidechain = 0;
   const cwds = new Set<string>();
-  const pendingCalls: Array<{ id: string; line: number; name: string; input: Record<string, unknown> }> = [];
+  const pendingCalls: Array<{ id: string; line: number; name: string; input: Record<string, unknown>; workdir?: string }> = [];
   const results = new Map<string, { text: string; isError: boolean }>();
   const passiveFiles = new Set<string>();
   const injectedPassiveFiles = new Set<string>();
@@ -345,7 +345,8 @@ function parseClaudeTranscript(text: string, includeSidechain: boolean): ParsedT
       if (rec.type === 'user' || rec.type === 'assistant') skippedSidechain++;
       continue;
     }
-    if (typeof rec.cwd === 'string' && rec.cwd.trim()) cwds.add(rec.cwd.trim());
+    const recCwd = typeof rec.cwd === 'string' && rec.cwd.trim() ? rec.cwd.trim() : undefined;
+    if (recCwd) cwds.add(recCwd);
     if (typeof rec.sessionId === 'string') sessionId = rec.sessionId;
     if (rec.type !== 'user' && rec.type !== 'assistant') continue;
     const line = idx + 1;
@@ -366,6 +367,7 @@ function parseClaudeTranscript(text: string, includeSidechain: boolean): ParsedT
           line,
           name: block.name,
           input: isObject(block.input) ? block.input : {},
+          ...(recCwd ? { workdir: recCwd } : {}),
         });
       } else if (rec.type === 'user' && block.type === 'tool_result') {
         results.set(String(block.tool_use_id ?? ''), {

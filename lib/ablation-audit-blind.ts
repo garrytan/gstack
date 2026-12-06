@@ -113,6 +113,8 @@ export interface BlindPackReport {
   pairs: BlindPairResult[];
 }
 
+const RFC2822_OR_CTIME_TS_RE = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(?:19|20)\d{2}\s+\d{2}:\d{2}:\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+(?:19|20)\d{2})(?:\s+(?:[+-]\d{4}|UTC|GMT))?\b/g;
+
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -412,11 +414,7 @@ export function stripBlindingIdentifiers(raw: string, cfg: StripIdentifiersConfi
     /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g,
     '[REDACTED_TIMESTAMP]',
   );
-  text = replaceAll(
-    text,
-    /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2})\s+\d{2}:\d{2}:\d{2}\s+(?:19|20)\d{2}(?:\s+[+-]\d{4})?\b/g,
-    '[REDACTED_TIMESTAMP]',
-  );
+  text = replaceAll(text, RFC2822_OR_CTIME_TS_RE, '[REDACTED_TIMESTAMP]');
 
   for (const lbl of cfg.labels) {
     const clean = lbl.trim();
@@ -486,7 +484,8 @@ export function scanBlindPacketLeaks(
     ) {
       hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'BRANCH_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
     }
-    if (/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(line)) {
+    RFC2822_OR_CTIME_TS_RE.lastIndex = 0;
+    if (/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(line) || RFC2822_OR_CTIME_TS_RE.test(line)) {
       hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'TIMESTAMP_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
     }
     for (const tok of exactLabels) {
@@ -732,7 +731,8 @@ export function buildBlindPackets(opts: BlindPackOptions): BlindPackReport {
       out_dir: outDirResolved,
       pairs: staged.map((s) => s.keyEntry),
     };
-    fs.writeFileSync(keyOutResolved, JSON.stringify(keyFile, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    fs.writeFileSync(keyOutResolved, JSON.stringify(keyFile, null, 2) + '\n', { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    fs.chmodSync(keyOutResolved, 0o600);
     keyWritten = true;
     if (removeEmptyOutDir) fs.rmdirSync(outDirResolved);
     fs.renameSync(stageDir, outDirResolved);

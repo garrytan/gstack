@@ -57,17 +57,18 @@ const SKIP_WALK_DIRS = new Set([
 ]);
 const MULTI_PROJECT_ROOT_RE = /(?:^|\/)(?:\.claude\/projects|\.cursor\/projects|\.codex\/sessions)\/?$/i;
 
+const GIT_OPT = '\\bgit(?:\\s+(?:-[Cc]\\s+\\S+|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\\s+)\\S+|--[a-z0-9-]+(?:=\\S+)?|-[A-Za-z]))*\\s+';
 const GIT_LEAK_PATTERNS: RegExp[] = [
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+(?:log|rev-list)\b[^;&|]*(?:--all|--branches|--remotes|--tags|--glob|--reflog)/i,
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+reflog\b/i,
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+for-each-ref\b/i,
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+branch\b[^;&|]*(?:--all|\s-a\b|--remotes|\s-r\b)/i,
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+worktree\s+list\b/i,
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+cat-file\b/i,
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+stash\s+(?:list|show)\b/i,
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+show\b(?:\s+-[^\s]+)*\s+(?!HEAD(?::|\s|$))[^\s-]+/i,
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+show\b[^;&|]*HEAD[~^]/i,
-  /\bgit(?:\s+-[Cc]\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+)*\s+diff\b[^;&|]*(?:HEAD[~^]|origin\/|\b(?:arm|condition)[-_][a-z0-9]+)/i,
+  new RegExp(`${GIT_OPT}(?:log|rev-list)\\b[^;&|]*(?:--all|--branches|--remotes|--tags|--glob|--reflog)`, 'i'),
+  new RegExp(`${GIT_OPT}reflog\\b`, 'i'),
+  new RegExp(`${GIT_OPT}for-each-ref\\b`, 'i'),
+  new RegExp(`${GIT_OPT}branch\\b[^;&|]*(?:--all|\\s-a\\b|--remotes|\\s-r\\b)`, 'i'),
+  new RegExp(`${GIT_OPT}worktree\\s+list\\b`, 'i'),
+  new RegExp(`${GIT_OPT}cat-file\\b`, 'i'),
+  new RegExp(`${GIT_OPT}stash\\s+(?:list|show)\\b`, 'i'),
+  new RegExp(`${GIT_OPT}show\\b(?:\\s+-[^\\s]+)*\\s+(?!HEAD(?::|\\s|$))[^\\s-]+`, 'i'),
+  new RegExp(`${GIT_OPT}show\\b[^;&|]*HEAD[~^]`, 'i'),
+  new RegExp(`${GIT_OPT}diff\\b[^;&|]*(?:HEAD[~^]|origin\\/|\\b(?:arm|condition)[-_][a-z0-9]+)`, 'i'),
 ];
 
 export function safeRealpath(p: string): string {
@@ -157,6 +158,7 @@ export function collectTranscriptFilesInDir(dir: string, allowedRootReal: string
         );
       }
       if (lstat.isDirectory() || (!lstat.isSymbolicLink() && fs.statSync(real).isDirectory())) {
+        assertNotBroadContainerRoot(real);
         walk(full, depth + 1);
       } else if (entry.name.endsWith('.jsonl')) {
         out.push(real);
@@ -344,15 +346,20 @@ export function detectCallLeaks(
           }
         }
       }
-      if (!strippedFlagged && strippedNorm.length > 0) {
-        for (const t of extractShellReadTargets(trimmed)) {
-          const resolved = !path.isAbsolute(t.file) && !t.file.startsWith('~/') && curDir ? path.join(curDir, t.file) : t.file;
-          const { rel } = toWorkspaceRelative(resolved, containmentRoot);
+      let crossFlagged = leaks.some((l) => l.kind === 'CROSS_WORKTREE_READ' && l.line === call.line);
+      for (const t of extractShellReadTargets(trimmed)) {
+        if (isBenignSystemPath(t.file)) continue;
+        const resolved = !path.isAbsolute(t.file) && !t.file.startsWith('~/') && curDir ? path.join(curDir, t.file) : t.file;
+        const { rel, outsideWorkspace } = toWorkspaceRelative(resolved, containmentRoot);
+        if (!crossFlagged && outsideWorkspace) {
+          push('CROSS_WORKTREE_READ', `${trimmed} (resolved read outside workspace: ${t.file})`);
+          crossFlagged = true;
+        }
+        if (!strippedFlagged && strippedNorm.length > 0) {
           const hit = matchesStrippedFile(rel, strippedNorm);
           if (hit) {
             push('STRIPPED_CONDITION_FILE_READ', `${trimmed} (reads stripped file: ${hit})`);
             strippedFlagged = true;
-            break;
           }
         }
       }

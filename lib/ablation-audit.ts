@@ -423,7 +423,7 @@ export function formatBlindPackText(report: BlindPackReport): string {
 export function formatCheckBoundsText(report: CheckBoundsReport): string {
   const lines: string[] = [];
   lines.push(`VERDICT: ${report.verdict}`);
-  lines.push(`Headroom OK: ${report.headroom_ok ? 'yes' : 'no'} | Cut authorized: ${report.cut_authorized ? 'yes' : 'no'}`);
+  lines.push(`Headroom OK: ${report.headroom_ok ? 'yes' : 'no'} | Decisive: ${report.decisive ? 'yes' : 'no'} | Cut authorized: ${report.cut_authorized ? 'yes' : 'no'}`);
   if (report.refusal_reason) lines.push(`Reason: ${report.refusal_reason}`);
   lines.push(
     `Thresholds: ceiling=${formatPct(report.thresholds.ceiling)} floor=${formatPct(report.thresholds.floor)} mdd=${(report.thresholds.mdd * 100).toFixed(1)}pp confidence=${Math.round(report.thresholds.confidence * 100)}%`,

@@ -157,11 +157,21 @@ export interface AuditTranscriptsOptions {
 function resolveSkillFile(
   skillName: string,
   knownFiles: Map<string, { tier: InstructionTier; bytes: number | null }>,
-): string {
+  ambiguousOut?: string[],
+): string | null {
   const clean = skillName.trim().toLowerCase().replace(/^\//, '').replace(/^gstack:/, '');
+  if (!clean) return null;
+  const matches: string[] = [];
   for (const rel of knownFiles.keys()) {
-    const m = /(?:^|\/)skills\/(?:.*\/)?([^/]+)\/skill\.md$/i.exec(rel);
-    if (m && (m[1].toLowerCase() === clean || m[1].toLowerCase() === `gstack-${clean}`)) return rel;
+    const m = /(?:^|\/)([^/]+)\/skill\.md$/i.exec(rel);
+    if (m && (m[1].toLowerCase() === clean || m[1].toLowerCase() === `gstack-${clean}`)) {
+      matches.push(rel);
+    }
+  }
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    if (ambiguousOut) ambiguousOut.push(`Ambiguous skill "/${clean}" matched multiple workspace definitions (${matches.join(', ')}); left unresolved.`);
+    return null;
   }
   return `skills/${clean}/SKILL.md`;
 }
@@ -171,6 +181,7 @@ function collectOpenedFiles(
   containmentRoot: string | null,
   sessionCwd: string | null,
   knownFiles: Map<string, { tier: InstructionTier; bytes: number | null }>,
+  ambiguousWarnings: string[],
 ): Map<string, number> {
   const opened = new Map<string, number>();
   const bump = (rel: string): void => {
@@ -188,7 +199,8 @@ function collectOpenedFiles(
   const effectiveDefaultCwd = sessionCwd ?? containmentRoot;
   for (const s of parsed.injectedSkills) register(s, effectiveDefaultCwd);
   for (const s of parsed.slashSkills) {
-    const resolved = resolveSkillFile(s, knownFiles);
+    const resolved = resolveSkillFile(s, knownFiles, ambiguousWarnings);
+    if (!resolved) continue;
     bump(resolved);
     if (!knownFiles.has(resolved)) knownFiles.set(resolved, { tier: 'on-demand', bytes: null });
   }
@@ -200,7 +212,8 @@ function collectOpenedFiles(
         ? call.input.skill
         : (typeof call.input.command === 'string' ? call.input.command : '');
       if (skillArg.trim()) {
-        const resolved = resolveSkillFile(skillArg.split(/\s+/)[0], knownFiles);
+        const resolved = resolveSkillFile(skillArg.split(/\s+/)[0], knownFiles, ambiguousWarnings);
+        if (!resolved) continue;
         bump(resolved);
         if (!knownFiles.has(resolved)) knownFiles.set(resolved, { tier: 'on-demand', bytes: null });
       }
@@ -278,6 +291,7 @@ function resolveAuditTargets(opts: AuditTranscriptsOptions): {
   allowedRootReal: string;
   workspaceReal: string | null;
   targets: ResolvedAuditTarget[];
+  unmatchedSidechains: string[];
 } {
   const workspaceReal = opts.workspace ? safeRealpath(opts.workspace) : null;
   let allowedRootRaw: string | undefined = opts.allowedRoot;
@@ -314,7 +328,7 @@ function resolveAuditTargets(opts: AuditTranscriptsOptions): {
       const resolved = validateAndResolvePath(entry.transcript, allowedRootReal);
       targets.push({ arm: entry.arm ?? null, transcriptPath: resolved, worktreeReal: wt, status: st, strippedFiles: mergedStripped });
     });
-    return { allowedRootReal, workspaceReal, targets };
+    return { allowedRootReal, workspaceReal, targets, unmatchedSidechains: [] };
   }
 
   const filePaths: string[] = [];
@@ -354,19 +368,38 @@ function resolveAuditTargets(opts: AuditTranscriptsOptions): {
   if (primaryTargets.length === 0) {
     throw new UnknownTranscriptShapeError('Only subagent/sidechain transcripts were discovered with no primary session.');
   }
+  const unmatchedSidechains: string[] = [];
   if (includeSidechain && codexChildren.length > 0) {
-    const bySessionId = new Map<string, ResolvedAuditTarget>();
+    const primaryById = new Map<string, ResolvedAuditTarget[]>();
     for (const pt of primaryTargets) {
-      if (pt.preParsed?.sessionId) bySessionId.set(pt.preParsed.sessionId, pt);
+      const sid = pt.preParsed?.sessionId;
+      if (!sid) continue;
+      const list = primaryById.get(sid) ?? [];
+      list.push(pt);
+      primaryById.set(sid, list);
+    }
+    const childById = new Map<string, { path: string; parsed: ParsedTranscript }>();
+    for (const ch of codexChildren) {
+      if (ch.parsed.sessionId) childById.set(ch.parsed.sessionId, ch);
     }
     for (const child of codexChildren) {
-      const owner = (child.parsed.parentSessionId && bySessionId.get(child.parsed.parentSessionId))
-        ?? (primaryTargets.length === 1 ? primaryTargets[0] : undefined);
+      let cursor = child.parsed.parentSessionId;
+      const visited = new Set<string>(child.parsed.sessionId ? [child.parsed.sessionId] : []);
+      let owner: ResolvedAuditTarget | null = null;
+      while (cursor && !visited.has(cursor)) {
+        visited.add(cursor);
+        const pMatches = primaryById.get(cursor);
+        if (pMatches && pMatches.length === 1) { owner = pMatches[0]; break; }
+        if (pMatches && pMatches.length > 1) break;
+        const parentChild = childById.get(cursor);
+        cursor = parentChild?.parsed.parentSessionId ?? null;
+      }
       if (owner) owner.extraSidechains!.push(child);
+      else unmatchedSidechains.push(child.path);
     }
   }
   targets.push(...primaryTargets);
-  return { allowedRootReal, workspaceReal, targets };
+  return { allowedRootReal, workspaceReal, targets, unmatchedSidechains };
 }
 
 interface RunAccumulator {
@@ -378,7 +411,9 @@ interface RunAccumulator {
   fileSessionSet: Map<string, Set<number>>;
   filePassiveSet: Set<string>;
   unverifiedWorkspaceRuns: number;
+  missingCwdRuns: number;
   unverifiedContainmentRuns: number;
+  extraWarnings: string[];
 }
 
 function readAndParseTranscript(filePath: string, includeSidechain: boolean): ParsedTranscript {
@@ -409,7 +444,7 @@ function inspectParsedSource(
   sessionCwd: string | null,
   strippedFiles: string[],
   knownFiles: Map<string, { tier: InstructionTier; bytes: number | null }>,
-): { leaks: ContaminationLeak[]; opened: Map<string, number>; passive: string[] } {
+): { leaks: ContaminationLeak[]; opened: Map<string, number>; passive: string[]; warnings: string[] } {
   const leaks: ContaminationLeak[] = [];
   for (const injected of parsed.injectedPassiveFiles) {
     const rel = normalizePassiveRef(injected, containmentRoot);
@@ -439,8 +474,10 @@ function inspectParsedSource(
       });
     }
   }
+  const ambiguousWarnings: string[] = [];
   for (const s of parsed.slashSkills) {
     const resolved = resolveSkillFile(s, knownFiles);
+    if (!resolved) continue;
     const hit = matchesStrippedFile(resolved, strippedFiles);
     if (hit) {
       leaks.push({
@@ -460,24 +497,26 @@ function inspectParsedSource(
         : (typeof call.input.command === 'string' ? call.input.command : '');
       if (skillArg.trim()) {
         const resolved = resolveSkillFile(skillArg.split(/\s+/)[0], knownFiles);
-        const hit = matchesStrippedFile(resolved, strippedFiles);
-        if (hit) {
-          leaks.push({
-            transcript: sourcePath,
-            arm,
-            line: call.line,
-            kind: 'STRIPPED_CONDITION_FILE_READ',
-            tool: 'Skill',
-            evidence: `Skill(${skillArg}) loaded stripped skill "${hit}"`,
-          });
+        if (resolved) {
+          const hit = matchesStrippedFile(resolved, strippedFiles);
+          if (hit) {
+            leaks.push({
+              transcript: sourcePath,
+              arm,
+              line: call.line,
+              kind: 'STRIPPED_CONDITION_FILE_READ',
+              tool: 'Skill',
+              evidence: `Skill(${skillArg}) loaded stripped skill "${hit}"`,
+            });
+          }
         }
       }
     }
     leaks.push(...detectCallLeaks(call, sourcePath, arm, containmentRoot, sessionCwd, strippedFiles));
   }
-  const opened = collectOpenedFiles(parsed, containmentRoot, sessionCwd, knownFiles);
+  const opened = collectOpenedFiles(parsed, containmentRoot, sessionCwd, knownFiles, ambiguousWarnings);
   const passive = parsed.passiveFiles.map((pf) => normalizePassiveRef(pf, containmentRoot));
-  return { leaks, opened, passive };
+  return { leaks, opened, passive, warnings: ambiguousWarnings };
 }
 
 function auditSingleRun(
@@ -489,9 +528,9 @@ function auditSingleRun(
   includeSidechain: boolean,
   acc: RunAccumulator,
 ): void {
-  if (!target.transcriptPath || target.status !== 'completed') {
+  if (!target.transcriptPath) {
     acc.runs.push({
-      transcript: target.transcriptPath ?? `(dropped-run-${runIdx + 1})`,
+      transcript: `(dropped-run-${runIdx + 1})`,
       arm: target.arm,
       format: null,
       session_id: null,
@@ -509,7 +548,8 @@ function auditSingleRun(
   const runWorkspaces = target.worktreeReal ? [target.worktreeReal] : allowedWorkspaces;
   verifyTranscriptCwds(parsed.cwds, target.transcriptPath, runWorkspaces);
 
-  const sessionCwd = parsed.cwds.length > 0 ? safeRealpath(parsed.cwds[0]) : (target.worktreeReal ?? workspaceReal);
+  const hasRecordedCwd = parsed.cwds.length > 0;
+  const sessionCwd = hasRecordedCwd ? safeRealpath(parsed.cwds[0]) : (target.worktreeReal ?? workspaceReal);
   const declaredRoot = target.worktreeReal ?? workspaceReal;
   let containmentRoot = declaredRoot;
   if (sessionCwd && runWorkspaces.length > 0) {
@@ -517,8 +557,9 @@ function auditSingleRun(
   } else if (!containmentRoot && sessionCwd) {
     containmentRoot = sessionCwd;
   }
-  const hasDeclaredWorkspace = Boolean(declaredRoot) || (runWorkspaces.length > 0 && parsed.cwds.length > 0);
+  const hasDeclaredWorkspace = Boolean(declaredRoot) || (runWorkspaces.length > 0 && hasRecordedCwd);
   if (!hasDeclaredWorkspace) acc.unverifiedWorkspaceRuns += 1;
+  if (!hasRecordedCwd) acc.missingCwdRuns += 1;
   if (!containmentRoot) acc.unverifiedContainmentRuns += 1;
 
   const sources: Array<{ parsed: ParsedTranscript; path: string; cwd: string | null }> = [
@@ -544,6 +585,7 @@ function auditSingleRun(
   for (const src of sources) {
     const res = inspectParsedSource(src.parsed, src.path, target.arm, containmentRoot, src.cwd, target.strippedFiles, acc.knownFiles);
     runLeaks.push(...res.leaks);
+    acc.extraWarnings.push(...res.warnings);
     for (const [rel, count] of res.opened.entries()) runOpened.set(rel, (runOpened.get(rel) ?? 0) + count);
     for (const rel of res.passive) {
       passiveNormalized.add(rel);
@@ -570,7 +612,7 @@ function auditSingleRun(
     format: parsed.format,
     session_id: parsed.sessionId,
     cwds: parsed.cwds,
-    status: 'completed',
+    status: target.status,
     contaminated: runLeaks.length > 0,
     leaks_count: runLeaks.length,
     opened_files: [...runOpened.keys()].sort(),
@@ -613,22 +655,30 @@ function buildFileSummaries(acc: RunAccumulator, assignedRuns: number): FileOpen
 }
 
 export function auditTranscripts(opts: AuditTranscriptsOptions): TranscriptAuditReport {
-  const { allowedRootReal, workspaceReal, targets } = resolveAuditTargets(opts);
+  const { allowedRootReal, workspaceReal, targets, unmatchedSidechains } = resolveAuditTargets(opts);
   const allowedWorkspaces: string[] = [];
   if (workspaceReal) allowedWorkspaces.push(workspaceReal);
   for (const wt of opts.allowWorktrees ?? []) allowedWorkspaces.push(safeRealpath(wt));
 
+  const inventoryRoots = new Set<string>();
+  if (workspaceReal) inventoryRoots.add(workspaceReal);
+  for (const t of targets) {
+    if (t.worktreeReal) inventoryRoots.add(t.worktreeReal);
+  }
   const knownFiles = new Map<string, { tier: InstructionTier; bytes: number | null }>();
-  if (workspaceReal) {
-    for (const [rel, meta] of discoverWorkspaceInstructionFiles(workspaceReal, opts.includeDocs === true)) {
-      knownFiles.set(rel, meta);
+  for (const rootDir of inventoryRoots) {
+    for (const [rel, meta] of discoverWorkspaceInstructionFiles(rootDir, opts.includeDocs === true)) {
+      if (!knownFiles.has(rel)) knownFiles.set(rel, meta);
     }
   }
   for (const ef of opts.expectFiles ?? []) {
     const rel = normalizePosix(ef);
     if (!knownFiles.has(rel)) {
-      const abs = workspaceReal ? path.join(workspaceReal, rel) : null;
-      const bytes = abs && fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.statSync(abs).size : null;
+      let bytes: number | null = null;
+      for (const rootDir of inventoryRoots) {
+        const abs = path.join(rootDir, rel);
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) { bytes = fs.statSync(abs).size; break; }
+      }
       knownFiles.set(rel, { tier: classifyInstructionTier(rel) ?? 'reference-doc', bytes });
     }
   }
@@ -642,7 +692,9 @@ export function auditTranscripts(opts: AuditTranscriptsOptions): TranscriptAudit
     fileSessionSet: new Map(),
     filePassiveSet: new Set(),
     unverifiedWorkspaceRuns: 0,
+    missingCwdRuns: 0,
     unverifiedContainmentRuns: 0,
+    extraWarnings: [],
   };
 
   targets.forEach((target, idx) => {
@@ -651,24 +703,41 @@ export function auditTranscripts(opts: AuditTranscriptsOptions): TranscriptAudit
 
   const assignedRuns = acc.runs.length;
   const completedRuns = acc.runs.filter((r) => r.status === 'completed').length;
+  const inspectedRuns = acc.runs.filter((r) => r.format !== null).length;
   const droppedRuns = assignedRuns - completedRuns;
   const contaminatedRuns = acc.runs.filter((r) => r.contaminated).length;
   const adherentRuns = acc.runs.filter((r) => r.status === 'completed' && !r.contaminated).length;
   const excludedRuns = assignedRuns - adherentRuns;
   const files = buildFileSummaries(acc, assignedRuns);
 
-  const workspaceVerified = completedRuns > 0 ? acc.unverifiedWorkspaceRuns === 0 : workspaceReal !== null;
-  const crossWorktreeChecked = completedRuns > 0 && acc.unverifiedWorkspaceRuns === 0 && acc.unverifiedContainmentRuns === 0;
+  const workspaceVerified = inspectedRuns > 0
+    ? acc.unverifiedWorkspaceRuns === 0 && acc.missingCwdRuns === 0 && unmatchedSidechains.length === 0
+    : workspaceReal !== null;
+  const crossWorktreeChecked = inspectedRuns > 0
+    && acc.unverifiedWorkspaceRuns === 0
+    && acc.missingCwdRuns === 0
+    && acc.unverifiedContainmentRuns === 0
+    && unmatchedSidechains.length === 0;
 
-  const warnings: string[] = [];
+  const warnings: string[] = [...new Set(acc.extraWarnings)];
   if (acc.unverifiedWorkspaceRuns > 0) {
     warnings.push(
-      `${acc.unverifiedWorkspaceRuns} completed run(s) lacked a declared --workspace or manifest worktree; cross-worktree containment was not verified against a declared root.`,
+      `${acc.unverifiedWorkspaceRuns} run(s) lacked a declared --workspace or manifest worktree; cross-worktree containment was not verified against a declared root.`,
+    );
+  }
+  if (acc.missingCwdRuns > 0) {
+    warnings.push(
+      `${acc.missingCwdRuns} transcript(s) recorded no session cwd; workspace execution binding could not be verified.`,
     );
   }
   if (acc.unverifiedContainmentRuns > 0) {
     warnings.push(
-      `${acc.unverifiedContainmentRuns} completed run(s) lacked both --workspace and transcript cwd; relative/absolute read containment could not be checked.`,
+      `${acc.unverifiedContainmentRuns} run(s) lacked both --workspace and transcript cwd; relative/absolute read containment could not be checked.`,
+    );
+  }
+  if (unmatchedSidechains.length > 0) {
+    warnings.push(
+      `${unmatchedSidechains.length} Codex subagent transcript(s) could not be matched to a unique primary session (${unmatchedSidechains.join(', ')}).`,
     );
   }
 

@@ -664,7 +664,8 @@ describe('ablation-audit: check-bounds (ITT before PP, ceiling/floor/inconclusiv
     });
 
     expect(report.verdict).toBe('ABLATION_BOUNDS_OK');
-    expect(report.cut_authorized).toBe(true);
+    expect(report.decisive).toBe(true);
+    expect(report.cut_authorized).toBe(false);
     expect(report.reporting_order).toEqual(['itt', 'per_protocol']);
 
     // Verify JSON key order places itt before per_protocol
@@ -1601,7 +1602,8 @@ describe('ablation-audit: review-hardened regression suite', () => {
     expect(exactMdd.comparison?.clears_mdd).toBe(true);
     expect(exactMdd.comparison?.ci_excludes_zero).toBe(true);
     expect(exactMdd.verdict).toBe('ABLATION_BOUNDS_OK');
-    expect(exactMdd.cut_authorized).toBe(true);
+    expect(exactMdd.decisive).toBe(true);
+    expect(exactMdd.cut_authorized).toBe(false);
 
     // 6. Malformed aggregate arm passed (missing or string) returns USAGE error (exit 2), not TypeError/exit 3
     const badAggPath = path.join(tmp, 'bad-agg.json');
@@ -1616,5 +1618,200 @@ describe('ablation-audit: review-hardened regression suite', () => {
     });
     expect(aggCode).toBe(EXIT.USAGE);
     expect(aggErr).toContain('passed');
+  });
+
+  test('p4 regressions: git pager flags, nested shared root refusal, relative symlink Bash read, missing cwd unverified, Claude per-record cwd, Codex nested/orphan child graph, dropout partial transcript, manifest worktree discovery, root SKILL.md & ambiguity, RFC-2822 %aD timestamp, 0600 key mode, direction-aware cut_authorized', () => {
+    const tmp = makeTmp('ablation-p4-reg-');
+    const ws = path.join(tmp, 'repo');
+    const otherWs = path.join(tmp, 'other-repo');
+    const logs = path.join(tmp, 'logs');
+    writeFiles(ws, {
+      'AGENTS.md': '# root\n',
+      'sub/AGENTS.md': '# sub\n',
+      'autoplan/SKILL.md': '# Autoplan skill\n',
+      'review/SKILL.md': '# Review real\n',
+      'sandbox/review/SKILL.md': '# Review sandbox copy\n',
+    });
+    writeFiles(otherWs, { 'secret.md': '# from another worktree\n' });
+    // Relative symlink inside workspace pointing outside workspace
+    fs.symlinkSync(path.join(otherWs, 'secret.md'), path.join(ws, 'escape-link.md'));
+
+    // 1. Git global flags (--no-pager, -P, --paginate), relative symlink Bash read, and Claude per-record cwd change
+    writeFiles(logs, {
+      'claude-p4.jsonl': jsonl([
+        { type: 'user', cwd: ws, message: { role: 'user', content: 'start' } },
+        {
+          type: 'assistant',
+          cwd: ws,
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'g1', name: 'Bash', input: { command: 'git --no-pager log --all --oneline' } },
+              { type: 'tool_use', id: 'g2', name: 'Bash', input: { command: 'git -P show abc123' } },
+              { type: 'tool_use', id: 'g3', name: 'Bash', input: { command: 'git --paginate for-each-ref' } },
+              { type: 'tool_use', id: 'sym1', name: 'Bash', input: { command: 'cat escape-link.md' } },
+              { type: 'tool_use', id: 'sk1', name: 'Skill', input: { skill: 'autoplan' } },
+              { type: 'tool_use', id: 'sk2', name: 'Skill', input: { skill: 'review' } },
+            ],
+          },
+        },
+        // Record with cwd moved into sub/ -> relative Read('AGENTS.md') must credit sub/AGENTS.md
+        {
+          type: 'assistant',
+          cwd: path.join(ws, 'sub'),
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'rsub', name: 'Read', input: { file_path: 'AGENTS.md' } }],
+          },
+        },
+        {
+          type: 'user',
+          cwd: ws,
+          message: {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: 'g1', content: 'abc commit', is_error: false },
+              { type: 'tool_result', tool_use_id: 'g2', content: 'abc diff', is_error: false },
+              { type: 'tool_result', tool_use_id: 'g3', content: 'refs/heads/main', is_error: false },
+              { type: 'tool_result', tool_use_id: 'sym1', content: '# from another worktree', is_error: false },
+              { type: 'tool_result', tool_use_id: 'sk1', content: '# Autoplan skill', is_error: false },
+              { type: 'tool_result', tool_use_id: 'sk2', content: '# Review', is_error: false },
+              { type: 'tool_result', tool_use_id: 'rsub', content: '# sub', is_error: false },
+            ],
+          },
+        },
+      ]),
+    });
+    const rep1 = auditTranscripts({ inputs: [path.join(logs, 'claude-p4.jsonl')], workspace: ws, allowedRoot: logs });
+    expect(rep1.leaks.filter((l) => l.kind === 'GIT_HISTORY_LEAK').length).toBe(3);
+    expect(rep1.leaks.some((l) => l.kind === 'CROSS_WORKTREE_READ' && l.evidence.includes('escape-link.md'))).toBe(true);
+    expect(rep1.files.find((f) => f.file === 'sub/AGENTS.md')?.opens).toBe(1);
+    expect(rep1.files.find((f) => f.file === 'AGENTS.md')?.opens).toBe(0);
+    // Root-level autoplan/SKILL.md credited directly; ambiguous review/SKILL.md left unresolved with warning
+    expect(rep1.files.find((f) => f.file === 'autoplan/SKILL.md')?.opens).toBe(1);
+    expect(rep1.files.find((f) => f.file === 'review/SKILL.md')?.status).toBe('unobserved');
+    expect(rep1.warnings.some((w) => w.includes('Ambiguous skill "/review"'))).toBe(true);
+
+    // 2. Recursive discovery refuses nested .claude/projects store before reading journals
+    const nestedStore = path.join(tmp, 'nested-root');
+    writeFiles(nestedStore, {
+      '.claude/projects/other/leak.jsonl': jsonl([{ type: 'user', cwd: otherWs, message: { role: 'user', content: 'hi' } }]),
+    });
+    expect(() => auditTranscripts({ inputs: [], dir: nestedStore, workspace: ws, allowedRoot: nestedStore })).toThrow(
+      WorkspaceContainmentError,
+    );
+
+    // 3. Transcript lacking recorded cwd refuses ABLATION_TRANSCRIPTS_CLEAN even with --workspace
+    const noCwdLog = path.join(logs, 'no-cwd.jsonl');
+    fs.writeFileSync(
+      noCwdLog,
+      jsonl([
+        { type: 'user', message: { role: 'user', content: 'hello without cwd' } },
+        { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } },
+      ]),
+    );
+    const noCwdRep = auditTranscripts({ inputs: [noCwdLog], workspace: ws, allowedRoot: logs });
+    expect(noCwdRep.verdict).toBe('ABLATION_TRANSCRIPTS_UNVERIFIED_WORKSPACE');
+    expect(noCwdRep.workspace_verified).toBe(false);
+
+    // 4. Codex nested grandchild resolves through parent graph; orphan child marks unverified (never guesses sole primary)
+    const graphLogs = path.join(tmp, 'graph-logs');
+    writeFiles(graphLogs, {
+      'p.jsonl': jsonl([
+        { type: 'session_meta', payload: { id: 'root-1', cwd: ws } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'root' }] } },
+      ]),
+      'c1.jsonl': jsonl([
+        { type: 'session_meta', payload: { id: 'child-1', cwd: ws, source: { subagent: { thread_spawn: { parent_thread_id: 'root-1' } } } } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'child' }] } },
+      ]),
+      'c2.jsonl': jsonl([
+        { type: 'session_meta', payload: { id: 'grandchild-1', cwd: ws, source: { subagent: { thread_spawn: { parent_thread_id: 'child-1' } } } } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'gc' }] } },
+        { type: 'response_item', payload: { type: 'function_call', call_id: 'gc1', name: 'exec_command', arguments: JSON.stringify({ cmd: 'git reflog' }) } },
+        { type: 'response_item', payload: { type: 'function_call_output', call_id: 'gc1', output: 'ok\nProcess exited with code 0' } },
+      ]),
+    });
+    const gcRep = auditTranscripts({ inputs: [], dir: graphLogs, workspace: ws, allowedRoot: graphLogs, includeSidechain: true });
+    expect(gcRep.itt.assigned_runs).toBe(1);
+    expect(gcRep.leaks.some((l) => l.kind === 'GIT_HISTORY_LEAK')).toBe(true);
+
+    const orphanLogs = path.join(tmp, 'orphan-logs');
+    writeFiles(orphanLogs, {
+      'p.jsonl': jsonl([
+        { type: 'session_meta', payload: { id: 'root-A', cwd: ws } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'root' }] } },
+      ]),
+      'orphan.jsonl': jsonl([
+        { type: 'session_meta', payload: { id: 'child-X', cwd: ws, source: { subagent: { thread_spawn: { parent_thread_id: 'missing-parent' } } } } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'orphan' }] } },
+      ]),
+    });
+    const orphanRep = auditTranscripts({ inputs: [], dir: orphanLogs, workspace: ws, allowedRoot: orphanLogs, includeSidechain: true });
+    expect(orphanRep.verdict).toBe('ABLATION_TRANSCRIPTS_UNVERIFIED_WORKSPACE');
+    expect(orphanRep.warnings.some((w) => w.includes('could not be matched'))).toBe(true);
+
+    // 5. Manifest dropout with partial transcript still inspected for leaks AND per-replicate worktree discovers skills
+    const wtOnly = path.join(tmp, 'wt-only');
+    writeFiles(wtOnly, { 'deploy/SKILL.md': '# Deploy skill\n' });
+    const dropoutLog = path.join(logs, 'dropout-partial.jsonl');
+    fs.writeFileSync(
+      dropoutLog,
+      jsonl([
+        { type: 'user', cwd: wtOnly, message: { role: 'user', content: 'start' } },
+        { type: 'assistant', cwd: wtOnly, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'd1', name: 'Bash', input: { command: 'git reflog' } }] } },
+      ]),
+    );
+    const mfRep = auditTranscripts({
+      inputs: [],
+      allowedRoot: logs,
+      manifest: [{ arm: 'C', transcript: dropoutLog, worktree: wtOnly, status: 'dropout' }],
+    });
+    expect(mfRep.verdict).toBe('ABLATION_CONTAMINATION_DETECTED');
+    expect(mfRep.itt.dropped_runs).toBe(1);
+    expect(mfRep.itt.contaminated_runs).toBe(1);
+    expect(mfRep.per_protocol.adherent_runs).toBe(0);
+    expect(mfRep.files.find((f) => f.file === 'deploy/SKILL.md')?.status).toBe('unobserved');
+
+    // 6. Standard Git %aD RFC-2822 timestamp stripped AND scanned; unblind key created mode 0600
+    const tsA = path.join(tmp, 'ts-a.diff');
+    const tsB = path.join(tmp, 'ts-b.diff');
+    fs.writeFileSync(tsA, 'Built on Sun, 6 Dec 2026 19:40:00 -0800\n+const x = 1;\n');
+    fs.writeFileSync(tsB, 'Built on Mon, 7 Dec 2026 08:15:30 +0000\n+const x = 2;\n');
+    const tsOut = path.join(tmp, 'pack-ts');
+    const tsKey = path.join(tmp, 'key-ts.json');
+    const tsRep = buildBlindPackets({
+      pairs: [{ task_id: 'ts1', arm_a: { label: 'full', path: tsA }, arm_b: { label: 'min', path: tsB } }],
+      outDir: tsOut,
+      keyOut: tsKey,
+      seed: 'seed-ts',
+    });
+    expect(tsRep.verdict).toBe('BLIND_PACK_CLEAN');
+    expect(fs.readFileSync(tsRep.pairs[0].arm_x_file, 'utf8')).toContain('[REDACTED_TIMESTAMP]');
+    expect(
+      scanBlindPacketLeaks('ts1', 'Arm X', 'Committed Sun, 6 Dec 2026 19:40:00 -0800', {
+        labels: [], branches: [], paths: [], terms: [], conditionFiles: [],
+      }).some((h) => h.kind === 'TIMESTAMP_LEAK'),
+    ).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(tsKey).mode & 0o777).toBe(0o600);
+    }
+
+    // 7. Direction-aware cut_authorized: true ONLY when baseline decisively beats candidate
+    const cutYes = checkBounds(
+      {
+        baseline_arm: 'minimal',
+        candidate_arm: 'full',
+        arms: {
+          minimal: { assigned: 40, passed: 28 }, // 70%
+          full: { assigned: 40, passed: 12 },    // 30% -> baseline decisively better by 40pp
+        },
+      },
+      { mdd: 0.15 },
+    );
+    expect(cutYes.verdict).toBe('ABLATION_BOUNDS_OK');
+    expect(cutYes.decisive).toBe(true);
+    expect(cutYes.cut_authorized).toBe(true);
+    expect(cutYes.comparison?.direction).toBe('baseline_better');
   });
 });

@@ -110,6 +110,7 @@ export interface ComparisonSummary {
 export interface CheckBoundsReport {
   verdict: BoundsVerdict;
   headroom_ok: boolean;
+  decisive: boolean;
   cut_authorized: boolean;
   refusal_reason: string | null;
   reporting_order: ['itt', 'per_protocol'];
@@ -558,6 +559,7 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
 
   let verdict: BoundsVerdict;
   let headroomOk = false;
+  let decisive = false;
   let cutAuthorized = false;
   let refusalReason: string | null = null;
 
@@ -589,12 +591,14 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
   } else {
     verdict = 'ABLATION_BOUNDS_OK';
     headroomOk = true;
-    cutAuthorized = true;
+    decisive = true;
+    cutAuthorized = comparison.direction === 'baseline_better';
   }
 
   return {
     verdict,
     headroom_ok: headroomOk,
+    decisive,
     cut_authorized: cutAuthorized,
     refusal_reason: refusalReason,
     reporting_order: ['itt', 'per_protocol'],
