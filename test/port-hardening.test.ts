@@ -226,7 +226,7 @@ describe('port CLI hardening', () => {
     }
     expect(caughtCode).toBe('PORT_ADAPTER_TIMEOUT');
 
-    const secret = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+    const secret = 'ghp_' + 'A1b2'.repeat(9);
     let pushed = false;
     const brokenStream = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -382,7 +382,7 @@ describe('port CLI hardening', () => {
     expect(JSON.parse(missingPreflight.stdout).error.code).toBe('PORT_SLICE_MISSING_PARITY');
 
     // Item 10: credential-bearing filenames from mutants_cmd are redacted before persisting/displaying
-    const secret = 'ghp_' + 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2';
+    const secret = 'ghp_' + 'Z9y8'.repeat(9);
     let unsafeErr = '';
     try {
       validateMutantSpecs([{ id: 'm1', file: `../${secret}.ts`, find: 'a', replace: 'b' }], 'commands.mutants_cmd');

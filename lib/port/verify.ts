@@ -378,8 +378,9 @@ function splitIntoRegions(ctx: Ctx, index: number, filePath: string): number {
   const ws = ctx.work[index]!;
   const at = Math.max(0, ws.items.findIndex((it) => it.path === filePath));
   for (const s of ctx.work.slice(index)) s.items = s.items.filter((it) => it.path !== filePath);
+  const regionId = (n: number): string => filePath + '#region-' + String(n + 1);
   const made: VerifyItem[] = hf.hunks.map((h) => ({
-    key: filePath + '#region-' + String(h.id + 1), path: filePath, kind: 'hunk', hunk: { file: hf, id: h.id },
+    key: regionId(h.id), path: filePath, kind: 'hunk', hunk: { file: hf, id: h.id },
     lines: h.lines, excluded: 0, strict: false, strictReasons: [], deferrals: 0,
   }));
   ws.items.splice(at, 0, ...made);
