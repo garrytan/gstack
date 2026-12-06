@@ -25,7 +25,7 @@ contract:
   version: 1
   items:
     - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [cross-cutting] } }
-    - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit }
+    - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit, inline_under: { marker: "DIFF_LINES: N", under: 100 } }
     - { id: outside-voice, kind: outside_voice, pass: edge-case }
     - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
@@ -37,7 +37,7 @@ contract:
 Finish only when each of these exists (contract v1):
 
 - `specialists-dispatched`: the specialist selection printed (`Dispatching N specialists:` ...), then one Agent dispatch per specialist it names (none when a small diff skips them), plus `cross-cutting` when Bash prints `DIFF_LINES: N` over 200.
-- `edge-case-audit`: an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer".
+- `edge-case-audit`: an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and `DIFF_LINES: N` < 100).
 - `outside-voice`: Step 4.8's `gstack-outside-voice --pass edge-case` status, or a non-ready `CODEX_MODE:`.
 - `review-report`: a `Pre-Landing Review` with Gate edits filled in (`none: <why>` where the skill's own stop rule leaves one empty); run `gstack-review-precision gate` if CRITICAL >= 1.
 
@@ -80,7 +80,7 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 # Pre-Landing PR Review
 
-Load sections/`references/` on trigger; stripped bundles skip missing helpers.
+Load on trigger; stripped bundles skip missing helpers.
 
 ## Step 0: Detect platform and base branch
 Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master` (no `.git/`: skip).
@@ -101,8 +101,8 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 ## Step 1: Check branch
 1. On base with no diff: print **"Nothing to review — you're on the base branch or have no changes against it."** and stop (no `.git/`: skip).
-2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`. Skip fetch if offline.
-3. `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (pass `--contributor` if asked; skip if absent); on `CONTRIBUTOR_MODE: on`, follow in Steps 4–5 & log in 5.8.
+2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`. Offline: skip fetch.
+3. `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (add `--contributor` if asked; skip if absent); on `CONTRIBUTOR_MODE: on`, apply Steps 4–5 & log 5.8.
 
 ## Step 1.5: Scope Drift Detection
 > **STOP.** Before leaving Step 1.5, Read `~/.claude/skills/gstack/review/sections/plan-completion.md` and execute it
@@ -121,16 +121,16 @@ Read diff/callers/guards (interactive: `full-workflow.md`).
 
 ## Step 4: Critical pass (core review)
 Classify symmetrically (Pass 1 & Pass 2):
-- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** any bug that would fail a test, break production, or lose data or secrets — on-disk `path:line` + reachable trigger + mechanism (wrong return/state, crash, race, auth/guard skip, resource leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
+- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** would fail a test, break production, or lose data or secrets — on-disk `path:line` + trigger + mechanism (wrong return/state, crash, race, auth/guard skip, leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`** (fail-open, trust-boundary, data-loss, uncapped spend).
 - **Broken CLI/API contract = `CRITICAL`** (ignored/misparsed flag/arg, wrong precedence, exit `0` on error).
-- **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactoring, docs/comment polish, extra tests when code works, speculative hardening. `NO FINDINGS` is fine.
-- **One root cause = one finding:** merge duplicates at highest severity (`primary:line (also: secondary:line)`).
+- **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactors, docs, extra tests, speculative hardening. `NO FINDINGS` is fine.
+- **One root cause = one finding:** dedup at max severity (`primary:line (also: sec:line)`).
 
-**Evidence-Backed Blocker Gate (ALL 4):** 1. Exact `path:line` primary/secondary. 2. Verbatim quote on disk. 3. Reachable trigger + trace. 4. Callers/validators/types checked.
-**Never `CRITICAL`:** "consider adding", hypothetical "what if" without reachable path, style nits, unreached nulls, unanchored claims, duplicates.
+**Evidence-Backed Blocker Gate (ALL 4):** 1. Exact `path:line`. 2. Disk verbatim quote. 3. Reachable trigger + trace. 4. Callers/validators/types checked.
+**Never `CRITICAL`:** "consider adding", hypothetical "what if", style nits, unreached nulls, unanchored claims, duplicates.
 **Read-Only Sandbox Calibration:** code-traced bugs **stay `CRITICAL` (`blocking: yes`)** without tests; drop guesses.
-**Focused Specialists:** `review-army.md` (`<=300L`: risk-matched; `>200L`: cross-cutting; `maintainability`/`simplification` advisory).
+**Focused Specialists:** `review-army.md` (`<100L` low-risk: inline, 0 subagents; `<=300L`: risk-matched; `>200L`: cross-cutting; `maintainability`/`simplification` advisory).
 
 ## Step 4.5: Review Army & Edge-Case Audit
 > **STOP.** Before Step 4.5 Review Army, Read `~/.claude/skills/gstack/review/sections/review-army.md` and execute it
@@ -139,7 +139,7 @@ Classify symmetrically (Pass 1 & Pass 2):
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** re-verify each `path:line`, drop bad premises, merge duplicates. **REQUIRED if `CRITICAL >= 1`:** pipe JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if `CRITICAL == 0` or stripped).
+**Pre-Report Self-Verify & Dedup:** re-check `path:line`, drop weak premises, dedup. **REQUIRED if `CRITICAL >= 1`:** pipe JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if 0/stripped).
 Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4` drop.
 Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: sec:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE|none: why>`.
 

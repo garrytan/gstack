@@ -149,7 +149,12 @@ test('small-diff persistence uses an empty specialist map without manufacturing 
     expect(small, skillName).toContain('an empty or State Machines-only specialist list');
     expect(small, skillName).toContain('never the parent-owned smoke probes or core shared-code checks');
     expect(small.replace(/State Machines/g, ''), skillName).not.toMatch(/Testing|Maintainability|Security|Performance|Data Migration|API Contract|Design|Simplification|Red Team/);
-    expect(section, skillName).toContain('9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown');
+    if (skillName === 'ship') {
+      expect(section, skillName).toContain('9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown');
+    } else {
+      expect(section, skillName).toContain('9. **State Machines** — if `SCOPE_STATE_MACHINE=true` or state-machine/transition/workflow paths changed');
+      expect(section, skillName).toContain('on `DIFF_LINES <= 300`, `unknown` alone does NOT dispatch State Machines');
+    }
   }
   expect(army).toContain('For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records.');
 });
@@ -464,7 +469,11 @@ for (const skillName of ['review', 'ship']) {
     expect(block).toContain(`_SM=$(${HOST_PATHS.claude.binDir}/gstack-state-matrix detect --base <base>) || _SM=SCOPE_STATE_MACHINE=unknown; source <(echo "$_SM")\n`);
     expect(block.indexOf('SCOPE_STATE_MACHINE=unknown')).toBeLessThan(block.indexOf("set | grep '^SCOPE_'"));
     const selection = between(army, '### Select specialists', '### Adaptive gating').replace(/\s+/g, ' ');
-    expect(selection).toContain('9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read');
+    if (skillName === 'ship') {
+      expect(selection).toContain('9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read');
+    } else {
+      expect(selection).toContain('9. **State Machines** — if `SCOPE_STATE_MACHINE=true` or state-machine/transition/workflow paths changed (on `DIFF_LINES > 300`, also if `SCOPE_STATE_MACHINE=unknown`; on `DIFF_LINES <= 300`, `unknown` alone does NOT dispatch State Machines unless `--state-machines` or `--all-specialists` is passed): read');
+    }
     // /review delta on 51f1e02: a fixed .gstack/tmp/state-machines.md let a second review check the previous run's
     // output (Write refuses an unread existing file) and commit it; each run now checks the new file outfile prints.
     expect(selection).toContain('/gstack-state-matrix outfile`, Read the file it prints, write the full output there, then run `');
@@ -499,7 +508,12 @@ for (const skillName of ['review', 'ship']) {
       expect(detected.stdout).toMatch(/^SCOPE_STATE_MACHINE=true$/m);
       expect(detected.stdout).toMatch(/^SCOPE_FRONTEND=false$/m);
       expect(run('echo SCOPE_STATE_MACHINE=false').stdout).toMatch(/^SCOPE_STATE_MACHINE=false$/m);
-      expect(block).toContain("DIFF_LINES=$(git diff \"$DIFF_BASE\" --numstat | awk '{n+=$1+$2} END {print n+0}')");
+      if (skillName === 'ship') {
+        expect(block).toContain("DIFF_LINES=$(git diff \"$DIFF_BASE\" --numstat | awk '{n+=$1+$2} END {print n+0}')");
+      } else {
+        expect(block).toContain('DIFF_LINES=$((_TRACKED_LINES + _UNTRACKED_LINES))');
+        expect(block).toContain('echo "DIFF_BASE: unavailable"');
+      }
     } finally { rmSync(stubs, { recursive: true, force: true }); }
   });
 

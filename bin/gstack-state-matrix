@@ -55,7 +55,7 @@ function detect(rest: string[]): number {
   if (!root.ok) { process.stdout.write('SCOPE_STATE_MACHINE=false\n# not inside a git repository\n'); return EXIT.usage; }
   const repoRoot = root.out.trim();
   const base = resolveBaseBranch(repoRoot, flag(rest, '--base'));
-  const mb = flag(rest, '--diff-base') ?? git(['merge-base', `origin/${base}`, 'HEAD'], repoRoot).out.trim();
+  const mb = flag(rest, '--diff-base') ?? (git(['merge-base', `origin/${base}`, 'HEAD'], repoRoot).out.trim() || git(['merge-base', base, 'HEAD'], repoRoot).out.trim());
   const diff = mb ? git(['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=0', '--no-color', mb], repoRoot) : { ok: false, out: '' };
   if (!diff.ok) { process.stdout.write(`SCOPE_STATE_MACHINE=false\n# no merge base with origin/${base}; run: git fetch origin ${base}\n`); return EXIT.usage; }
   const { detected, hits } = detectStateMachine(addedLines(diff.out));

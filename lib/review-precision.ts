@@ -98,11 +98,20 @@ export interface SpecialistSelection {
   advisoryOnly: boolean;
 }
 
+export const SINGLE_PASS_LINE_LIMIT = 100;
+export type ReviewExecutionMode = 'single-pass-inline' | 'multi-agent';
+export type EdgeCaseAuditMode = 'inline' | 'subagent';
+
 export interface SpecialistSelectionResult {
   selected: SpecialistSelection[];
   skipped: Array<{ name: FocusedSpecialist; reason: string }>;
   gated: FocusedSpecialist[];
   dispatchLine: string;
+  smallLowRisk: boolean;
+  reviewMode: ReviewExecutionMode;
+  edgeCaseAuditMode: EdgeCaseAuditMode;
+  highRiskTriggers: string[];
+  modeLine: string;
 }
 
 export interface SpecialistSelectionInput {
@@ -111,6 +120,7 @@ export interface SpecialistSelectionInput {
   scope?: Record<string, boolean | string | undefined>;
   forceSpecialists?: string[];
   allSpecialists?: boolean;
+  deep?: boolean;
   gatedOut?: string[];
   hasVerifiedBlocker?: boolean;
 }
@@ -834,6 +844,10 @@ const PERFORMANCE_PATH =
   /(?:^|\/)(?:quer(?:y|ies)|cache|pool|worker|queue|batch|stream|database|repository|store|loader|search|perf)(?:[._/-]|$)/i;
 const STATE_MACHINE_PATH =
   /(?:state[-_]?machine|fsm|reducer|transition|workflow|lifecycle|pipeline|status[-_]?enum)/i;
+const LOCKFILE_PATH =
+  /(?:^|\/)(?:package-lock\.json|packages\.lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|Pipfile\.lock|poetry\.lock|uv\.lock|composer\.lock|Podfile\.lock|pubspec\.lock|deno\.lock|mix\.lock|flake\.lock|go\.sum)$/i;
+const MONEY_GATE_CONCURRENCY_PATH =
+  /(?:^|\/|[-_.])(?:billing|payment|payments|invoice|invoices|charge|charges|refund|refunds|ledger|money|pricing|stripe|checkout|spend|budget|quota|(?:pre)?gate|gates|ship-(?:queue|merge|receipt|run|mechanical|policy|release)|review-(?:precision|verdict|depth|plan|risk|ledger)|ci-carry|tree-receipt|skill-contract|careful|(?:un)?freeze|consent|mutex|semaphore|rwlock|deadlock|concurren\w*|atomic|wal|transaction|transactions|occ)(?:[._/-]|$)|(?:^|\/|[-_])lock(?:s|ing|er)?(?:\.(?:[cm]?[jt]s|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sh)|$|[/_-](?!icon|svg|img|image|badge|glyph|ui))|(?:^|\/)(?:setup|install\.sh)$/i;
 
 const CHECKLIST_PATHS: Record<FocusedSpecialist, string> = {
   security: 'review/specialists/security.md',
@@ -862,6 +876,63 @@ function isPureDocsDiff(paths: string[]): boolean {
   return paths.length > 0 && paths.every(isDocOnlyPath);
 }
 
+export interface HighRiskSignals {
+  pureDocs: boolean;
+  isLargeDiff: boolean;
+  hasAuth: boolean;
+  hasLargeBackend: boolean;
+  hasMigrations: boolean;
+  hasApi: boolean;
+  hasFrontend: boolean;
+  hasPerf: boolean;
+  hasStateMachine: boolean;
+  hasMoneyGateConcurrency: boolean;
+  highRiskTriggers: string[];
+}
+
+export function detectHighRiskTriggers(
+  input: Pick<SpecialistSelectionInput, 'changedPaths' | 'diffLines' | 'scope'>,
+): HighRiskSignals {
+  const paths = input.changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
+  const pureDocs = isPureDocsDiff(paths);
+  const isLargeDiff = input.diffLines > 300;
+
+  const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || (!pureDocs && paths.some((p) => AUTH_SECURITY_PATH.test(p)));
+  const hasLargeBackend = scopeTrue(input.scope, 'SCOPE_BACKEND') && isLargeDiff;
+  const hasMigrations = scopeTrue(input.scope, 'SCOPE_MIGRATIONS') || (!pureDocs && paths.some((p) => MIGRATION_PATH.test(p)));
+  const hasApi = scopeTrue(input.scope, 'SCOPE_API') || (!pureDocs && paths.some((p) => API_CONTRACT_PATH.test(p)));
+  const hasFrontend = scopeTrue(input.scope, 'SCOPE_FRONTEND') || (!pureDocs && paths.some((p) => FRONTEND_DESIGN_PATH.test(p)));
+  const hasPerf = !pureDocs && paths.some((p) => PERFORMANCE_PATH.test(p));
+  const hasStateMachine =
+    scopeTrue(input.scope, 'SCOPE_STATE_MACHINE') ||
+    (isLargeDiff && input.scope?.SCOPE_STATE_MACHINE === 'unknown') ||
+    (!pureDocs && paths.some((p) => STATE_MACHINE_PATH.test(p)));
+  const hasMoneyGateConcurrency =
+    !pureDocs && paths.some((p) => !LOCKFILE_PATH.test(p) && MONEY_GATE_CONCURRENCY_PATH.test(p));
+
+  const highRiskTriggers: string[] = [];
+  if (hasAuth) highRiskTriggers.push('auth/security');
+  if (hasMigrations) highRiskTriggers.push('migrations');
+  if (hasApi) highRiskTriggers.push('api');
+  if (hasStateMachine) highRiskTriggers.push('state-machine');
+  if (hasPerf) highRiskTriggers.push('performance');
+  if (hasMoneyGateConcurrency) highRiskTriggers.push('money/gate/concurrency');
+
+  return {
+    pureDocs,
+    isLargeDiff,
+    hasAuth,
+    hasLargeBackend,
+    hasMigrations,
+    hasApi,
+    hasFrontend,
+    hasPerf,
+    hasStateMachine,
+    hasMoneyGateConcurrency,
+    highRiskTriggers,
+  };
+}
+
 export function selectDiffTriggeredSpecialists(
   input: SpecialistSelectionInput,
 ): SpecialistSelectionResult {
@@ -873,25 +944,32 @@ export function selectDiffTriggeredSpecialists(
   const forced = new Set((input.forceSpecialists ?? []).map(normalizeSpecialistAlias));
   const gatedSet = new Set((input.gatedOut ?? []).map(normalizeSpecialistAlias));
   const all = Boolean(input.allSpecialists);
+  const deep = Boolean(input.deep);
 
   const selected: SpecialistSelection[] = [];
   const skipped: Array<{ name: FocusedSpecialist; reason: string }> = [];
   const gated: FocusedSpecialist[] = [];
 
-  const pureDocs = isPureDocsDiff(paths);
   const smallDiff = input.diffLines < 50;
-  const isLargeDiff = input.diffLines > 300;
+  const risk = detectHighRiskTriggers(input);
+  const {
+    pureDocs,
+    isLargeDiff,
+    hasAuth,
+    hasLargeBackend,
+    hasMigrations,
+    hasApi,
+    hasFrontend,
+    hasPerf,
+    hasStateMachine,
+    highRiskTriggers,
+  } = risk;
 
-  const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || paths.some((p) => AUTH_SECURITY_PATH.test(p));
-  const hasLargeBackend = scopeTrue(input.scope, 'SCOPE_BACKEND') && isLargeDiff;
-  const hasMigrations = scopeTrue(input.scope, 'SCOPE_MIGRATIONS') || paths.some((p) => MIGRATION_PATH.test(p));
-  const hasApi = scopeTrue(input.scope, 'SCOPE_API') || paths.some((p) => API_CONTRACT_PATH.test(p));
-  const hasFrontend = scopeTrue(input.scope, 'SCOPE_FRONTEND') || paths.some((p) => FRONTEND_DESIGN_PATH.test(p));
-  const hasPerf = paths.some((p) => PERFORMANCE_PATH.test(p));
-  const hasStateMachine =
-    scopeTrue(input.scope, 'SCOPE_STATE_MACHINE') ||
-    input.scope?.SCOPE_STATE_MACHINE === 'unknown' ||
-    paths.some((p) => STATE_MACHINE_PATH.test(p));
+  const hasHighRisk = highRiskTriggers.length > 0;
+  const hasOverride = all || forced.size > 0 || deep || Boolean(input.hasVerifiedBlocker);
+  const smallLowRisk = paths.length > 0 && input.diffLines < SINGLE_PASS_LINE_LIMIT && !hasHighRisk && !hasOverride;
+  const reviewMode: ReviewExecutionMode = smallLowRisk ? 'single-pass-inline' : 'multi-agent';
+  const edgeCaseAuditMode: EdgeCaseAuditMode = smallLowRisk ? 'inline' : 'subagent';
 
   const rules: Array<{
     name: FocusedSpecialist;
@@ -908,10 +986,15 @@ export function selectDiffTriggeredSpecialists(
     },
     { name: 'data-migration', triggered: !pureDocs && hasMigrations, reason: 'migration/schema paths touched', advisoryOnly: false },
     { name: 'api-contract', triggered: !pureDocs && hasApi, reason: 'API/route/contract paths touched', advisoryOnly: false },
-    { name: 'design', triggered: !pureDocs && hasFrontend, reason: 'UI/frontend paths touched', advisoryOnly: false },
+    { name: 'design', triggered: !pureDocs && (input.diffLines >= SINGLE_PASS_LINE_LIMIT || hasHighRisk || deep) && hasFrontend, reason: 'UI/frontend paths touched', advisoryOnly: false },
     { name: 'performance', triggered: !pureDocs && !smallDiff && hasPerf, reason: 'query/cache/hot-path files touched', advisoryOnly: false },
     { name: 'state-machines', triggered: !pureDocs && hasStateMachine, reason: 'state transition/workflow paths touched', advisoryOnly: false, allowOnSmallDiff: true },
-    { name: 'testing', triggered: !pureDocs && !smallDiff && paths.length > 0, reason: 'non-doc code diff >= 50 lines', advisoryOnly: false },
+    {
+      name: 'testing',
+      triggered: !pureDocs && !smallDiff && (input.diffLines >= SINGLE_PASS_LINE_LIMIT || hasHighRisk || deep) && paths.length > 0,
+      reason: input.diffLines >= SINGLE_PASS_LINE_LIMIT ? 'non-doc code diff >= 100 lines' : deep ? 'deep override on code diff >= 50 lines' : 'high-risk code diff >= 50 lines',
+      advisoryOnly: false,
+    },
     { name: 'maintainability', triggered: false, reason: 'opt-in advisory only (prevents blind fan-out)', advisoryOnly: true },
     { name: 'simplification', triggered: !pureDocs && isLargeDiff, reason: 'code diff > 300 lines (advisory only)', advisoryOnly: true },
     {
@@ -924,6 +1007,10 @@ export function selectDiffTriggeredSpecialists(
 
   for (const rule of rules) {
     const isForced = all || forced.has(rule.name);
+    if (!isForced && smallLowRisk) {
+      skipped.push({ name: rule.name, reason: 'small low-risk diff (' + String(input.diffLines) + ' lines; single-pass inline)' });
+      continue;
+    }
     if (!isForced && smallDiff && !rule.allowOnSmallDiff) {
       skipped.push({ name: rule.name, reason: 'small diff (' + String(input.diffLines) + ' lines)' });
       continue;
@@ -948,8 +1035,25 @@ export function selectDiffTriggeredSpecialists(
   const skipPart = skipped.length ? ' Skipped: ' + skipped.map((s) => s.name).join(', ') + '.' : '';
   const gatePart = gated.length ? ' Gated: ' + gated.join(', ') + '.' : '';
   const dispatchLine = 'Dispatching ' + String(selected.length) + ' specialists: ' + names + '.' + skipPart + gatePart;
+  const multiReasons: string[] = [];
+  if (input.diffLines >= SINGLE_PASS_LINE_LIMIT) multiReasons.push('diff >= ' + String(SINGLE_PASS_LINE_LIMIT) + ' lines');
+  if (hasHighRisk) multiReasons.push('high-risk: ' + highRiskTriggers.join(', '));
+  if (hasOverride) multiReasons.push('explicit override');
+  const modeLine = smallLowRisk
+    ? 'REVIEW_MODE: single-pass-inline (small low-risk diff: ' + String(input.diffLines) + ' lines; 0 specialists; inline edge-case-audit)'
+    : 'REVIEW_MODE: multi-agent (' + multiReasons.join('; ') + ')';
 
-  return { selected, skipped, gated, dispatchLine };
+  return {
+    selected,
+    skipped,
+    gated,
+    dispatchLine,
+    smallLowRisk,
+    reviewMode,
+    edgeCaseAuditMode,
+    highRiskTriggers,
+    modeLine,
+  };
 }
 
 export function formatCanonicalFinding(finding: CanonicalFinding): string {

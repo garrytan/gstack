@@ -877,12 +877,15 @@ describe('diff-triggered focused specialist selection', () => {
     expect(largeDocs.selected.map((s) => s.name)).toEqual(['cross-cutting']);
   });
 
-  test('skips specialists on tiny <50-line diffs except state-machines when triggered or unknown', () => {
+  test('skips specialists on tiny <50-line diffs except state-machines when truly triggered (unknown does not spawn on <=300 lines)', () => {
     const plainSmall = selectDiffTriggeredSpecialists({
       changedPaths: ['src/auth/login.ts'],
       diffLines: 20,
     });
     expect(plainSmall.selected).toEqual([]);
+    expect(plainSmall.smallLowRisk).toBe(false);
+    expect(plainSmall.edgeCaseAuditMode).toBe('subagent');
+    expect(plainSmall.highRiskTriggers).toContain('auth/security');
 
     const smSmall = selectDiffTriggeredSpecialists({
       changedPaths: ['src/workflow-transition.ts'],
@@ -890,33 +893,142 @@ describe('diff-triggered focused specialist selection', () => {
       scope: { SCOPE_STATE_MACHINE: 'true' },
     });
     expect(smSmall.selected.map((s) => s.name)).toEqual(['state-machines']);
+    expect(smSmall.smallLowRisk).toBe(false);
+    expect(smSmall.edgeCaseAuditMode).toBe('subagent');
 
-    const smUnknown = selectDiffTriggeredSpecialists({
+    const smUnknownSmall = selectDiffTriggeredSpecialists({
       changedPaths: ['src/other.ts'],
       diffLines: 20,
       scope: { SCOPE_STATE_MACHINE: 'unknown' },
     });
-    expect(smUnknown.selected.map((s) => s.name)).toEqual(['state-machines']);
+    expect(smUnknownSmall.selected).toEqual([]);
+    expect(smUnknownSmall.smallLowRisk).toBe(true);
+    expect(smUnknownSmall.reviewMode).toBe('single-pass-inline');
+    expect(smUnknownSmall.edgeCaseAuditMode).toBe('inline');
+
+    const smUnknownLarge = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/other.ts'],
+      diffLines: 320,
+      scope: { SCOPE_STATE_MACHINE: 'unknown' },
+    });
+    expect(smUnknownLarge.selected.map((s) => s.name)).toContain('state-machines');
+    expect(smUnknownLarge.smallLowRisk).toBe(false);
+    expect(smUnknownLarge.edgeCaseAuditMode).toBe('subagent');
   });
 
-  test('selects only domain-matched specialists and keeps maintainability/simplification advisory-only', () => {
+  test('selects single-pass inline mode on <100-line low-risk diffs while preserving full dispatch on high-risk, >=100-line, or --deep diffs', () => {
     const authDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/auth/token.ts'],
       diffLines: 80,
     });
     expect(authDiff.selected.map((s) => s.name)).toEqual(['security', 'testing']);
+    expect(authDiff.smallLowRisk).toBe(false);
+    expect(authDiff.edgeCaseAuditMode).toBe('subagent');
 
     const migrationDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['db/migrations/20261201_add_index.sql'],
       diffLines: 90,
     });
     expect(migrationDiff.selected.map((s) => s.name)).toEqual(['data-migration', 'testing']);
+    expect(migrationDiff.smallLowRisk).toBe(false);
+    expect(migrationDiff.edgeCaseAuditMode).toBe('subagent');
 
     const barrelIndexDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/index.ts'],
       diffLines: 75,
     });
-    expect(barrelIndexDiff.selected.map((s) => s.name)).toEqual(['testing']);
+    expect(barrelIndexDiff.selected).toEqual([]);
+    expect(barrelIndexDiff.smallLowRisk).toBe(true);
+    expect(barrelIndexDiff.reviewMode).toBe('single-pass-inline');
+    expect(barrelIndexDiff.edgeCaseAuditMode).toBe('inline');
+
+    const barrelDeep = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/index.ts'],
+      diffLines: 75,
+      deep: true,
+    });
+    expect(barrelDeep.selected.map((s) => s.name)).toEqual(['testing']);
+    expect(barrelDeep.smallLowRisk).toBe(false);
+    expect(barrelDeep.edgeCaseAuditMode).toBe('subagent');
+
+    const billingSmall = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/billing/charge.ts'],
+      diffLines: 60,
+    });
+    expect(billingSmall.smallLowRisk).toBe(false);
+    expect(billingSmall.highRiskTriggers).toContain('money/gate/concurrency');
+    expect(billingSmall.selected.map((s) => s.name)).toEqual(['testing']);
+    expect(billingSmall.edgeCaseAuditMode).toBe('subagent');
+
+    for (const nonRiskPath of [
+      'package-lock.json',
+      'Pipfile.lock',
+      'pubspec.lock',
+      'deno.lock',
+      'mix.lock',
+      'packages.lock.json',
+      'src/ui/lock-icon.tsx',
+    ]) {
+      const lockfileSmall = selectDiffTriggeredSpecialists({
+        changedPaths: [nonRiskPath, 'src/utils/slug.ts'],
+        diffLines: 60,
+      });
+      expect(lockfileSmall.smallLowRisk, nonRiskPath).toBe(true);
+      expect(lockfileSmall.selected, nonRiskPath).toEqual([]);
+      expect(lockfileSmall.edgeCaseAuditMode, nonRiskPath).toBe('inline');
+    }
+
+    const lockModuleSmall = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/lock.ts'],
+      diffLines: 60,
+    });
+    expect(lockModuleSmall.smallLowRisk).toBe(false);
+    expect(lockModuleSmall.highRiskTriggers).toContain('money/gate/concurrency');
+    expect(lockModuleSmall.edgeCaseAuditMode).toBe('subagent');
+
+    for (const gatePath of [
+      'bin/gstack-pregate',
+      'lib/pregate/carry.ts',
+      'bin/gstack-ship-queue',
+      'bin/gstack-ship-merge',
+      'lib/ship-receipt.ts',
+      'lib/ship-run-live.ts',
+      'lib/ship-mechanical.ts',
+      'lib/review-precision.ts',
+      'bin/gstack-review-precision',
+      'lib/review-verdict.ts',
+      'lib/review-depth.ts',
+      'lib/ci-carry.ts',
+      'lib/tree-receipt.ts',
+      'lib/skill-contract.ts',
+      'lib/git-worktree-lock.ts',
+      'bin/gstack-lock.sh',
+      'careful/bin/check-careful.sh',
+      'freeze/bin/check-freeze.sh',
+      'unfreeze/SKILL.md.tmpl',
+      'lib/outside-consent.ts',
+      'setup',
+      'scripts/install.sh',
+    ]) {
+      const gateSmall = selectDiffTriggeredSpecialists({ changedPaths: [gatePath], diffLines: 80 });
+      expect(gateSmall.smallLowRisk, gatePath).toBe(false);
+      expect(gateSmall.highRiskTriggers, gatePath).toContain('money/gate/concurrency');
+      expect(gateSmall.edgeCaseAuditMode, gatePath).toBe('subagent');
+      expect(gateSmall.selected.map((s) => s.name), gatePath).toContain('testing');
+    }
+
+    // Empty path inventory fails closed (never claims smallLowRisk without changed paths)
+    const emptyPaths = selectDiffTriggeredSpecialists({ changedPaths: [], diffLines: 0 });
+    expect(emptyPaths.smallLowRisk).toBe(false);
+    expect(emptyPaths.edgeCaseAuditMode).toBe('subagent');
+
+    const boundary100 = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/index.ts'],
+      diffLines: 100,
+    });
+    expect(boundary100.smallLowRisk).toBe(false);
+    expect(boundary100.selected.map((s) => s.name)).toEqual(['testing']);
+    expect(boundary100.edgeCaseAuditMode).toBe('subagent');
 
     const smallBackendDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/orders.ts'],
@@ -1800,7 +1912,8 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       { paths: ['src/auth/token.ts'], lines: 90, scope: { SCOPE_AUTH: 'true', SCOPE_BACKEND: 'true' }, expected: ['security', 'testing'] },
       { paths: ['src/cache/loader.ts'], lines: 160, scope: { SCOPE_BACKEND: 'true' }, expected: ['performance', 'testing'] },
       { paths: ['README.md', 'docs/guide.md'], lines: 150, scope: {}, expected: [] },
-      { paths: ['docs/hero/storyboard.html'], lines: 80, scope: { SCOPE_FRONTEND: 'true' }, expected: ['design', 'testing'] },
+      { paths: ['docs/hero/storyboard.html'], lines: 80, scope: { SCOPE_FRONTEND: 'true' }, expected: [] },
+      { paths: ['docs/hero/storyboard.html'], lines: 120, scope: { SCOPE_FRONTEND: 'true' }, expected: ['design', 'testing'] },
     ];
     let totalSpecialists = 0;
     for (const s of scenarios) {
@@ -1819,6 +1932,17 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       const proc = spawnSync('bun', ['bin/gstack-review-precision', ...badArgs], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
       expect(proc.status).toBe(2);
     }
+
+    const cliInline = spawnSync('bun', ['bin/gstack-review-precision', 'select', '--diff-lines', '40', '--paths', 'src/utils/slug.ts', '--scope', 'SCOPE_STATE_MACHINE=unknown'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
+    expect(cliInline.status).toBe(0);
+    expect(JSON.parse(cliInline.stdout)).toMatchObject({ selected: [], smallLowRisk: true, reviewMode: 'single-pass-inline', edgeCaseAuditMode: 'inline' });
+
+    const cliDeep = spawnSync('bun', ['bin/gstack-review-precision', 'select', '--diff-lines', '60', '--paths', 'src/utils/slug.ts', '--deep'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
+    expect(cliDeep.status).toBe(0);
+    const parsedDeep = JSON.parse(cliDeep.stdout);
+    expect(parsedDeep.smallLowRisk).toBe(false);
+    expect(parsedDeep.edgeCaseAuditMode).toBe('subagent');
+    expect(parsedDeep.selected.map((x: { name: string }) => x.name)).toEqual(['testing']);
   });
 
   test('accepts natural JSONL field aliases, enforces canonical-key precedence, keeps gates strict, and emits schema hints', () => {

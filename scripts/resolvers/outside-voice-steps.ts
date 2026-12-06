@@ -118,7 +118,8 @@ If A: revise the premise and note the revision. If B: proceed (and note that the
 // ─── Adversarial Review (always-on) ──────────────────────────────────
 
 function adversarialNativePass(ctx: TemplateContext, isShip: boolean): string {
-  return `### ${outsideVoiceFor(ctx).nativeLabel} ${isShip ? 'adversarial' : 'edge-case audit'} subagent (${isShip ? 'on \`DISPATCH: adversarial-native\`' : 'always runs'})
+  const inlineRule = isShip ? '' : '\n\n**Inline single-pass mode (small low-risk diffs: `DIFF_TOTAL < 100` and `gstack-review-precision select` reported `edgeCaseAuditMode: "inline"` with no override):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present findings under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS`), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.\n\n**Subagent mode (diff `>= 100` lines, any high-risk trigger, or any `--deep` / `--all-specialists` / `--<specialist>` / "full review" / "structured review" / "P1 gate" override):**';
+  return `### ${outsideVoiceFor(ctx).nativeLabel} ${isShip ? 'adversarial' : 'edge-case audit'} ${isShip ? 'subagent (on \`DISPATCH: adversarial-native\`)' : '(inline on small low-risk diffs; subagent otherwise)'}${inlineRule}
 
 Before dispatch, run \`~/.claude/skills/gstack/bin/gstack-review-log --start ${isShip ? 'adversarial-review' : 'edge-case-audit'}\`
 and save the returned token for this native attempt. Do the same before each outside
@@ -246,18 +247,16 @@ ${isShip ? 'Unavailable' : `Every diff gets the ${outsideVoiceFor(ctx).nativeLab
 **Detect diff size:**
 
 \`\`\`bash
-DIFF_BASE=$(git merge-base origin/<base> HEAD)
-DIFF_TOTAL=$(git diff "$DIFF_BASE" --numstat | awk '{n+=$1+$2} END {print n+0}')
-echo "DIFF_SIZE: $DIFF_TOTAL"
+${isShip ? 'DIFF_BASE=$(git merge-base origin/<base> HEAD)\nDIFF_TOTAL=$(git diff "$DIFF_BASE" --numstat | awk \'{n+=$1+$2} END {print n+0}\')\necho "DIFF_SIZE: $DIFF_TOTAL"' : '[ -x ~/.claude/skills/gstack/bin/gstack-state-matrix ] && { _SM=$(~/.claude/skills/gstack/bin/gstack-state-matrix detect --base <base> 2>/dev/null) || _SM=SCOPE_STATE_MACHINE=unknown; source <(echo "$_SM"); } || true\nsource <(~/.claude/skills/gstack/bin/gstack-diff-scope <base> 2>/dev/null) || true\nDIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)\nif [ -n "$DIFF_BASE" ] && _DIFF_NAMES=$(git -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git diff "$DIFF_BASE" --numstat); then\n  _UNTRACKED=$(git -c core.quotePath=false ls-files --others --exclude-standard)\n  CHANGED_PATHS=$(printf \'%s\\n%s\\n\' "$_DIFF_NAMES" "$_UNTRACKED" | awk \'NF && !seen[$0]++\' | paste -sd, -)\n  _TRACKED_LINES=$(printf \'%s\\n\' "$_DIFF_STAT" | awk \'{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}\')\n  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do if [ -L "$f" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$f" ]; then _L=$(awk \'END{print NR}\' "$f" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git ls-files -z --others --exclude-standard)\n  DIFF_TOTAL=$((_TRACKED_LINES + _UNTRACKED_LINES))\n  echo "DIFF_SIZE: $DIFF_TOTAL"; echo "DIFF_LINES: $DIFF_TOTAL"; echo "CHANGED_PATHS: $CHANGED_PATHS"\n  [ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && ~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines "$DIFF_TOTAL" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}" || true\nelse\n  echo "DIFF_BASE: unavailable"\nfi'}
 \`\`\`
 
 **Detect the ${outsideVoiceFor(ctx).label} master switch + tool availability:**
 
-${outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only', nativeReview: true, nativeDispatched: isShip, ...(isShip ? {} : { nativePassName: 'edge-case audit' }) })}
+${outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only', nativeReview: true, nativeDispatched: isShip, ...(isShip ? {} : { nativePassName: 'edge-case audit', nativeInlineSmallLowRisk: true }) })}
 
 \`CODEX_MODE: disabled\` means skip the ${outsideVoiceFor(ctx).label} passes ONLY.
 \`ready\` and \`unverified\` run them${isShip ? ' on \`DISPATCH: outside-voice\`' : ''}; every other mode skips them with the printed reason.${isShip ? '' : `
-The ${outsideVoiceFor(ctx).nativeLabel} edge-case audit subagent always runs.`}
+The ${outsideVoiceFor(ctx).nativeLabel} edge-case audit always runs: inline in the main thread (0 subagents) on small low-risk diffs (\`DIFF_TOTAL < 100\` and \`edgeCaseAuditMode: "inline"\`), or as a fresh subagent on diffs \`>= 100\` lines, high-risk diffs, or overrides.`}
 
 **User override:** If the user explicitly requested "full review", "structured review", or "P1 gate", also run the ${outsideVoiceFor(ctx).label} structured review regardless of diff size (still requires ${isShip ? '\`DISPATCH: outside-voice\` and ' : ''}\`CODEX_MODE: ready\` (or \`unverified\`)).
 
@@ -282,7 +281,7 @@ ${isShip ? 'ADVERSARIAL REVIEW' : 'EDGE-CASE AUDIT'} SYNTHESIS (${isShip ? '' : 
 ════════════════════════════════════════════════════════════
   High confidence (found by multiple sources): [findings agreed on by >1 pass]
   Unique to the parent checklist/specialists: [from earlier steps]
-  Unique to ${outsideVoiceFor(ctx).nativeLabel} ${isShip ? 'adversarial' : 'edge-case audit'}: [from subagent]
+  Unique to ${outsideVoiceFor(ctx).nativeLabel} ${isShip ? 'adversarial' : 'edge-case audit'}: [from ${isShip ? 'subagent' : 'subagent or inline pass'}]
   Unique to ${outsideVoiceFor(ctx).label}: [from completed outside ${isShip ? 'adversarial' : 'audit'} or structured review]
   Review sources (models unknown unless reported): parent checklist/specialists ✓/✗  ${outsideVoiceFor(ctx).nativeLabel} ${isShip ? 'adversarial' : 'edge-case audit'} ✓/✗  ${outsideVoiceFor(ctx).label} ✓/✗
 ════════════════════════════════════════════════════════════
