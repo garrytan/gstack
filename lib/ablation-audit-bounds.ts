@@ -108,6 +108,7 @@ export interface ComparisonSummary {
 
 export interface CheckBoundsReport {
   verdict: BoundsVerdict;
+  headroom_ok: boolean;
   cut_authorized: boolean;
   refusal_reason: string | null;
   reporting_order: ['itt', 'per_protocol'];
@@ -343,11 +344,23 @@ function selectBaselineAndCandidate(
     throw new BoundsInputError(`Baseline arm "${baseline}" not found in arms [${armNames.join(', ')}].`);
   }
 
-  if (opts.pilot || armNames.length === 1) {
+  const explicitCandidate = opts.candidateArm ?? input.candidate_arm ?? null;
+  if (opts.pilot) {
+    if (explicitCandidate && !armNames.includes(explicitCandidate)) {
+      throw new BoundsInputError(`Candidate arm "${explicitCandidate}" not found in arms [${armNames.join(', ')}].`);
+    }
+    return { baseline, candidate: null };
+  }
+  if (armNames.length === 1) {
+    if (explicitCandidate) {
+      throw new BoundsInputError(
+        `Requested candidate arm "${explicitCandidate}" is missing from results (only baseline "${baseline}" present).`,
+      );
+    }
     return { baseline, candidate: null };
   }
 
-  let candidate = opts.candidateArm ?? input.candidate_arm ?? null;
+  let candidate = explicitCandidate;
   const others = armNames.filter((n) => n !== baseline);
   if (!candidate) {
     if (others.length === 1) {
@@ -489,6 +502,7 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
   }
 
   let verdict: BoundsVerdict;
+  let headroomOk = false;
   let cutAuthorized = false;
   let refusalReason: string | null = null;
 
@@ -502,9 +516,11 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
     refusalReason = `Baseline arm "${baseline}" ITT rate (${(baseItt.rate * 100).toFixed(1)}%) is at or below floor (${(floor * 100).toFixed(1)}%); cut verdict refused.`;
   } else if (!comparison) {
     verdict = 'ABLATION_PILOT_HEADROOM_OK';
-    cutAuthorized = true;
+    headroomOk = true;
+    cutAuthorized = false;
   } else if (!comparison.clears_mdd || !comparison.ci_excludes_zero) {
     verdict = 'ABLATION_INCONCLUSIVE';
+    headroomOk = true;
     const parts: string[] = [];
     if (!comparison.clears_mdd) {
       parts.push(`|ITT delta| (${(Math.abs(comparison.itt_delta) * 100).toFixed(1)}pp) < MDD (${(mdd * 100).toFixed(1)}pp)`);
@@ -517,11 +533,13 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
     refusalReason = `Noise-band tie (${parts.join('; ')}); cut verdict refused.`;
   } else {
     verdict = 'ABLATION_BOUNDS_OK';
+    headroomOk = true;
     cutAuthorized = true;
   }
 
   return {
     verdict,
+    headroom_ok: headroomOk,
     cut_authorized: cutAuthorized,
     refusal_reason: refusalReason,
     reporting_order: ['itt', 'per_protocol'],

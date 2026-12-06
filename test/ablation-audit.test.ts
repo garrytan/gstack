@@ -390,14 +390,14 @@ describe('ablation-audit: blind-pack (stripping, deterministic seed, verbosity t
       'On branch feat/full-prose-arm',
       'Notes from Condition A (full-prose) at 2026-12-06T18:41:33Z in /work/worktrees/arm-a/src/calc.ts',
       'diff --git a/AGENTS.md b/AGENTS.md',
-      'index 1111111..2222222 100644',
+      'index a1b2c3d..e4f5a6b 100644',
       '--- a/AGENTS.md',
       '+++ b/AGENTS.md',
       '@@ -1 +1 @@',
       '-old rule',
       '+new rule for full-prose',
       'diff --git a/src/calc.ts b/src/calc.ts',
-      'index 3333333..4444444 100644',
+      'index b2c3d4e..f5a6b7c 100644',
       '--- a/src/calc.ts\t2026-12-06 18:41:33.000000000 +0000',
       '+++ b/src/calc.ts\t2026-12-06 18:42:00.000000000 +0000',
       '@@ -1,2 +1,4 @@',
@@ -414,7 +414,7 @@ describe('ablation-audit: blind-pack (stripping, deterministic seed, verbosity t
       'Date:   Sun Dec 6 18:45:00 2026 -0800',
       'Notes from Condition B (minimal-prose) at 2026-12-06T18:45:00Z in /work/worktrees/arm-b/src/calc.ts',
       'diff --git a/src/calc.ts b/src/calc.ts',
-      'index 5555555..6666666 100644',
+      'index c3d4e5f..a6b7c8d 100644',
       '--- a/src/calc.ts',
       '+++ b/src/calc.ts',
       '@@ -1,2 +1,3 @@',
@@ -701,7 +701,8 @@ describe('ablation-audit: check-bounds (ITT before PP, ceiling/floor/inconclusiv
       { pilot: true },
     );
     expect(pilotOk.verdict).toBe('ABLATION_PILOT_HEADROOM_OK');
-    expect(pilotOk.cut_authorized).toBe(true);
+    expect(pilotOk.headroom_ok).toBe(true);
+    expect(pilotOk.cut_authorized).toBe(false);
     expect(pilotOk.itt.arms.C.rate).toBe(0.5);
 
     const pilotCeiling = checkBounds(
@@ -917,5 +918,211 @@ describe('ablation-audit: zero-dependency --no-install isolated CLI smoke & exit
     );
     expect(codeShape).toBe(EXIT.UNKNOWN_SHAPE);
     expect(stderr2).toContain('UNKNOWN_TRANSCRIPT_SHAPE');
+  });
+});
+
+describe('ablation-audit: review-hardened regression suite', () => {
+  test('blind-pack keeps dot task ids strictly inside outDir, strips email From: patches, and stages atomically', () => {
+    const tmp = makeTmp('ablation-reg-blind-');
+    const a = path.join(tmp, 'a.patch');
+    const b = path.join(tmp, 'b.patch');
+    fs.writeFileSync(a, 'From: Taylor Reed <taylor@example.com>\nMessage-Id: <abc@example.com>\n+ok a\n');
+    fs.writeFileSync(b, 'From: Morgan Lee <morgan@example.com>\n+ok b\n');
+    const outDir = path.join(tmp, 'packets');
+    const keyOut = path.join(tmp, 'key.json');
+
+    const dotReport = buildBlindPackets({
+      pairs: [
+        { task_id: '..', arm_a: { label: 'A', path: a }, arm_b: { label: 'B', path: b } },
+        { task_id: '.', arm_a: { label: 'A', path: a }, arm_b: { label: 'B', path: b } },
+      ],
+      outDir,
+      keyOut,
+      seed: 'dot-seed',
+    });
+    expect(dotReport.verdict).toBe('BLIND_PACK_CLEAN');
+    for (const pair of dotReport.pairs) {
+      expect(path.dirname(pair.arm_x_file)).not.toBe(path.resolve(outDir));
+      expect(path.relative(outDir, pair.arm_x_file).startsWith('..')).toBe(false);
+      const txt = fs.readFileSync(pair.arm_x_file, 'utf8');
+      expect(txt).not.toContain('taylor@example.com');
+      expect(txt).not.toContain('morgan@example.com');
+      expect(txt).toContain('From: [REDACTED_AUTHOR]');
+    }
+
+    const authorHits = scanBlindPacketLeaks('p1', 'Arm X', 'From: Taylor Reed <taylor@example.com>\n', {
+      labels: ['A', 'B'],
+      branches: [],
+      paths: [],
+      terms: [],
+      conditionFiles: [],
+    });
+    expect(authorHits.some((h) => h.kind === 'AUTHOR_LEAK')).toBe(true);
+
+    const priorManifest = fs.readFileSync(dotReport.manifest_path, 'utf8');
+    const priorKey = fs.readFileSync(keyOut, 'utf8');
+    expect(() =>
+      buildBlindPackets({
+        pairs: [
+          { task_id: '..', arm_a: { label: 'A', path: a }, arm_b: { label: 'B', path: b } },
+          { task_id: 'missing', arm_a: { label: 'A', path: path.join(tmp, 'nope.patch') }, arm_b: { label: 'B', path: b } },
+        ],
+        outDir,
+        keyOut,
+        seed: 'new-seed',
+      }),
+    ).toThrow();
+    expect(fs.readFileSync(dotReport.manifest_path, 'utf8')).toBe(priorManifest);
+    expect(fs.readFileSync(keyOut, 'utf8')).toBe(priorKey);
+  });
+
+  test('transcripts: native Read with "cannot open" prose succeeds, unanswered Read ignored, sed -n/rg -n parsed, opens != sessions_opened', () => {
+    const tmp = makeTmp('ablation-reg-tr1-');
+    const ws = path.join(tmp, 'repo');
+    const logs = path.join(tmp, 'logs');
+    writeFiles(ws, { 'AGENTS.md': '# AGENTS\nNote: native Bun cannot open /dev/null on Windows.\n', 'CLAUDE.md': '# CLAUDE\n' });
+    writeFiles(logs, {
+      'session.jsonl': jsonl([
+        { type: 'user', cwd: ws, message: { role: 'user', content: 'inspect docs' } },
+        {
+          type: 'assistant',
+          cwd: ws,
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: path.join(ws, 'AGENTS.md') } },
+              { type: 'tool_use', id: 'r2', name: 'Read', input: { file_path: path.join(ws, 'AGENTS.md') } },
+              { type: 'tool_use', id: 'r3', name: 'Read', input: { file_path: path.join(ws, 'CLAUDE.md') } },
+              { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: "sed -n '1,10p' AGENTS.md && rg -n 'CLAUDE' CLAUDE.md" } },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          cwd: ws,
+          message: {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: 'r1', content: 'Note: native Bun cannot open /dev/null', is_error: false },
+              { type: 'tool_result', tool_use_id: 'r2', content: 'second read content', is_error: false },
+              { type: 'tool_result', tool_use_id: 'b1', content: '1:# CLAUDE', is_error: false },
+            ],
+          },
+        },
+      ]),
+    });
+
+    const report = auditTranscripts({ inputs: [], dir: logs, workspace: ws, allowedRoot: logs });
+    expect(report.verdict).toBe('ABLATION_TRANSCRIPTS_CLEAN');
+    const agents = report.files.find((f) => f.file === 'AGENTS.md');
+    const claude = report.files.find((f) => f.file === 'CLAUDE.md');
+    expect(agents?.opens).toBe(3);
+    expect(agents?.sessions_opened).toBe(1);
+    expect(claude?.opens).toBe(1);
+    expect(claude?.sessions_opened).toBe(1);
+  });
+
+  test('transcripts: skips subagents/ dir, rejects sidechain-only & malformed JSONL, catches stripped harness injection, resolves allow-worktree & Codex workdir', () => {
+    const tmp = makeTmp('ablation-reg-tr2-');
+    const ws = path.join(tmp, 'main-ws');
+    const wt = path.join(tmp, 'arm-wt');
+    const logs = path.join(tmp, 'logs');
+    writeFiles(ws, { 'AGENTS.md': '# main\n' });
+    writeFiles(wt, { 'AGENTS.md': '# wt\n', 'CLAUDE.md': '# wt claude\n' });
+
+    writeFiles(logs, {
+      'primary.jsonl': jsonl([
+        { type: 'session_meta', payload: { id: 'codex-wt', cwd: wt } },
+        {
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'check files' }] },
+        },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'c1',
+            name: 'exec_command',
+            arguments: JSON.stringify({ cmd: 'cat CLAUDE.md', workdir: wt }),
+          },
+        },
+        {
+          type: 'response_item',
+          payload: { type: 'function_call_output', call_id: 'c1', output: '# wt claude\nProcess exited with code 0' },
+        },
+      ]),
+      'subagents/agent-1.jsonl': jsonl([
+        { type: 'user', cwd: wt, isSidechain: true, message: { role: 'user', content: 'child' } },
+      ]),
+    });
+
+    const wtReport = auditTranscripts({
+      inputs: [],
+      dir: logs,
+      workspace: ws,
+      allowedRoot: logs,
+      allowWorktrees: [wt],
+    });
+    expect(wtReport.verdict).toBe('ABLATION_TRANSCRIPTS_CLEAN');
+    expect(wtReport.itt.assigned_runs).toBe(1);
+    expect(wtReport.leaks).toEqual([]);
+    expect(wtReport.files.find((f) => f.file === 'CLAUDE.md')?.opens).toBe(1);
+
+    expect(() => parseSessionTranscript(fs.readFileSync(path.join(logs, 'subagents/agent-1.jsonl'), 'utf8'))).toThrow(
+      UnknownTranscriptShapeError,
+    );
+
+    expect(() =>
+      parseSessionTranscript('{"type":"user","message":{"role":"user","content":"ok"}}\n{"truncated":'),
+    ).toThrow(UnknownTranscriptShapeError);
+
+    const injectedLog = path.join(logs, 'injected-stripped.jsonl');
+    fs.writeFileSync(
+      injectedLog,
+      jsonl([
+        { type: 'session_meta', payload: { id: 'codex-inj', cwd: ws } },
+        {
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '# AGENTS.md instructions for repo\nsecret' }] },
+        },
+      ]),
+    );
+    const injReport = auditTranscripts({
+      inputs: [injectedLog],
+      workspace: ws,
+      allowedRoot: logs,
+      strippedFiles: ['AGENTS.md'],
+    });
+    expect(injReport.verdict).toBe('ABLATION_CONTAMINATION_DETECTED');
+    expect(injReport.leaks.some((l) => l.kind === 'STRIPPED_CONDITION_FILE_READ' && l.tool === 'harness-context')).toBe(true);
+
+    expect(() => auditTranscripts({ inputs: [], dir: injectedLog, allowedRoot: logs })).toThrow(WorkspaceContainmentError);
+    const emptyDir = path.join(tmp, 'empty-logs');
+    fs.mkdirSync(emptyDir, { recursive: true });
+    expect(() => auditTranscripts({ inputs: [], dir: emptyDir, allowedRoot: emptyDir })).toThrow(WorkspaceContainmentError);
+  });
+
+  test('check-bounds: rejects missing explicit candidate and parses single-record JSONL', async () => {
+    expect(() =>
+      checkBounds({
+        baseline_arm: 'C',
+        candidate_arm: 'A',
+        arms: { C: { assigned: 10, passed: 5 } },
+      }),
+    ).toThrow(/missing from results/i);
+
+    const tmp = makeTmp('ablation-reg-bounds-');
+    const oneLine = path.join(tmp, 'single.jsonl');
+    fs.writeFileSync(oneLine, JSON.stringify({ arm: 'C', score: 10, max_score: 20 }) + '\n');
+    let stdout = '';
+    const code = await ablationAuditMain(['check-bounds', '--input', oneLine, '--pilot', '--json'], {
+      stdout: (s) => { stdout += s; },
+      stderr: () => {},
+    });
+    expect(code).toBe(EXIT.OK);
+    const parsed = JSON.parse(stdout);
+    expect(parsed.verdict).toBe('ABLATION_PILOT_HEADROOM_OK');
+    expect(parsed.headroom_ok).toBe(true);
+    expect(parsed.cut_authorized).toBe(false);
   });
 });

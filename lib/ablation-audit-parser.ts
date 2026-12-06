@@ -7,6 +7,55 @@
 import * as path from 'node:path';
 
 export type TranscriptFormat = 'claude' | 'codex';
+export type InstructionTier = 'always-on' | 'scoped' | 'on-demand' | 'reference-doc';
+
+const ALWAYS_ON_BASENAMES = new Set([
+  'agents.md',
+  'claude.md',
+  'gemini.md',
+  'codex.md',
+  '.cursorrules',
+  '.windsurfrules',
+  '.clinerules',
+  'copilot-instructions.md',
+]);
+
+export function classifyInstructionTier(relPath: string, fileContent?: string): InstructionTier | null {
+  const norm = normalizePosix(relPath);
+  const lower = norm.toLowerCase();
+  const base = path.posix.basename(lower);
+  if (
+    base === 'skill.md'
+    || base === 'skill.md.tmpl'
+    || /(?:^|\/)(?:\.claude|\.codex|\.agents)\/skills\//.test(lower)
+    || /(?:^|\/)skills\/[^/]+\/skill\.md$/.test(lower)
+  ) {
+    return 'on-demand';
+  }
+  if (lower === '.github/copilot-instructions.md' || (!lower.includes('/') && ALWAYS_ON_BASENAMES.has(base))) {
+    return 'always-on';
+  }
+  if (lower.startsWith('.cursor/rules/') && (base.endsWith('.mdc') || base.endsWith('.md'))) {
+    if (fileContent && /^alwaysApply:\s*true\b/m.test(fileContent)) return 'always-on';
+    return 'scoped';
+  }
+  if (
+    ALWAYS_ON_BASENAMES.has(base)
+    || lower.startsWith('.claude/rules/')
+    || lower.startsWith('.github/instructions/')
+    || ((lower.startsWith('.claude/') || lower.startsWith('.codex/') || lower.startsWith('.agents/'))
+      && (base.endsWith('.md') || base.endsWith('.mdc') || base.endsWith('.txt')))
+  ) {
+    return 'scoped';
+  }
+  if (
+    (lower.startsWith('docs/adr/') || lower.startsWith('docs/architecture/'))
+    && (base.endsWith('.md') || base.endsWith('.mdx') || base.endsWith('.txt'))
+  ) {
+    return 'reference-doc';
+  }
+  return null;
+}
 
 export class UnknownTranscriptShapeError extends Error {
   readonly code = 'UNKNOWN_TRANSCRIPT_SHAPE';
@@ -21,7 +70,9 @@ export interface ParsedToolCall {
   line: number;
   name: string;
   input: Record<string, unknown>;
+  workdir?: string;
   output: string;
+  hasResult: boolean;
   isError: boolean;
 }
 
@@ -32,6 +83,7 @@ export interface ParsedTranscript {
   subagent: boolean;
   toolCalls: ParsedToolCall[];
   passiveFiles: string[];
+  injectedPassiveFiles: string[];
   injectedSkills: string[];
   slashSkills: string[];
 }
@@ -78,33 +130,33 @@ export function isCodexRolloutText(text: string): boolean {
   for (const raw of text.split('\n')) {
     if (!raw.trim()) continue;
     let rec: unknown;
-    try {
-      rec = JSON.parse(raw);
-    } catch {
-      continue;
-    }
+    try { rec = JSON.parse(raw); } catch { return false; }
     return isObject(rec) && rec.type === 'session_meta' && isObject(rec.payload);
   }
   return false;
 }
 
-function extractPassiveMentions(text: string): string[] {
-  const hits: string[] = [];
-  const patterns = [
-    /#\s+AGENTS\.md\s+instructions\s+for\s+([^\n]+)/gi,
-    /Contents\s+of\s+([^\s()]+(?:AGENTS|CLAUDE|GEMINI|CODEX|SKILL)\.md)\b/gi,
-    /\b((?:\.cursor\/rules\/[^\s'"<>]+\.mdc|\.github\/copilot-instructions\.md|\.cursorrules|AGENTS\.md|CLAUDE\.md|GEMINI\.md))\b/gi,
-  ];
-  for (const re of patterns) {
-    for (const m of text.matchAll(re)) {
-      if (m[0].toLowerCase().startsWith('# agents.md instructions')) {
-        hits.push('AGENTS.md');
-      } else if (m[1]) {
-        hits.push(normalizePosix(m[1].trim()));
-      }
+function extractPassiveInfo(text: string): { mentioned: string[]; injected: string[] } {
+  const mentioned: string[] = [];
+  const injected: string[] = [];
+  for (const m of text.matchAll(/#\s+AGENTS\.md\s+instructions\s+for\s+([^\n]+)/gi)) {
+    if (m[0]) {
+      mentioned.push('AGENTS.md');
+      injected.push('AGENTS.md');
     }
   }
-  return hits;
+  for (const m of text.matchAll(/Contents\s+of\s+([^\s()]+(?:AGENTS|CLAUDE|GEMINI|CODEX|SKILL)\.md)\b/gi)) {
+    if (m[1]) {
+      const f = normalizePosix(m[1].trim());
+      mentioned.push(f);
+      injected.push(f);
+    }
+  }
+  const mentionRe = /\b((?:\.cursor\/rules\/[^\s'"<>]+\.mdc|\.github\/copilot-instructions\.md|\.cursorrules|AGENTS\.md|CLAUDE\.md|GEMINI\.md))\b/gi;
+  for (const m of text.matchAll(mentionRe)) {
+    if (m[1]) mentioned.push(normalizePosix(m[1].trim()));
+  }
+  return { mentioned, injected };
 }
 
 function parseCodexCallInput(payload: Record<string, unknown>, line: number): Record<string, unknown> {
@@ -129,22 +181,21 @@ function parseCodexCallInput(payload: Record<string, unknown>, line: number): Re
 
 function parseCodexTranscript(text: string): ParsedTranscript {
   const records: Array<{ line: number; type: string; payload: Record<string, unknown> }> = [];
-  let nonEmpty = 0;
-  let validObjects = 0;
   for (const [idx, raw] of text.split('\n').entries()) {
     if (!raw.trim()) continue;
-    nonEmpty++;
     let rec: unknown;
-    try { rec = JSON.parse(raw); } catch { continue; }
-    if (!isObject(rec) || typeof rec.type !== 'string') continue;
-    validObjects++;
+    try {
+      rec = JSON.parse(raw);
+    } catch {
+      throw new UnknownTranscriptShapeError(`line ${idx + 1}: malformed JSONL record`);
+    }
+    if (!isObject(rec) || typeof rec.type !== 'string') {
+      throw new UnknownTranscriptShapeError(`line ${idx + 1}: Codex rollout record must be an object with string "type"`);
+    }
     if ((rec.type === 'session_meta' || rec.type === 'response_item') && !isObject(rec.payload)) {
       throw new UnknownTranscriptShapeError(`line ${idx + 1}: ${rec.type} record missing payload object`);
     }
     if (isObject(rec.payload)) records.push({ line: idx + 1, type: rec.type, payload: rec.payload });
-  }
-  if (nonEmpty > 0 && validObjects === 0) {
-    throw new UnknownTranscriptShapeError('Codex rollout contains no valid JSON object lines');
   }
 
   const outputs = new Map<string, string>();
@@ -165,6 +216,7 @@ function parseCodexTranscript(text: string): ParsedTranscript {
   const cwds = new Set<string>();
   const toolCalls: ParsedToolCall[] = [];
   const passiveFiles = new Set<string>();
+  const injectedPassiveFiles = new Set<string>();
   const injectedSkills = new Set<string>();
 
   for (const { line, type, payload } of records) {
@@ -188,22 +240,28 @@ function parseCodexTranscript(text: string): ParsedTranscript {
           if (m[2]) injectedSkills.add(normalizePosix(m[2].trim()));
         }
         if (CODEX_META_RE.test(body)) {
-          for (const f of extractPassiveMentions(body)) passiveFiles.add(f);
+          const info = extractPassiveInfo(body);
+          for (const f of info.mentioned) passiveFiles.add(f);
+          for (const f of info.injected) injectedPassiveFiles.add(f);
         }
       }
     } else if ((payload.type === 'function_call' || payload.type === 'custom_tool_call') && typeof payload.name === 'string') {
       const id = String(payload.call_id ?? '');
       const input = parseCodexCallInput(payload, line);
+      const hasResult = outputs.has(id);
       const out = outputs.get(id) ?? '';
       const exitMatch = EXIT_CODE_RE.exec(out);
       const isError = Boolean(exitMatch && exitMatch[1] !== '0');
+      const workdir = typeof input.workdir === 'string' && input.workdir.trim() ? input.workdir.trim() : undefined;
       const shellCmd = SHELL_TOOLS.has(payload.name) ? shellLineFromInput(input) : null;
       toolCalls.push({
         id,
         line,
         name: shellCmd !== null ? 'Bash' : payload.name,
         input: shellCmd !== null ? { command: shellCmd } : input,
+        ...(workdir ? { workdir } : {}),
         output: out,
+        hasResult,
         isError,
       });
     }
@@ -218,6 +276,7 @@ function parseCodexTranscript(text: string): ParsedTranscript {
     subagent,
     toolCalls,
     passiveFiles: [...passiveFiles],
+    injectedPassiveFiles: [...injectedPassiveFiles],
     injectedSkills: [...injectedSkills],
     slashSkills: [],
   };
@@ -226,21 +285,31 @@ function parseCodexTranscript(text: string): ParsedTranscript {
 function parseClaudeTranscript(text: string, includeSidechain: boolean): ParsedTranscript {
   let sessionId: string | null = null;
   let nonEmpty = 0;
-  let validObjects = 0;
   let messages = 0;
+  let skippedSidechain = 0;
   const cwds = new Set<string>();
   const pendingCalls: Array<{ id: string; line: number; name: string; input: Record<string, unknown> }> = [];
   const results = new Map<string, { text: string; isError: boolean }>();
   const passiveFiles = new Set<string>();
+  const injectedPassiveFiles = new Set<string>();
   const slashSkills = new Set<string>();
 
   for (const [idx, raw] of text.split('\n').entries()) {
     if (!raw.trim()) continue;
     nonEmpty++;
     let rec: unknown;
-    try { rec = JSON.parse(raw); } catch { continue; }
-    if (!isObject(rec)) continue;
-    validObjects++;
+    try {
+      rec = JSON.parse(raw);
+    } catch {
+      throw new UnknownTranscriptShapeError(`line ${idx + 1}: malformed JSONL record`);
+    }
+    if (!isObject(rec)) {
+      throw new UnknownTranscriptShapeError(`line ${idx + 1}: transcript line must be a JSON object`);
+    }
+    if (rec.isSidechain === true && !includeSidechain) {
+      if (rec.type === 'user' || rec.type === 'assistant') skippedSidechain++;
+      continue;
+    }
     if (typeof rec.cwd === 'string' && rec.cwd.trim()) cwds.add(rec.cwd.trim());
     if (typeof rec.sessionId === 'string') sessionId = rec.sessionId;
     if (rec.type !== 'user' && rec.type !== 'assistant') continue;
@@ -253,7 +322,6 @@ function parseClaudeTranscript(text: string, includeSidechain: boolean): ParsedT
       throw new UnknownTranscriptShapeError(`line ${line}: message content is neither string nor block array`);
     }
     messages++;
-    if (rec.isSidechain === true && !includeSidechain) continue;
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
     for (const block of blocks) {
       if (!isObject(block)) continue;
@@ -274,18 +342,23 @@ function parseClaudeTranscript(text: string, includeSidechain: boolean): ParsedT
           if (m[1]) slashSkills.add(m[1].trim().toLowerCase());
         }
         if (rec.isMeta === true || CLAUDE_META_RE.test(block.text)) {
-          for (const f of extractPassiveMentions(block.text)) passiveFiles.add(f);
+          const info = extractPassiveInfo(block.text);
+          for (const f of info.mentioned) passiveFiles.add(f);
+          for (const f of info.injected) injectedPassiveFiles.add(f);
         }
       }
     }
   }
   if (nonEmpty === 0) throw new UnknownTranscriptShapeError('Transcript file is empty');
-  if (validObjects === 0) throw new UnknownTranscriptShapeError('Transcript contains no valid JSON object lines');
+  if (messages === 0 && skippedSidechain > 0) {
+    throw new UnknownTranscriptShapeError('Transcript contains only sidechain/subagent records');
+  }
   if (messages === 0) throw new UnknownTranscriptShapeError('Transcript contains no user or assistant message records');
 
   const toolCalls: ParsedToolCall[] = pendingCalls.map((c) => {
+    const hasResult = results.has(c.id);
     const res = results.get(c.id);
-    return { ...c, output: res?.text ?? '', isError: res?.isError ?? false };
+    return { ...c, output: res?.text ?? '', hasResult, isError: res?.isError ?? false };
   });
   return {
     format: 'claude',
@@ -294,6 +367,7 @@ function parseClaudeTranscript(text: string, includeSidechain: boolean): ParsedT
     subagent: false,
     toolCalls,
     passiveFiles: [...passiveFiles],
+    injectedPassiveFiles: [...injectedPassiveFiles],
     injectedSkills: [],
     slashSkills: [...slashSkills],
   };
@@ -353,6 +427,26 @@ export function tokenizeCommand(cmd: string): string[] {
   return raw.map(unquoteToken);
 }
 
+function optionTakesValue(prog: string, flag: string): { takesArg: boolean; suppliesPattern: boolean } {
+  if (prog === 'head' || prog === 'tail') {
+    return { takesArg: /^-(?:[nc]|-lines|-bytes)$/.test(flag), suppliesPattern: false };
+  }
+  if (prog === 'sed') {
+    const isExpr = /^-(?:[ef]|-expression|-file)$/.test(flag);
+    return { takesArg: isExpr, suppliesPattern: isExpr };
+  }
+  if (prog === 'awk') {
+    const isProgFile = flag === '-f' || flag === '--file';
+    return { takesArg: isProgFile || flag === '-v' || flag === '-F', suppliesPattern: isProgFile };
+  }
+  if (prog === 'grep' || prog === 'rg') {
+    const isPat = /^-(?:[ef]|-regexp|-file)$/.test(flag);
+    const takesVal = isPat || /^-(?:[mABCg]|-max-count|-glob|-type|-t)$/.test(flag);
+    return { takesArg: takesVal, suppliesPattern: isPat };
+  }
+  return { takesArg: false, suppliesPattern: false };
+}
+
 export function extractShellReadTargets(command: string): Array<{ file: string; isLastSingle: boolean }> {
   const cmds = splitShellCommands(command).map((c) => c.trim()).filter(Boolean);
   const targets: Array<{ file: string; isLastSingle: boolean }> = [];
@@ -371,14 +465,13 @@ export function extractShellReadTargets(command: string): Array<{ file: string; 
         if (/^\d*[<>]+&?$/.test(w)) skipNextArg = true;
         continue;
       }
-      if (/^-(?:[efnmABCg]|-expression|-file|-regexp|-max-count|-glob)$/.test(w)) {
-        if (w === '-e' || w === '-f' || w === '--expression' || w === '--file' || w === '--regexp') {
-          expectPattern = false;
-        }
-        skipNextArg = true;
+      if (w.startsWith('-')) {
+        const opt = optionTakesValue(prog, w);
+        if (opt.suppliesPattern) expectPattern = false;
+        if (opt.takesArg) skipNextArg = true;
         continue;
       }
-      if (w.startsWith('-') || /^\+?\d+$/.test(w)) continue;
+      if (/^\+?\d+$/.test(w)) continue;
       if (expectPattern) { expectPattern = false; continue; }
       cmdFiles.push(w);
     }

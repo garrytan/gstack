@@ -46,7 +46,7 @@ export interface BlindPackOptions {
 export interface BlindLeakHit {
   task_id: string;
   blind_arm: 'Arm X' | 'Arm Y';
-  kind: 'SHA_LEAK' | 'GIT_INDEX_SHA_LEAK' | 'BRANCH_LEAK' | 'TIMESTAMP_LEAK' | 'LABEL_LEAK' | 'CONDITION_DIFF_LEAK';
+  kind: 'SHA_LEAK' | 'GIT_INDEX_SHA_LEAK' | 'AUTHOR_LEAK' | 'BRANCH_LEAK' | 'TIMESTAMP_LEAK' | 'LABEL_LEAK' | 'CONDITION_DIFF_LEAK';
   line: number;
   snippet: string;
 }
@@ -233,7 +233,8 @@ export function stripBlindingIdentifiers(raw: string, cfg: StripIdentifiersConfi
   text = replaceAll(text, /^From [0-9a-f]{40}.*$/gim, 'From [REDACTED_SHA]');
   text = replaceAll(text, /^Merge:\s+[0-9a-f]{7,40}(?:\s+[0-9a-f]{7,40})+$/gim, 'Merge: [REDACTED_SHA]');
   text = replaceAll(text, /^index [0-9a-f]{7,40}\.\.[0-9a-f]{7,40}(\s+\d+)?$/gim, 'index [REDACTED_SHA]..[REDACTED_SHA]$1');
-  text = replaceAll(text, /^(Author|Commit|Signed-off-by|Co-authored-by):\s+.*$/gim, '$1: [REDACTED_AUTHOR]');
+  text = replaceAll(text, /^(From|Author|Commit|Reply-To|Signed-off-by|Co-authored-by|Reviewed-by|Acked-by|Tested-by):\s+.*$/gim, '$1: [REDACTED_AUTHOR]');
+  text = replaceAll(text, /^Message-Id:\s+.*$/gim, 'Message-Id: [REDACTED_ID]');
   text = replaceAll(text, /^(Date|AuthorDate|CommitDate):\s+.*$/gim, '$1: [REDACTED_TIMESTAMP]');
   text = replaceAll(text, /^(---|\+\+\+)\s+([^\t\n]+)\t\d{4}-\d{2}-\d{2}[^\n]*$/gm, '$1 $2');
   text = replaceAll(text, /^On branch\s+[^\n]+$/gim, 'On branch [REDACTED_BRANCH]');
@@ -337,6 +338,9 @@ export function scanBlindPacketLeaks(
     if (/^index [0-9a-f]{7,40}\.\.[0-9a-f]{7,40}/i.test(line)) {
       hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'GIT_INDEX_SHA_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
     }
+    if (/^(?:From|Author|Commit|Reply-To):\s+/i.test(line) && !line.includes('[REDACTED_AUTHOR]')) {
+      hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'AUTHOR_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
+    }
     if (
       /refs\/(?:heads|remotes)\//i.test(line)
       || (/^On branch\s+/i.test(line) && !line.includes('[REDACTED_BRANCH]'))
@@ -375,8 +379,117 @@ function safePacketExt(filePath: string): string {
 }
 
 function safeTaskSlug(taskId: string, fallbackIndex: number): string {
-  const slug = taskId.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
-  return slug || `task-${String(fallbackIndex + 1).padStart(2, '0')}`;
+  const slug = taskId.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '');
+  if (!slug || slug === '.' || slug === '..') {
+    return `task-${String(fallbackIndex + 1).padStart(2, '0')}`;
+  }
+  return slug;
+}
+
+interface StagedBlindPair {
+  write: { taskDir: string; armXFile: string; armYFile: string; armXText: string; armYText: string };
+  manifestLine: string;
+  result: BlindPairResult;
+  keyEntry: UnblindKeyEntry;
+}
+
+function stageBlindPair(
+  pair: BlindPairInput,
+  idx: number,
+  outDirResolved: string,
+  seed: string,
+  warnRatio: number,
+  opts: BlindPackOptions,
+  seenSlugs: Set<string>,
+): StagedBlindPair {
+  if (!pair || typeof pair.task_id !== 'string' || !pair.task_id.trim()) {
+    throw new BlindPackConfigError(`Pair #${idx + 1} is missing a non-empty "task_id".`);
+  }
+  if (!pair.arm_a?.path || !pair.arm_b?.path || !pair.arm_a?.label || !pair.arm_b?.label) {
+    throw new BlindPackConfigError(`Pair "${pair.task_id}" must provide label and path for both arm_a and arm_b.`);
+  }
+  const slug = safeTaskSlug(pair.task_id, idx);
+  if (seenSlugs.has(slug)) {
+    throw new BlindPackConfigError(`Duplicate blind-pack task slug "${slug}" for task "${pair.task_id}".`);
+  }
+  seenSlugs.add(slug);
+
+  const taskDir = path.resolve(outDirResolved, slug);
+  if (!isPathWithin(taskDir, outDirResolved) || taskDir === outDirResolved) {
+    throw new BlindPackConfigError(`Resolved packet directory for task "${pair.task_id}" escapes output directory.`);
+  }
+
+  const rawA = fs.readFileSync(path.resolve(pair.arm_a.path), 'utf8');
+  const rawB = fs.readFileSync(path.resolve(pair.arm_b.path), 'utf8');
+  const stripCfg: StripIdentifiersConfig = {
+    labels: [pair.arm_a.label, pair.arm_b.label],
+    branches: opts.stripBranches ?? [],
+    paths: opts.stripPaths ?? [],
+    terms: opts.stripTerms ?? [],
+    conditionFiles: opts.stripConditionFiles ?? [],
+  };
+  const strippedA = stripBlindingIdentifiers(rawA, stripCfg);
+  const strippedB = stripBlindingIdentifiers(rawB, stripCfg);
+  const swap = deterministicShouldSwap(seed, pair.task_id);
+
+  const armX = swap
+    ? { label: pair.arm_b.label, raw: rawB, text: strippedB.text, ext: safePacketExt(pair.arm_b.path) }
+    : { label: pair.arm_a.label, raw: rawA, text: strippedA.text, ext: safePacketExt(pair.arm_a.path) };
+  const armY = swap
+    ? { label: pair.arm_a.label, raw: rawA, text: strippedA.text, ext: safePacketExt(pair.arm_a.path) }
+    : { label: pair.arm_b.label, raw: rawB, text: strippedB.text, ext: safePacketExt(pair.arm_b.path) };
+
+  const ext = armX.ext === armY.ext ? armX.ext : '.txt';
+  const armXFile = path.join(taskDir, `arm-x${ext}`);
+  const armYFile = path.join(taskDir, `arm-y${ext}`);
+  const verbosity = computeVerbosityTelemetry(armX.text, armY.text, warnRatio);
+  const leaks = [
+    ...scanBlindPacketLeaks(pair.task_id, 'Arm X', armX.text, stripCfg),
+    ...scanBlindPacketLeaks(pair.task_id, 'Arm Y', armY.text, stripCfg),
+  ];
+
+  const relX = normalizePosix(path.relative(outDirResolved, armXFile));
+  const relY = normalizePosix(path.relative(outDirResolved, armYFile));
+  const orderSwapPairs: [['Arm X', 'Arm Y'], ['Arm Y', 'Arm X']] = [['Arm X', 'Arm Y'], ['Arm Y', 'Arm X']];
+
+  return {
+    write: { taskDir, armXFile, armYFile, armXText: armX.text, armYText: armY.text },
+    manifestLine: JSON.stringify({
+      task_id: pair.task_id,
+      arm_x_file: relX,
+      arm_y_file: relY,
+      order_swap_pairs: orderSwapPairs,
+      verbosity,
+      residual_leaks_count: leaks.length,
+    }),
+    result: {
+      task_id: pair.task_id,
+      arm_x_file: armXFile,
+      arm_y_file: armYFile,
+      order_swap_pairs: orderSwapPairs,
+      verbosity,
+      redactions_applied: strippedA.redactions + strippedB.redactions,
+      residual_leaks: leaks,
+    },
+    keyEntry: {
+      task_id: pair.task_id,
+      arm_x_label: armX.label,
+      arm_y_label: armY.label,
+      arm_x_source_sha256: crypto.createHash('sha256').update(armX.raw).digest('hex'),
+      arm_y_source_sha256: crypto.createHash('sha256').update(armY.raw).digest('hex'),
+      arm_x_bytes: verbosity.arm_x.bytes,
+      arm_y_bytes: verbosity.arm_y.bytes,
+      longer_label: verbosity.longer_blind_arm === 'Arm X'
+        ? armX.label
+        : (verbosity.longer_blind_arm === 'Arm Y' ? armY.label : 'tie'),
+    },
+  };
+}
+
+function writeAtomic(filePath: string, content: string): void {
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  fs.renameSync(tmp, filePath);
 }
 
 export function buildBlindPackets(opts: BlindPackOptions): BlindPackReport {
@@ -395,115 +508,32 @@ export function buildBlindPackets(opts: BlindPackOptions): BlindPackReport {
 
   const seed = opts.seed && opts.seed.trim() ? opts.seed.trim() : crypto.randomBytes(16).toString('hex');
   const warnRatio = opts.verbosityWarnRatio ?? DEFAULT_VERBOSITY_WARN_RATIO;
+  const seenSlugs = new Set<string>();
+  const staged = opts.pairs.map((pair, idx) =>
+    stageBlindPair(pair, idx, outDirResolved, seed, warnRatio, opts, seenSlugs),
+  );
+
   fs.mkdirSync(outDirResolved, { recursive: true });
   fs.mkdirSync(path.dirname(keyOutResolved), { recursive: true });
-
-  const seenSlugs = new Set<string>();
-  opts.pairs.forEach((pair, idx) => {
-    if (!pair || typeof pair.task_id !== 'string' || !pair.task_id.trim()) {
-      throw new BlindPackConfigError(`Pair #${idx + 1} is missing a non-empty "task_id".`);
-    }
-    if (!pair.arm_a?.path || !pair.arm_b?.path || !pair.arm_a?.label || !pair.arm_b?.label) {
-      throw new BlindPackConfigError(`Pair "${pair.task_id}" must provide label and path for both arm_a and arm_b.`);
-    }
-    const slug = safeTaskSlug(pair.task_id, idx);
-    if (seenSlugs.has(slug)) {
-      throw new BlindPackConfigError(`Duplicate blind-pack task slug "${slug}" for task "${pair.task_id}".`);
-    }
-    seenSlugs.add(slug);
-  });
-
-  const pairResults: BlindPairResult[] = [];
-  const keyEntries: UnblindKeyEntry[] = [];
-  const manifestLines: string[] = [];
-
-  opts.pairs.forEach((pair, idx) => {
-    const rawA = fs.readFileSync(path.resolve(pair.arm_a.path), 'utf8');
-    const rawB = fs.readFileSync(path.resolve(pair.arm_b.path), 'utf8');
-    const stripCfg: StripIdentifiersConfig = {
-      labels: [pair.arm_a.label, pair.arm_b.label],
-      branches: opts.stripBranches ?? [],
-      paths: opts.stripPaths ?? [],
-      terms: opts.stripTerms ?? [],
-      conditionFiles: opts.stripConditionFiles ?? [],
-    };
-    const strippedA = stripBlindingIdentifiers(rawA, stripCfg);
-    const strippedB = stripBlindingIdentifiers(rawB, stripCfg);
-    const swap = deterministicShouldSwap(seed, pair.task_id);
-
-    const armX = swap
-      ? { label: pair.arm_b.label, raw: rawB, text: strippedB.text, ext: safePacketExt(pair.arm_b.path) }
-      : { label: pair.arm_a.label, raw: rawA, text: strippedA.text, ext: safePacketExt(pair.arm_a.path) };
-    const armY = swap
-      ? { label: pair.arm_a.label, raw: rawA, text: strippedA.text, ext: safePacketExt(pair.arm_a.path) }
-      : { label: pair.arm_b.label, raw: rawB, text: strippedB.text, ext: safePacketExt(pair.arm_b.path) };
-
-    const slug = safeTaskSlug(pair.task_id, idx);
-    const taskDir = path.join(outDirResolved, slug);
-    fs.mkdirSync(taskDir, { recursive: true });
-    const ext = armX.ext === armY.ext ? armX.ext : '.txt';
-    const armXFile = path.join(taskDir, `arm-x${ext}`);
-    const armYFile = path.join(taskDir, `arm-y${ext}`);
-    fs.writeFileSync(armXFile, armX.text, 'utf8');
-    fs.writeFileSync(armYFile, armY.text, 'utf8');
-
-    const verbosity = computeVerbosityTelemetry(armX.text, armY.text, warnRatio);
-    const leaks = [
-      ...scanBlindPacketLeaks(pair.task_id, 'Arm X', armX.text, stripCfg),
-      ...scanBlindPacketLeaks(pair.task_id, 'Arm Y', armY.text, stripCfg),
-    ];
-
-    const relX = normalizePosix(path.relative(outDirResolved, armXFile));
-    const relY = normalizePosix(path.relative(outDirResolved, armYFile));
-    const orderSwapPairs: [['Arm X', 'Arm Y'], ['Arm Y', 'Arm X']] = [['Arm X', 'Arm Y'], ['Arm Y', 'Arm X']];
-
-    manifestLines.push(JSON.stringify({
-      task_id: pair.task_id,
-      arm_x_file: relX,
-      arm_y_file: relY,
-      order_swap_pairs: orderSwapPairs,
-      verbosity,
-      residual_leaks_count: leaks.length,
-    }));
-
-    pairResults.push({
-      task_id: pair.task_id,
-      arm_x_file: armXFile,
-      arm_y_file: armYFile,
-      order_swap_pairs: orderSwapPairs,
-      verbosity,
-      redactions_applied: strippedA.redactions + strippedB.redactions,
-      residual_leaks: leaks,
-    });
-
-    keyEntries.push({
-      task_id: pair.task_id,
-      arm_x_label: armX.label,
-      arm_y_label: armY.label,
-      arm_x_source_sha256: crypto.createHash('sha256').update(armX.raw).digest('hex'),
-      arm_y_source_sha256: crypto.createHash('sha256').update(armY.raw).digest('hex'),
-      arm_x_bytes: verbosity.arm_x.bytes,
-      arm_y_bytes: verbosity.arm_y.bytes,
-      longer_label: verbosity.longer_blind_arm === 'Arm X'
-        ? armX.label
-        : (verbosity.longer_blind_arm === 'Arm Y' ? armY.label : 'tie'),
-    });
-  });
+  for (const s of staged) {
+    fs.mkdirSync(s.write.taskDir, { recursive: true });
+    fs.writeFileSync(s.write.armXFile, s.write.armXText, 'utf8');
+    fs.writeFileSync(s.write.armYFile, s.write.armYText, 'utf8');
+  }
 
   const manifestPath = path.join(outDirResolved, 'blind-manifest.jsonl');
-  fs.writeFileSync(manifestPath, manifestLines.join('\n') + '\n', 'utf8');
-
+  writeAtomic(manifestPath, staged.map((s) => s.manifestLine).join('\n') + '\n');
   const keyFile: UnblindKeyFile = {
     version: 1,
     seed,
     out_dir: outDirResolved,
-    pairs: keyEntries,
+    pairs: staged.map((s) => s.keyEntry),
   };
-  fs.writeFileSync(keyOutResolved, JSON.stringify(keyFile, null, 2) + '\n', 'utf8');
+  writeAtomic(keyOutResolved, JSON.stringify(keyFile, null, 2) + '\n');
 
+  const pairResults = staged.map((s) => s.result);
   const totalLeaks = pairResults.reduce((sum, p) => sum + p.residual_leaks.length, 0);
   const skewWarnings = pairResults.filter((p) => p.verbosity.verbosity_skew_warning).length;
-
   return {
     verdict: totalLeaks > 0 ? 'BLIND_PACK_LEAK_DETECTED' : 'BLIND_PACK_CLEAN',
     out_dir: outDirResolved,

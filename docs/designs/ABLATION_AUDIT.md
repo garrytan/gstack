@@ -68,7 +68,7 @@ bin/gstack-ablation-audit blind-pack \
 
 Key guarantees:
 - **Deterministic anonymization:** Uses SHA-256 of `<seed>:<task_id>` to assign `Arm X` and `Arm Y`. Keeps `unblind-key.json` strictly outside `--out` (refuses exit `2` if placed inside `--out`).
-- **Comprehensive stripping:** Removes commit SHAs, git index SHAs, author/committer headers, branch names and git refs, condition-revealing directory prefixes, ISO-8601 and RFC-2822 timestamps, arm labels, and optional unified diff sections for condition-setup files.
+- **Comprehensive stripping:** Removes commit SHAs, git index SHAs, author/committer and email-patch (`From:`, `Reply-To:`, `Message-Id:`) headers, branch names and git refs, condition-revealing directory prefixes, ISO-8601 and RFC-2822 timestamps, arm labels, and optional unified diff sections for condition-setup files.
 - **Residual leakage self-scan:** Verifies every anonymized packet after stripping; flags any surviving SHA, branch, timestamp, label, or condition-file diff and exits `1` (`BLIND_PACK_LEAK_DETECTED`).
 - **Verbosity-bias telemetry:** Emits byte count, line count, offline token estimate (`Math.round(bytes / 3.9)`), signed/absolute deltas, byte ratio, `longer_blind_arm`, and `verbosity_skew_warning` (default threshold `1.25x`, configurable via `--verbosity-warn-ratio`).
 - **Order-swap ready:** Writes `blind-manifest.jsonl` inside `--out` with `[["Arm X", "Arm Y"], ["Arm Y", "Arm X"]]` order-swap metadata and zero real arm labels.
@@ -97,7 +97,7 @@ Key guarantees:
 - **ITT strictly before PP:** Both text and JSON outputs present Intention-to-Treat rates (all assigned runs in denominator; dropouts and contaminated runs count as non-pass) before Per-Protocol rates and dropout/exclusion statistics.
 - **Ceiling and floor refusal:** Refuses cut verdicts (`cut_authorized: false`, exit `1`) whenever the baseline ITT rate meets or exceeds `--ceiling` (default `0.75`, `ABLATION_CEILING_SATURATED`) or falls at or below `--floor` (default `0.10`, `ABLATION_FLOOR_COLLAPSED`).
 - **Noise-band tie refusal:** Refuses cut verdicts (`ABLATION_INCONCLUSIVE`, exit `1`) whenever `|ITT delta| < --mdd` (default `0.15`) or the Newcombe-Wilson confidence interval for `candidate - baseline` overlaps zero.
-- **Single-arm pilot mode:** Passing `--pilot` (or a single baseline arm) verifies headroom before scaling to a full multi-arm run (`ABLATION_PILOT_HEADROOM_OK`, exit `0`).
+- **Single-arm pilot mode:** Passing `--pilot` (or a single baseline arm without a requested candidate) verifies headroom (`headroom_ok: true`, `cut_authorized: false`, `ABLATION_PILOT_HEADROOM_OK`, exit `0`) before scaling to a full multi-arm run.
 
 ## Exit Codes
 

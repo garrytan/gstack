@@ -8,32 +8,33 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  classifyInstructionTier,
   extractShellReadTargets,
   normalizePosix,
   parseSessionTranscript,
-  READ_FAILURE_RE,
   shellReadFailed,
   splitShellCommands,
   tokenizeCommand,
   UnknownTranscriptShapeError,
+  type InstructionTier,
   type ParsedToolCall,
   type ParsedTranscript,
   type TranscriptFormat,
 } from './ablation-audit-parser';
 
 export {
+  classifyInstructionTier,
   isCodexRolloutText,
   normalizePosix,
   parseSessionTranscript,
   UnknownTranscriptShapeError,
+  type InstructionTier,
   type ParsedToolCall,
   type ParsedTranscript,
   type TranscriptFormat,
 } from './ablation-audit-parser';
 
 export const TRANSCRIPT_MAX_BYTES = 32 * 1024 * 1024;
-
-export type InstructionTier = 'always-on' | 'scoped' | 'on-demand' | 'reference-doc';
 export type FileObservationStatus = 'opened' | 'passive-only' | 'unobserved';
 export type AblationEligibility = 'observed-active' | 'requires-bounded-ablation' | 'exempt-unobserved-on-demand';
 export type LeakKind =
@@ -138,16 +139,6 @@ export interface AuditTranscriptsOptions {
 }
 
 const GLOB_CHAR_RE = /[*?[\]{}]/;
-const ALWAYS_ON_BASENAMES = new Set([
-  'agents.md',
-  'claude.md',
-  'gemini.md',
-  'codex.md',
-  '.cursorrules',
-  '.windsurfrules',
-  '.clinerules',
-  'copilot-instructions.md',
-]);
 const SKIP_WALK_DIRS = new Set([
   '.git',
   'node_modules',
@@ -200,43 +191,6 @@ function assertNotBroadContainerRoot(dirPath: string): void {
   }
 }
 
-export function classifyInstructionTier(relPath: string, fileContent?: string): InstructionTier | null {
-  const norm = normalizePosix(relPath);
-  const lower = norm.toLowerCase();
-  const base = path.posix.basename(lower);
-  if (
-    base === 'skill.md'
-    || base === 'skill.md.tmpl'
-    || /(?:^|\/)(?:\.claude|\.codex|\.agents)\/skills\//.test(lower)
-    || /(?:^|\/)skills\/[^/]+\/skill\.md$/.test(lower)
-  ) {
-    return 'on-demand';
-  }
-  if (lower === '.github/copilot-instructions.md' || (!lower.includes('/') && ALWAYS_ON_BASENAMES.has(base))) {
-    return 'always-on';
-  }
-  if (lower.startsWith('.cursor/rules/') && (base.endsWith('.mdc') || base.endsWith('.md'))) {
-    if (fileContent && /^alwaysApply:\s*true\b/m.test(fileContent)) return 'always-on';
-    return 'scoped';
-  }
-  if (
-    ALWAYS_ON_BASENAMES.has(base)
-    || lower.startsWith('.claude/rules/')
-    || lower.startsWith('.github/instructions/')
-    || ((lower.startsWith('.claude/') || lower.startsWith('.codex/') || lower.startsWith('.agents/'))
-      && (base.endsWith('.md') || base.endsWith('.mdc') || base.endsWith('.txt')))
-  ) {
-    return 'scoped';
-  }
-  if (
-    (lower.startsWith('docs/adr/') || lower.startsWith('docs/architecture/'))
-    && (base.endsWith('.md') || base.endsWith('.mdx') || base.endsWith('.txt'))
-  ) {
-    return 'reference-doc';
-  }
-  return null;
-}
-
 function discoverWorkspaceInstructionFiles(workspaceDir: string, includeDocs: boolean): Map<string, { tier: InstructionTier; bytes: number }> {
   const found = new Map<string, { tier: InstructionTier; bytes: number }>();
   const rootReal = safeRealpath(workspaceDir);
@@ -277,12 +231,15 @@ function discoverWorkspaceInstructionFiles(workspaceDir: string, includeDocs: bo
 }
 
 function collectTranscriptFilesInDir(dir: string, allowedRootReal: string): string[] {
+  if (!fs.statSync(dir).isDirectory()) {
+    throw new WorkspaceContainmentError(`Transcript directory "${dir}" is not a directory.`);
+  }
   const out: string[] = [];
   const walk = (cur: string, depth: number): void => {
     if (depth > 6) return;
-    let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
+    const entries = fs.readdirSync(cur, { withFileTypes: true });
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name === 'subagents') continue;
       const full = path.join(cur, entry.name);
       const lstat = fs.lstatSync(full);
       const real = fs.realpathSync(full);
@@ -372,6 +329,16 @@ function detectCallLeaks(
     leaks.push({ transcript: transcriptPath, arm, line: call.line, kind, tool: call.name, evidence: evidence.slice(0, 200) });
   };
 
+  let callBase = workspaceReal;
+  if (call.workdir && workspaceReal) {
+    const wdReal = safeRealpath(call.workdir);
+    if (!isPathWithin(wdReal, workspaceReal)) {
+      push('CROSS_WORKTREE_READ', `workdir outside workspace: ${call.workdir}`);
+    } else {
+      callBase = wdReal;
+    }
+  }
+
   if (call.name === 'Bash') {
     const cmd = typeof call.input.command === 'string' ? call.input.command : '';
     for (const sub of splitShellCommands(cmd)) {
@@ -386,7 +353,10 @@ function detectCallLeaks(
       for (const tok of tokenizeCommand(trimmed).slice(1)) {
         if (tok.startsWith('-') || tok.startsWith('http://') || tok.startsWith('https://') || isBenignSystemPath(tok)) continue;
         if (workspaceReal && (tok.startsWith('../') || tok.includes('/../') || path.isAbsolute(tok) || tok.startsWith('~/'))) {
-          if (toWorkspaceRelative(tok, workspaceReal).outsideWorkspace) {
+          const checkAbs = tok.startsWith('~/')
+            ? safeRealpath(path.join(os.homedir(), tok.slice(2)))
+            : (path.isAbsolute(tok) ? safeRealpath(tok) : safeRealpath(path.join(callBase ?? workspaceReal, tok)));
+          if (!isPathWithin(checkAbs, workspaceReal)) {
             push('CROSS_WORKTREE_READ', `${trimmed} (outside workspace: ${tok})`);
             break;
           }
@@ -434,46 +404,54 @@ function collectOpenedFiles(
   parsed: ParsedTranscript,
   workspaceReal: string | null,
   knownFiles: Map<string, { tier: InstructionTier; bytes: number | null }>,
-): Set<string> {
-  const opened = new Set<string>();
-  const register = (raw: string): void => {
-    const { rel } = toWorkspaceRelative(raw, workspaceReal);
+): Map<string, number> {
+  const opened = new Map<string, number>();
+  const bump = (rel: string): void => {
+    opened.set(rel, (opened.get(rel) ?? 0) + 1);
+  };
+  const register = (raw: string, baseDir: string | null): void => {
+    const resolvedInput = !path.isAbsolute(raw) && !raw.startsWith('~/') && baseDir ? path.join(baseDir, raw) : raw;
+    const { rel } = toWorkspaceRelative(resolvedInput, workspaceReal);
     const tier = classifyInstructionTier(rel);
     if (tier || knownFiles.has(rel)) {
-      opened.add(rel);
+      bump(rel);
       if (!knownFiles.has(rel)) knownFiles.set(rel, { tier: tier ?? 'reference-doc', bytes: null });
     }
   };
-  for (const s of parsed.injectedSkills) register(s);
+  for (const s of parsed.injectedSkills) register(s, workspaceReal);
   for (const s of parsed.slashSkills) {
     const resolved = resolveSkillFile(s, knownFiles);
-    opened.add(resolved);
+    bump(resolved);
     if (!knownFiles.has(resolved)) knownFiles.set(resolved, { tier: 'on-demand', bytes: null });
   }
   for (const call of parsed.toolCalls) {
+    const callBase = call.workdir ? safeRealpath(call.workdir) : workspaceReal;
     if (call.name === 'Skill') {
       const skillArg = typeof call.input.skill === 'string'
         ? call.input.skill
         : (typeof call.input.command === 'string' ? call.input.command : '');
       if (skillArg.trim()) {
         const resolved = resolveSkillFile(skillArg.split(/\s+/)[0], knownFiles);
-        opened.add(resolved);
+        bump(resolved);
         if (!knownFiles.has(resolved)) knownFiles.set(resolved, { tier: 'on-demand', bytes: null });
       }
       continue;
     }
     if (FILE_READ_TOOLS.has(call.name)) {
-      if (call.isError || READ_FAILURE_RE.test(call.output)) continue;
+      if (!call.hasResult || call.isError) continue;
       for (const key of ['file_path', 'path', 'target_file', 'file']) {
-        if (typeof call.input[key] === 'string' && call.input[key].trim()) register(call.input[key]);
+        if (typeof call.input[key] === 'string' && call.input[key].trim()) register(call.input[key], callBase);
       }
       continue;
     }
     if (call.name === 'Bash' && typeof call.input.command === 'string') {
+      if (!call.hasResult) continue;
       const targets = extractShellReadTargets(call.input.command);
       const allFiles = targets.map((t) => t.file);
       for (const target of targets) {
-        if (!shellReadFailed(call.output, target.file, target.isLastSingle, call.isError, allFiles)) register(target.file);
+        if (!shellReadFailed(call.output, target.file, target.isLastSingle, call.isError, allFiles)) {
+          register(target.file, callBase);
+        }
       }
     }
   }
@@ -550,7 +528,10 @@ function resolveAuditTargets(opts: AuditTranscriptsOptions): {
     else filePaths.push(resolved);
   }
   for (const fp of [...new Set(filePaths)]) {
-    targets.push({ arm: null, transcriptPath: fp, worktreeReal: workspaceReal, status: 'completed', strippedFiles: baseStripped });
+    targets.push({ arm: null, transcriptPath: fp, worktreeReal: null, status: 'completed', strippedFiles: baseStripped });
+  }
+  if (targets.length === 0) {
+    throw new WorkspaceContainmentError('No .jsonl transcript files discovered in the provided path(s).');
   }
   return { allowedRootReal, workspaceReal, targets };
 }
@@ -597,13 +578,31 @@ function auditSingleRun(
   }
   const rawText = fs.readFileSync(target.transcriptPath, 'utf8');
   const parsed = parseSessionTranscript(rawText, { includeSidechain });
-  const runWorkspaces = target.worktreeReal
-    ? [...new Set([...allowedWorkspaces, target.worktreeReal])]
-    : allowedWorkspaces;
+  const runWorkspaces = target.worktreeReal ? [target.worktreeReal] : allowedWorkspaces;
   verifyTranscriptCwds(parsed.cwds, target.transcriptPath, runWorkspaces);
 
-  const runWs = target.worktreeReal ?? workspaceReal;
+  let runWs = target.worktreeReal ?? workspaceReal;
+  if (parsed.cwds.length > 0 && runWorkspaces.length > 0) {
+    const realCwd = safeRealpath(parsed.cwds[0]);
+    const matchedRoot = runWorkspaces.find((ws) => isPathWithin(realCwd, ws));
+    runWs = matchedRoot ?? realCwd;
+  }
+
   const runLeaks: ContaminationLeak[] = [];
+  for (const injected of parsed.injectedPassiveFiles) {
+    const { rel } = toWorkspaceRelative(injected, runWs);
+    const hitStripped = matchesStrippedFile(rel, target.strippedFiles) ?? matchesStrippedFile(injected, target.strippedFiles);
+    if (hitStripped) {
+      runLeaks.push({
+        transcript: target.transcriptPath,
+        arm: target.arm,
+        line: 1,
+        kind: 'STRIPPED_CONDITION_FILE_READ',
+        tool: 'harness-context',
+        evidence: `harness delivered stripped file "${hitStripped}" in session context`,
+      });
+    }
+  }
   for (const call of parsed.toolCalls) {
     runLeaks.push(...detectCallLeaks(call, target.transcriptPath, target.arm, runWs, target.strippedFiles));
   }
@@ -611,10 +610,10 @@ function auditSingleRun(
 
   const opened = collectOpenedFiles(parsed, runWs, acc.knownFiles);
   const armKey = target.arm ?? 'all';
-  for (const rel of opened) {
-    acc.fileOpenTotals.set(rel, (acc.fileOpenTotals.get(rel) ?? 0) + 1);
+  for (const [rel, count] of opened.entries()) {
+    acc.fileOpenTotals.set(rel, (acc.fileOpenTotals.get(rel) ?? 0) + count);
     const byArm = acc.fileOpenByArm.get(rel) ?? {};
-    byArm[armKey] = (byArm[armKey] ?? 0) + 1;
+    byArm[armKey] = (byArm[armKey] ?? 0) + count;
     acc.fileOpenByArm.set(rel, byArm);
     const set = acc.fileSessionSet.get(rel) ?? new Set<number>();
     set.add(runIdx);
@@ -640,7 +639,7 @@ function auditSingleRun(
     status: 'completed',
     contaminated: runLeaks.length > 0,
     leaks_count: runLeaks.length,
-    opened_files: [...opened].sort(),
+    opened_files: [...opened.keys()].sort(),
     passive_files: [...new Set(passiveNormalized)].sort(),
   });
 }

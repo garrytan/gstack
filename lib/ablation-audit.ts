@@ -182,7 +182,13 @@ function parseBoundsInputFile(filePath: string): CheckBoundsInput {
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) return { trials: parsed as AblationTrialRecord[] };
-    if (typeof parsed === 'object' && parsed !== null) return parsed as CheckBoundsInput;
+    if (typeof parsed === 'object' && parsed !== null) {
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj.arm === 'string' && !('trials' in obj) && !('arms' in obj)) {
+        return { trials: [obj as unknown as AblationTrialRecord] };
+      }
+      return obj as CheckBoundsInput;
+    }
     throw new BoundsInputError('Bounds JSON must be an object or an array of trial records.');
   } catch (err) {
     if (err instanceof BoundsInputError) throw err;
@@ -414,7 +420,7 @@ export function formatBlindPackText(report: BlindPackReport): string {
 export function formatCheckBoundsText(report: CheckBoundsReport): string {
   const lines: string[] = [];
   lines.push(`VERDICT: ${report.verdict}`);
-  lines.push(`Cut authorized: ${report.cut_authorized ? 'yes' : 'no'}`);
+  lines.push(`Headroom OK: ${report.headroom_ok ? 'yes' : 'no'} | Cut authorized: ${report.cut_authorized ? 'yes' : 'no'}`);
   if (report.refusal_reason) lines.push(`Reason: ${report.refusal_reason}`);
   lines.push(
     `Thresholds: ceiling=${formatPct(report.thresholds.ceiling)} floor=${formatPct(report.thresholds.floor)} mdd=${(report.thresholds.mdd * 100).toFixed(1)}pp confidence=${Math.round(report.thresholds.confidence * 100)}%`,
@@ -482,7 +488,9 @@ export async function ablationAuditMain(
       const input = parseBoundsInputFile(inputPath);
       const report = checkBounds(input, opts);
       out((json ? JSON.stringify(report, null, 2) : formatCheckBoundsText(report)) + '\n');
-      return report.cut_authorized ? EXIT.OK : EXIT.REFUSED;
+      return report.verdict === 'ABLATION_BOUNDS_OK' || report.verdict === 'ABLATION_PILOT_HEADROOM_OK'
+        ? EXIT.OK
+        : EXIT.REFUSED;
     }
     throw new UsageError(`Unknown subcommand "${sub}". Expected one of: audit-transcripts, blind-pack, check-bounds.`);
   } catch (e) {
