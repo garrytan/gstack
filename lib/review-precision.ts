@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -99,8 +100,16 @@ export interface SpecialistSelection {
 }
 
 export const SINGLE_PASS_LINE_LIMIT = 100;
+export const SINGLE_PASS_TOTAL_LINE_LIMIT = 500;
 export type ReviewExecutionMode = 'single-pass-inline' | 'multi-agent';
 export type EdgeCaseAuditMode = 'inline' | 'subagent';
+
+export interface DiffLineSplit {
+  totalDiffLines: number;
+  prodDiffLines: number;
+  testDiffLines: number;
+  changedPaths: string[];
+}
 
 export interface SpecialistSelectionResult {
   selected: SpecialistSelection[];
@@ -112,11 +121,16 @@ export interface SpecialistSelectionResult {
   edgeCaseAuditMode: EdgeCaseAuditMode;
   highRiskTriggers: string[];
   modeLine: string;
+  prodDiffLines: number;
+  testDiffLines: number;
+  totalDiffLines: number;
 }
 
 export interface SpecialistSelectionInput {
   changedPaths: string[];
   diffLines: number;
+  prodDiffLines?: number;
+  testDiffLines?: number;
   scope?: Record<string, boolean | string | undefined>;
   forceSpecialists?: string[];
   allSpecialists?: boolean;
@@ -832,8 +846,115 @@ const DOC_EXTENSION_PATH = /\.(?:md|mdx|txt|rst|adoc)$/i;
 const ROOT_DOC_BASENAME = /^(?:README|CHANGELOG|LICENSE|CONTRIBUTING|NOTICE|AUTHORS)(?:\.[^/]+)?$/i;
 const CODE_OR_FRONTEND_EXT = /\.(?:html?|css|scss|sass|less|[cm]?[jt]sx?|vue|svelte|sh|bash|zsh|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sql|json|ya?ml|toml|graphql|proto|wasm)$/i;
 const SKILL_OR_PROMPT_PATH = /(?:SKILL\.md(?:\.tmpl)?|\/sections\/|\/specialists\/|checklist\.md|\.tmpl$)/;
+const TEST_CODE_EXT =
+  '(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|dart|php|cs|exs?|c|cc|cpp|h|hpp|sh|bash|zsh|vue|svelte|gd|scala|lua)';
+const TEST_FILE_PATH_CI = new RegExp(
+  `(?:^|/)(?:tests?|__tests__|specs?|e2e|cypress|testdata)/|(?:^|/)(?:test_[^/]+\\.py|tests?\\.py)$|(?:_test|_spec|\\.(?:test|spec))\\.${TEST_CODE_EXT}$`,
+  'i',
+);
+const TEST_FILE_PATH_CS = /(?:^|\/)[^/]+Tests\/|(?:Test|Tests)\.(?:swift|java|kt|cs)$/;
+
+export function isTestPath(rawPath: string): boolean {
+  const p = rawPath.trim().replace(/^\.\//, '').replace(/\\/g, '/');
+  if (!p) return false;
+  return TEST_FILE_PATH_CI.test(p) || TEST_FILE_PATH_CS.test(p);
+}
+
+function countFileLines(filePath: string): number {
+  const buf = fs.readFileSync(filePath);
+  if (buf.length === 0) return 0;
+  let lines = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0x0a) lines++;
+  }
+  if (buf[buf.length - 1] !== 0x0a) lines++;
+  return lines;
+}
+
+export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLineSplit {
+  const rev = diffBase.trim();
+  if (!rev || rev.startsWith('-')) {
+    throw new Error(`Invalid diff base ref: ${JSON.stringify(diffBase)}`);
+  }
+  const gitOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
+  const verified = spawnSync('git', ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`], gitOpts);
+  if (verified.error || verified.status !== 0 || !verified.stdout.trim()) {
+    throw new Error(`Unresolvable diff base ref: ${rev}`);
+  }
+  const baseSha = verified.stdout.trim();
+  const numstat = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--numstat', '-z', baseSha, '--'], gitOpts);
+  if (numstat.error || numstat.status !== 0) {
+    throw new Error(`git diff --numstat failed for ${baseSha}`);
+  }
+  const untracked = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard'], gitOpts);
+  if (untracked.error || untracked.status !== 0) {
+    throw new Error('git ls-files --others failed');
+  }
+
+  let prodDiffLines = 0;
+  let testDiffLines = 0;
+  const seenPaths = new Set<string>();
+  const changedPaths: string[] = [];
+  const addPath = (raw: string) => {
+    const cleaned = raw.trim().replace(/^\.\//, '').replace(/\\/g, '/');
+    if (cleaned && !seenPaths.has(cleaned)) {
+      seenPaths.add(cleaned);
+      changedPaths.push(cleaned);
+    }
+  };
+
+  const tokens = numstat.stdout.split('\0');
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    const firstTab = tok.indexOf('\t');
+    const secondTab = firstTab >= 0 ? tok.indexOf('\t', firstTab + 1) : -1;
+    if (firstTab < 0 || secondTab < 0) continue;
+    const addRaw = tok.slice(0, firstTab);
+    const delRaw = tok.slice(firstTab + 1, secondTab);
+    const pathPart = tok.slice(secondTab + 1);
+    const lines = addRaw === '-' || delRaw === '-' ? 1 : (Number(addRaw) || 0) + (Number(delRaw) || 0);
+    if (pathPart === '') {
+      const oldPath = tokens[i + 1] ?? '';
+      const newPath = tokens[i + 2] ?? '';
+      i += 2;
+      addPath(oldPath);
+      addPath(newPath);
+      if (oldPath && newPath && isTestPath(oldPath) && isTestPath(newPath)) testDiffLines += lines;
+      else prodDiffLines += lines;
+    } else {
+      addPath(pathPart);
+      if (isTestPath(pathPart)) testDiffLines += lines;
+      else prodDiffLines += lines;
+    }
+  }
+
+  for (const rel of untracked.stdout.split('\0')) {
+    if (!rel) continue;
+    addPath(rel);
+    const full = path.join(repoRoot, rel);
+    let lines = 0;
+    try {
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink()) lines = 1;
+      else if (st.isFile()) lines = countFileLines(full);
+    } catch {
+      lines = 0;
+    }
+    if (isTestPath(rel)) testDiffLines += lines;
+    else prodDiffLines += lines;
+  }
+
+  return {
+    totalDiffLines: prodDiffLines + testDiffLines,
+    prodDiffLines,
+    testDiffLines,
+    changedPaths,
+  };
+}
+
 const AUTH_SECURITY_PATH =
-  /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook)/i;
+  /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook|(?:^|[/._-])secur|secur(?:e|ed|es|ing|ity))/i;
 const MIGRATION_PATH =
   /(?:migrations?\/|schema\.(?:sql|prisma|rb|ts)|\.sql$|drizzle\/|alembic\/|knexfile|db\/migrate)/i;
 const API_CONTRACT_PATH =
@@ -890,12 +1011,63 @@ export interface HighRiskSignals {
   highRiskTriggers: string[];
 }
 
+function resolveDiffLineSplit(
+  paths: string[],
+  diffLines: number,
+  prodDiffLinesInput?: number,
+  testDiffLinesInput?: number,
+): { totalDiffLines: number; prodDiffLines: number; testDiffLines: number } {
+  const baseTotal = Math.max(0, Math.floor(Number.isFinite(diffLines) ? diffLines : 0));
+  const hasTestPaths = paths.some((p) => isTestPath(p));
+  const allTestPaths = paths.length > 0 && paths.every((p) => isTestPath(p));
+  const hasProd = prodDiffLinesInput !== undefined && Number.isFinite(prodDiffLinesInput);
+  const hasTest = testDiffLinesInput !== undefined && Number.isFinite(testDiffLinesInput);
+
+  if (hasProd && hasTest) {
+    const rawProd = Math.max(0, Math.floor(prodDiffLinesInput!));
+    const rawTest = Math.max(0, Math.floor(testDiffLinesInput!));
+    const effectiveTotal = Math.max(baseTotal, rawProd + rawTest);
+    if (paths.length > 0 && !hasTestPaths) {
+      return { totalDiffLines: effectiveTotal, prodDiffLines: effectiveTotal, testDiffLines: 0 };
+    }
+    if (allTestPaths && rawProd === 0) {
+      return { totalDiffLines: effectiveTotal, prodDiffLines: 0, testDiffLines: effectiveTotal };
+    }
+    const clampedTest = Math.min(rawTest, effectiveTotal);
+    const failClosedProd = Math.max(rawProd, effectiveTotal - clampedTest);
+    return { totalDiffLines: effectiveTotal, prodDiffLines: failClosedProd, testDiffLines: effectiveTotal - failClosedProd };
+  }
+  if (hasProd) {
+    const rawProd = Math.max(0, Math.floor(prodDiffLinesInput!));
+    const effectiveTotal = Math.max(baseTotal, rawProd);
+    if (paths.length > 0 && !hasTestPaths) {
+      return { totalDiffLines: effectiveTotal, prodDiffLines: effectiveTotal, testDiffLines: 0 };
+    }
+    const clampedProd = Math.min(rawProd, effectiveTotal);
+    return { totalDiffLines: effectiveTotal, prodDiffLines: clampedProd, testDiffLines: effectiveTotal - clampedProd };
+  }
+  if (hasTest) {
+    const rawTest = Math.max(0, Math.floor(testDiffLinesInput!));
+    const effectiveTotal = Math.max(baseTotal, rawTest);
+    if (paths.length > 0 && !hasTestPaths) {
+      return { totalDiffLines: effectiveTotal, prodDiffLines: effectiveTotal, testDiffLines: 0 };
+    }
+    const clampedTest = Math.min(rawTest, effectiveTotal);
+    return { totalDiffLines: effectiveTotal, prodDiffLines: effectiveTotal - clampedTest, testDiffLines: clampedTest };
+  }
+  if (allTestPaths) {
+    return { totalDiffLines: baseTotal, prodDiffLines: 0, testDiffLines: baseTotal };
+  }
+  return { totalDiffLines: baseTotal, prodDiffLines: baseTotal, testDiffLines: 0 };
+}
+
 export function detectHighRiskTriggers(
-  input: Pick<SpecialistSelectionInput, 'changedPaths' | 'diffLines' | 'scope'>,
+  input: Pick<SpecialistSelectionInput, 'changedPaths' | 'diffLines' | 'prodDiffLines' | 'testDiffLines' | 'scope'>,
 ): HighRiskSignals {
   const paths = input.changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
   const pureDocs = isPureDocsDiff(paths);
-  const isLargeDiff = input.diffLines > 300;
+  const { totalDiffLines, prodDiffLines } = resolveDiffLineSplit(paths, input.diffLines, input.prodDiffLines, input.testDiffLines);
+  const isLargeDiff = prodDiffLines > 300 || totalDiffLines >= SINGLE_PASS_TOTAL_LINE_LIMIT;
 
   const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || (!pureDocs && paths.some((p) => AUTH_SECURITY_PATH.test(p)));
   const hasLargeBackend = scopeTrue(input.scope, 'SCOPE_BACKEND') && isLargeDiff;
@@ -950,8 +1122,20 @@ export function selectDiffTriggeredSpecialists(
   const skipped: Array<{ name: FocusedSpecialist; reason: string }> = [];
   const gated: FocusedSpecialist[] = [];
 
-  const smallDiff = input.diffLines < 50;
-  const risk = detectHighRiskTriggers(input);
+  const { totalDiffLines, prodDiffLines, testDiffLines } = resolveDiffLineSplit(
+    paths,
+    input.diffLines,
+    input.prodDiffLines,
+    input.testDiffLines,
+  );
+  const smallDiff = totalDiffLines < 50;
+  const risk = detectHighRiskTriggers({
+    changedPaths: paths,
+    diffLines: totalDiffLines,
+    prodDiffLines,
+    testDiffLines,
+    scope: input.scope,
+  });
   const {
     pureDocs,
     isLargeDiff,
@@ -967,7 +1151,9 @@ export function selectDiffTriggeredSpecialists(
 
   const hasHighRisk = highRiskTriggers.length > 0;
   const hasOverride = all || forced.size > 0 || deep || Boolean(input.hasVerifiedBlocker);
-  const smallLowRisk = paths.length > 0 && input.diffLines < SINGLE_PASS_LINE_LIMIT && !hasHighRisk && !hasOverride;
+  const exceedsProdLimit = prodDiffLines >= SINGLE_PASS_LINE_LIMIT;
+  const exceedsTotalLimit = totalDiffLines >= SINGLE_PASS_TOTAL_LINE_LIMIT;
+  const smallLowRisk = paths.length > 0 && !exceedsProdLimit && !exceedsTotalLimit && !hasHighRisk && !hasOverride;
   const reviewMode: ReviewExecutionMode = smallLowRisk ? 'single-pass-inline' : 'multi-agent';
   const edgeCaseAuditMode: EdgeCaseAuditMode = smallLowRisk ? 'inline' : 'subagent';
 
@@ -986,20 +1172,31 @@ export function selectDiffTriggeredSpecialists(
     },
     { name: 'data-migration', triggered: !pureDocs && hasMigrations, reason: 'migration/schema paths touched', advisoryOnly: false },
     { name: 'api-contract', triggered: !pureDocs && hasApi, reason: 'API/route/contract paths touched', advisoryOnly: false },
-    { name: 'design', triggered: !pureDocs && (input.diffLines >= SINGLE_PASS_LINE_LIMIT || hasHighRisk || deep) && hasFrontend, reason: 'UI/frontend paths touched', advisoryOnly: false },
+    {
+      name: 'design',
+      triggered: !pureDocs && (exceedsProdLimit || exceedsTotalLimit || hasHighRisk || deep) && hasFrontend,
+      reason: 'UI/frontend paths touched',
+      advisoryOnly: false,
+    },
     { name: 'performance', triggered: !pureDocs && !smallDiff && hasPerf, reason: 'query/cache/hot-path files touched', advisoryOnly: false },
     { name: 'state-machines', triggered: !pureDocs && hasStateMachine, reason: 'state transition/workflow paths touched', advisoryOnly: false, allowOnSmallDiff: true },
     {
       name: 'testing',
-      triggered: !pureDocs && !smallDiff && (input.diffLines >= SINGLE_PASS_LINE_LIMIT || hasHighRisk || deep) && paths.length > 0,
-      reason: input.diffLines >= SINGLE_PASS_LINE_LIMIT ? 'non-doc code diff >= 100 lines' : deep ? 'deep override on code diff >= 50 lines' : 'high-risk code diff >= 50 lines',
+      triggered: !pureDocs && !smallDiff && (exceedsProdLimit || exceedsTotalLimit || hasHighRisk || deep) && paths.length > 0,
+      reason: exceedsProdLimit
+        ? 'non-test prod diff >= 100 lines'
+        : exceedsTotalLimit
+          ? 'total code diff >= 500 lines'
+          : deep
+            ? 'deep override on code diff >= 50 lines'
+            : 'high-risk code diff >= 50 lines',
       advisoryOnly: false,
     },
     { name: 'maintainability', triggered: false, reason: 'opt-in advisory only (prevents blind fan-out)', advisoryOnly: true },
     { name: 'simplification', triggered: !pureDocs && isLargeDiff, reason: 'code diff > 300 lines (advisory only)', advisoryOnly: true },
     {
       name: 'cross-cutting',
-      triggered: input.diffLines > 200 || (!pureDocs && Boolean(input.hasVerifiedBlocker)),
+      triggered: totalDiffLines > 200 || (!pureDocs && Boolean(input.hasVerifiedBlocker)),
       reason: input.hasVerifiedBlocker ? 'verified blocker found' : 'large diff > 200 lines',
       advisoryOnly: false,
     },
@@ -1008,11 +1205,14 @@ export function selectDiffTriggeredSpecialists(
   for (const rule of rules) {
     const isForced = all || forced.has(rule.name);
     if (!isForced && smallLowRisk) {
-      skipped.push({ name: rule.name, reason: 'small low-risk diff (' + String(input.diffLines) + ' lines; single-pass inline)' });
+      skipped.push({
+        name: rule.name,
+        reason: 'small low-risk diff (' + String(prodDiffLines) + ' prod / ' + String(totalDiffLines) + ' total lines; single-pass inline)',
+      });
       continue;
     }
     if (!isForced && smallDiff && !rule.allowOnSmallDiff) {
-      skipped.push({ name: rule.name, reason: 'small diff (' + String(input.diffLines) + ' lines)' });
+      skipped.push({ name: rule.name, reason: 'small diff (' + String(totalDiffLines) + ' lines)' });
       continue;
     }
     if (!isForced && !rule.triggered) {
@@ -1036,11 +1236,12 @@ export function selectDiffTriggeredSpecialists(
   const gatePart = gated.length ? ' Gated: ' + gated.join(', ') + '.' : '';
   const dispatchLine = 'Dispatching ' + String(selected.length) + ' specialists: ' + names + '.' + skipPart + gatePart;
   const multiReasons: string[] = [];
-  if (input.diffLines >= SINGLE_PASS_LINE_LIMIT) multiReasons.push('diff >= ' + String(SINGLE_PASS_LINE_LIMIT) + ' lines');
+  if (exceedsProdLimit) multiReasons.push('prod diff >= ' + String(SINGLE_PASS_LINE_LIMIT) + ' lines');
+  if (exceedsTotalLimit) multiReasons.push('total diff >= ' + String(SINGLE_PASS_TOTAL_LINE_LIMIT) + ' lines');
   if (hasHighRisk) multiReasons.push('high-risk: ' + highRiskTriggers.join(', '));
   if (hasOverride) multiReasons.push('explicit override');
   const modeLine = smallLowRisk
-    ? 'REVIEW_MODE: single-pass-inline (small low-risk diff: ' + String(input.diffLines) + ' lines; 0 specialists; inline edge-case-audit)'
+    ? 'REVIEW_MODE: single-pass-inline (small low-risk diff: ' + String(prodDiffLines) + ' prod / ' + String(totalDiffLines) + ' total lines; 0 specialists; inline edge-case-audit)'
     : 'REVIEW_MODE: multi-agent (' + multiReasons.join('; ') + ')';
 
   return {
@@ -1053,6 +1254,9 @@ export function selectDiffTriggeredSpecialists(
     edgeCaseAuditMode,
     highRiskTriggers,
     modeLine,
+    prodDiffLines,
+    testDiffLines,
+    totalDiffLines,
   };
 }
 
