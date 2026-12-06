@@ -97,9 +97,10 @@ describe('embed backfills carry --yes (item 1)', () => {
 });
 
 describe('the repo backfill starts after Step 9\'s smoke test (PGLite has one write lock)', () => {
-  test('Step 6 imports without embedding; the backfill starts after gbrain put, before Step 9.5', () => {
+  test('Step 6 syncs via the federated code source (never bare gbrain import into default); the backfill starts after gbrain put, before Step 9.5', () => {
     const step6 = SETUP.slice(SETUP.indexOf('## Step 6:'), SETUP.indexOf('## Step 7:'));
-    expect(step6).toContain('gbrain import "$(pwd)" --no-embed');
+    expect(step6).toContain('gstack-gbrain-sync.ts --code-only');
+    expect(step6).not.toContain('import this repo: `gbrain import "$(pwd)" --no-embed`');
     expect(step6).toContain('(`--repo` ends here, so it runs\n  `gbrain embed --stale --yes &` now)');
     const put = SETUP.indexOf('gbrain put "$SLUG"');
     const backfill = SETUP.indexOf('gbrain embed --stale --yes &', SETUP.indexOf('## Step 9: Smoke test'));

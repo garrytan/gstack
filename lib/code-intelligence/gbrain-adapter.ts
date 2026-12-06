@@ -123,10 +123,20 @@ export class GbrainProvider implements CodeProvider {
         federated: true,
         env: opts.env,
       });
+      const effectiveId = result.source_id ?? repo.id;
+      if (result.reused_covering_source && result.covering_scope === "ancestor") {
+        throw new CodeProviderError(
+          "PROVIDER_ERROR",
+          `refused to index ${repo.path} through covering ancestor source "${effectiveId}" (${result.state.registered_path ?? "parent path"}): refreshing an ancestor source would sync sibling directories outside this consented repository`,
+          this.id,
+        );
+      }
       return {
-        id: repo.id,
+        id: effectiveId,
         state: result.state.status === "match" ? "registered" : "unknown",
-        detail: result.changed ? "registered" : "already registered",
+        detail: result.reused_covering_source
+          ? `reused existing source ${effectiveId}`
+          : result.changed ? "registered" : "already registered",
       };
     } catch (err) {
       throw this.#wrap(err);
