@@ -29,6 +29,21 @@ function indexSlices(slices: readonly SliceSpec[]): SliceIndex {
   return idx;
 }
 
+interface MovedTestRecord {
+  path: string;
+  from: number;
+  to: number;
+  meta: FloatingTestMeta;
+}
+
+function isNewAtMovedPath(meta: FloatingTestMeta): boolean {
+  return meta.status === 'A' || (meta.status.startsWith('R') && Boolean(meta.oldPath) && meta.oldPath !== meta.path);
+}
+
+function isTestOnlySlice(s: SliceSpec): boolean {
+  return s.source_lines === 0 && s.members.every((m) => m.startsWith('tests:'));
+}
+
 function moveTestFile(slices: SliceSpec[], from: number, to: number, meta: FloatingTestMeta): void {
   const src = slices[from]!;
   const dst = slices[to]!;
@@ -46,6 +61,104 @@ function moveTestFile(slices: SliceSpec[], from: number, to: number, meta: Float
   }
   src.excluded_lines = Math.max(0, src.excluded_lines - meta.lines);
   dst.excluded_lines += meta.lines;
+}
+
+function reconcileMovedTestMetadata(opts: {
+  slices: SliceSpec[];
+  moved: readonly MovedTestRecord[];
+  wasParityFile: ReadonlySet<string>;
+  holder: ReadonlyMap<string, number>;
+  floatingTests: ReadonlyMap<string, FloatingTestMeta>;
+  trunkImports: ReadonlyMap<string, string[]>;
+}): void {
+  const { slices, moved, wasParityFile, holder, floatingTests, trunkImports } = opts;
+  const finalHolder = new Map<string, number>(holder);
+  for (const m of moved) finalHolder.set(m.path, m.to);
+  const finalIdx = indexSlices(slices);
+
+  for (const m of moved) {
+    const src = slices[m.from]!;
+    const dst = slices[m.to]!;
+    if (m.meta.status === 'D') {
+      src.parity_files = src.parity_files.filter((f) => f !== m.path);
+      dst.parity_files = dst.parity_files.filter((f) => f !== m.path);
+      continue;
+    }
+    const isNew = isNewAtMovedPath(m.meta);
+    if (wasParityFile.has(m.path)) {
+      if (!dst.parity_files.includes(m.path)) {
+        dst.parity_files = [...dst.parity_files, m.path].sort();
+      }
+      if (isTestOnlySlice(src) || (m.to > m.from && isNew)) {
+        src.parity_files = src.parity_files.filter((f) => f !== m.path);
+      }
+      if (isNew) {
+        for (let k = 0; k < m.to; k++) {
+          if (slices[k]!.parity_files.includes(m.path)) {
+            slices[k]!.parity_files = slices[k]!.parity_files.filter((f) => f !== m.path);
+          }
+        }
+      }
+    }
+  }
+
+  const addDep = (sliceIdx: number, depIdx: number) => {
+    if (depIdx < 0 || depIdx >= sliceIdx) return;
+    const target = slices[sliceIdx]!;
+    const depId = slices[depIdx]!.id;
+    if (depId !== target.id && !target.depends_on_slices.includes(depId)) {
+      target.depends_on_slices = [...target.depends_on_slices, depId].sort();
+    }
+  };
+
+  for (const m of moved) {
+    if (m.meta.status === 'D') continue;
+    for (const dep of trunkImports.get(m.path) ?? []) {
+      const depIdx = finalHolder.has(dep) ? finalHolder.get(dep) : finalIdx.landed.get(dep);
+      if (depIdx !== undefined && depIdx < m.to) addDep(m.to, depIdx);
+    }
+    if (isNewAtMovedPath(m.meta)) {
+      for (let k = m.to + 1; k < slices.length; k++) {
+        if (slices[k]!.parity_files.includes(m.path)) addDep(k, m.to);
+      }
+    }
+    for (const [q, qIdx] of finalHolder) {
+      if (qIdx > m.to && trunkImports.get(q)?.includes(m.path)) addDep(qIdx, m.to);
+    }
+  }
+
+  const dirtyTestOnly = new Set<number>();
+  for (const m of moved) {
+    if (isTestOnlySlice(slices[m.from]!)) dirtyTestOnly.add(m.from);
+    if (isTestOnlySlice(slices[m.to]!)) dirtyTestOnly.add(m.to);
+  }
+  for (const i of dirtyTestOnly) {
+    const s = slices[i]!;
+    const deps = new Set<string>();
+    for (const f of s.files) {
+      for (const dep of trunkImports.get(f) ?? []) {
+        const depIdx = finalHolder.has(dep) ? finalHolder.get(dep) : finalIdx.landed.get(dep);
+        if (depIdx !== undefined && depIdx < i) deps.add(slices[depIdx]!.id);
+      }
+    }
+    for (const pf of s.parity_files) {
+      const meta = floatingTests.get(pf);
+      const ownerIdx = finalHolder.get(pf);
+      if (meta && isNewAtMovedPath(meta) && ownerIdx !== undefined && ownerIdx < i) {
+        deps.add(slices[ownerIdx]!.id);
+      }
+    }
+    s.depends_on_slices = [...deps].sort();
+  }
+
+  const indexById = new Map(slices.map((s, i) => [s.id, i]));
+  for (let i = 0; i < slices.length; i++) {
+    const s = slices[i]!;
+    s.depends_on_slices = [...new Set(s.depends_on_slices.filter((d) => {
+      const di = indexById.get(d);
+      return di !== undefined && di < i;
+    }))].sort();
+  }
 }
 
 interface FloatingTestImports {
@@ -202,7 +315,12 @@ export function enforceTestImportOrder(opts: {
     return ceiling;
   };
 
+  const wasParityFile = new Set<string>();
+  for (const s of slices) {
+    for (const pf of s.parity_files) wasParityFile.add(pf);
+  }
   const dirty = new Set<number>();
+  const moved: MovedTestRecord[] = [];
   for (const [p, at] of [...holder].sort((a, b) => a[0].localeCompare(b[0]))) {
     const meta = floatingTests.get(p)!;
     const floor = floors.get(p) ?? -1;
@@ -210,10 +328,12 @@ export function enforceTestImportOrder(opts: {
     const to = floor > at ? floor : ceiling < at ? Math.max(ceiling, floor) : at;
     if (to === at) continue;
     moveTestFile(slices, at, to, meta);
+    moved.push({ path: p, from: at, to, meta });
     dirty.add(at);
     dirty.add(to);
   }
   if (dirty.size === 0) return;
+  reconcileMovedTestMetadata({ slices, moved, wasParityFile, holder, floatingTests, trunkImports });
   for (const i of dirty) slices[i]!.cut_commands = buildCut(slices[i]!.files, slices[i]!.deleted_files, slices[i]!.file_parts);
 
   const kept = slices.filter((s) => s.files.length + s.deleted_files.length + (s.file_parts?.length ?? 0) > 0);
