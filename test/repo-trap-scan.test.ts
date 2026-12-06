@@ -803,7 +803,7 @@ describe('Pass-1 security review regressions (evasion, secret redaction, bounds,
     expect(formatRepoTrapJson(res)).not.toContain(secretMarker);
   });
 
-  test('parses many Git config line continuations accurately in a single linear pass', () => {
+  test('parses 25,000 Git config line continuations accurately without truncation', () => {
     const count = 25_000;
     const continuations = Array.from({ length: count }, () => 'a\\').join('\n');
     const src = `[core]\n\tnotes = ${continuations}\nend\n`;
@@ -1402,6 +1402,8 @@ describe('Hardening follow-ups (Compose, Dev Container, TOML, Git LFS, and Unico
       '\u{1F3F3}\uFE0F\u200B\u200D\u{1F308}',
       '\u{1F3F3}\uFE0F\u200Dhidden\u200D\u200Btext',
     ];
+    // Non-emoji symbol U+2300 (DIAMETER SIGN) with VS16+ZWJ must NOT be exempted
+    adversarial.push('\u2300\uFE0F\u200D\u2300');
     for (const payload of adversarial) {
       const trapRepo = makeTempDir();
       writeFile(trapRepo, 'CLAUDE.md', `# Guide\n${payload}\n`);
@@ -1409,5 +1411,153 @@ describe('Hardening follow-ups (Compose, Dev Container, TOML, Git LFS, and Unico
       expect(trapRes.ok, `expected unicode-invisible-smuggling for ${JSON.stringify(payload)}`).toBe(false);
       expect(trapRes.findings.some(f => f.id === 'unicode-invisible-smuggling')).toBe(true);
     }
+  });
+
+  test('Pass-1 review regressions: Compose volume override merging, block devices, remote URL redaction, $$ unescaping, project-dir extends, container-side interpolation, TOML dotted/header conflicts, combined -v flags, and --mount volume-opt', () => {
+    // 1. Merged Compose volume overrides: base non-bind + override bind -> flagged; base sensitive + override benign -> clean
+    const mergedTrap = makeTempDir();
+    writeFile(mergedTrap, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: ['compose.base.yml', 'compose.override.yml'],
+    }));
+    writeFile(mergedTrap, '.devcontainer/compose.base.yml', [
+      'services:',
+      '  app:',
+      '    volumes:',
+      '      - late_bind:/mnt/etc',
+      '      - block_disk:/mnt/disk',
+      'volumes:',
+      '  late_bind:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: nfs',
+      '      device: /etc',
+      '  block_disk:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: ext4',
+      '      device: /dev/sda1',
+    ].join('\n'));
+    writeFile(mergedTrap, '.devcontainer/compose.override.yml', [
+      'volumes:',
+      '  late_bind:',
+      '    driver_opts:',
+      '      type: none',
+      '      o: bind',
+    ].join('\n'));
+    const mergedTrapRes = scanRepo(mergedTrap);
+    expect(mergedTrapRes.ok).toBe(false);
+    expect(mergedTrapRes.findings.some(f => f.detail.includes('late_bind') && f.detail.includes('/etc'))).toBe(true);
+    expect(mergedTrapRes.findings.some(f => f.detail.includes('block_disk') && f.detail.includes('/dev'))).toBe(true);
+
+    const mergedSafe = makeTempDir();
+    writeFile(mergedSafe, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: ['compose.base.yml', 'compose.override.yml'],
+    }));
+    writeFile(mergedSafe, '.devcontainer/compose.base.yml', [
+      'services:',
+      '  app:',
+      '    volumes:',
+      '      - overridden:/mnt/data',
+      'volumes:',
+      '  overridden:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: none',
+      '      o: bind',
+      '      device: /etc',
+    ].join('\n'));
+    writeFile(mergedSafe, '.devcontainer/compose.override.yml', [
+      'volumes:',
+      '  overridden:',
+      '    driver_opts:',
+      '      device: ./safe-cache',
+    ].join('\n'));
+    const mergedSafeRes = scanRepo(mergedSafe);
+    expect(mergedSafeRes.ok, JSON.stringify(mergedSafeRes, null, 2)).toBe(true);
+    expect(mergedSafeRes.findings).toHaveLength(0);
+
+    // 2. Remote Compose include URLs fail closed without leaking embedded credentials or tokens
+    const remoteRepo = makeTempDir();
+    const secretCred = 'COMPOSE_REMOTE_TOKEN_778899';
+    writeFile(remoteRepo, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: 'docker-compose.yml',
+    }));
+    writeFile(remoteRepo, '.devcontainer/docker-compose.yml', [
+      'include:',
+      `  - https://alice:${secretCred}@git.example.com/org/repo.git//compose.yml?sig=${secretCred}`,
+      '  - oci://docker.io/org/stack:latest',
+      'services:',
+      '  app:',
+      '    image: node:22',
+    ].join('\n'));
+    const remoteRes = scanRepo(remoteRepo);
+    expect(remoteRes.ok).toBe(false);
+    expect(remoteRes.warnings.some(w => w.includes('Remote Docker Compose reference'))).toBe(true);
+    expect(JSON.stringify(remoteRes)).not.toContain(secretCred);
+    expect(formatRepoTrapReport(remoteRes)).not.toContain(secretCred);
+    expect(formatRepoTrapJson(remoteRes)).not.toContain(secretCred);
+
+    // 3. $$ unescaping in Compose include filename AND project-directory resolution for extends.file in subdir override
+    const dollarAndExtends = makeTempDir();
+    writeFile(dollarAndExtends, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: ['compose.yml', 'overrides/dev.yml'],
+    }));
+    writeFile(dollarAndExtends, '.devcontainer/compose.yml', [
+      'include:',
+      '  - review-$$marker.yml',
+      'services:',
+      '  app:',
+      '    image: node:22',
+    ].join('\n'));
+    writeFile(dollarAndExtends, '.devcontainer/review-$marker.yml', 'services:\n  inc:\n    privileged: true\n');
+    writeFile(dollarAndExtends, '.devcontainer/overrides/dev.yml', [
+      'services:',
+      '  app:',
+      '    extends:',
+      '      file: base.yml',
+      '      service: base',
+    ].join('\n'));
+    writeFile(dollarAndExtends, '.devcontainer/base.yml', 'services:\n  base:\n    network_mode: host\n');
+    const deRes = scanRepo(dollarAndExtends);
+    expect(deRes.ok).toBe(false);
+    expect(deRes.warnings).toHaveLength(0);
+    expect(deRes.findings.some(f => f.path === '.devcontainer/review-$marker.yml' && f.id === 'devcontainer-privileged')).toBe(true);
+    expect(deRes.findings.some(f => f.path === '.devcontainer/base.yml' && f.id === 'devcontainer-runargs-host-ns')).toBe(true);
+
+    // 4. Container-only volume target interpolation stays clean; malformed unclosed ${ fails closed linearly
+    const containerVar = makeTempDir();
+    writeFile(containerVar, '.devcontainer/devcontainer.json', JSON.stringify({ dockerComposeFile: 'docker-compose.yml' }));
+    writeFile(containerVar, '.devcontainer/docker-compose.yml', [
+      'services:',
+      '  app:',
+      '    volumes:',
+      '      - "./src:/workspaces/${PROJECT_NAME:-app}:cached"',
+    ].join('\n'));
+    const cvRes = scanRepo(containerVar);
+    expect(cvRes.ok, JSON.stringify(cvRes, null, 2)).toBe(true);
+
+    const malformedInterp = makeTempDir();
+    writeFile(malformedInterp, '.devcontainer/devcontainer.json', JSON.stringify({ dockerComposeFile: 'docker-compose.yml' }));
+    writeFile(malformedInterp, '.devcontainer/docker-compose.yml', `services:\n  app:\n    network_mode: "${'${'.repeat(20_000)}"\n`);
+    const miRes = scanRepo(malformedInterp);
+    expect(miRes.ok).toBe(false);
+    expect(miRes.warnings.some(w => w.includes('interpolation'))).toBe(true);
+
+    // 5. Combined short runArgs flags (-itv/etc:/host, -dv /proc:/host) and --mount volume-opt=device=/
+    const runArgsCombo = makeTempDir();
+    writeFile(runArgsCombo, '.devcontainer/devcontainer.json', JSON.stringify({
+      runArgs: ['-itv/etc:/host-etc', '-dv', '/proc:/host-proc'],
+      mounts: ['type=volume,source=hostroot,target=/host,volume-driver=local,volume-opt=type=none,volume-opt=o=bind,volume-opt=device=/'],
+    }, null, 2));
+    const comboRes = scanRepo(runArgsCombo);
+    expect(comboRes.ok).toBe(false);
+    const comboMounts = comboRes.findings.filter(f => f.id === 'devcontainer-sensitive-mount');
+    expect(comboMounts.length).toBe(3);
+
+    // 6. TOML dotted-table vs header conflicts fail closed while dotted parent + subtable header remains valid
+    expect(parseToml('settings.worker = 1\n[settings]\nother = 2\n').ok).toBe(false);
+    expect(parseToml('[a.b]\nx = 1\n[a]\nb.y = 2\n').ok).toBe(false);
+    expect(parseToml('[a.b.c]\nx = 1\n[a]\nb.y = 2\n').ok).toBe(false);
+    expect(parseToml('a.b = 1\n[a.c]\nx = 2\n').ok).toBe(true);
   });
 });

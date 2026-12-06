@@ -559,10 +559,12 @@ class TomlParser {
 
 type TomlScope = Map<string, TomlNode>;
 
+type TomlTableOrigin = 'super' | 'dotted' | 'explicit';
+
 type TomlNode =
   | { kind: 'scalar' }
   | { kind: 'inline-table'; children: TomlScope }
-  | { kind: 'table'; explicit: boolean; children: TomlScope }
+  | { kind: 'table'; origin: TomlTableOrigin; children: TomlScope }
   | { kind: 'array-table'; elements: TomlScope[] };
 
 function enterTomlTableScope(
@@ -577,7 +579,7 @@ function enterTomlTableScope(
     const existing = scope.get(seg);
     if (!existing) {
       const next: TomlScope = new Map();
-      scope.set(seg, { kind: 'table', explicit: false, children: next });
+      scope.set(seg, { kind: 'table', origin: 'super', children: next });
       scope = next;
     } else if (existing.kind === 'table') {
       scope = existing.children;
@@ -604,12 +606,13 @@ function enterTomlTableScope(
   }
   if (!existing) {
     const next: TomlScope = new Map();
-    scope.set(last, { kind: 'table', explicit: true, children: next });
+    scope.set(last, { kind: 'table', origin: 'explicit', children: next });
     return next;
   }
   if (existing.kind === 'table') {
-    if (existing.explicit) fail('duplicate TOML table header');
-    existing.explicit = true;
+    if (existing.origin === 'explicit') fail('duplicate TOML table header');
+    if (existing.origin === 'dotted') fail('conflicting TOML table redefinition');
+    existing.origin = 'explicit';
     return existing.children;
   }
   fail('conflicting TOML key definition');
@@ -645,9 +648,9 @@ function registerTomlEntry(
     const existing = scope.get(seg);
     if (!existing) {
       const next: TomlScope = new Map();
-      scope.set(seg, { kind: 'table', explicit: false, children: next });
+      scope.set(seg, { kind: 'table', origin: 'dotted', children: next });
       scope = next;
-    } else if (existing.kind === 'table') {
+    } else if (existing.kind === 'table' && existing.origin === 'dotted') {
       scope = existing.children;
     } else {
       fail('duplicate or conflicting TOML key');

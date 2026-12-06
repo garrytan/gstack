@@ -102,16 +102,51 @@ export function isPlainTextDocFile(relPath: string): boolean {
   return PLAIN_TEXT_DOC_EXTENSIONS.has(path.posix.extname(path.posix.basename(norm)));
 }
 
-function isEmojiLikeCodePoint(cp: number | undefined): boolean {
-  if (cp === undefined) return false;
-  return (
-    (cp >= 0x2600 && cp <= 0x27bf) ||
-    (cp >= 0x1f000 && cp <= 0x1faff) ||
-    (cp >= 0x2300 && cp <= 0x23ff) ||
-    cp === 0x203c || cp === 0x2049 || cp === 0x2122 || cp === 0x2139 ||
-    (cp >= 0x2194 && cp <= 0x21aa) || (cp >= 0x25aa && cp <= 0x25fe) ||
-    (cp >= 0x2934 && cp <= 0x2b55) || cp === 0x3030 || cp === 0x303d || cp === 0x3297 || cp === 0x3299
-  );
+const EXTENDED_PICTOGRAPHIC_RE = /^\p{Extended_Pictographic}$/u;
+
+function isExtendedPictographic(cp: number | undefined): boolean {
+  return cp !== undefined && cp >= 0xa9 && EXTENDED_PICTOGRAPHIC_RE.test(String.fromCodePoint(cp));
+}
+
+function isEmojiSkinToneModifier(cp: number | undefined): boolean {
+  return cp !== undefined && cp >= 0x1f3fb && cp <= 0x1f3ff;
+}
+
+/**
+ * Match a complete UTS #51 emoji presentation or ZWJ sequence starting at
+ * startIdx: Extended_Pictographic (skinTone | VS16)? (ZWJ Extended_Pictographic (skinTone | VS16)?)*
+ * Returns the end index only when at least one VS16 or ZWJ was consumed as part
+ * of a valid complete sequence; otherwise returns -1.
+ */
+function matchCompleteEmojiSequence(text: string, startIdx: number): number {
+  let idx = startIdx;
+  let consumedSpecial = false;
+  let segments = 0;
+  while (idx < text.length) {
+    const cp = text.codePointAt(idx)!;
+    if (!isExtendedPictographic(cp)) break;
+    idx += cp > 0xffff ? 2 : 1;
+    segments++;
+    if (idx < text.length) {
+      const mod = text.codePointAt(idx)!;
+      if (isEmojiSkinToneModifier(mod)) {
+        idx += 2;
+      } else if (mod === 0xfe0f) {
+        consumedSpecial = true;
+        idx += 1;
+      }
+    }
+    if (idx < text.length && text.codePointAt(idx) === 0x200d) {
+      const afterZwj = idx + 1;
+      if (afterZwj < text.length && isExtendedPictographic(text.codePointAt(afterZwj))) {
+        consumedSpecial = true;
+        idx = afterZwj;
+        continue;
+      }
+    }
+    break;
+  }
+  return consumedSpecial && segments > 0 ? idx : -1;
 }
 
 function isZeroWidthOrVariation(cp: number, offset: number): boolean {
@@ -231,22 +266,17 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
   let vsSuppRun = 0;
   let zwRun = 0;
   let zwLineCount = 0;
-  let prevCp: number | undefined;
-  let prevWasBenignEmojiVs16 = false;
 
   for (let i = 0; i < text.length; ) {
     const cp = text.codePointAt(i)!;
     const step = cp > 0xffff ? 2 : 1;
-    const nextCp = i + step < text.length ? text.codePointAt(i + step) : undefined;
 
     if (cp === 0x0a) {
       if (zwLineCount > s.zwMaxLineCount) { s.zwMaxLineCount = zwLineCount; s.zwMaxLineNum = line; }
       zwLineCount = 0;
       zwRun = 0;
       vsSuppRun = 0;
-      prevWasBenignEmojiVs16 = false;
       line++;
-      prevCp = cp;
       i += step;
       continue;
     }
@@ -255,9 +285,16 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
       if (afterFlag > 0) {
         vsSuppRun = 0;
         zwRun = 0;
-        prevWasBenignEmojiVs16 = false;
-        prevCp = 0xe007f;
         i = afterFlag;
+        continue;
+      }
+    }
+    if (agentDoc && isExtendedPictographic(cp)) {
+      const afterEmoji = matchCompleteEmojiSequence(text, i);
+      if (afterEmoji > 0) {
+        vsSuppRun = 0;
+        zwRun = 0;
+        i = afterEmoji;
         continue;
       }
     }
@@ -287,27 +324,15 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
     }
     if (agentDoc) {
       if (isZeroWidthOrVariation(cp, i)) {
-        const benignEmojiZwj =
-          cp === 0x200d &&
-          (isEmojiLikeCodePoint(prevCp) || prevWasBenignEmojiVs16) &&
-          isEmojiLikeCodePoint(nextCp);
-        const benignEmojiVs16 = cp === 0xfe0f && isEmojiLikeCodePoint(prevCp);
-        prevWasBenignEmojiVs16 = benignEmojiVs16;
-        if (benignEmojiZwj || benignEmojiVs16) {
-          zwRun = 0;
-        } else {
-          zwRun++;
-          if (zwRun > s.zwMaxRun) { s.zwMaxRun = zwRun; s.zwRunLine = line; }
-          if (s.zwSuspiciousTotal === 0) s.zwSuspiciousFirstLine = line;
-          s.zwSuspiciousTotal++;
-          zwLineCount++;
-        }
+        zwRun++;
+        if (zwRun > s.zwMaxRun) { s.zwMaxRun = zwRun; s.zwRunLine = line; }
+        if (s.zwSuspiciousTotal === 0) s.zwSuspiciousFirstLine = line;
+        s.zwSuspiciousTotal++;
+        zwLineCount++;
       } else {
         zwRun = 0;
-        prevWasBenignEmojiVs16 = false;
       }
     }
-    prevCp = cp;
     i += step;
   }
   if (zwLineCount > s.zwMaxLineCount) { s.zwMaxLineCount = zwLineCount; s.zwMaxLineNum = line; }

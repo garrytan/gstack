@@ -24,17 +24,27 @@ const HOST_NAMESPACE_KEYS = ['network_mode', 'pid', 'ipc', 'uts', 'userns_mode']
 
 type PlainRecord = Record<string, unknown>;
 
+interface NamedVolumeDef {
+  driver: string;
+  driverOpts: {
+    type?: string;
+    o?: string;
+    device?: string;
+  };
+  defRelPath: string;
+}
+
 export interface ComposeGraphState {
   visited: Set<string>;
-  namedVolumes: Map<string, Array<{ device: string; defRelPath: string }>>;
-  referencedVolumes: Array<{ name: string; relPath: string }>;
+  namedVolumes: Map<string, NamedVolumeDef>;
+  referencedVolumes: Map<string, Set<string>>;
 }
 
 export function createComposeGraphState(): ComposeGraphState {
   return {
     visited: new Set<string>(),
     namedVolumes: new Map(),
-    referencedVolumes: [],
+    referencedVolumes: new Map(),
   };
 }
 
@@ -43,10 +53,26 @@ function isPlainRecord(val: unknown): val is PlainRecord {
 }
 
 /**
- * Detect Docker Compose variable interpolation (${VAR}, ${VAR:-default}, $VAR)
- * while ignoring escaped literal dollar signs ($$).
+ * Detect remote Compose references (URI schemes like oci://, https://, git+https://,
+ * ssh://, or SCP-style git@host:path) while excluding Windows single-letter drives.
  */
-function hasComposeInterpolation(raw: string): boolean {
+export function isRemoteComposeRef(ref: string): boolean {
+  const trimmed = ref.trim();
+  if (/^[A-Za-z][A-Za-z0-9+.-]+:/.test(trimmed)) return true;
+  if (/^[^\s/:@]+@[^\s/:]+:/.test(trimmed)) return true;
+  return false;
+}
+
+export function unescapeComposeDollars(raw: string): string {
+  return raw.replace(/\$\$/g, '$');
+}
+
+/**
+ * Single-pass O(N) detection of Docker Compose variable interpolation
+ * (${VAR}, ${VAR:-default}, $VAR, or malformed unclosed ${) while ignoring
+ * escaped literal dollar pairs ($$).
+ */
+export function hasComposeInterpolation(raw: string): boolean {
   for (let i = 0; i < raw.length; i++) {
     if (raw[i] !== '$') continue;
     const next = raw[i + 1];
@@ -54,13 +80,8 @@ function hasComposeInterpolation(raw: string): boolean {
       i++;
       continue;
     }
-    if (next === '{') {
-      const close = raw.indexOf('}', i + 2);
-      if (close > i + 2) return true;
-    }
-    if (next !== undefined && /[A-Za-z_]/.test(next)) {
-      return true;
-    }
+    if (next === '{') return true;
+    if (next !== undefined && /[A-Za-z_]/.test(next)) return true;
   }
   return false;
 }
@@ -138,11 +159,18 @@ function inspectComposeRefPath(
   state: ComposeGraphState,
   depth: number,
   refSource: string,
+  childProjectDir?: string,
 ): void {
-  if (hasComposeInterpolation(ref)) {
+  if (isRemoteComposeRef(ref)) {
+    ctx.addWarning(`Remote Docker Compose reference in ${sanitizeForDisplay(ownerRel)} (${refSource}) cannot be statically scanned; failing closed without fetching (URL redacted).`);
+    return;
+  }
+  const hasInterp = hasComposeInterpolation(ref);
+  if (hasInterp) {
     warnComposeInterpolation(ctx, ownerRel, refSource);
   }
-  const resolved = path.resolve(baseDir, ref);
+  const localRef = hasInterp ? ref : unescapeComposeDollars(ref);
+  const resolved = path.resolve(baseDir, localRef);
   if (!isInsideRoot(ctx.rootReal, resolved)) {
     ctx.addFinding({
       id: 'devcontainer-compose-outside-root',
@@ -155,7 +183,7 @@ function inspectComposeRefPath(
     return;
   }
   const rel = path.relative(ctx.rootReal, resolved).split(path.sep).join('/');
-  inspectComposeYamlFile(ctx, resolved, rel, state, depth + 1, refSource);
+  inspectComposeYamlFile(ctx, resolved, rel, state, depth + 1, refSource, childProjectDir);
 }
 
 function extractStringList(val: unknown): { ok: true; items: string[] } | { ok: false } {
@@ -168,6 +196,16 @@ function extractStringList(val: unknown): { ok: true; items: string[] } | { ok: 
     else if (it !== null && it !== undefined) return { ok: false };
   }
   return { ok: true, items: out };
+}
+
+const REMOTE_OR_VIRTUAL_FS_TYPES = new Set(['nfs', 'nfs4', 'cifs', 'smb3', 'tmpfs', 'ramfs']);
+
+function isRemoteOrVirtualLocalVolume(optType: string, optO: string): boolean {
+  const oTokens = optO ? optO.split(',').map(t => t.trim()).filter(Boolean) : [];
+  if (oTokens.includes('bind') || oTokens.includes('rbind')) return false;
+  if (REMOTE_OR_VIRTUAL_FS_TYPES.has(optType)) return true;
+  if (oTokens.some(t => t.startsWith('addr='))) return true;
+  return false;
 }
 
 function collectTopLevelNamedVolumes(
@@ -188,59 +226,73 @@ function collectTopLevelNamedVolumes(
       ctx.addWarning(`Non-mapping top-level volume entry in ${safeRel}; failing closed.`);
       continue;
     }
+    const existing = state.namedVolumes.get(volName);
+    const merged: NamedVolumeDef = existing
+      ? { driver: existing.driver, driverOpts: { ...existing.driverOpts }, defRelPath: existing.defRelPath }
+      : { driver: '', driverOpts: {}, defRelPath: relPath };
+    let updated = false;
+
     if (typeof volDef.driver === 'string') {
       if (hasComposeInterpolation(volDef.driver)) warnComposeInterpolation(ctx, relPath, 'volumes');
-      const driver = volDef.driver.trim().toLowerCase();
-      if (driver && driver !== 'local') continue;
+      merged.driver = volDef.driver.trim().toLowerCase();
+      updated = true;
     } else if (volDef.driver !== undefined && volDef.driver !== null) {
       ctx.addWarning(`Non-string volume driver in ${safeRel}; failing closed.`);
-      continue;
     }
+
     const opts = volDef.driver_opts;
-    if (opts === undefined || opts === null) continue;
-    if (!isPlainRecord(opts)) {
-      ctx.addWarning(`Unexpected volume driver_opts structure in ${safeRel}; failing closed.`);
-      continue;
+    if (opts !== undefined && opts !== null) {
+      if (!isPlainRecord(opts)) {
+        ctx.addWarning(`Unexpected volume driver_opts structure in ${safeRel}; failing closed.`);
+      } else {
+        if (typeof opts.type === 'string') {
+          if (hasComposeInterpolation(opts.type)) warnComposeInterpolation(ctx, relPath, 'volumes');
+          merged.driverOpts.type = opts.type.trim().toLowerCase();
+          updated = true;
+        }
+        if (typeof opts.o === 'string') {
+          if (hasComposeInterpolation(opts.o)) warnComposeInterpolation(ctx, relPath, 'volumes');
+          merged.driverOpts.o = opts.o.toLowerCase();
+          updated = true;
+        }
+        if (typeof opts.device === 'string') {
+          if (hasComposeInterpolation(opts.device)) warnComposeInterpolation(ctx, relPath, 'volumes');
+          merged.driverOpts.device = opts.device.trim();
+          updated = true;
+        } else if (opts.device !== undefined && opts.device !== null) {
+          ctx.addWarning(`Non-string volumes driver_opts.device in ${safeRel}; failing closed.`);
+        }
+      }
     }
-    if (typeof opts.type === 'string' && hasComposeInterpolation(opts.type)) warnComposeInterpolation(ctx, relPath, 'volumes');
-    if (typeof opts.o === 'string' && hasComposeInterpolation(opts.o)) warnComposeInterpolation(ctx, relPath, 'volumes');
-    if (typeof opts.device === 'string' && hasComposeInterpolation(opts.device)) warnComposeInterpolation(ctx, relPath, 'volumes');
-    if (opts.device !== undefined && opts.device !== null && typeof opts.device !== 'string') {
-      ctx.addWarning(`Non-string volumes driver_opts.device in ${safeRel}; failing closed.`);
-      continue;
-    }
-    if (typeof opts.device !== 'string' || !opts.device.trim()) continue;
-    const optType = typeof opts.type === 'string' ? opts.type.trim().toLowerCase() : '';
-    const optO = typeof opts.o === 'string' ? opts.o.toLowerCase() : '';
-    const oTokens = optO ? optO.split(',').map(t => t.trim()).filter(Boolean) : [];
-    const hasBindOpt = oTokens.includes('bind') || oTokens.includes('rbind');
-    const isLocalBind = hasBindOpt || optType === 'bind' || optType === 'none' || (!optType && oTokens.length === 0);
-    if (isLocalBind) {
-      const existing = state.namedVolumes.get(volName) ?? [];
-      existing.push({ device: opts.device.trim(), defRelPath: relPath });
-      state.namedVolumes.set(volName, existing);
+    if (updated) {
+      merged.defRelPath = relPath;
+      state.namedVolumes.set(volName, merged);
     }
   }
 }
 
 export function resolveComposeNamedVolumes(ctx: ScanContext, state: ComposeGraphState): void {
-  for (const ref of state.referencedVolumes) {
-    const defs = state.namedVolumes.get(ref.name);
-    if (!defs) continue;
-    for (const def of defs) {
-      const reason = classifySensitiveHostMount(def.device);
-      if (reason) {
-        const safeRel = sanitizeForDisplay(ref.relPath);
-        const safeName = sanitizeForDisplay(ref.name);
-        ctx.addFinding({
-          id: 'devcontainer-sensitive-mount',
-          severity: 'high',
-          category: 'devcontainer',
-          path: ref.relPath,
-          detail: `Docker Compose named volume \`${safeName}\` binds sensitive host path (${reason}).`,
-          remediation: `Remove the sensitive host bind from named volume \`${safeName}\` in ${sanitizeForDisplay(def.defRelPath)} or stop mounting it in ${safeRel}.`,
-        });
-      }
+  for (const [volName, refFiles] of state.referencedVolumes) {
+    const def = state.namedVolumes.get(volName);
+    if (!def) continue;
+    if (def.driver && def.driver !== 'local') continue;
+    const device = def.driverOpts.device;
+    if (!device) continue;
+    if (isRemoteOrVirtualLocalVolume(def.driverOpts.type ?? '', def.driverOpts.o ?? '')) continue;
+    const reason = classifySensitiveHostMount(device);
+    if (!reason) continue;
+    const safeName = sanitizeForDisplay(volName);
+    const safeDefRel = sanitizeForDisplay(def.defRelPath);
+    for (const refRel of refFiles) {
+      const safeRel = sanitizeForDisplay(refRel);
+      ctx.addFinding({
+        id: 'devcontainer-sensitive-mount',
+        severity: 'high',
+        category: 'devcontainer',
+        path: refRel,
+        detail: `Docker Compose named volume \`${safeName}\` binds sensitive host path (${reason}).`,
+        remediation: `Remove the sensitive host bind from named volume \`${safeName}\` in ${safeDefRel} or stop mounting it in ${safeRel}.`,
+      });
     }
   }
 }
@@ -263,9 +315,18 @@ function inspectComposeVolumesOrDevices(
     let source: string | null = null;
     let canBeNamedVolume = false;
     if (typeof item === 'string') {
-      if (hasComposeInterpolation(item)) warnComposeInterpolation(ctx, relPath, fieldName);
-      source = fieldName === 'devices' ? (extractVolumeSource(item) ?? (item.trim() || null)) : extractVolumeSource(item);
-      canBeNamedVolume = fieldName === 'volumes' && source !== null;
+      if (fieldName === 'devices') {
+        source = extractVolumeSource(item) ?? (item.trim() || null);
+        if (source && hasComposeInterpolation(source)) warnComposeInterpolation(ctx, relPath, fieldName);
+      } else {
+        source = extractVolumeSource(item);
+        // Check interpolation on host source when colon-delimited (avoiding false positives on
+        // container-only target interpolation like ./src:/app/${APP_NAME}), and on the full
+        // single-field spec when no colon is present (since ${VOL_SPEC} can expand to host:target).
+        const interpTarget = source ?? item;
+        if (hasComposeInterpolation(interpTarget)) warnComposeInterpolation(ctx, relPath, fieldName);
+        canBeNamedVolume = source !== null;
+      }
     } else if (isPlainRecord(item)) {
       const rawType = typeof item.type === 'string' ? item.type.trim().toLowerCase() : '';
       if (typeof item.type === 'string' && hasComposeInterpolation(item.type)) warnComposeInterpolation(ctx, relPath, fieldName);
@@ -292,14 +353,18 @@ function inspectComposeVolumesOrDevices(
       });
     } else if (canBeNamedVolume && source) {
       const trimmed = source.trim();
-      if (trimmed) state.referencedVolumes.push({ name: trimmed, relPath });
+      if (trimmed) {
+        let refs = state.referencedVolumes.get(trimmed);
+        if (!refs) { refs = new Set<string>(); state.referencedVolumes.set(trimmed, refs); }
+        refs.add(relPath);
+      }
     }
   }
 }
 
 function inspectComposeService(
   ctx: ScanContext,
-  baseDir: string,
+  projectDir: string,
   relPath: string,
   svc: PlainRecord,
   state: ComposeGraphState,
@@ -374,13 +439,14 @@ function inspectComposeService(
   inspectComposeVolumesOrDevices(ctx, relPath, 'devices', svc.devices, state);
 
   if (isPlainRecord(svc.extends) && typeof svc.extends.file === 'string' && svc.extends.file.trim()) {
-    inspectComposeRefPath(ctx, baseDir, relPath, svc.extends.file.trim(), state, depth, 'extends.file');
+    inspectComposeRefPath(ctx, projectDir, relPath, svc.extends.file.trim(), state, depth, 'extends.file');
   }
 }
 
 function inspectComposeDocument(
   ctx: ScanContext,
-  baseDir: string,
+  fileDir: string,
+  projectDir: string,
   relPath: string,
   doc: unknown,
   state: ComposeGraphState,
@@ -391,22 +457,34 @@ function inspectComposeDocument(
     failClosedCompose(ctx, relPath, 'top-level Compose document is not a YAML mapping');
     return;
   }
-  collectTopLevelNamedVolumes(ctx, relPath, doc.volumes, state);
   if (Array.isArray(doc.include)) {
     for (const inc of doc.include) {
       if (typeof inc === 'string' && inc.trim()) {
-        inspectComposeRefPath(ctx, baseDir, relPath, inc.trim(), state, depth, 'include');
+        inspectComposeRefPath(ctx, fileDir, relPath, inc.trim(), state, depth, 'include');
       } else if (isPlainRecord(inc)) {
+        let incProjectDir: string | undefined;
+        if (typeof inc.project_directory === 'string' && inc.project_directory.trim()) {
+          const rawProjDir = inc.project_directory.trim();
+          if (hasComposeInterpolation(rawProjDir)) {
+            warnComposeInterpolation(ctx, relPath, 'include.project_directory');
+          } else {
+            const resolvedProj = path.resolve(fileDir, unescapeComposeDollars(rawProjDir));
+            if (isInsideRoot(ctx.rootReal, resolvedProj)) incProjectDir = resolvedProj;
+            else ctx.addWarning(`Docker Compose include.project_directory points outside repository root in ${sanitizeForDisplay(relPath)}; failing closed.`);
+          }
+        }
         const p = inc.path;
-        if (typeof p === 'string' && p.trim()) inspectComposeRefPath(ctx, baseDir, relPath, p.trim(), state, depth, 'include');
+        if (typeof p === 'string' && p.trim()) inspectComposeRefPath(ctx, fileDir, relPath, p.trim(), state, depth, 'include', incProjectDir);
         else if (Array.isArray(p)) {
           for (const item of p) {
-            if (typeof item === 'string' && item.trim()) inspectComposeRefPath(ctx, baseDir, relPath, item.trim(), state, depth, 'include');
+            if (typeof item === 'string' && item.trim()) inspectComposeRefPath(ctx, fileDir, relPath, item.trim(), state, depth, 'include', incProjectDir);
           }
         }
       }
     }
   }
+  // Collect top-level volumes after include so parent files override included volume definitions in Compose order.
+  collectTopLevelNamedVolumes(ctx, relPath, doc.volumes, state);
 
   if ('services' in doc) {
     if (doc.services === null || doc.services === undefined) return;
@@ -415,7 +493,7 @@ function inspectComposeDocument(
       return;
     }
     for (const svcVal of Object.values(doc.services)) {
-      if (isPlainRecord(svcVal)) inspectComposeService(ctx, baseDir, relPath, svcVal, state, depth);
+      if (isPlainRecord(svcVal)) inspectComposeService(ctx, projectDir, relPath, svcVal, state, depth);
       else if (svcVal !== null && svcVal !== undefined) {
         ctx.addWarning(`Non-mapping service entry in ${sanitizeForDisplay(relPath)}; failing closed.`);
       }
@@ -425,7 +503,7 @@ function inspectComposeDocument(
 
   for (const [k, v] of Object.entries(doc)) {
     if (COMPOSE_META_KEYS.has(k) || k.startsWith('x-')) continue;
-    if (isPlainRecord(v)) inspectComposeService(ctx, baseDir, relPath, v, state, depth);
+    if (isPlainRecord(v)) inspectComposeService(ctx, projectDir, relPath, v, state, depth);
   }
 }
 
@@ -436,6 +514,7 @@ export function inspectComposeYamlFile(
   sharedState?: ComposeGraphState,
   depth = 0,
   refSource = 'dockerComposeFile',
+  projectDir?: string,
 ): void {
   const state = sharedState ?? createComposeGraphState();
   const isEntry = sharedState === undefined;
@@ -461,13 +540,14 @@ export function inspectComposeYamlFile(
     failClosedCompose(ctx, relPath, parsed.error);
     return;
   }
-  const baseDir = path.dirname(res.realPath);
+  const fileDir = path.dirname(res.realPath);
+  const effectiveProjectDir = projectDir ?? fileDir;
   if (Array.isArray(parsed.value)) {
     for (const doc of parsed.value) {
-      inspectComposeDocument(ctx, baseDir, relPath, doc, state, depth);
+      inspectComposeDocument(ctx, fileDir, effectiveProjectDir, relPath, doc, state, depth);
     }
   } else {
-    inspectComposeDocument(ctx, baseDir, relPath, parsed.value, state, depth);
+    inspectComposeDocument(ctx, fileDir, effectiveProjectDir, relPath, parsed.value, state, depth);
   }
   if (isEntry) {
     resolveComposeNamedVolumes(ctx, state);
