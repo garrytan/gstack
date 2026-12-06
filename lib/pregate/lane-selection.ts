@@ -13,6 +13,7 @@ import { spawnSync } from '../spawn-sync';
 import { GENERATED_PATH } from '../regen';
 import { runBashSync } from '../script-invocation';
 import { matchesAny } from '../ship-policy';
+import { ALWAYS_RUN_PATH, alwaysRunTests, parseAlwaysRun } from './always-run';
 import { PREGATE_CONFIG_PATH } from './config';
 import { isDocsEmptyLane, isInertNoTests, isProtectedTree } from './docs-lane';
 import * as fs from 'node:fs';
@@ -23,42 +24,10 @@ import { stampFileKind, versionStampOnly } from './stamp-only';
 import type { PregateContext, RemoteObligation } from './types';
 import type { Lane } from './workflows';
 
-/** Whole-tree tests every selection that runs a test must include (GST-98). Kept out of pregate.json so older readers, which reject unknown keys, keep working. */
-export const ALWAYS_RUN_PATH = '.gstack/always-run.json';
+export { ALWAYS_RUN_PATH, alwaysRunTests, parseAlwaysRun };
 
 /** A glob naming a folder inside a test directory (`tests/live/**`, never `test/**` or a single file): its `[]` declaration keeps the tests under it out of the local lane. */
 const TEST_SUBTREE = /(?:^|\/)(?:test|tests|spec|__tests__)\/[^*?[{/]+\//;
-
-/** The `tests` globs of one `.gstack/always-run.json` text; `label` names the copy in errors. */
-export function parseAlwaysRun(text: string, label: string = ALWAYS_RUN_PATH): string[] {
-  let parsed: unknown;
-  try { parsed = JSON.parse(text); }
-  catch (error) { throw new Error(`${label}: not valid JSON (${(error as Error).message})`); }
-  const globs = (parsed as { tests?: unknown } | null)?.tests;
-  if (!Array.isArray(globs) || globs.some(g => typeof g !== 'string' || !g)) throw new Error(`${label}: "tests" must be a list of non-empty glob strings`);
-  return globs as string[];
-}
-
-/**
- * The tracked test files the `tests` globs in `.gstack/always-run.json` name, and the globs that name none. The globs are
- * the union of the working tree's list and `baseText`, the base branch's copy (GST-233): a branch can add entries but never
- * drop one main has. `baseOnly` lists the tests only the base list names. No file on either side: none.
- */
-export function alwaysRunTests(repoRoot: string, testFiles: Iterable<string>, baseText: string | null = null): { tests: string[]; unmatched: string[]; baseOnly: string[] } {
-  const file = path.join(repoRoot, ALWAYS_RUN_PATH);
-  const own = fs.existsSync(file) ? parseAlwaysRun(fs.readFileSync(file, 'utf8')) : [];
-  const base = baseText === null ? [] : parseAlwaysRun(baseText, `${ALWAYS_RUN_PATH} on the base branch`);
-  const all = [...testFiles];
-  const tests = new Set<string>();
-  const ownTests = new Set<string>();
-  const unmatched: string[] = [];
-  for (const glob of [...new Set([...own, ...base])]) {
-    const hits = all.filter(t => matchesAny([glob], t));
-    if (!hits.length) unmatched.push(glob);
-    for (const t of hits) { tests.add(t); if (own.includes(glob)) ownTests.add(t); }
-  }
-  return { tests: [...tests].sort(), unmatched, baseOnly: [...tests].filter(t => !ownTests.has(t)).sort() };
-}
 
 /** A declared test tree: a `[]` on a folder inside a test directory, or a `local_skip` glob, whose selected tests (only Playwright specs, for local_skip) the local lane leaves out. */
 export interface DeclaredTier { glob: string; source: 'dependencies' | 'local_skip'; tests: string[] }
@@ -174,10 +143,13 @@ function outputsOf(all: readonly string[], globs: readonly string[]): string[] {
  * another directory's path (`packages/b/alpha.test`) does not count, nor does `.gstack/pregate.json` when its only mentions are `dependencies` keys,
  * listed tests beside another test that still exists, or another directory's listed test.
  */
+const MARKDOWN_PATHSPECS = [':(icase)*.md', ':(icase)*.mdx', ':(icase)*.markdown'];
+const EXCLUDE_MARKDOWN_PATHSPECS = [':(exclude,icase)*.md', ':(exclude,icase)*.mdx', ':(exclude,icase)*.markdown'];
+
 function namedBy(ctx: PregateContext, file: string): string[] {
   const base = path.posix.basename(file);
   const stem = base.includes('.') ? base.slice(0, base.lastIndexOf('.')) : base;
-  const r = spawnSync('git', ['grep', '--untracked', '-l', '-F', '-e', stem, '--', '.', ':(exclude)*.md', ':(exclude)*.mdx'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
+  const r = spawnSync('git', ['grep', '--untracked', '-l', '-F', '-e', stem, '--', '.', ...EXCLUDE_MARKDOWN_PATHSPECS], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
   if (r.status === 1) return [];
   if (r.status !== 0) return ['(git grep failed)'];
   const dir = path.posix.dirname(file);
@@ -251,16 +223,45 @@ const MARKDOWN_SCAN_CAP = 10 * 1024 * 1024;
 const EMPTY_TARGETS: ReadonlySet<string> = new Set();
 const isWs = (ch: string | undefined) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 const isTagNameChar = (ch: string | undefined) => !!ch && /[A-Za-z0-9:-]/.test(ch);
+const CLOSE_RAW_TAG = { script: /<\/script[\s/>]/i, style: /<\/style[\s/>]/i } as const;
+const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const SPECIAL_LINK_TOKEN = /%[0-9a-f]{2}|\\[!-/:-@[-\x60{-~]|&(?:#x[0-9a-f]+|#\d+|[a-z]+);/i;
+const LINK_SITE = /(?:\]\(|\]:)\s*[^\n]*|\b(?:href|src)\s*=\s*(?:["']\s*)?[^\n]*/gi;
 
 interface MarkdownLinkCache {
-  pctDocs?: string[] | null;
+  specialDocs?: string[] | null;
   parsed: Map<string, ReadonlySet<string> | null>;
 }
 
-function extractHtmlTagTargets(html: string, out: Set<string>): void {
-  const lower = html.toLowerCase();
+interface HtmlScanState {
+  rawTag: 'script' | 'style' | null;
+}
+
+function decodeHtmlEntities(s: string): string {
+  if (!s.includes('&')) return s;
+  return s.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (m, hex, dec, name) => {
+    if (hex || dec) {
+      const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+      return cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff) ? String.fromCodePoint(cp) : m;
+    }
+    return NAMED_ENTITIES[name.toLowerCase()] ?? m;
+  });
+}
+
+function extractHtmlTagTargets(html: string, out: Set<string>, state: HtmlScanState): void {
   let i = 0;
-  while ((i = html.indexOf('<', i)) !== -1) {
+  while (i < html.length) {
+    if (state.rawTag) {
+      const closeMatch = CLOSE_RAW_TAG[state.rawTag].exec(html.slice(i));
+      if (!closeMatch) return;
+      const closeEnd = html.indexOf('>', i + closeMatch.index + state.rawTag.length + 2);
+      if (closeEnd === -1) return;
+      state.rawTag = null;
+      i = closeEnd + 1;
+      continue;
+    }
+    i = html.indexOf('<', i);
+    if (i === -1) return;
     if (html.startsWith('<!--', i)) {
       const end = html.indexOf('-->', i + 4);
       if (end === -1) return;
@@ -270,7 +271,7 @@ function extractHtmlTagTargets(html: string, out: Set<string>): void {
     if (!/[A-Za-z]/.test(html[i + 1] ?? '')) { i++; continue; }
     let p = i + 1;
     while (isTagNameChar(html[p])) p++;
-    const tag = lower.slice(i + 1, p);
+    const tag = html.slice(i + 1, p).toLowerCase();
     let selfClosing = false;
     while (p < html.length) {
       while (isWs(html[p])) p++;
@@ -279,7 +280,7 @@ function extractHtmlTagTargets(html: string, out: Set<string>): void {
       if (html[p] === '/') { if (html[p + 1] === '>') { selfClosing = true; p += 2; break; } p++; continue; }
       const nameStart = p;
       while (p < html.length && !isWs(html[p]) && html[p] !== '=' && html[p] !== '>' && html[p] !== '/') p++;
-      const attr = lower.slice(nameStart, p);
+      const attr = html.slice(nameStart, p).toLowerCase();
       while (isWs(html[p])) p++;
       if (html[p] !== '=') continue;
       p++;
@@ -295,16 +296,10 @@ function extractHtmlTagTargets(html: string, out: Set<string>): void {
         while (p < html.length && !isWs(html[p]) && html[p] !== '>' && !(html[p] === '/' && html[p + 1] === '>')) p++;
         val = html.slice(valStart, p);
       }
-      if ((attr === 'href' || attr === 'src') && val) out.add(val);
+      if ((attr === 'href' || attr === 'src') && val) out.add(decodeHtmlEntities(val));
     }
     i = p;
-    if (!selfClosing && (tag === 'script' || tag === 'style')) {
-      const close = lower.indexOf(`</${tag}`, i);
-      if (close === -1) return;
-      const closeEnd = html.indexOf('>', close + tag.length + 2);
-      if (closeEnd === -1) return;
-      i = closeEnd + 1;
-    }
+    if (!selfClosing && (tag === 'script' || tag === 'style')) state.rawTag = tag;
   }
 }
 
@@ -312,12 +307,17 @@ function extractHtmlTagTargets(html: string, out: Set<string>): void {
 export function extractMarkdownLinkTargets(text: string): string[] {
   const targets = new Set<string>();
   const tokens = new Lexer().lex(text);
-  for (const def of Object.values(tokens.links)) if (def?.href) targets.add(def.href);
+  for (const def of Object.values(tokens.links)) if (def?.href) targets.add(decodeHtmlEntities(def.href));
   const work: Array<readonly Tokens.Generic[]> = [tokens];
   while (work.length) {
+    const htmlState: HtmlScanState = { rawTag: null };
     for (const t of work.pop()!) {
-      if ((t.type === 'link' || t.type === 'image') && typeof t.href === 'string') targets.add(t.href);
-      else if (t.type === 'html' && typeof t.raw === 'string') extractHtmlTagTargets(t.raw, targets);
+      if (t.type === 'html' && typeof t.raw === 'string') {
+        extractHtmlTagTargets(t.raw, targets, htmlState);
+      } else if (!htmlState.rawTag && (t.type === 'link' || t.type === 'image') && typeof t.href === 'string') {
+        targets.add(decodeHtmlEntities(t.href));
+      }
+      if (htmlState.rawTag) continue;
       if (Array.isArray(t.tokens)) work.push(t.tokens);
       if (Array.isArray(t.items)) for (const it of t.items) if (Array.isArray(it.tokens)) work.push(it.tokens);
       if (Array.isArray(t.header)) for (const c of t.header) if (Array.isArray(c.tokens)) work.push(c.tokens);
@@ -352,7 +352,7 @@ export function resolveMarkdownTarget(doc: string, rawTarget: string): string | 
 }
 
 function gitGrepMarkdown(ctx: PregateContext, patternArgs: readonly string[]): string[] | null {
-  const r = spawnSync('git', ['grep', '--untracked', '-l', '-z', '-F', ...patternArgs, '--', '*.md', '*.mdx'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
+  const r = spawnSync('git', ['grep', '--untracked', '-l', '-z', '-F', ...patternArgs, '--', ...MARKDOWN_PATHSPECS], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
   if (r.status === 1) return [];
   if (r.status !== 0) return null;
   return (r.stdout ?? '').split('\0').filter(Boolean);
@@ -385,10 +385,19 @@ function docLinkTargets(ctx: PregateContext, doc: string, cache: MarkdownLinkCac
   return resolved;
 }
 
-function encodedMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): string[] | null {
-  if (cache.pctDocs !== undefined) return cache.pctDocs;
-  const raw = gitGrepMarkdown(ctx, ['-e', '%']);
-  if (raw === null) { cache.pctDocs = null; return null; }
+function hasSpecialLinkSite(text: string): boolean {
+  LINK_SITE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = LINK_SITE.exec(text)) !== null) {
+    if (SPECIAL_LINK_TOKEN.test(m[0])) return true;
+  }
+  return false;
+}
+
+function specialMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): string[] | null {
+  if (cache.specialDocs !== undefined) return cache.specialDocs;
+  const raw = gitGrepMarkdown(ctx, ['-e', '%', '-e', '\\', '-e', '&']);
+  if (raw === null) { cache.specialDocs = null; return null; }
   const kept: string[] = [];
   for (const doc of raw) {
     const abs = path.join(ctx.repoRoot, doc);
@@ -397,7 +406,7 @@ function encodedMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): str
       if (!st.isFile()) continue;
       if (st.size > MARKDOWN_SCAN_CAP) { cache.parsed.set(doc, null); kept.push(doc); continue; }
       const text = fs.readFileSync(abs, 'utf8');
-      if (!/%[0-9a-f]{2}/i.test(text)) continue;
+      if (!hasSpecialLinkSite(text)) continue;
       cache.parsed.set(doc, resolveDocTargets(doc, text));
       kept.push(doc);
     } catch {
@@ -405,7 +414,7 @@ function encodedMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): str
       kept.push(doc);
     }
   }
-  cache.pctDocs = kept;
+  cache.specialDocs = kept;
   return kept;
 }
 
@@ -413,7 +422,7 @@ function encodedMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): str
  * Markdown files whose rendered links resolve to `file` (#3538). Only an explicit rendered link counts (inline link, reference
  * definition, or HTML tag `href`/`src`), never a bare mention, code span/block, HTML comment, or external URL, so CHANGELOG-style
  * mentions stay free. Targets resolve relative to the doc's directory (or the repository root for a leading `/`), strip
- * source-line suffixes like `lib/doc-links.ts`, and reject paths that escape the repository root.
+ * source-line suffixes (`:42`, `:10-20`) via `lib/doc-links.ts`, and reject paths that escape the repository root.
  */
 function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkCache): string[] {
   const base = path.posix.basename(file);
@@ -421,9 +430,9 @@ function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkC
   const stem = dot > 0 ? base.slice(0, dot) : base;
   const byStem = gitGrepMarkdown(ctx, ['-e', stem]);
   if (byStem === null) return ['(git grep failed)'];
-  const encoded = encodedMarkdownDocs(ctx, cache);
-  if (encoded === null) return ['(git grep failed)'];
-  return [...new Set([...byStem, ...encoded])].filter(doc => {
+  const special = specialMarkdownDocs(ctx, cache);
+  if (special === null) return ['(git grep failed)'];
+  return [...new Set([...byStem, ...special])].filter(doc => {
     const targets = docLinkTargets(ctx, doc, cache);
     return targets === null || targets.has(file);
   });

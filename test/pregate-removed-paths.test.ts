@@ -378,6 +378,8 @@ describe('removed paths in lanes (#3529)', () => {
       ['a reference definition', 'docs/guide.md', 'See [alpha].\n\n[alpha]: ../test/util.test.js'],
       ['a root-relative link with an anchor', 'docs/guide.md', '[alpha](/test/util.test.js#L3)'],
       ['a partially percent-encoded stem link', 'docs/guide.md', '[alpha](../test/util%2etest.js)'],
+      ['an HTML entity-encoded stem href', 'docs/guide.md', '<a href="../test/&#117;til.test.js">alpha</a>'],
+      ['a case-insensitive .MD doc link', 'docs/GUIDE.MD', '[alpha](../test/util.test.js)'],
       ['an unquoted or multiline HTML href in an MDX doc', 'docs/guide.mdx', '<a\n  href =\n  ../test/util.test.js>alpha</a>'],
     ])('a removed test a tested doc reaches by %s runs the doc\'s link check, which fails loudly (#3538)', (_how, docPath, link) => {
       const repo = fixture({ baseFiles: { [docPath]: `# Guide\n\n${link}\n`, 'test/links.test.js': linkCheckFor(docPath) } });
@@ -429,6 +431,7 @@ describe('removed paths in lanes (#3529)', () => {
       const passLinkCheck = "const test = require('node:test');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads guide', () => { fs.readFileSync(path.join(__dirname, '..', 'docs/guide.md'), 'utf8'); });\n";
       const repo = fixture({ baseFiles: {
         'docs/guide.md': safeGuide,
+        'docs/guide.markdown': 'Mention util.test in plain prose without linking.\n',
         'test/links.test.js': passLinkCheck,
         'notes/old.md': '[alpha](../test/util.test.js)\n',
       } });
@@ -480,6 +483,14 @@ describe('removed paths in lanes (#3529)', () => {
       expect(extractMarkdownLinkTargets('Use \\` then [ok](../test/u.test.js) and `x`')).toEqual(['../test/u.test.js']);
       expect(extractMarkdownLinkTargets('- item `unclosed\n- [next](../test/n.test.js) and `y`')).toEqual(['../test/n.test.js']);
       expect(extractMarkdownLinkTargets('plain href="../test/prose.test.js"\n<!-- <a href="../test/c.test.js">c</a> -->\n<script>const a = "<a href=\"../test/s.test.js\">";</script>')).toEqual([]);
+      // Unicode length-expanding character before HTML tag, HTML entities in href/Markdown, inline <script>/<style> vs <script src>
+      expect(extractMarkdownLinkTargets('<div>İstanbul <a href="../test/uni.test.js">u</a></div>')).toEqual(['../test/uni.test.js']);
+      expect(extractMarkdownLinkTargets('<a href="../R&amp;D/util.test.js">r</a> <a href="../test/&#117;til.test.js">d</a> [m](../test/&#x75;til.test.js)')).toEqual([
+        '../R&D/util.test.js',
+        '../test/util.test.js',
+      ]);
+      expect(extractMarkdownLinkTargets('Text <script>const x = <a href="../test/in.test.js">a</a>;</script> and <style>/* <a href="../test/st.test.js"> */</style> end')).toEqual([]);
+      expect(extractMarkdownLinkTargets('Text <script src="../test/src.test.js">const x = <a href="../test/in.test.js">a</a>;</script> end')).toEqual(['../test/src.test.js']);
 
       const payloads = [
         ']('.repeat(4_000) + '../test/util.test.js',
@@ -494,6 +505,24 @@ describe('removed paths in lanes (#3529)', () => {
       for (const p of payloads) extractMarkdownLinkTargets(p);
       expect(performance.now() - started).toBeLessThan(3000);
       expect(extractMarkdownLinkTargets('](<broken [real](../test/util.test.js)')).toContain('../test/util.test.js');
+    });
+
+    test('a removed test reached through backslash-escaped stem punctuation or HTML-entity directory runs the doc\'s link check (#3538)', () => {
+      const escapedTest = 'test/route(auth).test.js';
+      const checkEsc = "const test = require('node:test');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads guide', () => { fs.readFileSync(path.join(__dirname, '..', 'docs/guide.md'), 'utf8'); if (!fs.existsSync(path.join(__dirname, '..', 'test/route(auth).test.js'))) throw new Error('missing'); });\n";
+      const r1 = fixture({ baseFiles: { [escapedTest]: RETRY_TEST, 'docs/guide.md': '[login](../test/route\\(auth\\).test.js)\n', 'test/links.test.js': checkEsc } });
+      commit(r1, { [escapedTest]: null });
+      const res1 = lanes(r1);
+      expect(res1.ran).toContain('test/links.test.js');
+      expect(res1.check.status).toBe('fail');
+
+      const ampTest = 'R&D/util.test.js';
+      const checkAmp = "const test = require('node:test');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads guide', () => { fs.readFileSync(path.join(__dirname, '..', 'docs/guide.md'), 'utf8'); if (!fs.existsSync(path.join(__dirname, '..', 'R&D/util.test.js'))) throw new Error('missing'); });\n";
+      const r2 = fixture({ baseFiles: { [ampTest]: RETRY_TEST, 'docs/guide.md': '<a href="../R&amp;D/util.test.js">r</a>\n', 'test/links.test.js': checkAmp } });
+      commit(r2, { [ampTest]: null });
+      const res2 = lanes(r2);
+      expect(res2.ran).toContain('test/links.test.js');
+      expect(res2.check.status).toBe('fail');
     });
 
     test('a rename into a waived path does not waive the old name: package.json renamed to Markdown fails closed', () => {
