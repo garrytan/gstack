@@ -1,0 +1,322 @@
+// lib/design-md-export.ts — deterministic Tailwind v4 CSS, Tailwind v3 JSON, and W3C DTCG exporters for DESIGN.md.
+//
+// Pure module: no I/O, no imports from scripts/. Re-exported from lib/design-md-ops.ts and lib/design-md.ts.
+
+import {
+  TOKEN_GROUPS,
+  tokensFlat,
+  type DesignMdDoc,
+  type TokenGroup,
+} from './design-md';
+import {
+  METADATA_KEYS,
+  TOKEN_REF_RE,
+  isPlainObject,
+  lintDesignMd,
+  type LintDiagnostic,
+} from './design-md-ops';
+
+export const EXPORT_FORMATS = ['css-tailwind', 'json-tailwind', 'dtcg'] as const;
+export type ExportFormat = (typeof EXPORT_FORMATS)[number];
+
+export interface UnmappedCategory {
+  category: string;
+  tokenCount: number;
+  keys: string[];
+}
+
+export interface ExportResult {
+  ok: boolean;
+  format: ExportFormat;
+  output: string;
+  exportedCount: number;
+  exportedGroups: TokenGroup[];
+  unmapped: UnmappedCategory[];
+  errors: LintDiagnostic[];
+  warnings: string[];
+}
+
+const CSS_GENERIC_FAMILIES = new Set([
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy',
+  'system-ui', 'ui-sans-serif', 'ui-serif', 'ui-monospace', 'ui-rounded',
+]);
+
+function toKebab(s: string): string {
+  return s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+}
+
+function collectLeafKeys(prefix: string, v: unknown, out: string[]): void {
+  if (isPlainObject(v)) {
+    const entries = Object.entries(v);
+    if (entries.length === 0) { out.push(prefix); return; }
+    for (const [k, child] of entries) collectLeafKeys(`${prefix}.${k}`, child, out);
+  } else {
+    out.push(prefix);
+  }
+}
+
+function findUnmappedCategories(fm: Record<string, unknown>): UnmappedCategory[] {
+  const tokenGroupSet = new Set<string>(TOKEN_GROUPS);
+  const unmapped: UnmappedCategory[] = [];
+  for (const [key, val] of Object.entries(fm)) {
+    if (METADATA_KEYS.has(key) || tokenGroupSet.has(key)) continue;
+    const keys: string[] = [];
+    collectLeafKeys(key, val, keys);
+    unmapped.push({ category: key, tokenCount: keys.length, keys });
+  }
+  return unmapped;
+}
+
+function splitFontFamilies(raw: string): string[] {
+  return raw.split(',').map(part => part.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+}
+
+function formatCssFontFamily(raw: string): string {
+  return raw.split(',').map(part => {
+    const t = part.trim();
+    if (!t) return '';
+    if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) return t;
+    if (CSS_GENERIC_FAMILIES.has(t.toLowerCase()) || !/\s/.test(t)) return t;
+    return JSON.stringify(t);
+  }).filter(Boolean).join(', ');
+}
+
+function formatCssTailwind(
+  fm: Record<string, unknown>,
+  resolved: Record<string, string>,
+): { output: string; count: number; groups: TokenGroup[] } {
+  const themeLines: string[] = [];
+  const rootLines: string[] = [];
+  const groups: TokenGroup[] = [];
+  let count = 0;
+
+  if (isPlainObject(fm.colors) && Object.keys(fm.colors).length > 0) {
+    groups.push('colors');
+    themeLines.push('  /* colors */');
+    for (const key of Object.keys(fm.colors)) {
+      const val = resolved[`colors.${key}`];
+      if (val !== undefined) { themeLines.push(`  --color-${key}: ${val};`); count++; }
+    }
+  }
+
+  if (isPlainObject(fm.typography) && Object.keys(fm.typography).length > 0) {
+    groups.push('typography');
+    themeLines.push('  /* typography */');
+    for (const [role, roleObj] of Object.entries(fm.typography)) {
+      if (!isPlainObject(roleObj)) continue;
+      for (const prop of Object.keys(roleObj)) {
+        const val = resolved[`typography.${role}.${prop}`];
+        if (val === undefined) continue;
+        if (prop === 'fontFamily') themeLines.push(`  --font-${role}: ${formatCssFontFamily(val)};`);
+        else if (prop === 'fontSize') themeLines.push(`  --text-${role}: ${val};`);
+        else themeLines.push(`  --text-${role}--${toKebab(prop)}: ${val};`);
+        count++;
+      }
+    }
+  }
+
+  for (const [group, cssPrefix] of [['rounded', '--radius'], ['spacing', '--spacing']] as const) {
+    const map = fm[group];
+    if (!isPlainObject(map) || Object.keys(map).length === 0) continue;
+    groups.push(group);
+    themeLines.push(`  /* ${group} */`);
+    for (const key of Object.keys(map)) {
+      const val = resolved[`${group}.${key}`];
+      if (val !== undefined) { themeLines.push(`  ${cssPrefix}-${key}: ${val};`); count++; }
+    }
+  }
+
+  if (isPlainObject(fm.components) && Object.keys(fm.components).length > 0) {
+    groups.push('components');
+    rootLines.push('  /* components */');
+    for (const [comp, compObj] of Object.entries(fm.components)) {
+      if (!isPlainObject(compObj)) continue;
+      for (const prop of Object.keys(compObj)) {
+        const val = resolved[`components.${comp}.${prop}`];
+        if (val !== undefined) { rootLines.push(`  --component-${comp}-${toKebab(prop)}: ${val};`); count++; }
+      }
+    }
+  }
+
+  const blocks = ['/* Generated by gstack-design-md export --format css-tailwind */'];
+  if (themeLines.length > 0) blocks.push(`@theme {\n${themeLines.join('\n')}\n}`);
+  if (rootLines.length > 0) blocks.push(`:root {\n${rootLines.join('\n')}\n}`);
+  return { output: blocks.join('\n\n') + '\n', count, groups };
+}
+
+function formatJsonTailwind(
+  fm: Record<string, unknown>,
+  resolved: Record<string, string>,
+): { output: string; count: number; groups: TokenGroup[] } {
+  const extend: Record<string, Record<string, unknown>> = {};
+  const extensions: Record<string, Record<string, Record<string, string>>> = {};
+  const groups: TokenGroup[] = [];
+  let count = 0;
+
+  for (const [group, twKey] of [['colors', 'colors'], ['rounded', 'borderRadius'], ['spacing', 'spacing']] as const) {
+    const map = fm[group];
+    if (!isPlainObject(map) || Object.keys(map).length === 0) continue;
+    groups.push(group);
+    const out: Record<string, string> = {};
+    for (const key of Object.keys(map)) {
+      const val = resolved[`${group}.${key}`];
+      if (val !== undefined) { out[key] = val; count++; }
+    }
+    extend[twKey] = out;
+  }
+
+  if (isPlainObject(fm.typography) && Object.keys(fm.typography).length > 0) {
+    groups.push('typography');
+    for (const [role, roleObj] of Object.entries(fm.typography)) {
+      if (!isPlainObject(roleObj)) continue;
+      const roleVal = (prop: string) => resolved[`typography.${role}.${prop}`];
+      const hasFontSize = roleVal('fontSize') !== undefined;
+      const sizeOpts: Record<string, string> = {};
+      for (const prop of Object.keys(roleObj)) {
+        const val = roleVal(prop);
+        if (val === undefined) continue;
+        if (prop === 'fontFamily') {
+          extend.fontFamily ??= {};
+          extend.fontFamily[role] = splitFontFamilies(val);
+        } else if (prop !== 'fontSize') {
+          if (hasFontSize && (prop === 'lineHeight' || prop === 'letterSpacing' || prop === 'fontWeight')) {
+            sizeOpts[prop] = val;
+          } else if (prop === 'fontWeight' || prop === 'lineHeight' || prop === 'letterSpacing') {
+            extend[prop] ??= {};
+            extend[prop][role] = val;
+          } else {
+            extensions.typography ??= {};
+            extensions.typography[role] ??= {};
+            extensions.typography[role][prop] = val;
+          }
+        }
+        count++;
+      }
+      if (hasFontSize) {
+        extend.fontSize ??= {};
+        const sz = roleVal('fontSize')!;
+        extend.fontSize[role] = Object.keys(sizeOpts).length > 0 ? [sz, sizeOpts] : sz;
+      }
+    }
+  }
+
+  if (isPlainObject(fm.components) && Object.keys(fm.components).length > 0) {
+    groups.push('components');
+    const comps: Record<string, Record<string, string>> = {};
+    for (const [comp, compObj] of Object.entries(fm.components)) {
+      if (!isPlainObject(compObj)) continue;
+      const outComp: Record<string, string> = {};
+      for (const prop of Object.keys(compObj)) {
+        const val = resolved[`components.${comp}.${prop}`];
+        if (val !== undefined) { outComp[prop] = val; count++; }
+      }
+      if (Object.keys(outComp).length > 0) comps[comp] = outComp;
+    }
+    if (Object.keys(comps).length > 0) extensions.components = comps;
+  }
+
+  const payload: Record<string, unknown> = { theme: { extend } };
+  if (Object.keys(extensions).length > 0) payload.extensions = extensions;
+  return { output: JSON.stringify(payload, null, 2) + '\n', count, groups };
+}
+
+function dtcgTypographyType(prop: string, resolvedVal: string): string {
+  if (prop === 'fontFamily') return 'fontFamily';
+  if (prop === 'fontWeight') return 'fontWeight';
+  if (prop === 'fontSize' || prop === 'letterSpacing') return 'dimension';
+  if (prop === 'lineHeight') {
+    return /^\d+(?:\.\d+)?$/.test(resolvedVal.trim()) ? 'number' : 'dimension';
+  }
+  return 'string';
+}
+
+function dtcgComponentType(prop: string, rawVal: unknown, resolvedVal: string): string {
+  if (typeof rawVal === 'string') {
+    const ref = rawVal.match(TOKEN_REF_RE);
+    if (ref) {
+      const targetGroup = ref[1].split('.')[0];
+      if (targetGroup === 'colors') return 'color';
+      if (targetGroup === 'rounded' || targetGroup === 'spacing') return 'dimension';
+      if (targetGroup === 'typography') return dtcgTypographyType(ref[1].split('.')[2] ?? '', resolvedVal);
+    }
+  }
+  const lower = prop.toLowerCase();
+  if (lower.includes('color') || lower === 'fill' || lower === 'stroke') return 'color';
+  if (lower === 'rounded' || /radius|padding|margin|width|height|offset|fontsize|^gap$/.test(lower)) return 'dimension';
+  if (lower === 'fontfamily') return 'fontFamily';
+  if (lower === 'fontweight') return 'fontWeight';
+  if (lower.includes('shadow')) return 'shadow';
+  if (lower.includes('duration')) return 'duration';
+  return 'string';
+}
+
+function formatDtcg(
+  fm: Record<string, unknown>,
+  resolved: Record<string, string>,
+): { output: string; count: number; groups: TokenGroup[] } {
+  const root: Record<string, unknown> = {};
+  const groups: TokenGroup[] = [];
+  let count = 0;
+
+  for (const [group, type] of [['colors', 'color'], ['rounded', 'dimension'], ['spacing', 'dimension']] as const) {
+    const map = fm[group];
+    if (!isPlainObject(map) || Object.keys(map).length === 0) continue;
+    groups.push(group);
+    const out: Record<string, { $value: unknown; $type: string }> = {};
+    for (const [key, rawVal] of Object.entries(map)) {
+      if (resolved[`${group}.${key}`] === undefined) continue;
+      out[key] = { $value: rawVal, $type: type };
+      count++;
+    }
+    root[group] = out;
+  }
+
+  for (const group of ['typography', 'components'] as const) {
+    const map = fm[group];
+    if (!isPlainObject(map) || Object.keys(map).length === 0) continue;
+    groups.push(group);
+    const out: Record<string, Record<string, { $value: unknown; $type: string }>> = {};
+    for (const [entryKey, entryObj] of Object.entries(map)) {
+      if (!isPlainObject(entryObj)) continue;
+      const entryOut: Record<string, { $value: unknown; $type: string }> = {};
+      for (const [prop, rawVal] of Object.entries(entryObj)) {
+        const resVal = resolved[`${group}.${entryKey}.${prop}`];
+        if (resVal === undefined) continue;
+        const type = group === 'typography' ? dtcgTypographyType(prop, resVal) : dtcgComponentType(prop, rawVal, resVal);
+        entryOut[prop] = { $value: rawVal, $type: type };
+        count++;
+      }
+      out[entryKey] = entryOut;
+    }
+    root[group] = out;
+  }
+
+  return { output: JSON.stringify(root, null, 2) + '\n', count, groups };
+}
+
+/** Export a valid open-format DESIGN.md to Tailwind v4 CSS, Tailwind v3 JSON, or W3C DTCG JSON. */
+export function exportDesignMd(doc: DesignMdDoc | null, format: ExportFormat): ExportResult {
+  const lint = lintDesignMd(doc);
+  if (!lint.valid || !doc?.frontmatter) {
+    return { ok: false, format, output: '', exportedCount: 0, exportedGroups: [], unmapped: [], errors: lint.errors, warnings: [] };
+  }
+  const fm = doc.frontmatter;
+  const flat = tokensFlat(fm);
+  const unmapped = findUnmappedCategories(fm);
+  const warnings = unmapped.map(
+    u => `unmapped token category "${u.category}" (${u.tokenCount} token${u.tokenCount === 1 ? '' : 's'}) was not exported`,
+  );
+
+  const built = format === 'css-tailwind'
+    ? formatCssTailwind(fm, flat.tokens)
+    : format === 'json-tailwind'
+      ? formatJsonTailwind(fm, flat.tokens)
+      : formatDtcg(fm, flat.tokens);
+
+  const expectedCount = Object.keys(flat.tokens).length;
+  if (built.count !== expectedCount) {
+    throw new Error(`exportDesignMd invariant violation: expected ${expectedCount} tokens, exported ${built.count}`);
+  }
+
+  return { ok: true, format, output: built.output, exportedCount: built.count, exportedGroups: built.groups, unmapped, errors: [], warnings };
+}

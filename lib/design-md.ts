@@ -539,3 +539,23 @@ export function specSkeleton(name: string, frontmatter: Record<string, unknown>,
   const doc: DesignMdDoc = { frontmatterText: emitYamlBlock(fm) + '\n', frontmatter: fm, marker: 'spec', preamble: `# ${name}`, sections: [] };
   return sections.reduce((d, s) => upsertSection(d, s.heading, s.body), doc);
 }
+
+export {
+  FLAT_TOKEN_KEY_RE,
+  METADATA_KEYS,
+  lintDesignMd,
+  extractDecisions,
+  diffDesignMd,
+  type LintSeverity,
+  type LintDiagnostic,
+  type LintResult,
+  type DecisionEntry,
+  type DesignMdDiffResult,
+} from './design-md-ops';
+export {
+  EXPORT_FORMATS,
+  exportDesignMd,
+  type ExportFormat,
+  type ExportResult,
+  type UnmappedCategory,
+} from './design-md-export';
