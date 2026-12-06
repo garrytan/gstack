@@ -693,21 +693,30 @@ describe('port CLI hardening', () => {
     const p81 = decodeGitPathBytes(Buffer.from([0x73, 0x72, 0x63, 0x2f, 0x81, 0x2e, 0x74, 0x78, 0x74]));
     const pe9 = decodeGitPathBytes(Buffer.from([0x73, 0x72, 0x63, 0x2f, 0xe9, 0x2e, 0x74, 0x78, 0x74]));
     const pUtf8 = decodeGitPathBytes(Buffer.from('src/é.txt', 'utf8'));
+    const pRawFf = decodeGitPathBytes(Buffer.from([0x61, 0x2f, 0xff]));
+    const pLitPctFf = decodeGitPathBytes(Buffer.from('a/%ff', 'utf8'));
+    const pRawPctFf = decodeGitPathBytes(Buffer.from([0x61, 0x2f, 0x25, 0xff]));
+    const pLitPct25Ff = decodeGitPathBytes(Buffer.from('a/%25%ff', 'utf8'));
     expect(p80).not.toBe(p81);
     expect(p80).not.toContain('\uFFFD');
     expect(p81).not.toContain('\uFFFD');
     expect(pe9).not.toBe(pUtf8);
     expect(pUtf8).toBe('src/é.txt');
+    expect(pLitPctFf).toBe('a/%ff');
+    expect(pRawFf).not.toBe(pLitPctFf);
+    expect(pRawPctFf).not.toBe(pLitPct25Ff);
+    expect(decodeGitPathBytes(Buffer.from([0x61, 0x00, 0x66, 0x66]))).not.toBe(decodeGitPathBytes(Buffer.from([0x61, 0xff])));
 
     const { repo } = initRepo();
     const baseSha = git(repo, ['rev-parse', 'HEAD']);
     const blobOid = git(repo, ['hash-object', '-w', '--stdin'], undefined);
-    // Add two distinct non-UTF-8 paths directly via git mktree / commit-tree (platform-independent!)
+    // Add distinct non-UTF-8 paths AND a literal %80.txt path via git mktree / commit-tree (platform-independent!)
     const subInput = Buffer.concat([
       Buffer.from('100644 blob ' + blobOid + '\t'),
       Buffer.from([0x80, 0x2e, 0x74, 0x78, 0x74, 0x00]),
       Buffer.from('100644 blob ' + blobOid + '\t'),
       Buffer.from([0x81, 0x2e, 0x74, 0x78, 0x74, 0x00]),
+      Buffer.from('100644 blob ' + blobOid + '\t%80.txt\0'),
     ]);
     const mkSub = spawnSync('git', ['mktree', '-z'], { cwd: repo, input: subInput, timeout: 15_000 });
     expect(mkSub.status).toBe(0);
@@ -721,10 +730,11 @@ describe('port CLI hardening', () => {
     const rawTreeOid = mkRoot.stdout.toString('utf8').trim();
     const nonUtfCommit = git(repo, ['commit-tree', rawTreeOid, '-p', baseSha, '-m', 'raw non-utf8 paths']);
     const entries = listTreeEntries(repo, nonUtfCommit);
-    expect(entries.size).toBe(2);
+    expect(entries.size).toBe(3);
+    expect(entries.has('src/%80.txt')).toBe(true);
     expect([...entries.keys()].every((k) => !k.includes('\uFFFD'))).toBe(true);
     const diff = diffNumstatAndRaw(repo, baseSha, nonUtfCommit, { forceLegacyBinaryFallback: true });
-    expect(diff.filter((d) => d.status === 'A').length).toBe(2);
+    expect(diff.filter((d) => d.status === 'A').length).toBe(3);
 
     // 14b: mode 160000 gitlink entry skipped in legacy fallback + chunked cat-file --batch
     git(repo, ['update-index', '--add', '--cacheinfo', `160000,${'a'.repeat(40)},vendor/submod`]);

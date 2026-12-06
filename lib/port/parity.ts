@@ -266,6 +266,16 @@ function describeByteDiff(label: string, ref: Buffer, port: Buffer): string {
   return label + ' differs at byte ' + offset + ' (line ' + line + '): reference=' + excerpt(ref) + ' port=' + excerpt(port);
 }
 
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
+
+function decodeStrictUtf8(buf: Buffer): { ok: true; text: string } | { ok: false } {
+  try {
+    return { ok: true, text: STRICT_UTF8.decode(buf) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function compareStream(
   label: string,
   ref: Buffer,
@@ -274,19 +284,26 @@ function compareStream(
   tolerances: readonly ParityTolerance[],
   applied: Set<string>,
 ): string | null {
-  if (ref.equals(port)) return null;
-  if (!useJson) return describeByteDiff(label, ref, port);
+  if (!useJson) return ref.equals(port) ? null : describeByteDiff(label, ref, port);
+  const refDec = decodeStrictUtf8(ref);
+  const portDec = decodeStrictUtf8(port);
+  if (!refDec.ok || !portDec.ok) {
+    const which = !refDec.ok && !portDec.ok ? 'both arms' : !refDec.ok ? 'reference arm' : 'port arm';
+    const suffix = ref.equals(port) ? '' : '; ' + describeByteDiff(label, ref, port);
+    return label + ' is not valid UTF-8 JSON on ' + which + suffix;
+  }
   let cmp: ReturnType<typeof compareJsonLexical>;
   try {
-    cmp = compareJsonLexical(ref.toString('utf8'), port.toString('utf8'), tolerances);
+    cmp = compareJsonLexical(refDec.text, portDec.text, tolerances);
   } catch (err) {
-    return label + ' is not valid JSON on one arm (' + (err as Error).message + '); ' + describeByteDiff(label, ref, port);
+    const suffix = ref.equals(port) ? '' : '; ' + describeByteDiff(label, ref, port);
+    return label + ' is not valid JSON (' + (err as Error).message + ')' + suffix;
   }
   for (const name of cmp.applied) applied.add(name);
   if (cmp.equal) return null;
   const d = cmp.first_diff!;
-  const clean = (buf: Buffer) => redactCompleteOutput(buf, false) === buf.toString('utf8');
-  const values = clean(ref) && clean(port) ? ' reference=' + d.reference + ' port=' + d.port : ' [values withheld]';
+  const clean = (buf: Buffer, text: string) => redactCompleteOutput(buf, false) === text;
+  const values = clean(ref, refDec.text) && clean(port, portDec.text) ? ' reference=' + d.reference + ' port=' + d.port : ' [values withheld]';
   return label + ' differs at ' + d.path + ' (' + d.reason + '):' + values;
 }
 

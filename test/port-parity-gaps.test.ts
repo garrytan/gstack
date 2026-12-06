@@ -302,6 +302,42 @@ console.log('ok');
     expect(r.status).toBe(0);
     expect(r.json().result!.matched).toBe(1);
   });
+
+  test('JSON parity rejects invalid UTF-8 bytes and byte-identical malformed JSON instead of passing', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'bad-json-arm.mjs'), String.raw`
+const [arm, id] = process.argv.slice(2);
+const port = arm !== 'reference';
+if (id === 'diff-bad-utf8') process.stdout.write(Buffer.concat([Buffer.from('{"s":"'), Buffer.from([port ? 0x81 : 0x80]), Buffer.from('"}\n')]));
+else if (id === 'same-bad-utf8') process.stdout.write(Buffer.concat([Buffer.from('{"s":"'), Buffer.from([0xff]), Buffer.from('"}\n')]));
+else if (id === 'same-malformed') process.stdout.write('not json\n');
+else process.stdout.write('{"ok":true}\n');
+`);
+    write(repo, 'parity-cases.json', JSON.stringify({
+      schema_version: 1,
+      cases: [
+        { id: 'diff-bad-utf8', format: 'json' },
+        { id: 'same-bad-utf8', format: 'json' },
+        { id: 'same-malformed', format: 'json' },
+        { id: 'valid-json', format: 'json' },
+      ],
+    }));
+    writeConfig(repo, {
+      arms: { reference_arm: 'reference', port_arms: ['port'] },
+      parity: { arm_cmd: { argv: [BUN, path.join(tools, 'bad-json-arm.mjs'), '{arm}', '{case}'] }, cases_file: 'parity-cases.json' },
+    });
+    commitAll(repo, 'base');
+    const r = runPort(repo, state, PARITY_ARGS);
+    expect(r.status).toBe(1);
+    const byId = new Map<string, any>(r.json().result!.cases.map((c: any) => [c.id, c]));
+    expect(byId.get('diff-bad-utf8').status).toBe('mismatch');
+    expect(byId.get('diff-bad-utf8').detail).toContain('not valid UTF-8 JSON');
+    expect(byId.get('same-bad-utf8').status).toBe('mismatch');
+    expect(byId.get('same-bad-utf8').detail).toContain('not valid UTF-8 JSON');
+    expect(byId.get('same-malformed').status).toBe('mismatch');
+    expect(byId.get('same-malformed').detail).toContain('not valid JSON');
+    expect(byId.get('valid-json').status).toBe('match');
+  });
 });
 
 const GAP_SCANNER = String.raw`
@@ -621,6 +657,85 @@ describe('gstack-port gaps', () => {
     ]);
     expect(failBump.status).toBe(1);
     expect(failBump.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+  });
+
+  test('--label does not split on commas: comma-spoofed label fails and comma-containing accept_label works', () => {
+    const { repo, state } = gapsRepo({ baseline: STORE_ROW, gaps: { accept_known_gap_rows: 'label', accept_label: 'port-gap-ok' } });
+    branchCommit(repo, 'labelled', 'main', () => {
+      write(repo, 'src/extra.ts', 'export function readMore() {\n  return rawCall("select 2");\n}\n');
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tknown-gap\ttracked gap\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'labelled', '--label', 'triage,port-gap-ok']).status).toBe(1);
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'labelled', '--label', 'triage', '--label', 'port-gap-ok']).status).toBe(0);
+
+    const commaRepo = gapsRepo({ baseline: STORE_ROW, gaps: { accept_known_gap_rows: 'label', accept_label: 'port,gap-ok' } });
+    branchCommit(commaRepo.repo, 'labelled-comma', 'main', () => {
+      write(commaRepo.repo, 'src/extra.ts', 'export function readMore() {\n  return rawCall("select 2");\n}\n');
+      write(commaRepo.repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tknown-gap\ttracked gap\n');
+    });
+    expect(runPort(commaRepo.repo, commaRepo.state, [...GAPS_ARGS, '--head', 'labelled-comma', '--label', 'port,gap-ok']).status).toBe(0);
+  });
+
+  test('citeResolves checks every file:line citation and exact line counts without trailing-newline off-by-one', () => {
+    const { repo, state } = gapsRepo({ baseline: STORE_ROW });
+    const addFiles = () => {
+      write(repo, 'src/extra.ts', 'export function readMore() {\n  return rawCall("select 2");\n}\n');
+      write(repo, 'src/empty.ts', '');
+    };
+    // src/extra.ts has 3 lines ending in \n -> line 3 is valid, line 4 is out of bounds
+    branchCommit(repo, 'cite-exact', 'main', () => {
+      addFiles();
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tsafe-read\tguarded in src/extra.ts:1 and closed at src/extra.ts:3 cleanly\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'cite-exact']).status).toBe(0);
+
+    branchCommit(repo, 'cite-trailing-oob', 'main', () => {
+      addFiles();
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tsafe-read\tguarded in src/extra.ts:4 past the trailing newline boundary\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'cite-trailing-oob']).json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+
+    branchCommit(repo, 'cite-empty-file', 'main', () => {
+      addFiles();
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tsafe-read\tguarded by the empty file check at src/empty.ts:1 before call\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'cite-empty-file']).json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+
+    branchCommit(repo, 'cite-second-bad', 'main', () => {
+      addFiles();
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/extra.ts\treadMore\trawCall\t1\tsafe-read\tguarded in src/extra.ts:1 and also references src/missing.ts:1\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'cite-second-bad']).json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+  });
+
+  test('unreviewed --init-baseline placeholder and reused known-gap reasons cannot pass codeowners on reclassification to safe', () => {
+    const placeholder = 'unreviewed: mark safe with a cited reason, or replace the call';
+    const initRow = 'src/store.ts\treadAll\trawCall\t1\tknown-gap\t' + placeholder + '\n';
+    const { repo, state } = gapsRepo({ baseline: initRow });
+    branchCommit(repo, 'flip-placeholder', 'main', () => {
+      write(repo, 'src/store.ts', 'export function readAll() {\n  rawCall("a");\n  return rawCall("b");\n}\n');
+      write(repo, 'gaps.tsv', BASELINE_HEADER + 'src/store.ts\treadAll\trawCall\t2\tsafe\t' + placeholder + '\n');
+    });
+    const flipped = runPort(repo, state, [...GAPS_ARGS, '--head', 'flip-placeholder']);
+    expect(flipped.status).toBe(1);
+    expect(flipped.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+    expect(flipped.json().result!.weakened[0].detail).toContain('placeholder unreviewed');
+
+    const priorLongReason = 'legacy bridge call not yet ported to the target engine';
+    const longGapRepo = gapsRepo({ baseline: 'src/store.ts\treadAll\trawCall\t1\tknown-gap\t' + priorLongReason + '\n' });
+    branchCommit(longGapRepo.repo, 'flip-reused', 'main', () => {
+      write(longGapRepo.repo, 'gaps.tsv', BASELINE_HEADER + 'src/store.ts\treadAll\trawCall\t1\tsafe\t' + priorLongReason + '\n');
+    });
+    const reused = runPort(longGapRepo.repo, longGapRepo.state, [...GAPS_ARGS, '--head', 'flip-reused']);
+    expect(reused.status).toBe(1);
+    expect(reused.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+    expect(reused.json().result!.weakened[0].detail).toContain('requires a new reason');
+
+    branchCommit(repo, 'new-placeholder', 'main', () => {
+      write(repo, 'src/extra.ts', 'export function readMore() {\n  return rawCall("select 2");\n}\n');
+      write(repo, 'gaps.tsv', BASELINE_HEADER + initRow + 'src/extra.ts\treadMore\trawCall\t1\tsafe\t' + placeholder + '\n');
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'new-placeholder']).json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
   });
 });
 
@@ -1316,6 +1431,8 @@ describe('port workflow templates', () => {
     expect(gate).toContain('unlabeled');
     expect(gate).toContain('github.event.before');
     expect(gate).toContain('--approved-label');
+    expect(gate).toContain('toJSON(github.event.pull_request.labels.*.name)');
+    expect(gate).not.toContain('join(github.event.pull_request.labels.*.name');
     expect(gate).toContain('github.event.merge_group.base_sha');
     expect(read('port-pr-candidate.yml')).toContain('--head');
   });

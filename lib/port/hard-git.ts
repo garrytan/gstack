@@ -47,20 +47,22 @@ function validUtf8SeqLen(buf: Buffer, i: number): number {
 }
 
 export function decodeGitPathBytes(buf: Buffer): string {
-  const utf8 = buf.toString('utf8');
-  if (Buffer.from(utf8, 'utf8').equals(buf)) return utf8;
+  if (!buf.includes(0)) {
+    const utf8 = buf.toString('utf8');
+    if (Buffer.from(utf8, 'utf8').equals(buf)) return utf8;
+  }
   let out = '';
   for (let i = 0; i < buf.length; ) {
     const seqLen = validUtf8SeqLen(buf, i);
     if (seqLen === 1) {
       const b = buf[i]!;
-      out += b === 0x25 ? '%25' : String.fromCharCode(b);
+      out += b === 0 ? '\x0000' : String.fromCharCode(b);
       i += 1;
     } else if (seqLen > 1) {
       out += buf.subarray(i, i + seqLen).toString('utf8');
       i += seqLen;
     } else {
-      out += '%' + buf[i]!.toString(16).padStart(2, '0');
+      out += '\x00' + buf[i]!.toString(16).padStart(2, '0');
       i += 1;
     }
   }

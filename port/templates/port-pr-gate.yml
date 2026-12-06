@@ -12,6 +12,8 @@
 # passes without approving unrelated baseline rows.
 # The candidate half (product parity) lives in port-pr-candidate.yml; require both check names.
 # Protect .github/workflows/port-*, .gstack/** and the baseline file with CODEOWNERS or a ruleset.
+# Note: GitHub keeps PR labels across synchronize pushes; pair accept_label with CODEOWNERS
+# or branch protection that dismisses stale approvals on new commits.
 name: Port Gap Gate
 
 on:
@@ -81,7 +83,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_BRANCH: ${{ github.ref_name }}
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
@@ -99,7 +101,9 @@ jobs:
             *) set -- --base "${PUSH_BEFORE}" --override-base --head "${THIS_SHA}" ;;
           esac
           if [ "$EVENT_NAME" = "pull_request_target" ]; then
-            if [ -n "$PR_LABELS" ]; then set -- "$@" --label "$PR_LABELS"; fi
+            while IFS= read -r lbl; do
+              [ -n "$lbl" ] && set -- "$@" --label "$lbl"
+            done < <(printf '%s' "$PR_LABELS_JSON" | jq -r '.[]?')
           else
             if [ "$EVENT_NAME" = "merge_group" ]; then
               RANGE_BASE="$QUEUE_BASE"

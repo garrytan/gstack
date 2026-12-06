@@ -210,7 +210,11 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
       case '--today': out.today = next(); break;
       case '--from-file': out.fromFile = next(); break;
       case '--init-baseline': out.initBaseline = true; break;
-      case '--label': out.labels.push(...next().split(',').map((s) => s.trim()).filter(Boolean)); break;
+      case '--label': {
+        const lbl = next().trim();
+        if (lbl) out.labels.push(lbl);
+        break;
+      }
       case '--approved-label': {
         const raw = next();
         const eq = raw.lastIndexOf('=');

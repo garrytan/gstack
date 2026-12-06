@@ -237,12 +237,38 @@ function finding(kind: GapFinding['kind'], row: GapRow, before: number, after: n
   };
 }
 
+const UNREVIEWED_BASELINE_REASON = 'unreviewed: mark safe with a cited reason, or replace the call';
+const UNREVIEWED_REASON_RE = /^unreviewed\b/i;
+const CITE_RE = /([A-Za-z0-9_@.\/-]+\.[A-Za-z0-9]+):(\d+)/g;
+
+function countBlobLines(text: string): number {
+  if (text.length === 0) return 0;
+  const trimmed = text.endsWith('\n') ? text.slice(0, -1) : text;
+  if (trimmed.length === 0) return 1;
+  let lines = 1;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed.charCodeAt(i) === 10) lines += 1;
+  }
+  return lines;
+}
+
 function citeResolves(repoRoot: string, headSha: string, row: GapRow): boolean | null {
-  const m = /([A-Za-z0-9_@.\/-]+\.[A-Za-z0-9]+):(\d+)/.exec((row.cite ?? '') + ' ' + (row.reason ?? ''));
-  if (!m) return null;
-  const blob = runGit(repoRoot, ['show', headSha + ':' + m[1]], { timeout: 15_000, maxBuffer: MAX_BASELINE_BYTES * 4 });
-  if (!blob.ok) return false;
-  return Number(m[2]) >= 1 && Number(m[2]) <= blob.stdout.split('\n').length;
+  const text = (row.cite ?? '') + ' ' + (row.reason ?? '');
+  const matches = [...text.matchAll(CITE_RE)];
+  if (matches.length === 0) return null;
+  const lineCounts = new Map<string, number | null>();
+  for (const m of matches) {
+    const file = m[1]!;
+    const line = Number(m[2]!);
+    let total = lineCounts.get(file);
+    if (total === undefined) {
+      const blob = runGit(repoRoot, ['show', headSha + ':' + file], { timeout: 15_000, maxBuffer: MAX_BASELINE_BYTES * 4 });
+      total = blob.ok ? countBlobLines(blob.stdout) : null;
+      lineCounts.set(file, total);
+    }
+    if (total === null || !Number.isInteger(line) || line < 1 || line > total) return false;
+  }
+  return true;
 }
 
 interface ScopedAllowance {
@@ -304,6 +330,8 @@ function judgeBaselineChange(cfg: {
   key: string;
   row: GapRow;
   entries: readonly GapRow[];
+  prevStatus?: GapRow['status'];
+  prevEntries?: readonly GapRow[];
   requiredDelta: number;
   needsStatusApproval: boolean;
   policy: AcceptPolicy;
@@ -324,9 +352,19 @@ function judgeBaselineChange(cfg: {
     }
     return { refused: 'needs the "' + (cfg.label ?? 'gaps.accept_label') + '" label passed with --label or --approved-label' };
   }
+  const priorReasons = cfg.prevStatus && cfg.prevStatus !== cfg.row.status
+    ? new Set((cfg.prevEntries ?? []).map((e) => (e.reason ?? '').trim().toLowerCase()).filter(Boolean))
+    : null;
   for (const entry of cfg.entries) {
-    if ((entry.reason ?? '').trim().length < MIN_REASON_CHARS) {
+    const reason = (entry.reason ?? '').trim();
+    if (reason.length < MIN_REASON_CHARS) {
       return { refused: 'needs a reason of at least ' + MIN_REASON_CHARS + ' characters' };
+    }
+    if (UNREVIEWED_REASON_RE.test(reason)) {
+      return { refused: 'placeholder unreviewed reason is not accepted; write a reviewed reason' };
+    }
+    if (priorReasons?.has(reason.toLowerCase())) {
+      return { refused: 'reclassifying from ' + cfg.prevStatus + ' to ' + cfg.row.status + ' requires a new reason instead of reusing the prior reason' };
     }
     if (citeResolves(cfg.repoRoot, cfg.headSha, entry) === false) {
       return { refused: 'its cited file:line does not exist at the head commit' };
@@ -422,7 +460,7 @@ function initBaseline(repoRoot: string, loaded: LoadedPortConfig, relPath: strin
   const lines = ['path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason'];
   const rows = [...detected.values()].sort((a, b) => identity(a).localeCompare(identity(b)));
   for (const r of rows) {
-    lines.push([r.path, r.symbol, r.member, r.callee, r.site_id ?? '', String(r.count), 'known-gap', 'unreviewed: mark safe with a cited reason, or replace the call'].join('\t'));
+    lines.push([r.path, r.symbol, r.member, r.callee, r.site_id ?? '', String(r.count), 'known-gap', UNREVIEWED_BASELINE_REASON].join('\t'));
   }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   try {
@@ -475,6 +513,8 @@ function compareBaselines(ctx: {
       key,
       row,
       entries: unmatchedEntries(headGroup.entries, prevGroup?.entries ?? []),
+      prevStatus: prev?.status,
+      prevEntries: prevGroup?.entries,
       requiredDelta: Math.max(0, row.count - (prev?.count ?? 0)),
       needsStatusApproval: !prev || statusChanged,
       policy,
