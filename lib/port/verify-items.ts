@@ -9,6 +9,8 @@ export interface VerifyItem {
   kind: 'file' | 'delete' | 'part' | 'hunk';
   part?: SliceFilePart;
   hunk?: { file: HunkFile; id: number };
+  /** old path of a rename; it is removed in the same slice the new path lands in, so both halves always move as one item. */
+  renamedFrom?: string;
   lines: number;
   excluded: number;
   strict: boolean;
@@ -31,6 +33,9 @@ export interface PathLineInfo {
   excluded: number;
   strict: boolean;
   strictReasons: string[];
+  renamedFrom?: string;
+  /** what the new path counts when its old path is removed in another slice: a whole new file, as check-slice sees it. */
+  apart?: { lines: number; excluded: number };
 }
 
 const NO_INFO: PathLineInfo = { counted: false, lines: 0, excluded: 0, strict: false, strictReasons: [] };
@@ -38,11 +43,16 @@ const NO_INFO: PathLineInfo = { counted: false, lines: 0, excluded: 0, strict: f
 export function buildWorkSlices(plan: PlanResult, info: ReadonlyMap<string, PathLineInfo>): WorkSlice[] {
   return plan.slices.map((spec) => {
     const items: VerifyItem[] = [];
+    const paired = new Set<string>();
     for (const file of spec.files) {
       const li = info.get(file) ?? NO_INFO;
-      items.push({ key: file, path: file, kind: 'file', lines: li.lines, excluded: li.excluded, strict: li.strict, strictReasons: li.strictReasons, deferrals: 0 });
+      const renamedFrom = li.renamedFrom !== undefined && spec.deleted_files.includes(li.renamedFrom) ? li.renamedFrom : undefined;
+      if (renamedFrom !== undefined) paired.add(renamedFrom);
+      const count = renamedFrom === undefined && li.apart ? li.apart : li;
+      items.push({ key: file, path: file, kind: 'file', lines: count.lines, excluded: count.excluded, strict: li.strict, strictReasons: li.strictReasons, deferrals: 0, ...(renamedFrom !== undefined ? { renamedFrom } : {}) });
     }
     for (const file of spec.deleted_files) {
+      if (paired.has(file)) continue;
       const li = info.get(file) ?? NO_INFO;
       items.push({ key: 'delete:' + file, path: file, kind: 'delete', lines: li.lines, excluded: li.excluded, strict: li.strict, strictReasons: li.strictReasons, deferrals: 0 });
     }
@@ -225,7 +235,7 @@ export function rebuildPlanSlices(
   const allParts = synthHunkParts(live, ctx.lineMode);
   return live.map((s, i) => {
     const files = s.items.filter((it) => it.kind === 'file').map((it) => it.path).sort();
-    const deleted = s.items.filter((it) => it.kind === 'delete').map((it) => it.path).sort();
+    const deleted = s.items.flatMap((it) => (it.kind === 'delete' ? [it.path] : it.renamedFrom !== undefined ? [it.renamedFrom] : [])).sort();
     const { parts, hunkLines } = allParts[i]!;
     const strictItems = s.items.filter((it) => it.strict);
     const deps = (s.origin?.depends_on_slices ?? [])

@@ -437,7 +437,7 @@ process.exit(bad ? 2 : 0);
 
 const defs = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => 'def ' + prefix + '_' + (i + 1)).join('\n') + '\n';
 
-function verifyRepo(opts: { cap?: number; commands?: Record<string, unknown>; hints?: Record<string, unknown>; trunkExtra?: (repo: string) => void } = {}): { repo: string; state: string; tools: string } {
+function verifyRepo(opts: { cap?: number; commands?: Record<string, unknown>; hints?: Record<string, unknown>; baseExtra?: (repo: string) => void; trunkExtra?: (repo: string) => void } = {}): { repo: string; state: string; tools: string } {
   const { repo, state, tools } = newRepo();
   fs.writeFileSync(path.join(tools, 'check.mjs'), CHECKER);
   write(repo, 'src/a.mod', 'def oldName\n' + defs('a', 3));
@@ -453,6 +453,7 @@ function verifyRepo(opts: { cap?: number; commands?: Record<string, unknown>; hi
     commands: { verify_cmd: { argv: [BUN, path.join(tools, 'check.mjs')] }, ...(opts.commands ?? {}) },
     ...(opts.hints ? { plan_hints: opts.hints } : {}),
   });
+  opts.baseExtra?.(repo);
   commitAll(repo, 'base');
   git(repo, ['checkout', '-q', '-b', 'trunk']);
   write(repo, 'src/a.mod', 'def newName\n' + defs('a', 6));
@@ -804,6 +805,47 @@ describe('gstack-port plan --verify', () => {
     expect(verified.plan_status).toBe('verified');
     expect([sum(verified, 'source_lines'), sum(verified, 'excluded_lines')]).toEqual([check.source_lines, check.excluded_lines]);
     expect(sum(verified, 'excluded_lines')).toBe(verified.total_excluded_lines);
+  });
+
+  test('a renamed file moves as one change, and halves that are apart count as check-slice counts them', () => {
+    const filler = ['need ../src/b.mod b_1', 'need ../src/b.mod b_2', 'need ../src/b.mod b_3', 'need ../src/a.mod a_1', 'need ../src/a.mod a_2', 'need ../src/a.mod a_3'].join('\n') + '\n';
+    const { repo, state } = verifyRepo({
+      baseExtra: (r) => write(r, 'test/b-old.test.mod', filler + 'need ../src/a.mod oldName\n'),
+      trunkExtra: (r) => {
+        git(r, ['mv', 'test/b-old.test.mod', 'test/b.test.mod']);
+        write(r, 'test/b.test.mod', filler + 'need ../src/a.mod newName\n');
+      },
+    });
+    const sameAsCheckSlice = (plan: any) => {
+      let prev = plan.merge_base;
+      for (const s of plan.slices) {
+        const commit = git(repo, ['commit-tree', s.verified_tree, '-p', prev, '-m', s.id]);
+        const check = runPort(repo, state, ['check-slice', '--trust', 'worktree', '--base', prev, '--override-base', '--head', commit, '--json']).json().result!;
+        expect([s.id, check.source_lines, check.excluded_lines]).toEqual([s.id, s.source_lines, s.excluded_lines]);
+        prev = commit;
+      }
+    };
+    const at = (plan: any, key: 'files' | 'deleted_files', p: string) => plan.slices.filter((s: any) => s[key].includes(p)).map((s: any) => s.id);
+    const r = runPort(repo, state, VERIFY_ARGS);
+    const plan = r.json().result!;
+    expect([r.status, plan.plan_status]).toEqual([0, 'verified']);
+    expect(at(plan, 'files', 'test/b.test.mod')).toEqual(['slice-01']);
+    expect(at(plan, 'deleted_files', 'test/b-old.test.mod')).toEqual(['slice-01']);
+    sameAsCheckSlice(plan);
+
+    const apart = JSON.parse(JSON.stringify(plan));
+    const last = apart.slices[apart.slices.length - 1];
+    apart.slices[0].files = apart.slices[0].files.filter((f: string) => f !== 'test/b.test.mod');
+    last.files = [...last.files, 'test/b.test.mod'].sort();
+    for (const s of apart.slices) Object.assign(s, { verification: 'unverified', verified_tree: undefined });
+    const file = path.join(repo, '..', path.basename(repo) + '-apart.json');
+    tempDirs.push(file);
+    fs.writeFileSync(file, JSON.stringify(apart));
+    const again = runPort(repo, state, [...VERIFY_ARGS, '--verify-resume', file]).json().result!;
+    expect(again.plan_status).toBe('verified');
+    expect([at(again, 'deleted_files', 'test/b-old.test.mod'), at(again, 'files', 'test/b.test.mod')]).toEqual([['slice-01'], [last.id]]);
+    expect([again.slices[0].excluded_lines, again.slices[again.slices.length - 1].excluded_lines]).toEqual([7, 8]);
+    sameAsCheckSlice(again);
   });
 
   test('diagnostic parsing finds tool paths and quoted module references', () => {

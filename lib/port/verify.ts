@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { expandSpecEnv } from './cmd-vars';
 import { assertAdapterSucceeded, clipRedactedTail, registerCleanupHook, runAdapterCommand, type AdapterRunResult } from './exec';
-import { createPrivateWorktree, matchesAnyGlob, runGit } from './git';
+import { countBlobLines, createPrivateWorktree, matchesAnyGlob, runGit } from './git';
 import { classifyDiffEntry, DEFAULT_LOCKFILE_GLOBS, isCountedSourcePath } from './plan';
 import {
   PortError,
@@ -71,7 +71,7 @@ interface Ctx {
   post: PlanPostContext;
   opts: VerifyPlanOpts;
   wt: string;
-  cap: number;
+  readonly cap: number;
   work: WorkSlice[];
   lastTree: string;
   known: Set<string>;
@@ -85,10 +85,23 @@ interface Ctx {
 
 export function pathLineInfo(post: PlanPostContext, lineMode: PlanResult['line_count_mode']): Map<string, PathLineInfo> {
   const info = new Map<string, PathLineInfo>();
-  for (const entry of post.diffEntries) {
+  const oldSides = new Map<string, PathLineInfo>();
+  const toInfo = (entry: GitDiffEntry): PathLineInfo => {
     const c = classifyDiffEntry(entry, post.loaded.config.paths, lineMode);
-    info.set(entry.path, { counted: c.countedSource, lines: c.countedSource ? c.lines : 0, excluded: !c.countedSource && c.excluded ? c.lines : 0, strict: c.strict, strictReasons: c.strictReasons });
+    return { counted: c.countedSource, lines: c.countedSource ? c.lines : 0, excluded: !c.countedSource && c.excluded ? c.lines : 0, strict: c.strict, strictReasons: c.strictReasons };
+  };
+  for (const entry of post.diffEntries) {
+    const li = toInfo(entry);
+    if (entry.status.startsWith('R') && entry.oldPath && entry.oldPath !== entry.path && !entry.binary) {
+      const whole = (p: string, status: string, added: number, deleted: number): PathLineInfo => toInfo({ ...entry, path: p, oldPath: undefined, status, added, deleted });
+      const added = whole(entry.path, 'A', countBlobLines(post.repoRoot, entry.newOid) ?? 0, 0);
+      li.renamedFrom = entry.oldPath;
+      li.apart = { lines: added.lines, excluded: added.excluded };
+      oldSides.set(entry.oldPath, whole(entry.oldPath, 'D', 0, countBlobLines(post.repoRoot, entry.oldOid) ?? 0));
+    }
+    info.set(entry.path, li);
   }
+  for (const [oldPath, li] of oldSides) if (!info.has(oldPath)) info.set(oldPath, li);
   return info;
 }
 
@@ -141,7 +154,7 @@ function materialize(ctx: Ctx, prevTree: string, items: readonly VerifyItem[]): 
   git(ctx, ['read-tree', '--reset', '-u', prevTree]);
   const files = items.filter((it) => it.kind === 'file').map((it) => it.path);
   for (let i = 0; i < files.length; i += 200) git(ctx, ['--literal-pathspecs', 'checkout', ctx.post.trunkSha, '--', ...files.slice(i, i + 200)]);
-  const deletes = items.filter((it) => it.kind === 'delete').map((it) => it.path);
+  const deletes = items.flatMap((it) => (it.kind === 'delete' ? [it.path] : it.renamedFrom !== undefined ? [it.renamedFrom] : []));
   for (let i = 0; i < deletes.length; i += 200) git(ctx, ['--literal-pathspecs', 'rm', '-q', '-f', '--ignore-unmatch', '--', ...deletes.slice(i, i + 200)]);
   const parts = items.filter((it) => it.kind === 'part').sort((a, b) => a.path.localeCompare(b.path) || a.part!.part_index - b.part!.part_index);
   for (const it of parts) {
@@ -257,6 +270,7 @@ function planPulls(ctx: Ctx, index: number, ws: WorkSlice, diag: ReadonlyMap<str
       }
       const prev = pending.get(it.path);
       if (!prev || (it.kind === 'part' && prev.item.kind === 'part' && it.part!.part_index < prev.item.part!.part_index)) pending.set(it.path, { item: it, at: i });
+      if (it.renamedFrom !== undefined && !pending.has(it.renamedFrom)) pending.set(it.renamedFrom, { item: it, at: i });
     }
   }
   const out: PullPlan = { pulls: [], rescued: new Set(), jumps: new Map(), pendingAt: new Map([...pending].map(([p, v]) => [p, v.at])) };
@@ -358,7 +372,7 @@ function namedItems(ctx: Ctx, output: string, items: readonly VerifyItem[]): { d
 function splitIntoRegions(ctx: Ctx, index: number, filePath: string): number {
   const pending = ctx.work.slice(index).flatMap((s) => s.items.filter((it) => it.path === filePath));
   const li = ctx.info.get(filePath);
-  if (!li?.counted || pending.length === 0 || pending.some((it) => (it.kind !== 'file' && it.kind !== 'part') || it.strict || it.group !== undefined)) return 0;
+  if (!li?.counted || li.renamedFrom !== undefined || pending.length === 0 || pending.some((it) => (it.kind !== 'file' && it.kind !== 'part') || it.strict || it.group !== undefined)) return 0;
   const hf = loadHunkFile(ctx.wt, filePath, ctx.lastTree, ctx.post.trunkSha, ctx.plan.line_count_mode);
   if (!hf) return 0;
   const ws = ctx.work[index]!;
@@ -435,7 +449,9 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
   while (ws.items.length > 0) {
     const out = await check(ctx, label, ctx.lastTree, ws.items);
     if (out.ok) {
-      if (ws.items.length > 1 && countedSliceLines(ctx, ws) > ctx.cap) {
+      const counted = countedSliceLines(ctx, ws);
+      if (counted > ctx.cap) {
+        if (ws.items.length === 1) throw new PortError('PORT_SLICE_OVERSIZED', 'a single unit of ' + counted + ' source lines exceeds cap ' + ctx.cap + ' (' + ws.items[0]!.key + '); no repair may raise the cap');
         placeAtFront(ctx.work, index + 1, [ws.items.pop()!]);
         continue;
       }
@@ -491,7 +507,7 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
 async function runLoop(ctx: Ctx): Promise<void> {
   let resumed = 0;
   for (const ws of ctx.work) {
-    if (!ws.tree || materialize(ctx, ctx.lastTree, ws.items) !== ws.tree) break;
+    if (!ws.tree || countedSliceLines(ctx, ws) > ctx.cap || materialize(ctx, ctx.lastTree, ws.items) !== ws.tree) break;
     ctx.lastTree = ws.tree;
     resumed += 1;
   }
