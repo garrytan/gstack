@@ -1472,6 +1472,76 @@ process.exit(1);
       for (const d of [repo, bindir, home]) rmSync(d, { recursive: true, force: true });
     }
   });
+  it.skipIf(process.platform === "win32")("reconciles persisted strategy=code on an existing gstack-code-* pin without replacing the pin", () => {
+    const home = makeTestHome();
+    const gstackHome = join(home, ".gstack");
+    const repo = mkdtempSync(join(tmpdir(), "gstack-pin-reconcile-repo-"));
+    const bindir = mkdtempSync(join(tmpdir(), "gstack-pin-reconcile-bin-"));
+    const commandLog = join(home, "gbrain-commands.log");
+    const stateFile = join(home, "fake-sources.json");
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(join(home, ".gbrain"), { recursive: true });
+    writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ engine: "pglite", database_url: "pglite:///test" }));
+    writeFileSync(stateFile, JSON.stringify({
+      sources: [{ id: "gstack-code-upgraded-repo", local_path: repo, federated: true, page_count: 15, strategy: null, archived: false }],
+    }));
+    spawnSync("git", ["init", "--quiet", "-b", "main"], { cwd: repo, timeout: 30_000 });
+    writeFileSync(join(repo, ".gbrain-source"), "gstack-code-upgraded-repo\n");
+    writeFileSync(join(bindir, "gbrain"), `#!${process.execPath}
+const fs = require("fs");
+const path = require("path");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.GSTACK_TEST_GBRAIN_LOG, args.join(" ") + "\\n");
+const stateFile = ${JSON.stringify(stateFile)};
+const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }
+if (args[0] === "sources" && args[1] === "list") { console.log(JSON.stringify(state)); process.exit(0); }
+if (args[0] === "sources" && args[1] === "set-strategy") {
+  const row = state.sources.find((s) => s.id === args[2]);
+  if (!row) process.exit(4);
+  row.strategy = args[3];
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  process.exit(0);
+}
+if (args[0] === "sync" && args.includes("--strategy") && args.includes("code")) { process.exit(0); }
+if (args[0] === "sources" && args[1] === "attach") {
+  fs.writeFileSync(path.join(process.cwd(), ".gbrain-source"), args[2] + "\\n");
+  process.exit(0);
+}
+process.stderr.write("unexpected: " + args.join(" ") + "\\n");
+process.exit(1);
+`);
+    chmodSync(join(bindir, "gbrain"), 0o755);
+    writeFileSync(join(bindir, "pgrep"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bindir, "pgrep"), 0o755);
+
+    try {
+      const r = spawnSync("bun", [SCRIPT, "--code-only", "--no-dream"], {
+        encoding: "utf-8",
+        timeout: 60000,
+        cwd: repo,
+        env: {
+          ...process.env,
+          HOME: home,
+          GSTACK_HOME: gstackHome,
+          GBRAIN_HOME: "",
+          GSTACK_TEST_GBRAIN_LOG: commandLog,
+          PATH: `${bindir}:${process.env.PATH || ""}`,
+        },
+      });
+      const commands = readFileSync(commandLog, "utf-8");
+      const finalSources = JSON.parse(readFileSync(stateFile, "utf-8")).sources;
+
+      expect(r.status).toBe(0);
+      expect(commands).toContain("sources set-strategy gstack-code-upgraded-repo code");
+      expect(commands).not.toContain("sources add");
+      expect(commands).not.toContain("sources remove");
+      expect(finalSources[0].strategy).toBe("code");
+      expect(readFileSync(join(repo, ".gbrain-source"), "utf-8").trim()).toBe("gstack-code-upgraded-repo");
+    } finally {
+      for (const d of [repo, bindir, home]) rmSync(d, { recursive: true, force: true });
+    }
+  });
   it.skipIf(process.platform === "win32")("reuses an existing ancestor source covering the repo without adding a duplicate or walking the wider parent tree", () => {
     const home = makeTestHome();
     const gstackHome = join(home, ".gstack");

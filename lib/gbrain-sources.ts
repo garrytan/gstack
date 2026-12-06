@@ -371,17 +371,110 @@ function reuseCoveringSource(
   };
 }
 
+interface Guard1RecoveryOpts {
+  federated: boolean;
+  desiredStrategy?: GbrainSourceStrategy;
+  isCodeRegistration: boolean;
+  env?: NodeJS.ProcessEnv;
+  autopilotProbe?: AutopilotProbe;
+  removeDecision?: DecideRemoveOpts;
+}
+
+/**
+ * Guarded conditional rollback after `sources add --force` succeeded but
+ * `sources set-strategy <id> code` failed. Only removes `id` when autopilot is
+ * inactive, `decideSourceRemove` allows it, and `sources list --json` proves
+ * the row is still the unchanged, empty (page_count=0), path-managed source we
+ * just created — never erasing pages populated concurrently by another client.
+ */
+function rollbackForcedSource(
+  id: string,
+  path: string,
+  setErr: string | undefined,
+  opts: Guard1RecoveryOpts,
+): never {
+  const effectiveEnv = opts.env ?? process.env;
+  const ap = detectAutopilot(effectiveEnv, opts.autopilotProbe ?? {});
+  if (ap.active) {
+    throw new Error(
+      `gbrain sources set-strategy ${id} code failed after --force registration (${setErr}); ` +
+        `skipped rollback remove because autopilot is active (${ap.signal}) — stop autopilot and run ` +
+        `"gbrain sources set-strategy ${id} code" or remove "${id}" manually before syncing`,
+    );
+  }
+
+  let afterSources: GbrainSourceRow[];
+  try {
+    afterSources = listSources(opts.env);
+  } catch (listErr) {
+    throw new Error(
+      `gbrain sources set-strategy ${id} code failed after --force registration (${setErr}); ` +
+        `skipped rollback remove because sources list could not be verified (${(listErr as Error).message}) — ` +
+        `run "gbrain sources set-strategy ${id} code" or remove "${id}" manually before syncing`,
+    );
+  }
+
+  const row = afterSources.find((s) => s.id === id && !isArchivedSource(s));
+  if (!row) {
+    throw new Error(
+      `gbrain sources set-strategy ${id} code failed after --force registration (${setErr}); ` +
+        `source "${id}" is no longer registered`,
+    );
+  }
+  const unchangedEmpty =
+    samePath(row.local_path ?? undefined, path) &&
+    typeof row.page_count === "number" &&
+    row.page_count === 0 &&
+    !row.config?.remote_url &&
+    readSourceStrategy(row) !== "code";
+  if (!unchangedEmpty) {
+    throw new Error(
+      `gbrain sources set-strategy ${id} code failed after --force registration (${setErr}); ` +
+        `skipped rollback remove because "${id}" is no longer an empty path-managed registration ` +
+        `(page_count=${row.page_count ?? "unknown"}, strategy=${readSourceStrategy(row) ?? "null"}) — ` +
+        `reconcile "${id}" manually with "gbrain sources set-strategy ${id} code"`,
+    );
+  }
+
+  const removeOpts: DecideRemoveOpts = opts.removeDecision
+    ? { fetchRows: () => afterSources, ...opts.removeDecision }
+    : { fetchRows: () => afterSources };
+  const decision = decideSourceRemove(id, effectiveEnv, removeOpts);
+  if (!decision.allow) {
+    throw new Error(
+      `gbrain sources set-strategy ${id} code failed after --force registration (${setErr}); ` +
+        `skipped rollback remove (${decision.reason}) — reconcile "${id}" manually before syncing`,
+    );
+  }
+
+  const rmInv = gbrainInvocation(["sources", "remove", id, "--yes", "--confirm-destructive", ...decision.extraArgs]);
+  const rm = spawnSync(rmInv.cmd, rmInv.argv, {
+    encoding: "utf-8",
+    timeout: 30_000,
+    env: opts.env,
+    cwd: gbrainChildCwd(undefined, opts.env),
+    shell: rmInv.shell, // #1731: gbrain is a .cmd shim on Windows (+#2471 quoting)
+  });
+  if (rm.status === 0) {
+    throw new Error(
+      `gbrain sources set-strategy ${id} code failed after --force registration (${setErr}); ` +
+        `rolled back "${id}" to prevent duplicate markdown imports`,
+    );
+  }
+  const rmErr =
+    [rm.stderr, rm.stdout, rm.error?.message].filter(Boolean).join("\n").trim() || `exit ${rm.status}`;
+  throw new Error(
+    `gbrain sources set-strategy ${id} code failed after --force registration (${setErr}); ` +
+      `rollback remove of "${id}" also failed (${rmErr}) — remove "${id}" manually before syncing to prevent duplicate markdown imports`,
+  );
+}
+
 function recoverOverlappingSource(
   id: string,
   path: string,
   errOut: string,
   initialSources: GbrainSourceRow[],
-  opts: {
-    federated: boolean;
-    desiredStrategy?: GbrainSourceStrategy;
-    isCodeRegistration: boolean;
-    env?: NodeJS.ProcessEnv;
-  },
+  opts: Guard1RecoveryOpts,
 ): EnsureResult | null {
   if (!isOverlappingPathError(errOut)) return null;
   let latestSources = initialSources;
@@ -404,13 +497,22 @@ function recoverOverlappingSource(
 
   // Case 2 / Guard 1 (prior-import duplicate guard, e.g. `default` holds
   // imported .md pages from `path` while `default.local_path` is
-  // `~/.gbrain/content/<uuid>/default`): bypass Guard 1 with `--force` ONLY
-  // for code-only registrations and IMMEDIATELY persist `set-strategy <id> code`
-  // before returning. Fail closed (roll back) if `set-strategy` fails so an
-  // unguarded `--force` source can never duplicate .md pages on sync.
+  // `~/.gbrain/content/<uuid>/default`): gbrain v0.60.809.0 `sources add`
+  // rejects `--strategy`, so registration + strategy persistence is a 2-step
+  // CLI sequence. Refuse while autopilot is active to close the concurrent-sync
+  // window, run `sources add --force`, then immediately persist
+  // `set-strategy <id> code` with guarded rollback on failure.
   const { priorImports } = parseOverlappingSourceIds(errOut);
   if (priorImports.length === 0 || opts.desiredStrategy !== "code") {
     return null;
+  }
+
+  const ap = detectAutopilot(opts.env ?? process.env, opts.autopilotProbe ?? {});
+  if (ap.active) {
+    throw new Error(
+      `refusing --force code registration of ${id} over prior imports: autopilot active (${ap.signal}). ` +
+        `Stop autopilot, then re-run /sync-gbrain.`,
+    );
   }
 
   const forceArgs = ["sources", "add", id, "--path", path];
@@ -433,26 +535,7 @@ function recoverOverlappingSource(
 
   const set = runSetStrategy(id, "code", opts.env);
   if (!set.ok) {
-    const rmInv = gbrainInvocation(["sources", "remove", id, "--yes", "--confirm-destructive"]);
-    const rm = spawnSync(rmInv.cmd, rmInv.argv, {
-      encoding: "utf-8",
-      timeout: 30_000,
-      env: opts.env,
-      cwd: gbrainChildCwd(undefined, opts.env),
-      shell: rmInv.shell,
-    });
-    if (rm.status === 0) {
-      throw new Error(
-        `gbrain sources set-strategy ${id} code failed after --force registration (${set.error}); ` +
-          `rolled back "${id}" to prevent duplicate markdown imports`,
-      );
-    }
-    const rmErr =
-      [rm.stderr, rm.stdout, rm.error?.message].filter(Boolean).join("\n").trim() || `exit ${rm.status}`;
-    throw new Error(
-      `gbrain sources set-strategy ${id} code failed after --force registration (${set.error}); ` +
-        `rollback remove of "${id}" also failed (${rmErr}) — remove "${id}" manually before syncing to prevent duplicate markdown imports`,
-    );
+    rollbackForcedSource(id, path, set.error, opts);
   }
 
   console.error(
@@ -465,6 +548,37 @@ function recoverOverlappingSource(
     strategy: "code",
     forced_code_only: true,
   };
+}
+
+/**
+ * Reconcile persisted strategy on an already-pinned `gstack-code-*` source
+ * without altering the pin or touching operator-owned sources. Promotes unset
+ * (`null`) or `"markdown"` strategy to `"code"` once so managed `gbrain sync --all`
+ * never duplicates Markdown pages or stalls as `selection_scoped`.
+ */
+export function ensureCodeSourceStrategy(
+  id: string,
+  env?: NodeJS.ProcessEnv,
+): GbrainSourceStrategy | undefined {
+  if (!id.startsWith("gstack-code-")) return undefined;
+  let rows: GbrainSourceRow[];
+  try {
+    rows = listSources(env);
+  } catch {
+    return undefined;
+  }
+  const row = rows.find((s) => s.id === id && !isArchivedSource(s));
+  if (!row) return undefined;
+  const current = readSourceStrategy(row);
+  if (current === "code" || current === "auto") return current;
+  if (current === null || current === "markdown") {
+    const set = runSetStrategy(id, "code", env);
+    if (set.ok) return "code";
+    console.error(
+      `[gbrain-sources] warning: could not persist strategy "code" on pinned source "${id}" (${set.error}); continuing`,
+    );
+  }
+  return undefined;
 }
 
 export function probeSource(id: string, env?: NodeJS.ProcessEnv): SourceState {
@@ -611,6 +725,8 @@ export async function ensureSourceRegistered(
         desiredStrategy,
         isCodeRegistration,
         env,
+        autopilotProbe: options.autopilotProbe,
+        removeDecision: options.removeDecision,
       });
       if (recovered) return recovered;
       throw new Error(`gbrain sources add ${id} failed: ${errOut || `exit ${add.status}`}`);

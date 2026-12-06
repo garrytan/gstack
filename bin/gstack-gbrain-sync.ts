@@ -39,6 +39,7 @@ import "../lib/conductor-env-shim";
 import { detectEngineTier, withErrorContext, canonicalizeRemote } from "../lib/gstack-memory-helpers";
 import {
   constrainSourceId,
+  ensureCodeSourceStrategy,
   ensureSourceRegistered,
   findCoveringSource,
   isArchivedSource,
@@ -1437,6 +1438,10 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
         detail: { source_id: sourceId, source_path: root, status: "failed" },
       };
     }
+  } else if (pinnedSourceId.startsWith("gstack-code-")) {
+    // Reconcile verified gstack-owned pins from pre-set-strategy syncs without
+    // replacing the pin or modifying operator-owned sources.
+    ensureCodeSourceStrategy(pinnedSourceId, gbrainEnv);
   }
 
   // Step 2: Always run the page-creating file walk first, then (for --full)

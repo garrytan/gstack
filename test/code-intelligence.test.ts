@@ -422,6 +422,18 @@ exit 1
     expect(log).toContain("--full");
   });
 
+  test("refresh skips the bare markdown pass for sources with persisted strategy=code", async () => {
+    const marker = path.join(homeDir, "sync-code-only.log");
+    writeShim(`#!/usr/bin/env bash
+if [ "$1" = "sync" ]; then printf '%s\\n' "$*" >> "${marker}"; exit 0; fi
+if [ "$1" = "sources" ]; then echo '{"sources":[{"id":"gstack-code-repo","local_path":"/r","strategy":"code","page_count":1}]}'; exit 0; fi
+exit 1
+`);
+    await new GbrainProvider().refresh({ id: "gstack-code-repo" }, { env: env(), consented: true });
+    const lines = fs.readFileSync(marker, "utf-8").trim().split("\n");
+    expect(lines).toEqual(["sync --source gstack-code-repo --strategy code --full"]);
+  });
+
   test("engine-down (pglite WASM) degrades to PROVIDER_UNAVAILABLE, not PROVIDER_ERROR", async () => {
     // Reproduces garrytan/gbrain#223: engine fails to init; must degrade cleanly.
     writeShim(`#!/usr/bin/env bash

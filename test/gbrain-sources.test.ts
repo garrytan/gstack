@@ -17,6 +17,7 @@ usePrivateStateRoot();
 
 import {
   coversPath,
+  ensureCodeSourceStrategy,
   ensureSourceRegistered,
   findCoveringSource,
   isArchivedSource,
@@ -398,6 +399,8 @@ interface OverlapFakeOpts {
   setStrategyMode?: "ok" | "unsupported" | "db-error";
   /** Simulate rollback `sources remove` failing (exit 1). */
   removeFail?: boolean;
+  /** Simulate another sync populating page_count on the forced row during a failing set-strategy. */
+  populateOnSetStrategyFail?: number;
   /** Simulate a concurrent covering source appearing on the second `sources list` call. */
   sourcesAfterFirstList?: OverlapFakeSource[];
 }
@@ -420,6 +423,7 @@ function makeOverlapFakeGbrain(opts: OverlapFakeOpts): FakeGbrainSetup {
   const setStrategyMode = opts.setStrategyMode ?? "ok";
   const forceAddNotice = opts.forceAddStderrNotice ?? "";
   const removeFail = opts.removeFail === true;
+  const populateOnSetStrategyFail = opts.populateOnSetStrategyFail ?? 0;
   const sourcesAfterFirstList = opts.sourcesAfterFirstList ?? null;
 
   const fake = `#!${process.execPath}
@@ -484,6 +488,14 @@ if (args[0] === "sources" && args[1] === "add") {
 }
 if (args[0] === "sources" && args[1] === "set-strategy") {
   const mode = ${JSON.stringify(setStrategyMode)};
+  const populateCount = ${JSON.stringify(populateOnSetStrategyFail)};
+  if (populateCount > 0) {
+    const target = state.sources.find((s) => s.id === args[2]);
+    if (target) {
+      target.page_count = populateCount;
+      fs.writeFileSync(statePath, JSON.stringify(state));
+    }
+  }
   if (mode === "unsupported") {
     process.stderr.write("Unknown sources subcommand: set-strategy\\n");
     process.exit(2);
@@ -754,6 +766,8 @@ describe("covering-source & overlapping_path handling", () => {
       const result = await ensureSourceRegistered("gstack-code-svelte-1234", "/work/svelte", {
         federated: true,
         env: fake.env,
+        autopilotProbe: { lockPaths: [], processRunning: () => false },
+        removeDecision: { keepStorage: false },
       });
       expect(result.changed).toBe(true);
       expect(result.reused_covering_source).toBeUndefined();
@@ -803,6 +817,8 @@ describe("covering-source & overlapping_path handling", () => {
         ensureSourceRegistered("gstack-code-svelte-1234", "/work/svelte", {
           federated: true,
           env: fake.env,
+          autopilotProbe: { lockPaths: [], processRunning: () => false },
+          removeDecision: { keepStorage: false },
         }),
       ).rejects.toThrow(/set-strategy.*rolled back/i);
 
@@ -832,6 +848,8 @@ describe("covering-source & overlapping_path handling", () => {
         ensureSourceRegistered("gstack-code-svelte-1234", "/work/svelte", {
           federated: true,
           env: fake.env,
+          autopilotProbe: { lockPaths: [], processRunning: () => false },
+          removeDecision: { keepStorage: false },
         }),
       ).rejects.toThrow(/database is locked.*rolled back/i);
 
@@ -857,6 +875,8 @@ describe("covering-source & overlapping_path handling", () => {
         ensureSourceRegistered("gstack-code-svelte-1234", "/work/svelte", {
           federated: true,
           env: fake.env,
+          autopilotProbe: { lockPaths: [], processRunning: () => false },
+          removeDecision: { keepStorage: false },
         }),
       ).rejects.toThrow(/rollback remove.*also failed.*remove "gstack-code-svelte-1234" manually/i);
     } finally {
@@ -1047,6 +1067,83 @@ describe("covering-source & overlapping_path handling", () => {
       expect(log).toContain("sources add gstack-code-foo --path /new/path --federated");
       expect(log).toContain("sources set-strategy gstack-code-foo code");
       expect(log).not.toContain("--force");
+    } finally {
+      fake.cleanup();
+    }
+  });
+
+  it("refuses Guard 1 --force registration when autopilot is active (never creates an unguarded row)", async () => {
+    const defaultContentPath = "/home/user/.gbrain/content/d388d5ef-e4a7-46c0-9e9e-a3450b6e328/default";
+    const fake = makeOverlapFakeGbrain({
+      sources: [{ id: "default", local_path: defaultContentPath, federated: true, page_count: 121, strategy: null }],
+      guard1Error:
+        'Error [overlapping_path]: path "/work/svelte" was already imported into source "default" (121 live page(s): docs/01-intro).\n',
+    });
+    try {
+      await expect(
+        ensureSourceRegistered("gstack-code-svelte-1234", "/work/svelte", {
+          federated: true,
+          env: fake.env,
+          autopilotProbe: { lockPaths: [], processRunning: () => true },
+        }),
+      ).rejects.toThrow(/refusing --force code registration.*autopilot active/i);
+
+      const log = readFileSync(fake.logPath, "utf-8");
+      expect(log).not.toContain("--force");
+      const finalState = JSON.parse(readFileSync(fake.statePath, "utf-8"));
+      expect(finalState.sources).toHaveLength(1);
+    } finally {
+      fake.cleanup();
+    }
+  });
+
+  it("refuses rollback removal if another sync already populated pages during a failing set-strategy", async () => {
+    const defaultContentPath = "/home/user/.gbrain/content/d388d5ef-e4a7-46c0-9e9e-a3450b6e328/default";
+    const fake = makeOverlapFakeGbrain({
+      sources: [{ id: "default", local_path: defaultContentPath, federated: true, page_count: 121, strategy: null }],
+      guard1Error:
+        'Error [overlapping_path]: path "/work/svelte" was already imported into source "default" (121 live page(s): docs/01-intro).\n',
+      setStrategyMode: "db-error",
+      populateOnSetStrategyFail: 17,
+    });
+    try {
+      await expect(
+        ensureSourceRegistered("gstack-code-svelte-1234", "/work/svelte", {
+          federated: true,
+          env: fake.env,
+          autopilotProbe: { lockPaths: [], processRunning: () => false },
+          removeDecision: { keepStorage: false },
+        }),
+      ).rejects.toThrow(/skipped rollback remove.*page_count=17/i);
+
+      const log = readFileSync(fake.logPath, "utf-8");
+      expect(log).not.toContain("sources remove");
+      const finalState = JSON.parse(readFileSync(fake.statePath, "utf-8"));
+      expect(finalState.sources).toHaveLength(2);
+      expect(finalState.sources[1]).toMatchObject({ id: "gstack-code-svelte-1234", page_count: 17 });
+    } finally {
+      fake.cleanup();
+    }
+  });
+
+  it("ensureCodeSourceStrategy reconciles gstack-code-* pins with unset/markdown strategy without touching operator pins", () => {
+    const fake = makeOverlapFakeGbrain({
+      sources: [
+        { id: "gstack-code-pinned", local_path: "/work/pinned", page_count: 12, strategy: null },
+        { id: "client-acme-app", local_path: "/work/acme", page_count: 8, strategy: null },
+      ],
+    });
+    try {
+      expect(ensureCodeSourceStrategy("client-acme-app", fake.env)).toBeUndefined();
+      expect(readFileSync(fake.logPath, "utf-8")).not.toContain("set-strategy client-acme-app");
+
+      expect(ensureCodeSourceStrategy("gstack-code-pinned", fake.env)).toBe("code");
+      expect(readFileSync(fake.logPath, "utf-8")).toContain("sources set-strategy gstack-code-pinned code");
+
+      // Second call is a pure no-op once strategy=code is persisted.
+      writeFileSync(fake.logPath, "");
+      expect(ensureCodeSourceStrategy("gstack-code-pinned", fake.env)).toBe("code");
+      expect(readFileSync(fake.logPath, "utf-8")).not.toContain("set-strategy");
     } finally {
       fake.cleanup();
     }
