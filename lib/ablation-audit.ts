@@ -11,6 +11,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   auditTranscripts,
+  ManifestValidationError,
   UnknownTranscriptShapeError,
   WorkspaceContainmentError,
   type AuditTranscriptsOptions,
@@ -496,7 +497,7 @@ export async function ablationAuditMain(
     }
     throw new UsageError(`Unknown subcommand "${sub}". Expected one of: audit-transcripts, blind-pack, check-bounds.`);
   } catch (e) {
-    if (e instanceof UsageError || e instanceof BlindPackConfigError || e instanceof BoundsInputError) {
+    if (e instanceof UsageError || e instanceof ManifestValidationError || e instanceof BlindPackConfigError || e instanceof BoundsInputError) {
       err(`Error: ${e.message}\n`);
       return EXIT.USAGE;
     }

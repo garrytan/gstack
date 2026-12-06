@@ -79,6 +79,7 @@ export interface ParsedToolCall {
 export interface ParsedTranscript {
   format: TranscriptFormat;
   sessionId: string | null;
+  parentSessionId: string | null;
   cwds: string[];
   subagent: boolean;
   toolCalls: ParsedToolCall[];
@@ -136,14 +137,43 @@ export function isCodexRolloutText(text: string): boolean {
   return false;
 }
 
+function extractCodexParentId(payload: Record<string, unknown>): string | null {
+  const pick = (obj: unknown, keys: string[]): string | null => {
+    if (!isObject(obj)) return null;
+    for (const k of keys) {
+      if (typeof obj[k] === 'string' && obj[k].trim()) return obj[k].trim();
+    }
+    return null;
+  };
+  const direct = pick(payload, ['parent_session_id', 'parent_thread_id', 'parent_id']);
+  if (direct) return direct;
+  if (isObject(payload.source)) {
+    const fromSrc = pick(payload.source, ['parent_session_id', 'parent_thread_id', 'parent_id']);
+    if (fromSrc) return fromSrc;
+    if (isObject(payload.source.subagent)) {
+      const sub = payload.source.subagent;
+      const fromSub = pick(sub, ['parent_session_id', 'parent_thread_id', 'parent_id']);
+      if (fromSub) return fromSub;
+      if (isObject(sub.thread_spawn)) {
+        const fromSpawn = pick(sub.thread_spawn, ['parent_thread_id', 'parent_session_id', 'parent_id']);
+        if (fromSpawn) return fromSpawn;
+      }
+    }
+  }
+  return null;
+}
+
 function extractPassiveInfo(text: string): { mentioned: string[]; injected: string[] } {
   const mentioned: string[] = [];
   const injected: string[] = [];
-  for (const m of text.matchAll(/#\s+AGENTS\.md\s+instructions\s+for\s+([^\n]+)/gi)) {
-    if (m[0]) {
-      mentioned.push('AGENTS.md');
-      injected.push('AGENTS.md');
-    }
+  for (const m of text.matchAll(/#\s+(AGENTS|CLAUDE)\.md\s+instructions\s+for\s+([^\n]+)/gi)) {
+    const fname = `${m[1].toUpperCase()}.md`;
+    const rawDir = (m[2] ?? '').trim().replace(/^['"`]|['"`]:?$/g, '').replace(/[\\/]+$/, '');
+    const resolved = rawDir && rawDir !== '.'
+      ? `${rawDir.replace(/\\/g, '/')}/${fname}`
+      : fname;
+    mentioned.push(resolved);
+    injected.push(resolved);
   }
   for (const m of text.matchAll(/Contents\s+of\s+([^\s()]+(?:AGENTS|CLAUDE|GEMINI|CODEX|SKILL)\.md)\b/gi)) {
     if (m[1]) {
@@ -211,6 +241,7 @@ function parseCodexTranscript(text: string): ParsedTranscript {
   }
 
   let sessionId: string | null = null;
+  let parentSessionId: string | null = null;
   let subagent = false;
   let messages = 0;
   const cwds = new Set<string>();
@@ -223,7 +254,10 @@ function parseCodexTranscript(text: string): ParsedTranscript {
     if (type === 'session_meta') {
       if (sessionId === null && typeof payload.id === 'string') sessionId = payload.id;
       if (typeof payload.cwd === 'string' && payload.cwd.trim()) cwds.add(payload.cwd.trim());
-      if (isObject(payload.source) && 'subagent' in payload.source) subagent = true;
+      if (isObject(payload.source) && 'subagent' in payload.source) {
+        subagent = true;
+        if (parentSessionId === null) parentSessionId = extractCodexParentId(payload);
+      }
       continue;
     }
     if (type !== 'response_item') continue;
@@ -272,6 +306,7 @@ function parseCodexTranscript(text: string): ParsedTranscript {
   return {
     format: 'codex',
     sessionId,
+    parentSessionId,
     cwds: [...cwds],
     subagent,
     toolCalls,
@@ -363,6 +398,7 @@ function parseClaudeTranscript(text: string, includeSidechain: boolean): ParsedT
   return {
     format: 'claude',
     sessionId,
+    parentSessionId: null,
     cwds: [...cwds],
     subagent: false,
     toolCalls,
@@ -447,14 +483,60 @@ function optionTakesValue(prog: string, flag: string): { takesArg: boolean; supp
   return { takesArg: false, suppliesPattern: false };
 }
 
+function findShellCommandIndex(words: string[]): number {
+  let i = 0;
+  while (i < words.length) {
+    const raw = words[i];
+    const w = i === 0 ? raw.replace(/^\(+/, '') : raw;
+    if (!w) { i++; continue; }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { i++; continue; }
+    if (w === '!' || w === 'time' || w === 'nohup' || w === 'command' || w === 'builtin' || w === 'exec') {
+      i++;
+      while (i < words.length && words[i].startsWith('-')) i++;
+      continue;
+    }
+    if (w === 'env') {
+      i++;
+      while (i < words.length) {
+        if (words[i] === '-u' || words[i] === '-C' || words[i] === '-S') { i += 2; continue; }
+        if (words[i].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) { i++; continue; }
+        break;
+      }
+      continue;
+    }
+    if (w === 'nice' || w === 'stdbuf' || w === 'sudo') {
+      i++;
+      while (i < words.length && words[i].startsWith('-')) {
+        if (/^-(?:[nuiogUCP]|-adjustment|-user|-group)$/.test(words[i])) i += 2;
+        else i++;
+      }
+      continue;
+    }
+    if (w === 'timeout') {
+      i++;
+      while (i < words.length && words[i].startsWith('-')) {
+        if (/^-(?:[ks]|-kill-after|-signal)$/.test(words[i])) i += 2;
+        else i++;
+      }
+      if (i < words.length) i++;
+      continue;
+    }
+    return i;
+  }
+  return -1;
+}
+
 export function extractShellReadTargets(command: string): Array<{ file: string; isLastSingle: boolean }> {
   const cmds = splitShellCommands(command).map((c) => c.trim()).filter(Boolean);
   const targets: Array<{ file: string; isLastSingle: boolean }> = [];
   cmds.forEach((cmd, idx) => {
     const words = tokenizeCommand(cmd);
-    const progIdx = words.findIndex((w) => READ_CMD_RE.test(w));
+    const progIdx = findShellCommandIndex(words);
     if (progIdx < 0) return;
-    const prog = READ_CMD_RE.exec(words[progIdx])![1];
+    const execWord = progIdx === 0 ? words[0].replace(/^\(+/, '') : words[progIdx];
+    const m = READ_CMD_RE.exec(execWord);
+    if (!m) return;
+    const prog = m[1];
     let skipNextArg = false;
     let expectPattern = prog === 'sed' || prog === 'awk' || prog === 'grep' || prog === 'rg';
     const cmdFiles: string[] = [];

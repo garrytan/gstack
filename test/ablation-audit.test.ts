@@ -24,6 +24,7 @@ import {
   EXIT,
   formatCheckBoundsText,
   formatTranscriptAuditText,
+  ManifestValidationError,
   parseSessionTranscript,
   scanBlindPacketLeaks,
   stripBlindingIdentifiers,
@@ -1421,5 +1422,199 @@ describe('ablation-audit: review-hardened regression suite', () => {
     expect(constFracReport.comparison?.ci_excludes_zero).toBe(false);
     expect(constFracReport.verdict).toBe('ABLATION_INCONCLUSIVE');
     expect(constFracReport.cut_authorized).toBe(false);
+  });
+
+  test('p3 regressions: unified diff condition stripping, bare stripPaths + PATH_LEAK scan, invalid manifest status, Codex subagent folding, scoped AGENTS header, echo cat non-open, IEEE754 exact MDD, invalid aggregate passed', async () => {
+    const tmp = makeTmp('ablation-p3-reg-');
+
+    // 1. Standard unified diff (no diff --git header) strips matching condition file & rejects unclassifiable headers
+    const uA = path.join(tmp, 'u-a.diff');
+    const uB = path.join(tmp, 'u-b.diff');
+    fs.writeFileSync(
+      uA,
+      [
+        '--- a/AGENTS.md	2026-12-06 00:00:00 +0000',
+        '+++ b/AGENTS.md	2026-12-06 00:00:00 +0000',
+        '@@ -1 +1 @@',
+        '-secret-unified-condition-rule',
+        '--- a/src/feature.ts',
+        '+++ b/src/feature.ts',
+        '@@ -1 +1 @@',
+        '+export const worktree = "/work/wt-full";',
+      ].join('\n') + '\n',
+    );
+    fs.writeFileSync(uB, '--- a/src/feature.ts\n+++ b/src/feature.ts\n@@ -1 +1 @@\n+export const worktree = "/work/wt-min";\n');
+
+    const uOut = path.join(tmp, 'pack-unified');
+    const uKey = path.join(tmp, 'key-unified.json');
+    const uReport = buildBlindPackets({
+      pairs: [{ task_id: 'u1', arm_a: { label: 'full', path: uA }, arm_b: { label: 'min', path: uB } }],
+      outDir: uOut,
+      keyOut: uKey,
+      seed: 'seed-p3',
+      stripConditionFiles: ['AGENTS.md'],
+      stripPaths: ['/work/wt-full', '/work/wt-min'],
+    });
+    expect(uReport.verdict).toBe('BLIND_PACK_CLEAN');
+    const uJoined = fs.readFileSync(uReport.pairs[0].arm_x_file, 'utf8') + fs.readFileSync(uReport.pairs[0].arm_y_file, 'utf8');
+    expect(uJoined).not.toContain('secret-unified-condition-rule');
+    expect(uJoined).not.toContain('/work/wt-full');
+    expect(uJoined).not.toContain('/work/wt-min');
+    expect(uJoined).toContain('[REDACTED_PATH]');
+
+    // 2. Residual scanner directly catches unredacted cfg.paths as PATH_LEAK
+    const pathLeakHits = scanBlindPacketLeaks('u1', 'Arm X', 'ran in /work/wt-full successfully', {
+      labels: [],
+      branches: [],
+      paths: ['/work/wt-full'],
+      terms: [],
+      conditionFiles: [],
+    });
+    expect(pathLeakHits.some((h) => h.kind === 'PATH_LEAK')).toBe(true);
+
+    // 3. Manifest with invalid status fails as ManifestValidationError (CLI exit 2)
+    const ws = path.join(tmp, 'repo');
+    const logs = path.join(tmp, 'logs');
+    writeFiles(ws, {
+      'AGENTS.md': '# root\n',
+      'packages/app/AGENTS.md': '# scoped app\n',
+      '.agents/skills/deploy/SKILL.md': '# Deploy\n',
+    });
+    writeFiles(logs, {
+      'primary.jsonl': jsonl([
+        { type: 'session_meta', payload: { id: 'codex-main-1', cwd: ws } },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: `# AGENTS.md instructions for ${path.join(ws, 'packages', 'app')}\nscoped body` }],
+          },
+        },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'echo-1',
+            name: 'exec_command',
+            arguments: JSON.stringify({ cmd: 'echo cat .agents/skills/deploy/SKILL.md' }),
+          },
+        },
+        {
+          type: 'response_item',
+          payload: { type: 'function_call_output', call_id: 'echo-1', output: 'cat .agents/skills/deploy/SKILL.md\nProcess exited with code 0' },
+        },
+      ]),
+      'child.jsonl': jsonl([
+        {
+          type: 'session_meta',
+          payload: {
+            id: 'codex-child-1',
+            cwd: ws,
+            source: { subagent: { thread_spawn: { parent_thread_id: 'codex-main-1' } } },
+          },
+        },
+        {
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'child task' }] },
+        },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'ch-1',
+            name: 'exec_command',
+            arguments: JSON.stringify({ cmd: 'git reflog' }),
+          },
+        },
+        {
+          type: 'response_item',
+          payload: { type: 'function_call_output', call_id: 'ch-1', output: 'abc HEAD@{0}\nProcess exited with code 0' },
+        },
+      ]),
+    });
+
+    expect(() =>
+      auditTranscripts({
+        inputs: [],
+        workspace: ws,
+        allowedRoot: logs,
+        manifest: [{ arm: 'A', transcript: path.join(logs, 'primary.jsonl'), status: 'bogus' as unknown as 'completed' }],
+      }),
+    ).toThrow(ManifestValidationError);
+
+    const badManifestFile = path.join(tmp, 'bad-manifest.json');
+    fs.writeFileSync(
+      badManifestFile,
+      JSON.stringify([{ arm: 'A', transcript: path.join(logs, 'primary.jsonl'), status: 'ok' }]),
+    );
+    let badManifestErr = '';
+    const badManifestCode = await ablationAuditMain(
+      ['audit-transcripts', '--manifest', badManifestFile, '--workspace', ws, '--allowed-root', logs],
+      { stdout: () => {}, stderr: (s) => { badManifestErr += s; } },
+    );
+    expect(badManifestCode).toBe(EXIT.USAGE);
+    expect(badManifestErr).toContain('invalid status');
+
+    // 4. Codex child rollout excluded from primary assigned_runs; echo cat does NOT open deploy/SKILL.md;
+    //    scoped AGENTS.md header resolves to packages/app/AGENTS.md (not root AGENTS.md)
+    const dirNoSide = auditTranscripts({
+      inputs: [],
+      dir: logs,
+      workspace: ws,
+      allowedRoot: logs,
+      strippedFiles: ['packages/app/AGENTS.md'],
+    });
+    expect(dirNoSide.itt.assigned_runs).toBe(1);
+    expect(dirNoSide.files.find((f) => f.file === '.agents/skills/deploy/SKILL.md')?.status).toBe('unobserved');
+    expect(dirNoSide.verdict).toBe('ABLATION_CONTAMINATION_DETECTED');
+    expect(
+      dirNoSide.leaks.some(
+        (l) => l.kind === 'STRIPPED_CONDITION_FILE_READ' && l.evidence.includes('packages/app/agents.md'),
+      ),
+    ).toBe(true);
+    expect(dirNoSide.leaks.some((l) => l.kind === 'GIT_HISTORY_LEAK')).toBe(false);
+
+    // With --include-sidechain: Codex child folds into parent without inflating assigned_runs
+    const dirWithSide = auditTranscripts({
+      inputs: [],
+      dir: logs,
+      workspace: ws,
+      allowedRoot: logs,
+      includeSidechain: true,
+    });
+    expect(dirWithSide.itt.assigned_runs).toBe(1);
+    expect(dirWithSide.leaks.some((l) => l.kind === 'GIT_HISTORY_LEAK')).toBe(true);
+
+    // 5. IEEE-754 exact boundary (0.60 - 0.45 === 0.14999999999999997 in JS) must clear MDD=0.15
+    const exactMdd = checkBounds(
+      {
+        baseline_arm: 'C',
+        candidate_arm: 'A',
+        arms: {
+          C: { assigned: 1000, passed: 450 },
+          A: { assigned: 1000, passed: 600 },
+        },
+      },
+      { mdd: 0.15 },
+    );
+    expect(exactMdd.comparison?.clears_mdd).toBe(true);
+    expect(exactMdd.comparison?.ci_excludes_zero).toBe(true);
+    expect(exactMdd.verdict).toBe('ABLATION_BOUNDS_OK');
+    expect(exactMdd.cut_authorized).toBe(true);
+
+    // 6. Malformed aggregate arm passed (missing or string) returns USAGE error (exit 2), not TypeError/exit 3
+    const badAggPath = path.join(tmp, 'bad-agg.json');
+    fs.writeFileSync(
+      badAggPath,
+      JSON.stringify({ arms: { baseline: { assigned: 20, passed: 10 }, candidate: { assigned: 20 } }, baseline_arm: 'baseline', candidate_arm: 'candidate' }),
+    );
+    let aggErr = '';
+    const aggCode = await ablationAuditMain(['check-bounds', '--input', badAggPath], {
+      stdout: () => {},
+      stderr: (s) => { aggErr += s; },
+    });
+    expect(aggCode).toBe(EXIT.USAGE);
+    expect(aggErr).toContain('passed');
   });
 });

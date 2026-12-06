@@ -57,6 +57,15 @@ export {
   type LeakKind,
 } from './ablation-audit-containment';
 
+export class ManifestValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManifestValidationError';
+  }
+}
+
+const VALID_MANIFEST_STATUSES = new Set(['completed', 'dropout', 'error']);
+
 export type FileObservationStatus = 'opened' | 'passive-only' | 'unobserved';
 export type AblationEligibility = 'observed-active' | 'requires-bounded-ablation' | 'exempt-unobserved-on-demand';
 export type TranscriptAuditVerdict =
@@ -232,6 +241,37 @@ interface ResolvedAuditTarget {
   worktreeReal: string | null;
   status: 'completed' | 'dropout' | 'error';
   strippedFiles: string[];
+  preParsed?: ParsedTranscript;
+  extraSidechains?: Array<{ path: string; parsed: ParsedTranscript }>;
+}
+
+function validateManifestEntry(raw: unknown, idx: number): ReplicateManifestEntry {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ManifestValidationError(`Manifest entry #${idx + 1} must be a JSON object.`);
+  }
+  const entry = raw as Record<string, unknown>;
+  if (entry.status !== undefined) {
+    if (typeof entry.status !== 'string' || !VALID_MANIFEST_STATUSES.has(entry.status)) {
+      throw new ManifestValidationError(
+        `Manifest entry #${idx + 1} has invalid status "${String(entry.status)}". Expected one of: completed, dropout, error.`,
+      );
+    }
+  }
+  if (entry.arm !== undefined && typeof entry.arm !== 'string') {
+    throw new ManifestValidationError(`Manifest entry #${idx + 1} field "arm" must be a string.`);
+  }
+  if (entry.transcript !== undefined && entry.transcript !== null && (typeof entry.transcript !== 'string' || !entry.transcript.trim())) {
+    throw new ManifestValidationError(`Manifest entry #${idx + 1} field "transcript" must be a non-empty string or null.`);
+  }
+  if (entry.worktree !== undefined && (typeof entry.worktree !== 'string' || !entry.worktree.trim())) {
+    throw new ManifestValidationError(`Manifest entry #${idx + 1} field "worktree" must be a non-empty string.`);
+  }
+  if (entry.stripped_files !== undefined) {
+    if (!Array.isArray(entry.stripped_files) || !entry.stripped_files.every((x) => typeof x === 'string')) {
+      throw new ManifestValidationError(`Manifest entry #${idx + 1} field "stripped_files" must be an array of strings.`);
+    }
+  }
+  return entry as ReplicateManifestEntry;
 }
 
 function resolveAuditTargets(opts: AuditTranscriptsOptions): {
@@ -258,18 +298,22 @@ function resolveAuditTargets(opts: AuditTranscriptsOptions): {
   const baseStripped = (opts.strippedFiles ?? []).map((f) => normalizePosix(f).toLowerCase());
   const targets: ResolvedAuditTarget[] = [];
 
-  if (opts.manifest && opts.manifest.length > 0) {
-    for (const entry of opts.manifest) {
+  if (opts.manifest !== undefined) {
+    if (!Array.isArray(opts.manifest) || opts.manifest.length === 0) {
+      throw new ManifestValidationError('Replicate manifest must be a non-empty array of entries.');
+    }
+    opts.manifest.forEach((rawEntry, idx) => {
+      const entry = validateManifestEntry(rawEntry, idx);
       const st = entry.status ?? 'completed';
       const wt = entry.worktree ? safeRealpath(entry.worktree) : workspaceReal;
       const mergedStripped = [...baseStripped, ...(entry.stripped_files ?? []).map((f) => normalizePosix(f).toLowerCase())];
       if (!entry.transcript) {
         targets.push({ arm: entry.arm ?? null, transcriptPath: null, worktreeReal: wt, status: st === 'completed' ? 'dropout' : st, strippedFiles: mergedStripped });
-        continue;
+        return;
       }
       const resolved = validateAndResolvePath(entry.transcript, allowedRootReal);
       targets.push({ arm: entry.arm ?? null, transcriptPath: resolved, worktreeReal: wt, status: st, strippedFiles: mergedStripped });
-    }
+    });
     return { allowedRootReal, workspaceReal, targets };
   }
 
@@ -283,12 +327,45 @@ function resolveAuditTargets(opts: AuditTranscriptsOptions): {
     if (fs.statSync(resolved).isDirectory()) filePaths.push(...collectTranscriptFilesInDir(resolved, allowedRootReal));
     else filePaths.push(resolved);
   }
-  for (const fp of [...new Set(filePaths)]) {
-    targets.push({ arm: null, transcriptPath: fp, worktreeReal: null, status: 'completed', strippedFiles: baseStripped });
-  }
-  if (targets.length === 0) {
+  const uniqueFiles = [...new Set(filePaths)];
+  if (uniqueFiles.length === 0) {
     throw new WorkspaceContainmentError('No .jsonl transcript files discovered in the provided path(s).');
   }
+
+  const includeSidechain = opts.includeSidechain === true;
+  const primaryTargets: ResolvedAuditTarget[] = [];
+  const codexChildren: Array<{ path: string; parsed: ParsedTranscript }> = [];
+  for (const fp of uniqueFiles) {
+    const parsed = readAndParseTranscript(fp, includeSidechain);
+    if (parsed.format === 'codex' && parsed.subagent) {
+      codexChildren.push({ path: fp, parsed });
+    } else {
+      primaryTargets.push({
+        arm: null,
+        transcriptPath: fp,
+        worktreeReal: null,
+        status: 'completed',
+        strippedFiles: baseStripped,
+        preParsed: parsed,
+        extraSidechains: [],
+      });
+    }
+  }
+  if (primaryTargets.length === 0) {
+    throw new UnknownTranscriptShapeError('Only subagent/sidechain transcripts were discovered with no primary session.');
+  }
+  if (includeSidechain && codexChildren.length > 0) {
+    const bySessionId = new Map<string, ResolvedAuditTarget>();
+    for (const pt of primaryTargets) {
+      if (pt.preParsed?.sessionId) bySessionId.set(pt.preParsed.sessionId, pt);
+    }
+    for (const child of codexChildren) {
+      const owner = (child.parsed.parentSessionId && bySessionId.get(child.parsed.parentSessionId))
+        ?? (primaryTargets.length === 1 ? primaryTargets[0] : undefined);
+      if (owner) owner.extraSidechains!.push(child);
+    }
+  }
+  targets.push(...primaryTargets);
   return { allowedRootReal, workspaceReal, targets };
 }
 
@@ -312,6 +389,18 @@ function readAndParseTranscript(filePath: string, includeSidechain: boolean): Pa
   return parseSessionTranscript(fs.readFileSync(filePath, 'utf8'), { includeSidechain });
 }
 
+function normalizePassiveRef(raw: string, containmentRoot: string | null): string {
+  const cleaned = raw.trim();
+  if (containmentRoot && !path.isAbsolute(cleaned) && !cleaned.startsWith('~/')) {
+    const parts = normalizePosix(cleaned).split('/');
+    if (parts.length === 2 && parts[0].toLowerCase() === path.basename(containmentRoot).toLowerCase()) {
+      const subDir = path.join(containmentRoot, parts[0]);
+      if (!fs.existsSync(subDir)) return parts[1];
+    }
+  }
+  return toWorkspaceRelative(cleaned, containmentRoot).rel;
+}
+
 function inspectParsedSource(
   parsed: ParsedTranscript,
   sourcePath: string,
@@ -323,8 +412,8 @@ function inspectParsedSource(
 ): { leaks: ContaminationLeak[]; opened: Map<string, number>; passive: string[] } {
   const leaks: ContaminationLeak[] = [];
   for (const injected of parsed.injectedPassiveFiles) {
-    const { rel } = toWorkspaceRelative(injected, containmentRoot);
-    const hit = matchesStrippedFile(rel, strippedFiles) ?? matchesStrippedFile(injected, strippedFiles);
+    const rel = normalizePassiveRef(injected, containmentRoot);
+    const hit = matchesStrippedFile(rel, strippedFiles);
     if (hit) {
       leaks.push({
         transcript: sourcePath,
@@ -387,7 +476,7 @@ function inspectParsedSource(
     leaks.push(...detectCallLeaks(call, sourcePath, arm, containmentRoot, sessionCwd, strippedFiles));
   }
   const opened = collectOpenedFiles(parsed, containmentRoot, sessionCwd, knownFiles);
-  const passive = parsed.passiveFiles.map((pf) => toWorkspaceRelative(pf, containmentRoot).rel);
+  const passive = parsed.passiveFiles.map((pf) => normalizePassiveRef(pf, containmentRoot));
   return { leaks, opened, passive };
 }
 
@@ -416,7 +505,7 @@ function auditSingleRun(
     return;
   }
 
-  const parsed = readAndParseTranscript(target.transcriptPath, includeSidechain);
+  const parsed = target.preParsed ?? readAndParseTranscript(target.transcriptPath, includeSidechain);
   const runWorkspaces = target.worktreeReal ? [target.worktreeReal] : allowedWorkspaces;
   verifyTranscriptCwds(parsed.cwds, target.transcriptPath, runWorkspaces);
 
@@ -441,6 +530,11 @@ function auditSingleRun(
       verifyTranscriptCwds(childParsed.cwds, childPath, runWorkspaces);
       const childCwd = childParsed.cwds.length > 0 ? safeRealpath(childParsed.cwds[0]) : sessionCwd;
       sources.push({ parsed: childParsed, path: childPath, cwd: childCwd });
+    }
+    for (const child of target.extraSidechains ?? []) {
+      verifyTranscriptCwds(child.parsed.cwds, child.path, runWorkspaces);
+      const childCwd = child.parsed.cwds.length > 0 ? safeRealpath(child.parsed.cwds[0]) : sessionCwd;
+      sources.push({ parsed: child.parsed, path: child.path, cwd: childCwd });
     }
   }
 

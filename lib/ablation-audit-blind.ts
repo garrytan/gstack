@@ -46,7 +46,7 @@ export interface BlindPackOptions {
 export interface BlindLeakHit {
   task_id: string;
   blind_arm: 'Arm X' | 'Arm Y';
-  kind: 'SHA_LEAK' | 'GIT_INDEX_SHA_LEAK' | 'AUTHOR_LEAK' | 'BRANCH_LEAK' | 'TIMESTAMP_LEAK' | 'LABEL_LEAK' | 'CONDITION_DIFF_LEAK';
+  kind: 'SHA_LEAK' | 'GIT_INDEX_SHA_LEAK' | 'AUTHOR_LEAK' | 'BRANCH_LEAK' | 'TIMESTAMP_LEAK' | 'LABEL_LEAK' | 'PATH_LEAK' | 'CONDITION_DIFF_LEAK';
   line: number;
   snippet: string;
 }
@@ -261,10 +261,29 @@ function parseGitDiffHeaderPaths(line: string): [string, string] | null {
   return null;
 }
 
+function parseUnifiedHeaderPath(line: string, prefix: '--- ' | '+++ '): string | null {
+  if (!line.startsWith(prefix)) return null;
+  let rest = line.slice(prefix.length);
+  const tabIdx = rest.indexOf('\t');
+  if (tabIdx >= 0) rest = rest.slice(0, tabIdx);
+  rest = rest.replace(/\s+\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\n]*$/, '').trim();
+  if (!rest) return null;
+  if (rest.startsWith('"')) {
+    const q = readGitQuotedToken(rest, 0);
+    if (!q || q.nextIdx !== rest.length) return null;
+    rest = q.value;
+  }
+  if (rest === '/dev/null') return '';
+  if (prefix === '--- ' && rest.startsWith('a/')) return rest.slice(2);
+  if (prefix === '+++ ' && rest.startsWith('b/')) return rest.slice(2);
+  return rest;
+}
+
 function stripConditionDiffSections(text: string, conditionFiles: string[]): { text: string; removed: number } {
   if (conditionFiles.length === 0) return { text, removed: 0 };
   const normTargets = conditionFiles.map((f) => normalizePosix(f).toLowerCase());
   const matchesTarget = (p: string): boolean => {
+    if (!p) return false;
     const clean = normalizePosix(p).toLowerCase();
     return normTargets.some((t) => clean === t || clean.endsWith('/' + t));
   };
@@ -272,17 +291,32 @@ function stripConditionDiffSections(text: string, conditionFiles: string[]): { t
   const lines = text.split('\n');
   const kept: string[] = [];
   let skipping = false;
+  let inGitHeader = false;
   let removed = 0;
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (line.startsWith('diff --git ')) {
       const parsed = parseGitDiffHeaderPaths(line);
+      inGitHeader = true;
       if (parsed && (matchesTarget(parsed[0]) || matchesTarget(parsed[1]))) {
         skipping = true;
         removed++;
         continue;
       }
       skipping = false;
+    } else if (!inGitHeader && line.startsWith('--- ') && i + 1 < lines.length && lines[i + 1].startsWith('+++ ')) {
+      const pOld = parseUnifiedHeaderPath(line, '--- ');
+      const pNew = parseUnifiedHeaderPath(lines[i + 1], '+++ ');
+      if (pOld !== null && pNew !== null && (matchesTarget(pOld) || matchesTarget(pNew))) {
+        skipping = true;
+        removed++;
+        i++;
+        continue;
+      }
+      skipping = false;
+    } else if (line.startsWith('@@ ')) {
+      inGitHeader = false;
     }
     if (!skipping) kept.push(line);
   }
@@ -324,6 +358,16 @@ export function stripBlindingIdentifiers(raw: string, cfg: StripIdentifiersConfi
   text = replaceAll(text, /^(---|\+\+\+)\s+([^\t\n]+)\t\d{4}-\d{2}-\d{2}[^\n]*$/gm, '$1 $2');
   text = replaceAll(text, /^On branch\s+[^\n]+$/gim, 'On branch [REDACTED_BRANCH]');
   text = replaceAll(text, /^Branch:\s+[^\n]+$/gim, 'Branch: [REDACTED_BRANCH]');
+
+  for (const rawPath of cfg.paths) {
+    const trimmed = rawPath.trim().replace(/[\\/]+$/, '');
+    if (!trimmed) continue;
+    const variants = [...new Set([trimmed, normalizePosix(trimmed), trimmed.replace(/\//g, '\\')])];
+    for (const v of variants) {
+      const escaped = escapeRegExp(v);
+      text = replaceAll(text, new RegExp(`(?<![A-Za-z0-9._-])${escaped}(?=[\\/]|(?![A-Za-z0-9._-]))`, 'gi'), '[REDACTED_PATH]');
+    }
+  }
 
   const pathTokens = [
     ...cfg.paths,
@@ -414,7 +458,17 @@ export function scanBlindPacketLeaks(
     ...cfg.branches.map((b) => b.trim()),
     ...cfg.terms.map((t) => t.trim()),
   ].filter(Boolean);
+  const configuredPaths = cfg.paths
+    .map((p) => p.trim().replace(/[\\/]+$/, ''))
+    .filter(Boolean)
+    .flatMap((p) => [...new Set([p, normalizePosix(p)])]);
+  const matchesCond = (p: string): boolean => {
+    if (!p) return false;
+    const clean = normalizePosix(p).toLowerCase();
+    return normCondFiles.some((f) => clean === f || clean.endsWith('/' + f));
+  };
 
+  let inGitHeader = false;
   lines.forEach((line, idx) => {
     const ln = idx + 1;
     if (/\b[0-9a-f]{40}\b/i.test(line)) {
@@ -440,17 +494,32 @@ export function scanBlindPacketLeaks(
         hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'LABEL_LEAK', line: ln, snippet: `unredacted token "${tok}"` });
       }
     }
-    if (line.startsWith('diff --git ') && normCondFiles.length > 0) {
-      const parsedHdr = parseGitDiffHeaderPaths(line);
-      if (!parsedHdr) {
-        hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'CONDITION_DIFF_LEAK', line: ln, snippet: `unclassifiable diff header: ${line.trim().slice(0, 90)}` });
-      } else {
-        const a = normalizePosix(parsedHdr[0]).toLowerCase();
-        const b = normalizePosix(parsedHdr[1]).toLowerCase();
-        if (normCondFiles.some((f) => a === f || b === f || a.endsWith('/' + f) || b.endsWith('/' + f))) {
+    for (const cp of configuredPaths) {
+      if (new RegExp(`(?<![A-Za-z0-9._-])${escapeRegExp(cp)}(?=[\\/]|(?![A-Za-z0-9._-]))`, 'i').test(line)) {
+        hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'PATH_LEAK', line: ln, snippet: `unredacted path "${cp}"` });
+        break;
+      }
+    }
+    if (line.startsWith('diff --git ')) {
+      inGitHeader = true;
+      if (normCondFiles.length > 0) {
+        const parsedHdr = parseGitDiffHeaderPaths(line);
+        if (!parsedHdr) {
+          hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'CONDITION_DIFF_LEAK', line: ln, snippet: `unclassifiable diff header: ${line.trim().slice(0, 90)}` });
+        } else if (matchesCond(parsedHdr[0]) || matchesCond(parsedHdr[1])) {
           hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'CONDITION_DIFF_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
         }
       }
+    } else if (!inGitHeader && normCondFiles.length > 0 && line.startsWith('--- ') && idx + 1 < lines.length && lines[idx + 1].startsWith('+++ ')) {
+      const pOld = parseUnifiedHeaderPath(line, '--- ');
+      const pNew = parseUnifiedHeaderPath(lines[idx + 1], '+++ ');
+      if (pOld === null || pNew === null) {
+        hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'CONDITION_DIFF_LEAK', line: ln, snippet: `unclassifiable unified diff header: ${line.trim().slice(0, 90)}` });
+      } else if (matchesCond(pOld) || matchesCond(pNew)) {
+        hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'CONDITION_DIFF_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
+      }
+    } else if (line.startsWith('@@ ')) {
+      inGitHeader = false;
     }
   });
   return hits;

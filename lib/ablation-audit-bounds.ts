@@ -6,6 +6,7 @@
  * Pure Node/Bun builtins only (zero third-party dependencies).
  */
 
+const FLOAT_EPS = 1e-12;
 export const DEFAULT_CEILING = 0.75;
 export const DEFAULT_FLOOR = 0.10;
 export const DEFAULT_MDD = 0.15;
@@ -304,8 +305,27 @@ function normalizeArmCounts(input: CheckBoundsInput): Map<string, NormalizedArmC
 
   if (input.arms && typeof input.arms === 'object' && Object.keys(input.arms).length > 0) {
     for (const [arm, stats] of Object.entries(input.arms)) {
-      if (!Number.isInteger(stats.assigned) || stats.assigned <= 0) {
+      if (!stats || typeof stats !== 'object' || Array.isArray(stats)) {
+        throw new BoundsInputError(`Arm "${arm}" must be an object of aggregate counts.`);
+      }
+      if (typeof stats.assigned !== 'number' || !Number.isInteger(stats.assigned) || stats.assigned <= 0) {
         throw new BoundsInputError(`Arm "${arm}" must have a positive integer "assigned" count.`);
+      }
+      if (stats.completed !== undefined && (typeof stats.completed !== 'number' || !Number.isInteger(stats.completed))) {
+        throw new BoundsInputError(`Arm "${arm}" field "completed" must be an integer.`);
+      }
+      if (stats.contaminated !== undefined && (typeof stats.contaminated !== 'number' || !Number.isInteger(stats.contaminated))) {
+        throw new BoundsInputError(`Arm "${arm}" field "contaminated" must be an integer.`);
+      }
+      if (typeof stats.passed !== 'number' || !Number.isFinite(stats.passed)) {
+        throw new BoundsInputError(`Arm "${arm}" field "passed" must be a finite number.`);
+      }
+      if (
+        stats.mean_output_bytes !== undefined
+        && stats.mean_output_bytes !== null
+        && (typeof stats.mean_output_bytes !== 'number' || !Number.isFinite(stats.mean_output_bytes) || stats.mean_output_bytes < 0)
+      ) {
+        throw new BoundsInputError(`Arm "${arm}" field "mean_output_bytes" must be a non-negative finite number.`);
       }
       const completed = stats.completed ?? stats.assigned;
       const contaminated = stats.contaminated ?? 0;
@@ -494,7 +514,7 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
   if (baseRaw.dropoutRate > 0) {
     warnings.push(`Baseline arm "${baseline}" had ${basePp.dropouts}/${baseItt.assigned} dropout(s) (${(baseRaw.dropoutRate * 100).toFixed(1)}%); ITT counts dropouts as non-pass.`);
   }
-  if (baseRaw.ppRate !== null && baseRaw.ppRate >= ceiling && baseRaw.ittRate < ceiling) {
+  if (baseRaw.ppRate !== null && baseRaw.ppRate + FLOAT_EPS >= ceiling && baseRaw.ittRate + FLOAT_EPS < ceiling) {
     warnings.push(`Per-Protocol baseline rate (${(baseRaw.ppRate * 100).toFixed(1)}%) hits ceiling while ITT (${(baseRaw.ittRate * 100).toFixed(1)}%) was lowered only by dropouts.`);
   }
 
@@ -503,7 +523,7 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
     const candItt = ittArms[candidate];
     const candPp = ppArms[candidate];
     const candRaw = rawByArm[candidate];
-    if (Math.abs(candRaw.dropoutRate - baseRaw.dropoutRate) >= 0.10) {
+    if (Math.abs(candRaw.dropoutRate - baseRaw.dropoutRate) + FLOAT_EPS >= 0.10) {
       warnings.push(
         `Differential dropout across arms: "${candidate}" ${(candRaw.dropoutRate * 100).toFixed(1)}% vs "${baseline}" ${(baseRaw.dropoutRate * 100).toFixed(1)}%.`,
       );
@@ -511,7 +531,7 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
     if (candItt.mean_output_bytes !== null && baseItt.mean_output_bytes !== null) {
       const minB = Math.min(candItt.mean_output_bytes, baseItt.mean_output_bytes);
       const maxB = Math.max(candItt.mean_output_bytes, baseItt.mean_output_bytes);
-      if (minB > 0 && maxB / minB >= 1.25) {
+      if (minB > 0 && maxB / minB + FLOAT_EPS >= 1.25) {
         warnings.push(
           `VERBOSITY_BIAS_WARNING: mean output byte ratio is ${(maxB / minB).toFixed(2)}x ("${candidate}" ${candItt.mean_output_bytes} B vs "${baseline}" ${baseItt.mean_output_bytes} B).`,
         );
@@ -520,9 +540,9 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
     const rawDelta = candRaw.ittRate - baseRaw.ittRate;
     const rawDeltaCi = newcombeWilsonDeltaIntervalRaw(candRaw.ittRate, candRaw.ittCi, baseRaw.ittRate, baseRaw.ittCi, confidence);
     const ppDelta = candRaw.ppRate !== null && baseRaw.ppRate !== null ? round4(candRaw.ppRate - baseRaw.ppRate) : null;
-    const clearsMdd = Math.abs(rawDelta) >= mdd;
-    const ciExcludesZero = rawDeltaCi.low > 0 || rawDeltaCi.high < 0;
-    const direction = rawDelta > 0 ? 'candidate_better' : (rawDelta < 0 ? 'baseline_better' : 'tie');
+    const clearsMdd = Math.abs(rawDelta) + FLOAT_EPS >= mdd;
+    const ciExcludesZero = rawDeltaCi.low > FLOAT_EPS || rawDeltaCi.high < -FLOAT_EPS;
+    const direction = rawDelta > FLOAT_EPS ? 'candidate_better' : (rawDelta < -FLOAT_EPS ? 'baseline_better' : 'tie');
     comparison = {
       baseline_arm: baseline,
       candidate_arm: candidate,
@@ -541,12 +561,12 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
   let cutAuthorized = false;
   let refusalReason: string | null = null;
 
-  const allArmsAtFloor = Object.values(rawByArm).every((a) => a.ittRate <= floor);
+  const allArmsAtFloor = Object.values(rawByArm).every((a) => a.ittRate - FLOAT_EPS <= floor);
 
-  if (baseRaw.ittRate >= ceiling) {
+  if (baseRaw.ittRate + FLOAT_EPS >= ceiling) {
     verdict = 'ABLATION_CEILING_SATURATED';
     refusalReason = `Baseline arm "${baseline}" ITT rate (${(baseRaw.ittRate * 100).toFixed(1)}%) meets or exceeds ceiling (${(ceiling * 100).toFixed(1)}%); cut verdict refused.`;
-  } else if (baseRaw.ittRate <= floor || allArmsAtFloor) {
+  } else if (baseRaw.ittRate - FLOAT_EPS <= floor || allArmsAtFloor) {
     verdict = 'ABLATION_FLOOR_COLLAPSED';
     refusalReason = `Baseline arm "${baseline}" ITT rate (${(baseRaw.ittRate * 100).toFixed(1)}%) is at or below floor (${(floor * 100).toFixed(1)}%); cut verdict refused.`;
   } else if (!comparison) {
