@@ -7,10 +7,13 @@
  * runner-owned selection manifest `.gstack/pregate.json` declares for a
  * planner-computed matrix. Every uncertainty widens the selection.
  */
+import { Lexer, type Tokens } from 'marked';
+import { stripDocLinkLineSuffix } from '../doc-links';
 import { spawnSync } from '../spawn-sync';
 import { GENERATED_PATH } from '../regen';
 import { runBashSync } from '../script-invocation';
 import { matchesAny } from '../ship-policy';
+import { ALWAYS_RUN_PATH, alwaysRunTests, parseAlwaysRun } from './always-run';
 import { PREGATE_CONFIG_PATH } from './config';
 import { isDocsEmptyLane, isInertNoTests, isProtectedTree } from './docs-lane';
 import * as fs from 'node:fs';
@@ -21,42 +24,10 @@ import { stampFileKind, versionStampOnly } from './stamp-only';
 import type { PregateContext, RemoteObligation } from './types';
 import type { Lane } from './workflows';
 
-/** Whole-tree tests every selection that runs a test must include (GST-98). Kept out of pregate.json so older readers, which reject unknown keys, keep working. */
-export const ALWAYS_RUN_PATH = '.gstack/always-run.json';
+export { ALWAYS_RUN_PATH, alwaysRunTests, parseAlwaysRun };
 
 /** A glob naming a folder inside a test directory (`tests/live/**`, never `test/**` or a single file): its `[]` declaration keeps the tests under it out of the local lane. */
 const TEST_SUBTREE = /(?:^|\/)(?:test|tests|spec|__tests__)\/[^*?[{/]+\//;
-
-/** The `tests` globs of one `.gstack/always-run.json` text; `label` names the copy in errors. */
-export function parseAlwaysRun(text: string, label: string = ALWAYS_RUN_PATH): string[] {
-  let parsed: unknown;
-  try { parsed = JSON.parse(text); }
-  catch (error) { throw new Error(`${label}: not valid JSON (${(error as Error).message})`); }
-  const globs = (parsed as { tests?: unknown } | null)?.tests;
-  if (!Array.isArray(globs) || globs.some(g => typeof g !== 'string' || !g)) throw new Error(`${label}: "tests" must be a list of non-empty glob strings`);
-  return globs as string[];
-}
-
-/**
- * The tracked test files the `tests` globs in `.gstack/always-run.json` name, and the globs that name none. The globs are
- * the union of the working tree's list and `baseText`, the base branch's copy (GST-233): a branch can add entries but never
- * drop one main has. `baseOnly` lists the tests only the base list names. No file on either side: none.
- */
-export function alwaysRunTests(repoRoot: string, testFiles: Iterable<string>, baseText: string | null = null): { tests: string[]; unmatched: string[]; baseOnly: string[] } {
-  const file = path.join(repoRoot, ALWAYS_RUN_PATH);
-  const own = fs.existsSync(file) ? parseAlwaysRun(fs.readFileSync(file, 'utf8')) : [];
-  const base = baseText === null ? [] : parseAlwaysRun(baseText, `${ALWAYS_RUN_PATH} on the base branch`);
-  const all = [...testFiles];
-  const tests = new Set<string>();
-  const ownTests = new Set<string>();
-  const unmatched: string[] = [];
-  for (const glob of [...new Set([...own, ...base])]) {
-    const hits = all.filter(t => matchesAny([glob], t));
-    if (!hits.length) unmatched.push(glob);
-    for (const t of hits) { tests.add(t); if (own.includes(glob)) ownTests.add(t); }
-  }
-  return { tests: [...tests].sort(), unmatched, baseOnly: [...tests].filter(t => !ownTests.has(t)).sort() };
-}
 
 /** A declared test tree: a `[]` on a folder inside a test directory, or a `local_skip` glob, whose selected tests (only Playwright specs, for local_skip) the local lane leaves out. */
 export interface DeclaredTier { glob: string; source: 'dependencies' | 'local_skip'; tests: string[] }
@@ -172,10 +143,13 @@ function outputsOf(all: readonly string[], globs: readonly string[]): string[] {
  * another directory's path (`packages/b/alpha.test`) does not count, nor does `.gstack/pregate.json` when its only mentions are `dependencies` keys,
  * listed tests beside another test that still exists, or another directory's listed test.
  */
+const MARKDOWN_PATHSPECS = [':(icase)*.md', ':(icase)*.mdx', ':(icase)*.markdown'];
+const EXCLUDE_MARKDOWN_PATHSPECS = [':(exclude,icase)*.md', ':(exclude,icase)*.mdx', ':(exclude,icase)*.markdown'];
+
 function namedBy(ctx: PregateContext, file: string): string[] {
   const base = path.posix.basename(file);
   const stem = base.includes('.') ? base.slice(0, base.lastIndexOf('.')) : base;
-  const r = spawnSync('git', ['grep', '--untracked', '-l', '-F', '-e', stem, '--', '.', ':(exclude)*.md', ':(exclude)*.mdx'], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
+  const r = spawnSync('git', ['grep', '--untracked', '-l', '-F', '-e', stem, '--', '.', ...EXCLUDE_MARKDOWN_PATHSPECS], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
   if (r.status === 1) return [];
   if (r.status !== 0) return ['(git grep failed)'];
   const dir = path.posix.dirname(file);
@@ -245,14 +219,244 @@ const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|py|dart)$/;
 
 const shown = (files: readonly string[]) => `${files.slice(0, 8).join(' ')}${files.length > 8 ? ` … +${files.length - 8} more` : ''}`;
 
-/** The tests of the remaining non-Markdown files that name a removed test (a curation list, a durations manifest), and why it is refused when one of them has no test. */
-function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string): { suite: string[]; refused?: string } {
+const MARKDOWN_SCAN_CAP = 10 * 1024 * 1024;
+const EMPTY_TARGETS: ReadonlySet<string> = new Set();
+const isWs = (ch: string | undefined) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+const isTagNameChar = (ch: string | undefined) => !!ch && /[A-Za-z0-9:-]/.test(ch);
+const CLOSE_RAW_TAG = { script: /<\/script[\s/>]/i, style: /<\/style[\s/>]/i } as const;
+const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const SPECIAL_LINK_TOKEN = /%[0-9a-f]{2}|\\[!-/:-@[-\x60{-~]|&(?:#x[0-9a-f]+|#\d+|[a-z]+);/i;
+const LINK_SITE = /(?:\]\(|\]:)\s*[^\n]*|\b(?:href|src)\s*=\s*(?:["']\s*)?[^\n]*/gi;
+
+interface MarkdownLinkCache {
+  specialDocs?: string[] | null;
+  parsed: Map<string, ReadonlySet<string> | null>;
+}
+
+interface HtmlScanState {
+  rawTag: 'script' | 'style' | null;
+}
+
+function decodeHtmlEntities(s: string): string {
+  if (!s.includes('&')) return s;
+  return s.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (m, hex, dec, name) => {
+    if (hex || dec) {
+      const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+      return cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff) ? String.fromCodePoint(cp) : m;
+    }
+    return NAMED_ENTITIES[name.toLowerCase()] ?? m;
+  });
+}
+
+function extractHtmlTagTargets(html: string, out: Set<string>, state: HtmlScanState): void {
+  let i = 0;
+  while (i < html.length) {
+    if (state.rawTag) {
+      const closeMatch = CLOSE_RAW_TAG[state.rawTag].exec(html.slice(i));
+      if (!closeMatch) return;
+      const closeEnd = html.indexOf('>', i + closeMatch.index + state.rawTag.length + 2);
+      if (closeEnd === -1) return;
+      state.rawTag = null;
+      i = closeEnd + 1;
+      continue;
+    }
+    i = html.indexOf('<', i);
+    if (i === -1) return;
+    if (html.startsWith('<!--', i)) {
+      const end = html.indexOf('-->', i + 4);
+      if (end === -1) return;
+      i = end + 3;
+      continue;
+    }
+    if (!/[A-Za-z]/.test(html[i + 1] ?? '')) { i++; continue; }
+    let p = i + 1;
+    while (isTagNameChar(html[p])) p++;
+    const tag = html.slice(i + 1, p).toLowerCase();
+    let selfClosing = false;
+    while (p < html.length) {
+      while (isWs(html[p])) p++;
+      if (p >= html.length) break;
+      if (html[p] === '>') { p++; break; }
+      if (html[p] === '/') { if (html[p + 1] === '>') { selfClosing = true; p += 2; break; } p++; continue; }
+      const nameStart = p;
+      while (p < html.length && !isWs(html[p]) && html[p] !== '=' && html[p] !== '>' && html[p] !== '/') p++;
+      const attr = html.slice(nameStart, p).toLowerCase();
+      while (isWs(html[p])) p++;
+      if (html[p] !== '=') continue;
+      p++;
+      while (isWs(html[p])) p++;
+      let val = '';
+      if (html[p] === '"' || html[p] === "'") {
+        const q = html[p], end = html.indexOf(q, p + 1);
+        if (end === -1) { p = html.length; break; }
+        val = html.slice(p + 1, end);
+        p = end + 1;
+      } else {
+        const valStart = p;
+        while (p < html.length && !isWs(html[p]) && html[p] !== '>' && !(html[p] === '/' && html[p + 1] === '>')) p++;
+        val = html.slice(valStart, p);
+      }
+      if ((attr === 'href' || attr === 'src') && val) out.add(decodeHtmlEntities(val));
+    }
+    i = p;
+    if (!selfClosing && (tag === 'script' || tag === 'style')) state.rawTag = tag;
+  }
+}
+
+/** Extract raw link targets from rendered Markdown links, images, reference definitions, and HTML tag href/src attributes via marked's lexer, ignoring code blocks, code spans, HTML comments, and plain prose. */
+export function extractMarkdownLinkTargets(text: string): string[] {
+  const targets = new Set<string>();
+  const tokens = new Lexer().lex(text);
+  for (const def of Object.values(tokens.links)) if (def?.href) targets.add(decodeHtmlEntities(def.href));
+  const work: Array<readonly Tokens.Generic[]> = [tokens];
+  while (work.length) {
+    const htmlState: HtmlScanState = { rawTag: null };
+    for (const t of work.pop()!) {
+      if (t.type === 'html' && typeof t.raw === 'string') {
+        extractHtmlTagTargets(t.raw, targets, htmlState);
+      } else if (!htmlState.rawTag && (t.type === 'link' || t.type === 'image') && typeof t.href === 'string') {
+        targets.add(decodeHtmlEntities(t.href));
+      }
+      if (htmlState.rawTag) continue;
+      if (Array.isArray(t.tokens)) work.push(t.tokens);
+      if (Array.isArray(t.items)) for (const it of t.items) if (Array.isArray(it.tokens)) work.push(it.tokens);
+      if (Array.isArray(t.header)) for (const c of t.header) if (Array.isArray(c.tokens)) work.push(c.tokens);
+      if (Array.isArray(t.rows)) for (const r of t.rows) for (const c of r) if (Array.isArray(c.tokens)) work.push(c.tokens);
+    }
+  }
+  return [...targets];
+}
+
+/** Resolve a Markdown link target relative to `doc` (or repo root for leading `/`), stripping source-line suffixes (`:42`, `:10-20`) and returning null for external URLs or paths escaping the repository. */
+export function resolveMarkdownTarget(doc: string, rawTarget: string): string | null {
+  const stripped = rawTarget.trim().replace(/[#?].*$/, '');
+  if (!stripped || stripped.includes('\0') || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(stripped)) return null;
+  let decoded = stripped;
+  try { decoded = decodeURIComponent(stripped); } catch { /* keep as written */ }
+  if (decoded.includes('\0') || decoded.includes('\\') || decoded.endsWith('/') || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(decoded)) return null;
+  const rootRelative = stripped.startsWith('/');
+  const withoutLine = stripDocLinkLineSuffix(decoded);
+  const rel = rootRelative ? withoutLine.slice(1) : withoutLine;
+  if (!rel) return null;
+  const stack = rootRelative ? [] : path.posix.dirname(doc).split('/').filter(s => s && s !== '.');
+  for (const seg of rel.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!stack.length) return null;
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack.length ? stack.join('/') : null;
+}
+
+function gitGrepMarkdown(ctx: PregateContext, patternArgs: readonly string[]): string[] | null {
+  const r = spawnSync('git', ['grep', '--untracked', '-l', '-z', '-F', ...patternArgs, '--', ...MARKDOWN_PATHSPECS], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
+  if (r.status === 1) return [];
+  if (r.status !== 0) return null;
+  return (r.stdout ?? '').split('\0').filter(Boolean);
+}
+
+function resolveDocTargets(doc: string, text: string): ReadonlySet<string> {
+  const resolved = new Set<string>();
+  for (const target of extractMarkdownLinkTargets(text)) {
+    const p = resolveMarkdownTarget(doc, target);
+    if (p) resolved.add(p);
+  }
+  return resolved;
+}
+
+function docLinkTargets(ctx: PregateContext, doc: string, cache: MarkdownLinkCache): ReadonlySet<string> | null {
+  if (cache.parsed.has(doc)) return cache.parsed.get(doc)!;
+  const abs = path.join(ctx.repoRoot, doc);
+  let text: string;
+  try {
+    const st = fs.lstatSync(abs);
+    if (!st.isFile()) { cache.parsed.set(doc, EMPTY_TARGETS); return EMPTY_TARGETS; }
+    if (st.size > MARKDOWN_SCAN_CAP) { cache.parsed.set(doc, null); return null; }
+    text = fs.readFileSync(abs, 'utf8');
+  } catch {
+    cache.parsed.set(doc, null);
+    return null;
+  }
+  const resolved = resolveDocTargets(doc, text);
+  cache.parsed.set(doc, resolved);
+  return resolved;
+}
+
+function hasSpecialLinkSite(text: string): boolean {
+  LINK_SITE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = LINK_SITE.exec(text)) !== null) {
+    if (SPECIAL_LINK_TOKEN.test(m[0])) return true;
+  }
+  return false;
+}
+
+function specialMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): string[] | null {
+  if (cache.specialDocs !== undefined) return cache.specialDocs;
+  const raw = gitGrepMarkdown(ctx, ['-e', '%', '-e', '\\', '-e', '&']);
+  if (raw === null) { cache.specialDocs = null; return null; }
+  const kept: string[] = [];
+  for (const doc of raw) {
+    const abs = path.join(ctx.repoRoot, doc);
+    try {
+      const st = fs.lstatSync(abs);
+      if (!st.isFile()) continue;
+      if (st.size > MARKDOWN_SCAN_CAP) { cache.parsed.set(doc, null); kept.push(doc); continue; }
+      const text = fs.readFileSync(abs, 'utf8');
+      if (!hasSpecialLinkSite(text)) continue;
+      cache.parsed.set(doc, resolveDocTargets(doc, text));
+      kept.push(doc);
+    } catch {
+      cache.parsed.set(doc, null);
+      kept.push(doc);
+    }
+  }
+  cache.specialDocs = kept;
+  return kept;
+}
+
+/**
+ * Markdown files whose rendered links resolve to `file` (#3538). Only an explicit rendered link counts (inline link, reference
+ * definition, or HTML tag `href`/`src`), never a bare mention, code span/block, HTML comment, or external URL, so CHANGELOG-style
+ * mentions stay free. Targets resolve relative to the doc's directory (or the repository root for a leading `/`), strip
+ * source-line suffixes (`:42`, `:10-20`) via `lib/doc-links.ts`, and reject paths that escape the repository root.
+ */
+function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkCache): string[] {
+  const base = path.posix.basename(file);
+  const dot = base.lastIndexOf('.');
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const byStem = gitGrepMarkdown(ctx, ['-e', stem]);
+  if (byStem === null) return ['(git grep failed)'];
+  const special = specialMarkdownDocs(ctx, cache);
+  if (special === null) return ['(git grep failed)'];
+  return [...new Set([...byStem, ...special])].filter(doc => {
+    const targets = docLinkTargets(ctx, doc, cache);
+    return targets === null || targets.has(file);
+  });
+}
+
+/**
+ * The tests of the remaining files that name a removed test, and why it is refused when one of them has no test. A non-Markdown
+ * namer (a curation list, a durations manifest) needs a test. A Markdown file that links to it adds the tests that read that doc
+ * (such as a link checker) and needs none, since an unchecked doc only leaves a dead link.
+ */
+function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache): { suite: string[]; refused?: string } {
   const suite = new Set<string>();
   const uncovered = namedBy(ctx, file).filter(f => !gone.has(f)).filter(n => {
     const m = testsFor(graph, n, ctx.config.dependencies);
     for (const t of m.tests) suite.add(t);
     return !m.tests.length && !m.declaredNone;
   });
+  for (const doc of markdownLinkers(ctx, file, mdCache).filter(f => !gone.has(f))) {
+    if (doc === '(git grep failed)') {
+      if (!uncovered.includes(doc)) uncovered.push(doc);
+      continue;
+    }
+    for (const t of testsFor(graph, doc, ctx.config.dependencies).tests) suite.add(t);
+  }
   return { suite: [...suite].sort(), ...(uncovered.length ? { refused: `removed, but still named by ${shown(uncovered)}, which no test covers` } : {}) };
 }
 
@@ -261,11 +465,12 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
  * no lane. Only a removed JS, TS, Python, Dart or bats test is waived; any other removed path, a renamed source's old name
  * included, owes what an edit owes. Nothing is waived while a remaining file imports it, directly or through a directory
  * reference. A removed test runs the tests of every remaining non-Markdown file that names its basename (a curation list, a
- * durations manifest), and is refused when such a file has no test. A test renamed to a test then defers to its new name. A
+ * durations manifest), and is refused when such a file has no test; a Markdown file that links to it adds the tests that read
+ * that doc. A test renamed to a test then defers to its new name. A
  * deleted test, or one renamed to a non-test path, also runs the tests that directly exercise the files it exercised and names
  * those left with no test.
  */
-function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string): { removed: Removed; suite: string[] } | { refused: string } {
+function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache): { removed: Removed; suite: string[] } | { refused: string } {
   if (!isTestFile(file)) return { refused: 'removed, but only a removed test is waived; any other removal owes what an edit owes' };
   if (!RESOLVED_IMPORTS.test(file) && !file.endsWith('.bats')) return { refused: 'removed, but a Go or Ruby test may define helpers its package still uses, which the graph cannot see' };
   const edges = [...graph.reverse].filter(([k]) => k === file || (k.endsWith('/**') && file.startsWith(k.slice(0, -2)))).flatMap(([, list]) => list);
@@ -273,7 +478,7 @@ function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string
   if (importers.length) return { refused: `removed, but still imported by ${shown(importers)}` };
   const links = linkedBy(ctx, gone, file);
   if (links.length) return { refused: `removed, but a symlink still points at it: ${shown(links)}` };
-  const { suite: namerSuite, refused } = namerCoverage(ctx, graph, gone, file);
+  const { suite: namerSuite, refused } = namerCoverage(ctx, graph, gone, file, mdCache);
   if (refused) return { refused };
   const namerNote = namerSuite.length ? `files naming it run: ${shown(namerSuite)}` : '';
   const renamedTo = ctx.touched.find(t => t.renamedFrom === file)?.path;
@@ -308,6 +513,7 @@ export function selectLanes(ctx: PregateContext): Selection {
   }
   const graph: Graph = buildGraph(ctx.repoRoot, { declarations: ctx.config.dependencies, extraFiles: gone, goneSources });
   const goneSet = new Set(gone);
+  const mdCache: MarkdownLinkCache = { parsed: new Map() };
   const all = listRepoFiles(ctx.repoRoot);
   const provenance: string[] = [];
   const tests = new Set<string>();
@@ -333,7 +539,7 @@ export function selectLanes(ctx: PregateContext): Selection {
     for (const t of m.tests) tests.add(t);
     provenance.push(...m.provenance.map(p => `${p} [${why}]`));
     if (m.tests.length && goneSet.has(file) && isTestFile(file)) {
-      const namers = namerCoverage(ctx, graph, goneSet, file);
+      const namers = namerCoverage(ctx, graph, goneSet, file, mdCache);
       for (const t of namers.suite) tests.add(t);
       const links = linkedBy(ctx, goneSet, file);
       if (links.length) { noLane.push(file); provenance.push(`${file}: removed, but a symlink still points at it: ${shown(links)}; no lane until declared`); }
@@ -343,7 +549,7 @@ export function selectLanes(ctx: PregateContext): Selection {
     if (m.tests.length || why.startsWith('generated')) continue;
     // An explicit `[]` already cleared the file. A removed test still runs its owning suite; label the rest docs/no-tests only when it is that class.
     if (m.declaredNone) {
-      const r = gone.includes(file) ? removedPath(ctx, graph, goneSet, file) : null;
+      const r = gone.includes(file) ? removedPath(ctx, graph, goneSet, file, mdCache) : null;
       if (r && 'removed' in r) { waive(file, r); continue; }
       if (r) provenance.push(`${file}: ${r.refused}; cleared by its [] declaration`);
       if (isDocsEmptyLane(file, ctx.config.empty_lanes ?? [])) emptyLane.push(file);
@@ -381,7 +587,7 @@ export function selectLanes(ctx: PregateContext): Selection {
       provenance.push(`${file}: not version-stamp-only (${verdict.reason})`);
     }
     if (gone.includes(file)) {
-      const r = removedPath(ctx, graph, goneSet, file);
+      const r = removedPath(ctx, graph, goneSet, file, mdCache);
       if ('removed' in r) { waive(file, r); continue; }
       provenance.push(`${file}: ${r.refused}; no lane until declared`);
     }
