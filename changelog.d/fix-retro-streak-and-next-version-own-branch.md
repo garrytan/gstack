@@ -1,3 +1,0 @@
-- Fixed `/retro` commit streaks after rebases or cherry-picks and stopped `/gstack-ship` reruns from counting their own branch as a rival version claim (thanks @Barack-zero-to-one):
-  - `bin/gstack-retro-metrics` now sorts unique commit author dates newest-first before walking consecutive days, so rebased or cherry-picked commits with older author dates no longer pull the streak anchor backward or cut a live streak short.
-  - `bin/gstack-next-version` now skips the currently checked-out branch when its git fallback scans `origin` branches, so rerunning `/gstack-ship` on an already-bumped branch keeps its own version slot instead of bumping past it.
