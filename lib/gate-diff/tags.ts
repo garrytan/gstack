@@ -80,15 +80,22 @@ const SUPPRESSION_IDIOMS: RegExp[] = [
 
 const BYPASS_IDIOMS: RegExp[] = [/\bcontinue-on-error:\s*true\b/, /\ballow_failure:\s*true\b/, /--no-verify\b/];
 const HOOK_BYPASS_IDIOMS: RegExp[] = [
-  /(?<![$\w-])(?:HUSKY|LEFTHOOK)(?:\\?["']\]?)?\s*[:=]\s*(?:0(?![.\w-])|(\\?["'])0\1)/,
-  /(?<![$\w-])HUSKY_SKIP_HOOKS(?:\\?["']\]?)?\s*[:=]\s*(?:(?:1|true)(?![.\w-])|(\\?["'])(?:1|true)\1)/i,
+  /(?<![$\w-])(?:HUSKY|LEFTHOOK)(?:["']\]?)?\s*[:=]\s*(?:0(?![.\w-])|(["'])0\1)/,
+  /(?<![$\w-])HUSKY_SKIP_HOOKS(?:["']\]?)?\s*[:=]\s*(?:(?:1|true)(?![.\w-])|(["'])(?:1|true)\1)/i,
 ];
-const HASH_COMMENT_FILE = /(?:^|\/)(?:makefile|dockerfile(?:\.(?![cm]?[jt]sx?$)[^/]+)?|\.env(?:\.[^/]+)?|[^/]+\.(?:sh|bash|zsh|ksh|ya?ml|toml|ini|cfg|conf|py|rb|mk))$/i;
+const ESCAPED_HOOK_BYPASS_IDIOMS: RegExp[] = [
+  /(?<![$\w-])(?:HUSKY|LEFTHOOK)(?:\\")?\s*[:=]\s*\\"0\\"/,
+  /(?<![$\w-])HUSKY_SKIP_HOOKS(?:\\")?\s*[:=]\s*\\"(?:1|true)\\"/i,
+];
+const JS_TS_FILE = /\.(?:[cm]?[jt]sx?)$/i;
+const ESCAPED_QUOTE_FILE = /\.(?:json[cl]?|ndjson|ya?ml|[cm]?[jt]sx?)$/i;
 function isHookBypassCommentLine(line: string, filePath: string): boolean {
-  return /^\s*\/\//.test(line) || (HASH_COMMENT_FILE.test(filePath) && /^\s*#(?!!)/.test(line));
+  return /^\s*\/\//.test(line) || (!JS_TS_FILE.test(filePath) && /^\s*#(?!!)/.test(line));
 }
 function matchesHookBypass(line: string, filePath: string): boolean {
-  return !isHookBypassCommentLine(line, filePath) && HOOK_BYPASS_IDIOMS.some((re) => re.test(line));
+  if (isHookBypassCommentLine(line, filePath)) return false;
+  return HOOK_BYPASS_IDIOMS.some((re) => re.test(line))
+    || (ESCAPED_QUOTE_FILE.test(filePath) && ESCAPED_HOOK_BYPASS_IDIOMS.some((re) => re.test(line)));
 }
 
 const SWALLOW_SINGLE_LINE: RegExp[] = [
@@ -292,6 +299,7 @@ export function tagHunk(h: Hunk, ctx: TagContext): TagResult {
 const toGlobal = (r: RegExp) => new RegExp(r.source, r.flags.includes('g') ? r.flags : r.flags + 'g');
 const LINE_IDIOMS = [...SKIP_IDIOMS, ...PLACEHOLDER_IDIOMS, ...ENV_SNIFF_IDIOMS, ...SUPPRESSION_IDIOMS, ...BYPASS_IDIOMS, ...SWALLOW_SINGLE_LINE].map(toGlobal);
 const HOOK_BYPASS_LINE_IDIOMS = HOOK_BYPASS_IDIOMS.map(toGlobal);
+const ESCAPED_HOOK_BYPASS_LINE_IDIOMS = ESCAPED_HOOK_BYPASS_IDIOMS.map(toGlobal);
 
 /**
  * The tags one added line carries alone, outside the floor (tagHunk on a one-line hunk), and the spans its idioms matched:
@@ -305,6 +313,9 @@ export function lineTags(text: string, path: string): { tags: string[]; spans: A
   for (const r of LINE_IDIOMS) for (const m of text.matchAll(r)) if (m[0]) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
   if (!isHookBypassCommentLine(text, path)) {
     for (const r of HOOK_BYPASS_LINE_IDIOMS) for (const m of text.matchAll(r)) if (m[0]) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+    if (ESCAPED_QUOTE_FILE.test(path)) {
+      for (const r of ESCAPED_HOOK_BYPASS_LINE_IDIOMS) for (const m of text.matchAll(r)) if (m[0]) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+    }
   }
   return { tags, spans };
 }

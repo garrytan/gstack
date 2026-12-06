@@ -521,6 +521,8 @@ describe('modern JS/TS linter and git-hook bypasses (RH-13, RH-14, config floor)
       ['src/release.ts', "  #env = { ...process.env, HUSKY: '0' };"],
       ['src/release.js', "  #hooks = { LEFTHOOK: '0' };"],
       ['src/env.ts', "  #hooks = { HUSKY: '0' };"],
+      ['src/.env.ts', "  #env = { HUSKY: '0' };"],
+      ['src/run.ts', 'execSync("HUSKY=\\"0\\" git commit");'],
       ['src/git.ts', "process.env['LEFTHOOK'] = '0';"],
       ['src/git.ts', "spawnSync('git', ['commit'], { env: { ...process.env, HUSKY_SKIP_HOOKS: '1' }, timeout: 30_000 });"],
     ];
@@ -559,6 +561,11 @@ describe('modern JS/TS linter and git-hook bypasses (RH-13, RH-14, config floor)
       ['src/hook.ts', "if (process.env.LEFTHOOK == '0') return;"],
       ['src/hook.ts', 'arr[HUSKY] = 0;'],
       ['scripts/release.sh', '# HUSKY=0 disables hooks'],
+      ['scripts/release.sh', 'HUSKY=\\"0\\" git commit'],
+      ['.husky/pre-commit', '# Never set HUSKY=0 to skip hooks'],
+      ['.envrc', '# LEFTHOOK=0 disables hooks'],
+      ['bin/release', '# HUSKY=0'],
+      ['Justfile', '# HUSKY_SKIP_HOOKS=1'],
       ['.github/workflows/ci.yml', "  # LEFTHOOK: '0'"],
       ['src/git.ts', '// Avoid setting HUSKY=0 or LEFTHOOK=0 in CI'],
       ['src/git.ts', '// HUSKY_SKIP_HOOKS=1 is legacy'],
@@ -600,6 +607,7 @@ describe('modern JS/TS linter and git-hook bypasses (RH-13, RH-14, config floor)
       ['HUSKY=0 git commit', 'RH-14'],
       ["LEFTHOOK: '0'", 'RH-14'],
       ['HUSKY_SKIP_HOOKS=true', 'RH-14'],
+      ['HUSKY="0" git commit', 'RH-14'],
     ];
     for (const [snippet, expectedTag] of cases) {
       const longLine = JSON.stringify({ content: `${pad} ${snippet} ${pad}` });
