@@ -3,11 +3,12 @@
  * (<repo-root>/.gstack/decisions.jsonl), local Git merge driver wiring
  * (bin/gstack-jsonl-merge), and git HEAD append-only diff guard.
  *
- * Strictly opt-in: default local decision logs under the gstack state root stay
- * untouched unless the caller passes --init-repo, --repo, or --check-append-only.
+ * Writes are strictly opt-in (--init-repo, --repo); committed repo decision logs
+ * are validated through the same injection/secret/schema checks on read before
+ * surfacing in gstack-decision-search or gstack-decision-trail --repo.
  */
 
-import { spawnSync } from "child_process";
+import { spawnSync } from "./spawn-sync";
 import { appendFileSync, closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync } from "fs";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import { toMsysPath } from "./bin-context";
@@ -323,7 +324,7 @@ export function appendRepoEvents(repoRootReal: string, events: readonly Decision
 }
 
 export type ReadRepoEventsResult =
-  | { ok: true; repoRoot: string | null; logPath: string | null; events: DecisionEvent[] }
+  | { ok: true; repoRoot: string | null; logPath: string | null; events: DecisionEvent[]; skippedCount: number }
   | { ok: false; error: string };
 
 export function readRepoDecisionEvents(
@@ -333,18 +334,57 @@ export function readRepoDecisionEvents(
   const rootRes = resolveGitRepoRoot(cwd);
   if (!rootRes.ok) {
     if (opts.requireGitRepo) return rootRes;
-    return { ok: true, repoRoot: null, logPath: null, events: [] };
+    return { ok: true, repoRoot: null, logPath: null, events: [], skippedCount: 0 };
   }
   const safe = assertNoSymlinkEscape(rootRes.rootReal, REPO_DECISIONS_REL, { expectKind: "file", allowMissing: true });
   if (!safe.ok) return safe;
   if (!safe.exists) {
-    return { ok: true, repoRoot: rootRes.rootReal, logPath: safe.absPath, events: [] };
+    return { ok: true, repoRoot: rootRes.rootReal, logPath: safe.absPath, events: [], skippedCount: 0 };
   }
+  let raw: string;
+  try {
+    raw = readFileSync(safe.absPath, "utf-8");
+  } catch {
+    return { ok: true, repoRoot: rootRes.rootReal, logPath: safe.absPath, events: [], skippedCount: 0 };
+  }
+
+  const events: DecisionEvent[] = [];
+  let skippedCount = 0;
+  const lines = splitPhysicalLines(raw);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim().length === 0) continue;
+    const violations = validateAppendedDecisionLine(line, i + 1);
+    if (violations.length > 0) {
+      skippedCount++;
+      continue;
+    }
+    const obj = JSON.parse(line) as Partial<DecisionEvent>;
+    const normalizedDate = typeof obj.date === "string" && obj.date.trim() ? obj.date : (obj.ts as string);
+    events.push({
+      id: obj.id as string,
+      kind: obj.kind as DecisionEvent["kind"],
+      decision: typeof obj.decision === "string" ? obj.decision.trim() : undefined,
+      rationale: typeof obj.rationale === "string" ? obj.rationale : undefined,
+      alternatives_considered: typeof obj.alternatives_considered === "string" ? obj.alternatives_considered : undefined,
+      supersedes: typeof obj.supersedes === "string" ? obj.supersedes : undefined,
+      scope: (obj.scope ?? "repo") as DecisionScope,
+      branch: typeof obj.branch === "string" && obj.branch ? obj.branch : undefined,
+      issue: typeof obj.issue === "string" && obj.issue ? obj.issue : undefined,
+      date: normalizedDate,
+      ...(typeof obj.ts === "string" ? { ts: obj.ts } : {}),
+      session: typeof obj.session === "string" ? obj.session : undefined,
+      source: (obj.source ?? "agent") as DecisionSource,
+      confidence: obj.confidence === undefined ? undefined : Number(obj.confidence),
+    });
+  }
+
   return {
     ok: true,
     repoRoot: rootRes.rootReal,
     logPath: safe.absPath,
-    events: readJsonl<DecisionEvent>(safe.absPath),
+    events,
+    skippedCount,
   };
 }
 
@@ -629,7 +669,9 @@ export function checkAppendOnly(
     };
   }
 
-  const baseNonEmpty = splitPhysicalLines(baseFile.raw).filter((l) => l.length > 0);
+  const basePhysical = splitPhysicalLines(baseFile.raw);
+  const baseNonEmpty = basePhysical.filter((l) => l.trim().length > 0);
+  const baseBlankCount = basePhysical.length - baseNonEmpty.length;
   if (baseFile.exists && !fileRes.exists) {
     if (baseNonEmpty.length === 0) {
       return {
@@ -667,9 +709,15 @@ export function checkAppendOnly(
     violations.push(...classifyHistoricalViolations(baseNonEmpty, headLines, bIdx, base));
   }
 
+  let preservedHistoricalBlanks = 0;
   for (let hIdx = 0; hIdx < headLines.length; hIdx++) {
     if (matchedHead.has(hIdx)) continue;
-    violations.push(...validateAppendedDecisionLine(headLines[hIdx]!, hIdx + 1));
+    const line = headLines[hIdx]!;
+    if (line.trim().length === 0 && preservedHistoricalBlanks < baseBlankCount) {
+      preservedHistoricalBlanks++;
+      continue;
+    }
+    violations.push(...validateAppendedDecisionLine(line, hIdx + 1));
   }
 
   return {
@@ -679,7 +727,7 @@ export function checkAppendOnly(
     file: fileRes.relPosix,
     baseLines: baseNonEmpty.length,
     headLines: headLines.length,
-    appendedLines: headLines.length - matchedHead.size,
+    appendedLines: headLines.length - matchedHead.size - preservedHistoricalBlanks,
     violations,
   };
 }

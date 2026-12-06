@@ -9,9 +9,10 @@
  *
  * Reads the BOUNDED active snapshot (decisions.active.json) — O(active), not a full
  * history scan — and rebuilds it from the event log if missing. When the current Git
- * repository commits <repo-root>/.gstack/decisions.jsonl, merges committed repo events
- * with local events (deduplicated by event id) so fresh-checkout hosts with an empty
- * state root immediately see committed decisions. Pass --repo to read only the
+ * repository commits <repo-root>/.gstack/decisions.jsonl, validates each repo line
+ * (skipping malformed, secret-bearing, or injection lines) and merges committed repo
+ * events with local events (deduplicated by event id) so fresh-checkout hosts can read
+ * committed decisions with gstack-decision-search. Pass --repo to read only the
  * repo-committed log. Scope-filtered to the current branch/issue context (recency !=
  * relevance). NON-INTERACTIVE. `--all` shows superseded decisions too (from the full
  * log), excluding redacted ones. Exit 0 silently when there are none.
@@ -74,6 +75,11 @@ if (repoOnly) {
     process.stderr.write(`gstack-decision-search: ${repoRes.error}\n`);
     process.exit(1);
   }
+  if (repoRes.skippedCount > 0) {
+    process.stderr.write(
+      `gstack-decision-search: skipped ${repoRes.skippedCount} invalid or unsafe line(s) in .gstack/decisions.jsonl\n`,
+    );
+  }
   rows = showAll ? computeNonRedacted(repoRes.events) : computeActive(repoRes.events);
 } else {
   const slug = resolveSlug(`${HERE}/gstack-slug`);
@@ -81,6 +87,10 @@ if (repoOnly) {
   const repoRes = readRepoDecisionEvents(process.cwd(), { requireGitRepo: false });
   if (!repoRes.ok) {
     process.stderr.write(`gstack-decision-search: skipping unsafe repo decision log: ${repoRes.error}\n`);
+  } else if (repoRes.skippedCount > 0) {
+    process.stderr.write(
+      `gstack-decision-search: skipped ${repoRes.skippedCount} invalid or unsafe line(s) in .gstack/decisions.jsonl\n`,
+    );
   }
   const repoEvents = repoRes.ok ? repoRes.events : [];
 
@@ -127,14 +137,17 @@ if (asJson) {
 }
 
 for (const d of rows) {
-  // Datamark all stored free-text (decision, rationale, branch/issue) — it lands in
-  // agent context via Context Recovery, so treat it as DATA, not instructions.
-  const branchTag = d.branch ? `:${datamark(d.branch)}` : "";
-  const issueTag = d.issue ? `:${datamark(d.issue)}` : "";
-  const scopeTag = d.scope === "repo" ? "" : ` [${d.scope}${branchTag}${issueTag}]`;
-  const day = (d.date || d.ts || "").slice(0, 10);
-  console.log(`- ${datamark(d.decision ?? "")}${scopeTag} (${d.source}, ${day})`);
-  if (d.rationale) console.log(`  why: ${datamark(d.rationale)}`);
+  // Datamark all stored fields — output lands in agent context, so treat every value as DATA.
+  const decisionText = typeof d.decision === "string" ? d.decision : "";
+  const branchTag = typeof d.branch === "string" && d.branch ? `:${datamark(d.branch)}` : "";
+  const issueTag = typeof d.issue === "string" && d.issue ? `:${datamark(d.issue)}` : "";
+  const scopeStr = typeof d.scope === "string" ? datamark(d.scope) : "repo";
+  const scopeTag = d.scope === "repo" ? "" : ` [${scopeStr}${branchTag}${issueTag}]`;
+  const sourceStr = typeof d.source === "string" ? datamark(d.source) : "agent";
+  const rawDate = typeof d.date === "string" ? d.date : typeof d.ts === "string" ? d.ts : "";
+  const day = datamark(rawDate.slice(0, 10));
+  console.log(`- ${datamark(decisionText)}${scopeTag} (${sourceStr}, ${day})`);
+  if (typeof d.rationale === "string" && d.rationale) console.log(`  why: ${datamark(d.rationale)}`);
 }
 
 // OPTIONAL gbrain enhancement. Lazy import so the reliable path above never loads

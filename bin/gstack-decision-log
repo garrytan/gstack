@@ -22,7 +22,7 @@
  * a rejected decision exits 1 with a message, nothing persisted.
  */
 
-import { dirname } from "path";
+import { dirname, join } from "path";
 import { existsSync } from "fs";
 import { mkdirpSync } from "../lib/fs-utils";
 import { spawnSync } from "child_process";
@@ -38,6 +38,7 @@ import {
   type DecisionEvent,
 } from "../lib/gstack-decision";
 import {
+  REPO_DECISIONS_REL,
   appendRepoEvents,
   checkAppendOnly,
   initRepoDecisionStore,
@@ -87,7 +88,10 @@ Redact accepts no replacement; compact removes redacted history and archives sup
 Rebuild-snapshot rewrites one project's decisions.active.json from its decisions.jsonl
 (gstack-brain-sync runs it when a merge of two machines' snapshots conflicts).
 Repo mode (--init-repo, --repo) stores append-only decisions in <repo-root>/.gstack/decisions.jsonl
-with .gitattributes and a local merge.jsonl-append.driver wired to gstack-jsonl-merge.
+with .gitattributes and a local merge.jsonl-append.driver wired to gstack-jsonl-merge (conflict-free
+for local git merges where the driver is configured; remote web UI merges do not run custom local
+Git merge drivers). In --repo mode, --redact hides the entry from reads while the original line
+remains in the append-only file and Git history until history is rewritten.
 Check-append-only verifies that no historical line from --base (default HEAD) was edited,
 deleted, or reordered, and validates every newly appended JSONL event.
 Help prints this schema and exits without resolving the project or writing state.
@@ -188,7 +192,7 @@ if (args.includes("--init-repo")) {
 function validPayload(
   raw: string,
   opts: { stampTs?: boolean } = {},
-): { event: DecisionEvent; hasExplicitTime: boolean } {
+): { event: DecisionEvent; hasExplicitTs: boolean; hasExplicitDate: boolean } {
   let obj: Partial<DecisionEvent>;
   try {
     obj = JSON.parse(raw);
@@ -200,14 +204,35 @@ function validPayload(
     process.stderr.write("gstack-decision-log: payload must be a JSON object\n");
     process.exit(1);
   }
-  const hasExplicitTime = obj.ts !== undefined || obj.date !== undefined;
+  const hasExplicitTs = obj.ts !== undefined;
+  const hasExplicitDate = obj.date !== undefined;
   if (obj.scope === "branch" && !obj.branch) obj.branch = gitBranch();
   const res = validateDecide(obj, opts);
   if (!res.ok) {
     process.stderr.write(`gstack-decision-log: ${res.error}\n`);
     process.exit(1);
   }
-  return { event: res.event, hasExplicitTime };
+  return { event: res.event, hasExplicitTs, hasExplicitDate };
+}
+
+function applyMonotonicRepoTs(
+  parsed: { event: DecisionEvent; hasExplicitTs: boolean; hasExplicitDate: boolean },
+  lastTsMs: number,
+): number {
+  if (parsed.hasExplicitTs) {
+    const explicitMs = Date.parse(parsed.event.ts ?? "");
+    if (lastTsMs > 0 && (Number.isNaN(explicitMs) || explicitMs <= lastTsMs)) {
+      process.stderr.write(
+        "gstack-decision-log: explicit ts must be strictly later than the latest entry in .gstack/decisions.jsonl to preserve merge order\n",
+      );
+      process.exit(1);
+    }
+    return !Number.isNaN(explicitMs) && explicitMs > lastTsMs ? explicitMs : lastTsMs;
+  }
+  const iso = nextMonotonicIso(lastTsMs);
+  parsed.event.ts = iso;
+  if (!parsed.hasExplicitDate) parsed.event.date = iso;
+  return Date.parse(iso);
 }
 
 function parseRefTarget(): { kind: "supersede" | "redact"; targetId: string } | undefined {
@@ -250,30 +275,30 @@ if (args.includes("--repo")) {
     process.exit(1);
   }
 
+  const existingLogPath = join(rootRes.rootReal, REPO_DECISIONS_REL);
+  let lastTsMs = readMaxEventTsMs(existingLogPath);
+
   const ref = parseRefTarget();
   if (ref) {
-    // Validate replacement BEFORE initializing or writing anything.
+    // Validate replacement and ts ordering BEFORE initializing or writing anything.
     const parsedReplacement = jsonArg ? validPayload(jsonArg, { stampTs: true }) : undefined;
+    if (parsedReplacement) {
+      lastTsMs = applyMonotonicRepoTs(parsedReplacement, lastTsMs);
+    }
     const initRes = initRepoDecisionStore(process.cwd(), HERE, { forceDriverUpdate: false });
     if (!initRes.ok) {
       process.stderr.write(`gstack-decision-log: ${initRes.error}\n`);
       process.exit(1);
     }
-    let lastTsMs = readMaxEventTsMs(initRes.logPath);
-    let replacement: DecisionEvent | undefined;
-    if (parsedReplacement) {
-      replacement = { ...parsedReplacement.event, supersedes: ref.targetId };
-      if (!parsedReplacement.hasExplicitTime) {
-        const iso = nextMonotonicIso(lastTsMs);
-        replacement.date = iso;
-        replacement.ts = iso;
-      }
-      const repMs = Date.parse(replacement.ts ?? replacement.date);
-      if (!Number.isNaN(repMs) && repMs > lastTsMs) lastTsMs = repMs;
-    }
+    const replacement = parsedReplacement ? { ...parsedReplacement.event, supersedes: ref.targetId } : undefined;
     const refIso = nextMonotonicIso(lastTsMs);
     const refEvent = makeRefEvent(ref.kind, ref.targetId, { source: "agent", date: refIso, ts: refIso });
     appendRepoEvents(initRes.repoRoot, replacement ? [replacement, refEvent] : [refEvent]);
+    if (ref.kind === "redact") {
+      process.stderr.write(
+        "gstack-decision-log: note: --repo --redact hides this decision from reads; the original line remains in .gstack/decisions.jsonl and Git history until history is rewritten\n",
+      );
+    }
     console.log(replacement ? `${ref.kind}: ${ref.targetId} -> ${replacement.id}` : `${ref.kind}: ${ref.targetId}`);
     process.exit(0);
   }
@@ -284,21 +309,16 @@ if (args.includes("--repo")) {
     );
     process.exit(1);
   }
-  // Validate BEFORE initializing or creating any repo files.
+  // Validate payload and ts ordering BEFORE initializing or creating any repo files.
   const parsed = validPayload(jsonArg, { stampTs: true });
+  applyMonotonicRepoTs(parsed, lastTsMs);
   const initRes = initRepoDecisionStore(process.cwd(), HERE, { forceDriverUpdate: false });
   if (!initRes.ok) {
     process.stderr.write(`gstack-decision-log: ${initRes.error}\n`);
     process.exit(1);
   }
-  const event = parsed.event;
-  if (!parsed.hasExplicitTime) {
-    const iso = nextMonotonicIso(readMaxEventTsMs(initRes.logPath));
-    event.date = iso;
-    event.ts = iso;
-  }
-  appendRepoEvents(initRes.repoRoot, [event]);
-  console.log(event.id);
+  appendRepoEvents(initRes.repoRoot, [parsed.event]);
+  console.log(parsed.event.id);
   process.exit(0);
 }
 

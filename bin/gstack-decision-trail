@@ -131,6 +131,11 @@ if (repoMode) {
   }
   const repoRes = readRepoDecisionEvents(process.cwd(), { requireGitRepo: true });
   if (!repoRes.ok) fail(repoRes.error, 1);
+  if (repoRes.skippedCount > 0) {
+    process.stderr.write(
+      `gstack-decision-trail: skipped ${repoRes.skippedCount} invalid or unsafe line(s) in .gstack/decisions.jsonl\n`,
+    );
+  }
   const active = computeActive(repoRes.events);
   const activeIds = new Set(active.map((d) => d.id));
   const rows = showAll ? computeNonRedacted(repoRes.events) : active;
@@ -139,13 +144,18 @@ if (repoMode) {
     process.exit(0);
   }
   for (const d of rows) {
-    const ts = (d.ts || d.date || "").slice(0, 19);
-    const branchTag = d.branch ? `:${datamark(d.branch)}` : "";
-    const issueTag = d.issue ? `:${datamark(d.issue)}` : "";
-    const scopeTag = d.scope === "repo" ? "repo" : `${d.scope}${branchTag}${issueTag}`;
+    const rawTs = typeof d.ts === "string" ? d.ts : typeof d.date === "string" ? d.date : "";
+    const ts = datamark(rawTs.slice(0, 19));
+    const decisionText = typeof d.decision === "string" ? d.decision : "";
+    const branchTag = typeof d.branch === "string" && d.branch ? `:${datamark(d.branch)}` : "";
+    const issueTag = typeof d.issue === "string" && d.issue ? `:${datamark(d.issue)}` : "";
+    const scopeStr = typeof d.scope === "string" ? datamark(d.scope) : "repo";
+    const scopeTag = d.scope === "repo" ? "repo" : `${scopeStr}${branchTag}${issueTag}`;
+    const sourceStr = typeof d.source === "string" ? datamark(d.source) : "agent";
+    const idStr = typeof d.id === "string" ? datamark(d.id) : "";
     const statusTag = showAll ? ` [${activeIds.has(d.id) ? "active" : "superseded"}]` : "";
-    console.log(`${ts}${statusTag} ${datamark(d.decision ?? "")} [${scopeTag}] (${d.source}, ${d.id})`);
-    if (d.rationale) console.log(`  why: ${datamark(d.rationale)}`);
+    console.log(`${ts}${statusTag} ${datamark(decisionText)} [${scopeTag}] (${sourceStr}, ${idStr})`);
+    if (typeof d.rationale === "string" && d.rationale) console.log(`  why: ${datamark(d.rationale)}`);
   }
   process.exit(0);
 }
