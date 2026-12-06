@@ -128,7 +128,9 @@ export class GbrainProvider implements CodeProvider {
         id: effectiveId,
         state: result.state.status === "match" ? "registered" : "unknown",
         detail: result.reused_covering_source
-          ? `reused existing source ${effectiveId}`
+          ? result.covering_scope === "ancestor"
+            ? `reused covering ancestor source ${effectiveId}`
+            : `reused existing source ${effectiveId}`
           : result.changed ? "registered" : "already registered",
       };
     } catch (err) {

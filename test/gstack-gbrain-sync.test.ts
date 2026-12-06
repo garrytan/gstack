@@ -1340,6 +1340,7 @@ process.exit(1);
       expect(code.summary).toContain("reused existing source default");
       expect(commands).not.toContain("--force");
       expect(commands).toContain("sources add default --path");
+      expect(commands).not.toMatch(/^sources add default .*--federated/m);
       expect(commands).toContain("sync --strategy code --source default --no-pull --full --yes");
       expect(commands).toContain("reindex-code --source default --yes");
       expect(commands).toContain("sources attach default");
@@ -1362,7 +1363,7 @@ process.exit(1);
     }
   });
 
-  it.skipIf(process.platform === "win32")("reuses an existing ancestor source covering the repo without adding a duplicate", () => {
+  it.skipIf(process.platform === "win32")("reuses an existing ancestor source covering the repo without adding a duplicate or walking the wider parent tree", () => {
     const home = makeTestHome();
     const gstackHome = join(home, ".gstack");
     const parent = mkdtempSync(join(tmpdir(), "gstack-overlap-ancestor-"));
@@ -1417,10 +1418,13 @@ process.exit(1);
       expect(r.status).toBe(0);
       expect(code.ok).toBe(true);
       expect(code.detail.source_id).toBe("workspace");
-      expect(code.summary).toContain("reused existing source workspace");
+      expect(code.summary).toContain("reused covering ancestor source workspace");
       expect(commands).not.toContain("sources add");
       expect(commands).not.toContain("--force");
-      expect(commands).toContain("sync --strategy code --source workspace --no-pull --full --yes");
+      // Must NOT walk the wider parent directory outside this repo's checked policy or overwrite the parent's code_sources entry.
+      expect(commands).not.toContain("sync --strategy code");
+      expect(commands).not.toContain("sources attach");
+      expect(syncState.code_sources?.workspace).toBeUndefined();
     } finally {
       for (const d of [parent, bindir, home]) rmSync(d, { recursive: true, force: true });
     }

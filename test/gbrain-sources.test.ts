@@ -521,6 +521,7 @@ describe("covering-source & overlapping_path handling", () => {
       });
       expect(result.changed).toBe(false);
       expect(result.reused_covering_source).toBe(true);
+      expect(result.covering_scope).toBe("exact");
       expect(result.source_id).toBe("default");
       expect(result.state).toEqual({ status: "match", registered_path: "/work/svelte" });
 
@@ -543,6 +544,7 @@ describe("covering-source & overlapping_path handling", () => {
       });
       expect(result.changed).toBe(false);
       expect(result.reused_covering_source).toBe(true);
+      expect(result.covering_scope).toBe("ancestor");
       expect(result.source_id).toBe("monorepo");
       expect(result.state).toEqual({ status: "match", registered_path: "/work" });
 
@@ -571,12 +573,15 @@ describe("covering-source & overlapping_path handling", () => {
       });
       expect(result.changed).toBe(true);
       expect(result.reused_covering_source).toBe(true);
+      expect(result.covering_scope).toBe("exact");
       expect(result.source_id).toBe("default");
       expect(result.state).toEqual({ status: "match", registered_path: "/work/svelte" });
 
       const log = readFileSync(fake.logPath, "utf-8");
       expect(log).toContain("sources add gstack-code-svelte-1234 --path /work/svelte --federated");
-      expect(log).toContain("sources add default --path /work/svelte --federated");
+      expect(log).toContain("sources add default --path /work/svelte");
+      // Existing source federation setting must be preserved (no --federated added to default).
+      expect(log).not.toContain("sources add default --path /work/svelte --federated");
       expect(log).not.toContain("--force");
 
       const finalState = JSON.parse(readFileSync(fake.statePath, "utf-8"));

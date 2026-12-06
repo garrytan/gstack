@@ -3,7 +3,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
 import { gbrainInvocation, buildGbrainEnv } from '../lib/gbrain-exec';
-import { coversPath, parseSourcesList } from '../lib/gbrain-sources';
+import { parseSourcesList } from '../lib/gbrain-sources';
 import { resolveStateRoot } from '../lib/state-root';
 
 type Verdict = { status: 'ready' | 'unknown' | 'skipped' | 'source'; reason: string; source_id?: string; page_count?: number };
@@ -58,7 +58,7 @@ function readCapability(): Verdict {
       return unknown('source registration returned an error');
     const matches = parseSourcesList(parsed).filter(row => row?.id === pin);
     if (matches.length !== 1 || typeof matches[0].local_path !== 'string'
-      || !coversPath(realpathSync(matches[0].local_path), root)) return unknown('pinned source registration does not match this worktree');
+      || realpathSync(matches[0].local_path) !== root) return unknown('pinned source registration does not match this worktree');
     const count = matches[0].page_count;
     if (count !== undefined && count !== null) {
       if (!Number.isSafeInteger(count) || count < 0) return unknown('source page count is unverified');

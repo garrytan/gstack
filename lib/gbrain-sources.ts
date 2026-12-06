@@ -38,6 +38,8 @@ export interface EnsureResult {
   source_id?: string;
   /** True when an existing covering source was reused instead of adding a duplicate. */
   reused_covering_source?: boolean;
+  /** Whether a reused covering source matches the exact target path or a wider ancestor directory. */
+  covering_scope?: "exact" | "ancestor";
 }
 
 /**
@@ -240,7 +242,6 @@ function listSources(env?: NodeJS.ProcessEnv): GbrainSourceRow[] {
 function recoverOverlappingSource(
   id: string,
   path: string,
-  federated: boolean,
   errOut: string,
   initialSources: GbrainSourceRow[],
   env?: NodeJS.ProcessEnv,
@@ -253,14 +254,16 @@ function recoverOverlappingSource(
 
   const covering = findCoveringSource(latestSources, path, id);
   if (covering?.id) {
+    const scope = samePath(covering.local_path, path) ? "exact" : "ancestor";
     console.error(
-      `[gbrain-sources] overlapping_path on "${id}": reusing existing covering source "${covering.id}" (${covering.local_path})`,
+      `[gbrain-sources] overlapping_path on "${id}": reusing existing ${scope} covering source "${covering.id}" (${covering.local_path})`,
     );
     return {
       changed: false,
       state: { status: "match", registered_path: covering.local_path },
       source_id: covering.id,
       reused_covering_source: true,
+      covering_scope: scope,
     };
   }
 
@@ -271,14 +274,16 @@ function recoverOverlappingSource(
     if (!row) continue;
     if (row.local_path) {
       if (coversPath(row.local_path, path)) {
+        const scope = samePath(row.local_path, path) ? "exact" : "ancestor";
         console.error(
-          `[gbrain-sources] overlapping_path on "${id}": reusing existing covering source "${candidateId}" (${row.local_path})`,
+          `[gbrain-sources] overlapping_path on "${id}": reusing existing ${scope} covering source "${candidateId}" (${row.local_path})`,
         );
         return {
           changed: false,
           state: { status: "match", registered_path: row.local_path },
           source_id: candidateId,
           reused_covering_source: true,
+          covering_scope: scope,
         };
       }
       continue;
@@ -286,10 +291,10 @@ function recoverOverlappingSource(
 
     // Existing source (commonly "default" after `gbrain import`) holds
     // imported pages from `path` with no `local_path` attached yet. Attach
-    // `path` non-destructively without --force so pages are never duplicated.
-    const attachArgs = ["sources", "add", candidateId, "--path", path];
-    if (federated) attachArgs.push("--federated");
-    const attachInv = gbrainInvocation(attachArgs);
+    // `path` non-destructively without --force and without --federated so
+    // pages are never duplicated and the source's existing federation setting
+    // is preserved unchanged.
+    const attachInv = gbrainInvocation(["sources", "add", candidateId, "--path", path]);
     const attach = spawnSync(attachInv.cmd, attachInv.argv, {
       encoding: "utf-8",
       timeout: 30_000,
@@ -306,6 +311,7 @@ function recoverOverlappingSource(
         state: { status: "match", registered_path: path },
         source_id: candidateId,
         reused_covering_source: true,
+        covering_scope: "exact",
       };
     }
     const attachErr = [attach.stderr, attach.stdout].filter(Boolean).join("\n").trim() || `exit ${attach.status}`;
@@ -370,14 +376,16 @@ export async function ensureSourceRegistered(
     if (state.status === "absent") {
       const covering = findCoveringSource(sources, path, id);
       if (covering?.id) {
+        const scope = samePath(covering.local_path, path) ? "exact" : "ancestor";
         console.error(
-          `[gbrain-sources] path ${path} is already covered by existing source "${covering.id}" (${covering.local_path}); reusing "${covering.id}" instead of adding "${id}"`,
+          `[gbrain-sources] path ${path} is already covered by existing ${scope} source "${covering.id}" (${covering.local_path}); reusing "${covering.id}" instead of adding "${id}"`,
         );
         return {
           changed: false,
           state: { status: "match", registered_path: covering.local_path },
           source_id: covering.id,
           reused_covering_source: true,
+          covering_scope: scope,
         };
       }
     }
@@ -442,7 +450,7 @@ export async function ensureSourceRegistered(
     });
     if (add.status !== 0) {
       const errOut = [add.stderr, add.stdout].filter(Boolean).join("\n").trim();
-      const recovered = recoverOverlappingSource(id, path, federated, errOut, sources, env);
+      const recovered = recoverOverlappingSource(id, path, errOut, sources, env);
       if (recovered) return recovered;
       throw new Error(`gbrain sources add ${id} failed: ${add.stderr || add.stdout || `exit ${add.status}`}`);
     }

@@ -39,7 +39,6 @@ import "../lib/conductor-env-shim";
 import { detectEngineTier, withErrorContext, canonicalizeRemote } from "../lib/gstack-memory-helpers";
 import {
   constrainSourceId,
-  coversPath,
   ensureSourceRegistered,
   sourcePageCount,
   parseSourcesList,
@@ -740,7 +739,7 @@ export function existingPinnedSourceId(repoPath: string, env?: NodeJS.ProcessEnv
   const registeredPath = sourceLocalPath(sourceId, env);
   if (!registeredPath) return null;
   try {
-    return coversPath(realpathSync(registeredPath), realpathSync(repoPath)) ? sourceId : null;
+    return realpathSync(registeredPath) === realpathSync(repoPath) ? sourceId : null;
   } catch {
     return null;
   }
@@ -1350,6 +1349,23 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
       if (result.reused_covering_source && result.source_id) {
         reusedCoveringSource = result.source_id;
         sourceId = result.source_id;
+        if (result.covering_scope === "ancestor") {
+          const coveringPath = result.state.registered_path ?? root;
+          const pageCount = sourcePageCount(sourceId, gbrainEnv);
+          return {
+            name: "code",
+            ran: true,
+            ok: true,
+            duration_ms: Date.now() - t0,
+            summary: `reused covering ancestor source ${sourceId} (${coveringPath}, page_count=${pageCount ?? "unknown"}); skipped wider tree sync from ${root}`,
+            detail: {
+              source_id: sourceId,
+              source_path: coveringPath,
+              page_count: pageCount,
+              status: "ok",
+            },
+          };
+        }
       }
     } catch (err) {
       return {

@@ -371,12 +371,15 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
         stderr: '',
       });
 
-      // Fallback is rejected when harness PID is 1, empty, unreadable, or a shared harness (e.g. capy-server)
-      for (const [label, stubBody] of [
-        ['pid 1', 'gstack_harness_pid() { echo 1; }\ngstack_shared_harness() { return 1; }'],
-        ['empty pid', 'gstack_harness_pid() { echo ""; }\ngstack_shared_harness() { return 1; }'],
-        ['unreadable start time', 'gstack_harness_pid() { echo 999999999; }\ngstack_shared_harness() { return 1; }'],
-        ['shared harness', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 0; }'],
+      // Fallback is rejected when harness PID is 1, empty, unreadable, a shared harness (capy-server/tmux/cursor), or a bare shell
+      for (const [label, stubBody, fakePsComm] of [
+        ['pid 1', 'gstack_harness_pid() { echo 1; }\ngstack_shared_harness() { return 1; }', null],
+        ['empty pid', 'gstack_harness_pid() { echo ""; }\ngstack_shared_harness() { return 1; }', null],
+        ['unreadable start time', 'gstack_harness_pid() { echo 999999999; }\ngstack_shared_harness() { return 1; }', null],
+        ['shared harness', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 0; }', null],
+        ['tmux server', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }', 'tmux: server'],
+        ['ide host cursor', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }', 'Cursor Helper'],
+        ['bare shell fallback', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }', 'bash'],
       ] as const) {
         const isoBin = path.join(root, `bin-${label.replace(/\s+/g, '-')}`);
         const isoState = path.join(root, `state-${label.replace(/\s+/g, '-')}`);
@@ -386,8 +389,13 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
         fs.writeFileSync(path.join(isoBin, 'gstack-harness-pid.sh'), `${stubBody}\n`);
         fs.chmodSync(path.join(isoBin, 'gstack-skill-load'), 0o755);
 
-        expect(load(isoBin, ['preamble', p1], { GSTACK_STATE_ROOT: isoState }), `${label} #1`).toEqual({ status: 0, stdout: body, stderr: '' });
-        expect(load(isoBin, ['preamble', p1], { GSTACK_STATE_ROOT: isoState }), `${label} #2`).toEqual({ status: 0, stdout: body, stderr: '' });
+        const isoEnv: Record<string, string> = { GSTACK_STATE_ROOT: isoState };
+        if (fakePsComm) {
+          fs.writeFileSync(path.join(isoBin, 'ps'), `#!/usr/bin/env bash\necho ${JSON.stringify(fakePsComm)}\n`, { mode: 0o755 });
+          isoEnv.PATH = `${isoBin}:${process.env.PATH || ''}`;
+        }
+        expect(load(isoBin, ['preamble', p1], isoEnv), `${label} #1`).toEqual({ status: 0, stdout: body, stderr: '' });
+        expect(load(isoBin, ['preamble', p1], isoEnv), `${label} #2`).toEqual({ status: 0, stdout: body, stderr: '' });
       }
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });

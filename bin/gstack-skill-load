@@ -63,6 +63,18 @@ _pid_start_time() {
   printf '%s' "$_st"
 }
 
+_is_shared_or_shell_pid() {
+  local _comm=""
+  _comm=$(ps -o comm= -p "$1" 2>/dev/null | head -1) || return 0
+  _comm=${_comm##*/}; _comm=${_comm#-}
+  _comm=$(printf '%s' "$_comm" | tr '[:upper:]' '[:lower:]')
+  case "$_comm" in
+    ''|bash|sh|zsh|dash|ksh|mksh|ash|fish|busybox) return 0 ;;
+    capy-server|tmux|tmux:*|screen|sshd|systemd|init|launchd|login|electron|code|code-insiders|cursor|'code helper'*|'cursor helper'*) return 0 ;;
+  esac
+  return 1
+}
+
 _resolve_preamble_session_key() {
   local _parent_pid="${1:-$PPID}" raw="" prefix=""
   if [ -n "${GSTACK_SESSION_ID:-}" ]; then
@@ -83,7 +95,7 @@ _resolve_preamble_session_key() {
       return 1
     fi
     case "$_hpid" in ''|*[!0-9]*|0|1) return 1 ;; esac
-    if gstack_shared_harness "$_hpid" 2>/dev/null; then
+    if gstack_shared_harness "$_hpid" 2>/dev/null || _is_shared_or_shell_pid "$_hpid"; then
       return 1
     fi
     _start_time=$(_pid_start_time "$_hpid") || return 1
