@@ -40,6 +40,9 @@ import { detectEngineTier, withErrorContext, canonicalizeRemote } from "../lib/g
 import {
   constrainSourceId,
   ensureSourceRegistered,
+  findCoveringSource,
+  listSources,
+  samePath,
   sourcePageCount,
   parseSourcesList,
   readCycleStatus,
@@ -92,6 +95,8 @@ export interface CliArgs {
 interface CodeStageDetail {
   source_id?: string;
   source_path?: string;
+  covering_source_id?: string;
+  covering_source_path?: string;
   page_count?: number | null;
   last_imported?: string;
   status?:
@@ -750,6 +755,27 @@ function resolveCodeSourceId(repoPath: string, env?: NodeJS.ProcessEnv): string 
 }
 
 /**
+ * Find an already-registered source that strictly covers `repoPath` as a wider
+ * ancestor directory (never an exact match). Checked before destructive legacy
+ * cleanup or code/dream sync so a nested repo/worktree never deletes or walks
+ * a wider parent source outside this repo's checked policy.
+ */
+function findCoveringAncestorSource(
+  repoPath: string,
+  env?: NodeJS.ProcessEnv,
+): { id: string; local_path: string } | null {
+  try {
+    const covering = findCoveringSource(listSources(env), repoPath);
+    if (covering?.id && covering.local_path && !samePath(covering.local_path, repoPath)) {
+      return { id: covering.id, local_path: covering.local_path };
+    }
+  } catch {
+    // Non-fatal: fall through to normal registration which handles CLI failures.
+  }
+  return null;
+}
+
+/**
  * Pre-pathhash source id, kept for orphan detection only.
  *
  * Earlier /sync-gbrain versions registered `gstack-code-<slug>` (no pathhash
@@ -1306,6 +1332,32 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   // gbrainEnv seeds DATABASE_URL from gbrain's config so this stage works
   // inside Next.js / Prisma / Rails projects with their own .env.local
   // (codex review #7 — bug fix is wider than #1508 as filed).
+  // Before any destructive legacy cleanup or migration, check whether an
+  // existing registered source already covers this repo strictly as an
+  // ancestor (e.g. a workspace parent or main checkout covering a nested
+  // worktree). Skip cleanly without deleting or walking the wider parent tree,
+  // and without writing parent source_id/status:"ok" into shared last_stages.
+  if (!pinnedSourceId) {
+    const coveringAncestor = findCoveringAncestorSource(root, gbrainEnv);
+    if (coveringAncestor) {
+      const pageCount = sourcePageCount(coveringAncestor.id, gbrainEnv);
+      return {
+        name: "code",
+        ran: false,
+        ok: true,
+        duration_ms: Date.now() - t0,
+        summary: `skipped code walk — covered by ancestor source ${coveringAncestor.id} (${coveringAncestor.local_path}, page_count=${pageCount ?? "unknown"}); sync from ${coveringAncestor.local_path} to update`,
+        detail: {
+          source_path: root,
+          covering_source_id: coveringAncestor.id,
+          covering_source_path: coveringAncestor.local_path,
+          page_count: pageCount,
+          status: "skipped",
+        },
+      };
+    }
+  }
+
   const legacyId = deriveLegacyCodeSourceId(root);
   let legacyRemoved = false;
   if (!pinnedSourceId && legacyId !== sourceId) {
@@ -1354,15 +1406,16 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
           const pageCount = sourcePageCount(sourceId, gbrainEnv);
           return {
             name: "code",
-            ran: true,
+            ran: false,
             ok: true,
             duration_ms: Date.now() - t0,
-            summary: `reused covering ancestor source ${sourceId} (${coveringPath}, page_count=${pageCount ?? "unknown"}); skipped wider tree sync from ${root}`,
+            summary: `skipped code walk — covered by ancestor source ${sourceId} (${coveringPath}, page_count=${pageCount ?? "unknown"}); sync from ${coveringPath} to update`,
             detail: {
-              source_id: sourceId,
-              source_path: coveringPath,
+              source_path: root,
+              covering_source_id: sourceId,
+              covering_source_path: coveringPath,
               page_count: pageCount,
-              status: "ok",
+              status: "skipped",
             },
           };
         }
@@ -1897,6 +1950,18 @@ export async function runDream(args: CliArgs): Promise<StageResult> {
     // code-callers/code-callees for this worktree. Falls back to plain `dream`
     // only when we can't derive the source id (not in a git repo).
     const root = repoRoot();
+    if (root && !existingPinnedSourceId(root, gbrainEnv)) {
+      const coveringAncestor = findCoveringAncestorSource(root, gbrainEnv);
+      if (coveringAncestor) {
+        return {
+          name: "dream",
+          ran: false,
+          ok: true,
+          duration_ms: Date.now() - t0,
+          summary: `skipped — covered by ancestor source ${coveringAncestor.id} (${coveringAncestor.local_path}); run --dream from ${coveringAncestor.local_path}`,
+        };
+      }
+    }
     const sourceId = root ? resolveCodeSourceId(root, gbrainEnv) : null;
     // A7 (#2783): the call graph needs only the resolve_symbol_edges phase. A
     // full `gbrain dream` runs every maintenance phase, LLM ones included
@@ -2337,7 +2402,8 @@ async function main(): Promise<void> {
     // incremental sync never pays a doctor subprocess). Explicit --dream forces.
     let cycle: CycleStatus | null = null;
     let cycleWhy = "not in a git repo";
-    if (!args.dream && args.mode === "full" && !args.noDream && !args.noCode) {
+    const codeCoveredByAncestor = stages.find((s) => s.name === "code")?.detail?.covering_source_id;
+    if (!args.dream && args.mode === "full" && !args.noDream && !args.noCode && !codeCoveredByAncestor) {
       const root = repoRoot();
       const gbrainEnv = buildGbrainEnv({ announce: !args.quiet });
       const read = root ? readCycleStatus(resolveCodeSourceId(root, gbrainEnv), gbrainEnv) : { status: "unknown" as const };

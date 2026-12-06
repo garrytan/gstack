@@ -1417,14 +1417,85 @@ process.exit(1);
 
       expect(r.status).toBe(0);
       expect(code.ok).toBe(true);
-      expect(code.detail.source_id).toBe("workspace");
-      expect(code.summary).toContain("reused covering ancestor source workspace");
+      expect(code.ran).toBe(false);
+      expect(code.detail.status).toBe("skipped");
+      expect(code.detail.source_id).toBeUndefined();
+      expect(code.detail.covering_source_id).toBe("workspace");
+      expect(code.summary).toContain("covered by ancestor source workspace");
       expect(commands).not.toContain("sources add");
+      expect(commands).not.toContain("sources remove");
       expect(commands).not.toContain("--force");
       // Must NOT walk the wider parent directory outside this repo's checked policy or overwrite the parent's code_sources entry.
       expect(commands).not.toContain("sync --strategy code");
       expect(commands).not.toContain("sources attach");
       expect(syncState.code_sources?.workspace).toBeUndefined();
+    } finally {
+      for (const d of [parent, bindir, home]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("does not remove a parent source matching legacyId or run dream on an unregistered child id when covered by an ancestor", () => {
+    const home = makeTestHome();
+    const gstackHome = join(home, ".gstack");
+    const parent = mkdtempSync(join(tmpdir(), "gstack-ancestor-legacy-"));
+    const repo = join(parent, "worktree-child");
+    const bindir = mkdtempSync(join(tmpdir(), "gstack-ancestor-legacy-bin-"));
+    const commandLog = join(home, "gbrain-commands.log");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(join(home, ".gbrain"), { recursive: true });
+    writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ engine: "pglite", database_url: "pglite:///test" }));
+    spawnSync("git", ["init", "--quiet", "-b", "main"], { cwd: repo, timeout: 30_000 });
+    writeFileSync(join(repo, ".gbrain-source"), "gstack-code-worktree-child\n");
+    writeFileSync(join(bindir, "gbrain"), `#!${process.execPath}
+const fs = require("fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.GSTACK_TEST_GBRAIN_LOG, args.join(" ") + "\\n");
+if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }
+if (args[0] === "sources" && args[1] === "list") {
+  console.log(JSON.stringify({ sources: [{ id: "gstack-code-worktree-child", local_path: ${JSON.stringify(parent)}, page_count: 88 }] }));
+  process.exit(0);
+}
+if (args[0] === "dream" && args.includes("--help")) {
+  console.log("Usage: gbrain dream --phase resolve_symbol_edges");
+  process.exit(0);
+}
+process.stderr.write("unexpected: " + args.join(" ") + "\\n");
+process.exit(1);
+`);
+    chmodSync(join(bindir, "gbrain"), 0o755);
+    writeFileSync(join(bindir, "pgrep"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bindir, "pgrep"), 0o755);
+
+    try {
+      const r = spawnSync("bun", [SCRIPT, "--full", "--code-only", "--dream"], {
+        encoding: "utf-8",
+        timeout: 60000,
+        cwd: repo,
+        env: {
+          ...process.env,
+          HOME: home,
+          GSTACK_HOME: gstackHome,
+          GBRAIN_HOME: "",
+          GSTACK_TEST_GBRAIN_LOG: commandLog,
+          PATH: `${bindir}:${process.env.PATH || ""}`,
+        },
+      });
+      const commands = readFileSync(commandLog, "utf-8");
+      const syncState = JSON.parse(readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8"));
+      const code = syncState.last_stages.find((s: { name: string }) => s.name === "code");
+      const dream = syncState.last_stages.find((s: { name: string }) => s.name === "dream");
+
+      expect(r.status).toBe(0);
+      expect(code.ran).toBe(false);
+      expect(code.ok).toBe(true);
+      expect(code.detail.status).toBe("skipped");
+      expect(code.detail.covering_source_id).toBe("gstack-code-worktree-child");
+      expect(dream.ran).toBe(false);
+      expect(dream.ok).toBe(true);
+      expect(dream.summary).toContain("covered by ancestor source gstack-code-worktree-child");
+      expect(commands).not.toContain("sources remove");
+      expect(commands).not.toMatch(/^dream --source /m);
     } finally {
       for (const d of [parent, bindir, home]) rmSync(d, { recursive: true, force: true });
     }

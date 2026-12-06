@@ -419,7 +419,7 @@ if (args[0] === "sources" && args[1] === "add") {
   const existing = state.sources.find((s) => s.id === id);
   if (existing) {
     existing.local_path = pathVal;
-    existing.federated = fed;
+    if (fed) existing.federated = true;
   } else {
     state.sources.push({ id, local_path: pathVal, federated: fed, page_count: 0 });
   }
@@ -587,6 +587,36 @@ describe("covering-source & overlapping_path handling", () => {
       const finalState = JSON.parse(readFileSync(fake.statePath, "utf-8"));
       expect(finalState.sources).toHaveLength(1);
       expect(finalState.sources[0]).toMatchObject({ id: "default", local_path: "/work/svelte", page_count: 121 });
+      expect(finalState.sources[0].federated).toBeUndefined();
+    } finally {
+      fake.cleanup();
+    }
+  });
+
+  it("preserves federated=true when attaching local_path to an already-federated path-less source", async () => {
+    const fake = makeOverlapFakeGbrain({
+      sources: [{ id: "default", local_path: null, page_count: 14, federated: true } as any],
+      overlapError:
+        'Error [overlapping_path]: path "/work/svelte" was already imported into source "default"\n' +
+        "(14 live page(s): docs/01-intro). Re-run with --force to allow overlapping sources, or remove the\n" +
+        "conflicting pages/source first.\n",
+      overlapExitCode: 16,
+      allowAttachIds: ["default"],
+    });
+    try {
+      const result = await ensureSourceRegistered("gstack-code-svelte-1234", "/work/svelte", {
+        federated: true,
+        env: fake.env,
+      });
+      expect(result.reused_covering_source).toBe(true);
+      expect(result.covering_scope).toBe("exact");
+      expect(result.source_id).toBe("default");
+      const finalState = JSON.parse(readFileSync(fake.statePath, "utf-8"));
+      expect(finalState.sources[0]).toMatchObject({
+        id: "default",
+        local_path: "/work/svelte",
+        federated: true,
+      });
     } finally {
       fake.cleanup();
     }

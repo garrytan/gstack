@@ -112,7 +112,7 @@ function normalizePathForCompare(p: string): string {
   }
 }
 
-function samePath(registered: string | undefined, requested: string): boolean {
+export function samePath(registered: string | undefined, requested: string): boolean {
   if (!registered) return false;
   if (registered === requested) return true;
   return normalizePathForCompare(registered) === normalizePathForCompare(requested);
@@ -197,7 +197,7 @@ export function parseOverlappingSourceIds(output: string): { all: string[]; prio
   return { all, priorImports };
 }
 
-function listSources(env?: NodeJS.ProcessEnv): GbrainSourceRow[] {
+export function listSources(env?: NodeJS.ProcessEnv): GbrainSourceRow[] {
   let stdout: string;
   try {
     const inv = gbrainInvocation(["sources", "list", "--json"]);

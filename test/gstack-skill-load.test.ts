@@ -323,11 +323,32 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
       const hash = createHash('sha256').update(body).digest('hex');
       const short = hash.slice(0, 12);
 
-      const cleanEnv: Record<string, string | undefined> = { ...process.env, GSTACK_STATE_ROOT: stateRoot };
+      const realPs = fs.existsSync('/bin/ps') ? '/bin/ps' : '/usr/bin/ps';
+      fs.writeFileSync(
+        path.join(bin, 'ps'),
+        `#!/usr/bin/env bash
+if [ "$1" = "-o" ] && [ "$2" = "comm=" ] && [ "$3" = "-p" ]; then
+  actual=$("${realPs}" -o comm= -p "$4" 2>/dev/null | head -1)
+  case "$actual" in
+    bash|sh|zsh|dash|ksh|mksh|ash|fish|busybox) printf '%s\\n' "$actual" ;;
+    *) printf 'claude\\n' ;;
+  esac
+  exit 0
+fi
+exec "${realPs}" "$@"
+`,
+        { mode: 0o755 },
+      );
+
+      const cleanEnv: Record<string, string | undefined> = {
+        ...process.env,
+        GSTACK_STATE_ROOT: stateRoot,
+        PATH: `${bin}:${process.env.PATH || ''}`,
+      };
       for (const k of SESSION_ENV_KEYS) delete cleanEnv[k];
       const loaderPath = path.join(bin, 'gstack-skill-load');
 
-      // Spawn a single non-shell parent process (bun) making two env-var-free preamble calls -> 2nd hits dedup
+      // Spawn a single harness parent process making two env-var-free preamble calls -> 2nd hits dedup
       const runHarnessChild = () => {
         const script = `
           const { spawnSync } = require("node:child_process");
@@ -363,15 +384,16 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
       const freshState = path.join(root, 'state-reuse');
       fs.mkdirSync(path.join(freshState, 'preamble-seen'), { recursive: true });
       fs.writeFileSync(path.join(freshState, 'preamble-seen', `${staleSid}.sha256`), `${hash}\n`, { mode: 0o600 });
-      expect(load(bin, ['preamble', p1], { GSTACK_STATE_ROOT: freshState })).toEqual({ status: 0, stdout: body, stderr: '' });
+      const reuseEnv = { GSTACK_STATE_ROOT: freshState, PATH: `${bin}:${process.env.PATH || ''}` };
+      expect(load(bin, ['preamble', p1], reuseEnv)).toEqual({ status: 0, stdout: body, stderr: '' });
       // Second call from the same test process now hits its real harness:<pid>:<real-start> marker
-      expect(load(bin, ['preamble', p2], { GSTACK_STATE_ROOT: freshState })).toEqual({
+      expect(load(bin, ['preamble', p2], reuseEnv)).toEqual({
         status: 0,
         stdout: `<!-- preamble already loaded in this session (${short}); if not in your context, Read ${p2} -->\n`,
         stderr: '',
       });
 
-      // Fallback is rejected when harness PID is 1, empty, unreadable, a shared harness (capy-server/tmux/cursor), or a bare shell
+      // Fallback is rejected when harness PID is 1, empty, unreadable, a shared harness, or any process not in the known single-session allowlist (e.g. pwsh, tcsh, bash, bun, tmux, Cursor Helper)
       for (const [label, stubBody, fakePsComm] of [
         ['pid 1', 'gstack_harness_pid() { echo 1; }\ngstack_shared_harness() { return 1; }', null],
         ['empty pid', 'gstack_harness_pid() { echo ""; }\ngstack_shared_harness() { return 1; }', null],
@@ -380,6 +402,9 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-load', () => {
         ['tmux server', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }', 'tmux: server'],
         ['ide host cursor', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }', 'Cursor Helper'],
         ['bare shell fallback', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }', 'bash'],
+        ['unrecognized shell pwsh', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }', 'pwsh'],
+        ['unrecognized shell tcsh', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }', 'tcsh'],
+        ['unrecognized runtime bun', 'gstack_harness_pid() { echo "$1"; }\ngstack_shared_harness() { return 1; }', 'bun'],
       ] as const) {
         const isoBin = path.join(root, `bin-${label.replace(/\s+/g, '-')}`);
         const isoState = path.join(root, `state-${label.replace(/\s+/g, '-')}`);
