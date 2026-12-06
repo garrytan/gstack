@@ -2943,6 +2943,18 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(untrackedParsed.smallLowRisk).toBe(false);
     expect(untrackedParsed.reviewMode).toBe('multi-agent');
     expect(untrackedParsed.highRiskTriggers).toContain('state-machine');
+
+    if (process.platform !== 'win32' && (typeof process.geteuid !== 'function' || process.geteuid() !== 0)) {
+      fs.rmSync(path.join(repo, 'src/new_items.ts'), { force: true });
+      const unreadable = path.join(repo, 'src/unreadable.ts');
+      fs.writeFileSync(unreadable, 'export const ok = 1;\n', { mode: 0o000 });
+      try {
+        expect(detectStateMachineInDiff(repo, baseSha)).toBe(true);
+      } finally {
+        fs.chmodSync(unreadable, 0o600);
+        fs.rmSync(unreadable, { force: true });
+      }
+    }
   });
 
   test('inline /review fast path is host-aware, keeps override parity, orders --start before reads, and preserves reference pointers within budget', () => {

@@ -948,7 +948,7 @@ export function detectStateMachineInDiff(repoRoot: string, diffBase: string): bo
         buf.toString('utf8').split('\n').map((text, idx) => ({ line: idx + 1, text })),
       );
     } catch {
-      // Unreadable untracked files already force multi-agent via measureDiffLineSplit's fail-closed line count.
+      return true;
     }
   }
   return detectStateMachine(files).detected;
