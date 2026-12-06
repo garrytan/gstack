@@ -28,7 +28,7 @@ const USAGE = [
   '  gstack-design-measure.ts grid  <file> <out.png> [--step <px>] [--json]',
   '  gstack-design-measure.ts crop  <file> <x,y,w,h> <out.png> [--zoom <n>] [--json]',
   '  gstack-design-measure.ts pick  <file> <x,y> [x,y ...] [--json]',
-  '  gstack-design-measure.ts check <artifact> [--digest <digest.json|palette.json>] [--max-delta-e <n>] [--exact-hex] [--min-font-coverage <0..1>] [--min-spacing-coverage <0..1>] [--min-radius-coverage <0..1>] [--strict-specimen] [--json]',
+  '  gstack-design-measure.ts check <artifact> [--digest|--reference|--ref <digest.json|palette.json>] [--max-delta-e <n>] [--exact-hex] [--min-font-coverage <0..1>] [--min-spacing-coverage <0..1>] [--min-radius-coverage <0..1>] [--strict-specimen] [--json]',
 ].join('\n');
 
 interface ParsedArgs {
@@ -131,7 +131,7 @@ async function runSite(positionals: string[], flags: Record<string, string | boo
 
 function runCheck(positionals: string[], flags: Record<string, string | boolean>, asJson: boolean): number {
   if (positionals.length < 1 || positionals.length > 2) {
-    throw new Error('Usage: gstack-design-measure.ts check <artifact> [--digest <digest.json|palette.json>] [--max-delta-e <n>] [--exact-hex] [--json]');
+    throw new Error('Usage: gstack-design-measure.ts check <artifact> [--digest|--reference|--ref <digest.json|palette.json>] [--max-delta-e <n>] [--exact-hex] [--min-font-coverage <0..1>] [--min-spacing-coverage <0..1>] [--min-radius-coverage <0..1>] [--strict-specimen] [--json]');
   }
   const [artifactPath, positionalDigest] = positionals;
   const flagDigest = [flags['--digest'], flags['--reference'], flags['--ref']].find((v): v is string => typeof v === 'string');
@@ -151,7 +151,15 @@ function runCheck(positionals: string[], flags: Record<string, string | boolean>
     minRadiusCoverage: parseRatioFlag(flags, '--min-radius-coverage'),
     strictSpecimen: Boolean(flags['--strict-specimen']),
   });
-  console.log(asJson ? JSON.stringify(res, null, 2) : formatCheckText(res));
+  if (asJson) {
+    console.log(JSON.stringify(res, null, 2));
+  } else if (res.digestPath) {
+    console.log(UNTRUSTED_BEGIN);
+    console.log(formatCheckText(res));
+    console.log(UNTRUSTED_END);
+  } else {
+    console.log(formatCheckText(res));
+  }
   return res.ok ? 0 : 1;
 }
 

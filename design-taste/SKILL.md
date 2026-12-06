@@ -2,9 +2,6 @@
 name: design-taste
 preamble-tier: 1
 version: 1.0.0
-description: |
-  Measure a reference URL or screenshot into an interactive specimen canvas,
-  verify palette and font fidelity, and emit DESIGN.md. (gstack)
 triggers:
   - extract design taste
   - match reference site style
@@ -19,6 +16,8 @@ allowed-tools:
   - Grep
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
+description: |
+  Measure a URL or image into a taste specimen canvas with verified tokens and DESIGN.md. (gstack)
 ---
 <!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
@@ -79,8 +78,8 @@ Create a private workspace directory under `$GSTACK_STATE_ROOT`:
 ```bash
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null || echo "workspace")
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-_TASTE_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/design-taste-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$_TASTE_DIR"
+mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG"
+_TASTE_DIR=$(mktemp -d "$GSTACK_STATE_ROOT/projects/$SLUG/design-taste-XXXXXX")
 echo "TASTE_DIR=$_TASTE_DIR"
 ```
 
@@ -122,23 +121,24 @@ Write `<outdir>/index.html` using the exact measured values from `digest.json` /
 
 ## Step 3: Verify Fidelity Deterministically
 
-Run `gstack-design-measure.ts check` against the captured digest or palette (add `--exact-hex` when exact hex parity is required):
+Run `gstack-design-measure.ts check` against the captured reference file (use `<outdir>/digest.json` for live URLs, or substitute `<outdir>/palette.json` for images; add `--exact-hex` when exact hex parity is required):
 
 ```bash
 bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts check "<outdir>/index.html" --digest "<outdir>/digest.json" --strict-specimen --json
 ```
 
-- For image references, pass `--digest "<outdir>/palette.json"`.
-- If `check` exits non-zero, fix every reported palette Delta-E drift, missing font family, spacing/radius gap, or specimen hygiene issue and rerun `check` until it prints `DESIGN_MEASURE_CHECK: PASS` (exit `0`).
-- Open `<outdir>/index.html` (or render it via `gstack-render.ts`, using `?solo=<piece-id>` for crisp 1:1 piece screenshots) to verify visual polish before handing off.
+- If `check` exits non-zero, fix every reported palette Delta-E drift, missing font family, spacing/radius gap, or specimen hygiene issue and rerun `check` until `--json` reports `"ok": true` (exit `0`; omit `--json` for human-readable `DESIGN_MEASURE_CHECK: PASS` text).
+- Open `<outdir>/index.html` in a browser (append `?solo=<piece-id>` to isolate a single piece at 1:1 scale, or render the full canvas file via `gstack-render.ts`) to verify visual polish before handing off.
 
 ## Step 4: Optional `DESIGN.md` Export & Verification
 
-If the user wants the extracted taste saved as the repository's `DESIGN.md`, write `DESIGN.md` using the measured tokens in open DESIGN.md YAML front matter + canonical sections, then verify both schema validity and reference fidelity:
+If the user wants the extracted taste exported as `DESIGN.md`, write the candidate to `<outdir>/DESIGN.candidate.md` first using open DESIGN.md YAML front matter + canonical sections, then verify schema validity and reference fidelity (passing `<outdir>/palette.json` instead of `<outdir>/digest.json` for image references):
 
 ```bash
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts lint DESIGN.md
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts check DESIGN.md --digest "<outdir>/digest.json"
+bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts lint "<outdir>/DESIGN.candidate.md"
+bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts check "<outdir>/DESIGN.candidate.md" --digest "<outdir>/digest.json"
 ```
+
+- If `DESIGN.md` already exists in the repository root, run `gstack-design-md.ts diff DESIGN.md "<outdir>/DESIGN.candidate.md"` and ask the user before replacing or merging into `DESIGN.md`. Otherwise copy `<outdir>/DESIGN.candidate.md` to `DESIGN.md`.
 
 Report the measured source, specimen canvas path, `gstack-design-measure.ts check` verdict (palette Delta-E, font match, spacing/radius coverage), and `DESIGN.md` path if written.

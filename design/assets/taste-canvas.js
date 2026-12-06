@@ -4,7 +4,7 @@
 // Zero external dependencies, zero CDN requests, zero unsafe HTML string sinks.
 //
 // Usage:
-//   <script src="taste-canvas.js"></script>
+//   Include taste-canvas.js via script src or inline script tag, then mount:
 //   <gstack-taste-canvas title="Reference Taste Specimen">
 //     <section data-piece="palette" data-title="Palette" data-width="520">
 //       <button data-copy="#0F172A" data-contrast-on="#FFFFFF">#0F172A</button>
@@ -26,12 +26,24 @@
   const DEFAULT_PAD = 48;
   const DEFAULT_ROW_WIDTH = 1240;
 
+  function parseAlphaToken(raw) {
+    if (raw == null || raw === '') return 1;
+    const s = String(raw).trim();
+    if (s.endsWith('%')) {
+      const p = Number(s.slice(0, -1));
+      return Number.isFinite(p) ? Math.max(0, Math.min(1, p / 100)) : null;
+    }
+    const n = Number(s);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null;
+  }
+
   function parseCssColor(raw) {
     if (typeof raw !== 'string') return null;
     const s = raw.trim().toLowerCase();
     if (!s) return null;
-    if (s === 'white') return { r: 255, g: 255, b: 255 };
-    if (s === 'black') return { r: 0, g: 0, b: 0 };
+    if (s === 'white') return { r: 255, g: 255, b: 255, a: 1 };
+    if (s === 'black') return { r: 0, g: 0, b: 0, a: 1 };
+    if (s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
     const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
     if (hex) {
       const h = hex[1];
@@ -40,20 +52,25 @@
           r: parseInt(h[0] + h[0], 16),
           g: parseInt(h[1] + h[1], 16),
           b: parseInt(h[2] + h[2], 16),
+          a: h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1,
         };
       }
       return {
         r: parseInt(h.slice(0, 2), 16),
         g: parseInt(h.slice(2, 4), 16),
         b: parseInt(h.slice(4, 6), 16),
+        a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
       };
     }
-    const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)/.exec(s);
+    const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*([^\s)]+))?\s*\)$/.exec(s);
     if (rgb) {
+      const a = parseAlphaToken(rgb[4]);
+      if (a == null) return null;
       return {
         r: Math.max(0, Math.min(255, Math.round(Number(rgb[1])))),
         g: Math.max(0, Math.min(255, Math.round(Number(rgb[2])))),
         b: Math.max(0, Math.min(255, Math.round(Number(rgb[3])))),
+        a,
       };
     }
     return null;
@@ -71,11 +88,21 @@
     const fg = typeof fgRaw === 'string' ? parseCssColor(fgRaw) : fgRaw;
     const bg = typeof bgRaw === 'string' ? parseCssColor(bgRaw) : bgRaw;
     if (!fg || !bg) return null;
-    const l1 = relativeLuminance(fg);
+    const bgAlpha = typeof bg.a === 'number' ? bg.a : 1;
+    if (bgAlpha < 0.999) return null;
+    const fgAlpha = typeof fg.a === 'number' ? fg.a : 1;
+    const effectiveFg = fgAlpha < 1
+      ? {
+          r: fg.r * fgAlpha + bg.r * (1 - fgAlpha),
+          g: fg.g * fgAlpha + bg.g * (1 - fgAlpha),
+          b: fg.b * fgAlpha + bg.b * (1 - fgAlpha),
+        }
+      : fg;
+    const l1 = relativeLuminance(effectiveFg);
     const l2 = relativeLuminance(bg);
     const hi = Math.max(l1, l2);
     const lo = Math.min(l1, l2);
-    return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+    return (hi + 0.05) / (lo + 0.05);
   }
 
   function wcagGrade(ratio) {
@@ -510,12 +537,16 @@
     _layoutPieces() {
       const pieces = this._pieces();
       const items = pieces.map((el, idx) => {
-        const rect = el.getBoundingClientRect();
         const wAttr = Number(el.getAttribute('data-width'));
+        const ow = el.offsetWidth || 0;
+        const oh = el.offsetHeight || 0;
+        const rect = (!ow || !oh) && typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+        const measuredW = ow || (rect ? Math.round(rect.width / (this._zoom || 1)) : 0);
+        const measuredH = oh || (rect ? Math.round(rect.height / (this._zoom || 1)) : 0);
         return {
           id: el.getAttribute('data-piece') || ('piece-' + (idx + 1)),
-          width: Number.isFinite(wAttr) && wAttr > 0 ? wAttr : Math.max(320, Math.round(rect.width / (this._zoom || 1)) || 480),
-          height: Math.max(120, Math.round(rect.height / (this._zoom || 1)) || 260),
+          width: Number.isFinite(wAttr) && wAttr > 0 ? wAttr : Math.max(320, measuredW || 480),
+          height: Math.max(120, measuredH || 260),
           el,
         };
       });
@@ -534,6 +565,7 @@
       const pieces = this._pieces();
       const valid = id && pieces.some((p) => p.getAttribute('data-piece') === id) ? id : null;
       this._soloId = valid;
+      if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
       if (valid) {
         this.setAttribute('data-solo', valid);
         this._viewport.classList.add('solo');
@@ -543,6 +575,7 @@
           else p.setAttribute('hidden', '');
         });
         this._zoom = 1;
+        this._stage.style.transform = '';
         this._zoomReadout.textContent = '100%';
         this.style.setProperty('--gstack-inv-zoom', '1');
       } else {
@@ -550,6 +583,8 @@
         this._viewport.classList.remove('solo');
         this._exitSoloBtn.setAttribute('hidden', '');
         pieces.forEach((p) => p.removeAttribute('hidden'));
+        this._zoom = 1;
+        this._stage.style.transform = '';
         this._layoutPieces();
         this.fitToView();
       }
@@ -629,7 +664,8 @@
       const rect = this._viewport.getBoundingClientRect();
       this._zoom = Math.max(MIN_ZOOM, Math.min(1, (rect.width - 80) / Math.max(1, p.width)));
       this._tx = rect.width / 2 - (p.x + p.width / 2) * this._zoom;
-      this._ty = Math.max(40, rect.height / 2 - (p.y + p.height / 2) * this._zoom);
+      const centeredY = rect.height / 2 - (p.y + p.height / 2) * this._zoom;
+      this._ty = Math.max(centeredY, 40 - p.y * this._zoom);
       this._scheduleRender();
     }
 
@@ -686,6 +722,7 @@
       };
 
       this._onKeyDown = (ev) => {
+        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
         if (isTypingTarget(ev.composedPath ? ev.composedPath()[0] : ev.target)) return;
         if (ev.code === 'Space') { this._spaceDown = true; return; }
         if (ev.key === 'Escape' && this._soloId) { this._applySolo(null, true); return; }

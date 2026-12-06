@@ -13,10 +13,10 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.6 KB (~2,202 tok) | 89.0 KB (~21,824 tok) | ~2,729 tok | ~2,746 tok (`/office-hours`) | 1.2 MB (~307,748 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 55 | 26.1 KB (~6,706 tok) | 1.1 MB (~279,431 tok) | ~4,419 tok | ~18,630 tok (`/design-review`) | 1.7 MB (~441,470 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 65 | 34.7 KB (~8,908 tok) | 1.2 MB (~301,255 tok) | ~3,598 tok | ~18,630 tok (`/design-review`) | 2.9 MB (~749,218 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 55 | 26.1 KB (~6,695 tok) | 1.1 MB (~279,545 tok) | ~4,419 tok | ~18,630 tok (`/design-review`) | 1.7 MB (~441,584 tok) | ~30,417 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 65 | 34.7 KB (~8,897 tok) | 1.2 MB (~301,369 tok) | ~3,598 tok | ~18,630 tok (`/design-review`) | 2.9 MB (~749,332 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
 
-Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 54 opt-in skills omitted), cutting passive session-start frontmatter by ~6,635 tok (74%) vs all 65 shipped top-level skills (pack membership alone: 10 core vs 65 total is ~6,706 tok, 75%).
+Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 54 opt-in skills omitted), cutting passive session-start frontmatter by ~6,624 tok (74%) vs all 65 shipped top-level skills (pack membership alone: 10 core vs 65 total is ~6,695 tok, 75%).
 
 Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 14.2 KB (~3,457 tok) body (tracked separately from the 65 top-level skills).
 
@@ -105,7 +105,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/runaway-stopper` | opt-in | 423 B (~106 tok) | 11.0 KB (~2,665 tok) | 13.5 KB (~3,332 tok); +2 refs | ~26,650 tok | ~66,625 tok | pending counted run |
 | `/diagram` | opt-in | 484 B (~121 tok) | 10.8 KB (~2,627 tok) | 10.8 KB (~2,627 tok) | ~26,270 tok | ~65,675 tok | pending counted run |
 | `/benchmark-models` | opt-in | 427 B (~107 tok) | 10.6 KB (~2,575 tok) | 10.6 KB (~2,575 tok) | ~25,750 tok | ~64,375 tok | pending counted run |
-| `/design-taste` | opt-in | 495 B (~124 tok) | 8.9 KB (~2,170 tok) | 8.9 KB (~2,170 tok) | ~21,700 tok | ~54,250 tok | pending counted run |
+| `/design-taste` | opt-in | 452 B (~113 tok) | 9.4 KB (~2,284 tok) | 9.4 KB (~2,284 tok) | ~22,840 tok | ~57,100 tok | pending counted run |
 | `/digital-twin` | opt-in | 522 B (~131 tok) | 8.9 KB (~2,157 tok) | 18.7 KB (~4,582 tok); +2 refs | ~21,570 tok | ~53,925 tok | pending counted run |
 | `/context-restore` | opt-in | 388 B (~97 tok) | 8.3 KB (~2,026 tok) | 15.0 KB (~3,766 tok); +1 section | ~20,260 tok | ~50,650 tok | pending counted run |
 | `/setup-browser-cookies` | opt-in | 429 B (~108 tok) | 7.9 KB (~1,933 tok) | 7.9 KB (~1,933 tok) | ~19,330 tok | ~48,325 tok | pending counted run |

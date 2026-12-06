@@ -248,7 +248,7 @@
       "name": "design-taste",
       "dir": "design-taste",
       "pack": "design",
-      "description": "Measure a reference URL or screenshot into an interactive specimen canvas, verify palette and font fidelity, and emit DESIGN.md. (gstack)",
+      "description": "Measure a URL or image into a taste specimen canvas with verified tokens and DESIGN.md. (gstack)",
       "path": "design-taste/SKILL.md",
       "template_path": "design-taste/SKILL.md.tmpl"
     },

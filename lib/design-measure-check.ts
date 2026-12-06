@@ -16,7 +16,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseColor } from './design-lint/color';
 import { parseDesignMd, tokensFlat } from './design-md';
-import { sanitizePageText, type SiteDigest, type WeightedEntry } from './design-measure-digest';
+import { redactUrlForArtifact, sanitizePageText, type SiteDigest, type WeightedEntry } from './design-measure-digest';
 
 export const MAX_CHECK_FILE_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MAX_DELTA_E = 3.0;
@@ -31,6 +31,9 @@ const GENERIC_FONTS = new Set([
 ]);
 const NON_FAMILY_VAR_RE = /(?:size|weight|line|height|leading|tracking|spacing|scale|ratio|style|stretch)/i;
 const NUMERIC_CSS_RE = /^-?\d+(?:\.\d+)?(?:px|rem|em|%|vw|vh|ch)?$/i;
+const SPACE_PROP_RE = /^(?:(?:padding|margin)(?:-(?:top|right|bottom|left|inline|block|inline-start|inline-end|block-start|block-end))?|(?:row-|column-)?gap)$/;
+const RADIUS_PROP_RE = /^border(?:-(?:top|bottom)-(?:left|right))?-radius$/;
+const COLOR_PROP_RE = /^(?:color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|fill|stroke|accent-color|caret-color|text-decoration-color)$/;
 
 export type ColorRole = 'background' | 'ink' | 'surface' | 'accent';
 export type ArtifactKind = 'html' | 'css' | 'design-md';
@@ -103,10 +106,11 @@ function assertReadableRegularFile(rawPath: string, label: string): string {
 
 const clampByte = (n: number): number => Math.max(0, Math.min(255, Math.round(n)));
 
+/** Normalize an effectively opaque CSS color literal to #rrggbb; translucent values return null. */
 export function normalizeHexColor(raw: string | null | undefined): string | null {
-  if (!raw) return null;
+  if (!raw || typeof raw !== 'string') return null;
   const parsed = parseColor(raw);
-  if (!parsed || parsed.alpha < 0.05) return null;
+  if (!parsed || parsed.alpha < 0.99) return null;
   const rgb = [clampByte(parsed.r * 255), clampByte(parsed.g * 255), clampByte(parsed.b * 255)];
   return '#' + rgb.map((c) => c.toString(16).padStart(2, '0')).join('');
 }
@@ -181,10 +185,12 @@ export function deltaE2000(hex1: string, hex2: string): number {
 }
 
 export function normalizeFontName(raw: string): string {
-  return raw.replace(/^['"\s]+|['"\s]+$/g, '').replace(/\s+/g, ' ').trim();
+  if (typeof raw !== 'string') return '';
+  return sanitizePageText(raw.replace(/^['"\s]+|['"\s]+$/g, ''), 80);
 }
 
 function splitFontStack(raw: string): string[] {
+  if (typeof raw !== 'string') return [];
   return raw
     .split(',')
     .map((part) => normalizeFontName(part.replace(/!important$/i, '')))
@@ -192,6 +198,7 @@ function splitFontStack(raw: string): string[] {
 }
 
 function parsePxToken(raw: string): number | null {
+  if (typeof raw !== 'string') return null;
   const m = /^(-?\d+(?:\.\d+)?)(px|rem|em)$/i.exec(raw.trim());
   if (!m) return null;
   const val = Number(m[1]);
@@ -201,6 +208,7 @@ function parsePxToken(raw: string): number | null {
 }
 
 function parseRadiusTokens(raw: string): (number | 'pill')[] {
+  if (typeof raw !== 'string') return [];
   const out: (number | 'pill')[] = [];
   for (const part of (raw.split('/')[0] ?? '').trim().split(/\s+/)) {
     if (!part) continue;
@@ -226,15 +234,23 @@ function dedupeRadius(list: (number | 'pill')[]): (number | 'pill')[] {
 
 const formatRadiusToken = (tok: number | 'pill'): string => (tok === 'pill' ? 'pill' : `${tok}px`);
 
-function extractColorFromEntry(entry: WeightedEntry): string | null {
-  const direct = normalizeHexColor(entry.value);
+function extractColorFromEntry(entry: unknown): string | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const val = (entry as Partial<WeightedEntry>).value;
+  if (typeof val !== 'string') return null;
+  const direct = normalizeHexColor(val);
   if (direct) return direct;
-  const m = /#[0-9a-f]{3,8}|rgba?\([^)]+\)|hsla?\([^)]+\)|oklch\([^)]+\)/i.exec(entry.value);
+  const m = /(?<!&)#[0-9a-f]{3,8}\b|rgba?\([^)]{1,64}\)|hsla?\([^)]{1,64}\)|oklch\([^)]{1,64}\)/i.exec(val);
   return m ? normalizeHexColor(m[0]) : null;
 }
 
 const isNearAnyHex = (hex: string, existing: readonly PaletteTarget[], minDe = 3): boolean =>
   existing.some((item) => deltaE2000(hex, item.hex) <= minDe);
+
+function entryWeight(entry: unknown): number {
+  const w = entry && typeof entry === 'object' ? (entry as Partial<WeightedEntry>).weight : undefined;
+  return typeof w === 'number' && Number.isFinite(w) ? w : 1;
+}
 
 function extractSitePaletteTargets(digest: Partial<SiteDigest>): PaletteTarget[] {
   const targets: PaletteTarget[] = [];
@@ -244,14 +260,14 @@ function extractSitePaletteTargets(digest: Partial<SiteDigest>): PaletteTarget[]
   const inks = Array.isArray(digest.ink) ? digest.ink : [];
   for (const entry of inks) {
     const hex = extractColorFromEntry(entry);
-    if (hex && (!bg || deltaE2000(hex, bg) > 3)) { targets.push({ role: 'ink', hex, weight: entry.weight }); break; }
+    if (hex && (!bg || deltaE2000(hex, bg) > 3)) { targets.push({ role: 'ink', hex, weight: entryWeight(entry) }); break; }
   }
 
   const fills = Array.isArray(digest.fill) ? digest.fill : [];
   for (const entry of fills) {
     const hex = extractColorFromEntry(entry);
     if (hex && !isNearAnyHex(hex, targets, 3)) {
-      targets.push({ role: isChromaticHex(hex) ? 'accent' : 'surface', hex, weight: entry.weight });
+      targets.push({ role: isChromaticHex(hex) ? 'accent' : 'surface', hex, weight: entryWeight(entry) });
       break;
     }
   }
@@ -262,7 +278,7 @@ function extractSitePaletteTargets(digest: Partial<SiteDigest>): PaletteTarget[]
   for (const list of [fills, inks, Array.isArray(digest.lines) ? digest.lines : []]) {
     for (const entry of list) {
       const hex = extractColorFromEntry(entry);
-      if (hex && isChromaticHex(hex)) accentPool.push({ hex, weight: entry.weight ?? 1 });
+      if (hex && isChromaticHex(hex)) accentPool.push({ hex, weight: entryWeight(entry) });
     }
   }
   accentPool.sort((a, b) => b.weight - a.weight);
@@ -279,12 +295,16 @@ function extractSitePaletteTargets(digest: Partial<SiteDigest>): PaletteTarget[]
 function extractSiteFontTargets(digest: Partial<SiteDigest>): string[] {
   const entries = Array.isArray(digest.fontFamilies) ? digest.fontFamilies : [];
   const all = entries
-    .map((e) => ({ family: splitFontStack(e.value)[0] ?? normalizeFontName(e.value), weight: e.weight ?? 0 }))
+    .filter((e): e is WeightedEntry => Boolean(e && typeof e === 'object' && typeof e.value === 'string'))
+    .map((e) => ({ family: splitFontStack(e.value)[0] ?? normalizeFontName(e.value), weight: typeof e.weight === 'number' && Number.isFinite(e.weight) ? e.weight : 0 }))
     .filter((e) => e.family.length > 0);
   const named = all.filter((e) => !GENERIC_FONTS.has(e.family.toLowerCase()));
   const pool = named.length > 0 ? named : all;
   if (pool.length === 0 && Array.isArray(digest.fontsLoaded)) {
-    const loaded = digest.fontsLoaded.map(normalizeFontName).filter((f) => f && !GENERIC_FONTS.has(f.toLowerCase()));
+    const loaded = digest.fontsLoaded
+      .filter((f): f is string => typeof f === 'string')
+      .map(normalizeFontName)
+      .filter((f) => f && !GENERIC_FONTS.has(f.toLowerCase()));
     return [...new Set(loaded)].slice(0, 2);
   }
   if (pool.length === 0) return [];
@@ -311,9 +331,9 @@ function extractImagePaletteTargets(raw: Record<string, unknown>): PaletteTarget
     if (!hex) return null;
     return {
       hex,
-      share: typeof rec.share === 'number' ? rec.share : 0,
-      lum: typeof rec.lum === 'number' ? rec.lum : 128,
-      sat: typeof rec.sat === 'number' ? rec.sat : 0,
+      share: typeof rec.share === 'number' && Number.isFinite(rec.share) ? rec.share : 0,
+      lum: typeof rec.lum === 'number' && Number.isFinite(rec.lum) ? rec.lum : 128,
+      sat: typeof rec.sat === 'number' && Number.isFinite(rec.sat) ? rec.sat : 0,
     };
   }).filter((s): s is NonNullable<typeof s> => s !== null);
   if (swatches.length === 0) return [];
@@ -348,6 +368,7 @@ export function extractReferenceTargets(raw: unknown): ReferenceTargets {
   const spacingPx: number[] = [];
   const seenSpace = new Set<number>();
   for (const entry of Array.isArray(digest.spacing) ? digest.spacing : []) {
+    if (!entry || typeof entry !== 'object' || typeof entry.value !== 'string') continue;
     const px = parsePxToken(entry.value);
     if (px !== null && !seenSpace.has(Math.round(px))) {
       seenSpace.add(Math.round(px));
@@ -356,53 +377,116 @@ export function extractReferenceTargets(raw: unknown): ReferenceTargets {
     }
   }
   const rawRadii: (number | 'pill')[] = [];
-  for (const entry of Array.isArray(digest.radius) ? digest.radius : []) rawRadii.push(...parseRadiusTokens(entry.value));
-  return {
+  for (const entry of Array.isArray(digest.radius) ? digest.radius : []) {
+    if (!entry || typeof entry !== 'object' || typeof entry.value !== 'string') continue;
+    rawRadii.push(...parseRadiusTokens(entry.value));
+  }
+  const targets: ReferenceTargets = {
     kind: 'site',
     palette: extractSitePaletteTargets(digest),
     fonts: extractSiteFontTargets(digest),
     spacingPx,
     radiusTokens: dedupeRadius(rawRadii).slice(0, 4),
   };
+  if (
+    targets.palette.length === 0 &&
+    targets.fonts.length === 0 &&
+    targets.spacingPx.length === 0 &&
+    targets.radiusTokens.length === 0
+  ) {
+    throw new Error('Reference digest contains no measurable palette, font, spacing, or radius targets.');
+  }
+  return targets;
 }
 
-function scanColorsFromText(text: string, out: Set<string>): void {
-  const colorRe = /#[0-9a-f]{3,8}\b|rgba?\([^)]{1,64}\)|hsla?\([^)]{1,64}\)|oklch\([^)]{1,64}\)/gi;
+function scanColorsFromText(text: string, out: Set<string>, includeKeywords = false): void {
+  const colorRe = /(?<!&)#[0-9a-f]{3,8}\b|rgba?\([^)]{1,64}\)|hsla?\([^)]{1,64}\)|oklch\([^)]{1,64}\)/gi;
   for (const m of text.matchAll(colorRe)) {
     const hex = normalizeHexColor(m[0]);
     if (hex) out.add(hex);
   }
+  if (includeKeywords) {
+    for (const m of text.matchAll(/\b(white|black)\b/gi)) {
+      const hex = normalizeHexColor(m[1]);
+      if (hex) out.add(hex);
+    }
+  }
 }
 
+/** Linear-time CSS declaration scanner: extracts only from declaration values, never selectors. */
 function scanCssTokens(
   cssText: string, colors: Set<string>, fonts: Set<string>,
   spacing: Set<number>, radii: (number | 'pill')[],
 ): void {
   const clean = cssText.replace(/\/\*[\s\S]*?\*\//g, ' ');
-  scanColorsFromText(clean, colors);
-  const fontDeclRe = /(?:^|[;{\s])(font-family|--[a-z0-9_-]*(?:font|type)[a-z0-9_-]*)\s*:\s*([^;{}]+)/gi;
-  for (const m of clean.matchAll(fontDeclRe)) {
-    if (m[1].startsWith('--') && NON_FAMILY_VAR_RE.test(m[1])) continue;
-    for (const fam of splitFontStack(m[2])) fonts.add(fam);
-  }
-  const spaceDeclRe = /(?:^|[;{\s])((?:padding|margin)(?:-(?:top|right|bottom|left|inline|block|inline-start|inline-end|block-start|block-end))?|(?:row-|column-)?gap|--[a-z0-9_-]*(?:space|spacing|gap)[a-z0-9_-]*)\s*:\s*([^;{}]+)/gi;
-  for (const m of clean.matchAll(spaceDeclRe)) {
-    for (const tok of m[2].split(/[\s,/]+/)) {
-      const px = parsePxToken(tok);
-      if (px !== null) spacing.add(px);
+  // Match property declarations strictly inside declaration lists (never CSS selectors before '{')
+  const declRe = /(?:^|[;{\r\n])[ \t]*(--[a-zA-Z0-9_-]+|[a-zA-Z-]+)[ \t]*:[ \t]*([^;{}]+)/g;
+  for (const m of clean.matchAll(declRe)) {
+    const prop = m[1].toLowerCase();
+    const val = m[2].trim();
+    if (!val) continue;
+    const isCustom = prop.startsWith('--');
+    const keywordOk = isCustom || COLOR_PROP_RE.test(prop);
+    scanColorsFromText(val, colors, keywordOk);
+
+    if (prop === 'font-family' || (isCustom && /(?:font|type)/.test(prop) && !NON_FAMILY_VAR_RE.test(prop))) {
+      for (const fam of splitFontStack(val)) fonts.add(fam);
+    }
+    if (SPACE_PROP_RE.test(prop) || (isCustom && /(?:space|spacing|gap)/.test(prop))) {
+      for (const tok of val.split(/[\s,/]+/)) {
+        const px = parsePxToken(tok);
+        if (px !== null) spacing.add(px);
+      }
+    }
+    if (RADIUS_PROP_RE.test(prop) || (isCustom && /(?:radius|rounded)/.test(prop))) {
+      radii.push(...parseRadiusTokens(val));
     }
   }
-  const radiusDeclRe = /(?:^|[;{\s])(border(?:-(?:top|bottom)-(?:left|right))?-radius|--[a-z0-9_-]*(?:radius|rounded)[a-z0-9_-]*)\s*:\s*([^;{}]+)/gi;
-  for (const m of clean.matchAll(radiusDeclRe)) radii.push(...parseRadiusTokens(m[2]));
+}
+
+function readAttrValue(tagAttrs: string, attrName: string): string | null {
+  const re = new RegExp(`(?:^|[\\s/])${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`, 'i');
+  const m = re.exec(tagAttrs);
+  if (!m) return null;
+  return (m[1] ?? m[2] ?? m[3] ?? '').trim();
+}
+
+function extractExternalScriptUrls(html: string): string[] {
+  const out: string[] = [];
+  let baseHref: string | null = null;
+  const baseMatch = /<base\b([^>]*)>/i.exec(html);
+  if (baseMatch) baseHref = readAttrValue(baseMatch[1], 'href');
+
+  const isExternalRef = (raw: string): string | null => {
+    const v = raw.trim();
+    if (!v) return null;
+    if (/^https?:\/\//i.test(v)) return redactUrlForArtifact(v);
+    if (v.startsWith('//')) return redactUrlForArtifact('https:' + v);
+    if (baseHref && (/^https?:\/\//i.test(baseHref) || baseHref.startsWith('//'))) {
+      try {
+        const baseNorm = baseHref.startsWith('//') ? 'https:' + baseHref : baseHref;
+        const resolved = new URL(v, baseNorm);
+        if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
+          return redactUrlForArtifact(resolved.toString());
+        }
+      } catch { /* ignore invalid base */ }
+    }
+    return null;
+  };
+
+  for (const m of html.matchAll(/<script\b([^>]*)>/gi)) {
+    const src = readAttrValue(m[1], 'src');
+    if (!src) continue;
+    const ext = isExternalRef(src);
+    if (ext && !out.includes(ext)) out.push(ext);
+  }
+  return out;
 }
 
 function inspectHtmlHygiene(html: string, cssCombined: string): SpecimenHygiene {
   const issues: string[] = [];
-  const externalCdnScripts: string[] = [];
-  for (const m of html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["'](https?:\/\/[^"']+)["'][^>]*>/gi)) {
-    externalCdnScripts.push(sanitizePageText(m[1], 140));
-  }
-  if (externalCdnScripts.length > 0) issues.push(`External CDN script(s) found: ${externalCdnScripts.join(', ')}`);
+  const externalCdnScripts = extractExternalScriptUrls(html);
+  if (externalCdnScripts.length > 0) issues.push(`External script(s) found: ${externalCdnScripts.join(', ')}`);
   const hasMotion = /@keyframes\b|(?:transition|animation)(?:-duration)?\s*:/i.test(cssCombined);
   const hasReducedMotion = hasMotion ? /prefers-reduced-motion/i.test(cssCombined) : null;
   if (hasMotion && !hasReducedMotion) issues.push('Animations/transitions defined without @media (prefers-reduced-motion: reduce).');
@@ -419,8 +503,17 @@ function inspectHtmlHygiene(html: string, cssCombined: string): SpecimenHygiene 
     if (!placeholders.includes(m[0])) placeholders.push(m[0]);
   }
   if (placeholders.length > 0) issues.push(`Placeholder text in visible markup: ${placeholders.join(', ')}`);
-  const canvasPieces = [...html.matchAll(/\bdata-piece\s*=\s*["'][^"']+["']/gi)].length;
+  const canvasPieces = [...html.matchAll(/\bdata-piece\s*=\s*(?:"[^"]+"|'[^']+')/gi)].length;
   return { status: issues.length > 0 ? 'warn' : 'pass', externalCdnScripts, placeholders, hasReducedMotion, hasFocusVisible, canvasPieces, issues };
+}
+
+function matchQuotedAttrValues(html: string, attrPattern: string): string[] {
+  const out: string[] = [];
+  const dq = new RegExp(`\\b(?:${attrPattern})\\s*=\\s*"([^"]*)"`, 'gi');
+  const sq = new RegExp(`\\b(?:${attrPattern})\\s*=\\s*'([^']*)'`, 'gi');
+  for (const m of html.matchAll(dq)) out.push(m[1]);
+  for (const m of html.matchAll(sq)) out.push(m[1]);
+  return out;
 }
 
 function extractFromHtmlOrCss(text: string, kind: 'html' | 'css'): ExtractedArtifactTokens {
@@ -433,14 +526,14 @@ function extractFromHtmlOrCss(text: string, kind: 'html' | 'css'): ExtractedArti
   const cssParts: string[] = [];
   for (const m of text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) cssParts.push(m[1]);
   const noScripts = text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ');
-  for (const m of noScripts.matchAll(/\bstyle\s*=\s*["']([^"']+)["']/gi)) cssParts.push(m[1]);
+  for (const inlineStyle of matchQuotedAttrValues(noScripts, 'style')) cssParts.push(inlineStyle);
   const cssCombined = cssParts.join('\n');
   scanCssTokens(cssCombined, colors, fonts, spacing, radii);
-  for (const m of noScripts.matchAll(/\bdata-(?:copy|token|hex|color|contrast-fg|contrast-bg|contrast-on)\s*=\s*["']([^"']+)["']/gi)) {
-    scanColorsFromText(m[1], colors);
+  for (const val of matchQuotedAttrValues(noScripts, 'data-(?:copy|token|hex|color|contrast-fg|contrast-bg|contrast-on)')) {
+    scanColorsFromText(val, colors, true);
   }
-  for (const m of noScripts.matchAll(/\bdata-font\s*=\s*["']([^"']+)["']/gi)) {
-    for (const fam of splitFontStack(m[1])) fonts.add(fam);
+  for (const val of matchQuotedAttrValues(noScripts, 'data-font')) {
+    for (const fam of splitFontStack(val)) fonts.add(fam);
   }
   for (const m of noScripts.matchAll(/fonts\.googleapis\.com\/css2?\?[^"'\s>]+/gi)) {
     for (const famMatch of m[0].matchAll(/(?:\?|&|&amp;)family=([^&:"'\s>]+)/gi)) {
@@ -459,7 +552,7 @@ function extractFromDesignMd(text: string): ExtractedArtifactTokens {
   const colors = new Set<string>(), fonts = new Set<string>(), spacing = new Set<number>();
   const radii: (number | 'pill')[] = [];
   for (const [key, val] of Object.entries(flat.tokens)) {
-    if (key.startsWith('colors.')) scanColorsFromText(val, colors);
+    if (key.startsWith('colors.')) scanColorsFromText(val, colors, true);
     else if (key.startsWith('typography.') && (/\.(?:fontFamily|font|family)$/i.test(key) || !key.includes('.', 11))) {
       for (const fam of splitFontStack(val)) fonts.add(fam);
     } else if (key.startsWith('spacing.')) {
@@ -470,7 +563,7 @@ function extractFromDesignMd(text: string): ExtractedArtifactTokens {
   }
   for (const sec of doc.sections) {
     const h = sec.heading.toLowerCase();
-    if (h.includes('color')) scanColorsFromText(sec.body, colors);
+    if (h.includes('color')) scanColorsFromText(sec.body, colors, true);
     if (h.includes('typograph') || h.includes('font')) {
       for (const m of sec.body.matchAll(/`([^`\n]{2,60})`/g)) {
         const cand = normalizeFontName(m[1]);
@@ -487,7 +580,7 @@ function extractFromDesignMd(text: string): ExtractedArtifactTokens {
       }
     }
   }
-  if (colors.size === 0) scanColorsFromText(text, colors);
+  if (colors.size === 0) scanColorsFromText(text, colors, false);
   return { kind: 'design-md', colors: [...colors], fonts: [...fonts], spacingPx: [...spacing], radiusTokens: dedupeRadius(radii), hygiene: { ...EMPTY_HYGIENE } };
 }
 
@@ -578,6 +671,10 @@ export function evaluateDesignFidelity(
   const minSpacingCoverage = opts.minSpacingCoverage ?? DEFAULT_MIN_SPACING_COVERAGE;
   const minRadiusCoverage = opts.minRadiusCoverage ?? DEFAULT_MIN_RADIUS_COVERAGE;
   const failures: string[] = [], warnings: string[] = [];
+
+  if (!reference) {
+    warnings.push('No --digest supplied; ran specimen hygiene only without reference fidelity comparison.');
+  }
 
   const palette = evaluatePalette(reference?.palette ?? [], artifact.colors, maxDeltaE, exactHex, failures);
   const fonts = evaluateFonts(reference?.fonts ?? [], artifact.fonts, minFontCoverage, failures);

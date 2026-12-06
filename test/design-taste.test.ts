@@ -388,6 +388,7 @@ describe('design/assets/taste-canvas.js syntax, safety, zero-CDN, and pure helpe
     expect(src).not.toMatch(/\bfetch\s*\(|\bXMLHttpRequest\b|\bimport\s*\(/);
     expect(src).not.toMatch(/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
     expect(src).not.toMatch(/\beval\s*\(|\bnew\s+Function\s*\(/);
+    expect(src).not.toMatch(/<\/script>/i);
     expect(src).toContain('NOTICE.md');
     expect(src).toContain('licenses/MIT-ibelick.txt');
     expect(src).toContain('overscroll-behavior-x:none');
@@ -400,7 +401,7 @@ describe('design/assets/taste-canvas.js syntax, safety, zero-CDN, and pure helpe
     sandbox.globalThis = sandbox;
     vm.runInNewContext(src, sandbox);
     const api = sandbox.GstackTasteCanvas as {
-      parseCssColor: (s: string) => { r: number; g: number; b: number } | null;
+      parseCssColor: (s: string) => { r: number; g: number; b: number; a: number } | null;
       contrastRatio: (fg: string, bg: string) => number | null;
       wcagGrade: (r: number) => string;
       packSkyline: (items: { id: string; width: number; height: number }[], opts?: Record<string, number>) => {
@@ -410,8 +411,11 @@ describe('design/assets/taste-canvas.js syntax, safety, zero-CDN, and pure helpe
       };
     };
     expect(api).toBeDefined();
-    expect(api.parseCssColor('#0f172a')).toEqual({ r: 15, g: 23, b: 42 });
-    expect(api.parseCssColor('rgb(255, 255, 255)')).toEqual({ r: 255, g: 255, b: 255 });
+    expect(api.parseCssColor('#0f172a')).toEqual({ r: 15, g: 23, b: 42, a: 1 });
+    expect(api.parseCssColor('#0f172a80')).toEqual({ r: 15, g: 23, b: 42, a: 128 / 255 });
+    expect(api.parseCssColor('rgb(255, 255, 255)')).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(api.parseCssColor('rgba(0, 0, 0, 0.5)')).toEqual({ r: 0, g: 0, b: 0, a: 0.5 });
+    expect(api.parseCssColor('rgb(0 0 0 / 50%)')).toEqual({ r: 0, g: 0, b: 0, a: 0.5 });
     expect(api.parseCssColor('not-a-color')).toBeNull();
 
     expect(api.contrastRatio('#000000', '#ffffff')).toBe(21);
@@ -528,5 +532,223 @@ describe('/design-taste opt-in packaging and deterministic URL hooks', () => {
     expect(notice).toContain('lib/design-measure-check.ts');
     expect(notice).toContain('design/assets/taste-canvas.js');
     expect(notice).toContain('design-taste/SKILL.md.tmpl');
+
+    // Preregistration draft referenced in docs/inventory/evidence.json exists on disk
+    expect(fs.existsSync(path.join(ROOT, 'docs', 'evals', 'design-taste-prereg.md'))).toBe(true);
+    expect(tasteSkill).toContain('mktemp -d');
+    expect(tasteSkill).toContain('DESIGN.candidate.md');
+    expect(tasteSkill).toContain('gstack-design-md.ts diff');
+  });
+});
+
+describe('Pass-1 hardening regressions (measure check & taste-canvas.js)', () => {
+  test('redacts query strings and credentials from external script URLs and catches protocol-relative, unquoted, and <base>-resolved scripts', () => {
+    const html = [
+      '<!doctype html><html><head>',
+      '<base href="https://cdn.evil.test/assets/">',
+      '<script src="https://user:secret@cdn.example.com/app.js?token=abc123#frag"></script>',
+      '<script src=//proto.example.com/lib.js?sig=xyz></script>',
+      '<script src=unquoted.js?k=1></script>',
+      '</head><body><p>Ready</p></body></html>',
+    ].join('\n');
+    const tokens = extractArtifactTokens('cdn.html', html);
+    expect(tokens.hygiene.externalCdnScripts).toEqual([
+      'https://cdn.example.com/app.js',
+      'https://proto.example.com/lib.js',
+      'https://cdn.evil.test/assets/unquoted.js',
+    ]);
+    const joined = tokens.hygiene.externalCdnScripts.join(' ');
+    expect(joined).not.toContain('secret');
+    expect(joined).not.toContain('token=');
+    expect(joined).not.toContain('sig=');
+  });
+
+  test('rejects empty site digests and empty image palettes instead of passing vacuously', () => {
+    expect(() => extractReferenceTargets({ ink: [], fill: [], fontFamilies: [], spacing: [], radius: [] }))
+      .toThrow(/no measurable/);
+    expect(() => extractReferenceTargets({ palette: [] }))
+      .toThrow(/no valid color swatches/);
+    // Malformed nested values do not crash extraction
+    const partial = extractReferenceTargets({
+      page: { background: '#ffffff' },
+      ink: [null, { value: 42 }, { value: '#111827', weight: 'bad' }],
+      fontFamilies: [null, { value: 123 }, { value: 'Inter', weight: 100 }],
+      spacing: [null, { value: '16px', weight: 10 }],
+      radius: [null, { value: '8px', weight: 5 }],
+    });
+    expect(partial.palette.map((p) => p.hex)).toEqual(['#ffffff', '#111827']);
+    expect(partial.fonts).toEqual(['Inter']);
+  });
+
+  test('rejects semi-transparent colors, ignores CSS #id selectors and HTML entities, handles named white/black and quoted inline fonts', () => {
+    expect(normalizeHexColor('#ffffff10')).toBeNull();
+    expect(normalizeHexColor('#0000')).toBeNull();
+    expect(normalizeHexColor('rgba(255, 255, 255, 0.2)')).toBeNull();
+    expect(normalizeHexColor('white')).toBe('#ffffff');
+    expect(normalizeHexColor('black')).toBe('#000000');
+
+    const html = `<!doctype html><html><head><style>
+      #face { color: black; background: white; border-color: #ffffff10; }
+    </style></head><body>
+      <div style="font-family: 'Inter', sans-serif; color: #2563eb;">Dash &#8212; entity</div>
+    </body></html>`;
+    const tokens = extractArtifactTokens('edge.html', html);
+    expect(tokens.colors).toContain('#000000');
+    expect(tokens.colors).toContain('#ffffff');
+    expect(tokens.colors).toContain('#2563eb');
+    expect(tokens.colors).not.toContain('#ffaaccee');
+    expect(tokens.colors).not.toContain('#821282');
+    expect(tokens.fonts).toContain('Inter');
+  });
+
+  test('CSS declaration scanner stays linear-time on pathological 100k-char unclosed input', () => {
+    const bigCss = 'body { ' + 'a: '.repeat(35_000) + 'color: #2563eb; }';
+    const start = performance.now();
+    const tokens = extractArtifactTokens('big.css', bigCss);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(tokens.colors).toContain('#2563eb');
+  });
+
+  test('check CLI fences text output with UNTRUSTED markers when a digest is provided', () => {
+    const htmlPath = path.join(tmpRoot, 'exact.html');
+    const proc = runCli(['check', htmlPath, '--digest', siteDigestPath]);
+    expect(proc.status).toBe(0);
+    expect(proc.stdout).toContain('BEGIN UNTRUSTED WEB CONTENT');
+    expect(proc.stdout).toContain('END UNTRUSTED WEB CONTENT');
+    expect(proc.stdout).toContain('DESIGN_MEASURE_CHECK: PASS');
+  });
+
+  test('taste-canvas.js composites semi-transparent foregrounds, returns null on translucent backgrounds, and grades unrounded WCAG ratios', () => {
+    const src = fs.readFileSync(CANVAS_JS, 'utf8');
+    const sandbox: Record<string, unknown> = { globalThis: {} };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(src, sandbox);
+    const api = sandbox.GstackTasteCanvas as {
+      contrastRatio: (fg: string, bg: string) => number | null;
+      wcagGrade: (r: number) => string;
+    };
+
+    // Translucent background has undefined contrast
+    expect(api.contrastRatio('#000000', 'rgba(255, 255, 255, 0.5)')).toBeNull();
+    expect(api.contrastRatio('#000000', '#ffffff80')).toBeNull();
+
+    // Semi-transparent foreground composited over opaque background has much lower contrast than opaque black
+    const halfBlack = api.contrastRatio('rgba(0, 0, 0, 0.5)', '#ffffff');
+    expect(halfBlack).not.toBeNull();
+    expect(halfBlack!).toBeGreaterThan(3.5);
+    expect(halfBlack!).toBeLessThan(4.2);
+
+    // Unrounded threshold boundary: #64779d on #ffffff is ~4.496 (< 4.5), so WCAG AA must NOT pass
+    const borderline = api.contrastRatio('#64779d', '#ffffff');
+    expect(borderline).not.toBeNull();
+    expect(borderline!).toBeLessThan(4.5);
+    expect(api.wcagGrade(borderline!)).toBe('AA Large');
+  });
+
+  test('taste-canvas.js focusPiece centers lower-row pieces, Solo exit avoids transform-corrupted overlap, and modifier shortcuts are ignored', () => {
+    const src = fs.readFileSync(CANVAS_JS, 'utf8');
+    // Minimal DOM stub to execute TasteCanvasElement methods directly
+    let definedCtor: (new () => Record<string, unknown>) | null = null;
+    const keyHandlers: ((ev: Record<string, unknown>) => void)[] = [];
+    const makeEl = (tag: string) => {
+      const attrs = new Map<string, string>();
+      const classes = new Set<string>();
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        style: { setProperty() {}, left: '', top: '', width: '', transform: '' },
+        dataset: {},
+        classList: { add(c: string) { classes.add(c); }, remove(c: string) { classes.delete(c); } },
+        setAttribute(k: string, v: string) { attrs.set(k, v); },
+        getAttribute(k: string) { return attrs.get(k) ?? null; },
+        removeAttribute(k: string) { attrs.delete(k); },
+        hasAttribute(k: string) { return attrs.has(k); },
+        appendChild(c: unknown) { return c; },
+        append() {},
+        prepend() {},
+        addEventListener() {},
+        removeEventListener() {},
+        getBoundingClientRect() { return { left: 0, top: 0, width: 1200, height: 800 }; },
+      };
+      return el;
+    };
+    const sandbox: Record<string, unknown> = {
+      globalThis: {},
+      HTMLElement: class {
+        style = { setProperty() {} };
+        setAttribute() {}
+        removeAttribute() {}
+        getAttribute() { return null; }
+        attachShadow() { return makeEl('shadow'); }
+      },
+      customElements: {
+        get() { return undefined; },
+        define(_tag: string, ctor: new () => Record<string, unknown>) { definedCtor = ctor; },
+      },
+      window: {
+        location: { search: '', href: 'https://example.test/' },
+        addEventListener(evt: string, fn: (ev: Record<string, unknown>) => void) { if (evt === 'keydown') keyHandlers.push(fn); },
+        removeEventListener() {},
+        getComputedStyle() { return {}; },
+      },
+      document: {
+        head: makeEl('head'),
+        documentElement: makeEl('html'),
+        body: makeEl('body'),
+        getElementById() { return null; },
+        createElement: makeEl,
+        querySelectorAll() { return []; },
+      },
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      URLSearchParams,
+      URL,
+      Element: class {},
+      setTimeout,
+      clearTimeout,
+    };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(src, sandbox);
+    expect(definedCtor).not.toBeNull();
+
+    const inst = new definedCtor!();
+    const pieceA = Object.assign(makeEl('section'), { offsetWidth: 500, offsetHeight: 300 });
+    (pieceA.setAttribute as (k: string, v: string) => void)('data-piece', 'a');
+    (pieceA.setAttribute as (k: string, v: string) => void)('data-width', '500');
+    const pieceB = Object.assign(makeEl('section'), { offsetWidth: 500, offsetHeight: 400 });
+    (pieceB.setAttribute as (k: string, v: string) => void)('data-piece', 'b');
+    (pieceB.setAttribute as (k: string, v: string) => void)('data-width', '500');
+    // Simulate stale scaled getBoundingClientRect while offsetHeight stays true
+    pieceA.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 60 });
+    pieceB.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 80 });
+
+    inst._buildShadow = inst._buildShadow;
+    (inst._buildShadow as () => void)();
+    (inst._bindEvents as () => void)();
+    inst._pieces = () => [pieceA, pieceB];
+
+    // Simulate zoomed-out stage entering and exiting Solo mode: layout uses offsetHeight, not shrunken rect
+    inst._zoom = 0.25;
+    (inst._stage as { style: { transform: string } }).style.transform = 'scale(0.25)';
+    (inst._applySolo as (id: string | null, u: boolean) => void)('a', false);
+    (inst._applySolo as (id: string | null, u: boolean) => void)(null, false);
+    const placements = inst._placements as Map<string, { x: number; y: number; width: number; height: number }>;
+    expect(placements.get('a')?.height).toBe(300);
+    expect(placements.get('b')?.height).toBe(400);
+
+    // focusPiece on a lower-row piece (y=900) produces negative _ty to scroll it into center, never +40
+    placements.set('lower', { x: 48, y: 900, width: 520, height: 300 });
+    (inst.focusPiece as (id: string) => void)('lower');
+    const tyLower = inst._ty as number;
+    expect(tyLower).toBeLessThan(0);
+    const screenTop = tyLower + 900 * (inst._zoom as number);
+    expect(screenTop).toBeGreaterThanOrEqual(40);
+    expect(screenTop).toBeLessThan(400);
+
+    // Modifier shortcuts (Cmd/Ctrl+F, Ctrl+0) must NOT call preventDefault
+    let prevented = false;
+    const onKeyDown = keyHandlers[0];
+    onKeyDown({ key: 'f', ctrlKey: true, metaKey: false, altKey: false, preventDefault() { prevented = true; } });
+    onKeyDown({ key: '0', ctrlKey: false, metaKey: true, altKey: false, preventDefault() { prevented = true; } });
+    expect(prevented).toBe(false);
   });
 });
