@@ -165,7 +165,7 @@ function zForConfidence(confidence: number): number {
   throw new BoundsInputError(`Unsupported confidence level "${confidence}". Supported values: 0.90, 0.95, 0.99.`);
 }
 
-export function wilsonInterval(successes: number, n: number, confidence: number = DEFAULT_CONFIDENCE): ConfidenceInterval {
+function wilsonIntervalRaw(successes: number, n: number, confidence: number = DEFAULT_CONFIDENCE): ConfidenceInterval {
   if (n <= 0) return { low: 0, high: 1, level: confidence };
   const p = Math.min(1, Math.max(0, successes / n));
   const z = zForConfidence(confidence);
@@ -174,23 +174,49 @@ export function wilsonInterval(successes: number, n: number, confidence: number 
   const center = (p + z2 / (2 * n)) / denom;
   const half = (z / denom) * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n));
   return {
-    low: round4(Math.max(0, center - half)),
-    high: round4(Math.min(1, center + half)),
+    low: Math.max(0, center - half),
+    high: Math.min(1, center + half),
     level: confidence,
   };
 }
 
-function continuousMeanInterval(values: number[], confidence: number): ConfidenceInterval {
+export function wilsonInterval(successes: number, n: number, confidence: number = DEFAULT_CONFIDENCE): ConfidenceInterval {
+  const raw = wilsonIntervalRaw(successes, n, confidence);
+  return { low: round4(raw.low), high: round4(raw.high), level: raw.level };
+}
+
+function boundedScoreIntervalRaw(values: number[], confidence: number): ConfidenceInterval {
   const n = values.length;
   if (n === 0) return { low: 0, high: 1, level: confidence };
-  const mean = values.reduce((a, b) => a + b, 0) / n;
-  if (n === 1) return { low: 0, high: 1, level: confidence };
+  const sum = values.reduce((a, b) => a + b, 0);
+  const mean = sum / n;
+  // Use the conservative wider envelope of the bounded [0,1] Wilson interval and the sample SE interval
+  // so repeated constant fractional scores at small N never produce a zero-width CI.
+  const wilson = wilsonIntervalRaw(sum, n, confidence);
+  if (n === 1) return wilson;
   const variance = values.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (n - 1);
   const se = Math.sqrt(variance / n);
   const z = zForConfidence(confidence);
   return {
-    low: round4(Math.max(0, mean - z * se)),
-    high: round4(Math.min(1, mean + z * se)),
+    low: Math.max(0, Math.min(wilson.low, mean - z * se)),
+    high: Math.min(1, Math.max(wilson.high, mean + z * se)),
+    level: confidence,
+  };
+}
+
+function newcombeWilsonDeltaIntervalRaw(
+  candRate: number,
+  candCi: ConfidenceInterval,
+  baseRate: number,
+  baseCi: ConfidenceInterval,
+  confidence: number = DEFAULT_CONFIDENCE,
+): ConfidenceInterval {
+  const delta = candRate - baseRate;
+  const lowErr = Math.sqrt((candRate - candCi.low) ** 2 + (baseCi.high - baseRate) ** 2);
+  const highErr = Math.sqrt((candCi.high - candRate) ** 2 + (baseRate - baseCi.low) ** 2);
+  return {
+    low: Math.max(-1, delta - lowErr),
+    high: Math.min(1, delta + highErr),
     level: confidence,
   };
 }
@@ -202,14 +228,8 @@ export function newcombeWilsonDeltaInterval(
   baseCi: ConfidenceInterval,
   confidence: number = DEFAULT_CONFIDENCE,
 ): ConfidenceInterval {
-  const delta = candRate - baseRate;
-  const lowErr = Math.sqrt((candRate - candCi.low) ** 2 + (baseCi.high - baseRate) ** 2);
-  const highErr = Math.sqrt((candCi.high - candRate) ** 2 + (baseRate - baseCi.low) ** 2);
-  return {
-    low: round4(Math.max(-1, delta - lowErr)),
-    high: round4(Math.min(1, delta + highErr)),
-    level: confidence,
-  };
+  const raw = newcombeWilsonDeltaIntervalRaw(candRate, candCi, baseRate, baseCi, confidence);
+  return { low: round4(raw.low), high: round4(raw.high), level: raw.level };
 }
 
 function normalizeTrialScore(trial: AblationTrialRecord, index: number): { value: number; isBinary: boolean } {
@@ -380,18 +400,30 @@ function selectBaselineAndCandidate(
   return { baseline, candidate };
 }
 
+interface RawArmStats {
+  ittRate: number;
+  ittCi: ConfidenceInterval;
+  ppRate: number | null;
+  dropoutRate: number;
+}
+
 function buildArmMetrics(
   counts: Map<string, NormalizedArmCounts>,
   confidence: number,
-): { ittArms: Record<string, ArmIttMetrics>; ppArms: Record<string, ArmPerProtocolMetrics> } {
+): {
+  ittArms: Record<string, ArmIttMetrics>;
+  ppArms: Record<string, ArmPerProtocolMetrics>;
+  rawByArm: Record<string, RawArmStats>;
+} {
   const ittArms: Record<string, ArmIttMetrics> = {};
   const ppArms: Record<string, ArmPerProtocolMetrics> = {};
+  const rawByArm: Record<string, RawArmStats> = {};
 
   for (const [arm, c] of counts.entries()) {
     const ittRate = c.ittScoreSum / c.assigned;
-    const ittCi = c.binaryOnly || c.ittScores.length === 0
-      ? wilsonInterval(c.ittScoreSum, c.assigned, confidence)
-      : continuousMeanInterval(c.ittScores, confidence);
+    const ittCiRaw = c.binaryOnly || c.ittScores.length === 0
+      ? wilsonIntervalRaw(c.ittScoreSum, c.assigned, confidence)
+      : boundedScoreIntervalRaw(c.ittScores, confidence);
     const meanBytes = c.outputBytesList.length > 0
       ? Math.round(c.outputBytesList.reduce((a, b) => a + b, 0) / c.outputBytesList.length)
       : null;
@@ -401,16 +433,16 @@ function buildArmMetrics(
       assigned: c.assigned,
       passed: round4(c.ittScoreSum),
       rate: round4(ittRate),
-      ci: ittCi,
+      ci: { low: round4(ittCiRaw.low), high: round4(ittCiRaw.high), level: ittCiRaw.level },
       mean_output_bytes: meanBytes,
     };
 
     const excluded = c.dropouts + c.contaminated;
     const ppRate = c.adherent > 0 ? c.ppScoreSum / c.adherent : null;
-    const ppCi = c.adherent > 0
+    const ppCiRaw = c.adherent > 0
       ? (c.binaryOnly || c.ppScores.length === 0
-        ? wilsonInterval(c.ppScoreSum, c.adherent, confidence)
-        : continuousMeanInterval(c.ppScores, confidence))
+        ? wilsonIntervalRaw(c.ppScoreSum, c.adherent, confidence)
+        : boundedScoreIntervalRaw(c.ppScores, confidence))
       : null;
 
     ppArms[arm] = {
@@ -424,10 +456,11 @@ function buildArmMetrics(
       excluded_rate: round4(excluded / c.assigned),
       passed: round4(c.ppScoreSum),
       rate: ppRate !== null ? round4(ppRate) : null,
-      ci: ppCi,
+      ci: ppCiRaw ? { low: round4(ppCiRaw.low), high: round4(ppCiRaw.high), level: ppCiRaw.level } : null,
     };
+    rawByArm[arm] = { ittRate, ittCi: ittCiRaw, ppRate, dropoutRate: c.dropouts / c.assigned };
   }
-  return { ittArms, ppArms };
+  return { ittArms, ppArms, rawByArm };
 }
 
 export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = {}): CheckBoundsReport {
@@ -446,7 +479,7 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
   const counts = normalizeArmCounts(input);
   const armNames = [...counts.keys()];
   const { baseline, candidate } = selectBaselineAndCandidate(armNames, input, opts);
-  const { ittArms, ppArms } = buildArmMetrics(counts, confidence);
+  const { ittArms, ppArms, rawByArm } = buildArmMetrics(counts, confidence);
 
   const totalAssigned = [...counts.values()].reduce((s, c) => s + c.assigned, 0);
   const totalAdherent = [...counts.values()].reduce((s, c) => s + c.adherent, 0);
@@ -456,21 +489,23 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
   const warnings: string[] = [];
   const baseItt = ittArms[baseline];
   const basePp = ppArms[baseline];
+  const baseRaw = rawByArm[baseline];
 
-  if (basePp.dropout_rate > 0) {
-    warnings.push(`Baseline arm "${baseline}" had ${basePp.dropouts}/${baseItt.assigned} dropout(s) (${(basePp.dropout_rate * 100).toFixed(1)}%); ITT counts dropouts as non-pass.`);
+  if (baseRaw.dropoutRate > 0) {
+    warnings.push(`Baseline arm "${baseline}" had ${basePp.dropouts}/${baseItt.assigned} dropout(s) (${(baseRaw.dropoutRate * 100).toFixed(1)}%); ITT counts dropouts as non-pass.`);
   }
-  if (basePp.rate !== null && basePp.rate >= ceiling && baseItt.rate < ceiling) {
-    warnings.push(`Per-Protocol baseline rate (${(basePp.rate * 100).toFixed(1)}%) hits ceiling while ITT (${(baseItt.rate * 100).toFixed(1)}%) was lowered only by dropouts.`);
+  if (baseRaw.ppRate !== null && baseRaw.ppRate >= ceiling && baseRaw.ittRate < ceiling) {
+    warnings.push(`Per-Protocol baseline rate (${(baseRaw.ppRate * 100).toFixed(1)}%) hits ceiling while ITT (${(baseRaw.ittRate * 100).toFixed(1)}%) was lowered only by dropouts.`);
   }
 
   let comparison: ComparisonSummary | null = null;
   if (candidate) {
     const candItt = ittArms[candidate];
     const candPp = ppArms[candidate];
-    if (Math.abs(candPp.dropout_rate - basePp.dropout_rate) >= 0.10) {
+    const candRaw = rawByArm[candidate];
+    if (Math.abs(candRaw.dropoutRate - baseRaw.dropoutRate) >= 0.10) {
       warnings.push(
-        `Differential dropout across arms: "${candidate}" ${(candPp.dropout_rate * 100).toFixed(1)}% vs "${baseline}" ${(basePp.dropout_rate * 100).toFixed(1)}%.`,
+        `Differential dropout across arms: "${candidate}" ${(candRaw.dropoutRate * 100).toFixed(1)}% vs "${baseline}" ${(baseRaw.dropoutRate * 100).toFixed(1)}%.`,
       );
     }
     if (candItt.mean_output_bytes !== null && baseItt.mean_output_bytes !== null) {
@@ -482,17 +517,17 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
         );
       }
     }
-    const ittDelta = round4(candItt.rate - baseItt.rate);
-    const ittDeltaCi = newcombeWilsonDeltaInterval(candItt.rate, candItt.ci, baseItt.rate, baseItt.ci, confidence);
-    const ppDelta = candPp.rate !== null && basePp.rate !== null ? round4(candPp.rate - basePp.rate) : null;
-    const clearsMdd = Math.abs(ittDelta) >= mdd;
-    const ciExcludesZero = ittDeltaCi.low > 0 || ittDeltaCi.high < 0;
-    const direction = ittDelta > 0 ? 'candidate_better' : (ittDelta < 0 ? 'baseline_better' : 'tie');
+    const rawDelta = candRaw.ittRate - baseRaw.ittRate;
+    const rawDeltaCi = newcombeWilsonDeltaIntervalRaw(candRaw.ittRate, candRaw.ittCi, baseRaw.ittRate, baseRaw.ittCi, confidence);
+    const ppDelta = candRaw.ppRate !== null && baseRaw.ppRate !== null ? round4(candRaw.ppRate - baseRaw.ppRate) : null;
+    const clearsMdd = Math.abs(rawDelta) >= mdd;
+    const ciExcludesZero = rawDeltaCi.low > 0 || rawDeltaCi.high < 0;
+    const direction = rawDelta > 0 ? 'candidate_better' : (rawDelta < 0 ? 'baseline_better' : 'tie');
     comparison = {
       baseline_arm: baseline,
       candidate_arm: candidate,
-      itt_delta: ittDelta,
-      itt_delta_ci: ittDeltaCi,
+      itt_delta: round4(rawDelta),
+      itt_delta_ci: { low: round4(rawDeltaCi.low), high: round4(rawDeltaCi.high), level: rawDeltaCi.level },
       pp_delta: ppDelta,
       mdd,
       clears_mdd: clearsMdd,
@@ -506,14 +541,14 @@ export function checkBounds(input: CheckBoundsInput, opts: CheckBoundsOptions = 
   let cutAuthorized = false;
   let refusalReason: string | null = null;
 
-  const allArmsAtFloor = Object.values(ittArms).every((a) => a.rate <= floor);
+  const allArmsAtFloor = Object.values(rawByArm).every((a) => a.ittRate <= floor);
 
-  if (baseItt.rate >= ceiling) {
+  if (baseRaw.ittRate >= ceiling) {
     verdict = 'ABLATION_CEILING_SATURATED';
-    refusalReason = `Baseline arm "${baseline}" ITT rate (${(baseItt.rate * 100).toFixed(1)}%) meets or exceeds ceiling (${(ceiling * 100).toFixed(1)}%); cut verdict refused.`;
-  } else if (baseItt.rate <= floor || allArmsAtFloor) {
+    refusalReason = `Baseline arm "${baseline}" ITT rate (${(baseRaw.ittRate * 100).toFixed(1)}%) meets or exceeds ceiling (${(ceiling * 100).toFixed(1)}%); cut verdict refused.`;
+  } else if (baseRaw.ittRate <= floor || allArmsAtFloor) {
     verdict = 'ABLATION_FLOOR_COLLAPSED';
-    refusalReason = `Baseline arm "${baseline}" ITT rate (${(baseItt.rate * 100).toFixed(1)}%) is at or below floor (${(floor * 100).toFixed(1)}%); cut verdict refused.`;
+    refusalReason = `Baseline arm "${baseline}" ITT rate (${(baseRaw.ittRate * 100).toFixed(1)}%) is at or below floor (${(floor * 100).toFixed(1)}%); cut verdict refused.`;
   } else if (!comparison) {
     verdict = 'ABLATION_PILOT_HEADROOM_OK';
     headroomOk = true;

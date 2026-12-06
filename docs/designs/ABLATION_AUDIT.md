@@ -17,7 +17,8 @@ Evaluating whether repository agent instructions (`AGENTS.md`, `CLAUDE.md`, `.cu
 - `bin/gstack-ablation-audit` — executable Bun CLI shim (`--no-env-file --config=/dev/null`).
 - `lib/ablation-audit.ts` — CLI argument parser, exit codes, human-readable and JSON formatters, and public exports.
 - `lib/ablation-audit-parser.ts` — zero-dependency Claude Code JSONL and Codex CLI rollout JSONL parser plus shell read-target extraction.
-- `lib/ablation-audit-transcripts.ts` — strict workspace containment, instruction tier classification, opened/passive-only/unobserved accounting, and contamination leak detection.
+- `lib/ablation-audit-containment.ts` — filesystem containment, workspace discovery, child sidechain discovery, and tool-call leak detection.
+- `lib/ablation-audit-transcripts.ts` — run orchestration, opened/passive-only/unobserved instruction accounting, and ITT/PP summary reporting.
 - `lib/ablation-audit-blind.ts` — deterministic A/B anonymizer (`Arm X` / `Arm Y`), separate unblind key writer, residual leak scanner, and verbosity-bias telemetry.
 - `lib/ablation-audit-bounds.ts` — Intention-to-Treat (ITT) before Per-Protocol (PP) bounds checker with Wilson / Newcombe-Wilson confidence intervals and ceiling/floor/inconclusive cut refusals.
 
@@ -37,7 +38,7 @@ bin/gstack-ablation-audit audit-transcripts \
 ```
 
 Key guarantees:
-- **Workspace-scoped containment:** Refuses glob wildcards (`*`, `?`, `[`, `]`, `{`, `}`), broad shared roots (`~/.claude/projects`, `~/.cursor/projects`, `~/.codex/sessions`, `$HOME`, `/`, temp root), symlinks escaping `--allowed-root`, and transcripts whose recorded session `cwd` falls outside `--workspace` (or declared `--allow-worktree` / manifest worktrees).
+- **Workspace-scoped containment:** Refuses glob wildcards (`*`, `?`, `[`, `]`, `{`, `}`), broad shared roots (`~/.claude/projects`, `~/.cursor/projects`, `~/.codex/sessions`, `$HOME`, `/`, temp root), symlinks escaping `--allowed-root`, and transcripts whose recorded session `cwd` falls outside `--workspace` (or declared `--allow-worktree` / manifest worktrees). Running without a declared `--workspace` or per-run manifest worktree emits `ABLATION_TRANSCRIPTS_UNVERIFIED_WORKSPACE` (exit `1`) instead of claiming clean containment. With `--include-sidechain`, Claude child journals under `<session>/subagents/*.jsonl` fold into their owning replicate without inflating assigned run counts.
 - **Opened vs. passive-only vs. unobserved:**
   - `opened`: explicitly read via a successful file-read tool, `Skill` tool, slash command, skill injection, or shell read command (failed reads with non-zero exit or missing-file errors are not counted).
   - `passive-only`: `always-on`, `scoped`, or `reference-doc` file discovered in the workspace or injected into system/meta context without an explicit tool open.
@@ -67,7 +68,7 @@ bin/gstack-ablation-audit blind-pack \
 ```
 
 Key guarantees:
-- **Deterministic anonymization:** Uses SHA-256 of `<seed>:<task_id>` to assign `Arm X` and `Arm Y`. Keeps `unblind-key.json` strictly outside `--out` (refuses exit `2` if placed inside `--out`).
+- **Deterministic immutable generations:** Uses SHA-256 of `<seed>:<task_id>` to assign `Arm X` and `Arm Y`. Stages every packet into a freshly allocated sibling directory with exclusive writes and publishes packets alongside `unblind-key.json`; refuses symlink destinations, non-empty `--out`, existing `--key-out`, or `--key-out` inside `--out` (exit `2`).
 - **Comprehensive stripping:** Removes commit SHAs, git index SHAs, author/committer and email-patch (`From:`, `Reply-To:`, `Message-Id:`) headers, branch names and git refs, condition-revealing directory prefixes, ISO-8601 and RFC-2822 timestamps, arm labels, and optional unified diff sections for condition-setup files.
 - **Residual leakage self-scan:** Verifies every anonymized packet after stripping; flags any surviving SHA, branch, timestamp, label, or condition-file diff and exits `1` (`BLIND_PACK_LEAK_DETECTED`).
 - **Verbosity-bias telemetry:** Emits byte count, line count, offline token estimate (`Math.round(bytes / 3.9)`), signed/absolute deltas, byte ratio, `longer_blind_arm`, and `verbosity_skew_warning` (default threshold `1.25x`, configurable via `--verbosity-warn-ratio`).

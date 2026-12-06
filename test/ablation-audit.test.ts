@@ -17,6 +17,7 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   ablationAuditMain,
   auditTranscripts,
+  BlindPackConfigError,
   buildBlindPackets,
   checkBounds,
   computeVerbosityTelemetry,
@@ -725,6 +726,7 @@ describe('ablation-audit: zero-dependency --no-install isolated CLI smoke & exit
       'bin/gstack-ablation-audit',
       'lib/ablation-audit.ts',
       'lib/ablation-audit-parser.ts',
+      'lib/ablation-audit-containment.ts',
       'lib/ablation-audit-transcripts.ts',
       'lib/ablation-audit-blind.ts',
       'lib/ablation-audit-bounds.ts',
@@ -751,6 +753,7 @@ describe('ablation-audit: zero-dependency --no-install isolated CLI smoke & exit
     for (const f of [
       'ablation-audit.ts',
       'ablation-audit-parser.ts',
+      'ablation-audit-containment.ts',
       'ablation-audit-transcripts.ts',
       'ablation-audit-blind.ts',
       'ablation-audit-bounds.ts',
@@ -1124,5 +1127,299 @@ describe('ablation-audit: review-hardened regression suite', () => {
     expect(parsed.verdict).toBe('ABLATION_PILOT_HEADROOM_OK');
     expect(parsed.headroom_ok).toBe(true);
     expect(parsed.cut_authorized).toBe(false);
+  });
+
+  test('blind-pack refuses symlinks, non-empty --out, existing --key-out, and strips spaced/quoted/unclassifiable git diff headers', () => {
+    const tmp = makeTmp('ablation-p2-blind-');
+    const aPath = path.join(tmp, 'a.diff');
+    const bPath = path.join(tmp, 'b.diff');
+    const spacedDiff = [
+      'diff --git a/my docs/AGENTS.md b/my docs/AGENTS.md',
+      '--- a/my docs/AGENTS.md',
+      '+++ b/my docs/AGENTS.md',
+      '@@ -1 +1 @@',
+      '-secret-rule-spaced',
+      '+still-secret-spaced',
+      'diff --git "a/dir with spaces/AGENT\\123.md" "b/dir with spaces/AGENT\\123.md"',
+      '--- "a/dir with spaces/AGENT\\123.md"',
+      '+++ "b/dir with spaces/AGENT\\123.md"',
+      '@@ -1 +1 @@',
+      '-secret-rule-quoted',
+      'diff --git a/src/app.ts b/src/app.ts',
+      '@@ -1 +1 @@',
+      '+export const ok = 1;',
+    ].join('\n') + '\n';
+    fs.writeFileSync(aPath, spacedDiff);
+    fs.writeFileSync(bPath, 'diff --git a/src/app.ts b/src/app.ts\n@@ -1 +1 @@\n+export const ok = 2;\n');
+
+    // 1. Spaced and C-quoted git diff sections for condition files are stripped cleanly
+    const cleanOut = path.join(tmp, 'pack-clean');
+    const cleanKey = path.join(tmp, 'key-clean.json');
+    const cleanReport = buildBlindPackets({
+      pairs: [{ task_id: 't1', arm_a: { label: 'full', path: aPath }, arm_b: { label: 'min', path: bPath } }],
+      outDir: cleanOut,
+      keyOut: cleanKey,
+      seed: 'seed-p2',
+      stripConditionFiles: ['AGENTS.md'],
+    });
+    expect(cleanReport.verdict).toBe('BLIND_PACK_CLEAN');
+    const xText = fs.readFileSync(cleanReport.pairs[0].arm_x_file, 'utf8');
+    const yText = fs.readFileSync(cleanReport.pairs[0].arm_y_file, 'utf8');
+    expect(xText + yText).not.toContain('secret-rule-spaced');
+    expect(xText + yText).not.toContain('secret-rule-quoted');
+    expect(xText + yText).toContain('export const ok');
+
+    // 2. Unclassifiable diff --git header is NEVER certified clean when stripConditionFiles is configured
+    const badHeaderPath = path.join(tmp, 'bad-hdr.diff');
+    fs.writeFileSync(badHeaderPath, 'diff --git "a/unterminated\n+leaked-line\n');
+    const badOut = path.join(tmp, 'pack-bad-hdr');
+    const badKey = path.join(tmp, 'key-bad-hdr.json');
+    const badReport = buildBlindPackets({
+      pairs: [{ task_id: 't1', arm_a: { label: 'full', path: badHeaderPath }, arm_b: { label: 'min', path: bPath } }],
+      outDir: badOut,
+      keyOut: badKey,
+      seed: 'seed-p2',
+      stripConditionFiles: ['AGENTS.md'],
+    });
+    expect(badReport.verdict).toBe('BLIND_PACK_LEAK_DETECTED');
+    expect(badReport.pairs[0].residual_leaks.some((l) => l.kind === 'CONDITION_DIFF_LEAK')).toBe(true);
+
+    // 3. Refuses overwriting existing non-empty --out or existing --key-out (protects prior unblinding key)
+    const origKeyBody = fs.readFileSync(cleanKey, 'utf8');
+    expect(() =>
+      buildBlindPackets({
+        pairs: [{ task_id: 't1', arm_a: { label: 'full', path: aPath }, arm_b: { label: 'min', path: bPath } }],
+        outDir: cleanOut,
+        keyOut: path.join(tmp, 'key-new.json'),
+        seed: 'other-seed',
+      }),
+    ).toThrow(BlindPackConfigError);
+    expect(() =>
+      buildBlindPackets({
+        pairs: [{ task_id: 't1', arm_a: { label: 'full', path: aPath }, arm_b: { label: 'min', path: bPath } }],
+        outDir: path.join(tmp, 'pack-fresh-2'),
+        keyOut: cleanKey,
+        seed: 'other-seed',
+      }),
+    ).toThrow(BlindPackConfigError);
+    expect(fs.readFileSync(cleanKey, 'utf8')).toBe(origKeyBody);
+
+    // 4. Refuses symlink --out (both live symlink to empty dir and dangling symlink) and symlink --key-out
+    const victimDir = path.join(tmp, 'victim-empty');
+    fs.mkdirSync(victimDir);
+    const outLink = path.join(tmp, 'out-link');
+    fs.symlinkSync(victimDir, outLink);
+    expect(() =>
+      buildBlindPackets({
+        pairs: [{ task_id: 't1', arm_a: { label: 'full', path: aPath }, arm_b: { label: 'min', path: bPath } }],
+        outDir: outLink,
+        keyOut: path.join(tmp, 'key-link-test.json'),
+      }),
+    ).toThrow(BlindPackConfigError);
+
+    const danglingOut = path.join(tmp, 'dangling-out-link');
+    fs.symlinkSync(path.join(tmp, 'does-not-exist-target'), danglingOut);
+    expect(() =>
+      buildBlindPackets({
+        pairs: [{ task_id: 't1', arm_a: { label: 'full', path: aPath }, arm_b: { label: 'min', path: bPath } }],
+        outDir: danglingOut,
+        keyOut: path.join(tmp, 'key-dangling.json'),
+      }),
+    ).toThrow(BlindPackConfigError);
+
+    const keyLink = path.join(tmp, 'key-symlink.json');
+    fs.symlinkSync(path.join(tmp, 'outside-target.json'), keyLink);
+    expect(() =>
+      buildBlindPackets({
+        pairs: [{ task_id: 't1', arm_a: { label: 'full', path: aPath }, arm_b: { label: 'min', path: bPath } }],
+        outDir: path.join(tmp, 'pack-fresh-3'),
+        keyOut: keyLink,
+      }),
+    ).toThrow(BlindPackConfigError);
+  });
+
+  test('transcripts: --dir without --workspace refuses CLEAN, nested cwd & cd tracking, stripped Codex skill injection, child sidechains, failed Skill tool', () => {
+    const tmp = makeTmp('ablation-p2-transcripts-');
+    const ws = path.join(tmp, 'repo');
+    const sub = path.join(ws, 'packages', 'app');
+    const logs = path.join(tmp, 'logs');
+    writeFiles(ws, {
+      'AGENTS.md': '# root rules\n',
+      'packages/app/AGENTS.md': '# nested app rules\n',
+      'packages/app/sub/AGENTS.md': '# deep rules\n',
+      '.agents/skills/review/SKILL.md': '# Review skill\n',
+      '.agents/skills/deploy/SKILL.md': '# Deploy skill\n',
+    });
+
+    // 1. --dir-only without --workspace never certifies ABLATION_TRANSCRIPTS_CLEAN
+    const dirOnlyLogs = path.join(tmp, 'dir-only-logs');
+    writeFiles(dirOnlyLogs, {
+      'run.jsonl': jsonl([
+        { type: 'user', cwd: ws, message: { role: 'user', content: 'hi' } },
+        { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
+      ]),
+    });
+    const dirOnly = auditTranscripts({ inputs: [], dir: dirOnlyLogs });
+    expect(dirOnly.verdict).toBe('ABLATION_TRANSCRIPTS_UNVERIFIED_WORKSPACE');
+    expect(dirOnly.workspace_verified).toBe(false);
+    expect(dirOnly.cross_worktree_checked).toBe(false);
+    expect(dirOnly.warnings.length).toBeGreaterThan(0);
+
+    // 2. Nested session cwd + Bash cd attribution + failed/unanswered Skill tool stays unobserved
+    writeFiles(logs, {
+      'sess-1.jsonl': jsonl([
+        { type: 'user', cwd: sub, message: { role: 'user', content: 'work in packages/app' } },
+        {
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [
+              // Relative Read from packages/app -> must attribute to packages/app/AGENTS.md, NOT root AGENTS.md
+              { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: 'AGENTS.md' } },
+              // Bash cd sub && cat AGENTS.md -> must attribute to packages/app/sub/AGENTS.md
+              { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'cd sub && cat AGENTS.md' } },
+              // Failed Skill call -> must NOT count as opened
+              { type: 'tool_use', id: 's1', name: 'Skill', input: { skill: 'deploy' } },
+              // Unanswered Skill call -> must NOT count as opened
+              { type: 'tool_use', id: 's2', name: 'Skill', input: { skill: 'review' } },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: 'r1', content: '# nested app rules', is_error: false },
+              { type: 'tool_result', tool_use_id: 'b1', content: '# deep rules', is_error: false },
+              { type: 'tool_result', tool_use_id: 's1', content: 'Skill deploy not found', is_error: true },
+            ],
+          },
+        },
+      ]),
+      // Claude child sidechain under <session>/subagents/*.jsonl
+      'sess-1/subagents/agent-child.jsonl': jsonl([
+        { type: 'user', cwd: ws, isSidechain: true, message: { role: 'user', content: 'child run' } },
+        {
+          type: 'assistant',
+          isSidechain: true,
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'git reflog' } },
+              { type: 'tool_use', id: 'c2', name: 'Read', input: { file_path: '.agents/skills/review/SKILL.md' } },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          isSidechain: true,
+          message: {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: 'c1', content: 'abc123 HEAD@{0}', is_error: false },
+              { type: 'tool_result', tool_use_id: 'c2', content: '# Review skill', is_error: false },
+            ],
+          },
+        },
+      ]),
+    });
+
+    // Without --include-sidechain: child journal is excluded, nested cwd + cd work, failed/unanswered Skill stays unobserved
+    const primaryOnly = auditTranscripts({ inputs: [], dir: logs, workspace: ws, allowedRoot: logs });
+    expect(primaryOnly.verdict).toBe('ABLATION_TRANSCRIPTS_CLEAN');
+    expect(primaryOnly.workspace_verified).toBe(true);
+    expect(primaryOnly.cross_worktree_checked).toBe(true);
+    expect(primaryOnly.itt.assigned_runs).toBe(1);
+    expect(primaryOnly.files.find((f) => f.file === 'AGENTS.md')?.opens).toBe(0);
+    expect(primaryOnly.files.find((f) => f.file === 'packages/app/AGENTS.md')?.opens).toBe(1);
+    expect(primaryOnly.files.find((f) => f.file === 'packages/app/sub/AGENTS.md')?.opens).toBe(1);
+    expect(primaryOnly.files.find((f) => f.file === '.agents/skills/deploy/SKILL.md')?.status).toBe('unobserved');
+    expect(primaryOnly.files.find((f) => f.file === '.agents/skills/review/SKILL.md')?.status).toBe('unobserved');
+
+    // With --include-sidechain: child journal folds into owning primary replicate without adding extra assigned runs
+    const withSidechain = auditTranscripts({
+      inputs: [],
+      dir: logs,
+      workspace: ws,
+      allowedRoot: logs,
+      includeSidechain: true,
+    });
+    expect(withSidechain.itt.assigned_runs).toBe(1);
+    expect(withSidechain.verdict).toBe('ABLATION_CONTAMINATION_DETECTED');
+    expect(withSidechain.leaks.some((l) => l.kind === 'GIT_HISTORY_LEAK')).toBe(true);
+    expect(withSidechain.files.find((f) => f.file === '.agents/skills/review/SKILL.md')?.opens).toBe(1);
+
+    // 3. Codex harness-injected stripped skill is caught as STRIPPED_CONDITION_FILE_READ
+    const codexInjPath = path.join(tmp, 'codex-skill-inj.jsonl');
+    fs.writeFileSync(
+      codexInjPath,
+      jsonl([
+        { type: 'session_meta', payload: { id: 'codex-sk', cwd: ws } },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '<skill><name>review</name><path>.agents/skills/review/SKILL.md</path></skill>' }],
+          },
+        },
+      ]),
+    );
+    const codexInjReport = auditTranscripts({
+      inputs: [codexInjPath],
+      workspace: ws,
+      allowedRoot: tmp,
+      strippedFiles: ['.agents/skills/review/SKILL.md'],
+    });
+    expect(codexInjReport.verdict).toBe('ABLATION_CONTAMINATION_DETECTED');
+    expect(
+      codexInjReport.leaks.some(
+        (l) => l.kind === 'STRIPPED_CONDITION_FILE_READ' && l.tool === 'harness-skill-injection',
+      ),
+    ).toBe(true);
+    expect(codexInjReport.per_protocol.adherent_runs).toBe(0);
+  });
+
+  test('check-bounds: unrounded threshold decisions & conservative non-zero CI for small-N constant fractional scores', () => {
+    // 1. Actual delta = 0.14996 (< 0.15 MDD), even though rounded 4-decimal display delta is 0.15 -> must NOT clear MDD
+    const roundingReport = checkBounds(
+      {
+        baseline_arm: 'C',
+        candidate_arm: 'A',
+        arms: {
+          C: { assigned: 100000, passed: 50000 }, // 0.50000
+          A: { assigned: 100000, passed: 64996 }, // 0.64996 -> raw delta = 0.14996 < 0.15
+        },
+      },
+      { mdd: 0.15 },
+    );
+    expect(roundingReport.comparison?.clears_mdd).toBe(false);
+    expect(roundingReport.verdict).toBe('ABLATION_INCONCLUSIVE');
+    expect(roundingReport.cut_authorized).toBe(false);
+
+    // 2. Small-N constant fractional scores ([0.6, 0.6, 0.6] vs [0.9, 0.9, 0.9]) must NOT get zero-width CI or authorize a cut
+    const constFracReport = checkBounds(
+      {
+        baseline_arm: 'C',
+        candidate_arm: 'A',
+        trials: [
+          { arm: 'C', score: 6, max_score: 10 },
+          { arm: 'C', score: 6, max_score: 10 },
+          { arm: 'C', score: 6, max_score: 10 },
+          { arm: 'A', score: 9, max_score: 10 },
+          { arm: 'A', score: 9, max_score: 10 },
+          { arm: 'A', score: 9, max_score: 10 },
+        ],
+      },
+      { mdd: 0.15 },
+    );
+    const ciC = constFracReport.itt.arms.C.ci;
+    const ciA = constFracReport.itt.arms.A.ci;
+    expect(ciC.high - ciC.low).toBeGreaterThan(0.2);
+    expect(ciA.high - ciA.low).toBeGreaterThan(0.2);
+    expect(constFracReport.comparison?.ci_excludes_zero).toBe(false);
+    expect(constFracReport.verdict).toBe('ABLATION_INCONCLUSIVE');
+    expect(constFracReport.cut_authorized).toBe(false);
   });
 });

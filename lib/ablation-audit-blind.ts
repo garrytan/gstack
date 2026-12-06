@@ -176,11 +176,96 @@ export function computeVerbosityTelemetry(
   };
 }
 
+function unescapeGitQuotedPath(raw: string): string {
+  const inner = raw.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === '\\' && i + 1 < inner.length) {
+      const next = inner[i + 1];
+      if (/[0-7]/.test(next)) {
+        const oct = inner.slice(i + 1, i + 4).match(/^[0-7]{1,3}/)?.[0] ?? next;
+        bytes.push(parseInt(oct, 8) & 0xff);
+        i += oct.length;
+        continue;
+      }
+      const map: Record<string, number> = { n: 0x0a, t: 0x09, r: 0x0d, '"': 0x22, '\\': 0x5c, a: 0x07, b: 0x08, f: 0x0c, v: 0x0b };
+      if (map[next] !== undefined) {
+        bytes.push(map[next]);
+      } else {
+        for (const b of Buffer.from(next, 'utf8')) bytes.push(b);
+      }
+      i++;
+      continue;
+    }
+    for (const b of Buffer.from(inner[i], 'utf8')) bytes.push(b);
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function readGitQuotedToken(s: string, startIdx: number): { value: string; nextIdx: number } | null {
+  let i = startIdx + 1;
+  while (i < s.length) {
+    if (s[i] === '\\' && i + 1 < s.length) { i += 2; continue; }
+    if (s[i] === '"') return { value: unescapeGitQuotedPath(s.slice(startIdx, i + 1)), nextIdx: i + 1 };
+    i++;
+  }
+  return null;
+}
+
+function parseGitDiffHeaderPaths(line: string): [string, string] | null {
+  if (!line.startsWith('diff --git ')) return null;
+  const rest = line.slice('diff --git '.length).trim();
+  if (!rest) return null;
+
+  // Case 1: first path is C-quoted ("a/...") followed by quoted or unquoted b/...
+  if (rest.startsWith('"')) {
+    const q1 = readGitQuotedToken(rest, 0);
+    if (!q1 || !q1.value.startsWith('a/') || rest[q1.nextIdx] !== ' ') return null;
+    const rem = rest.slice(q1.nextIdx + 1).trimStart();
+    if (rem.startsWith('"')) {
+      const q2 = readGitQuotedToken(rem, 0);
+      if (!q2 || q2.nextIdx !== rem.length || !q2.value.startsWith('b/')) return null;
+      return [q1.value.slice(2), q2.value.slice(2)];
+    }
+    if (!rem.startsWith('b/')) return null;
+    return [q1.value.slice(2), rem.slice(2)];
+  }
+
+  // Case 2: first path is unquoted a/..., second path is quoted "b/..."
+  const quotedSecond = rest.indexOf(' "b/');
+  if (rest.startsWith('a/') && quotedSecond > 0) {
+    const first = rest.slice(0, quotedSecond);
+    const q2 = readGitQuotedToken(rest, quotedSecond + 1);
+    if (q2 && q2.nextIdx === rest.length && q2.value.startsWith('b/')) {
+      return [first.slice(2), q2.value.slice(2)];
+    }
+  }
+
+  // Case 3: both paths unquoted (a/... b/...) — prefer exact symmetric midpoint for spaces or nested " b/"
+  if (rest.startsWith('a/')) {
+    if (rest.length % 2 === 1) {
+      const mid = (rest.length - 1) / 2;
+      if (rest[mid] === ' ' && rest.slice(mid + 1, mid + 3) === 'b/') {
+        const p1 = rest.slice(2, mid);
+        const p2 = rest.slice(mid + 3);
+        if (p1 === p2) return [p1, p2];
+      }
+    }
+    const sep = rest.indexOf(' b/');
+    if (sep > 0) {
+      const first = rest.slice(0, sep);
+      const second = rest.slice(sep + 1);
+      if (first.startsWith('a/') && second.startsWith('b/')) return [first.slice(2), second.slice(2)];
+    }
+  }
+  return null;
+}
+
 function stripConditionDiffSections(text: string, conditionFiles: string[]): { text: string; removed: number } {
   if (conditionFiles.length === 0) return { text, removed: 0 };
   const normTargets = conditionFiles.map((f) => normalizePosix(f).toLowerCase());
   const matchesTarget = (p: string): boolean => {
-    const clean = normalizePosix(p).replace(/^[ab]\//, '').toLowerCase();
+    const clean = normalizePosix(p).toLowerCase();
     return normTargets.some((t) => clean === t || clean.endsWith('/' + t));
   };
 
@@ -190,9 +275,9 @@ function stripConditionDiffSections(text: string, conditionFiles: string[]): { t
   let removed = 0;
 
   for (const line of lines) {
-    const header = /^diff --git\s+a\/(\S+)\s+b\/(\S+)/.exec(line);
-    if (header) {
-      if (matchesTarget(header[1]) || matchesTarget(header[2])) {
+    if (line.startsWith('diff --git ')) {
+      const parsed = parseGitDiffHeaderPaths(line);
+      if (parsed && (matchesTarget(parsed[0]) || matchesTarget(parsed[1]))) {
         skipping = true;
         removed++;
         continue;
@@ -355,12 +440,16 @@ export function scanBlindPacketLeaks(
         hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'LABEL_LEAK', line: ln, snippet: `unredacted token "${tok}"` });
       }
     }
-    const diffHdr = /^diff --git\s+a\/(\S+)\s+b\/(\S+)/.exec(line);
-    if (diffHdr && normCondFiles.length > 0) {
-      const a = normalizePosix(diffHdr[1]).toLowerCase();
-      const b = normalizePosix(diffHdr[2]).toLowerCase();
-      if (normCondFiles.some((f) => a === f || b === f || a.endsWith('/' + f) || b.endsWith('/' + f))) {
-        hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'CONDITION_DIFF_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
+    if (line.startsWith('diff --git ') && normCondFiles.length > 0) {
+      const parsedHdr = parseGitDiffHeaderPaths(line);
+      if (!parsedHdr) {
+        hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'CONDITION_DIFF_LEAK', line: ln, snippet: `unclassifiable diff header: ${line.trim().slice(0, 90)}` });
+      } else {
+        const a = normalizePosix(parsedHdr[0]).toLowerCase();
+        const b = normalizePosix(parsedHdr[1]).toLowerCase();
+        if (normCondFiles.some((f) => a === f || b === f || a.endsWith('/' + f) || b.endsWith('/' + f))) {
+          hits.push({ task_id: taskId, blind_arm: blindArm, kind: 'CONDITION_DIFF_LEAK', line: ln, snippet: line.trim().slice(0, 120) });
+        }
       }
     }
   });
@@ -486,16 +575,54 @@ function stageBlindPair(
   };
 }
 
-function writeAtomic(filePath: string, content: string): void {
-  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-  fs.writeFileSync(tmp, content, 'utf8');
-  fs.renameSync(tmp, filePath);
+function assertNotSymlinkLeaf(rawTarget: string, label: string): void {
+  const abs = path.resolve(rawTarget);
+  try {
+    const lst = fs.lstatSync(abs);
+    if (lst.isSymbolicLink()) {
+      throw new BlindPackConfigError(`${label} "${rawTarget}" is a symbolic link; pass a fresh non-linked destination.`);
+    }
+  } catch (err) {
+    if (err instanceof BlindPackConfigError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
+
+function assertFreshDestinations(outDirResolved: string, keyOutResolved: string): boolean {
+  let removeEmptyOutDir = false;
+  try {
+    const lst = fs.lstatSync(outDirResolved);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      throw new BlindPackConfigError(`Output path "${outDirResolved}" already exists and is not a fresh directory.`);
+    }
+    if (fs.readdirSync(outDirResolved).length > 0) {
+      throw new BlindPackConfigError(
+        `Output directory "${outDirResolved}" is non-empty; pass a fresh --out directory to avoid mixing blind generations.`,
+      );
+    }
+    removeEmptyOutDir = true;
+  } catch (err) {
+    if (err instanceof BlindPackConfigError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  try {
+    fs.lstatSync(keyOutResolved);
+    throw new BlindPackConfigError(
+      `Unblind key path "${keyOutResolved}" already exists; pass a fresh --key-out path to protect prior generations.`,
+    );
+  } catch (err) {
+    if (err instanceof BlindPackConfigError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  return removeEmptyOutDir;
 }
 
 export function buildBlindPackets(opts: BlindPackOptions): BlindPackReport {
   if (opts.pairs.length === 0) {
     throw new BlindPackConfigError('At least one A/B pair is required for blind-pack.');
   }
+  assertNotSymlinkLeaf(opts.outDir, 'Output path');
+  if (opts.keyOut) assertNotSymlinkLeaf(opts.keyOut, 'Unblind key path');
   const outDirResolved = resolveForContainment(opts.outDir);
   const defaultKeyPath = path.join(path.dirname(outDirResolved), `${path.basename(outDirResolved)}.unblind-key.json`);
   const keyOutResolved = resolveForContainment(opts.keyOut ?? defaultKeyPath);
@@ -506,6 +633,7 @@ export function buildBlindPackets(opts: BlindPackOptions): BlindPackReport {
     );
   }
 
+  const removeEmptyOutDir = assertFreshDestinations(outDirResolved, keyOutResolved);
   const seed = opts.seed && opts.seed.trim() ? opts.seed.trim() : crypto.randomBytes(16).toString('hex');
   const warnRatio = opts.verbosityWarnRatio ?? DEFAULT_VERBOSITY_WARN_RATIO;
   const seenSlugs = new Set<string>();
@@ -513,23 +641,38 @@ export function buildBlindPackets(opts: BlindPackOptions): BlindPackReport {
     stageBlindPair(pair, idx, outDirResolved, seed, warnRatio, opts, seenSlugs),
   );
 
-  fs.mkdirSync(outDirResolved, { recursive: true });
+  // Stage the full immutable generation in a fresh sibling directory using exclusive writes (wx)
+  // so existing links can never be followed and key + packets publish together atomically.
+  const outParent = path.dirname(outDirResolved);
+  fs.mkdirSync(outParent, { recursive: true });
   fs.mkdirSync(path.dirname(keyOutResolved), { recursive: true });
-  for (const s of staged) {
-    fs.mkdirSync(s.write.taskDir, { recursive: true });
-    fs.writeFileSync(s.write.armXFile, s.write.armXText, 'utf8');
-    fs.writeFileSync(s.write.armYFile, s.write.armYText, 'utf8');
+  const stageDir = fs.mkdtempSync(path.join(outParent, '.blind-pack-stage-'));
+  let keyWritten = false;
+  try {
+    for (const s of staged) {
+      const relTaskDir = path.relative(outDirResolved, s.write.taskDir);
+      const stagedTaskDir = path.join(stageDir, relTaskDir);
+      fs.mkdirSync(stagedTaskDir, { recursive: true });
+      fs.writeFileSync(path.join(stagedTaskDir, path.basename(s.write.armXFile)), s.write.armXText, { encoding: 'utf8', flag: 'wx' });
+      fs.writeFileSync(path.join(stagedTaskDir, path.basename(s.write.armYFile)), s.write.armYText, { encoding: 'utf8', flag: 'wx' });
+    }
+    fs.writeFileSync(path.join(stageDir, 'blind-manifest.jsonl'), staged.map((s) => s.manifestLine).join('\n') + '\n', { encoding: 'utf8', flag: 'wx' });
+    const keyFile: UnblindKeyFile = {
+      version: 1,
+      seed,
+      out_dir: outDirResolved,
+      pairs: staged.map((s) => s.keyEntry),
+    };
+    fs.writeFileSync(keyOutResolved, JSON.stringify(keyFile, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    keyWritten = true;
+    if (removeEmptyOutDir) fs.rmdirSync(outDirResolved);
+    fs.renameSync(stageDir, outDirResolved);
+  } catch (err) {
+    if (keyWritten) fs.rmSync(keyOutResolved, { force: true });
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    throw err;
   }
-
   const manifestPath = path.join(outDirResolved, 'blind-manifest.jsonl');
-  writeAtomic(manifestPath, staged.map((s) => s.manifestLine).join('\n') + '\n');
-  const keyFile: UnblindKeyFile = {
-    version: 1,
-    seed,
-    out_dir: outDirResolved,
-    pairs: staged.map((s) => s.keyEntry),
-  };
-  writeAtomic(keyOutResolved, JSON.stringify(keyFile, null, 2) + '\n');
 
   const pairResults = staged.map((s) => s.result);
   const totalLeaks = pairResults.reduce((sum, p) => sum + p.residual_leaks.length, 0);

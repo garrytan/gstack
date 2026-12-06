@@ -361,6 +361,8 @@ export function formatTranscriptAuditText(report: TranscriptAuditReport): string
   lines.push(`VERDICT: ${report.verdict}`);
   lines.push(`Allowed root: ${report.allowed_root}`);
   if (report.workspace) lines.push(`Workspace: ${report.workspace}`);
+  lines.push(`Containment: workspace_verified=${report.workspace_verified ? 'yes' : 'no'} cross_worktree_checked=${report.cross_worktree_checked ? 'yes' : 'no'}`);
+  for (const w of report.warnings) lines.push(`Warning: ${w}`);
   lines.push('');
   lines.push('Intention-to-Treat (ITT) Summary:');
   lines.push(
