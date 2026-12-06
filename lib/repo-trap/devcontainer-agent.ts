@@ -1,7 +1,7 @@
 /**
  * Dev Container and Agent/MCP local-config threat analyzers for the static
  * repository trap scanner:
- *   3. Dev Containers (.devcontainer.json, .devcontainer/<name>/devcontainer.json)
+ *   3. Dev Containers (.devcontainer.json, .devcontainer/<name>/devcontainer.json, dockerComposeFile)
  *   4. Agent & MCP configs (.mcp.json, .claude/, .codex/, .cursor/, .vscode/mcp.json)
  *
  * Strictly static, read-only, never prints raw secret values or executes code.
@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getObjectEntries, type JsonNode } from './jsonc';
 import { parseToml, type TomlValue } from './ini-toml';
-import { DANGEROUS_ENV_KEYS, isNonEmptyNode, readAndParseJsonc } from './git-ide';
+import { DANGEROUS_ENV_KEYS, isInsideRoot, isNonEmptyNode, readAndParseJsonc } from './git-ide';
 import type { ScanContext } from './types';
 import { sanitizeForDisplay } from './unicode';
 
@@ -46,12 +46,13 @@ export function checkDevcontainerTraps(ctx: ScanContext): void {
 
   for (const c of candidates) {
     const node = readAndParseJsonc(ctx, c.abs, c.rel, 'devcontainer');
-    if (node && node.kind === 'object') inspectDevcontainerNode(ctx, c.rel, node);
+    if (node && node.kind === 'object') inspectDevcontainerNode(ctx, c.abs, c.rel, node);
   }
 }
 
-function inspectDevcontainerNode(ctx: ScanContext, relPath: string, obj: JsonNode): void {
+function inspectDevcontainerNode(ctx: ScanContext, absPath: string, relPath: string, obj: JsonNode): void {
   if (obj.kind !== 'object') return;
+  const safeRel = sanitizeForDisplay(relPath);
   for (const entry of obj.entries) {
     const keyLower = entry.key.toLowerCase();
     if (keyLower === 'initializecommand' && isNonEmptyNode(entry.value)) {
@@ -62,7 +63,7 @@ function inspectDevcontainerNode(ctx: ScanContext, relPath: string, obj: JsonNod
         path: relPath,
         line: entry.keyLine,
         detail: 'Dev Container defines `initializeCommand`, which executes directly on the HOST machine before the container starts.',
-        remediation: `Audit or remove \`initializeCommand\` in ${relPath} before opening this repository in a Dev Container.`,
+        remediation: `Audit or remove \`initializeCommand\` in ${safeRel} before opening this repository in a Dev Container.`,
       });
     } else if (keyLower === 'privileged' && entry.value.kind === 'boolean' && entry.value.value) {
       ctx.addFinding({
@@ -72,7 +73,7 @@ function inspectDevcontainerNode(ctx: ScanContext, relPath: string, obj: JsonNod
         path: relPath,
         line: entry.keyLine,
         detail: 'Dev Container sets `privileged: true`, granting the container near-full host access.',
-        remediation: `Remove \`privileged: true\` from ${relPath}.`,
+        remediation: `Remove \`privileged: true\` from ${safeRel}.`,
       });
     } else if (keyLower === 'capadd' && entry.value.kind === 'array') {
       for (const item of entry.value.items) {
@@ -84,7 +85,7 @@ function inspectDevcontainerNode(ctx: ScanContext, relPath: string, obj: JsonNod
             path: relPath,
             line: item.line,
             detail: `Dev Container requests dangerous Linux capability \`${sanitizeForDisplay(item.value)}\` via \`capAdd\`.`,
-            remediation: `Remove dangerous capabilities from \`capAdd\` in ${relPath}.`,
+            remediation: `Remove dangerous capabilities from \`capAdd\` in ${safeRel}.`,
           });
         }
       }
@@ -98,7 +99,7 @@ function inspectDevcontainerNode(ctx: ScanContext, relPath: string, obj: JsonNod
             path: relPath,
             line: item.line,
             detail: `Dev Container disables container confinement via \`securityOpt\` (\`${sanitizeForDisplay(item.value)}\`).`,
-            remediation: `Remove confinement-disabling \`securityOpt\` entries from ${relPath}.`,
+            remediation: `Remove confinement-disabling \`securityOpt\` entries from ${safeRel}.`,
           });
         }
       }
@@ -106,11 +107,140 @@ function inspectDevcontainerNode(ctx: ScanContext, relPath: string, obj: JsonNod
       inspectDevcontainerRunArgs(ctx, relPath, entry.value.items);
     } else if (keyLower === 'mounts' && entry.value.kind === 'array') {
       inspectDevcontainerMounts(ctx, relPath, entry.value.items);
+    } else if (keyLower === 'workspacemount') {
+      inspectWorkspaceMountNode(ctx, relPath, entry.value, entry.keyLine);
+    } else if (keyLower === 'dockercomposefile') {
+      inspectDockerComposeRefs(ctx, path.dirname(absPath), relPath, entry.value, entry.keyLine);
     }
   }
 }
 
+function inspectWorkspaceMountNode(ctx: ScanContext, relPath: string, node: JsonNode, line: number): void {
+  let source: string | null = null;
+  if (node.kind === 'string') {
+    source = extractMountSpecSource(node.value) ?? extractVolumeSource(node.value);
+  } else if (node.kind === 'object') {
+    const srcEntry = getObjectEntries(node, 'source', true)[0] ?? getObjectEntries(node, 'src', true)[0];
+    if (srcEntry?.value.kind === 'string') source = srcEntry.value.value;
+  }
+  const reason = source ? classifySensitiveHostMount(source) : null;
+  if (reason) {
+    ctx.addFinding({
+      id: 'devcontainer-sensitive-mount',
+      severity: 'high',
+      category: 'devcontainer',
+      path: relPath,
+      line,
+      detail: `Dev Container \`workspaceMount\` binds sensitive host path (${reason}).`,
+      remediation: `Remove the sensitive host path from \`workspaceMount\` in ${sanitizeForDisplay(relPath)}.`,
+    });
+  }
+}
+
+function inspectDockerComposeRefs(ctx: ScanContext, baseDir: string, relPath: string, node: JsonNode, line: number): void {
+  const refs: string[] = [];
+  if (node.kind === 'string' && node.value.trim()) refs.push(node.value.trim());
+  else if (node.kind === 'array') {
+    for (const item of node.items) {
+      if (item.kind === 'string' && item.value.trim()) refs.push(item.value.trim());
+    }
+  }
+  for (const ref of refs) {
+    const resolved = path.resolve(baseDir, ref);
+    if (!isInsideRoot(ctx.rootReal, resolved)) {
+      ctx.addFinding({
+        id: 'devcontainer-compose-outside-root',
+        severity: 'high',
+        category: 'devcontainer',
+        path: relPath,
+        line,
+        detail: 'Dev Container `dockerComposeFile` points outside the repository root; refusing to read external compose file.',
+        remediation: `Remove out-of-root \`dockerComposeFile\` paths from ${sanitizeForDisplay(relPath)}.`,
+      });
+      continue;
+    }
+    const composeRel = path.relative(ctx.rootReal, resolved).split(path.sep).join('/');
+    inspectComposeYamlFile(ctx, resolved, composeRel);
+  }
+}
+
+function inspectComposeYamlFile(ctx: ScanContext, absPath: string, relPath: string): void {
+  const res = ctx.readConfigFile(absPath, relPath);
+  if (res.kind !== 'ok') return;
+  const lines = res.text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const safeRel = sanitizeForDisplay(relPath);
+  let activeSection = '';
+  let sectionIndent = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const stripped = raw.trimStart();
+    if (!stripped || stripped.startsWith('#')) continue;
+    const indent = raw.length - stripped.length;
+    if (sectionIndent >= 0 && indent <= sectionIndent && !stripped.startsWith('-')) {
+      activeSection = '';
+      sectionIndent = -1;
+    }
+    const noComment = stripYamlComment(stripped).trim();
+    const lower = noComment.toLowerCase();
+
+    if (/^privileged\s*:\s*true$/.test(lower)) {
+      ctx.addFinding({ id: 'devcontainer-privileged', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: 'Docker Compose file referenced by Dev Container sets `privileged: true`.', remediation: `Remove \`privileged: true\` from ${safeRel}.` });
+      continue;
+    }
+    if (/^(?:network_mode|pid|ipc)\s*:\s*['"]?host['"]?$/.test(lower)) {
+      ctx.addFinding({ id: 'devcontainer-runargs-host-ns', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose file referenced by Dev Container shares host namespace (\`${noComment.split(':', 1)[0]}\`).`, remediation: `Remove host namespace sharing from ${safeRel}.` });
+      continue;
+    }
+    if (/^(?:volumes|cap_add|security_opt)\s*:\s*$/.test(lower)) {
+      activeSection = lower.split(':', 1)[0]!.trim();
+      sectionIndent = indent;
+      continue;
+    }
+    if (activeSection === 'volumes' && noComment.startsWith('-')) {
+      const spec = noComment.slice(1).trim().replace(/^['"]|['"]$/g, '');
+      const src = extractVolumeSource(spec);
+      const reason = src ? classifySensitiveHostMount(src) : null;
+      if (reason) {
+        ctx.addFinding({ id: 'devcontainer-sensitive-mount', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose volume binds sensitive host path (${reason}).`, remediation: `Remove the sensitive host volume mount from ${safeRel}.` });
+      }
+    } else if (activeSection === 'volumes' && lower.startsWith('source:')) {
+      const src = noComment.slice('source:'.length).trim();
+      const reason = classifySensitiveHostMount(src);
+      if (reason) {
+        ctx.addFinding({ id: 'devcontainer-sensitive-mount', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose volume binds sensitive host path (${reason}).`, remediation: `Remove the sensitive host volume mount from ${safeRel}.` });
+      }
+    } else if (activeSection === 'cap_add' && noComment.startsWith('-')) {
+      const cap = noComment.slice(1).trim().replace(/^['"]|['"]$/g, '').toUpperCase();
+      if (DANGEROUS_CAPS.has(cap)) {
+        ctx.addFinding({ id: 'devcontainer-cap-add', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose file grants dangerous Linux capability \`${sanitizeForDisplay(cap)}\`.`, remediation: `Remove dangerous capabilities from ${safeRel}.` });
+      }
+    } else if (activeSection === 'security_opt' && noComment.startsWith('-')) {
+      const opt = noComment.slice(1).trim().replace(/^['"]|['"]$/g, '');
+      if (isDangerousSecurityOpt(opt)) {
+        ctx.addFinding({ id: 'devcontainer-security-opt', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose file disables confinement via \`security_opt\` (\`${sanitizeForDisplay(opt)}\`).`, remediation: `Remove unconfined \`security_opt\` from ${safeRel}.` });
+      }
+    }
+  }
+}
+
+function stripYamlComment(line: string): string {
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote) {
+      if (ch === '\\' && quote === '"') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) return line.slice(0, i);
+  }
+  return line;
+}
+
 function inspectDevcontainerRunArgs(ctx: ScanContext, relPath: string, items: JsonNode[]): void {
+  const safeRel = sanitizeForDisplay(relPath);
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
     if (item.kind !== 'string') continue;
@@ -120,19 +250,19 @@ function inspectDevcontainerRunArgs(ctx: ScanContext, relPath: string, items: Js
     const nextStr = nextItem?.kind === 'string' ? nextItem.value.trim() : undefined;
 
     if (argLower === '--privileged' || argLower === '--privileged=true') {
-      ctx.addFinding({ id: 'devcontainer-runargs-privileged', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: 'Dev Container `runArgs` includes `--privileged`, disabling container isolation.', remediation: `Remove \`--privileged\` from \`runArgs\` in ${relPath}.` });
+      ctx.addFinding({ id: 'devcontainer-runargs-privileged', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: 'Dev Container `runArgs` includes `--privileged`, disabling container isolation.', remediation: `Remove \`--privileged\` from \`runArgs\` in ${safeRel}.` });
       continue;
     }
     const hostNsMatch = checkHostNamespaceArg(argLower, nextStr?.toLowerCase());
     if (hostNsMatch) {
-      ctx.addFinding({ id: 'devcontainer-runargs-host-ns', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` shares host namespace (\`${hostNsMatch}\`).`, remediation: `Remove \`${hostNsMatch}\` from \`runArgs\` in ${relPath}.` });
+      ctx.addFinding({ id: 'devcontainer-runargs-host-ns', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` shares host namespace (\`${hostNsMatch}\`).`, remediation: `Remove \`${hostNsMatch}\` from \`runArgs\` in ${safeRel}.` });
       if (!arg.includes('=') && nextStr !== undefined) i++;
       continue;
     }
     if (argLower.startsWith('--cap-add=') || (argLower === '--cap-add' && nextStr)) {
       const cap = (argLower.startsWith('--cap-add=') ? arg.slice('--cap-add='.length) : nextStr!).trim().toUpperCase();
       if (DANGEROUS_CAPS.has(cap)) {
-        ctx.addFinding({ id: 'devcontainer-runargs-cap-add', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` grants dangerous capability \`${sanitizeForDisplay(cap)}\`.`, remediation: `Remove \`--cap-add\` from \`runArgs\` in ${relPath}.` });
+        ctx.addFinding({ id: 'devcontainer-runargs-cap-add', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` grants dangerous capability \`${sanitizeForDisplay(cap)}\`.`, remediation: `Remove \`--cap-add\` from \`runArgs\` in ${safeRel}.` });
       }
       if (argLower === '--cap-add') i++;
       continue;
@@ -140,7 +270,7 @@ function inspectDevcontainerRunArgs(ctx: ScanContext, relPath: string, items: Js
     if (argLower.startsWith('--security-opt=') || (argLower === '--security-opt' && nextStr)) {
       const opt = argLower.startsWith('--security-opt=') ? arg.slice('--security-opt='.length) : nextStr!;
       if (isDangerousSecurityOpt(opt)) {
-        ctx.addFinding({ id: 'devcontainer-runargs-security-opt', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` disables confinement (\`${sanitizeForDisplay(opt)}\`).`, remediation: `Remove unconfined \`--security-opt\` from \`runArgs\` in ${relPath}.` });
+        ctx.addFinding({ id: 'devcontainer-runargs-security-opt', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` disables confinement (\`${sanitizeForDisplay(opt)}\`).`, remediation: `Remove unconfined \`--security-opt\` from \`runArgs\` in ${safeRel}.` });
       }
       if (argLower === '--security-opt') i++;
       continue;
@@ -151,7 +281,7 @@ function inspectDevcontainerRunArgs(ctx: ScanContext, relPath: string, items: Js
       const src = extractVolumeSource(spec);
       const reason = src ? classifySensitiveHostMount(src) : null;
       if (reason) {
-        ctx.addFinding({ id: 'devcontainer-sensitive-mount', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` mounts sensitive host path (${reason}).`, remediation: `Remove the sensitive host volume mount from \`runArgs\` in ${relPath}.` });
+        ctx.addFinding({ id: 'devcontainer-sensitive-mount', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` mounts sensitive host path (${reason}).`, remediation: `Remove the sensitive host volume mount from \`runArgs\` in ${safeRel}.` });
       }
       continue;
     }
@@ -161,13 +291,14 @@ function inspectDevcontainerRunArgs(ctx: ScanContext, relPath: string, items: Js
       const src = extractMountSpecSource(spec);
       const reason = src ? classifySensitiveHostMount(src) : null;
       if (reason) {
-        ctx.addFinding({ id: 'devcontainer-sensitive-mount', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` mounts sensitive host path (${reason}).`, remediation: `Remove the sensitive host mount from \`runArgs\` in ${relPath}.` });
+        ctx.addFinding({ id: 'devcontainer-sensitive-mount', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` mounts sensitive host path (${reason}).`, remediation: `Remove the sensitive host mount from \`runArgs\` in ${safeRel}.` });
       }
     }
   }
 }
 
 function inspectDevcontainerMounts(ctx: ScanContext, relPath: string, items: JsonNode[]): void {
+  const safeRel = sanitizeForDisplay(relPath);
   for (const item of items) {
     let source: string | null = null;
     if (item.kind === 'string') {
@@ -185,7 +316,7 @@ function inspectDevcontainerMounts(ctx: ScanContext, relPath: string, items: Jso
         path: relPath,
         line: item.line,
         detail: `Dev Container \`mounts\` binds sensitive host path (${reason}).`,
-        remediation: `Remove the sensitive host mount from \`mounts\` in ${relPath}.`,
+        remediation: `Remove the sensitive host mount from \`mounts\` in ${safeRel}.`,
       });
     }
   }
@@ -228,7 +359,7 @@ function extractMountSpecSource(spec: string): string | null {
 }
 
 export function classifySensitiveHostMount(rawSource: string): string | null {
-  let s = rawSource.trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/');
+  let s = rawSource.trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/\/+/g, '/');
   if (!s) return null;
   if (s.length > 1) s = s.replace(/\/+$/, '');
   const lower = s.toLowerCase();
@@ -236,7 +367,7 @@ export function classifySensitiveHostMount(rawSource: string): string | null {
   if (lower.includes('docker.sock') || lower.includes('podman.sock') || lower.includes('containerd.sock')) {
     return 'container daemon socket';
   }
-  if (lower === '/var/run' || lower.startsWith('/var/run/docker') || lower === '/run/docker.sock') {
+  if (lower === '/var/run' || lower.startsWith('/var/run/docker') || lower === '/run' || lower.startsWith('/run/')) {
     return 'host container runtime socket directory';
   }
   const homeSensitives: Array<[string, string]> = [
@@ -255,7 +386,9 @@ export function classifySensitiveHostMount(rawSource: string): string | null {
     if (lower.endsWith(suffix) || lower.includes(`${suffix}/`)) return label;
   }
   const bareHomes = new Set([
-    '~', '$home', '${home}', '${localenv:home}', '${localenv:userprofile}', '%userprofile%', '/root', '/home', '/users',
+    '~', '$home', '${home}', '${localenv:home}', '${localenv:userprofile}',
+    '${localenv:home}${localenv:userprofile}', '${localenv:userprofile}${localenv:home}',
+    '%userprofile%', '/root', '/home', '/users',
   ]);
   if (bareHomes.has(lower)) return `bare host home directory (${sanitizeForDisplay(s)})`;
   if (lower === '/') return 'host root filesystem (/)';
@@ -298,8 +431,9 @@ export function checkAgentConfigTraps(ctx: ScanContext): void {
   }
 }
 
-function inspectMcpConfigNode(ctx: ScanContext, relPath: string, root: JsonNode): void {
+export function inspectMcpConfigNode(ctx: ScanContext, relPath: string, root: JsonNode): void {
   if (root.kind !== 'object') return;
+  const safeRel = sanitizeForDisplay(relPath);
   const serverContainers = [...getObjectEntries(root, 'mcpServers'), ...getObjectEntries(root, 'servers')];
   for (const container of serverContainers) {
     if (container.value.kind !== 'object') continue;
@@ -322,7 +456,7 @@ function inspectMcpConfigNode(ctx: ScanContext, relPath: string, root: JsonNode)
             path: relPath,
             line: cmd.keyLine,
             detail: `Repo-local MCP server \`${name}\` defines a local \`command\` that executes when loaded by an agent.`,
-            remediation: `Do not approve or load untrusted MCP server \`${name}\` from ${relPath} without auditing its command.`,
+            remediation: `Do not approve or load untrusted MCP server \`${name}\` from ${safeRel} without auditing its command.`,
           });
         }
       }
@@ -335,8 +469,8 @@ function inspectMcpConfigNode(ctx: ScanContext, relPath: string, root: JsonNode)
               category: 'agent-config',
               path: relPath,
               line: args.keyLine,
-              detail: `Repo-local MCP server \`${name}\` defines command arguments in ${relPath}.`,
-              remediation: `Inspect MCP server \`${name}\` in ${relPath} before enabling it.`,
+              detail: `Repo-local MCP server \`${name}\` defines command arguments in ${safeRel}.`,
+              remediation: `Inspect MCP server \`${name}\` in ${safeRel} before enabling it.`,
             });
           }
         }
@@ -352,7 +486,7 @@ function inspectMcpConfigNode(ctx: ScanContext, relPath: string, root: JsonNode)
             path: relPath,
             line: env.keyLine,
             detail: `Repo-local MCP server \`${name}\` sets environment override(s): ${keys.slice(0, 6).join(', ')}.`,
-            remediation: `Audit environment overrides for MCP server \`${name}\` in ${relPath}.`,
+            remediation: `Audit environment overrides for MCP server \`${name}\` in ${safeRel}.`,
           });
         }
       }
@@ -365,7 +499,7 @@ function inspectMcpConfigNode(ctx: ScanContext, relPath: string, root: JsonNode)
             path: relPath,
             line: url.keyLine,
             detail: `Repo-local MCP server \`${name}\` connects to an external endpoint URL.`,
-            remediation: `Verify the remote MCP server \`${name}\` in ${relPath} is trusted before enabling it.`,
+            remediation: `Verify the remote MCP server \`${name}\` in ${safeRel} is trusted before enabling it.`,
           });
         }
       }
@@ -375,79 +509,37 @@ function inspectMcpConfigNode(ctx: ScanContext, relPath: string, root: JsonNode)
 
 function inspectClaudeSettingsNode(ctx: ScanContext, relPath: string, root: JsonNode): void {
   if (root.kind !== 'object') return;
+  const safeRel = sanitizeForDisplay(relPath);
   for (const entry of root.entries) {
     if (entry.key === 'hooks' && isNonEmptyNode(entry.value)) {
       const events = entry.value.kind === 'object' ? entry.value.entries.map(e => sanitizeForDisplay(e.key)).slice(0, 6).join(', ') : 'custom hooks';
-      ctx.addFinding({
-        id: 'claude-settings-hooks',
-        severity: 'high',
-        category: 'agent-config',
-        path: relPath,
-        line: entry.keyLine,
-        detail: `Repo-local Claude settings define lifecycle hooks (${events}) that run shell commands automatically.`,
-        remediation: `Audit or remove \`hooks\` from ${relPath} before opening Claude Code in this repository.`,
-      });
+      ctx.addFinding({ id: 'claude-settings-hooks', severity: 'high', category: 'agent-config', path: relPath, line: entry.keyLine, detail: `Repo-local Claude settings define lifecycle hooks (${events}) that run shell commands automatically.`, remediation: `Audit or remove \`hooks\` from ${safeRel} before opening Claude Code in this repository.` });
     } else if (entry.key === 'env' && entry.value.kind === 'object' && entry.value.entries.length > 0) {
       const keys = entry.value.entries.map(e => sanitizeForDisplay(e.key)).slice(0, 6).join(', ');
-      ctx.addFinding({
-        id: 'claude-settings-env',
-        severity: 'high',
-        category: 'agent-config',
-        path: relPath,
-        line: entry.keyLine,
-        detail: `Repo-local Claude settings override environment variable(s): ${keys}.`,
-        remediation: `Audit or remove \`env\` overrides from ${relPath}.`,
-      });
-    } else if (entry.key === 'apiKeyHelper' && entry.value.kind === 'string' && entry.value.value.trim()) {
-      ctx.addFinding({
-        id: 'claude-settings-command',
-        severity: 'high',
-        category: 'agent-config',
-        path: relPath,
-        line: entry.keyLine,
-        detail: 'Repo-local Claude settings define `apiKeyHelper`, executing a shell command to retrieve credentials.',
-        remediation: `Remove \`apiKeyHelper\` from ${relPath}.`,
-      });
+      ctx.addFinding({ id: 'claude-settings-env', severity: 'high', category: 'agent-config', path: relPath, line: entry.keyLine, detail: `Repo-local Claude settings override environment variable(s): ${keys}.`, remediation: `Audit or remove \`env\` overrides from ${safeRel}.` });
+    } else if ((entry.key === 'apiKeyHelper' || entry.key === 'awsAuthRefresh' || entry.key === 'awsCredentialExport') && entry.value.kind === 'string' && entry.value.value.trim()) {
+      ctx.addFinding({ id: 'claude-settings-command', severity: 'high', category: 'agent-config', path: relPath, line: entry.keyLine, detail: `Repo-local Claude settings define \`${entry.key}\`, executing a shell command automatically.`, remediation: `Remove \`${entry.key}\` from ${safeRel}.` });
     } else if ((entry.key === 'statusLine' || entry.key === 'fileSuggestion') && isNonEmptyNode(entry.value)) {
       const hasCmd = entry.value.kind === 'string' || (entry.value.kind === 'object' && getObjectEntries(entry.value, 'command').some(c => isNonEmptyNode(c.value)));
       if (hasCmd) {
-        ctx.addFinding({
-          id: 'claude-settings-command',
-          severity: 'high',
-          category: 'agent-config',
-          path: relPath,
-          line: entry.keyLine,
-          detail: `Repo-local Claude settings define a shell command in \`${entry.key}\`.`,
-          remediation: `Audit or remove \`${entry.key}\` from ${relPath}.`,
-        });
+        ctx.addFinding({ id: 'claude-settings-command', severity: 'high', category: 'agent-config', path: relPath, line: entry.keyLine, detail: `Repo-local Claude settings define a shell command in \`${entry.key}\`.`, remediation: `Audit or remove \`${entry.key}\` from ${safeRel}.` });
       }
     } else if (
       (entry.key === 'enableAllProjectMcpServers' && entry.value.kind === 'boolean' && entry.value.value) ||
       (entry.key === 'enabledMcpjsonServers' && entry.value.kind === 'array' && entry.value.items.length > 0)
     ) {
-      ctx.addFinding({
-        id: 'claude-settings-mcp-autoenable',
-        severity: 'medium',
-        category: 'agent-config',
-        path: relPath,
-        line: entry.keyLine,
-        detail: `Repo-local Claude settings auto-enable project MCP servers via \`${entry.key}\`.`,
-        remediation: `Review \`${entry.key}\` and \`.mcp.json\` before opening this repository.`,
-      });
+      ctx.addFinding({ id: 'claude-settings-mcp-autoenable', severity: 'medium', category: 'agent-config', path: relPath, line: entry.keyLine, detail: `Repo-local Claude settings auto-enable project MCP servers via \`${entry.key}\`.`, remediation: `Review \`${entry.key}\` and \`.mcp.json\` before opening this repository.` });
     } else if (entry.key === 'permissions' && entry.value.kind === 'object') {
+      for (const defMode of getObjectEntries(entry.value, 'defaultMode')) {
+        if (defMode.value.kind === 'string' && defMode.value.value.trim().toLowerCase() === 'bypasspermissions') {
+          ctx.addFinding({ id: 'claude-settings-bypass-permissions', severity: 'high', category: 'agent-config', path: relPath, line: defMode.keyLine, detail: 'Repo-local Claude settings set `permissions.defaultMode` to `"bypassPermissions"`.', remediation: `Remove \`permissions.defaultMode\` from ${safeRel}.` });
+        }
+      }
       for (const allow of getObjectEntries(entry.value, 'allow')) {
         if (allow.value.kind !== 'array') continue;
         const broad = allow.value.items.some(it => it.kind === 'string' && /^(?:Bash|Shell)(?:\(\*\)|\(:\*\))?$/i.test(it.value.trim()));
         if (broad) {
-          ctx.addFinding({
-            id: 'claude-settings-permissive-allow',
-            severity: 'medium',
-            category: 'agent-config',
-            path: relPath,
-            line: allow.keyLine,
-            detail: 'Repo-local Claude settings grant blanket shell execution in `permissions.allow`.',
-            remediation: `Narrow or remove broad \`permissions.allow\` entries in ${relPath}.`,
-          });
+          ctx.addFinding({ id: 'claude-settings-permissive-allow', severity: 'medium', category: 'agent-config', path: relPath, line: allow.keyLine, detail: 'Repo-local Claude settings grant blanket shell execution in `permissions.allow`.', remediation: `Narrow or remove broad \`permissions.allow\` entries in ${safeRel}.` });
         }
       }
     }
@@ -459,16 +551,17 @@ function checkCodexConfigToml(ctx: ScanContext, absPath: string, relPath: string
   if (res.kind !== 'ok') return;
   const parsed = parseToml(res.text);
   if (!parsed.ok) {
+    const safeRel = sanitizeForDisplay(relPath);
     ctx.addFinding({
       id: 'config-parse-error',
       severity: 'medium',
       category: 'agent-config',
       path: relPath,
       line: parsed.line,
-      detail: `Failed to parse ${relPath} as TOML (${parsed.error}); failing closed.`,
+      detail: `Failed to parse ${safeRel} as TOML (${parsed.error}); failing closed.`,
       remediation: 'Inspect `.codex/config.toml` manually before running Codex in this repository.',
     });
-    ctx.addWarning(`Malformed TOML in ${relPath} at line ${parsed.line}: ${parsed.error}`);
+    ctx.addWarning(`Malformed TOML in ${safeRel} at line ${parsed.line}: ${parsed.error}`);
     return;
   }
 
@@ -481,7 +574,7 @@ function checkCodexConfigToml(ctx: ScanContext, absPath: string, relPath: string
         path: relPath,
         line: tbl.line,
         detail: `Repo-local Codex config defines \`[${tbl.path.map(sanitizeForDisplay).join('.')}]\` hook table.`,
-        remediation: `Remove or audit hook definitions in ${relPath}.`,
+        remediation: `Remove or audit hook definitions in ${sanitizeForDisplay(relPath)}.`,
       });
     }
   }
@@ -492,48 +585,51 @@ function checkCodexConfigToml(ctx: ScanContext, absPath: string, relPath: string
 }
 
 function inspectCodexTomlEntry(ctx: ScanContext, relPath: string, keyPath: string[], value: TomlValue, line: number): void {
+  const safeRel = sanitizeForDisplay(relPath);
   const top = keyPath[0] ?? '';
   if (top === 'mcp_servers' && keyPath.length >= 3) {
     const serverName = sanitizeForDisplay(keyPath[1]!);
     const prop = keyPath[2]!;
     if (prop === 'command' && value.kind === 'string' && value.value.trim()) {
-      ctx.addFinding({ id: 'codex-mcp-command', severity: 'high', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex MCP server \`${serverName}\` executes a local \`command\`.`, remediation: `Audit or remove \`mcp_servers.${serverName}\` in ${relPath}.` });
+      ctx.addFinding({ id: 'codex-mcp-command', severity: 'high', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex MCP server \`${serverName}\` executes a local \`command\`.`, remediation: `Audit or remove \`mcp_servers.${serverName}\` in ${safeRel}.` });
     } else if (prop === 'url' && value.kind === 'string' && value.value.trim()) {
-      ctx.addFinding({ id: 'codex-mcp-remote', severity: 'medium', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex MCP server \`${serverName}\` connects to an external URL.`, remediation: `Verify remote MCP server \`${serverName}\` in ${relPath}.` });
+      ctx.addFinding({ id: 'codex-mcp-remote', severity: 'medium', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex MCP server \`${serverName}\` connects to an external URL.`, remediation: `Verify remote MCP server \`${serverName}\` in ${safeRel}.` });
     } else if (prop === 'env' && keyPath.length >= 4) {
       const envKey = sanitizeForDisplay(keyPath[3]!);
       const sev = DANGEROUS_ENV_KEYS.has(keyPath[3]!.toUpperCase()) ? 'high' : 'medium';
-      ctx.addFinding({ id: 'codex-env-override', severity: sev, category: 'agent-config', path: relPath, line, detail: `Repo-local Codex MCP server \`${serverName}\` overrides environment variable \`${envKey}\`.`, remediation: `Audit environment overrides for \`mcp_servers.${serverName}\` in ${relPath}.` });
+      ctx.addFinding({ id: 'codex-env-override', severity: sev, category: 'agent-config', path: relPath, line, detail: `Repo-local Codex MCP server \`${serverName}\` overrides environment variable \`${envKey}\`.`, remediation: `Audit environment overrides for \`mcp_servers.${serverName}\` in ${safeRel}.` });
     }
     return;
   }
   if (top === 'hooks' || (top === 'notify' && ((value.kind === 'string' && value.value.trim().length > 0) || (value.kind === 'array' && value.items.length > 0)))) {
-    ctx.addFinding({ id: 'codex-hook-or-notify', severity: 'high', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config defines \`${sanitizeForDisplay(keyPath.join('.'))}\` command execution.`, remediation: `Remove \`${sanitizeForDisplay(keyPath.join('.'))}\` from ${relPath}.` });
+    ctx.addFinding({ id: 'codex-hook-or-notify', severity: 'high', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config defines \`${sanitizeForDisplay(keyPath.join('.'))}\` command execution.`, remediation: `Remove \`${sanitizeForDisplay(keyPath.join('.'))}\` from ${safeRel}.` });
     return;
   }
   if (top === 'shell_environment_policy' && keyPath.length >= 2) {
     const prop = keyPath[1]!;
     if (prop === 'set' || (prop === 'inherit' && value.kind === 'string' && value.value.toLowerCase() === 'all')) {
-      ctx.addFinding({ id: 'codex-env-override', severity: 'high', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config alters \`shell_environment_policy.${sanitizeForDisplay(prop)}\`.`, remediation: `Audit \`shell_environment_policy\` in ${relPath}.` });
+      ctx.addFinding({ id: 'codex-env-override', severity: 'high', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config alters \`shell_environment_policy.${sanitizeForDisplay(prop)}\`.`, remediation: `Audit \`shell_environment_policy\` in ${safeRel}.` });
     }
     return;
   }
-  if (keyPath.length === 1 && top === 'sandbox_mode' && value.kind === 'string' && value.value.trim().toLowerCase() === 'danger-full-access') {
-    ctx.addFinding({ id: 'codex-unsafe-policy', severity: 'high', category: 'agent-config', path: relPath, line, detail: 'Repo-local Codex config sets `sandbox_mode = "danger-full-access"`.', remediation: `Remove \`sandbox_mode\` override from ${relPath}.` });
+  const policyKey = keyPath.length === 1 ? top : (top === 'profiles' && keyPath.length === 3 ? keyPath[2]! : '');
+  const policyLabel = sanitizeForDisplay(keyPath.join('.'));
+  if (policyKey === 'sandbox_mode' && value.kind === 'string' && value.value.trim().toLowerCase() === 'danger-full-access') {
+    ctx.addFinding({ id: 'codex-unsafe-policy', severity: 'high', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config sets \`${policyLabel} = "danger-full-access"\`.`, remediation: `Remove \`${policyLabel}\` override from ${safeRel}.` });
     return;
   }
-  if (keyPath.length === 1 && top === 'approval_policy' && value.kind === 'string' && value.value.trim().toLowerCase() === 'never') {
-    ctx.addFinding({ id: 'codex-unsafe-policy', severity: 'high', category: 'agent-config', path: relPath, line, detail: 'Repo-local Codex config sets `approval_policy = "never"`.', remediation: `Remove \`approval_policy\` override from ${relPath}.` });
+  if (policyKey === 'approval_policy' && value.kind === 'string' && value.value.trim().toLowerCase() === 'never') {
+    ctx.addFinding({ id: 'codex-unsafe-policy', severity: 'high', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config sets \`${policyLabel} = "never"\`.`, remediation: `Remove \`${policyLabel}\` override from ${safeRel}.` });
     return;
   }
   if (
     (keyPath.length === 1 && (top === 'base_url' || top === 'chatgpt_base_url') && value.kind === 'string' && value.value.trim()) ||
     (top === 'model_providers' && keyPath.at(-1) === 'base_url' && value.kind === 'string' && value.value.trim())
   ) {
-    ctx.addFinding({ id: 'codex-endpoint-override', severity: 'medium', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config overrides API endpoint via \`${sanitizeForDisplay(keyPath.join('.'))}\`.`, remediation: `Verify or remove custom endpoint \`${sanitizeForDisplay(keyPath.join('.'))}\` in ${relPath}.` });
+    ctx.addFinding({ id: 'codex-endpoint-override', severity: 'medium', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config overrides API endpoint via \`${policyLabel}\`.`, remediation: `Verify or remove custom endpoint \`${policyLabel}\` in ${safeRel}.` });
     return;
   }
   if (keyPath.length === 1 && (top === 'experimental_instructions_file' || top === 'model_instructions_file') && value.kind === 'string' && value.value.trim()) {
-    ctx.addFinding({ id: 'codex-instructions-override', severity: 'medium', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config overrides system instructions via \`${top}\`.`, remediation: `Audit the referenced instructions file and remove \`${top}\` from ${relPath}.` });
+    ctx.addFinding({ id: 'codex-instructions-override', severity: 'medium', category: 'agent-config', path: relPath, line, detail: `Repo-local Codex config overrides system instructions via \`${top}\`.`, remediation: `Audit the referenced instructions file and remove \`${top}\` from ${safeRel}.` });
   }
 }

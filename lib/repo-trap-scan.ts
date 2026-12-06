@@ -5,13 +5,14 @@
  * Security invariants:
  * - Strictly static and read-only: never spawns subprocesses, never evaluates
  *   or imports target files, never writes into the target repository.
- * - Component-by-component symlink containment: refuses and flags any symlink
- *   (leaf or intermediate directory, live or dangling) resolving outside root.
+ * - Component-by-component symlink containment plus post-open fd verification
+ *   (dev/ino match on POSIX and /proc/self/fd realpath on Linux) to close
+ *   intermediate-directory TOCTOU races.
  * - Special-file protection: checks lstat before open and opens with
  *   O_NOFOLLOW | O_NONBLOCK + fstat verification so FIFOs/devices cannot hang.
- * - Bounded reads & walks: caps file size, file count, cumulative bytes, and
- *   directory depth; fails closed (ok=false, warning emitted) on any truncation,
- *   unreadable file, or limit hit.
+ * - Unified bounded budget across config reads, directory entries, binary
+ *   sniffs, and text scans; fails closed (ok=false, warning emitted) on any
+ *   truncation, unreadable file, or budget limit hit.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -20,6 +21,7 @@ import {
   DEFAULT_MAX_DIR_DEPTH,
   DEFAULT_MAX_TEXT_FILE_BYTES,
   DEFAULT_MAX_TOTAL_WALK_BYTES,
+  DEFAULT_MAX_WALK_ENTRIES,
   DEFAULT_MAX_WALK_FILES,
   type PathInspectOutcome,
   type RepoTrapScanOptions,
@@ -28,8 +30,8 @@ import {
   type ScanContext,
   type TrapFinding,
 } from './repo-trap/types';
-import { checkGitTraps, checkIdeTraps, isInsideRoot } from './repo-trap/git-ide';
-import { checkAgentConfigTraps, checkDevcontainerTraps } from './repo-trap/devcontainer-agent';
+import { checkGitAttributesFile, checkGitTraps, checkIdeTraps, isInsideRoot, readAndParseJsonc } from './repo-trap/git-ide';
+import { checkAgentConfigTraps, checkDevcontainerTraps, inspectMcpConfigNode } from './repo-trap/devcontainer-agent';
 import { sanitizeForDisplay, scanUnicodeText } from './repo-trap/unicode';
 
 export * from './repo-trap/types';
@@ -39,6 +41,7 @@ export { classifySensitiveHostMount } from './repo-trap/devcontainer-agent';
 export { sanitizeForDisplay, scanUnicodeText } from './repo-trap/unicode';
 
 const SKIPPED_WALK_DIRS = new Set(['.git', 'node_modules', '.hg', '.svn']);
+const AGENT_WALK_DIR_PREFIXES = ['.cursor', '.claude', '.codex', '.agents', '.github'];
 
 const BINARY_EXTENSIONS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff', '.avif', '.heic',
@@ -51,6 +54,19 @@ const BINARY_EXTENSIONS = new Set([
 
 const BINARY_SNIFF_BYTES = 8192;
 const READ_CHUNK_BYTES = 64 * 1024;
+const HAS_PROC_SELF_FD = process.platform === 'linux' && fs.existsSync('/proc/self/fd');
+
+interface ScanBudget {
+  entriesVisited: number;
+  maxEntries: number;
+  filesScanned: number;
+  maxFiles: number;
+  bytesRead: number;
+  maxTotalBytes: number;
+  hitEntryCap: boolean;
+  hitFileCap: boolean;
+  hitByteCap: boolean;
+}
 
 export class ScanUsageError extends Error {
   constructor(message: string) {
@@ -76,8 +92,7 @@ function errorCode(err: unknown): string {
 
 function errorMessage(err: unknown): string {
   const code = errorCode(err);
-  if (code) return code;
-  return err instanceof Error ? err.message : String(err);
+  return code || (err instanceof Error ? err.message : String(err));
 }
 
 function resolveTargetRoot(targetPath: string): { rootReal: string } | { unreadableWarning: string; rootDisplay: string } {
@@ -96,8 +111,7 @@ function resolveTargetRoot(targetPath: string): { rootReal: string } | { unreada
   try {
     real = fs.realpathSync(resolved);
   } catch (err) {
-    const code = errorCode(err);
-    if (code === 'ENOENT') throw new ScanUsageError(`target path does not exist: ${sanitizeForDisplay(targetPath)}`);
+    if (errorCode(err) === 'ENOENT') throw new ScanUsageError(`target path does not exist: ${sanitizeForDisplay(targetPath)}`);
     return { unreadableWarning: `Cannot resolve target directory ${sanitizeForDisplay(resolved)}: ${errorMessage(err)}`, rootDisplay: resolved };
   }
   let st: fs.Stats;
@@ -153,8 +167,7 @@ function inspectPathWithinRoot(
       try {
         resolved = fs.realpathSync(cur);
       } catch (err) {
-        const code = errorCode(err);
-        if (code === 'ENOENT') {
+        if (errorCode(err) === 'ENOENT') {
           const lexicalTarget = path.resolve(path.dirname(cur), linkTarget);
           if (!isInsideRoot(rootReal, lexicalTarget)) {
             onEscape(curRel, linkTarget);
@@ -182,54 +195,122 @@ function inspectPathWithinRoot(
       lastStat = targetStat;
       continue;
     }
-
     lastStat = lst;
   }
 
   if (!lastStat) return { kind: 'dir', realPath: rootReal, isSymlink: false };
   if (lastStat.isDirectory()) return { kind: 'dir', realPath: cur, isSymlink: sawSymlink };
-  if (lastStat.isFile()) return { kind: 'file', realPath: cur, isSymlink: sawSymlink, mode: lastStat.mode };
+  if (lastStat.isFile()) return { kind: 'file', realPath: cur, isSymlink: sawSymlink, mode: lastStat.mode, dev: lastStat.dev, ino: lastStat.ino };
   return { kind: 'special', fileType: 'non-regular file' };
 }
 
+function verifyOpenFdContainment(
+  fd: number,
+  fst: fs.Stats,
+  rootReal: string,
+  expectedDev: number,
+  expectedIno: number,
+): boolean {
+  if (process.platform !== 'win32' && (fst.dev !== expectedDev || fst.ino !== expectedIno)) {
+    return false;
+  }
+  if (HAS_PROC_SELF_FD) {
+    try {
+      const actualPath = fs.realpathSync(`/proc/self/fd/${fd}`);
+      if (!isInsideRoot(rootReal, actualPath)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function decodeTextBuffer(buf: Buffer): { text: string; isUtf16: boolean } {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    const body = buf.subarray(2);
+    const evenLen = body.length - (body.length % 2);
+    return { text: body.subarray(0, evenLen).toString('utf16le'), isUtf16: true };
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const body = buf.subarray(2);
+    const evenLen = body.length - (body.length % 2);
+    const swapped = Buffer.allocUnsafe(evenLen);
+    for (let i = 0; i < evenLen; i += 2) {
+      swapped[i] = body[i + 1]!;
+      swapped[i + 1] = body[i]!;
+    }
+    return { text: swapped.toString('utf16le'), isUtf16: true };
+  }
+  return { text: buf.toString('utf8'), isUtf16: false };
+}
+
+function hasUtf16Bom(buf: Buffer): boolean {
+  return buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff));
+}
+
 function readBoundedRegularFile(
-  realPath: string,
-  maxBytes: number,
+  rootReal: string,
+  info: { realPath: string; dev: number; ino: number },
+  perFileMaxBytes: number,
   allowBinarySkip: boolean,
-): { kind: 'ok'; text: string; truncated: boolean; bytesRead: number; mode: number }
+  budget: ScanBudget,
+): { kind: 'ok'; text: string; truncated: boolean; truncatedByBudget: boolean; bytesRead: number; mode: number; hasRawNul: boolean }
   | { kind: 'binary' }
+  | { kind: 'budget-exhausted' }
+  | { kind: 'escaped' }
   | { kind: 'special'; fileType: string }
   | { kind: 'unreadable'; error: string } {
+  const remainingBudget = budget.maxTotalBytes - budget.bytesRead;
+  if (remainingBudget <= 0) {
+    budget.hitByteCap = true;
+    return { kind: 'budget-exhausted' };
+  }
+  const effectiveMax = Math.min(perFileMaxBytes, remainingBudget);
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
   let fd: number;
   try {
-    fd = fs.openSync(realPath, openFlags);
+    fd = fs.openSync(info.realPath, openFlags);
   } catch (err) {
     return { kind: 'unreadable', error: errorMessage(err) };
   }
   try {
     const fst = fs.fstatSync(fd);
-    if (!fst.isFile()) {
-      return { kind: 'special', fileType: specialFileKind(fst) ?? 'non-regular file' };
+    if (!fst.isFile()) return { kind: 'special', fileType: specialFileKind(fst) ?? 'non-regular file' };
+    if (!verifyOpenFdContainment(fd, fst, rootReal, info.dev, info.ino)) return { kind: 'escaped' };
+
+    const limit = effectiveMax + 1;
+    // Sniff first <=8 KiB before reading the rest so binary files never waste up to 2 MiB of I/O.
+    const sniffSize = Math.min(BINARY_SNIFF_BYTES, limit);
+    const firstBuf = Buffer.allocUnsafe(sniffSize);
+    const firstN = fs.readSync(fd, firstBuf, 0, sniffSize, null);
+    const firstSlice = firstBuf.subarray(0, firstN);
+    budget.bytesRead += firstN;
+
+    const utf16 = hasUtf16Bom(firstSlice);
+    if (allowBinarySkip && !utf16 && hasNulByte(firstSlice, firstSlice.length)) {
+      return { kind: 'binary' };
     }
-    const chunks: Buffer[] = [];
-    let total = 0;
-    const limit = maxBytes + 1;
-    while (total < limit) {
+
+    const chunks: Buffer[] = firstN > 0 ? [firstSlice] : [];
+    let total = firstN;
+    while (firstN === sniffSize && total < limit) {
       const want = Math.min(READ_CHUNK_BYTES, limit - total);
       const buf = Buffer.allocUnsafe(want);
       const n = fs.readSync(fd, buf, 0, want, null);
       if (n === 0) break;
       chunks.push(buf.subarray(0, n));
       total += n;
+      budget.bytesRead += n;
     }
-    const truncated = total > maxBytes;
-    const cappedLen = Math.min(total, maxBytes);
+
+    const truncated = total > effectiveMax;
+    const truncatedByBudget = truncated && remainingBudget < perFileMaxBytes;
+    if (truncatedByBudget) budget.hitByteCap = true;
+    const cappedLen = Math.min(total, effectiveMax);
     const full = Buffer.concat(chunks, cappedLen);
-    if (allowBinarySkip && hasNulByte(full, Math.min(full.length, BINARY_SNIFF_BYTES))) {
-      return { kind: 'binary' };
-    }
-    return { kind: 'ok', text: full.toString('utf8'), truncated, bytesRead: cappedLen, mode: fst.mode };
+    const decoded = decodeTextBuffer(full);
+    const hasRawNul = !decoded.isUtf16 && hasNulByte(full, full.length);
+    return { kind: 'ok', text: decoded.text, truncated, truncatedByBudget, bytesRead: cappedLen, mode: fst.mode, hasRawNul };
   } catch (err) {
     return { kind: 'unreadable', error: errorMessage(err) };
   } finally {
@@ -244,20 +325,32 @@ function hasNulByte(buf: Buffer, limit: number): boolean {
   return false;
 }
 
+function isUnderSkippedDir(rootReal: string, realTarget: string): boolean {
+  const rel = path.relative(rootReal, realTarget);
+  if (!rel || rel.startsWith('..')) return false;
+  return rel.split(path.sep).some(seg => SKIPPED_WALK_DIRS.has(seg));
+}
+
+function isAgentWalkDir(relPath: string): boolean {
+  const lower = relPath.toLowerCase();
+  return AGENT_WALK_DIR_PREFIXES.some(p => lower === p || lower.startsWith(`${p}/`));
+}
+
 function walkRepoTextFiles(
   ctx: ScanContext,
   unicodeScanned: Set<string>,
-  opts: { maxWalkFiles: number; maxTotalWalkBytes: number; maxDirDepth: number },
+  budget: ScanBudget,
+  maxDirDepth: number,
 ): void {
-  const visitedDirs = new Set<string>([ctx.rootReal]);
-  const stack: Array<{ absDir: string; relDir: string; depth: number }> = [{ absDir: ctx.rootReal, relDir: '', depth: 0 }];
-  let walkedFiles = 0;
-  let totalBytes = 0;
+  const visitedCanonicalDirs = new Set<string>([ctx.rootReal]);
+  const stack: Array<{ absDir: string; relDir: string; depth: number; ancestors: Set<string> }> = [
+    { absDir: ctx.rootReal, relDir: '', depth: 0, ancestors: new Set([ctx.rootReal]) },
+  ];
 
   while (stack.length > 0) {
     const cur = stack.pop()!;
-    if (cur.depth > opts.maxDirDepth) {
-      ctx.addWarning(`Directory nesting limit (${opts.maxDirDepth}) exceeded at ${sanitizeForDisplay(cur.relDir)}; failing closed.`);
+    if (cur.depth > maxDirDepth) {
+      ctx.addWarning(`Directory nesting limit (${maxDirDepth}) exceeded at ${sanitizeForDisplay(cur.relDir)}; failing closed.`);
       continue;
     }
     let names: string[];
@@ -269,11 +362,19 @@ function walkRepoTextFiles(
     }
 
     for (let i = names.length - 1; i >= 0; i--) {
+      budget.entriesVisited++;
+      if (budget.entriesVisited > budget.maxEntries) {
+        if (!budget.hitEntryCap) {
+          budget.hitEntryCap = true;
+          ctx.addWarning(`Directory entry walk cap (${budget.maxEntries} entries) reached; scan incomplete (failing closed).`);
+        }
+        return;
+      }
+
       const name = names[i]!;
       const rel = cur.relDir ? `${cur.relDir}/${name}` : name;
       const abs = path.join(cur.absDir, name);
       if (SKIPPED_WALK_DIRS.has(name)) {
-        // Still detect escaping symlinks named e.g. node_modules -> /etc
         try {
           if (fs.lstatSync(abs).isSymbolicLink()) ctx.inspectPath(abs, rel);
         } catch { /* ignore */ }
@@ -282,36 +383,50 @@ function walkRepoTextFiles(
 
       const info = ctx.inspectPath(abs, rel);
       if (info.kind === 'dir') {
-        if (info.isSymlink) continue; // canonical path is walked directly; avoids duplicate/cycle walks
-        if (!visitedDirs.has(info.realPath)) {
-          visitedDirs.add(info.realPath);
-          stack.push({ absDir: info.realPath, relDir: rel, depth: cur.depth + 1 });
-        }
+        if (cur.ancestors.has(info.realPath)) continue; // symlink cycle guard
+        const shouldDescend = !info.isSymlink
+          ? !visitedCanonicalDirs.has(info.realPath)
+          : (isUnderSkippedDir(ctx.rootReal, info.realPath) || isAgentWalkDir(rel) || !visitedCanonicalDirs.has(info.realPath));
+        if (!shouldDescend) continue;
+        if (!info.isSymlink) visitedCanonicalDirs.add(info.realPath);
+        const nextAncestors = new Set(cur.ancestors);
+        nextAncestors.add(info.realPath);
+        stack.push({ absDir: info.realPath, relDir: rel, depth: cur.depth + 1, ancestors: nextAncestors });
         continue;
       }
       if (info.kind === 'special') {
         ctx.addWarning(`Refused to read non-regular file (${info.fileType}): ${sanitizeForDisplay(rel)}`);
         continue;
       }
-      if (info.kind !== 'file' || info.isSymlink) continue;
+      if (info.kind !== 'file') continue;
+
+      if (name === '.gitattributes' && rel !== '.gitattributes') {
+        checkGitAttributesFile(ctx, abs, rel);
+      }
 
       const ext = path.extname(name).toLowerCase();
       if (BINARY_EXTENSIONS.has(ext)) continue;
 
-      walkedFiles++;
-      if (walkedFiles > opts.maxWalkFiles) {
-        ctx.addWarning(`File walk cap (${opts.maxWalkFiles} files) reached; scan incomplete (failing closed).`);
+      budget.filesScanned++;
+      if (budget.filesScanned > budget.maxFiles) {
+        if (!budget.hitFileCap) {
+          budget.hitFileCap = true;
+          ctx.addWarning(`File walk cap (${budget.maxFiles} files) reached; scan incomplete (failing closed).`);
+        }
         return;
       }
       if (unicodeScanned.has(rel)) continue;
 
-      const remainingBytes = opts.maxTotalWalkBytes - totalBytes;
-      if (remainingBytes <= 0) {
-        ctx.addWarning(`Total scanned byte cap (${opts.maxTotalWalkBytes} bytes) reached; scan incomplete (failing closed).`);
+      const readRes = readBoundedRegularFile(ctx.rootReal, info, ctx.maxTextFileBytes, true, budget);
+      if (readRes.kind === 'budget-exhausted') {
+        ctx.addWarning(`Total scanned byte cap (${budget.maxTotalBytes} bytes) reached; scan incomplete (failing closed).`);
         return;
       }
-      const readRes = readBoundedRegularFile(info.realPath, Math.min(ctx.maxTextFileBytes, remainingBytes), true);
       if (readRes.kind === 'binary') continue;
+      if (readRes.kind === 'escaped') {
+        ctx.addFinding({ id: 'symlink-escape', severity: 'high', category: 'filesystem', path: rel, detail: `Path \`${sanitizeForDisplay(rel)}\` changed target outside repository root during open; refused to read.`, remediation: `Ensure the target directory is not modified concurrently and inspect \`${sanitizeForDisplay(rel)}\`.` });
+        continue;
+      }
       if (readRes.kind === 'special') {
         ctx.addWarning(`Refused to read non-regular file (${readRes.fileType}): ${sanitizeForDisplay(rel)}`);
         continue;
@@ -321,13 +436,15 @@ function walkRepoTextFiles(
         continue;
       }
 
-      totalBytes += readRes.bytesRead;
       ctx.scannedPaths.add(rel);
       unicodeScanned.add(rel);
       if (readRes.truncated) {
-        const cap = Math.min(ctx.maxTextFileBytes, remainingBytes);
-        const why = remainingBytes < ctx.maxTextFileBytes ? 'total walk byte cap reached' : `exceeds ${cap} byte limit`;
-        ctx.addWarning(`Truncated file (${why}) at ${cap} bytes: ${sanitizeForDisplay(rel)}`);
+        const why = readRes.truncatedByBudget ? 'total walk byte cap reached' : `exceeds ${ctx.maxTextFileBytes} byte limit`;
+        ctx.addWarning(`Truncated file (${why}) at ${readRes.bytesRead} bytes: ${sanitizeForDisplay(rel)}`);
+        if (readRes.truncatedByBudget) {
+          ctx.addWarning(`Total scanned byte cap (${budget.maxTotalBytes} bytes) reached; scan incomplete (failing closed).`);
+          return;
+        }
       }
       for (const f of scanUnicodeText(rel, readRes.text)) ctx.addFinding(f);
     }
@@ -339,6 +456,7 @@ function createScanContext(
   maxConfigBytes: number,
   maxTextFileBytes: number,
   unicodeScanned: Set<string>,
+  budget: ScanBudget,
 ): ScanContext {
   const findings: TrapFinding[] = [];
   const findingKeys = new Set<string>();
@@ -399,7 +517,15 @@ function createScanContext(
     }
     if (info.kind === 'unreadable') return { kind: 'unreadable', error: info.error };
 
-    const readRes = readBoundedRegularFile(info.realPath, maxConfigBytes, false);
+    const readRes = readBoundedRegularFile(rootReal, info, maxConfigBytes, false, budget);
+    if (readRes.kind === 'budget-exhausted') {
+      addWarning(`Total scanned byte cap (${budget.maxTotalBytes} bytes) reached while reading ${sanitizeForDisplay(relPath)}; failing closed.`);
+      return { kind: 'unreadable', error: 'budget exhausted' };
+    }
+    if (readRes.kind === 'escaped') {
+      onEscape(relPath, '<changed-during-open>');
+      return { kind: 'escaped', target: '<changed-during-open>' };
+    }
     if (readRes.kind === 'special') {
       addWarning(`Refused to read non-regular config file (${readRes.fileType}): ${sanitizeForDisplay(relPath)}`);
       return { kind: 'special', fileType: readRes.fileType };
@@ -412,9 +538,9 @@ function createScanContext(
 
     scannedPaths.add(relPath);
     if (readRes.truncated) {
-      addWarning(`Truncated oversized config file at ${maxConfigBytes} bytes: ${sanitizeForDisplay(relPath)}`);
+      addWarning(`Truncated oversized config file at ${readRes.bytesRead} bytes: ${sanitizeForDisplay(relPath)}`);
     }
-    if (readRes.text.includes('\0')) {
+    if (readRes.hasRawNul) {
       addWarning(`Config file ${sanitizeForDisplay(relPath)} contains NUL bytes; failing closed.`);
     }
     if (!unicodeScanned.has(relPath)) {
@@ -436,17 +562,30 @@ export function scanRepo(targetPath: string, options: RepoTrapScanOptions = {}):
   const rootReal = rootOutcome.rootReal;
   const maxConfigBytes = options.maxConfigBytes ?? DEFAULT_MAX_CONFIG_BYTES;
   const maxTextFileBytes = options.maxTextFileBytes ?? DEFAULT_MAX_TEXT_FILE_BYTES;
-  const maxWalkFiles = options.maxWalkFiles ?? DEFAULT_MAX_WALK_FILES;
-  const maxTotalWalkBytes = options.maxTotalWalkBytes ?? DEFAULT_MAX_TOTAL_WALK_BYTES;
   const maxDirDepth = options.maxDirDepth ?? DEFAULT_MAX_DIR_DEPTH;
+  const budget: ScanBudget = {
+    entriesVisited: 0,
+    maxEntries: options.maxWalkEntries ?? DEFAULT_MAX_WALK_ENTRIES,
+    filesScanned: 0,
+    maxFiles: options.maxWalkFiles ?? DEFAULT_MAX_WALK_FILES,
+    bytesRead: 0,
+    maxTotalBytes: options.maxTotalWalkBytes ?? DEFAULT_MAX_TOTAL_WALK_BYTES,
+    hitEntryCap: false,
+    hitFileCap: false,
+    hitByteCap: false,
+  };
   const unicodeScanned = new Set<string>();
-  const ctx = createScanContext(rootReal, maxConfigBytes, maxTextFileBytes, unicodeScanned);
+  const ctx = createScanContext(rootReal, maxConfigBytes, maxTextFileBytes, unicodeScanned, budget);
 
   checkGitTraps(ctx);
-  checkIdeTraps(ctx);
+  checkIdeTraps(ctx, (folderReal, folderRel) => {
+    const mcpRel = folderRel ? `${folderRel}/.vscode/mcp.json` : '.vscode/mcp.json';
+    const node = readAndParseJsonc(ctx, path.join(folderReal, '.vscode', 'mcp.json'), mcpRel, 'agent-config');
+    if (node) inspectMcpConfigNode(ctx, mcpRel, node);
+  });
   checkDevcontainerTraps(ctx);
   checkAgentConfigTraps(ctx);
-  walkRepoTextFiles(ctx, unicodeScanned, { maxWalkFiles, maxTotalWalkBytes, maxDirDepth });
+  walkRepoTextFiles(ctx, unicodeScanned, budget, maxDirDepth);
 
   ctx.findings.sort((a, b) => {
     const sevRank = (s: TrapFinding['severity']) => (s === 'high' ? 0 : 1);
@@ -485,9 +624,9 @@ export function formatRepoTrapReport(result: RepoTrapScanResult): string {
     lines.push(`${label} (${items.length}):`);
     for (const f of items) {
       const loc = f.line ? `${sanitizeForDisplay(f.path)}:${f.line}` : sanitizeForDisplay(f.path);
-      lines.push(`  [${f.severity.toUpperCase()}] ${f.id} (${f.category}) ${loc}`);
-      lines.push(`         ${f.detail}`);
-      lines.push(`         fix: ${f.remediation}`);
+      lines.push(`  [${f.severity.toUpperCase()}] ${sanitizeForDisplay(f.id)} (${sanitizeForDisplay(f.category)}) ${loc}`);
+      lines.push(`         ${sanitizeForDisplay(f.detail)}`);
+      lines.push(`         fix: ${sanitizeForDisplay(f.remediation)}`);
     }
   };
 

@@ -72,14 +72,17 @@ class JsoncParser {
     const len = this.src.length;
     while (this.pos < len) {
       const ch = this.src[this.pos]!;
-      if (ch === ' ' || ch === '\t' || ch === '\r') {
+      if (ch === ' ' || ch === '\t') {
         this.pos++;
+      } else if (ch === '\r') {
+        this.pos += this.src[this.pos + 1] === '\n' ? 2 : 1;
+        this.line++;
       } else if (ch === '\n') {
         this.pos++;
         this.line++;
       } else if (ch === '/' && this.src[this.pos + 1] === '/') {
         this.pos += 2;
-        while (this.pos < len && this.src[this.pos] !== '\n') this.pos++;
+        while (this.pos < len && this.src[this.pos] !== '\n' && this.src[this.pos] !== '\r') this.pos++;
       } else if (ch === '/' && this.src[this.pos + 1] === '*') {
         const startLine = this.line;
         this.pos += 2;
@@ -89,6 +92,11 @@ class JsoncParser {
             this.pos += 2;
             closed = true;
             break;
+          }
+          if (this.src[this.pos] === '\r') {
+            this.pos += this.src[this.pos + 1] === '\n' ? 2 : 1;
+            this.line++;
+            continue;
           }
           if (this.src[this.pos] === '\n') this.line++;
           this.pos++;
@@ -124,7 +132,7 @@ class JsoncParser {
       this.pos += 4;
       return { kind: 'null', line };
     }
-    this.fail(`unexpected character ${JSON.stringify(ch)}`);
+    this.fail('unexpected token in JSONC');
   }
 
   private parseObject(depth: number): JsonNode {
@@ -248,7 +256,7 @@ class JsoncParser {
         return String.fromCharCode(unit);
       }
       default:
-        this.fail(`invalid string escape \\${esc}`);
+        this.fail('invalid string escape sequence');
     }
   }
 

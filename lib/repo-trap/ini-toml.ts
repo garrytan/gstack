@@ -66,7 +66,7 @@ function parseGitSectionHeader(raw: string, lineNum: number): GitHeaderOk | { er
   for (let k = 0; k < secLower.length; k++) {
     const c = secLower.charCodeAt(k);
     const valid = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45;
-    if (!valid) return { error: `invalid character in section name ${JSON.stringify(sec)}`, line: lineNum };
+    if (!valid) return { error: 'invalid character in git config section name', line: lineNum };
   }
   return { section: secLower, subsection, rest: raw.slice(i) };
 }
@@ -91,7 +91,7 @@ function parseGitValue(rawValue: string, startLine: number): { value: string } |
       else if (next === 't') out += '\t';
       else if (next === 'b') out += '\b';
       else if (next === '"' || next === '\\') out += next;
-      else return { error: `invalid escape \\${next} in git config value`, line: startLine };
+      else return { error: 'invalid escape sequence in git config value', line: startLine };
       continue;
     }
     if (!inQuote && (ch === ' ' || ch === '\t')) {
@@ -109,7 +109,7 @@ function parseGitKeyValue(trimmed: string, section: string, subsection: string |
   const eq = trimmed.indexOf('=');
   const keyRaw = (eq === -1 ? trimmed.split(/[;#]/, 1)[0]! : trimmed.slice(0, eq)).trim();
   if (!isValidGitKey(keyRaw)) {
-    return { error: `invalid git config key ${JSON.stringify(keyRaw.slice(0, 40))}`, line: startLine };
+    return { error: 'invalid git config key syntax', line: startLine };
   }
   if (eq === -1) {
     return { section, subsection, key: keyRaw.toLowerCase(), value: 'true', line: startLine };
@@ -129,11 +129,12 @@ export function parseGitConfig(input: string): GitConfigResult {
   for (let idx = 0; idx < rawLines.length; idx++) {
     const startLine = idx + 1;
     let line = rawLines[idx]!;
-    while (hasUnescapedTrailingBackslash(line) && idx + 1 < rawLines.length) {
-      line = line.slice(0, -1) + rawLines[++idx]!;
-    }
     let trimmed = line.trimStart();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+    while (hasActiveTrailingBackslash(line) && idx + 1 < rawLines.length) {
+      line = line.slice(0, -1) + rawLines[++idx]!;
+    }
+    trimmed = line.trimStart();
     if (trimmed.startsWith('[')) {
       const hdr = parseGitSectionHeader(trimmed, startLine);
       if ('error' in hdr) return { ok: false, error: hdr.error, line: hdr.line };
@@ -152,10 +153,31 @@ export function parseGitConfig(input: string): GitConfigResult {
   return { ok: true, entries };
 }
 
-function hasUnescapedTrailingBackslash(line: string): boolean {
-  let count = 0;
-  for (let i = line.length - 1; i >= 0 && line[i] === '\\'; i--) count++;
-  return count % 2 === 1;
+/**
+ * Git continues a line on a trailing backslash only in active syntax, never
+ * inside a trailing # or ; comment outside quotes.
+ */
+function hasActiveTrailingBackslash(line: string): boolean {
+  let inQuote = false;
+  let activeEnd = line.length;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === '\\') {
+      if (i + 1 === line.length) return true;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inQuote = !inQuote;
+      continue;
+    }
+    if (!inQuote && (ch === '#' || ch === ';')) {
+      activeEnd = i;
+      break;
+    }
+  }
+  if (activeEnd < line.length) return false;
+  return false;
 }
 
 function isValidGitKey(key: string): boolean {
@@ -205,6 +227,9 @@ class TomlParseError extends Error {
   }
 }
 
+const MAX_TOML_KEY_DEPTH = 32;
+const MAX_TOML_ENTRIES = 20_000;
+
 class TomlParser {
   private readonly src: string;
   private pos = 0;
@@ -224,6 +249,7 @@ class TomlParser {
         if (this.pos >= this.src.length) break;
         if (this.src[this.pos] === '[') {
           const hdr = this.parseTableHeader();
+          if (tables.length >= MAX_TOML_ENTRIES) this.fail('maximum TOML table count exceeded');
           tables.push(hdr);
           currentTable = hdr.path;
           this.expectLineEnd();
@@ -231,12 +257,14 @@ class TomlParser {
         }
         const entryLine = this.line;
         const keyPath = this.parseDottedKey();
+        const fullPath = [...currentTable, ...keyPath];
+        if (fullPath.length > MAX_TOML_KEY_DEPTH) this.fail('maximum TOML key depth exceeded', entryLine);
         this.skipHorizontal();
         if (this.src[this.pos] !== '=') this.fail('expected "=" after TOML key');
         this.pos++;
         this.skipHorizontal();
         const value = this.parseValue(0);
-        pushFlattenedEntries(entries, [...currentTable, ...keyPath], value, entryLine);
+        pushFlattenedEntries(entries, fullPath, value, entryLine, (msg) => this.fail(msg, entryLine));
         this.expectLineEnd();
       }
       return { ok: true, tables, entries };
@@ -281,7 +309,7 @@ class TomlParser {
       this.line++;
       return;
     }
-    this.fail(`unexpected trailing token ${JSON.stringify(this.src.slice(this.pos, this.pos + 20))}`);
+    this.fail('unexpected trailing token after TOML entry');
   }
 
   private parseTableHeader(): TomlTableHeader {
@@ -304,6 +332,7 @@ class TomlParser {
   private parseDottedKey(): string[] {
     const parts: string[] = [];
     while (true) {
+      if (parts.length >= MAX_TOML_KEY_DEPTH) this.fail('maximum TOML key depth exceeded');
       this.skipHorizontal();
       const ch = this.src[this.pos];
       if (ch === '"') parts.push(this.parseBasicString(false));
@@ -404,7 +433,7 @@ class TomlParser {
         return String.fromCodePoint(cp);
       }
       default:
-        this.fail(`invalid TOML escape \\${esc}`);
+        this.fail('invalid TOML escape sequence');
     }
   }
 
@@ -510,15 +539,23 @@ class TomlParser {
       return { kind: 'number', value: Number(cleaned) };
     }
     if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return { kind: 'string', value: raw };
-    this.fail(`invalid TOML value ${JSON.stringify(raw.slice(0, 40))}`);
+    this.fail('invalid TOML value syntax');
   }
 }
 
-function pushFlattenedEntries(out: TomlEntry[], prefix: string[], value: TomlValue, line: number): void {
+function pushFlattenedEntries(
+  out: TomlEntry[],
+  prefix: string[],
+  value: TomlValue,
+  line: number,
+  fail: (msg: string) => never,
+): void {
+  if (prefix.length > MAX_TOML_KEY_DEPTH) fail('maximum TOML key depth exceeded');
+  if (out.length >= MAX_TOML_ENTRIES) fail('maximum TOML entry count exceeded');
   out.push({ path: prefix, value, line });
   if (value.kind === 'table') {
     for (const child of value.entries) {
-      pushFlattenedEntries(out, [...prefix, ...child.key], child.value, line);
+      pushFlattenedEntries(out, [...prefix, ...child.key], child.value, line, fail);
     }
   }
 }

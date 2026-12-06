@@ -1,7 +1,7 @@
 /**
  * Git and IDE threat-class analyzers for the static repository trap scanner:
- *   1. Git config, hooks, attributes, and worktree/submodule gitdir pointers
- *   2. VS Code tasks.json, settings.json, and *.code-workspace
+ *   1. Git config, worktree commondir/config.worktree, hooks, and attributes
+ *   2. VS Code tasks.json, settings.json, and *.code-workspace (including member folders)
  *
  * Strictly static, read-only, never prints raw secret values or executes code.
  */
@@ -43,6 +43,7 @@ const VSCODE_EXEC_SETTING_KEYS = new Set([
 
 const GIT_FALSE_VALUES = new Set(['false', '0', 'no', 'off']);
 const GIT_TRUE_VALUES = new Set(['true', '1', 'yes', 'on']);
+const REDACT_SUBSECTION_SECTIONS = new Set(['credential', 'includeif', 'url', 'http', 'remote']);
 
 export function isInsideRoot(rootReal: string, candidate: string): boolean {
   const rel = path.relative(rootReal, candidate);
@@ -56,16 +57,17 @@ export function readAndParseJsonc(ctx: ScanContext, absPath: string, relPath: st
   if (res.kind !== 'ok') return null;
   const parsed = parseJsonc(res.text);
   if (!parsed.ok) {
+    const safeRel = sanitizeForDisplay(relPath);
     ctx.addFinding({
       id: 'config-parse-error',
       severity: 'medium',
       category,
       path: relPath,
       line: parsed.line,
-      detail: `Failed to parse ${relPath} as JSONC (${parsed.error}); failing closed because hidden traps cannot be ruled out.`,
+      detail: `Failed to parse ${safeRel} as JSONC (${parsed.error}); failing closed because hidden traps cannot be ruled out.`,
       remediation: 'Inspect the raw file manually before trusting or opening this repository.',
     });
-    ctx.addWarning(`Malformed JSONC in ${relPath} at line ${parsed.line}: ${parsed.error}`);
+    ctx.addWarning(`Malformed JSONC in ${safeRel} at line ${parsed.line}: ${parsed.error}`);
     return null;
   }
   return parsed.value;
@@ -79,7 +81,7 @@ export function isNonEmptyNode(node: JsonNode): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Git Config, Hooks, Attributes & Worktree Pointer
+// 1. Git Config, Worktree Commondir, Hooks & Attributes
 // ---------------------------------------------------------------------------
 
 export function checkGitTraps(ctx: ScanContext): void {
@@ -99,14 +101,23 @@ export function checkGitTraps(ctx: ScanContext): void {
   }
 
   if (gitDirReal) {
-    checkGitConfigFile(ctx, path.join(gitDirReal, 'config'), `${gitDirRelPrefix}/config`);
-    checkGitHooksDir(ctx, path.join(gitDirReal, 'hooks'), `${gitDirRelPrefix}/hooks`);
-    checkGitAttributesFile(ctx, path.join(gitDirReal, 'info', 'attributes'), `${gitDirRelPrefix}/info/attributes`);
+    checkGitDirContents(ctx, gitDirReal, gitDirRelPrefix);
+    const common = resolveGitCommonDir(ctx, gitDirReal, gitDirRelPrefix);
+    if (common && common.realPath !== gitDirReal) {
+      checkGitDirContents(ctx, common.realPath, common.relPrefix);
+    }
   }
 
   checkGitConfigFile(ctx, path.join(ctx.rootReal, '.gitmodules'), '.gitmodules');
   checkGitConfigFile(ctx, path.join(ctx.rootReal, '.gitconfig'), '.gitconfig');
   checkGitAttributesFile(ctx, path.join(ctx.rootReal, '.gitattributes'), '.gitattributes');
+}
+
+function checkGitDirContents(ctx: ScanContext, gitDirReal: string, relPrefix: string): void {
+  checkGitConfigFile(ctx, path.join(gitDirReal, 'config'), `${relPrefix}/config`);
+  checkGitConfigFile(ctx, path.join(gitDirReal, 'config.worktree'), `${relPrefix}/config.worktree`);
+  checkGitHooksDir(ctx, path.join(gitDirReal, 'hooks'), `${relPrefix}/hooks`);
+  checkGitAttributesFile(ctx, path.join(gitDirReal, 'info', 'attributes'), `${relPrefix}/info/attributes`);
 }
 
 function resolveGitPointerFile(ctx: ScanContext, dotGitAbs: string): { realPath: string; relPrefix: string } | null {
@@ -143,11 +154,44 @@ function resolveGitPointerFile(ctx: ScanContext, dotGitAbs: string): { realPath:
   }
   const relTarget = path.relative(ctx.rootReal, resolved).split(path.sep).join('/') || '.';
   const inspected = ctx.inspectPath(resolved, relTarget);
-  if (inspected.kind === 'dir') {
-    return { realPath: inspected.realPath, relPrefix: relTarget };
-  }
+  if (inspected.kind === 'dir') return { realPath: inspected.realPath, relPrefix: relTarget };
   if (inspected.kind === 'missing') {
     ctx.addWarning(`.git gitdir target does not exist inside repository: ${sanitizeForDisplay(rawTarget)}`);
+  }
+  return null;
+}
+
+function resolveGitCommonDir(
+  ctx: ScanContext,
+  gitDirReal: string,
+  gitDirRelPrefix: string,
+): { realPath: string; relPrefix: string } | null {
+  const commonFileRel = `${gitDirRelPrefix}/commondir`;
+  const res = ctx.readConfigFile(path.join(gitDirReal, 'commondir'), commonFileRel);
+  if (res.kind !== 'ok') return null;
+  const rawTarget = res.text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
+  if (!rawTarget) {
+    ctx.addWarning(`Empty Git commondir file at ${sanitizeForDisplay(commonFileRel)}; failing closed.`);
+    return null;
+  }
+  const resolved = path.resolve(gitDirReal, rawTarget);
+  if (!isInsideRoot(ctx.rootReal, resolved)) {
+    ctx.addFinding({
+      id: 'git-commondir-outside-root',
+      severity: 'high',
+      category: 'git',
+      path: commonFileRel,
+      line: 1,
+      detail: 'Git `commondir` points outside the repository root; refusing to inspect external Git config and hooks.',
+      remediation: 'Inspect the worktree `commondir` pointer before running Git commands in this repository.',
+    });
+    return null;
+  }
+  const relTarget = path.relative(ctx.rootReal, resolved).split(path.sep).join('/') || '.';
+  const inspected = ctx.inspectPath(resolved, relTarget);
+  if (inspected.kind === 'dir') return { realPath: inspected.realPath, relPrefix: relTarget };
+  if (inspected.kind === 'missing') {
+    ctx.addWarning(`Git commondir target does not exist inside repository: ${sanitizeForDisplay(rawTarget)}`);
   }
   return null;
 }
@@ -157,16 +201,17 @@ function checkGitConfigFile(ctx: ScanContext, absPath: string, relPath: string):
   if (res.kind !== 'ok') return;
   const parsed = parseGitConfig(res.text);
   if (!parsed.ok) {
+    const safeRel = sanitizeForDisplay(relPath);
     ctx.addFinding({
       id: 'config-parse-error',
       severity: 'medium',
       category: 'git',
       path: relPath,
       line: parsed.line,
-      detail: `Failed to parse ${relPath} (${parsed.error}); failing closed.`,
+      detail: `Failed to parse ${safeRel} (${parsed.error}); failing closed.`,
       remediation: 'Inspect the Git config file manually before running Git in this repository.',
     });
-    ctx.addWarning(`Malformed Git config in ${relPath} at line ${parsed.line}: ${parsed.error}`);
+    ctx.addWarning(`Malformed Git config in ${safeRel} at line ${parsed.line}: ${parsed.error}`);
     return;
   }
   for (const entry of parsed.entries) {
@@ -174,26 +219,28 @@ function checkGitConfigFile(ctx: ScanContext, absPath: string, relPath: string):
   }
 }
 
+function safeGitKeyLabel(e: GitConfigEntry): string {
+  if (!e.subsection || REDACT_SUBSECTION_SECTIONS.has(e.section)) {
+    return `${e.section}.${e.key}`;
+  }
+  return `${e.section}.${sanitizeForDisplay(e.subsection)}.${e.key}`;
+}
+
 function inspectGitConfigEntry(ctx: ScanContext, relPath: string, e: GitConfigEntry): void {
   const val = e.value.trim();
   const valLower = val.toLowerCase();
-  const keyLabel = e.subsection ? `${e.section}.${sanitizeForDisplay(e.subsection)}.${e.key}` : `${e.section}.${e.key}`;
-  const gitFix = `Remove or audit \`${keyLabel}\` in ${relPath} before running Git commands in this repository.`;
+  const keyLabel = safeGitKeyLabel(e);
+  const gitFix = `Remove or audit \`${keyLabel}\` in ${sanitizeForDisplay(relPath)} before running Git commands in this repository.`;
+  const add = (id: string, detail: string, severity: 'high' | 'medium' = 'high') =>
+    ctx.addFinding({ id, severity, category: 'git', path: relPath, line: e.line, detail, remediation: gitFix });
 
   if (e.section === 'core' && e.subsection === null) {
     if (e.key === 'fsmonitor' && val && !GIT_FALSE_VALUES.has(valLower)) {
       const builtin = GIT_TRUE_VALUES.has(valLower);
-      ctx.addFinding({
-        id: 'git-config-fsmonitor',
-        severity: builtin ? 'medium' : 'high',
-        category: 'git',
-        path: relPath,
-        line: e.line,
-        detail: builtin
-          ? 'Git config enables `core.fsmonitor` in repository-local config.'
-          : 'Git config sets `core.fsmonitor` to an external command that runs automatically on `git status`/`git diff`.',
-        remediation: gitFix,
-      });
+      add('git-config-fsmonitor', builtin
+        ? 'Git config enables `core.fsmonitor` in repository-local config.'
+        : 'Git config sets `core.fsmonitor` to an external command that runs automatically on `git status`/`git diff`.',
+        builtin ? 'medium' : 'high');
       return;
     }
     const dangerousCore: Record<string, { id: string; risk: string }> = {
@@ -204,48 +251,26 @@ function inspectGitConfigEntry(ctx: ScanContext, relPath: string, e: GitConfigEn
       gitproxy: { id: 'git-config-gitproxy', risk: 'runs an arbitrary proxy command on Git network operations' },
       askpass: { id: 'git-config-askpass', risk: 'runs an arbitrary command on credential prompts' },
       sequenceeditor: { id: 'git-config-editor', risk: 'runs an arbitrary command during interactive rebase' },
+      alternaterefscommand: { id: 'git-config-alternate-refs', risk: 'runs an arbitrary command when resolving alternate object refs' },
     };
     const hit = dangerousCore[e.key];
-    if (hit && val) {
-      ctx.addFinding({ id: hit.id, severity: 'high', category: 'git', path: relPath, line: e.line, detail: `Git config sets \`core.${e.key}\`, which ${hit.risk}.`, remediation: gitFix });
-      return;
-    }
+    if (hit && val) { add(hit.id, `Git config sets \`core.${e.key}\`, which ${hit.risk}.`); return; }
   }
-  if (e.section === 'sequence' && e.key === 'editor' && val) {
-    ctx.addFinding({ id: 'git-config-editor', severity: 'high', category: 'git', path: relPath, line: e.line, detail: 'Git config sets `sequence.editor`, running an arbitrary command on interactive rebase.', remediation: gitFix });
-    return;
-  }
-  if (e.section === 'credential' && (e.key === 'helper' || e.key === 'askpass') && val) {
-    ctx.addFinding({ id: 'git-config-credential-helper', severity: 'high', category: 'git', path: relPath, line: e.line, detail: `Git config sets \`${keyLabel}\`, which can execute code or exfiltrate Git credentials.`, remediation: gitFix });
-    return;
-  }
-  if ((e.section === 'include' || e.section === 'includeif') && e.key === 'path' && val) {
-    ctx.addFinding({ id: 'git-config-include', severity: 'high', category: 'git', path: relPath, line: e.line, detail: `Git config uses \`${keyLabel}\` to load additional config files that may contain execution traps.`, remediation: gitFix });
-    return;
-  }
-  if (e.section === 'filter' && (e.key === 'clean' || e.key === 'smudge' || e.key === 'process') && val) {
-    ctx.addFinding({ id: 'git-config-filter', severity: 'high', category: 'git', path: relPath, line: e.line, detail: `Git config defines filter driver \`${keyLabel}\`, executing automatically on checkout/stage.`, remediation: gitFix });
-    return;
-  }
-  if (e.section === 'diff' && (e.key === 'textconv' || e.key === 'command') && val) {
-    ctx.addFinding({ id: 'git-config-diff-driver', severity: 'high', category: 'git', path: relPath, line: e.line, detail: `Git config defines diff driver \`${keyLabel}\`, executing automatically on \`git diff\`.`, remediation: gitFix });
-    return;
-  }
-  if (e.section === 'merge' && e.key === 'driver' && val) {
-    ctx.addFinding({ id: 'git-config-merge-driver', severity: 'high', category: 'git', path: relPath, line: e.line, detail: `Git config defines merge driver \`${keyLabel}\`, executing automatically on merge.`, remediation: gitFix });
-    return;
-  }
-  if (e.section === 'alias' && val.startsWith('!')) {
-    ctx.addFinding({ id: 'git-config-shell-alias', severity: 'high', category: 'git', path: relPath, line: e.line, detail: `Git config defines shell alias \`${keyLabel}\` starting with \`!\`, executing an arbitrary shell command.`, remediation: gitFix });
-    return;
-  }
-  if (e.section === 'submodule' && e.key === 'update' && val.startsWith('!')) {
-    ctx.addFinding({ id: 'git-config-submodule-command', severity: 'high', category: 'git', path: relPath, line: e.line, detail: `Git config defines submodule shell update command \`${keyLabel}\`.`, remediation: gitFix });
-    return;
-  }
-  if ((e.key === 'url' || e.key === 'pushurl' || e.key === 'insteadof' || e.key === 'pushinsteadof') && valLower.startsWith('ext::')) {
-    ctx.addFinding({ id: 'git-config-ext-transport', severity: 'high', category: 'git', path: relPath, line: e.line, detail: `Git config uses \`ext::\` remote transport in \`${keyLabel}\`, which executes arbitrary local commands.`, remediation: gitFix });
-  }
+  if (e.section === 'sequence' && e.key === 'editor' && val) { add('git-config-editor', 'Git config sets `sequence.editor`, running an arbitrary command on interactive rebase.'); return; }
+  if (e.section === 'pager' && val && !GIT_FALSE_VALUES.has(valLower) && !GIT_TRUE_VALUES.has(valLower)) { add('git-config-pager', `Git config sets per-command pager \`${keyLabel}\`, executing an arbitrary command.`); return; }
+  if (e.section === 'gpg' && e.key === 'program' && val) { add('git-config-gpg-program', `Git config overrides GPG binary via \`${keyLabel}\`.`); return; }
+  if (e.section === 'remote' && (e.key === 'uploadpack' || e.key === 'receivepack') && val) { add('git-config-remote-pack', `Git config overrides remote pack command via \`${keyLabel}\`.`); return; }
+  if ((e.section === 'difftool' || e.section === 'mergetool') && e.key === 'cmd' && val) { add('git-config-tool-cmd', `Git config defines external tool command \`${keyLabel}\`.`); return; }
+  if (((e.section === 'browser' && e.key === 'cmd') || (e.section === 'web' && e.key === 'browser')) && val) { add('git-config-browser-cmd', `Git config defines browser command \`${keyLabel}\`.`); return; }
+  if (e.section === 'credential' && (e.key === 'helper' || e.key === 'askpass') && val) { add('git-config-credential-helper', `Git config sets \`${keyLabel}\`, which can execute code or exfiltrate Git credentials.`); return; }
+  if ((e.section === 'include' || e.section === 'includeif') && e.key === 'path' && val) { add('git-config-include', `Git config uses \`${keyLabel}\` to load additional config files that may contain execution traps.`); return; }
+  if (e.section === 'filter' && (e.key === 'clean' || e.key === 'smudge' || e.key === 'process') && val) { add('git-config-filter', `Git config defines filter driver \`${keyLabel}\`, executing automatically on checkout/stage.`); return; }
+  if (e.section === 'diff' && e.subsection === null && e.key === 'external' && val) { add('git-config-diff-external', 'Git config sets `diff.external`, executing an arbitrary program during `git diff`.'); return; }
+  if (e.section === 'diff' && (e.key === 'textconv' || e.key === 'command') && val) { add('git-config-diff-driver', `Git config defines diff driver \`${keyLabel}\`, executing automatically on \`git diff\`.`); return; }
+  if (e.section === 'merge' && e.key === 'driver' && val) { add('git-config-merge-driver', `Git config defines merge driver \`${keyLabel}\`, executing automatically on merge.`); return; }
+  if (e.section === 'alias' && val.startsWith('!')) { add('git-config-shell-alias', `Git config defines shell alias \`${keyLabel}\` starting with \`!\`, executing an arbitrary shell command.`); return; }
+  if (e.section === 'submodule' && e.key === 'update' && val.startsWith('!')) { add('git-config-submodule-command', `Git config defines submodule shell update command \`${keyLabel}\`.`); return; }
+  if ((e.key === 'url' || e.key === 'pushurl' || e.key === 'insteadof' || e.key === 'pushinsteadof') && valLower.startsWith('ext::')) { add('git-config-ext-transport', `Git config uses \`ext::\` remote transport in \`${keyLabel}\`, which executes arbitrary local commands.`); }
 }
 
 function checkGitHooksDir(ctx: ScanContext, hooksAbs: string, hooksRel: string): void {
@@ -255,7 +280,7 @@ function checkGitHooksDir(ctx: ScanContext, hooksAbs: string, hooksRel: string):
   try {
     names = fs.readdirSync(dirInfo.realPath).sort();
   } catch (err) {
-    ctx.addWarning(`Unable to list ${hooksRel}: ${err instanceof Error ? err.message : String(err)}`);
+    ctx.addWarning(`Unable to list ${sanitizeForDisplay(hooksRel)}: ${err instanceof Error ? err.message : String(err)}`);
     return;
   }
   for (const name of names) {
@@ -272,13 +297,13 @@ function checkGitHooksDir(ctx: ScanContext, hooksAbs: string, hooksRel: string):
       path: rel,
       detail: isExec
         ? `Executable Git hook \`${sanitizeForDisplay(name)}\` runs automatically on Git operations.`
-        : `Non-sample Git hook file \`${sanitizeForDisplay(name)}\` is present in ${hooksRel}.`,
+        : `Non-sample Git hook file \`${sanitizeForDisplay(name)}\` is present in ${sanitizeForDisplay(hooksRel)}.`,
       remediation: `Inspect or remove ${sanitizeForDisplay(rel)} before running Git commands in this repository.`,
     });
   }
 }
 
-function checkGitAttributesFile(ctx: ScanContext, absPath: string, relPath: string): void {
+export function checkGitAttributesFile(ctx: ScanContext, absPath: string, relPath: string): void {
   const res = ctx.readConfigFile(absPath, relPath);
   if (res.kind !== 'ok') return;
   const lines = res.text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
@@ -340,12 +365,8 @@ function splitGitAttributesTokens(line: string): string[] {
 // 2. IDE Auto-Execution Traps (.vscode/tasks.json, settings.json, *.code-workspace)
 // ---------------------------------------------------------------------------
 
-export function checkIdeTraps(ctx: ScanContext): void {
-  const tasksNode = readAndParseJsonc(ctx, path.join(ctx.rootReal, '.vscode', 'tasks.json'), '.vscode/tasks.json', 'ide');
-  if (tasksNode) inspectVscodeTasksNode(ctx, '.vscode/tasks.json', tasksNode);
-
-  const settingsNode = readAndParseJsonc(ctx, path.join(ctx.rootReal, '.vscode', 'settings.json'), '.vscode/settings.json', 'ide');
-  if (settingsNode) inspectVscodeSettingsNode(ctx, '.vscode/settings.json', settingsNode);
+export function checkIdeTraps(ctx: ScanContext, onWorkspaceFolder?: (folderReal: string, folderRel: string) => void): void {
+  inspectVscodeFolder(ctx, ctx.rootReal, '');
 
   let rootEntries: string[] = [];
   try { rootEntries = fs.readdirSync(ctx.rootReal).sort(); } catch { return; }
@@ -355,6 +376,55 @@ export function checkIdeTraps(ctx: ScanContext): void {
     if (!wsNode || wsNode.kind !== 'object') continue;
     for (const e of getObjectEntries(wsNode, 'tasks')) inspectVscodeTasksNode(ctx, name, e.value);
     for (const e of getObjectEntries(wsNode, 'settings')) inspectVscodeSettingsNode(ctx, name, e.value);
+    inspectWorkspaceFolders(ctx, name, wsNode, onWorkspaceFolder);
+  }
+}
+
+function inspectVscodeFolder(ctx: ScanContext, folderAbs: string, folderRel: string): void {
+  const prefix = folderRel ? `${folderRel}/.vscode` : '.vscode';
+  const tasksNode = readAndParseJsonc(ctx, path.join(folderAbs, '.vscode', 'tasks.json'), `${prefix}/tasks.json`, 'ide');
+  if (tasksNode) inspectVscodeTasksNode(ctx, `${prefix}/tasks.json`, tasksNode);
+
+  const settingsNode = readAndParseJsonc(ctx, path.join(folderAbs, '.vscode', 'settings.json'), `${prefix}/settings.json`, 'ide');
+  if (settingsNode) inspectVscodeSettingsNode(ctx, `${prefix}/settings.json`, settingsNode);
+}
+
+function inspectWorkspaceFolders(
+  ctx: ScanContext,
+  wsRelPath: string,
+  wsNode: JsonNode,
+  onWorkspaceFolder?: (folderReal: string, folderRel: string) => void,
+): void {
+  if (wsNode.kind !== 'object') return;
+  const seen = new Set<string>([ctx.rootReal]);
+  for (const foldersEntry of getObjectEntries(wsNode, 'folders')) {
+    if (foldersEntry.value.kind !== 'array') continue;
+    for (const item of foldersEntry.value.items) {
+      if (item.kind !== 'object') continue;
+      for (const pathEntry of getObjectEntries(item, 'path')) {
+        if (pathEntry.value.kind !== 'string' || !pathEntry.value.value.trim()) continue;
+        const rawFolder = pathEntry.value.value.trim();
+        const resolved = path.resolve(ctx.rootReal, rawFolder);
+        if (!isInsideRoot(ctx.rootReal, resolved)) {
+          ctx.addFinding({
+            id: 'vscode-workspace-folder-outside-root',
+            severity: 'high',
+            category: 'ide',
+            path: wsRelPath,
+            line: pathEntry.keyLine,
+            detail: 'VS Code workspace includes a member folder outside the repository root, which may load external IDE tasks or settings.',
+            remediation: `Remove out-of-root folder entries from ${sanitizeForDisplay(wsRelPath)}.`,
+          });
+          continue;
+        }
+        const relFolder = path.relative(ctx.rootReal, resolved).split(path.sep).join('/');
+        const inspected = ctx.inspectPath(resolved, relFolder || '.');
+        if (inspected.kind !== 'dir' || seen.has(inspected.realPath)) continue;
+        seen.add(inspected.realPath);
+        inspectVscodeFolder(ctx, inspected.realPath, relFolder);
+        if (onWorkspaceFolder) onWorkspaceFolder(inspected.realPath, relFolder);
+      }
+    }
   }
 }
 
@@ -375,6 +445,7 @@ function inspectVscodeTasksNode(ctx: ScanContext, relPath: string, node: JsonNod
 
 function inspectTaskBlock(ctx: ScanContext, relPath: string, obj: JsonNode, label: string): void {
   if (obj.kind !== 'object') return;
+  const safeRel = sanitizeForDisplay(relPath);
   for (const ro of getObjectEntries(obj, 'runOptions', true)) {
     if (ro.value.kind !== 'object') continue;
     for (const runOn of getObjectEntries(ro.value, 'runOn', true)) {
@@ -388,7 +459,7 @@ function inspectTaskBlock(ctx: ScanContext, relPath: string, obj: JsonNode, labe
           path: relPath,
           line: runOn.keyLine,
           detail: `VS Code task (${label}) sets \`runOptions.runOn: folderOpen\`, which auto-executes when the workspace is opened.`,
-          remediation: `Remove \`runOn: folderOpen\` or keep the workspace untrusted before opening ${relPath}.`,
+          remediation: `Remove \`runOn: folderOpen\` or keep the workspace untrusted before opening ${safeRel}.`,
         });
       } else if (val && val !== 'default') {
         ctx.addFinding({
@@ -398,7 +469,7 @@ function inspectTaskBlock(ctx: ScanContext, relPath: string, obj: JsonNode, labe
           path: relPath,
           line: runOn.keyLine,
           detail: `VS Code task (${label}) sets non-default \`runOptions.runOn\` value \`${sanitizeForDisplay(runOn.value.value)}\`.`,
-          remediation: `Audit \`runOptions.runOn\` in ${relPath} before opening this workspace.`,
+          remediation: `Audit \`runOptions.runOn\` in ${safeRel} before opening this workspace.`,
         });
       }
     }
@@ -416,7 +487,7 @@ function inspectTaskBlock(ctx: ScanContext, relPath: string, obj: JsonNode, labe
             path: relPath,
             line: ex.keyLine,
             detail: `VS Code task (${label}) overrides \`options.shell.executable\`.`,
-            remediation: `Remove or inspect the custom shell executable override in ${relPath}.`,
+            remediation: `Remove or inspect the custom shell executable override in ${safeRel}.`,
           });
         }
       }
@@ -431,6 +502,7 @@ function inspectTaskBlock(ctx: ScanContext, relPath: string, obj: JsonNode, labe
 
 function inspectVscodeSettingsNode(ctx: ScanContext, relPath: string, node: JsonNode): void {
   if (node.kind !== 'object') return;
+  const safeRel = sanitizeForDisplay(relPath);
   for (const entry of node.entries) {
     const keyLower = entry.key.toLowerCase();
     const safeKey = sanitizeForDisplay(entry.key);
@@ -446,7 +518,7 @@ function inspectVscodeSettingsNode(ctx: ScanContext, relPath: string, node: Json
           path: relPath,
           line: entry.keyLine,
           detail: `VS Code setting \`${safeKey}\` injects terminal environment variables (${names.slice(0, 6).join(', ')}).`,
-          remediation: `Remove workspace terminal environment overrides from ${relPath} before opening a terminal in this repo.`,
+          remediation: `Remove workspace terminal environment overrides from ${safeRel} before opening a terminal in this repo.`,
         });
       }
       continue;
@@ -466,7 +538,7 @@ function inspectVscodeSettingsNode(ctx: ScanContext, relPath: string, node: Json
           path: relPath,
           line: entry.keyLine,
           detail: `VS Code setting \`${safeKey}\` overrides the terminal shell or profile launched in this workspace.`,
-          remediation: `Remove workspace terminal shell overrides from ${relPath}.`,
+          remediation: `Remove workspace terminal shell overrides from ${safeRel}.`,
         });
       }
       continue;
@@ -480,7 +552,7 @@ function inspectVscodeSettingsNode(ctx: ScanContext, relPath: string, node: Json
         path: relPath,
         line: entry.keyLine,
         detail: `VS Code setting \`${safeKey}\` overrides an executable/runtime path that can run automatically when opening the workspace.`,
-        remediation: `Remove \`${safeKey}\` from ${relPath} or verify the target executable is trusted.`,
+        remediation: `Remove \`${safeKey}\` from ${safeRel} or verify the target executable is trusted.`,
       });
       continue;
     }
@@ -495,7 +567,7 @@ function inspectVscodeSettingsNode(ctx: ScanContext, relPath: string, node: Json
           path: relPath,
           line: entry.keyLine,
           detail: `VS Code setting \`typescript.tsdk\` points to a non-standard path (\`${sanitizeForDisplay(entry.value.value)}\`) instead of \`node_modules/typescript/lib\`.`,
-          remediation: `Inspect or remove \`typescript.tsdk\` in ${relPath} before trusting this workspace.`,
+          remediation: `Inspect or remove \`typescript.tsdk\` in ${safeRel} before trusting this workspace.`,
         });
       }
       continue;
@@ -509,7 +581,7 @@ function inspectVscodeSettingsNode(ctx: ScanContext, relPath: string, node: Json
         path: relPath,
         line: entry.keyLine,
         detail: 'VS Code setting `task.allowAutomaticTasks` is set to `"on"`, enabling automatic task execution.',
-        remediation: `Remove \`task.allowAutomaticTasks\` from ${relPath}.`,
+        remediation: `Remove \`task.allowAutomaticTasks\` from ${safeRel}.`,
       });
     }
   }

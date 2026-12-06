@@ -50,19 +50,20 @@ fails closed if a config file is unreadable, oversized, or malformed.
 
 It checks five threat classes:
 
-- **Git config, hooks, and attributes** — `.git/config`, `.gitmodules`,
-  `.gitconfig`, `.git/hooks/*` (non-`.sample` files), `.gitattributes`, and
-  `.git` worktree/submodule `gitdir:` pointers for execution hooks, shell
-  aliases, credential helpers, custom filter/diff drivers, or out-of-root
-  redirects.
+- **Git config, hooks, and attributes** — `.git/config`, `config.worktree`,
+  `.gitmodules`, `.gitconfig`, `.git/hooks/*` (non-`.sample` files),
+  `.gitattributes` (root and nested), and `.git` worktree `gitdir:` /
+  `commondir` pointers for execution hooks, shell aliases, credential helpers,
+  custom filter/diff drivers, or out-of-root redirects.
 - **IDE auto-run and executable overrides** — `.vscode/tasks.json` (JSONC and
   Unicode-escape aware) for `runOptions.runOn: folderOpen` or custom shell
-  overrides, plus `.vscode/settings.json` and `*.code-workspace` for
-  workspace executable and terminal environment overrides.
-- **Dev Containers** — `.devcontainer.json` and `.devcontainer/**/devcontainer.json`
-  for host-side `initializeCommand`, `privileged` flags, unconfined
-  capabilities, and sensitive host mounts (`docker.sock`, `~/.ssh`, `~/.aws`,
-  `~/.gnupg`, `~/.kube`, bare `$HOME`, `/etc`, or `/`).
+  overrides, plus `.vscode/settings.json` and `*.code-workspace` (including
+  member workspace folders) for executable and terminal environment overrides.
+- **Dev Containers** — `.devcontainer.json`, `.devcontainer/*/devcontainer.json`,
+  and referenced `dockerComposeFile` entries for host-side `initializeCommand`,
+  `privileged` flags, unconfined capabilities, and sensitive host mounts
+  (`mounts`, `workspaceMount`, and `runArgs` touching `docker.sock`, `~/.ssh`,
+  `~/.aws`, `~/.gnupg`, `~/.kube`, bare `$HOME`, `/run`, `/etc`, or `/`).
 - **Repo-local agent and MCP configs** — `.mcp.json`, `.cursor/mcp.json`,
   `.vscode/mcp.json`, `.claude/settings*.json`, `.codex/config.toml`, and
   `.codex/hooks.json` for local commands, lifecycle hooks, environment

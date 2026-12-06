@@ -41,7 +41,9 @@ export interface RepoTrapScanOptions {
   maxTextFileBytes?: number;
   /** Max total walked files before stopping and failing closed. */
   maxWalkFiles?: number;
-  /** Max cumulative bytes read across walked files before stopping and failing closed. */
+  /** Max total directory entries inspected across walk before stopping and failing closed. */
+  maxWalkEntries?: number;
+  /** Max cumulative bytes read across all config and walked files before stopping and failing closed. */
   maxTotalWalkBytes?: number;
   /** Max directory nesting depth during walk before stopping and failing closed. */
   maxDirDepth?: number;
@@ -50,6 +52,7 @@ export interface RepoTrapScanOptions {
 export const DEFAULT_MAX_CONFIG_BYTES = 1024 * 1024; // 1 MiB
 export const DEFAULT_MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
 export const DEFAULT_MAX_WALK_FILES = 10_000;
+export const DEFAULT_MAX_WALK_ENTRIES = 50_000;
 export const DEFAULT_MAX_TOTAL_WALK_BYTES = 64 * 1024 * 1024; // 64 MiB
 export const DEFAULT_MAX_DIR_DEPTH = 64;
 
@@ -82,5 +85,5 @@ export type PathInspectOutcome =
   | { kind: 'dangling-symlink' }
   | { kind: 'special'; fileType: string }
   | { kind: 'dir'; realPath: string; isSymlink: boolean }
-  | { kind: 'file'; realPath: string; isSymlink: boolean; mode: number }
+  | { kind: 'file'; realPath: string; isSymlink: boolean; mode: number; dev: number; ino: number }
   | { kind: 'unreadable'; error: string };
