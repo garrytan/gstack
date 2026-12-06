@@ -67,3 +67,4 @@ export function formatResult(result: LintResult): string {
 }
 
 export { formatFinding, formatSummary, type Finding, type Summary } from './report';
+export { checkHydration, compareKept, extractStaticSnapshot, formatKeptLine, formatKeptResult, parseIntentManifest, runKeptCheck, type IntentManifest, type KeptCheckOptions, type KeptOutcome, type PageSnapshot } from './redesign-kept';

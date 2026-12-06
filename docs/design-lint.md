@@ -20,7 +20,7 @@ every finalized page and /design-review on each audited page.
 ## Usage
 
 ```
-gstack-design-lint <file-or-dir ...> [--render] [--url <http://…>] [--scope page|component] [--job <job>] [--json] [--rules]
+gstack-design-lint <file-or-dir ...> [--render] [--url <http://…>] [--before <path-or-url>] [--kept] [--intent <intent.json>] [--scope page|component] [--job <job>] [--json] [--rules]
 gstack-design-lint --scope app (--url <http://…> ... | --state-file <states.json>) --within <selector> [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--json] [--verbose]
 ```
 
@@ -78,7 +78,8 @@ The second form is the render-only app profile; see
   `subscribe`, `attend`, `visit`, `hire`, `listen`, `join`, `try`,
   `sign up`): an email sign-up as the page's close is only a finding when the
   job is not one where a mailing list is native.
-- `--json` prints `{ summary, files, findings }`; `--rules` prints the table below.
+- `--before <path-or-url>`, `--kept`, and `--intent <intent.json>` run the redesign task-preservation guard: it verifies every working interactive control (primary navigation destinations, forms with their fields and submit wiring, submit and action buttons, links, and standalone controls) survives a redesign via 1-to-1 outcome-aware bipartite matching (preventing surviving label strings or duplicate-label swallowing). Pass `--kept` to run the guard on its own (exit **0** when every task survives, **2** when any task is missing or its outcome breaks, **3** `inconclusive` on a blank or unhydrated DOM); pass `--before` or `--intent` without `--kept` to merge kept findings into a full lint pass.
+- `--json` prints `{ summary, files, findings }` (plus `kept` when `--before`/`--kept`/`--intent` is used); `--rules` prints the table below.
 
 ## Output
 
@@ -95,8 +96,8 @@ separator (it is printed as ` / fix: `), so splitting a line on its first
 `--json`.
 
 Exit **2** when anything blocks, **1** when an ask is unanswered, **0**
-otherwise (**3** on a usage error, **4** when `--url` was given and no browser
-measured it). Findings sort blocks, ask, waived, polish, then by rule, file
+otherwise (**3** on a usage error or an inconclusive `--kept` DOM, **4** when
+`--url` was given and no browser measured it). Findings sort blocks, ask, waived, polish, then by rule, file
 and line. `--scope app` has its own verdict and exit codes: see
 [App profile](#app-profile---scope-app).
 
@@ -262,6 +263,9 @@ waiver can answer it.
 | `unlabeled-icon-button` | blocks | a11y | an icon-only <button> with no text content, aria-label, aria-labelledby or title | add aria-label, aria-labelledby, title or visually hidden text to the button |
 | `positive-tabindex` | ask | a11y | a positive tabindex (> 0) breaking natural keyboard tab order | use tabindex="0" or "-1" and rely on DOM order instead |
 | `clickable-non-interactive` | ask | a11y | a clickable <div> or <span> without a semantic role and keyboard handler | use a native <button> or <a>, or add a semantic role, tabindex and keyboard handler |
+| `render-clickable-non-control` | ask | a11y | an element styled with its own `cursor: pointer` (not inherited from a parent or native control) or click handler lacks an interactive role or keyboard tabindex (render) | use a native `<button>` or `<a href>`, or add a semantic interactive role and `tabindex="0"` |
+| `duplicate-accessible-name` | ask | a11y | controls in the same container share an accessible name while triggering distinct outcomes (render) | give each control a unique visible label or `aria-label` naming what it acts on |
+| `redesign-task-dropped` | blocks | kept | an interactive control, form, submit or primary navigation destination from `--before` or `--intent` is missing or its outcome is broken | restore the working control and its outcome, or record an intentional retirement in `--intent <intent.json>` |
 | `unlabeled-form-control` | ask | a11y | a form control (<input>, <select>, <textarea>) without an associated label or accessible name | associate a <label for="...">, wrap the control in <label>, or add aria-label or aria-labelledby |
 | `broken-image` | blocks | 76 | an <img> with no source or one that does not load | the real file |
 | `stock-photo-hotlink` | blocks | 76 | a stock-site photo hotlink | the user's image, or a library photograph credited on the page |
@@ -588,4 +592,4 @@ LLM pass.
 hallmark's theme stamp (the CSS comment that declares a theme, a posture and a
 hero shape) and every guard that reads it; the genre flag; the judged gates
 (the AI template shape, section rhythm, hover by judgement, toasts, the
-reviews); the `--before` / `--kept` redesign record (left to a later phase); the photo index.
+reviews); the photo index.
