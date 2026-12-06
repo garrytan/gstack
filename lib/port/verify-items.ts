@@ -251,3 +251,15 @@ export function rebuildPlanSlices(
     };
   });
 }
+
+export function markReadiness(slices: SliceSpec[]): string | null {
+  const first = slices.findIndex((s) => s.verification !== 'verified');
+  slices.forEach((s, i) => {
+    s.ready_to_cut = first === -1 || i < first;
+    if (!s.ready_to_cut) {
+      s.verification = 'unverified';
+      delete s.verified_tree;
+    }
+  });
+  return first === -1 ? null : slices[first]!.id;
+}

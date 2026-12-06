@@ -244,6 +244,8 @@ export interface SliceSpec {
   /** 'verified' only after the repository's verify_cmd (and smoke_cmd, when set) passed on this slice stacked on every earlier one. */
   verification?: 'unverified' | 'verified';
   verified_tree?: string;
+  /** true only when this slice and every slice before it are verified; an unverified slice is never ready to cut. */
+  ready_to_cut?: boolean;
 }
 
 export interface PlanVerifyRepair {
@@ -257,6 +259,8 @@ export interface PlanVerifySummary {
   runs: number;
   verified_slices: number;
   total_slices: number;
+  /** id of the first slice that is not verified, or null when every slice is. */
+  first_unverified_slice: string | null;
   smoke: boolean;
   scope: 'all' | 'port_paths';
   repairs: PlanVerifyRepair[];
@@ -277,7 +281,7 @@ export interface OversizedScc {
 
 export interface PlanResult {
   /** 'draft' until plan --verify has passed the repository's own checks on every slice in order. */
-  plan_status: 'draft' | 'verified';
+  plan_status: 'draft' | 'partial' | 'verified';
   verify?: PlanVerifySummary;
   merge_base: string;
   trunk_sha?: string;
@@ -506,6 +510,10 @@ export interface PortJsonEnvelope {
   trust: PortTrustMode;
   refs: PortRefs;
   warnings?: string[];
+  status?: 'verify_incomplete';
+  first_unverified_slice?: string;
+  verified_slices?: number;
+  total_slices?: number;
   result?: unknown;
   error?: PortJsonError;
 }

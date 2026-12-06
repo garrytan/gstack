@@ -6,7 +6,9 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import { diffGapRows, parseGapRows } from '../lib/port/gap-rows';
 import { parseBaselineRows } from '../lib/port/gaps';
 import { compareJsonLexical, tokenizeJson, validateTolerances } from '../lib/port/parity-json';
+import { planVerifyProgress } from '../lib/port/report';
 import { parseDiagnosticPaths, referencedPaths } from '../lib/port/verify';
+import { markReadiness } from '../lib/port/verify-items';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -471,7 +473,7 @@ describe('gstack-port plan --verify', () => {
     const { repo, state } = verifyRepo();
     const draft = runPort(repo, state, ['plan', '--trust', 'worktree', '--json']).json().result!;
     expect(draft.plan_status).toBe('draft');
-    expect(draft.slices.every((s: any) => s.verification === 'unverified')).toBe(true);
+    expect(draft.slices.every((s: any) => s.verification === 'unverified' && s.ready_to_cut === false)).toBe(true);
     expect(draft.slices[0].files).toEqual(['src/a.mod', 'src/c.mod']);
     const out = path.join(repo, '..', path.basename(repo) + '-plan.json');
     tempDirs.push(out);
@@ -480,7 +482,8 @@ describe('gstack-port plan --verify', () => {
     const plan = r.json().result!;
     expect(plan.plan_status).toBe('verified');
     expect(plan.cap_source_lines).toBe(12);
-    expect(plan.slices.every((s: any) => s.verification === 'verified' && s.source_lines <= 12 && /^[0-9a-f]{40,64}$/.test(s.verified_tree))).toBe(true);
+    expect(plan.verify.first_unverified_slice).toBeNull();
+    expect(plan.slices.every((s: any) => s.verification === 'verified' && s.ready_to_cut === true && s.source_lines <= 12 && /^[0-9a-f]{40,64}$/.test(s.verified_tree))).toBe(true);
     expect(plan.slices.map((s: any) => s.files)).toEqual([['src/a.mod', 'src/b.mod'], ['src/c.mod', 'src/d.mod'], ['test/c.test.mod']]);
     expect(plan.verify.repairs.map((x: any) => x.action).sort()).toEqual(['defer', 'pull']);
     expect(git(repo, ['worktree', 'list']).split('\n')).toHaveLength(1);
@@ -504,10 +507,59 @@ describe('gstack-port plan --verify', () => {
     expect(body.error?.code).toBe('PORT_SLICE_VERIFY_FAILED');
     expect(body.result!.cap_source_lines).toBe(12);
     expect(body.result!.verify.unrepaired.items).toEqual(['src/e.mod']);
-    expect(body.result!.plan_status).toBe('draft');
+    expect(body.result!.plan_status).toBe('partial');
     const last = body.result!.slices[body.result!.slices.length - 1];
+    expect([body.status, body.first_unverified_slice, body.verified_slices, body.total_slices]).toEqual(['verify_incomplete', last.id, body.result!.slices.length - 1, body.result!.slices.length]);
+    expect(last.ready_to_cut).toBe(false);
     expect([last.files, last.verification]).toEqual([['src/e.mod'], 'unverified']);
     expect(body.result!.slices.filter((s: any) => s.verification === 'verified').length).toBe(body.result!.slices.length - 1);
+  });
+
+  test('a stopped --verify is never ok: it names the first unverified slice and shows no unverified slice as ready to cut', () => {
+    for (const [maxRuns, verified] of [['0', 0], ['4', 1], ['5', 2]] as const) {
+      const { repo, state } = verifyRepo();
+      const out = path.join(repo, '..', path.basename(repo) + '-partial.json');
+      tempDirs.push(out);
+      const stop = ['--max-verify-runs', maxRuns];
+      const r = runPort(repo, state, [...VERIFY_ARGS, ...stop, '--write', out]);
+      const body = r.json() as any;
+      const first = 'slice-0' + (verified + 1);
+      expect([r.status, body.ok, body.error?.code]).toEqual([1, false, 'PORT_SLICE_VERIFY_FAILED']);
+      expect([body.status, body.first_unverified_slice, body.verified_slices, body.total_slices]).toEqual(['verify_incomplete', first, verified, 3]);
+      expect(body.error.detail).toContain('verified up to slice ' + verified + ' of 3, first unverified slice ' + first);
+      for (const plan of [body.result, JSON.parse(fs.readFileSync(out, 'utf8'))]) {
+        expect([plan.plan_status, plan.verify.first_unverified_slice, plan.verify.verified_slices, plan.verify.total_slices]).toEqual(['partial', first, verified, 3]);
+        plan.slices.forEach((s: any, i: number) => {
+          expect([s.id, s.verification, s.ready_to_cut, typeof s.verified_tree]).toEqual(
+            i < verified ? [s.id, 'verified', true, 'string'] : [s.id, 'unverified', false, 'undefined'],
+          );
+        });
+      }
+      const text = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', ...stop]);
+      expect(text.status).toBe(1);
+      expect(text.stdout).toContain('PARTIAL: verified up to slice ' + verified + ' of 3. First unverified slice: ' + first + '.');
+      expect(text.stdout).not.toContain('VERIFIED: every slice passed');
+      expect(text.stdout).toMatch(new RegExp('PORT: cmd=plan status=verify_incomplete code=PORT_SLICE_VERIFY_FAILED exit=1 verified=' + verified + '/3 first_unverified=' + first + ' '));
+      expect(text.stdout).not.toContain('status=ok');
+      const recipes = text.stdout.slice(text.stdout.indexOf('Slice Cut Recipes'));
+      expect(recipes).toContain('verified slices only, ' + verified + ' of 3');
+      const held = ['slice-01', 'slice-02', 'slice-03'].slice(verified);
+      expect(recipes).toContain('Not ready to cut (unverified, no recipe shown): ' + held.join(', '));
+      for (const id of held) expect(recipes).not.toContain('- ' + id + ':');
+      for (const row of text.stdout.split('\n').filter((l) => /^\| \d+ \| slice-/.test(l))) {
+        expect(row.endsWith(held.some((id) => row.includes('| ' + id + ' |')) ? '| unverified |' : '| verified |')).toBe(true);
+      }
+    }
+  });
+
+  test('readiness is a verified prefix: a slice after an unverified one is never ready and loses its verified mark', () => {
+    const mk = (id: string, verified: boolean): any => ({ id, verification: verified ? 'verified' : 'unverified', ...(verified ? { verified_tree: 'a'.repeat(40) } : {}) });
+    const slices = [mk('slice-01', true), mk('slice-02', false), mk('slice-03', true)];
+    expect(markReadiness(slices)).toBe('slice-02');
+    expect(slices.map((s) => [s.verification, s.ready_to_cut, 'verified_tree' in s])).toEqual([['verified', true, true], ['unverified', false, false], ['unverified', false, false]]);
+    expect(planVerifyProgress({ verify: { first_unverified_slice: 'slice-02', verified_slices: 1, total_slices: 3 } })).toEqual({ status: 'verify_incomplete', first_unverified_slice: 'slice-02', verified_slices: 1, total_slices: 3 });
+    const all = [mk('slice-01', true), mk('slice-02', true)];
+    expect([markReadiness(all), all.every((s) => s.ready_to_cut === true), planVerifyProgress({ verify: { first_unverified_slice: null } })]).toEqual([null, true, null]);
   });
 
   test('a change that breaks a file outside the slice is sent to land with that file, without bisecting', () => {

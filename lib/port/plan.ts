@@ -654,7 +654,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     ? slices.filter((s) => sliceTouchesSource(s) && s.parity_files.length === 0).map((s) => s.id)
     : [];
 
-  for (const s of slices) s.verification = 'unverified';
+  for (const s of slices) Object.assign(s, { verification: 'unverified', ready_to_cut: false });
   let result: PlanResult = {
     plan_status: 'draft',
     merge_base: mergeBase,

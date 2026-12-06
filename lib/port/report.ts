@@ -151,10 +151,24 @@ export function formatFooter(opts: {
   return sanitizeText(parts.join(' '), opts.sanOpts);
 }
 
+export interface PlanVerifyProgress {
+  status: 'verify_incomplete';
+  first_unverified_slice: string;
+  verified_slices: number;
+  total_slices: number;
+}
+
+export function planVerifyProgress(gate: unknown): PlanVerifyProgress | null {
+  const v = (gate as Partial<PlanResult> | null | undefined)?.verify;
+  if (!v || !v.first_unverified_slice) return null;
+  return { status: 'verify_incomplete', first_unverified_slice: v.first_unverified_slice, verified_slices: v.verified_slices, total_slices: v.total_slices };
+}
+
 export function formatErrorFooter(opts: {
   command: PortCommandName;
   code: PortResultCode;
   exitCode: number;
+  progress?: PlanVerifyProgress | null;
   configSource: string;
   trust: PortTrustMode;
   refs: PortRefs;
@@ -162,8 +176,12 @@ export function formatErrorFooter(opts: {
 }): string {
   return formatFooter({
     command: opts.command,
-    status: 'error',
-    extras: { code: opts.code, exit: opts.exitCode },
+    status: opts.progress ? opts.progress.status : 'error',
+    extras: {
+      code: opts.code,
+      exit: opts.exitCode,
+      ...(opts.progress ? { verified: opts.progress.verified_slices + '/' + opts.progress.total_slices, first_unverified: opts.progress.first_unverified_slice } : {}),
+    },
     configSource: opts.configSource,
     trust: opts.trust,
     refs: opts.refs,
@@ -234,6 +252,11 @@ export function renderGapsText(res: GapsResult, opts: { publicSafe?: boolean; re
 export const PLAN_DRAFT_NOTE =
   "DRAFT: this static plan is unverified. No slice is landable until it passes the repository's typecheck, build, and runtime smoke.";
 
+export function planPartialNote(res: PlanResult): string {
+  const v = res.verify;
+  return `PARTIAL: verified up to slice ${v?.verified_slices ?? 0} of ${v?.total_slices ?? res.slices.length}. First unverified slice: ${v?.first_unverified_slice ?? 'unknown'}. That slice and every slice after it are unverified and not ready to cut.`;
+}
+
 export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
   const lines: string[] = [
     `Port Plan (${res.slices.length} slice${res.slices.length === 1 ? '' : 's'}, ${res.total_source_lines} source lines, ${res.total_excluded_lines} excluded, cap=${res.cap_source_lines}, mode=${res.line_count_mode}, dep_order=${res.dep_order})`,
@@ -241,7 +264,7 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
     ...(res.base_is_ancestor_of_trunk
       ? []
       : ['WARNING: base is not an ancestor of trunk. This plan covers merge-base..trunk only; run `gstack-port sync` so trunk contains base before landing slices.']),
-    res.plan_status === 'verified' ? PLAN_VERIFIED_NOTE : PLAN_DRAFT_NOTE,
+    res.plan_status === 'verified' ? PLAN_VERIFIED_NOTE : res.plan_status === 'partial' ? planPartialNote(res) : PLAN_DRAFT_NOTE,
     ...(res.verify ? [`Verification: ${res.verify.verified_slices}/${res.verify.total_slices} slices verified in ${res.verify.runs} run(s), ${res.verify.repairs.length} repair move(s), scope=${res.verify.scope}, smoke=${res.verify.smoke ? 'yes' : 'no'}`] : []),
     '',
     '| # | Slice | Members | Source Lines | Strict | Parity Files | Depends On | Verification |',
@@ -249,7 +272,7 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
   ];
   for (const s of res.slices) {
     lines.push(
-      `| ${s.index} | ${s.id} | ${s.members.join(', ')} | ${s.source_lines} | ${s.strict ? `yes (${s.strict_reasons.join(',')})` : 'no'} | ${s.parity_files.length > 0 ? s.parity_files.join(', ') : '(none)'} | ${s.depends_on_slices.join(', ') || '-'} | ${s.verification ?? 'unverified'} |`,
+      `| ${s.index} | ${s.id} | ${s.members.join(', ')} | ${s.source_lines} | ${s.strict ? `yes (${s.strict_reasons.join(',')})` : 'no'} | ${s.parity_files.length > 0 ? s.parity_files.join(', ') : '(none)'} | ${s.depends_on_slices.join(', ') || '-'} | ${s.verification === 'verified' && s.ready_to_cut !== false ? 'verified' : 'unverified'} |`,
     );
   }
   if (res.oversized_sccs.length > 0) {
@@ -298,13 +321,18 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
     if (res.verify?.unrepaired) {
       lines.push('', `Unrepaired Items: ${res.verify.unrepaired.items.join(', ')}`, res.verify.unrepaired.diagnostics);
     }
+    const ready = res.verify ? res.slices.filter((s) => s.ready_to_cut === true) : res.slices;
+    const held = res.slices.filter((s) => !ready.includes(s));
     lines.push('', res.plan_status === 'verified'
       ? `Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}; every slice is verified):`
-      : `Draft Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}; ${res.verify ? 'see the Verification column' : 'every slice is unverified'}):`);
-    for (const s of res.slices) {
+      : res.verify
+        ? `Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}; verified slices only, ${ready.length} of ${res.slices.length}):`
+        : `Draft Slice Cut Recipes (mode=${res.slices[0]!.cut_mode}; every slice is unverified):`);
+    for (const s of ready) {
       lines.push(`- ${s.id}:`);
       for (const cmd of s.cut_commands) lines.push(`    ${cmd}`);
     }
+    if (held.length > 0) lines.push('', `Not ready to cut (unverified, no recipe shown): ${held.map((s) => s.id).join(', ')}`);
   }
   return sanitizeText(lines.join('\n'), opts);
 }

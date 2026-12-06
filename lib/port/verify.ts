@@ -21,6 +21,7 @@ import {
   bundleOf,
   dragLaterParts,
   placeAtFront,
+  markReadiness,
   rebuildPlanSlices,
   sliceLines,
   spillOverflow,
@@ -190,7 +191,7 @@ function failsInScope(ctx: Ctx, output: string): boolean {
 async function check(ctx: Ctx, label: string, prevTree: string, items: readonly VerifyItem[]): Promise<CheckOutcome> {
   const commands = ctx.post.loaded.config.commands!;
   if (ctx.summary.runs >= (ctx.opts.maxRuns ?? DEFAULT_MAX_RUNS)) {
-    throw new PortError('PORT_SLICE_VERIFY_FAILED', 'stopped after ' + ctx.summary.runs + ' verify runs (--max-verify-runs); the slices verified so far are kept', { gateResult: snapshot(ctx) });
+    throw incomplete(ctx, 'stopped after ' + ctx.summary.runs + ' verify runs (--max-verify-runs); the slices verified so far are kept');
   }
   ctx.summary.runs += 1;
   const tree = materialize(ctx, prevTree, items);
@@ -225,10 +226,17 @@ async function check(ctx: Ctx, label: string, prevTree: string, items: readonly 
 function snapshot(ctx: Ctx): PlanResult {
   const work = ctx.unrepaired.length > 0 ? [...ctx.work, { origin: null, strict: false, items: ctx.unrepaired }] : ctx.work;
   const slices = rebuildPlanSlices(work, { cutMode: ctx.post.cutMode, mergeBase: ctx.post.mergeBase, trunkSha: ctx.post.trunkSha, lineMode: ctx.plan.line_count_mode });
+  const firstUnverified = markReadiness(slices);
   const verified = slices.filter((s) => s.verification === 'verified').length;
-  const summary: PlanVerifySummary = { ...ctx.summary, verified_slices: verified, total_slices: slices.length };
+  const summary: PlanVerifySummary = { ...ctx.summary, verified_slices: verified, total_slices: slices.length, first_unverified_slice: firstUnverified };
   if (ctx.unrepaired.length > 0) summary.unrepaired = { items: ctx.unrepaired.map((it) => it.key), diagnostics: ctx.lastDiagnostics };
-  return { ...ctx.plan, slices, plan_status: verified === slices.length && slices.length > 0 ? 'verified' : 'draft', verify: summary };
+  return { ...ctx.plan, slices, plan_status: firstUnverified ? 'partial' : slices.length > 0 ? 'verified' : 'draft', verify: summary };
+}
+
+function incomplete(ctx: Ctx, why: string): PortError {
+  const snap = snapshot(ctx);
+  const v = snap.verify!;
+  return new PortError('PORT_SLICE_VERIFY_FAILED', why + '; verified up to slice ' + v.verified_slices + ' of ' + v.total_slices + ', first unverified slice ' + (v.first_unverified_slice ?? 'none'), { gateResult: snap });
 }
 
 interface PullPlan {
@@ -517,6 +525,7 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
   const rebuild = { cutMode: post.cutMode, mergeBase: post.mergeBase, trunkSha: post.trunkSha, lineMode: plan.line_count_mode };
   if (!opts.verify) {
     const slices = rebuildPlanSlices(work, rebuild);
+    markReadiness(slices);
     return { ...plan, slices, ...(hintNotes.length > 0 ? { warnings: [...(plan.warnings ?? []), ...hintNotes] } : {}) };
   }
   const wtParent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-verify-wt-')));
@@ -526,7 +535,7 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
     post, opts, wt: handle.worktreeDir, cap, work, plan, info,
     lastTree: '',
     known: new Set(work.flatMap((s) => s.items.map((it) => it.path))),
-    summary: { runs: 0, verified_slices: 0, total_slices: work.length, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', repairs: [], hint_notes: hintNotes },
+    summary: { runs: 0, verified_slices: 0, total_slices: work.length, first_unverified_slice: null, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', repairs: [], hint_notes: hintNotes },
     unrepaired: [],
     lastDiagnostics: '',
     setupSig: null,
@@ -539,9 +548,10 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
     handle.cleanup();
     fs.rmSync(wtParent, { recursive: true, force: true });
   }
-  const result = snapshot(ctx);
   if (ctx.unrepaired.length > 0) {
-    throw new PortError('PORT_SLICE_VERIFY_FAILED', ctx.unrepaired.length + ' item(s) pass verification in no order under cap ' + cap + ': ' + ctx.unrepaired.slice(0, 8).map((it) => it.key).join(', '), { gateResult: result });
+    throw incomplete(ctx, ctx.unrepaired.length + ' item(s) pass verification in no order under cap ' + cap + ': ' + ctx.unrepaired.slice(0, 8).map((it) => it.key).join(', '));
   }
+  const result = snapshot(ctx);
+  if (result.verify!.first_unverified_slice) throw incomplete(ctx, 'verification ended before every slice passed');
   return result;
 }

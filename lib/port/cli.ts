@@ -24,6 +24,7 @@ import {
   renderGapsText,
   renderParityText,
   renderInitConfigText,
+  planVerifyProgress,
   renderPlanText,
   renderStatusText,
   renderSyncText,
@@ -329,6 +330,7 @@ function emitPortError(opts: {
     process.stderr.write(`warning: ${sanitizeText(w, sanOpts)}\n`);
   }
   process.stderr.write(formatRedactedResultLine(opts.command, opts.err.code, opts.err.detail, sanOpts) + '\n');
+  const progress = opts.command === 'plan' ? planVerifyProgress(opts.err.gateResult) : null;
 
   if (opts.args.json) {
     process.stdout.write(
@@ -342,6 +344,7 @@ function emitPortError(opts: {
           trust: opts.trust,
           refs: opts.refs,
           ...(opts.warnings.length > 0 ? { warnings: opts.warnings } : {}),
+          ...(progress ?? {}),
           ...(opts.err.gateResult !== undefined ? { result: opts.err.gateResult } : {}),
           error: buildPortJsonError(opts.err.code, opts.err.detail, sanOpts),
         },
@@ -357,6 +360,7 @@ function emitPortError(opts: {
         command: opts.command,
         code: opts.err.code,
         exitCode: opts.err.exitCode,
+        progress,
         configSource: opts.configSource,
         trust: opts.trust,
         refs: opts.refs,
@@ -405,6 +409,9 @@ async function dispatchLoadedCommand(
         log: (line) => process.stderr.write(sanitizeText(line, sanOpts) + '\n'),
       }),
     });
+    if (planVerifyProgress(res)) {
+      throw new PortError('PORT_SLICE_VERIFY_FAILED', 'verification ended before every slice passed; first unverified slice ' + res.verify!.first_unverified_slice, { gateResult: res });
+    }
     return emitSuccess({
       args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
       warnings: loaded.warnings, result: res, textBody: renderPlanText(res, sanOpts),
