@@ -38,6 +38,50 @@ Claude Code, the largest session journal and recent
 no paid call: the Codex rows report the cached model check and its age, and
 `--live` runs that check once. Paste its output into bug reports.
 
+<a id="doctor-scan-repo"></a>
+### Scan an untrusted repository before opening it (`gstack-doctor --scan-repo`)
+
+Run `~/.claude/skills/gstack/bin/gstack-doctor --scan-repo [path] [--json]`
+before opening or running Git, an IDE, a Dev Container, or an agent inside an
+untrusted repository (omitting `path` scans the current directory). The scan is
+strictly static and read-only in pure TypeScript: it never runs `git`, shells,
+or files from the target repository, refuses symlinks that point outside the
+repository root, and fails closed if a config file is unreadable, oversized, or
+malformed. It is designed for quiescent untrusted checkouts prior to opening
+(using component-wise symlink containment, `O_NOFOLLOW | O_NONBLOCK` opens,
+Linux `/proc/self/fd` verification, and POSIX inode checks rather than native
+FFI against concurrent local filesystem mutators).
+
+It checks five threat classes:
+
+- **Git config, hooks, and attributes** — `.git/config`, `config.worktree`,
+  bare-repository `config`/`hooks/`, `.gitmodules`, `.gitconfig`,
+  `.git/hooks/*` (non-`.sample` files), `.gitattributes` (root and nested),
+  and `.git` worktree `gitdir:` / `commondir` pointers for execution hooks,
+  shell aliases, credential helpers, `ext::` transports, custom
+  filter/diff/merge drivers, or out-of-root redirects.
+- **IDE auto-run and executable overrides** — `.vscode/tasks.json` (JSONC and
+  Unicode-escape aware) for `runOptions.runOn: folderOpen` or custom shell
+  overrides, plus `.vscode/settings.json` (including language override blocks)
+  and root or subdirectory `*.code-workspace` files (including `path` and
+  `file://` member folders) for executable and terminal environment overrides.
+- **Dev Containers** — `.devcontainer.json`, `.devcontainer/*/devcontainer.json`,
+  and structurally parsed `dockerComposeFile` YAML files for host-side
+  `initializeCommand`, `privileged` flags, unconfined capabilities, and
+  sensitive host mounts (`mounts`, `workspaceMount`, and `runArgs` touching
+  `docker.sock`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, bare `$HOME`
+  or `/home/<user>` / `/Users/<user>`, `/run`, `/etc`, or `/`).
+- **Repo-local agent and MCP configs** — `.mcp.json`, `.cursor/mcp.json`,
+  `.vscode/mcp.json`, `.claude/settings*.json`, `.codex/config.toml`, and
+  `.codex/hooks.json` for local commands, lifecycle hooks, environment
+  overrides, or disabled sandboxes.
+- **Invisible Unicode and bidirectional spoofing** — Unicode Tags
+  (`U+E0000..U+E007F`), bidirectional overrides/isolates/marks (Trojan Source),
+  and zero-width or variation-selector smuggling clusters in agent instructions.
+
+Exit codes: `0` clean, `1` findings or fail-closed warnings, `2` usage error.
+Pass `--json` for machine-readable output (`{ ok, root, scanned_files, findings, warnings }`).
+
 ---
 
 ## Quick answers
