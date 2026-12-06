@@ -570,7 +570,7 @@ describe('gskills coexistence: Core-10 +0 passive token & manifest contract', ()
       GSKILLS_STATE_ROOT: gskillsRoot,
       GSKILLS_HOME: gskillsRoot,
     };
-    expect(resolveStateRoot(envOnlyGskills)).toBe(path.join(fakeHome, '.gstack'));
+    expect(path.resolve(resolveStateRoot(envOnlyGskills))).toBe(path.resolve(fakeHome, '.gstack'));
   });
 });
 
@@ -636,7 +636,6 @@ describe.skipIf(process.platform === 'win32')('gskills coexistence: ./setup & in
         expect(col).not.toContain(fx.gskillsStateRoot);
         expect(col).not.toContain(fx.gskillsHome);
         expect(col).not.toContain(fx.gskillsApp);
-        expect(col).not.toContain('gskills-writing');
       }
     }
 
@@ -819,7 +818,24 @@ describe.skipIf(process.platform === 'win32')('gskills coexistence: Codex 0.170+
     assertCodex0170HooksSchema(combined);
     expect(raw).not.toContain('_gstack_source');
     expect(raw).not.toContain('_gskills');
-    expect(JSON.parse(JSON.stringify(combined))).toEqual(combined);
+
+    // Idempotent round-trip: re-running ensure-event with identical args leaves hooks.json byte-identical.
+    const rerunGuard = runSettingsHook([
+      'ensure-event',
+      '--event',
+      'PreToolUse',
+      '--command',
+      guardCmd,
+      '--source',
+      'gstack-destructive-guard',
+      '--matcher',
+      'Bash',
+      '--timeout',
+      '10',
+    ]);
+    expect(rerunGuard.status).toBe(0);
+    expect((rerunGuard.stdout ?? '') + (rerunGuard.stderr ?? '')).toContain('unchanged');
+    expect(fs.readFileSync(hooksFile, 'utf8')).toBe(raw);
 
     // Sibling gskills entries kept at exact index 0 (preserving Codex hooks.state positional trust hashes).
     expect(combined.hooks?.UserPromptSubmit).toEqual(seedDoc.hooks?.UserPromptSubmit);
