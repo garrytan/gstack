@@ -161,8 +161,16 @@ describe('bin/gstack-port PR 1', () => {
 
   test('parity and gaps are real commands that need their config', () => {
     const { repo, stateRoot } = initBaseRepo();
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['crates/**'] },
+    }));
+    commitAll(repo, 'adopt port config', '2026-12-04T00:01:00Z');
+    git(repo, ['branch', 'port/main']);
     for (const sub of ['parity', 'gaps']) {
-      const r = runPort([sub, '--json'], { cwd: repo, stateRoot });
+      const r = runPort([sub, '--base', 'main', '--json'], { cwd: repo, stateRoot });
       expect(r.status).toBe(2);
       const parsed = JSON.parse(r.stdout);
       expect(parsed.ok).toBe(false);
