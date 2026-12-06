@@ -71,7 +71,16 @@ describe('## Scoring', () => {
   test('model families: labs by name, provider prefixes and loadouts dropped, else the first word', () => {
     expect(['claude-opus-5-5', 'anthropic/claude-haiku-5-5', 'claude-opus-5-5#no-gstack'].map(modelFamily)).toEqual(['anthropic', 'anthropic', 'anthropic']);
     expect(['gpt-6.1-sol', 'openai/gpt-6-astra', 'o3'].map(modelFamily)).toEqual(['openai', 'openai', 'openai']);
-    expect(['gemini-4-carbon', 'grok-4.7', 'deepseek/deepseek-v4-pro', 'particle-ai/particle-1'].map(modelFamily)).toEqual(['google', 'xai', 'deepseek', 'particle']);
+    expect(['gemini-4-carbon', 'grok-4.7', 'deepseek/deepseek-v4-pro', 'particle-ai/particle-1', 'particle-1'].map(modelFamily)).toEqual(['google', 'xai', 'deepseek', 'deepseek', 'deepseek']);
+    expect(panelFamily('particle-ai/custom-1')).toBe('deepseek');
+    const particleScoring = checkScoring([
+      'judge: gpt-6.2-astra', 'labels: 100', 'agreement: 0.6', 'per-arm: yes', 'effort: high',
+      'paired: yes', 'interval: 95%', 'mdd: 3 of 20 items',
+      'labels-by: deepseek/deepseek-v4-pro', 'label-kind: code', 'blind: yes',
+      'anchors: 12', 'anchor-pass: 11', 'anchors-digest: ' + 'a'.repeat(64),
+    ], ['claude-opus-5-5', 'gemini-4-neon', 'particle-1'], '2026-12-06');
+    expect(particleScoring.errors).toEqual(['labels-by: deepseek/deepseek-v4-pro is the same model family (deepseek) as the judge or an arm; the labeller comes from a third family']);
+    expect(checkScoring(['judge: deepseek/deepseek-v4-pro', 'labels: 100', 'agreement: 0.6'], ['particle-1'], '2026-12-06').errors).toContain('judge deepseek/deepseek-v4-pro is the same model family (deepseek) as arm particle-1; use a judge from another family');
   });
 
   test('a preregistration frozen before the result checks keeps its rules; a later freeze date does not', () => {
@@ -283,6 +292,15 @@ describe('R126: a code judge may be checked against blind labels a third-family 
     expect(errs(grok, 'google/gemini-4-carbon')).toEqual([]);
     expect(errs(grok + 'labeller-fallback: run neon-anchors-1 answered 2 of 12\n')).toEqual([]);
     expect(errs(grok + 'labeller-fallback: tbd\n').length).toBe(1);
+    // Paired Opus 5.5 + Gemini 4 Neon arms judged by GPT-6.2 Astra: Google cannot be the sole labeller, while Grok 4.7 or a 3-family panel passes without labeller-fallback.
+    const opusAndNeon = ['claude-opus-5-5', 'gemini-4-neon'];
+    expect(checkScoring(scoring100(NEON, 'openai/gpt-6.2-astra').split('\n').slice(1), opusAndNeon, '2026-12-06').errors).toEqual(['labels-by: google/gemini-4-neon is the same model family (google) as the judge or an arm; the labeller comes from a third family']);
+    expect(checkScoring(scoring100(grok, 'openai/gpt-6.2-astra').split('\n').slice(1), opusAndNeon, '2026-12-06').errors).toEqual([]);
+    const panel3 = NEON.replace('google/gemini-4-neon', 'panel google/gemini-4-neon, google/gemini-4-carbon, anthropic/claude-opus-5-5, xai/grok-4.7');
+    expect(checkScoring(scoring100(panel3, 'openai/gpt-6.2-astra').split('\n').slice(1), opusAndNeon, '2026-12-06').errors).toEqual([]);
+    // Gemini-only arms judged by Claude Opus 5.5 accept GPT-6.2 Astra as third-family labeller without labeller-fallback.
+    const neonOnly = ['gemini-4-neon', 'gemini-4-neon#no-gstack'];
+    expect(checkScoring(scoring100(NEON.replace('google/gemini-4-neon', 'openai/gpt-6.2-astra'), 'anthropic/claude-opus-5-5').split('\n').slice(1), neonOnly, '2026-12-06').errors).toEqual([]);
   });
 
   test('anchors, a pass line, blind labelling and a <provider>/<model> id are each required', () => {

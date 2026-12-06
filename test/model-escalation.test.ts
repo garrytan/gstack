@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ESCALATION_CATALOG, ESCALATION_PROVIDERS, type EscalationProvider } from '../lib/model-catalog';
 import { AgentModelError, parseAgentModel, resolveAgentModel } from '../lib/agent-model';
-import { MODEL_FAMILIES, newestModel } from '../lib/model-families';
+import { FRONTIER_MODELS, MODEL_FAMILIES, newestModel } from '../lib/model-families';
 import {
   classifyEscalation,
   detectAvailableProviders,
@@ -83,6 +83,7 @@ describe('Google families and escalation catalog', () => {
     expect(newestModel('fable')).toBe('claude-fable-5-2');
     expect(newestModel('astra')).toBe('gpt-6.2-astra');
     expect(newestModel('sol')).toBe('gpt-6.2-sol');
+    expect(FRONTIER_MODELS).toEqual(['claude-opus-5-5', 'gemini-4-neon']);
     expect(MODEL_FAMILIES.find(f => f.family === 'neon')).toEqual({ family: 'neon', provider: 'google', model: 'gemini-4-neon' });
     expect(MODEL_FAMILIES.find(f => f.family === 'carbon')).toEqual({ family: 'carbon', provider: 'google', model: 'gemini-4-carbon', readOnlyAuditOnly: true });
     expect(parseAgentModel('neon')).toEqual({ kind: 'model', provider: 'google', model: 'gemini-4-neon', family: 'neon' });

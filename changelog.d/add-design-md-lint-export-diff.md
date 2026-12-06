@@ -1,0 +1,1 @@
+Added strict schema linting (`lint`), deterministic Tailwind v4 CSS / Tailwind v3 JSON / W3C DTCG token export (`export`), and update-mode diffing (`diff`) to `gstack-design-md`, and wired `lint` and `diff` checks into `/design-consultation` after writing or updating `DESIGN.md`.
