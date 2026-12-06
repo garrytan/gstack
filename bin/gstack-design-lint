@@ -9,7 +9,7 @@
 // and text-overlap for screens filled to their limits.
 //
 // Usage: gstack-design-lint <file-or-dir ...> [--render] [--url <http://…>]
-//                           [--before <path-or-url>] [--kept] [--intent <intent.json>]
+//                           [--before <path-or-url>] [--kept] [--intent <intent.json>] [--wait-for <selector>]
 //                           [--scope page|component] [--job <job>] [--json] [--rules]
 //        gstack-design-lint --scope app (--url <http://…> ... | --state-file <states.json>) --within <selector>
 //                           [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--full-house] [--json] [--verbose]
@@ -23,9 +23,10 @@
 
 import { formatKeptLine, formatKeptResult, formatResult, lint, runKeptCheck, type LintOptions } from '../lib/design-lint/index';
 import { appMain, renderUnavailable, type AppCliArgs } from '../lib/design-lint/app-cli';
+import { checkSelector, redactText } from '../lib/design-lint/app-input';
 import { exitCodeOf, finalize, formatFinding, formatSummary, ruleTable, summarize } from '../lib/design-lint/report';
 
-const USAGE = 'usage: gstack-design-lint <file-or-dir ...> [--render] [--url <http://…>] [--before <path-or-url>] [--kept] [--intent <intent.json>] [--scope page|component] [--job <job>] [--json] [--rules]\n'
+const USAGE = 'usage: gstack-design-lint <file-or-dir ...> [--render] [--url <http://…>] [--before <path-or-url>] [--kept] [--intent <intent.json>] [--wait-for <selector>] [--scope page|component] [--job <job>] [--json] [--rules]\n'
   + '       gstack-design-lint --scope app (--url <http://…> ... | --state-file <states.json>) --within <selector> [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--full-house] [--json] [--verbose]';
 
 const args = process.argv.slice(2);
@@ -77,9 +78,17 @@ if (appScope) {
   const code = await appMain({ ...app, paths, urls: opts.urls!, json: opts.json }, { out: (s) => console.log(s), err: (s) => console.error(s) });
   process.exit(code);
 }
-if (appFlags.length) {
-  console.error(`gstack-design-lint: APP_ONLY: ${appFlags[0]} only with --scope app | fix: add --scope app, or drop ${appFlags[0]}`);
+const hasKeptOpts = !!(beforeTarget || keptMode || intentFile);
+const disallowedAppFlags = hasKeptOpts ? appFlags.filter((f) => f !== '--wait-for') : appFlags;
+if (disallowedAppFlags.length) {
+  console.error(`gstack-design-lint: APP_ONLY: ${disallowedAppFlags[0]} only with --scope app | fix: add --scope app, or drop ${disallowedAppFlags[0]}`);
   process.exit(3);
+}
+if (hasKeptOpts && app.waitFor !== undefined) {
+  try { checkSelector('--wait-for', app.waitFor); } catch (e) {
+    console.error(`gstack-design-lint: ${(e as Error).message}`);
+    process.exit(3);
+  }
 }
 if (!paths.length && !opts.urls!.length) { console.error(USAGE); process.exit(3); }
 if (opts.urls!.some((u) => !/^https?:\/\//.test(u))) { console.error('--url takes an http or https address'); process.exit(3); }
@@ -89,8 +98,8 @@ if (keptMode) {
     console.error('gstack-design-lint: --kept needs --before <path-or-url> or --intent <intent.json>');
     process.exit(3);
   }
-  const kept = await runKeptCheck({ before: beforeTarget, afterPaths: paths, afterUrls: opts.urls, intentFile, render: opts.render })
-    .catch((e: Error) => { console.error(`gstack-design-lint: ${e.message}`); process.exit(3); });
+  const kept = await runKeptCheck({ before: beforeTarget, afterPaths: paths, afterUrls: opts.urls, intentFile, waitFor: app.waitFor, render: opts.render })
+    .catch((e: Error) => { console.error(`gstack-design-lint: ${redactText(e.message)}`); process.exit(3); });
   const urlList = [...opts.urls!, ...(beforeTarget && /^https?:\/\//i.test(beforeTarget) ? [beforeTarget] : [])];
   const missing = renderUnavailable(urlList, kept.renderStatus);
   if (missing) { console.error(missing); process.exit(4); }
@@ -106,25 +115,26 @@ if (keptMode) {
   process.exit(kept.exitCode);
 }
 
-const result = await lint(paths, opts).catch((e: Error) => { console.error(`gstack-design-lint: ${e.message}`); process.exit(3); });
+const result = await lint(paths, opts).catch((e: Error) => { console.error(`gstack-design-lint: ${redactText(e.message)}`); process.exit(3); });
 if (!result.files.length && !opts.urls!.length) {
   console.error('gstack-design-lint: no .html, .css, .jsx, .tsx, .vue, .svelte or .astro files found');
   process.exit(3);
 }
 if (beforeTarget || intentFile) {
-  const kept = await runKeptCheck({ before: beforeTarget, afterPaths: paths, afterUrls: opts.urls, intentFile, render: opts.render })
-    .catch((e: Error) => { console.error(`gstack-design-lint: ${e.message}`); process.exit(3); });
+  const kept = await runKeptCheck({ before: beforeTarget, afterPaths: paths, afterUrls: opts.urls, intentFile, waitFor: app.waitFor, render: opts.render })
+    .catch((e: Error) => { console.error(`gstack-design-lint: ${redactText(e.message)}`); process.exit(3); });
   const merged = finalize([...result.findings, ...kept.findings]);
   const summary = summarize(merged, result.summary.render);
   if (opts.json) {
     console.log(JSON.stringify({
       summary, files: result.files.length, findings: merged,
-      kept: { status: kept.status, reason: kept.reason, matched: kept.matched, total: kept.total, missing: kept.missing, broken: kept.broken },
+      kept: { status: kept.status, reason: kept.reason, matched: kept.matched, total: kept.total, missing: kept.missing, broken: kept.broken, before: kept.beforeSource, after: kept.afterSource },
     }, null, 2));
   } else {
     console.log([...merged.map(formatFinding), formatKeptLine(kept), formatSummary(summary)].join('\n'));
   }
-  const missing = renderUnavailable(opts.urls!, result.summary.render);
+  const keptUrls = [...opts.urls!, ...(beforeTarget && /^https?:\/\//i.test(beforeTarget) ? [beforeTarget] : [])];
+  const missing = renderUnavailable(opts.urls!, result.summary.render) ?? renderUnavailable(keptUrls, kept.renderStatus);
   if (missing) { console.error(missing); process.exit(4); }
   if (kept.status === 'inconclusive') process.exit(3);
   process.exit(exitCodeOf(summary));

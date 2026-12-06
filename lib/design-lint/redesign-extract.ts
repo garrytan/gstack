@@ -38,6 +38,7 @@ export interface ControlRecord {
 
 export interface PageSnapshot {
   source: string;
+  pageOrigin?: string;
   controls: ControlRecord[];
   visibleTextLen: number;
   hasEmptyMountShell: boolean;
@@ -54,31 +55,53 @@ const DEAD_HREF_RE = /^(?:#!?|javascript:.*)$/i;
 const ROW_CLASS_RE = /\b(?:row|item|card|plan|tier|order|user|member|product|entry|tile)\b/i;
 const SKIP_LINK_RE = /^skip\s+to\s+(?:main|content|navigation)/i;
 const EMPTY_INPUT_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
+const ENTER_INPUT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'number', 'password']);
 
 export const normText = (s: string): string => s.replace(/\s+/g, ' ').trim().toLowerCase();
 
-export function normalizeHref(raw: string | null | undefined): string | null {
+export function originOf(url: string | null | undefined): string | undefined {
+  if (!url || !/^https?:\/\//i.test(url.trim())) return undefined;
+  try { return new URL(url.trim()).origin.toLowerCase(); } catch { return undefined; }
+}
+
+/**
+ * Normalize a link or form destination while preserving URL semantics:
+ * - Resolves relative URLs against baseOrigin (or a synthetic local base).
+ * - Preserves protocol-relative URLs (//host/path) as external host destinations.
+ * - Strips origin ONLY when the URL is relative, matches baseOrigin, or is loopback.
+ * - Lowercases scheme and host only; keeps path, query keys/values, and hash case-sensitive.
+ */
+export function normalizeHref(raw: string | null | undefined, baseOrigin?: string): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed || DEAD_HREF_RE.test(trimmed)) return null;
-  if (/^(?:mailto|tel):/i.test(trimmed)) return trimmed.toLowerCase();
-  if (trimmed.startsWith('#')) return trimmed.toLowerCase();
+  if (/^(?:mailto|tel):/i.test(trimmed)) {
+    const colon = trimmed.indexOf(':');
+    return trimmed.slice(0, colon).toLowerCase() + trimmed.slice(colon);
+  }
+  if (trimmed.startsWith('#')) return trimmed;
   try {
-    const isAbs = /^https?:\/\//i.test(trimmed);
-    const u = new URL(trimmed, 'http://local.gstack');
-    const cleanPath = (u.pathname.replace(/\/+$/, '') || '/').toLowerCase();
+    const isProtoRel = trimmed.startsWith('//');
+    const isAbs = /^https?:\/\//i.test(trimmed) || isProtoRel;
+    const base = baseOrigin && /^https?:\/\//i.test(baseOrigin) ? baseOrigin : 'http://local.gstack';
+    const candidate = isProtoRel ? `${new URL(base).protocol}${trimmed}` : trimmed;
+    const u = new URL(candidate, base);
+    const cleanPath = u.pathname.replace(/\/+$/, '') || '/';
     const keptParams: string[] = [];
     u.searchParams.forEach((v, k) => {
-      if (!/^utm_/i.test(k)) keptParams.push(`${k.toLowerCase()}=${v.toLowerCase()}`);
+      if (!/^utm_/i.test(k)) keptParams.push(`${k}=${v}`);
     });
     keptParams.sort();
     const qs = keptParams.length ? `?${keptParams.join('&')}` : '';
-    const hash = u.hash ? u.hash.toLowerCase() : '';
-    const localHost = /^(?:local\.gstack|localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i.test(u.hostname);
-    if (isAbs && !localHost) return `${u.hostname.toLowerCase()}${cleanPath}${qs}${hash}`;
+    const hash = u.hash || '';
+    const host = u.host.toLowerCase();
+    const baseHost = new URL(base).host.toLowerCase();
+    const isLoopback = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?$/i.test(host);
+    const sameOrigin = !isAbs || (baseOrigin ? u.origin.toLowerCase() === baseOrigin.toLowerCase() : host === baseHost) || isLoopback;
+    if (!sameOrigin) return `${host}${cleanPath}${qs}${hash}`;
     return `${cleanPath}${qs}${hash}`;
   } catch {
-    return trimmed.replace(/^\.\//, '/').replace(/\/+$/, '').toLowerCase() || '/';
+    return trimmed.replace(/^\.\//, '/').replace(/\/+$/, '') || '/';
   }
 }
 
@@ -93,8 +116,12 @@ function normalizeHandler(raw: string | null | undefined): { handler?: string; e
 function isHiddenOrInert(doc: Doc, parent: ArrayLike<number>, idx: number): boolean {
   for (let cur = idx; cur >= 0; cur = parent[cur]) {
     const t = doc.tags[cur];
+    if (t.name === 'template') {
+      if (doc.kind === 'vue' && parent[cur] < 0) continue;
+      return true;
+    }
     if (SKIP_CONTAINERS.has(t.name)) return true;
-    if (hasAttr(t.attrs, 'hidden')) return true;
+    if (hasAttr(t.attrs, 'hidden') || hasAttr(t.attrs, 'inert')) return true;
     if ((getAttr(t.attrs, 'aria-hidden') ?? '').trim().toLowerCase() === 'true') return true;
     if (t.name === 'dialog' && !hasAttr(t.attrs, 'open')) return true;
     const style = (getAttr(t.attrs, 'style') ?? '').toLowerCase();
@@ -119,7 +146,7 @@ function hasFrameworkHandler(doc: Doc, t: Tag, kind: 'click' | 'submit'): string
   return m ? ((m[1] ?? m[2] ?? m[3] ?? 'handler').trim() || 'handler') : null;
 }
 
-function isDisabledControl(doc: Doc, t: Tag): boolean {
+function isDisabledAttr(doc: Doc, t: Tag): boolean {
   if (hasAttr(t.attrs, 'disabled')) {
     const v = getAttr(t.attrs, 'disabled')?.trim().toLowerCase();
     if (v !== 'false') return true;
@@ -127,6 +154,18 @@ function isDisabledControl(doc: Doc, t: Tag): boolean {
   if ((getAttr(t.attrs, 'aria-disabled') ?? '').trim().toLowerCase() === 'true') return true;
   const raw = rawTagOpen(doc, t);
   return !!(raw && /(?:^|\s)disabled\s*=\s*\{\s*true\s*\}/.test(raw));
+}
+
+function isDisabledControl(doc: Doc, parent: ArrayLike<number>, idx: number): boolean {
+  if (isDisabledAttr(doc, doc.tags[idx])) return true;
+  let insideLegend = false;
+  for (let p = parent[idx]; p >= 0; p = parent[p]) {
+    const t = doc.tags[p];
+    if (t.name === 'legend') insideLegend = true;
+    if (t.name === 'fieldset' && !insideLegend && isDisabledAttr(doc, t)) return true;
+    if (t.name === 'fieldset') insideLegend = false;
+  }
+  return false;
 }
 
 function stripAriaHidden(html: string): string {
@@ -148,14 +187,20 @@ interface StaticIndexes {
   idText: Map<string, string>;
   labelFor: Map<string, string>;
   scriptBoundIds: Set<string>;
+  baseOrigin?: string;
 }
 
-function buildStaticIndexes(doc: Doc, parent: ArrayLike<number>): StaticIndexes {
+function buildStaticIndexes(doc: Doc, parent: ArrayLike<number>, explicitOrigin?: string): StaticIndexes {
   const idText = new Map<string, string>();
   const labelFor = new Map<string, string>();
+  let baseOrigin = explicitOrigin;
   for (let i = 0; i < doc.tags.length; i++) {
     const t = doc.tags[i];
-    if (t.close || isHiddenOrInert(doc, parent, i)) continue;
+    if (t.close) continue;
+    if (t.name === 'base' && !baseOrigin) {
+      baseOrigin = originOf(getAttr(t.attrs, 'href'));
+    }
+    if (isHiddenOrInert(doc, parent, i)) continue;
     const id = getAttr(t.attrs, 'id')?.trim();
     if (id && !idText.has(id)) {
       const txt = visibleInnerLabel(doc, i);
@@ -174,7 +219,7 @@ function buildStaticIndexes(doc: Doc, parent: ArrayLike<number>): StaticIndexes 
     const hit = m[1] || m[2];
     if (hit) scriptBoundIds.add(hit);
   }
-  return { idText, labelFor, scriptBoundIds };
+  return { idText, labelFor, scriptBoundIds, baseOrigin };
 }
 
 function accessibleLabelOf(doc: Doc, parent: ArrayLike<number>, idx: number, idText: Map<string, string>, labelFor: Map<string, string>): string {
@@ -241,10 +286,10 @@ function ancestorFormIndex(doc: Doc, parent: ArrayLike<number>, idx: number, for
 }
 
 function bodyVisibleText(doc: Doc): string {
-  const s = doc.masked
+  let s = doc.masked
     .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, ' ')
-    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, ' ');
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ');
+  if (doc.kind !== 'vue') s = s.replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, ' ');
   return plainText(s).trim();
 }
 
@@ -287,8 +332,11 @@ interface FormAccum {
   label: string;
   landmark: string;
   fields: Set<string>;
+  enterInputs: number;
+  totalFieldControls: number;
   hasOperationalSubmit: boolean;
   hasDisabledSubmit: boolean;
+  submitMethods: Set<string>;
   stableId?: string;
 }
 
@@ -307,7 +355,7 @@ function collectForms(doc: Doc, parent: ArrayLike<number>, idx: StaticIndexes): 
     if (t.close || t.name !== 'form' || isHiddenOrInert(doc, parent, i)) continue;
     const id = getAttr(t.attrs, 'id')?.trim();
     if (id) formIdToIdx.set(id, i);
-    const action = normalizeHref(getAttr(t.attrs, 'action'));
+    const action = normalizeHref(getAttr(t.attrs, 'action'), idx.baseOrigin);
     const method = (getAttr(t.attrs, 'method') ?? 'get').trim().toLowerCase();
     const handler = hasFrameworkHandler(doc, t, 'submit');
     const rawLbl = accessibleLabelOf(doc, parent, i, idx.idText, idx.labelFor);
@@ -315,9 +363,8 @@ function collectForms(doc: Doc, parent: ArrayLike<number>, idx: StaticIndexes): 
       tagIdx: i, line: t.line, action, method, handler,
       label: rawLbl || (action ? `form ${action}` : 'form'),
       landmark: landmarkOf(doc, parent, i),
-      fields: new Set<string>(),
-      hasOperationalSubmit: !!handler,
-      hasDisabledSubmit: false,
+      fields: new Set<string>(), enterInputs: 0, totalFieldControls: 0,
+      hasOperationalSubmit: !!handler, hasDisabledSubmit: false, submitMethods: new Set<string>(),
       stableId: id || getAttr(t.attrs, 'data-testid')?.trim() || undefined,
     });
   }
@@ -336,7 +383,7 @@ function extractTagControl(
   const role = (getAttr(t.attrs, 'role') ?? '').trim().toLowerCase();
   const formIdx = ancestorFormIndex(doc, parent, i, formIdToIdx);
   const form = formIdx >= 0 ? forms.get(formIdx) : undefined;
-  const disabled = isDisabledControl(doc, t);
+  const disabled = isDisabledControl(doc, parent, i);
   const landmark = landmarkOf(doc, parent, i);
   const idAttr = getAttr(t.attrs, 'id')?.trim();
   const dataId = (getAttr(t.attrs, 'data-id') ?? getAttr(t.attrs, 'data-item-id') ?? getAttr(t.attrs, 'data-row-id') ?? getAttr(t.attrs, 'data-order-id'))?.trim().toLowerCase();
@@ -349,7 +396,7 @@ function extractTagControl(
     const label = normText(rawLbl);
     const rawHref = getAttr(t.attrs, 'href');
     if (SKIP_LINK_RE.test(label) && rawHref && /^#[a-z]/i.test(rawHref.trim())) return null;
-    const href = normalizeHref(rawHref);
+    const href = normalizeHref(rawHref, idx.baseOrigin);
     const click = normalizeHandler(hasFrameworkHandler(doc, t, 'click'));
     const inNav = landmark === 'nav' || landmark === 'header';
     const operational = !disabled && (href !== null || !!click.handler);
@@ -369,7 +416,9 @@ function extractTagControl(
     const isSubmit = t.name === 'input'
       ? explicitType === 'submit'
       : explicitType === 'submit' || (!explicitType && form !== undefined && t.name === 'button');
-    const formAction = normalizeHref(getAttr(t.attrs, 'formaction'));
+    const formAction = normalizeHref(getAttr(t.attrs, 'formaction'), idx.baseOrigin);
+    const formMethod = getAttr(t.attrs, 'formmethod')?.trim().toLowerCase();
+    const effectiveMethod = formMethod || form?.method;
     const click = normalizeHandler(hasFrameworkHandler(doc, t, 'click'));
     const btnName = getAttr(t.attrs, 'name')?.trim().toLowerCase();
     const btnVal = getAttr(t.attrs, 'value')?.trim().toLowerCase();
@@ -379,7 +428,7 @@ function extractTagControl(
     const explicitWire = !!(click.handler || formAction || ariaControls || dataAction || isSubmit || explicitType === 'reset' || (idAttr && idx.scriptBoundIds.has(idAttr)));
 
     if (isSubmit && form) {
-      if (!disabled) form.hasOperationalSubmit = true;
+      if (!disabled) { form.hasOperationalSubmit = true; form.submitMethods.add(effectiveMethod ?? form.method); }
       else form.hasDisabledSubmit = true;
     }
     const unattachedSubmit = isSubmit && !form && !formAction && !click.handler;
@@ -392,7 +441,7 @@ function extractTagControl(
       line: t.line, kind: isSubmit ? 'submit' : 'button', label, rawLabel: rawLbl || 'button',
       landmark, context: contextOf(doc, parent, i, label),
       outcome: {
-        action: formAction ?? form?.action ?? undefined, method: form?.method, handler: click.handler,
+        action: formAction ?? (isSubmit ? form?.action : undefined) ?? undefined, method: isSubmit ? effectiveMethod : undefined, handler: click.handler,
         formRef: form ? (form.action ?? form.stableId ?? `form@${form.line}`) : undefined,
         inputType: explicitType || (isSubmit ? 'submit' : 'button'),
         nameValue, target: ariaControls, stableId, entityKey: dataId ?? click.entityKey, explicitWire,
@@ -403,11 +452,18 @@ function extractTagControl(
 
   if (t.name === 'input' || t.name === 'select' || t.name === 'textarea') {
     const fKey = fieldKeyOf(t);
-    if (form) { if (fKey) form.fields.add(fKey); return null; }
+    const inputType = t.name === 'input' ? (getAttr(t.attrs, 'type') ?? 'text').trim().toLowerCase() : t.name;
+    if (form) {
+      if (!disabled && fKey) {
+        form.fields.add(fKey);
+        form.totalFieldControls++;
+        if (t.name === 'input' && ENTER_INPUT_TYPES.has(inputType)) form.enterInputs++;
+      }
+      return null;
+    }
     if (!fKey) return null;
     const rawLbl = accessibleLabelOf(doc, parent, i, idx.idText, idx.labelFor);
     const label = normText(rawLbl);
-    const inputType = t.name === 'input' ? (getAttr(t.attrs, 'type') ?? 'text').trim().toLowerCase() : t.name;
     return {
       line: t.line, kind: 'input', label, rawLabel: rawLbl || fKey,
       landmark, context: contextOf(doc, parent, i, label),
@@ -419,10 +475,10 @@ function extractTagControl(
 }
 
 /** Extract interactive tasks/controls and hydration signals from a static HTML or component document. */
-export function extractStaticSnapshot(file: string, raw: string): PageSnapshot {
+export function extractStaticSnapshot(file: string, raw: string, baseOrigin?: string): PageSnapshot {
   const doc = parseDoc(file, raw);
   const { parent } = treeOf(doc);
-  const indexes = buildStaticIndexes(doc, parent);
+  const indexes = buildStaticIndexes(doc, parent, baseOrigin ?? originOf(file));
   const visibleText = bodyVisibleText(doc);
   const hydration = detectHydrationSignals(doc, parent, visibleText);
   const { formIdToIdx, forms } = collectForms(doc, parent, indexes);
@@ -435,7 +491,9 @@ export function extractStaticSnapshot(file: string, raw: string): PageSnapshot {
     if (rec) controls.push({ ...rec, index: controls.length });
   }
   for (const f of forms.values()) {
-    const operational = f.hasOperationalSubmit;
+    const implicitEnterSubmit = !f.hasOperationalSubmit && !f.hasDisabledSubmit && !!f.action && f.enterInputs === 1 && f.totalFieldControls === 1;
+    const operational = f.hasOperationalSubmit || implicitEnterSubmit;
+    const effectiveMethod = f.submitMethods.size === 1 ? [...f.submitMethods][0] : f.method;
     const brokenReason = !operational
       ? (f.hasDisabledSubmit ? 'form submit button is disabled' : 'form has no operational submit button or submit handler')
       : undefined;
@@ -443,20 +501,20 @@ export function extractStaticSnapshot(file: string, raw: string): PageSnapshot {
       index: controls.length, line: f.line, kind: 'form', label: normText(f.label), rawLabel: f.label,
       landmark: f.landmark, context: '',
       outcome: {
-        action: f.action ?? undefined, method: f.method, handler: f.handler ?? undefined,
+        action: f.action ?? undefined, method: effectiveMethod, handler: f.handler ?? undefined,
         fields: [...f.fields].sort(), stableId: f.stableId, explicitWire: true,
       },
       operational, brokenReason,
     });
   }
-  return { source: file, controls, visibleTextLen: visibleText.length, ...hydration };
+  return { source: file, pageOrigin: indexes.baseOrigin, controls, visibleTextLen: visibleText.length, ...hydration };
 }
 
 /** Check whether a page snapshot is blank or an unhydrated SPA shell (returns reason when inconclusive). */
 export function checkHydration(snap: PageSnapshot, role: 'before' | 'after'): string | null {
+  if (snap.ariaBusy) return `${role} page is still loading (aria-busy="true")`;
+  if (snap.hasEmptyMountShell) return `${role} page has an unhydrated mount shell`;
   if (snap.controls.length > 0) return null;
-  if (snap.ariaBusy) return `${role} page is still loading (aria-busy="true" with 0 interactive controls)`;
-  if (snap.hasEmptyMountShell) return `${role} page is an unhydrated mount shell with 0 interactive controls`;
   if (snap.hasLoadingPlaceholder) return `${role} page shows only a loading or skeleton placeholder with 0 interactive controls`;
   if (snap.visibleTextLen === 0) return `${role} page has a blank DOM (0 visible characters, 0 interactive controls)`;
   if (snap.visibleTextLen < 20) return `${role} page appears unhydrated (${snap.visibleTextLen} visible characters, 0 interactive controls)`;

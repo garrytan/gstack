@@ -124,33 +124,35 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
     expect(fpRes.findings.filter((f) => f.rule === 'render-clickable-non-control' || f.rule === 'render')).toEqual([]);
 
     const badHtml = cleanWith(
-      '.fake-btn { cursor: pointer; display: inline-block; padding: 10px 16px; } .fake-act { cursor: pointer; display: inline-block; } .half-a { cursor: pointer; display: inline-block; } .half-b { cursor: pointer; display: inline-block; }',
+      '.fake-btn { cursor: pointer; display: inline-block; padding: 10px 16px; } .fake-act { cursor: pointer; display: inline-block; } .half-a { cursor: pointer; display: inline-block; } .half-b { cursor: pointer; display: inline-block; } .no-href-a { cursor: pointer; display: inline-block; }',
       `<section class="defects">
         <div class="fake-btn"><span class="nested-label">Continue checkout</span></div>
         <span class="fake-act" onclick="void(0)">Archive item</span>
         <div role="button" class="half-a">Missing tabindex</div>
         <div tabindex="0" class="half-b">Missing role</div>
+        <a class="no-href-a" onclick="void(0)">Link missing href</a>
       </section>`,
     );
     const badFile = writeFixture('clickable-bad.html', badHtml);
     const badRes = await lintRender([badFile], { cwd: tmpDir, engine });
     expect(badRes.findings.filter((f) => f.rule === 'render')).toEqual([]);
     const hits = badRes.findings.filter((f) => f.rule === 'render-clickable-non-control');
-    expect(hits).toHaveLength(4);
+    expect(hits).toHaveLength(5);
     // Outer div.fake-btn is flagged once; nested span.nested-label inherited cursor:pointer and is NOT double-flagged
     expect(hits.some((f) => f.evidence.includes('div.fake-btn') && f.evidence.includes('interactive role, tabindex'))).toBe(true);
     expect(hits.some((f) => f.evidence.includes('span.nested-label'))).toBe(false);
     expect(hits.some((f) => f.evidence.includes('span.fake-act'))).toBe(true);
     expect(hits.some((f) => f.evidence.includes('div.half-a') && f.evidence.includes('without tabindex'))).toBe(true);
     expect(hits.some((f) => f.evidence.includes('div.half-b') && f.evidence.includes('without interactive role'))).toBe(true);
+    expect(hits.some((f) => f.evidence.includes('a.no-href-a'))).toBe(true);
   }, 90_000);
 
   test('duplicate-accessible-name: flags same-container distinct outcomes and stays clean on separate containers, same outcomes, or aria-label disambiguation', async () => {
     const cleanHtml = cleanWith(
       '.row-list { list-style: none; padding: 0; }',
       `<section class="same-outcome">
-        <a href="/book">Book demo</a>
-        <a href="/book">Book demo</a>
+        <a id="book-top" data-testid="book-cta-1" href="/book">Book demo</a>
+        <a id="book-bottom" data-testid="book-cta-2" href="/book">Book demo</a>
       </section>
       <form action="/profile" method="post"><button type="submit">Save</button><p>Long form body.</p><button type="submit">Save</button></form>
       <form action="/billing" method="post"><button type="submit">Save</button></form>
@@ -223,6 +225,8 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
         <div class="row"><span class="trunc plain-cut">Unassisted truncated label with no way to read the rest</span></div>
         <div class="row"><span class="trunc title-only" title="Full text on hover only">Hover-only title attribute is not keyboard accessible</span></div>
         <div class="row"><span class="trunc span-click">Truncated next to a non-accessible span trigger</span><span onclick="void(0)">Show more</span></div>
+        <div class="row"><span class="trunc kebab-row">Truncated title beside an unrelated kebab menu button</span><button type="button" aria-haspopup="menu" aria-expanded="false" aria-label="More actions">...</button></div>
+        <details open><summary>Notes</summary><div class="trunc details-body">Clipped body text inside an expanded details panel must still report</div></details>
       </main>`,
     );
     const badRes = await lintApp({
@@ -234,11 +238,13 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
       engine,
     });
     const clipped = badRes.findings.filter((f) => f.rule === 'text-clipped');
-    expect(clipped).toHaveLength(3);
+    expect(clipped).toHaveLength(5);
     const locs = clipped.map((f) => f.app?.locator ?? '');
     expect(locs.some((l) => l.includes('plain-cut'))).toBe(true);
     expect(locs.some((l) => l.includes('title-only'))).toBe(true);
     expect(locs.some((l) => l.includes('span-click'))).toBe(true);
+    expect(locs.some((l) => l.includes('kebab-row'))).toBe(true);
+    expect(locs.some((l) => l.includes('details-body'))).toBe(true);
   }, 90_000);
 
   test('live browser --before/--kept measures rendered pages cleanly and returns exit 3 on unhydrated SPA shells', async () => {
@@ -272,5 +278,22 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
 
     const inc = await runKeptCheck({ before: beforeUrl, afterPaths: [], afterUrls: [blankAfterUrl], render: true, engine });
     expect([inc.status, inc.exitCode]).toEqual(['inconclusive', 3]);
+
+    // Delayed-hydration SPA passes with --wait-for once controls render, and live formmethod="get" / fieldset[disabled] are caught
+    const delayedUrl = appPage(
+      'kept-after-delayed.html',
+      'nav { display: flex; gap: 12px }',
+      `<div id="root"></div><script>setTimeout(() => { document.getElementById("root").innerHTML = '<div class="spa-ready"><header><nav><a href="/pricing">Plans</a><a href="/docs">Docs</a></nav></header><main><form action="/checkout" method="post"><input name="email" type="email"><button type="submit">Pay</button></form></main></div>'; }, 150);</script>`,
+    );
+    const delayedPass = await runKeptCheck({ before: beforeUrl, afterPaths: [], afterUrls: [delayedUrl], waitFor: 'form[action="/checkout"]', render: true, engine });
+    expect([delayedPass.status, delayedPass.exitCode]).toEqual(['pass', 0]);
+
+    const fmGetUrl = appPage(
+      'kept-after-fmget.html',
+      'nav { display: flex; gap: 12px }',
+      '<header><nav><a href="/pricing">Plans</a><a href="/docs">Docs</a></nav></header><main><form action="/checkout" method="post"><fieldset disabled><input name="email" type="email"></fieldset><button type="submit" formmethod="get">Pay now</button></form></main>',
+    );
+    const fmGetFail = await runKeptCheck({ before: beforeUrl, afterPaths: [], afterUrls: [fmGetUrl], render: true, engine });
+    expect([fmGetFail.status, fmGetFail.exitCode]).toEqual(['fail', 2]);
   }, 90_000);
 });

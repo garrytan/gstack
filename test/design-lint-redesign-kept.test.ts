@@ -17,6 +17,7 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   compareKept,
   extractStaticSnapshot,
+  formatKeptResult,
   normalizeHref,
   parseIntentManifest,
   solveBipartiteMatching,
@@ -970,6 +971,103 @@ describe('design-lint redesign-kept: CLI contract and Floor wall invariant', () 
     expect(runBin(['--kept', goodAfter]).code).toBe(3);
     expect(runBin(['--scope', 'app', '--before', beforeFile, '--within', 'main', '--url', 'http://127.0.0.1:1/x']).code).toBe(3);
     expect(() => parseIntentManifest('not json', 'intent.json')).toThrow(/not valid JSON/);
+  });
+
+  test('Pass 1 hardening regressions: redaction, formmethod, URL semantics, disabled/inert/Vue/Enter-submit, strictBefore, manifest validation, single-target & half-hydrated SPA', () => {
+    // 1. URL credential redaction & delimiter safety
+    const credBefore = page('<main><a href="https://alice:hunter2@pay.example/checkout?token=SECRET99&plan=pro">Buy | fix: spoof</a></main>');
+    const credAfter = page('<main><a href="https://pay.example/other">Buy | fix: spoof</a></main>');
+    const credRes = compareKept(
+      extractStaticSnapshot('https://alice:hunter2@pay.example/before?secret=TOPSECRET', credBefore),
+      extractStaticSnapshot('https://alice:hunter2@pay.example/after?api_key=MYKEY123', credAfter),
+    );
+    expect(credRes.exitCode).toBe(2);
+    const serialized = JSON.stringify(credRes) + '\n' + formatKeptResult(credRes);
+    expect(serialized).not.toContain('hunter2');
+    expect(serialized).not.toContain('SECRET99');
+    expect(serialized).not.toContain('TOPSECRET');
+    expect(serialized).not.toContain('MYKEY123');
+    // Only the real formatFinding separator appears once per finding line
+    const line = formatKeptResult(credRes).split('\n')[0];
+    expect(line.split(' | fix: ')).toHaveLength(2);
+
+    // 2. Per-submitter formmethod POST -> GET downgrade caught
+    const postBefore = page('<main><form action="/login" method="post"><input name="email"><button type="submit">Log in</button></form></main>');
+    const fmGetAfter = page('<main><form action="/login" method="post"><input name="email"><button type="submit" formmethod="get">Log in</button></form></main>');
+    expect(compareKept(extractStaticSnapshot('b.html', postBefore), extractStaticSnapshot('a.html', fmGetAfter)).exitCode).toBe(2);
+
+    // 3. URL normalization: case-sensitive paths/params, distinct external origins, protocol-relative, same-origin collapse
+    expect(normalizeHref('/order/A42')).toBe('/order/A42');
+    expect(normalizeHref('/order/a42')).toBe('/order/a42');
+    expect(normalizeHref('/order/A42')).not.toBe(normalizeHref('/order/a42'));
+    expect(normalizeHref('https://a.example/pay')).toBe('a.example/pay');
+    expect(normalizeHref('https://b.example/pay')).toBe('b.example/pay');
+    expect(normalizeHref('//cdn.example/pay')).toBe('cdn.example/pay');
+    expect(normalizeHref('https://app.example/pricing/', 'https://app.example')).toBe('/pricing');
+
+    // 4. Unreferenced button id does NOT excuse stripping onclick
+    const btnBefore = page('<main><button id="save-btn" type="button" onclick="saveDoc()">Save</button></main>');
+    const btnAfter = page('<main><button id="save-btn" type="button">Save</button></main>');
+    expect(compareKept(extractStaticSnapshot('b.html', btnBefore), extractStaticSnapshot('a.html', btnAfter)).exitCode).toBe(2);
+
+    // 5. Disabled form input & <fieldset disabled> caught
+    const formBefore = page('<main><form action="/signup" method="post"><input name="email" type="email"><input name="name"><button type="submit">Join</button></form></main>');
+    const disabledField = page('<main><form action="/signup" method="post"><input name="email" type="email" disabled><input name="name"><button type="submit">Join</button></form></main>');
+    const disabledFieldset = page('<main><form action="/signup" method="post"><fieldset disabled><input name="email" type="email"><input name="name"></fieldset><button type="submit">Join</button></form></main>');
+    expect(compareKept(extractStaticSnapshot('b.html', formBefore), extractStaticSnapshot('a.html', disabledField)).exitCode).toBe(2);
+    expect(compareKept(extractStaticSnapshot('b.html', formBefore), extractStaticSnapshot('a.html', disabledFieldset)).exitCode).toBe(2);
+
+    // 6. [inert] subtree hides/disables controls
+    const inertBefore = page('<main><a href="/home">Home</a><button id="save-btn" type="button" onclick="saveDoc()">Save</button></main>');
+    const inertAfter = page('<main><a href="/home">Home</a><div inert><button id="save-btn" type="button" onclick="saveDoc()">Save</button></div></main>');
+    expect(compareKept(extractStaticSnapshot('b.html', inertBefore), extractStaticSnapshot('a.html', inertAfter)).exitCode).toBe(2);
+
+    // 7. Native single-input Enter-to-submit form is tracked and caught if dropped
+    const enterSearchBefore = page('<main><form action="/search"><input type="search" name="q" aria-label="Search"></form><a href="/home">Home</a></main>');
+    const enterSearchAfter = page('<main><a href="/home">Home</a></main>');
+    expect(compareKept(extractStaticSnapshot('b.html', enterSearchBefore), extractStaticSnapshot('a.html', enterSearchBefore)).exitCode).toBe(0);
+    expect(compareKept(extractStaticSnapshot('b.html', enterSearchBefore), extractStaticSnapshot('a.html', enterSearchAfter)).exitCode).toBe(2);
+
+    // 8. Vue SFC root <template> extracts controls cleanly
+    const vueBefore = '<template><main><a href="/pricing">Pricing</a><button type="button" @click="save">Save</button></main></template>';
+    const vueAfter = '<template><section><a href="/pricing">Plans</a><button type="button" @click="saveItem">Save</button></section></template>';
+    const vueRes = compareKept(extractStaticSnapshot('App.vue', vueBefore), extractStaticSnapshot('App.vue', vueAfter));
+    expect([vueRes.status, vueRes.matched, vueRes.total]).toEqual(['pass', 2, 2]);
+
+    // 9. strictBefore: true avoids double-counting intent-declared button AND catches omitted baseline link
+    const sbBefore = page('<main><a href="/pricing">Pricing</a><button type="button" onclick="save()">Save</button></main>');
+    const sbAfterOk = page('<main><a href="/pricing">Plans</a><button type="button" onclick="save()">Save</button></main>');
+    const sbAfterMissing = page('<main><button type="button" onclick="save()">Save</button></main>');
+    const sbIntent: IntentManifest = { version: 1, strictBefore: true, tasks: [{ id: 'save-btn', kind: 'button', label: 'Save' }] };
+    expect(compareKept(extractStaticSnapshot('b.html', sbBefore), extractStaticSnapshot('a.html', sbAfterOk), sbIntent).exitCode).toBe(0);
+    expect(compareKept(extractStaticSnapshot('b.html', sbBefore), extractStaticSnapshot('a.html', sbAfterMissing), sbIntent).exitCode).toBe(2);
+
+    // 10. Omitting optional kind in intent.tasks inherits baseline href and flags destination changes
+    const kindlessIntent: IntentManifest = { version: 1, tasks: [{ id: 'pricing-link', label: 'Pricing' }] };
+    const kindlessBad = page('<main><a href="/wrong">Pricing</a><button type="button" onclick="save()">Save</button></main>');
+    expect(compareKept(extractStaticSnapshot('b.html', sbBefore), extractStaticSnapshot('a.html', kindlessBad), kindlessIntent).exitCode).toBe(2);
+
+    // 11. Strict manifest validation rejects malformed minCount, null tasks, missing id
+    expect(() => parseIntentManifest('{"tasks":[null]}', 'i.json')).toThrow(/must be an object/);
+    expect(() => parseIntentManifest('{"tasks":[{"id":"a","minCount":"bad"}]}', 'i.json')).toThrow(/minCount/);
+    expect(() => parseIntentManifest('{"tasks":[{"id":"a","minCount":0}]}', 'i.json')).toThrow(/minCount/);
+    expect(() => parseIntentManifest('{"tasks":[{"id":"a","minCount":999999}]}', 'i.json')).toThrow(/minCount/);
+    expect(() => parseIntentManifest('{"tasks":[{"id":""}]}', 'i.json')).toThrow(/non-empty string/);
+
+    // 12. Half-hydrated SPA with persistent nav + empty mount/aria-busy returns exit 3 (inconclusive)
+    const halfHydrated = page('<header><nav><a href="/home">Home</a></nav></header><main aria-busy="true"><div id="root"></div></main>');
+    const hhRes = compareKept(extractStaticSnapshot('b.html', BASE_SAAS), extractStaticSnapshot('a.html', halfHydrated));
+    expect([hhRes.status, hhRes.exitCode]).toEqual(['inconclusive', 3]);
+
+    // 13. CLI refuses multiple after targets, multi-page dir without index.html, and bad --wait-for selector
+    const dir = mkDir();
+    const p1 = path.join(dir, 'page1.html');
+    const p2 = path.join(dir, 'page2.html');
+    fs.writeFileSync(p1, sbBefore);
+    fs.writeFileSync(p2, sbAfterOk);
+    expect(runBin(['--before', p1, '--kept', p1, p2]).code).toBe(3);
+    expect(runBin(['--before', p1, '--kept', dir]).code).toBe(3);
+    expect(runBin(['--before', p1, '--kept', '--wait-for', '[[invalid', p2]).code).toBe(3);
   });
 
   test('redesign-task-dropped sits on the unwaivable Floor without touching waivers.ts', () => {

@@ -12,18 +12,21 @@
  * mount shell rather than silently passing. Zero third-party dependencies.
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { pickEngine, render, renderWithBrowse, type RenderResult as EngineResult, type RenderSpec, type RenderStep } from '../aside-render';
+import { redactText, redactUrl } from './app-input';
 import {
-  checkHydration, extractStaticSnapshot, normalizeHref, normText,
+  checkHydration, extractStaticSnapshot, normalizeHref, normText, originOf,
   type ControlKind, type ControlOutcome, type ControlRecord, type PageSnapshot,
 } from './redesign-extract';
 import { installScript, probeScript } from './render-probe';
+import { composedWaitExpression } from './render-probe-app';
 import type { RenderOptions } from './render';
 import { formatFinding, formatSummary, oneLine, relPath, summarize, type Finding, type Summary } from './report';
 import { collectFiles } from './static';
 
-export { checkHydration, extractStaticSnapshot, normalizeHref, type ControlKind, type ControlOutcome, type ControlRecord, type PageSnapshot };
+export { checkHydration, extractStaticSnapshot, normalizeHref, originOf, type ControlKind, type ControlOutcome, type ControlRecord, type PageSnapshot };
 
 export interface IntentTask {
   id: string;
@@ -98,12 +101,15 @@ export interface KeptCheckOptions {
   afterPaths: string[];
   afterUrls?: string[];
   intentFile?: string;
+  waitFor?: string;
   render?: boolean;
   cwd?: string;
   engine?: RenderOptions['engine'];
   run?: RenderOptions['run'];
 }
 
+const MAX_MIN_COUNT = 500;
+const VALID_KINDS = new Set(['form', 'submit', 'button', 'nav-link', 'link', 'input', 'control']);
 const FIELD_SYNONYMS: Record<string, string[]> = {
   q: ['search', 'query', 'keyword', 'term'],
   search: ['q', 'query', 'keyword', 'term'],
@@ -116,41 +122,87 @@ const FIELD_SYNONYMS: Record<string, string[]> = {
   message: ['body', 'comment', 'details', 'description', 'notes'],
 };
 
-/** Parse and validate an optional pre-frozen intent.json manifest. */
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const safeField = (s: string): string => oneLine(redactText(s)).replace(/ \| fix: /g, ' / fix: ');
+const safeSource = (s: string, cwd?: string): string => (/^https?:\/\//i.test(s) ? redactUrl(s) : cwd ? oneLine(relPath(s, cwd)) : s);
+
+function checkOptionalStr(obj: Record<string, unknown>, key: string, ctx: string): void {
+  if (obj[key] !== undefined && typeof obj[key] !== 'string') throw new Error(`${ctx}: "${key}" must be a string`);
+}
+
+function checkOptionalStrArr(obj: Record<string, unknown>, key: string, ctx: string): void {
+  if (obj[key] === undefined) return;
+  if (!Array.isArray(obj[key]) || !(obj[key] as unknown[]).every((x) => typeof x === 'string')) {
+    throw new Error(`${ctx}: "${key}" must be an array of strings`);
+  }
+}
+
+/** Parse and strictly validate an optional pre-frozen intent.json manifest. */
 export function parseIntentManifest(raw: string, file: string): IntentManifest {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch (e) {
     throw new Error(`--intent ${file} is not valid JSON: ${(e as Error).message}`);
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`--intent ${file} must be a JSON object`);
+  if (!isPlainObject(parsed)) throw new Error(`--intent ${file} must be a JSON object`);
+  if (parsed.strictBefore !== undefined && typeof parsed.strictBefore !== 'boolean') {
+    throw new Error(`--intent ${file}: strictBefore must be a boolean`);
   }
-  const obj = parsed as Record<string, unknown>;
-  if (obj.tasks !== undefined && !Array.isArray(obj.tasks)) throw new Error(`--intent ${file}: tasks must be an array`);
-  if (obj.retired !== undefined && !Array.isArray(obj.retired)) throw new Error(`--intent ${file}: retired must be an array`);
-  if (obj.renames !== undefined && !Array.isArray(obj.renames)) throw new Error(`--intent ${file}: renames must be an array`);
-  return obj as IntentManifest;
+  if (parsed.tasks !== undefined) {
+    if (!Array.isArray(parsed.tasks)) throw new Error(`--intent ${file}: tasks must be an array`);
+    parsed.tasks.forEach((item, idx) => {
+      const ctx = `--intent ${file} tasks[${idx}]`;
+      if (!isPlainObject(item)) throw new Error(`${ctx} must be an object`);
+      if (typeof item.id !== 'string' || !item.id.trim()) throw new Error(`${ctx}: "id" must be a non-empty string`);
+      if (item.kind !== undefined && (typeof item.kind !== 'string' || !VALID_KINDS.has(item.kind))) {
+        throw new Error(`${ctx}: invalid kind "${String(item.kind)}"`);
+      }
+      for (const k of ['label', 'href', 'action', 'method', 'outcome', 'landmark']) checkOptionalStr(item, k, ctx);
+      for (const k of ['aliases', 'fields']) checkOptionalStrArr(item, k, ctx);
+      if (item.minCount !== undefined) {
+        if (typeof item.minCount !== 'number' || !Number.isInteger(item.minCount) || item.minCount < 1 || item.minCount > MAX_MIN_COUNT) {
+          throw new Error(`${ctx}: minCount must be an integer between 1 and ${MAX_MIN_COUNT}`);
+        }
+      }
+    });
+  }
+  if (parsed.retired !== undefined) {
+    if (!Array.isArray(parsed.retired)) throw new Error(`--intent ${file}: retired must be an array`);
+    parsed.retired.forEach((item, idx) => {
+      const ctx = `--intent ${file} retired[${idx}]`;
+      if (!isPlainObject(item)) throw new Error(`${ctx} must be an object`);
+      for (const k of ['label', 'href', 'action', 'kind', 'reason']) checkOptionalStr(item, k, ctx);
+    });
+  }
+  if (parsed.renames !== undefined) {
+    if (!Array.isArray(parsed.renames)) throw new Error(`--intent ${file}: renames must be an array`);
+    parsed.renames.forEach((item, idx) => {
+      const ctx = `--intent ${file} renames[${idx}]`;
+      if (!isPlainObject(item)) throw new Error(`${ctx} must be an object`);
+      for (const k of ['from', 'to', 'fromHref', 'toHref', 'fromAction', 'toAction']) checkOptionalStr(item, k, ctx);
+    });
+  }
+  return parsed as IntentManifest;
 }
 
-function isRetired(c: ControlRecord, retired: IntentRetired[]): boolean {
+function isRetired(c: ControlRecord, retired: IntentRetired[], baseOrigin?: string): boolean {
   return retired.some((r) => {
     if (r.kind && r.kind !== 'control' && r.kind !== c.kind) return false;
-    if (r.href && normalizeHref(r.href) !== c.outcome.href) return false;
-    if (r.action && normalizeHref(r.action) !== c.outcome.action) return false;
+    if (r.href && normalizeHref(r.href, baseOrigin) !== c.outcome.href) return false;
+    if (r.action && normalizeHref(r.action, baseOrigin) !== c.outcome.action) return false;
     if (r.label && normText(r.label) !== c.label) return false;
     return !!(r.href || r.action || r.label);
   });
 }
 
-function applyRenames(exp: ExpectedTask, renames: IntentRename[]): void {
+function applyRenames(exp: ExpectedTask, renames: IntentRename[], baseOrigin?: string): void {
   for (const r of renames) {
     if (r.from && r.to && normText(r.from) === exp.label) exp.aliases.push(normText(r.to));
-    if (r.fromHref && r.toHref && normalizeHref(r.fromHref) === exp.outcome.href) {
-      const to = normalizeHref(r.toHref);
+    if (r.fromHref && r.toHref && normalizeHref(r.fromHref, baseOrigin) === exp.outcome.href) {
+      const to = normalizeHref(r.toHref, baseOrigin);
       if (to) exp.altHrefs.push(to);
     }
-    if (r.fromAction && r.toAction && normalizeHref(r.fromAction) === exp.outcome.action) {
-      const to = normalizeHref(r.toAction);
+    if (r.fromAction && r.toAction && normalizeHref(r.fromAction, baseOrigin) === exp.outcome.action) {
+      const to = normalizeHref(r.toAction, baseOrigin);
       if (to) exp.altActions.push(to);
     }
   }
@@ -159,41 +211,48 @@ function applyRenames(exp: ExpectedTask, renames: IntentRename[]): void {
 function buildExpectedTasks(before: PageSnapshot | null, intent: IntentManifest | null): ExpectedTask[] {
   const renames = intent?.renames ?? [];
   const retired = intent?.retired ?? [];
+  const baseOrigin = before?.pageOrigin;
   const tasks: ExpectedTask[] = [];
+  const consumedBefore = new Set<number>();
 
   if (intent?.tasks?.length) {
     const beforeControls = before?.controls.filter((c) => c.operational) ?? [];
     for (const t of intent.tasks) {
-      const count = Math.max(1, Math.floor(t.minCount ?? 1));
+      const count = t.minCount ?? 1;
       const label = normText(t.label ?? '');
       const aliases = (t.aliases ?? []).map(normText).filter(Boolean);
-      const href = normalizeHref(t.href);
-      const action = normalizeHref(t.action);
-      const anchor = beforeControls.find((c) =>
-        (href && c.outcome.href === href)
-        || (action && c.outcome.action === action)
-        || (label && c.label === label && (!t.kind || t.kind === 'control' || t.kind === c.kind)),
+      const href = normalizeHref(t.href, baseOrigin);
+      const action = normalizeHref(t.action, baseOrigin);
+      const matchingAnchors = beforeControls.filter((c) =>
+        !consumedBefore.has(c.index) && (
+          (href && c.outcome.href === href)
+          || (action && c.outcome.action === action && (!t.kind || t.kind === 'control' || t.kind === c.kind))
+          || (label && c.label === label && (!t.kind || t.kind === 'control' || t.kind === c.kind))
+        ),
       );
       for (let k = 0; k < count; k++) {
+        const anchor = matchingAnchors[k] ?? matchingAnchors[0];
+        if (anchor && k < matchingAnchors.length) consumedBefore.add(anchor.index);
+        const kind = t.kind ?? anchor?.kind ?? 'control';
         const exp: ExpectedTask = {
           id: count > 1 ? `${t.id}#${k + 1}` : t.id,
-          kind: t.kind ?? anchor?.kind ?? 'control',
+          kind,
           label: label || anchor?.label || '',
           rawLabel: t.label ?? anchor?.rawLabel ?? t.id,
           aliases: [...aliases],
           landmark: t.landmark?.toLowerCase() ?? anchor?.landmark ?? '',
           context: anchor?.context ?? '',
           outcome: {
-            href: href ?? (t.kind === 'nav-link' || t.kind === 'link' ? anchor?.outcome.href : undefined),
-            action: action ?? (t.kind === 'form' || t.kind === 'submit' ? anchor?.outcome.action : undefined),
+            href: href ?? (kind === 'nav-link' || kind === 'link' ? anchor?.outcome.href : undefined),
+            action: action ?? (kind === 'form' || kind === 'submit' ? anchor?.outcome.action : undefined),
             method: t.method?.toLowerCase() ?? anchor?.outcome.method,
-            fields: t.fields ? t.fields.map((f) => f.trim().toLowerCase()).sort() : (t.kind === 'form' ? anchor?.outcome.fields : undefined),
+            fields: t.fields ? t.fields.map((f) => f.trim().toLowerCase()).sort() : (kind === 'form' ? anchor?.outcome.fields : undefined),
             target: t.outcome ? normText(t.outcome) : anchor?.outcome.target,
             explicitWire: anchor?.outcome.explicitWire,
           },
           altHrefs: [], altActions: [], sourceLine: anchor?.line ?? 1,
         };
-        applyRenames(exp, renames);
+        applyRenames(exp, renames, baseOrigin);
         tasks.push(exp);
       }
     }
@@ -202,15 +261,14 @@ function buildExpectedTasks(before: PageSnapshot | null, intent: IntentManifest 
 
   if (before) {
     for (const c of before.controls) {
-      if (!c.operational || isRetired(c, retired)) continue;
-      if (intent?.tasks?.length && tasks.some((e) => (e.outcome.href && e.outcome.href === c.outcome.href) || (e.outcome.action && e.outcome.action === c.outcome.action && e.kind === c.kind))) continue;
+      if (!c.operational || consumedBefore.has(c.index) || isRetired(c, retired, baseOrigin)) continue;
       const exp: ExpectedTask = {
         id: `${c.kind}:${c.rawLabel || c.outcome.href || c.outcome.action || c.index}`,
         kind: c.kind, label: c.label, rawLabel: c.rawLabel, aliases: [],
         landmark: c.landmark, context: c.context, outcome: { ...c.outcome },
         altHrefs: [], altActions: [], sourceLine: c.line,
       };
-      applyRenames(exp, renames);
+      applyRenames(exp, renames, baseOrigin);
       tasks.push(exp);
     }
   }
@@ -257,22 +315,22 @@ function outcomeCheck(exp: ExpectedTask, act: ControlRecord): { ok: boolean; bon
   let bonus = 0;
   const hrefs = [exp.outcome.href, ...exp.altHrefs].filter((x): x is string => !!x);
   if (hrefs.length) {
-    if (!act.outcome.href) return { ok: false, bonus: 0, reason: `missing destination ${hrefs[0]}` };
-    if (!hrefs.includes(act.outcome.href)) return { ok: false, bonus: 0, reason: `destination changed from ${hrefs[0]} to ${act.outcome.href}` };
+    if (!act.outcome.href) return { ok: false, bonus: 0, reason: `missing destination ${redactUrl(hrefs[0])}` };
+    if (!hrefs.includes(act.outcome.href)) return { ok: false, bonus: 0, reason: `destination changed from ${redactUrl(hrefs[0])} to ${redactUrl(act.outcome.href)}` };
     bonus += 60;
   }
   const actions = [exp.outcome.action, ...exp.altActions].filter((x): x is string => !!x);
   if (actions.length) {
     if (act.outcome.action && !actions.includes(act.outcome.action)) {
-      return { ok: false, bonus: 0, reason: `form action changed from ${actions[0]} to ${act.outcome.action}` };
+      return { ok: false, bonus: 0, reason: `form action changed from ${redactUrl(actions[0])} to ${redactUrl(act.outcome.action)}` };
     }
     if (!act.outcome.action && !act.outcome.handler) {
-      return { ok: false, bonus: 0, reason: `lost form action ${actions[0]}` };
+      return { ok: false, bonus: 0, reason: `lost form action ${redactUrl(actions[0])}` };
     }
     if (act.outcome.action && actions.includes(act.outcome.action)) bonus += 60;
   }
-  if (exp.kind === 'form' && exp.outcome.method === 'post' && act.outcome.method === 'get' && !act.outcome.handler) {
-    return { ok: false, bonus: 0, reason: 'form method downgraded from POST to GET' };
+  if ((exp.kind === 'form' || exp.kind === 'submit') && exp.outcome.method === 'post' && act.outcome.method === 'get' && !act.outcome.handler) {
+    return { ok: false, bonus: 0, reason: `${exp.kind} method downgraded from POST to GET` };
   }
   if (exp.kind === 'form' && exp.outcome.fields?.length) {
     const have = act.outcome.fields ?? [];
@@ -289,7 +347,7 @@ function outcomeCheck(exp: ExpectedTask, act: ControlRecord): { ok: boolean; bon
       return { ok: false, bonus: 0, reason: `button value changed (${exp.outcome.nameValue} -> ${act.outcome.nameValue})` };
     }
   }
-  if (exp.kind === 'button' && exp.outcome.explicitWire && !act.outcome.explicitWire && !act.outcome.href && !act.outcome.stableId) {
+  if (exp.kind === 'button' && exp.outcome.explicitWire && !act.outcome.explicitWire && !act.outcome.href) {
     return { ok: false, bonus: 0, reason: 'button lost its wired click/target outcome' };
   }
   if (exp.outcome.target && act.outcome.target && exp.outcome.target === act.outcome.target) bonus += 35;
@@ -311,21 +369,14 @@ function matchScore(exp: ExpectedTask, act: ControlRecord): number {
   return score;
 }
 
-/**
- * Exact maximum-cardinality, maximum-weight 1-to-1 bipartite matching via
- * successive shortest augmenting paths (SPFA). Guarantees every surviving
- * control covers at most one expected task.
- */
+/** Exact maximum-cardinality, maximum-weight 1-to-1 bipartite matching (SPFA). */
 export function solveBipartiteMatching(weights: number[][]): Map<number, number> {
   const n = weights.length;
   const m = n > 0 ? weights[0].length : 0;
   const match = new Map<number, number>();
   if (n === 0 || m === 0) return match;
 
-  const S = 0;
-  const T = n + m + 1;
-  const totalNodes = T + 1;
-  const BIG = 1_000_000;
+  const S = 0, T = n + m + 1, totalNodes = T + 1, BIG = 1_000_000;
   interface Edge { to: number; rev: number; cap: number; cost: number }
   const g: Edge[][] = Array.from({ length: totalNodes }, () => []);
   const addEdge = (u: number, v: number, cap: number, cost: number) => {
@@ -335,10 +386,7 @@ export function solveBipartiteMatching(weights: number[][]): Map<number, number>
   for (let i = 0; i < n; i++) addEdge(S, 1 + i, 1, 0);
   for (let j = 0; j < m; j++) addEdge(1 + n + j, T, 1, 0);
   for (let i = 0; i < n; i++) {
-    for (let j = 0; j < m; j++) {
-      const w = weights[i][j];
-      if (w > 0) addEdge(1 + i, 1 + n + j, 1, -(BIG + w));
-    }
+    for (let j = 0; j < m; j++) if (weights[i][j] > 0) addEdge(1 + i, 1 + n + j, 1, -(BIG + weights[i][j]));
   }
 
   for (;;) {
@@ -364,25 +412,22 @@ export function solveBipartiteMatching(weights: number[][]): Map<number, number>
     }
     if (dist[T] >= 0 || !Number.isFinite(dist[T])) break;
     for (let v = T; v !== S; v = prevNode[v]) {
-      const u = prevNode[v];
-      const e = g[u][prevEdge[v]];
+      const u = prevNode[v], e = g[u][prevEdge[v]];
       e.cap -= 1;
       g[v][e.rev].cap += 1;
     }
   }
 
   for (let i = 0; i < n; i++) {
-    for (const e of g[1 + i]) {
-      if (e.to >= 1 + n && e.to <= n + m && e.cap === 0) { match.set(i, e.to - 1 - n); break; }
-    }
+    for (const e of g[1 + i]) if (e.to >= 1 + n && e.to <= n + m && e.cap === 0) { match.set(i, e.to - 1 - n); break; }
   }
   return match;
 }
 
 function diagnoseUnmatched(exp: ExpectedTask, actual: ControlRecord[], usedRight: Set<number>): { broken: boolean; line: number; detail: string } {
   const lbl = exp.rawLabel ? `"${exp.rawLabel}"` : exp.id;
-  const extra = exp.outcome.href ? ` (${exp.outcome.href})`
-    : exp.outcome.action ? ` (action ${exp.outcome.action})`
+  const extra = exp.outcome.href ? ` (${redactUrl(exp.outcome.href)})`
+    : exp.outcome.action ? ` (action ${redactUrl(exp.outcome.action)})`
     : exp.context ? ` (${exp.context})`
     : '';
   const desc = `${exp.kind} ${lbl}${extra}`;
@@ -409,10 +454,12 @@ export function compareKept(
   cwd = process.cwd(),
   renderStatus = 'skipped: static',
 ): KeptOutcome {
-  const afterFile = oneLine(relPath(after.source, cwd));
+  const afterFile = safeSource(after.source, cwd);
+  const beforeSafe = before ? safeSource(before.source) : undefined;
+  const afterSafe = safeSource(after.source);
   const mkInconclusive = (reason: string): KeptOutcome => ({
-    status: 'inconclusive', reason, matched: 0, total: 0, missing: 0, broken: 0,
-    beforeSource: before?.source, afterSource: after.source,
+    status: 'inconclusive', reason: safeField(reason), matched: 0, total: 0, missing: 0, broken: 0,
+    beforeSource: beforeSafe, afterSource: afterSafe,
     findings: [], summary: summarize([], renderStatus), exitCode: 3, renderStatus,
   });
 
@@ -424,16 +471,13 @@ export function compareKept(
   if (afterIssue) return mkInconclusive(afterIssue);
 
   const expected = buildExpectedTasks(before, intent);
-  if (expected.length === 0) {
-    return mkInconclusive('no interactive tasks or controls found in baseline or intent manifest');
-  }
+  if (expected.length === 0) return mkInconclusive('no interactive tasks or controls found in baseline or intent manifest');
 
   const weights = expected.map((exp) => after.controls.map((act) => matchScore(exp, act)));
   const assignment = solveBipartiteMatching(weights);
   const usedRight = new Set<number>(assignment.values());
 
-  let missing = 0;
-  let broken = 0;
+  let missing = 0, broken = 0;
   const findings: Finding[] = [];
   for (let i = 0; i < expected.length; i++) {
     if (assignment.has(i)) continue;
@@ -442,7 +486,7 @@ export function compareKept(
     else missing++;
     findings.push({
       rule: 'redesign-task-dropped', tier: 'blocks', grade: 'blocks',
-      file: afterFile, line: diag.line, evidence: oneLine(diag.detail),
+      file: afterFile, line: diag.line, evidence: safeField(diag.detail),
       fix: 'restore the working control and its outcome, or record an intentional retirement in --intent <intent.json>',
       source: renderStatus === 'ran' ? 'render' : 'static',
     });
@@ -452,7 +496,7 @@ export function compareKept(
   return {
     status: findings.length === 0 ? 'pass' : 'fail',
     matched: assignment.size, total: expected.length, missing, broken,
-    beforeSource: before?.source, afterSource: after.source,
+    beforeSource: beforeSafe, afterSource: afterSafe,
     findings, summary, exitCode: findings.length === 0 ? 0 : 2, renderStatus,
   };
 }
@@ -465,64 +509,82 @@ function resolvePageTarget(target: string, cwd: string): string {
   if (!fs.existsSync(full)) throw new Error(`cannot read ${target}: file not found`);
   if (!fs.statSync(full).isDirectory()) return full;
   const files = collectFiles([full], () => {});
-  const html = files.find((f) => /\.html?$/i.test(f));
-  if (html) return html;
-  if (files.length) return files[0];
-  throw new Error(`no page or component file found under ${target}`);
+  const htmlFiles = files.filter((f) => /\.html?$/i.test(f));
+  const pool = htmlFiles.length ? htmlFiles : files;
+  if (pool.length === 0) throw new Error(`no page or component file found under ${target}`);
+  if (pool.length === 1) return pool[0];
+  const index = pool.find((f) => /^index\.html?$/i.test(path.basename(f)) && path.dirname(f) === full);
+  if (index) return index;
+  throw new Error(`directory ${target} holds ${pool.length} pages; pass the specific page file to compare`);
 }
 
-async function captureDomSnapshot(target: string, run: (spec: RenderSpec) => Promise<EngineResult>): Promise<PageSnapshot> {
+async function captureDomSnapshot(
+  target: string,
+  run: (spec: RenderSpec) => Promise<EngineResult>,
+  waitFor?: string,
+): Promise<PageSnapshot> {
   const file = isHttpUrl(target) ? target : path.resolve(target);
-  const steps: RenderStep[] = [
-    { kind: 'eval', expression: installScript(), width: 1440, height: 900, deviceScaleFactor: 1, mobile: false, maxInline: 10 },
-    { kind: 'eval', expression: probeScript('P.setup(P)'), width: 1440, height: 900, deviceScaleFactor: 1, mobile: false, maxInline: 20_000 },
-    { kind: 'eval', expression: probeScript('P.kept(P)'), width: 1440, height: 900, deviceScaleFactor: 1, mobile: false, maxInline: 400_000 },
-  ];
-  const res = await run({ file, steps, timeoutMs: 90_000 });
-  if (!res.ok) throw new Error(`render failed for ${target}: ${res.error ?? 'unknown error'}`);
-  const raw = res.evals[2];
-  if (!raw) throw new Error(`kept snapshot probe returned no data for ${target}`);
-  const parsed = JSON.parse(raw) as PageSnapshot | { error: string };
-  if ('error' in parsed) throw new Error(`kept snapshot probe error on ${target}: ${parsed.error}`);
-  const normalizedControls = (parsed.controls ?? []).map((c, index) => ({
-    ...c, index,
-    outcome: {
-      ...c.outcome,
-      href: c.outcome.href ? (normalizeHref(c.outcome.href) ?? undefined) : undefined,
-      action: c.outcome.action ? (normalizeHref(c.outcome.action) ?? undefined) : undefined,
-    },
-  }));
-  return { ...parsed, source: target, controls: normalizedControls };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-design-kept-'));
+  const outFile = path.join(tmpDir, 'kept.json');
+  try {
+    const steps: RenderStep[] = [
+      { kind: 'eval', expression: installScript(), width: 1440, height: 900, deviceScaleFactor: 1, mobile: false, maxInline: 10 },
+      { kind: 'eval', expression: probeScript('P.setup(P)'), width: 1440, height: 900, deviceScaleFactor: 1, mobile: false, maxInline: 20_000 },
+      { kind: 'eval', expression: probeScript('P.kept(P)'), width: 1440, height: 900, deviceScaleFactor: 1, mobile: false, out: outFile },
+    ];
+    const spec: RenderSpec = { file, steps, timeoutMs: 90_000 };
+    if (waitFor) spec.waitFor = { expression: composedWaitExpression(waitFor, null), timeoutMs: 15_000 };
+    const res = await run(spec);
+    if (!res.ok) throw new Error(`render failed for ${redactUrl(target)}: ${redactText(res.error ?? 'unknown error')}`);
+    const raw = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : res.evals[2];
+    if (!raw) throw new Error(`kept snapshot probe returned no data for ${redactUrl(target)}`);
+    const parsed = JSON.parse(raw) as PageSnapshot | { error: string };
+    if ('error' in parsed) throw new Error(`kept snapshot probe error on ${redactUrl(target)}: ${redactText(parsed.error)}`);
+    const pageOrigin = originOf(target) ?? originOf(parsed.pageOrigin ?? parsed.source);
+    const normalizedControls = (parsed.controls ?? []).map((c, index) => ({
+      ...c, index,
+      outcome: {
+        ...c.outcome,
+        href: c.outcome.href ? (normalizeHref(c.outcome.href, pageOrigin) ?? undefined) : undefined,
+        action: c.outcome.action ? (normalizeHref(c.outcome.action, pageOrigin) ?? undefined) : undefined,
+      },
+    }));
+    return { ...parsed, source: target, pageOrigin, controls: normalizedControls };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
-/** Run the end-to-end redesign-kept check over local files or live rendered URLs. */
+/** Run the end-to-end redesign-kept check over one local page or live rendered URL. */
 export async function runKeptCheck(opts: KeptCheckOptions): Promise<KeptOutcome> {
   const cwd = opts.cwd ?? process.cwd();
+  const totalAfter = opts.afterPaths.length + (opts.afterUrls?.length ?? 0);
+  if (totalAfter === 0) throw new Error('redesign-kept check requires an after page path or --url');
+  if (totalAfter > 1) throw new Error('--before/--kept compares one page at a time; pass a single file or --url');
   const intent = opts.intentFile ? parseIntentManifest(fs.readFileSync(path.resolve(cwd, opts.intentFile), 'utf8'), opts.intentFile) : null;
-  const afterTarget = opts.afterUrls?.[0] ?? (opts.afterPaths[0] ? resolvePageTarget(opts.afterPaths[0], cwd) : null);
-  if (!afterTarget) throw new Error('redesign-kept check requires an after page path or --url');
+  const afterTarget = opts.afterUrls?.[0] ?? resolvePageTarget(opts.afterPaths[0], cwd);
   const beforeTarget = opts.before ? resolvePageTarget(opts.before, cwd) : null;
   if (!beforeTarget && !intent?.tasks?.length) {
     throw new Error('--kept requires --before <path-or-url> or an --intent <intent.json> with tasks');
   }
 
-  const needsBrowser = !!(opts.render || isHttpUrl(afterTarget) || (beforeTarget && isHttpUrl(beforeTarget)));
+  const needsBrowser = !!(opts.render || opts.waitFor || isHttpUrl(afterTarget) || (beforeTarget && isHttpUrl(beforeTarget)));
   if (needsBrowser) {
     let run = opts.run;
     if (!run) {
       const choice = (opts.engine ?? pickEngine)();
       if (!choice.engine) {
         return {
-          status: 'inconclusive', reason: `no browser available (${choice.error})`,
+          status: 'inconclusive', reason: safeField(`no browser available (${choice.error})`),
           matched: 0, total: 0, missing: 0, broken: 0,
-          beforeSource: beforeTarget ?? undefined, afterSource: afterTarget,
+          beforeSource: beforeTarget ? safeSource(beforeTarget) : undefined, afterSource: safeSource(afterTarget),
           findings: [], summary: summarize([], `skipped: ${choice.error}`), exitCode: 3, renderStatus: `skipped: ${choice.error}`,
         };
       }
       run = (spec) => (choice.engine === 'browse' ? renderWithBrowse(spec, choice.bin) : render(spec));
     }
-    const beforeSnap = beforeTarget ? await captureDomSnapshot(beforeTarget, run) : null;
-    const afterSnap = await captureDomSnapshot(afterTarget, run);
+    const beforeSnap = beforeTarget ? await captureDomSnapshot(beforeTarget, run, opts.waitFor) : null;
+    const afterSnap = await captureDomSnapshot(afterTarget, run, opts.waitFor);
     return compareKept(beforeSnap, afterSnap, intent, cwd, 'ran');
   }
 
@@ -533,7 +595,7 @@ export async function runKeptCheck(opts: KeptCheckOptions): Promise<KeptOutcome>
 
 export function formatKeptLine(res: KeptOutcome): string {
   const base = `LINT_KEPT: status=${res.status} matched=${res.matched}/${res.total} missing=${res.missing} broken=${res.broken}`;
-  return res.reason ? `${base} reason=${oneLine(res.reason)}` : base;
+  return res.reason ? `${base} reason=${safeField(res.reason)}` : base;
 }
 
 export function formatKeptResult(res: KeptOutcome): string {

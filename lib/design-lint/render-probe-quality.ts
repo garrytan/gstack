@@ -14,7 +14,7 @@ import type { ProbeFinding, Probes } from './render-probe';
 // sloplint-render observeQuality: the quality checks in one eval
 export function glQuality(P: Probes): ProbeFinding[] {
   const { vis } = P.H;
-  const quiet = (el: Element) => !!el.closest('script, style, noscript, [aria-hidden="true"], dialog:not([open])') || !!(el.parentElement && el.parentElement.closest('svg'));
+  const quiet = (el: Element) => !!el.closest('script, style, noscript, [inert], [aria-hidden="true"], dialog:not([open])') || !!(el.parentElement && el.parentElement.closest('svg'));
   const all = Array.from(document.body.querySelectorAll('*')).filter((el) => !quiet(el) && vis(el));
   return [...P.rhythm(P, all), ...P.padding(P, all), ...P.prose(P, all), ...P.fields(P, all), ...P.strain(P), ...P.grid(P, all), ...P.clickable(P, all), ...P.dupNames(P, all)];
 }
@@ -196,7 +196,7 @@ export function glGrid(P: Probes, all: Element[]): ProbeFinding[] {
 // inheritance-guarded runtime probe: clickable non-control lacking interactive role or keyboard tabindex
 export function glClickable(P: Probes, all: Element[]): ProbeFinding[] {
   const { name, text, at } = P.H;
-  const nativeTags = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'LABEL', 'SUMMARY', 'DETAILS', 'OPTION', 'AREA']);
+  const nativeTags = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'LABEL', 'SUMMARY', 'DETAILS', 'OPTION', 'AREA']);
   const structuralTags = new Set(['BODY', 'HTML', 'MAIN', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'SECTION', 'FORM', 'TABLE', 'THEAD', 'TBODY', 'UL', 'OL']);
   const interactiveRoles = new Set(['button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'option', 'combobox', 'slider', 'spinbutton', 'textbox', 'searchbox', 'treeitem', 'gridcell']);
   const rovingRoles = new Set(['tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'treeitem', 'gridcell']);
@@ -204,7 +204,7 @@ export function glClickable(P: Probes, all: Element[]): ProbeFinding[] {
   const out: ProbeFinding[] = [];
   for (const el of all) {
     if (out.length >= 10) break;
-    if (nativeTags.has(el.tagName)) continue;
+    if (nativeTags.has(el.tagName) || (el.tagName === 'A' && el.hasAttribute('href'))) continue;
     const role = (el.getAttribute('role') || '').trim().toLowerCase();
     if (role === 'presentation' || role === 'none' || el.getAttribute('aria-disabled') === 'true') continue;
     const enc = el.parentElement ? el.parentElement.closest(ancestorSel) : null;
@@ -282,10 +282,11 @@ export function glDuplicateNames(P: Probes, all: Element[]): ProbeFinding[] {
       const raw = el.getAttribute('href') || '';
       try {
         const u = new URL(raw, location.href);
-        parts.push('href=' + (u.pathname.replace(/\/+$/, '') || '/') + u.search + u.hash);
+        const hostPrefix = u.origin !== location.origin ? u.host.toLowerCase() : '';
+        parts.push('href=' + hostPrefix + (u.pathname.replace(/\/+$/, '') || '/') + u.search + u.hash);
       } catch { if (raw) parts.push('href=' + raw.trim()); }
     }
-    for (const k of ['formaction', 'onclick', 'aria-controls', 'aria-haspopup', 'popovertarget', 'data-action', 'data-id', 'data-item-id', 'data-row-id', 'data-order-id', 'data-target', 'data-href', 'data-testid', 'id']) {
+    for (const k of ['formaction', 'onclick', 'aria-controls', 'aria-haspopup', 'popovertarget', 'data-action', 'data-id', 'data-item-id', 'data-row-id', 'data-order-id', 'data-target', 'data-href']) {
       const v = (el.getAttribute(k) || '').trim();
       if (v) parts.push(k + '=' + v);
     }
@@ -381,9 +382,10 @@ export function glKeptHydration(): { visibleTextLen: number; hasEmptyMountShell:
 export function glKeptSnapshot(P: Probes): PageSnapshot {
   const { vis } = P.H;
   const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
-  const quiet = (el: Element) => !!el.closest('script, style, noscript, template, [hidden], [aria-hidden="true"], dialog:not([open])');
+  const quiet = (el: Element) => !!el.closest('script, style, noscript, template, [hidden], [inert], [aria-hidden="true"], dialog:not([open])');
   const rowRe = /\b(?:row|item|card|plan|tier|order|user|member|product|entry|tile)\b/i;
   const emptyTypes = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
+  const enterTypes = new Set(['text', 'search', 'email', 'url', 'tel', 'number', 'password']);
   const visTxt = (root: Element): string => {
     let acc = '';
     const walk = (n: Node) => {
@@ -432,17 +434,17 @@ export function glKeptSnapshot(P: Probes): PageSnapshot {
     return m ? m[1].toLowerCase() : undefined;
   };
   const controls: ControlRecord[] = [];
-  const formMap = new Map<HTMLFormElement, { fields: Set<string>; okSubmit: boolean; disSubmit: boolean; action: string | undefined; method: string; handler: string | undefined; label: string; landmark: string; stableId: string | undefined }>();
+  const formMap = new Map<HTMLFormElement, { fields: Set<string>; enterInputs: number; totalFields: number; okSubmit: boolean; disSubmit: boolean; submitMethods: Set<string>; action: string | undefined; method: string; handler: string | undefined; label: string; landmark: string; stableId: string | undefined }>();
   for (const f of Array.from(document.querySelectorAll('form'))) {
     if (quiet(f) || !vis(f)) continue;
     const rawAct = (f.getAttribute('action') || '').trim();
     const h = (f.getAttribute('onsubmit') || '').trim() || undefined;
-    formMap.set(f as HTMLFormElement, { fields: new Set(), okSubmit: !!h, disSubmit: false, action: rawAct || undefined, method: (f.getAttribute('method') || 'get').trim().toLowerCase(), handler: h, label: labelOf(f) || (rawAct ? 'form ' + rawAct : 'form'), landmark: lmOf(f), stableId: (f.id || f.getAttribute('data-testid') || '').trim().toLowerCase() || undefined });
+    formMap.set(f as HTMLFormElement, { fields: new Set(), enterInputs: 0, totalFields: 0, okSubmit: !!h, disSubmit: false, submitMethods: new Set(), action: rawAct || undefined, method: (f.getAttribute('method') || 'get').trim().toLowerCase(), handler: h, label: labelOf(f) || (rawAct ? 'form ' + rawAct : 'form'), landmark: lmOf(f), stableId: (f.id || f.getAttribute('data-testid') || '').trim().toLowerCase() || undefined });
   }
   for (const el of Array.from(document.body ? document.body.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"]') : [])) {
     if (quiet(el) || !vis(el)) continue;
     const tag = el.tagName, role = (el.getAttribute('role') || '').trim().toLowerCase();
-    const disabled = !!(el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true';
+    const disabled = el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
     const rawLbl = labelOf(el), label = norm(rawLbl), lm = lmOf(el), click = (el.getAttribute('onclick') || '').trim();
     const dataAction = (el.getAttribute('data-action') || '').trim().toLowerCase() || undefined;
     const target = (el.getAttribute('aria-controls') || el.getAttribute('popovertarget') || el.getAttribute('data-target') || '').trim().toLowerCase() || undefined;
@@ -461,11 +463,13 @@ export function glKeptSnapshot(P: Probes): PageSnapshot {
       const tp = (el.getAttribute('type') || '').trim().toLowerCase();
       const isSubmit = tag === 'INPUT' ? tp === 'submit' : (tp === 'submit' || (!tp && !!formEl && tag === 'BUTTON'));
       const fa = (el.getAttribute('formaction') || '').trim() || undefined;
+      const fm = (el.getAttribute('formmethod') || '').trim().toLowerCase() || undefined;
+      const effMethod = fm || fRec?.method;
       const nm = (el.getAttribute('name') || '').trim().toLowerCase(), val = (el.getAttribute('value') || '').trim().toLowerCase();
       const ti = el.getAttribute('tabindex'), hasKb = tag === 'BUTTON' || tag === 'INPUT' || (ti !== null && !/^-\d+$/.test(ti.trim()));
-      if (isSubmit && fRec) { if (!disabled) fRec.okSubmit = true; else fRec.disSubmit = true; }
+      if (isSubmit && fRec) { if (!disabled) { fRec.okSubmit = true; fRec.submitMethods.add(effMethod || fRec.method); } else fRec.disSubmit = true; }
       const unattached = isSubmit && !formEl && !fa && !click, op = !disabled && hasKb && !unattached;
-      controls.push({ index: controls.length, line: 1, kind: isSubmit ? 'submit' : 'button', label, rawLabel: rawLbl || 'button', landmark: lm, context: ctxOf(el, label), outcome: { action: fa || fRec?.action, method: fRec?.method, handler: click || undefined, formRef: fRec ? (fRec.action || fRec.stableId || 'form') : undefined, inputType: tp || (isSubmit ? 'submit' : 'button'), nameValue: nm && val ? nm + '=' + val : undefined, target, stableId, entityKey, explicitWire: !!(click || fa || target || dataAction || isSubmit || tp === 'reset') }, operational: op, brokenReason: disabled ? 'control is disabled' : !hasKb ? 'custom role="button" lacks keyboard tabindex' : unattached ? 'submit button is not attached to a form' : undefined });
+      controls.push({ index: controls.length, line: 1, kind: isSubmit ? 'submit' : 'button', label, rawLabel: rawLbl || 'button', landmark: lm, context: ctxOf(el, label), outcome: { action: fa || (isSubmit ? fRec?.action : undefined), method: isSubmit ? effMethod : undefined, handler: click || undefined, formRef: fRec ? (fRec.action || fRec.stableId || 'form') : undefined, inputType: tp || (isSubmit ? 'submit' : 'button'), nameValue: nm && val ? nm + '=' + val : undefined, target, stableId, entityKey, explicitWire: !!(click || fa || target || dataAction || isSubmit || tp === 'reset') }, operational: op, brokenReason: disabled ? 'control is disabled' : !hasKb ? 'custom role="button" lacks keyboard tabindex' : unattached ? 'submit button is not attached to a form' : undefined });
       continue;
     }
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
@@ -473,12 +477,19 @@ export function glKeptSnapshot(P: Probes): PageSnapshot {
       if (tag === 'INPUT' && emptyTypes.has(tp)) continue;
       const fk = ((el.getAttribute('name') || el.id || el.getAttribute('aria-label') || tp).trim().toLowerCase()).replace(/\[\]$/, '');
       const fRec = (el as HTMLInputElement).form ? formMap.get((el as HTMLInputElement).form!) : undefined;
-      if (fRec) { if (fk) fRec.fields.add(fk); continue; }
+      if (fRec) {
+        if (!disabled && fk) { fRec.fields.add(fk); fRec.totalFields++; if (tag === 'INPUT' && enterTypes.has(tp)) fRec.enterInputs++; }
+        continue;
+      }
       controls.push({ index: controls.length, line: 1, kind: 'input', label, rawLabel: rawLbl || fk, landmark: lm, context: ctxOf(el, label), outcome: { inputType: tp, stableId: stableId || fk, entityKey }, operational: !disabled, brokenReason: disabled ? 'input control is disabled' : undefined });
     }
   }
   for (const fRec of formMap.values()) {
-    controls.push({ index: controls.length, line: 1, kind: 'form', label: norm(fRec.label), rawLabel: fRec.label, landmark: fRec.landmark, context: '', outcome: { action: fRec.action, method: fRec.method, handler: fRec.handler, fields: Array.from(fRec.fields).sort(), stableId: fRec.stableId, explicitWire: true }, operational: fRec.okSubmit, brokenReason: !fRec.okSubmit ? (fRec.disSubmit ? 'form submit button is disabled' : 'form has no operational submit button or submit handler') : undefined });
+    const enterSubmit = !fRec.okSubmit && !fRec.disSubmit && !!fRec.action && fRec.enterInputs === 1 && fRec.totalFields === 1;
+    const op = fRec.okSubmit || enterSubmit;
+    const effMethod = fRec.submitMethods.size === 1 ? Array.from(fRec.submitMethods)[0] : fRec.method;
+    controls.push({ index: controls.length, line: 1, kind: 'form', label: norm(fRec.label), rawLabel: fRec.label, landmark: fRec.landmark, context: '', outcome: { action: fRec.action, method: effMethod, handler: fRec.handler, fields: Array.from(fRec.fields).sort(), stableId: fRec.stableId, explicitWire: true }, operational: op, brokenReason: !op ? (fRec.disSubmit ? 'form submit button is disabled' : 'form has no operational submit button or submit handler') : undefined });
   }
-  return { source: location.href, controls, ...P.keptHydration() };
+  const pageOrigin = location.origin && /^https?:/i.test(location.origin) ? location.origin.toLowerCase() : undefined;
+  return { source: location.href, pageOrigin, controls, ...P.keptHydration() };
 }
