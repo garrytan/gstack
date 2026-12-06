@@ -187,7 +187,7 @@ If Aside is not `READY` but `$B` resolved, run `$B goto <url>`, `$B snapshot -i`
 For quantitative type, color, hover, and spacing measurements on any confirmed URL (uses Aside first, `$B` fallback; or `image <file> <out>` for a reference screenshot):
 
 ```bash
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site "https://example-site.com" "/tmp/design-measure-<site>"
+bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site "https://example-site.com" "$(mktemp -d "${TMPDIR:-/tmp}/design-measure-XXXXXX")"
 ```
 
 Assess fonts, palette, layout, density and aesthetic from site screenshots, snapshots, and measured digests.

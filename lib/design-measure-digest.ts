@@ -188,6 +188,69 @@ export interface RawPageData {
   media: { img: number; svg: number; video: number; canvas: number; iframe: number };
 }
 
+/** Strip query strings, fragments, and userinfo before persisting a page URL in artifacts. */
+export function redactUrlForArtifact(rawUrl: string | null | undefined): string {
+  const cleaned = sanitizePageText(rawUrl, 600);
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return sanitizePageText(parsed.origin + parsed.pathname, 300);
+    }
+    return sanitizePageText(parsed.protocol + '//' + parsed.hostname + parsed.pathname, 300);
+  } catch {
+    return sanitizePageText(cleaned.split(/[?#]/)[0], 300);
+  }
+}
+
+/** Exact 2D union area of viewport-clipped rectangles as a percentage (0..100) of the first screen. */
+export function computeUnionCoveragePct(
+  rects: readonly { left: number; top: number; right: number; bottom: number }[],
+  viewportWidth: number,
+  viewportHeight: number,
+  scrollY = 0,
+): number {
+  const vw = Math.max(1, viewportWidth);
+  const vh = Math.max(1, viewportHeight);
+  const clipped: [number, number, number, number][] = [];
+  const xs = new Set<number>();
+  for (const r of rects) {
+    const x0 = Math.max(0, Math.min(vw, r.left));
+    const x1 = Math.max(0, Math.min(vw, r.right));
+    const y0 = Math.max(0, Math.min(vh, r.top + scrollY));
+    const y1 = Math.max(0, Math.min(vh, r.bottom + scrollY));
+    if (x1 > x0 && y1 > y0) {
+      clipped.push([x0, y0, x1, y1]);
+      xs.add(x0);
+      xs.add(x1);
+    }
+  }
+  if (clipped.length === 0) return 0;
+  const sortedX = [...xs].sort((a, b) => a - b);
+  let unionArea = 0;
+  for (let i = 0; i < sortedX.length - 1; i++) {
+    const x0 = sortedX[i];
+    const x1 = sortedX[i + 1];
+    if (x1 <= x0) continue;
+    const ys: [number, number][] = [];
+    for (const [rx0, ry0, rx1, ry1] of clipped) {
+      if (rx0 <= x0 && rx1 >= x1) ys.push([ry0, ry1]);
+    }
+    if (ys.length === 0) continue;
+    ys.sort((a, b) => a[0] - b[0]);
+    let coveredY = 0;
+    let curStart = ys[0][0];
+    let curEnd = ys[0][1];
+    for (let j = 1; j < ys.length; j++) {
+      if (ys[j][0] <= curEnd) curEnd = Math.max(curEnd, ys[j][1]);
+      else { coveredY += curEnd - curStart; curStart = ys[j][0]; curEnd = ys[j][1]; }
+    }
+    coveredY += curEnd - curStart;
+    unionArea += (x1 - x0) * coveredY;
+  }
+  return Math.min(100, Math.round((unionArea / (vw * vh)) * 100));
+}
+
 /** Strip control chars, collapse whitespace, and neutralize fake untrusted-content fences. */
 export function sanitizePageText(raw: string | null | undefined, maxLen = 200): string {
   if (!raw) return '';
@@ -346,17 +409,11 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
     }
   }
 
-  let covered = 0;
-  for (const r of raw.blindSpotRects) {
-    const w = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
-    const h = Math.max(0, Math.min(r.bottom + scrollY, vh) - Math.max(r.top + scrollY, 0));
-    covered += w * h;
-  }
-  const blindSpotPct = Math.min(100, Math.round((covered / (vw * vh)) * 100));
+  const blindSpotPct = computeUnionCoveragePct(raw.blindSpotRects, vw, vh, scrollY);
 
   return {
     title: sanitizePageText(raw.title, 160),
-    url: sanitizePageText(raw.url, 300),
+    url: redactUrlForArtifact(raw.url),
     viewport: vw,
     height: Math.round(raw.scrollHeight),
     themeColor: raw.themeColor ? sanitizePageText(raw.themeColor, 40) : null,
@@ -390,6 +447,167 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
     media: raw.media,
     hovers: [],
   };
+}
+
+function clampNum(raw: unknown, min: number, max: number, fallback = 0): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeWeightedList(raw: unknown, maxItems: number, valueLen = 160, sampleLen = 60): WeightedEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WeightedEntry[] = [];
+  for (const item of raw) {
+    if (out.length >= maxItems || !item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const value = sanitizePageText(typeof rec.value === 'string' ? rec.value : String(rec.value ?? ''), valueLen);
+    if (!value) continue;
+    const weight = clampNum(rec.weight, 0, 1_000_000_000, 0);
+    const sample = typeof rec.sample === 'string' ? sanitizePageText(rec.sample, sampleLen) : '';
+    out.push(sample ? { value, weight, sample } : { value, weight });
+  }
+  return out;
+}
+
+function sanitizeStringList(raw: unknown, maxItems: number, maxLen: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (out.length >= maxItems) break;
+    if (typeof item !== 'string') continue;
+    const s = sanitizePageText(item, maxLen);
+    if (s) out.push(s);
+  }
+  return out;
+}
+
+/** Host-side schema validator and sanitizer for untrusted browser digest JSON. */
+export function sanitizeSiteDigest(raw: unknown): SiteDigest {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Browser digest returned a non-object value.');
+  }
+  const r = raw as Record<string, unknown>;
+  const pageRec = r.page && typeof r.page === 'object' && !Array.isArray(r.page) ? (r.page as Record<string, unknown>) : {};
+  const mediaRec = r.media && typeof r.media === 'object' && !Array.isArray(r.media) ? (r.media as Record<string, unknown>) : {};
+  const headings: HeadingSample[] = [];
+  if (Array.isArray(r.headings)) {
+    for (const h of r.headings) {
+      if (headings.length >= 60 || !h || typeof h !== 'object') continue;
+      const hr = h as Record<string, unknown>;
+      const tag = sanitizePageText(typeof hr.tag === 'string' ? hr.tag : '', 8).toUpperCase();
+      const text = sanitizePageText(typeof hr.text === 'string' ? hr.text : '', 60);
+      if (!/^H[1-6]$/.test(tag) || !text) continue;
+      headings.push({
+        tag,
+        text,
+        size: sanitizePageText(typeof hr.size === 'string' ? hr.size : '', 24),
+        weight: sanitizePageText(typeof hr.weight === 'string' ? hr.weight : '', 16),
+        lineHeight: sanitizePageText(typeof hr.lineHeight === 'string' ? hr.lineHeight : '', 24),
+      });
+    }
+  }
+  const smallTouchTargets: TouchTargetSample[] = [];
+  if (Array.isArray(r.smallTouchTargets)) {
+    for (const t of r.smallTouchTargets) {
+      if (smallTouchTargets.length >= 20 || !t || typeof t !== 'object') continue;
+      const tr = t as Record<string, unknown>;
+      smallTouchTargets.push({
+        tag: sanitizePageText(typeof tr.tag === 'string' ? tr.tag : '', 16).toUpperCase(),
+        text: sanitizePageText(typeof tr.text === 'string' ? tr.text : '', 30),
+        width: clampNum(tr.width, 0, 10000, 0),
+        height: clampNum(tr.height, 0, 10000, 0),
+      });
+    }
+  }
+  const blindSpotPct = clampNum(r.blindSpotPct, 0, 100, 0);
+  const bgRaw = typeof pageRec.background === 'string' ? sanitizePageText(pageRec.background, 40) : '';
+  return {
+    title: sanitizePageText(typeof r.title === 'string' ? r.title : '', 160),
+    url: redactUrlForArtifact(typeof r.url === 'string' ? r.url : ''),
+    viewport: clampNum(r.viewport, 1, 16384, 1440),
+    height: clampNum(r.height, 0, 1_000_000, 0),
+    themeColor: typeof r.themeColor === 'string' && r.themeColor.trim() ? sanitizePageText(r.themeColor, 40) : null,
+    colorScheme: sanitizePageText(typeof r.colorScheme === 'string' ? r.colorScheme : 'normal', 40) || 'normal',
+    page: {
+      background: bgRaw || null,
+      textChars: clampNum(pageRec.textChars, 0, 100_000_000, 0),
+    },
+    fontsLoaded: sanitizeStringList(r.fontsLoaded, 30, 80),
+    fontFaces: sanitizeStringList(r.fontFaces, 30, 120),
+    fontFamilies: sanitizeWeightedList(r.fontFamilies, 12, 60, 48),
+    type: sanitizeWeightedList(r.type, 18, 160, 48),
+    ink: sanitizeWeightedList(r.ink, 10, 40, 20),
+    fill: sanitizeWeightedList(r.fill, 12, 40, 20),
+    headings,
+    smallTouchTargets,
+    lines: sanitizeWeightedList(r.lines, 8, 60, 24),
+    radius: sanitizeWeightedList(r.radius, 10, 60, 24),
+    shadow: sanitizeWeightedList(r.shadow, 8, 120, 24),
+    gradients: sanitizeWeightedList(r.gradients, 6, 160, 24),
+    filters: sanitizeWeightedList(r.filters, 6, 120, 24),
+    spacing: sanitizeWeightedList(r.spacing, 16, 30, 24),
+    maxWidths: sanitizeWeightedList(r.maxWidths, 6, 40, 24),
+    transitions: sanitizeWeightedList(r.transitions, 10, 120, 24),
+    animations: sanitizeWeightedList(r.animations, 8, 120, 24),
+    keyframes: sanitizeStringList(r.keyframes, 20, 300),
+    unusedKeyframes: sanitizeStringList(r.unusedKeyframes, 30, 80),
+    vars: sanitizeStringList(r.vars, 120, 160),
+    blindSpotPct,
+    blindSpotWarning: blindSpotPct >= BLIND_SPOT_THRESHOLD_PCT,
+    media: {
+      img: clampNum(mediaRec.img, 0, 100_000, 0),
+      svg: clampNum(mediaRec.svg, 0, 100_000, 0),
+      video: clampNum(mediaRec.video, 0, 100_000, 0),
+      canvas: clampNum(mediaRec.canvas, 0, 100_000, 0),
+      iframe: clampNum(mediaRec.iframe, 0, 100_000, 0),
+    },
+    hovers: [],
+  };
+}
+
+/** Host-side sanitizer for untrusted hover style snapshots from page eval. */
+export function sanitizeHoverStyles(raw: unknown): HoverStyleSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const str = (k: string, fallback = '') => sanitizePageText(typeof r[k] === 'string' ? (r[k] as string) : fallback, 120);
+  return {
+    color: str('color'),
+    backgroundColor: str('backgroundColor'),
+    borderColor: str('borderColor'),
+    boxShadow: str('boxShadow', 'none'),
+    transform: str('transform', 'none'),
+    opacity: str('opacity', '1'),
+    outlineColor: str('outlineColor'),
+    textDecoration: str('textDecoration', 'none'),
+  };
+}
+
+/** Host-side validator for page-returned hover target metadata: blocks path traversal & caps to 4 targets. */
+export function sanitizeHoverTargets(raw: unknown): HoverTargetMeta[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HoverTargetMeta[] = [];
+  const seenIdx = new Set<number>();
+  for (const item of raw) {
+    if (out.length >= 4 || !item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const idx = rec.index;
+    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 1 || idx > 4 || seenIdx.has(idx)) continue;
+    const rectObj = rec.rect;
+    if (!rectObj || typeof rectObj !== 'object' || Array.isArray(rectObj)) continue;
+    const rr = rectObj as Record<string, unknown>;
+    const x = Number(rr.x), y = Number(rr.y), w = Number(rr.w), h = Number(rr.h);
+    if (![x, y, w, h].every(Number.isFinite) || x < 0 || y < 0 || w <= 0 || h <= 0 || w > 16384 || h > 16384) continue;
+    seenIdx.add(idx);
+    out.push({
+      index: idx,
+      tag: sanitizePageText(typeof rec.tag === 'string' ? rec.tag : '', 24),
+      label: sanitizePageText(typeof rec.label === 'string' ? rec.label : '', 40),
+      transition: sanitizePageText(typeof rec.transition === 'string' ? rec.transition : '', 100),
+      rect: { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) },
+    });
+  }
+  return out;
 }
 
 /** Diff two HoverStyleSnapshot captures into changed CSS properties. */

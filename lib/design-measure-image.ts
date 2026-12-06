@@ -10,6 +10,7 @@
  * built-in 5x7 bitmap font so image commands need no headless browser.
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import sharp from 'sharp';
 
@@ -123,8 +124,67 @@ export function validateImageInputPath(raw: string): string {
   return resolved;
 }
 
+function realpathOrNull(p: string): string | null {
+  try { return fs.realpathSync(p); } catch { return null; }
+}
+
+/** Refuse symlinks on output file paths so untrusted temp entries cannot redirect writes. */
+export function assertNotSymlink(filePath: string): void {
+  try {
+    const lst = fs.lstatSync(filePath);
+    if (lst.isSymbolicLink()) throw new Error(`Refusing to write through symbolic link: ${filePath}`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
+
+/** Ensure an output directory is safe (no symlink, owner-checked in shared temp) and create it. */
+export function ensureSafeOutputDir(rawDir: string, privateMode = false): string {
+  const resolved = validateSafePath(rawDir, 'Output directory');
+  let exists = false;
+  try {
+    const lst = fs.lstatSync(resolved);
+    if (lst.isSymbolicLink()) throw new Error(`Output directory must not be a symbolic link: ${resolved}`);
+    if (!lst.isDirectory()) throw new Error(`Output path exists and is not a directory: ${resolved}`);
+    exists = true;
+    if (typeof process.getuid === 'function') {
+      const tmpRoots = [realpathOrNull(os.tmpdir()), realpathOrNull('/tmp')].filter((x): x is string => Boolean(x));
+      const realDir = realpathOrNull(resolved) ?? resolved;
+      const inSharedTmp = tmpRoots.some((root) => realDir === root || realDir.startsWith(root + path.sep));
+      if (inSharedTmp && lst.uid !== process.getuid()) {
+        throw new Error(`Output directory in shared temp is not owned by the current user: ${resolved}`);
+      }
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (!exists) {
+    fs.mkdirSync(resolved, privateMode ? { recursive: true, mode: 0o700 } : { recursive: true });
+  }
+  const post = fs.lstatSync(resolved);
+  if (post.isSymbolicLink() || !post.isDirectory()) {
+    throw new Error(`Output path is not a safe directory: ${resolved}`);
+  }
+  return resolved;
+}
+
+/** Refuse writing an output file onto the same path or realpath as the input image. */
+export function assertDistinctPaths(inputPath: string, outPath: string): void {
+  const inResolved = path.resolve(inputPath);
+  const outResolved = path.resolve(outPath);
+  if (inResolved === outResolved) {
+    throw new Error('Output path matches input image; choose a different output path or directory.');
+  }
+  const inReal = realpathOrNull(inResolved);
+  const outReal = realpathOrNull(outResolved);
+  if (inReal && outReal && inReal === outReal) {
+    throw new Error('Output path resolves to the same file as the input image; choose a different output path.');
+  }
+}
+
 export function validateOutputFilePath(raw: string): string {
   const resolved = validateSafePath(raw, 'Output');
+  assertNotSymlink(resolved);
   try {
     if (fs.statSync(resolved).isDirectory()) {
       throw new Error(`Output path is an existing directory, expected a file: ${resolved}`);
@@ -168,7 +228,8 @@ export async function loadImagePixels(filePath: string): Promise<RgbaImage> {
 
 export async function writeRgbaPng(img: RgbaImage, outPath: string): Promise<void> {
   const resolved = validateOutputFilePath(outPath);
-  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  ensureSafeOutputDir(path.dirname(resolved));
+  assertNotSymlink(resolved);
   await sharp(Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength), {
     raw: { width: img.width, height: img.height, channels: 4 },
   }).png().toFile(resolved);
@@ -397,7 +458,10 @@ function resizeNearest(src: RgbaImage, sx: number, sy: number, sw: number, sh: n
 }
 
 export async function renderGridImage(filePath: string, outPath: string, stepOverride?: number): Promise<GridResult> {
-  const src = await loadImagePixels(filePath);
+  const resolvedIn = validateImageInputPath(filePath);
+  const resolvedOut = validateOutputFilePath(outPath);
+  assertDistinctPaths(resolvedIn, resolvedOut);
+  const src = await loadImagePixels(resolvedIn);
   const scale = Math.min(1, MAX_GRID_SIDE / Math.max(src.width, src.height));
   const outW = Math.max(1, Math.round(src.width * scale));
   const outH = Math.max(1, Math.round(src.height * scale));
@@ -406,7 +470,6 @@ export async function renderGridImage(filePath: string, outPath: string, stepOve
     : { width: src.width, height: src.height, data: new Uint8Array(src.data) };
   const step = chooseGridStep(scale, 50, stepOverride);
   renderGridOverlay(canvas, 0, 0, src.width, src.height, scale, step);
-  const resolvedOut = validateOutputFilePath(outPath);
   await writeRgbaPng(canvas, resolvedOut);
   return { outPath: resolvedOut, width: src.width, height: src.height, outWidth: outW, outHeight: outH, step, scale };
 }
@@ -425,18 +488,25 @@ export function parseCropBox(raw: string): CropBox {
 
 export async function cropImage(filePath: string, boxRaw: string, outPath: string, zoom = 4): Promise<CropResult> {
   const box = parseCropBox(boxRaw);
-  if (!Number.isFinite(zoom) || zoom <= 0) throw new Error('--zoom must be a positive number.');
-  const src = await loadImagePixels(filePath);
+  if (!Number.isFinite(zoom) || zoom <= 0 || zoom > 32) {
+    throw new Error('--zoom must be a finite number in (0, 32].');
+  }
+  if (box.w > MAX_CROP_SIDE || box.h > MAX_CROP_SIDE) {
+    throw new Error(`Crop region ${box.w}x${box.h} exceeds the ${MAX_CROP_SIDE}px output limit; crop a smaller region.`);
+  }
+  const resolvedIn = validateImageInputPath(filePath);
+  const resolvedOut = validateOutputFilePath(outPath);
+  assertDistinctPaths(resolvedIn, resolvedOut);
+  const src = await loadImagePixels(resolvedIn);
   if (box.x + box.w > src.width || box.y + box.h > src.height) {
     throw new Error(`Crop region ${box.x},${box.y},${box.w},${box.h} exceeds image bounds ${src.width}x${src.height}.`);
   }
-  const effectiveZoom = Math.max(1, Math.min(zoom, MAX_CROP_SIDE / box.w, MAX_CROP_SIDE / box.h));
+  const effectiveZoom = Math.min(zoom, MAX_CROP_SIDE / box.w, MAX_CROP_SIDE / box.h);
   const outW = Math.max(1, Math.round(box.w * effectiveZoom));
   const outH = Math.max(1, Math.round(box.h * effectiveZoom));
   const zoomed = resizeNearest(src, box.x, box.y, box.w, box.h, outW, outH);
   const step = chooseGridStep(effectiveZoom, 36);
   renderGridOverlay(zoomed, box.x, box.y, box.w, box.h, effectiveZoom, step);
-  const resolvedOut = validateOutputFilePath(outPath);
   await writeRgbaPng(zoomed, resolvedOut);
   return { outPath: resolvedOut, box, zoom: effectiveZoom, outWidth: outW, outHeight: outH, step };
 }
@@ -484,19 +554,16 @@ export async function measureImage(filePath: string, outDirRaw: string, maxColor
     throw new Error('--colors must be an integer between 1 and 24.');
   }
   const resolvedIn = validateImageInputPath(filePath);
-  const outDir = validateSafePath(outDirRaw, 'Output directory');
-  try {
-    if (!fs.statSync(outDir).isDirectory()) throw new Error(`Output path is not a directory: ${outDir}`);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  }
-  fs.mkdirSync(outDir, { recursive: true });
+  const outDir = ensureSafeOutputDir(outDirRaw);
+  const gridPath = path.join(outDir, 'grid.png');
+  assertDistinctPaths(resolvedIn, gridPath);
+  const palettePath = path.join(outDir, 'palette.json');
+  assertNotSymlink(palettePath);
   const img = await loadImagePixels(resolvedIn);
   const result = extractPaletteFromPixels(img, resolvedIn, maxColors);
-  const gridPath = path.join(outDir, 'grid.png');
   await renderGridImage(resolvedIn, gridPath);
   result.gridPath = gridPath;
-  fs.writeFileSync(path.join(outDir, 'palette.json'), JSON.stringify(result, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(palettePath, JSON.stringify(result, null, 2) + '\n', 'utf8');
   return result;
 }
 
@@ -521,7 +588,7 @@ export async function sliceFullPagePng(
   const width = meta.width ?? 0;
   const height = meta.height ?? 0;
   if (width <= 0 || height <= 0) return { files: [], width, height };
-  fs.mkdirSync(outDir, { recursive: true });
+  ensureSafeOutputDir(outDir, true);
   const count = Math.min(maxSlices, Math.max(1, Math.ceil(height / sliceHeight)));
   const files: string[] = [];
   for (let i = 0; i < count; i++) {
@@ -529,10 +596,12 @@ export async function sliceFullPagePng(
     const h = Math.min(sliceHeight, height - top);
     if (h <= 0) break;
     const outPath = path.join(outDir, `${prefix}-${i + 1}.png`);
+    assertNotSymlink(outPath);
     await sharp(pngBuf, { limitInputPixels: MAX_INPUT_PIXELS })
       .extract({ left: 0, top, width, height: h })
       .png()
       .toFile(outPath);
+    try { fs.chmodSync(outPath, 0o600); } catch {}
     files.push(outPath);
   }
   return { files, width, height };
@@ -556,10 +625,12 @@ export async function cropPngRegion(
   const width = right - left;
   const height = bottom - top;
   if (width <= 0 || height <= 0) return null;
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  ensureSafeOutputDir(path.dirname(outPath), true);
+  assertNotSymlink(outPath);
   await sharp(pngBuf, { limitInputPixels: MAX_INPUT_PIXELS })
     .extract({ left, top, width, height })
     .png()
     .toFile(outPath);
+  try { fs.chmodSync(outPath, 0o600); } catch {}
   return outPath;
 }
