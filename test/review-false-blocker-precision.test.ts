@@ -5,17 +5,21 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { ALL_HOST_CONFIGS } from '../hosts';
+import { generateReviewInlineOutsidePreflight } from '../scripts/resolvers/outside-voice';
+import { HOST_PATHS } from '../scripts/resolvers/types';
 import {
   ALWAYS_BLOCKING_VERIFIED_CLASSES,
   defaultRepoReader,
   detectBannedBlockerClass,
+  detectStateMachineInDiff,
   evaluateBlockerGate,
-
   extractAnchors,
   formatAnchor,
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_EXAMPLE,
   GATE_JSONL_SCHEMA_HINT,
+  isDocOnlyPath,
+  isPureDocsDiff,
   isTestPath,
   measureDiffLineSplit,
   normalizeRepoPath,
@@ -2788,5 +2792,207 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     const fullWorkflowDoc = fs.readFileSync(path.join(ROOT, 'review/sections/full-workflow.md'), 'utf8');
     expect(fullWorkflowDoc).toContain('gstack-review-precision gate');
     expect(fullWorkflowDoc).toContain('caller_guard_checked: true');
+  });
+
+  test('auth-scoped role, entitlements, and Info.plist paths route to multi-agent without explicit --scope flags', () => {
+    for (const p of ['app/models/user_role.rb', 'ios/App.entitlements', 'ios/Info.plist', 'ios/App-Info.plist', 'ios/PrivacyInfo.xcprivacy']) {
+      const direct = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 20, prodDiffLines: 20, testDiffLines: 0 });
+      expect(direct.smallLowRisk, p).toBe(false);
+      expect(direct.reviewMode, p).toBe('multi-agent');
+      expect(direct.highRiskTriggers, p).toContain('auth/security');
+
+      const cli = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(cli.status, p).toBe(0);
+      const parsed = JSON.parse(cli.stdout);
+      expect(parsed.smallLowRisk, p).toBe(false);
+      expect(parsed.reviewMode, p).toBe('multi-agent');
+      expect(parsed.highRiskTriggers, p).toContain('auth/security');
+    }
+  });
+
+  test('pure-docs and mixed doc-only paths do not infer auth, migrations, or API scope in select', () => {
+    expect(isDocOnlyPath('./docs/auth.md')).toBe(true);
+    expect(isDocOnlyPath('docs\\auth.md')).toBe(true);
+    expect(isDocOnlyPath('docs/auth.ts')).toBe(false);
+    expect(isPureDocsDiff(['./docs/auth.md', 'docs/api/openapi.md'])).toBe(true);
+
+    for (const p of ['docs/auth.md', './docs/auth.md', 'docs/migrations/notes.md', 'docs/api/openapi.md', 'docs/role-guide.md', 'docs/session-notes.md']) {
+      const cli = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(cli.status, p).toBe(0);
+      const parsed = JSON.parse(cli.stdout);
+      expect(parsed.smallLowRisk, p).toBe(true);
+      expect(parsed.reviewMode, p).toBe('single-pass-inline');
+      expect(parsed.edgeCaseAuditMode, p).toBe('inline');
+      expect(parsed.highRiskTriggers, p).toEqual([]);
+      expect(parsed.selected, p).toEqual([]);
+    }
+
+    const mixed = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.md,src/utils/slug.ts'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(mixed.status).toBe(0);
+    expect(JSON.parse(mixed.stdout)).toMatchObject({
+      smallLowRisk: true,
+      reviewMode: 'single-pass-inline',
+      highRiskTriggers: [],
+    });
+
+    const docsCode = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.ts'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(docsCode.status).toBe(0);
+    expect(JSON.parse(docsCode.stdout)).toMatchObject({
+      smallLowRisk: false,
+      reviewMode: 'multi-agent',
+      highRiskTriggers: ['auth/security'],
+    });
+
+    const explicit = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.md', '--scope', 'SCOPE_AUTH=true'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(explicit.status).toBe(0);
+    expect(JSON.parse(explicit.stdout)).toMatchObject({
+      smallLowRisk: false,
+      reviewMode: 'multi-agent',
+      highRiskTriggers: ['auth/security'],
+    });
+  });
+
+  test('select --diff-base detects state-machine content in tracked and untracked code diffs', () => {
+    const repo = makeTempRepo({
+      'src/items.ts': 'export const count = (xs: string[]) => xs.length;\n',
+      'docs/proposals.md': '# Proposals\n',
+    });
+    const gitExec = (gArgs: string[]) => {
+      const r = spawnSync('git', gArgs, {
+        cwd: repo,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' },
+      });
+      expect(r.status, gArgs.join(' ') + ': ' + r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    gitExec(['init']);
+    gitExec(['add', '.']);
+    gitExec(['commit', '-m', 'seed']);
+    const baseSha = gitExec(['rev-parse', 'HEAD']);
+
+    fs.writeFileSync(path.join(repo, 'docs/proposals.md'), '# Proposals\nA pending proposal can be approved or rejected.\n');
+    expect(detectStateMachineInDiff(repo, baseSha)).toBe(false);
+    const docsSelect = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(docsSelect.status).toBe(0);
+    expect(JSON.parse(docsSelect.stdout)).toMatchObject({ smallLowRisk: true, reviewMode: 'single-pass-inline' });
+
+    fs.writeFileSync(
+      path.join(repo, 'src/items.ts'),
+      'export const count = (xs: string[]) => xs.length;\nexport function approveProposal(proposal: { pending: boolean }) { return proposal.pending ? "approved" : "rejected"; }\n',
+    );
+    expect(detectStateMachineInDiff(repo, baseSha)).toBe(true);
+    const trackedSelect = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(trackedSelect.status).toBe(0);
+    const trackedParsed = JSON.parse(trackedSelect.stdout);
+    expect(trackedParsed.smallLowRisk).toBe(false);
+    expect(trackedParsed.reviewMode).toBe('multi-agent');
+    expect(trackedParsed.highRiskTriggers).toContain('state-machine');
+    expect(trackedParsed.selected.map((s: { name: string }) => s.name)).toContain('state-machines');
+
+    const overrideSelect = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--scope', 'SCOPE_STATE_MACHINE=false'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(overrideSelect.status).toBe(0);
+    expect(JSON.parse(overrideSelect.stdout)).toMatchObject({ smallLowRisk: true, reviewMode: 'single-pass-inline' });
+
+    gitExec(['checkout', '--', 'src/items.ts', 'docs/proposals.md']);
+    fs.writeFileSync(
+      path.join(repo, 'src/new_items.ts'),
+      'export function releaseHold(hold: { pending: boolean }) { return hold.pending ? "released" : "dropped"; }\n',
+    );
+    expect(detectStateMachineInDiff(repo, baseSha)).toBe(true);
+    const untrackedSelect = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(untrackedSelect.status).toBe(0);
+    const untrackedParsed = JSON.parse(untrackedSelect.stdout);
+    expect(untrackedParsed.smallLowRisk).toBe(false);
+    expect(untrackedParsed.reviewMode).toBe('multi-agent');
+    expect(untrackedParsed.highRiskTriggers).toContain('state-machine');
+  });
+
+  test('inline /review fast path is host-aware, keeps override parity, orders --start before reads, and preserves reference pointers within budget', () => {
+    const claudeDoc = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
+    const codexDoc = fs.readFileSync(path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
+
+    expect(Buffer.byteLength(claudeDoc)).toBeLessThanOrEqual(10_020);
+
+    const claudePreflight = generateReviewInlineOutsidePreflight({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'claude',
+      paths: HOST_PATHS.claude,
+    });
+    const codexPreflight = generateReviewInlineOutsidePreflight({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'codex',
+      paths: HOST_PATHS.codex,
+    });
+    expect(claudePreflight).toContain('gstack-codex-probe preflight --native-review');
+    expect(codexPreflight).not.toContain('gstack-codex-probe');
+    expect(codexPreflight).toContain('Claude Code outside voice');
+    expect(codexPreflight).toContain('resolveClaudeCommand');
+
+    expect(claudeDoc).toContain('gstack-codex-probe preflight --native-review');
+    expect(claudeDoc).not.toContain('resolveClaudeCommand');
+
+    expect(codexDoc).not.toContain('gstack-codex-probe');
+    expect(codexDoc).toContain('Claude Code outside voice');
+    expect(codexDoc).toContain('lib/claude-bin.ts');
+    expect(codexDoc).toContain('codex_reviews');
+
+    for (const doc of [claudeDoc, codexDoc]) {
+      expect(doc).toContain('"full review"');
+      expect(doc).toContain('"structured review"');
+      expect(doc).toContain('"P1 gate"');
+      expect(doc).toContain('--deep');
+      expect(doc).toContain('--all-specialists');
+
+      const startIdx = doc.indexOf('gstack-review-log --start review');
+      const finishIdx = doc.indexOf('--finish');
+      expect(startIdx).toBeGreaterThan(-1);
+      expect(finishIdx).toBeGreaterThan(startIdx);
+      expect(doc).toContain('before reading diff/code');
+
+      expect(doc).toContain('references/blocker-gate.md');
+      expect(doc).toContain('references/secondary-flows.md');
+      expect(doc).toContain('skip `STOP` reads below');
+      expect(doc).toContain('(inline: skip)');
+    }
   });
 });

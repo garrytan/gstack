@@ -1,6 +1,8 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { addedLines } from './banned-terms';
+import { detectStateMachine } from './state-matrix';
 
 export const REVIEW_SKILL_TOKEN_BUDGET = 2_000;
 export const REVIEW_SKILL_BYTE_BUDGET = 8_000;
@@ -898,7 +900,7 @@ function countFileLines(filePath: string, sizeHint?: number): number {
   }
 }
 
-export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLineSplit {
+function resolveGitDiffBase(repoRoot: string, diffBase: string): { topLevel: string; baseSha: string } {
   const rev = diffBase.trim();
   if (!rev || rev.startsWith('-')) {
     throw new Error(`Invalid diff base ref: ${JSON.stringify(diffBase)}`);
@@ -914,7 +916,47 @@ export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLi
   if (verified.error || verified.status !== 0 || !verified.stdout.trim()) {
     throw new Error(`Unresolvable diff base ref: ${rev}`);
   }
-  const baseSha = verified.stdout.trim();
+  return { topLevel, baseSha: verified.stdout.trim() };
+}
+
+export function detectStateMachineInDiff(repoRoot: string, diffBase: string): boolean {
+  const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
+  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 120_000, maxBuffer: 256 * 1024 * 1024 };
+  const diff = spawnSync(
+    'git',
+    ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=0', '--no-color', baseSha, '--'],
+    gitOpts,
+  );
+  if (diff.error || diff.status !== 0) {
+    throw new Error(`git diff failed for ${baseSha}`);
+  }
+  const files = addedLines(diff.stdout);
+  const untracked = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard'], gitOpts);
+  if (untracked.error || untracked.status !== 0) {
+    throw new Error('git ls-files --others failed');
+  }
+  for (const rel of untracked.stdout.split('\0')) {
+    if (!rel) continue;
+    const full = path.join(topLevel, rel);
+    try {
+      const st = fs.lstatSync(full);
+      if (!st.isFile() || st.size > MAX_UNTRACKED_COUNT_BYTES) continue;
+      const buf = fs.readFileSync(full);
+      if (buf.subarray(0, 1024).includes(0)) continue;
+      files.set(
+        rel.replace(/^\.\//, '').replace(/\\/g, '/'),
+        buf.toString('utf8').split('\n').map((text, idx) => ({ line: idx + 1, text })),
+      );
+    } catch {
+      // Unreadable untracked files already force multi-agent via measureDiffLineSplit's fail-closed line count.
+    }
+  }
+  return detectStateMachine(files).detected;
+}
+
+export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLineSplit {
+  const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
+  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
   const numstat = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--numstat', '-z', baseSha, '--'], gitOpts);
   if (numstat.error || numstat.status !== 0) {
     throw new Error(`git diff --numstat failed for ${baseSha}`);
@@ -988,7 +1030,7 @@ export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLi
 }
 
 const AUTH_SECURITY_PATH =
-  /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook|(?:^|[/._-])secur|secur(?:e|ed|es|ing|ity))/i;
+  /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|role|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook|(?:^|[/._-])secur|secur(?:e|ed|es|ing|ity)|(?:(?:^|\/)Info\.plist|-Info\.plist|\.(?:entitlements|xcprivacy))$)/i;
 const MIGRATION_PATH =
   /(?:migrations?\/|schema\.(?:sql|prisma|rb|ts)|\.sql$|drizzle\/|alembic\/|knexfile|db\/migrate)/i;
 const API_CONTRACT_PATH =
@@ -1022,12 +1064,13 @@ function scopeTrue(scope: SpecialistSelectionInput['scope'], key: string): boole
   return val === true || val === 'true';
 }
 
-function isDocOnlyPath(p: string): boolean {
-  if (SKILL_OR_PROMPT_PATH.test(p) || CODE_OR_FRONTEND_EXT.test(p)) return false;
-  return DOC_EXTENSION_PATH.test(p) || ROOT_DOC_BASENAME.test(p) || /^docs\//i.test(p);
+export function isDocOnlyPath(p: string): boolean {
+  const norm = p.replace(/^\.\//, '').replace(/\\/g, '/');
+  if (SKILL_OR_PROMPT_PATH.test(norm) || CODE_OR_FRONTEND_EXT.test(norm)) return false;
+  return DOC_EXTENSION_PATH.test(norm) || ROOT_DOC_BASENAME.test(norm) || /^docs\//i.test(norm);
 }
 
-function isPureDocsDiff(paths: string[]): boolean {
+export function isPureDocsDiff(paths: string[]): boolean {
   return paths.length > 0 && paths.every(isDocOnlyPath);
 }
 
@@ -1100,18 +1143,19 @@ export function detectHighRiskTriggers(
 ): HighRiskSignals {
   const paths = input.changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
   const pureDocs = isPureDocsDiff(paths);
+  const nonDocPaths = paths.filter((p) => !isDocOnlyPath(p));
   const { totalDiffLines, prodDiffLines } = resolveDiffLineSplit(paths, input.diffLines, input.prodDiffLines, input.testDiffLines);
 
-  const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || (!pureDocs && paths.some((p) => AUTH_SECURITY_PATH.test(p)));
-  const hasMigrations = scopeTrue(input.scope, 'SCOPE_MIGRATIONS') || (!pureDocs && paths.some((p) => MIGRATION_PATH.test(p)));
-  const hasApi = scopeTrue(input.scope, 'SCOPE_API') || (!pureDocs && paths.some((p) => API_CONTRACT_PATH.test(p)));
-  const hasFrontend = scopeTrue(input.scope, 'SCOPE_FRONTEND') || (!pureDocs && paths.some((p) => FRONTEND_DESIGN_PATH.test(p)));
-  const hasPerf = !pureDocs && paths.some((p) => PERFORMANCE_PATH.test(p));
+  const hasAuth = scopeTrue(input.scope, 'SCOPE_AUTH') || nonDocPaths.some((p) => AUTH_SECURITY_PATH.test(p));
+  const hasMigrations = scopeTrue(input.scope, 'SCOPE_MIGRATIONS') || nonDocPaths.some((p) => MIGRATION_PATH.test(p));
+  const hasApi = scopeTrue(input.scope, 'SCOPE_API') || nonDocPaths.some((p) => API_CONTRACT_PATH.test(p));
+  const hasFrontend = scopeTrue(input.scope, 'SCOPE_FRONTEND') || nonDocPaths.some((p) => FRONTEND_DESIGN_PATH.test(p));
+  const hasPerf = nonDocPaths.some((p) => PERFORMANCE_PATH.test(p));
   const hasDirectStateMachine =
     scopeTrue(input.scope, 'SCOPE_STATE_MACHINE') ||
-    (!pureDocs && paths.some((p) => STATE_MACHINE_PATH.test(p)));
+    nonDocPaths.some((p) => STATE_MACHINE_PATH.test(p));
   const hasMoneyGateConcurrency =
-    !pureDocs && paths.some((p) => !LOCKFILE_PATH.test(p) && MONEY_GATE_CONCURRENCY_PATH.test(p));
+    nonDocPaths.some((p) => !LOCKFILE_PATH.test(p) && MONEY_GATE_CONCURRENCY_PATH.test(p));
   const hasIntrinsicHighRisk = hasAuth || hasMigrations || hasApi || hasPerf || hasDirectStateMachine || hasMoneyGateConcurrency;
   const exceedsSinglePass = prodDiffLines >= SINGLE_PASS_LINE_LIMIT || totalDiffLines >= SINGLE_PASS_TOTAL_LINE_LIMIT;
   const isLargeDiff = totalDiffLines > 300 && (exceedsSinglePass || hasIntrinsicHighRisk || Boolean(input.deep));

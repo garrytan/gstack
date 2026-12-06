@@ -1,9 +1,12 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { classifyScopePaths } from '../lib/diff-scope';
 import {
+  detectStateMachineInDiff,
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_HINT,
+  isDocOnlyPath,
   measureDiffLineSplit,
   REVIEW_BODY_BYTE_BUDGET,
   REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
@@ -341,6 +344,25 @@ function runSelect(args: string[]): void {
     changedPaths = split.changedPaths;
   } else {
     if (repoRoot !== null || diffLines === null) usage();
+  }
+  const nonDocPaths = changedPaths
+    .map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'))
+    .filter((p) => !isDocOnlyPath(p));
+  if (nonDocPaths.length > 0) {
+    const inferred = classifyScopePaths(nonDocPaths).flags;
+    if (scope.SCOPE_AUTH === undefined) scope.SCOPE_AUTH = String(inferred.auth);
+    if (scope.SCOPE_MIGRATIONS === undefined) scope.SCOPE_MIGRATIONS = String(inferred.migrations);
+    if (scope.SCOPE_API === undefined) scope.SCOPE_API = String(inferred.api);
+    if (scope.SCOPE_FRONTEND === undefined) scope.SCOPE_FRONTEND = String(inferred.frontend);
+    if (scope.SCOPE_BACKEND === undefined) scope.SCOPE_BACKEND = String(inferred.backend);
+    if (diffBase !== null && scope.SCOPE_STATE_MACHINE === undefined) {
+      try {
+        scope.SCOPE_STATE_MACHINE = String(detectStateMachineInDiff(repoRoot ?? process.cwd(), diffBase));
+      } catch (err) {
+        process.stderr.write(`gstack-review-precision select error: ${(err as Error).message}\n`);
+        process.exit(2);
+      }
+    }
   }
   const res = selectDiffTriggeredSpecialists({
     changedPaths,
