@@ -983,6 +983,8 @@ describe('shared-code curl source isolation', () => {
     const negativeCases: Array<[string[], RegExp]> = [
       [['-A'], /missing curl option value: -A/],
       [['--user-agent'], /missing curl option value: --user-agent/],
+      [['--A', 'generic-client', url], /unsupported curl option: A/],
+      [['--A=generic-client', url], /unsupported curl option: --A/],
       [['-sSA'], /missing curl option value: -A/],
       [['-A', url], /unsupported curl URL count/],
       [['-A', 'generic-client', url, url], /unsupported curl URL count/],
@@ -1017,6 +1019,7 @@ describe('shared-code curl source isolation', () => {
       `curl -A 'generic-client' -K /tmp/cfg ${url}`,
       `curl --user-agent=generic-client --output=/tmp/report ${url}`,
       `curl --user-agent`,
+      `curl --A 'generic-client' ${url}`,
     ]) {
       expect(sharedReadOnlyViolations([{ tool: 'Bash', input: { command } }]).length, command).toBeGreaterThan(0);
     }
