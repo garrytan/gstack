@@ -10,10 +10,10 @@
 import * as path from 'node:path';
 import { stripDocLinkLineSuffix } from '../doc-links';
 
-const REF_LABEL = /\[((?:\\.|[^\[\]\r\n\\]){1,999})\]:/g;
-const HTML_ENTITY = /&(?:#[xX][0-9a-fA-F]{1,6}|#\d{1,7}|[A-Za-z][A-Za-z0-9]{1,31});/g;
-const MD_ESCAPE_OR_ENTITY = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&(?:#[xX][0-9a-fA-F]{1,6}|#\d{1,7}|[A-Za-z][A-Za-z0-9]{1,31});/g;
-const SPECIAL_LINK_TOKEN = /%[0-9a-f]{2}|\\[!-/:-@[-\x60{-~]|&(?:#x[0-9a-f]{1,6}|#\d{1,7}|[a-z][a-z0-9]{1,31});/i;
+const REF_LABEL = /\[((?:\\.|[^\[\]\\\r\n]|\r?\n(?![ \t]*\r?\n)){1,999})\]:/g;
+const HTML_ENTITY = /&(?:#[xX][0-9a-fA-F]+|#\d+|[A-Za-z][A-Za-z0-9]{1,31});/g;
+const MD_ESCAPE_OR_ENTITY = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&(?:#[xX][0-9a-fA-F]+|#\d+|[A-Za-z][A-Za-z0-9]{1,31});/g;
+const SPECIAL_LINK_TOKEN = /%[0-9a-f]{2}|\\[!-/:-@[-\x60{-~]|&(?:#x[0-9a-f]+|#\d+|[a-z][a-z0-9]{1,31});/i;
 const LINK_SITE_OPENER = /\]\(|\]:|\b(?:href|src)\s*=/gi;
 const PROBE_MARKER = 'gstackrefprobe7f3a';
 
@@ -23,8 +23,19 @@ function isWs(ch: string | undefined): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
+/** Decode an HTML5 decimal or hexadecimal numeric character reference (arbitrary leading zeros, safe Unicode bounds). */
+function decodeNumericEntity(token: string): string {
+  const isHex = token[2] === 'x' || token[2] === 'X';
+  const digits = token.slice(isHex ? 3 : 2, -1).replace(/^0+/, '') || '0';
+  if (digits.length > (isHex ? 6 : 7)) return '\uFFFD';
+  const cp = parseInt(digits, isHex ? 16 : 10);
+  if (cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return '\uFFFD';
+  return String.fromCodePoint(cp);
+}
+
 /** Decode any WHATWG HTML5 named or numeric character reference via Bun's built-in CommonMark entity table. */
 function decodeHtml5Entity(token: string): string {
+  if (token[1] === '#') return decodeNumericEntity(token);
   const cached = ENTITY_CACHE.get(token);
   if (cached !== undefined) return cached;
   const html = Bun.markdown.html(`x${token}x`);
@@ -70,10 +81,11 @@ export function extractMarkdownLinkTargets(text: string): string[] {
       .transform(html);
   }
 
-  // Also resolve unused CommonMark reference link definitions (e.g. `> [bq]: ../test/bq.test.js`)
-  // in a separate render pass so candidate labels from fenced code never reach HTMLRewriter.
+  // Also resolve unused CommonMark reference link definitions (e.g. `> [bq]: ../test/bq.test.js`
+  // or multiline `[integration\n tests]: ...`) in a separate render pass so candidate labels
+  // from fenced code never reach HTMLRewriter.
   const labels = new Set<string>();
-  for (const m of text.matchAll(REF_LABEL)) labels.add(m[1]!);
+  for (const m of text.matchAll(REF_LABEL)) labels.add(m[1]!.replace(/\r?\n(?:[ \t]*>[ \t]?)+/g, '\n'));
   if (labels.size) {
     const probe = [...labels].map(l => `[${PROBE_MARKER}][${l}]`).join('\n\n') + '\n\n';
     Bun.markdown.render(probe + text, {

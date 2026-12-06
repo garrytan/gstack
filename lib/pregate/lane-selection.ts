@@ -217,12 +217,24 @@ const shown = (files: readonly string[]) => `${files.slice(0, 8).join(' ')}${fil
 
 const MARKDOWN_PATHSPECS = [':(icase)*.md', ':(icase)*.mdx', ':(icase)*.markdown'] as const;
 const MARKDOWN_EXCLUDE_PATHSPECS = [':(exclude,icase)*.md', ':(exclude,icase)*.mdx', ':(exclude,icase)*.markdown'] as const;
-const MARKDOWN_SCAN_CAP = 2 * 1024 * 1024;
+const MARKDOWN_EXT = /\.(?:md|mdx|markdown)$/i;
+const MARKDOWN_SCAN_CAP = 16 * 1024 * 1024;
 const EMPTY_TARGETS: ReadonlySet<string> = new Set();
 
 interface MarkdownLinkCache {
+  realRoot?: string;
   specialDocs?: string[] | null;
+  symlinks?: string[] | null;
+  indexedLinks?: ReadonlySet<string>;
   parsed: Map<string, ReadonlySet<string> | null>;
+}
+
+function repoRealRoot(ctx: PregateContext, cache: MarkdownLinkCache): string {
+  if (cache.realRoot === undefined) {
+    try { cache.realRoot = fs.realpathSync(ctx.repoRoot); }
+    catch { cache.realRoot = path.resolve(ctx.repoRoot); }
+  }
+  return cache.realRoot;
 }
 
 function gitGrepMarkdown(ctx: PregateContext, patternArgs: readonly string[]): string[] | null {
@@ -230,6 +242,55 @@ function gitGrepMarkdown(ctx: PregateContext, patternArgs: readonly string[]): s
   if (r.status === 1) return [];
   if (r.status !== 0) return null;
   return (r.stdout ?? '').split('\0').filter(Boolean);
+}
+
+/** Tracked or untracked Markdown symlinks whose targets git grep only scans as link-target text, never as file contents. */
+function markdownSymlinks(ctx: PregateContext, cache: MarkdownLinkCache): string[] | null {
+  if (cache.symlinks !== undefined) return cache.symlinks;
+  const tracked = spawnSync('git', ['ls-files', '-s', '-z', '--', ...MARKDOWN_PATHSPECS], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
+  const untracked = spawnSync('git', ['ls-files', '-o', '--exclude-standard', '-z', '--', ...MARKDOWN_PATHSPECS], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
+  if (tracked.status !== 0 || untracked.status !== 0) { cache.symlinks = null; return null; }
+  const indexed = new Set(tracked.stdout.split('\0').filter(e => e.startsWith('120000 ')).map(e => e.slice(e.indexOf('\t') + 1)).filter(f => MARKDOWN_EXT.test(f)));
+  cache.indexedLinks = indexed;
+  const out = new Set<string>(indexed);
+  for (const f of untracked.stdout.split('\0').filter(Boolean)) {
+    if (!MARKDOWN_EXT.test(f)) continue;
+    try { if (fs.lstatSync(path.join(ctx.repoRoot, f), { throwIfNoEntry: false })?.isSymbolicLink()) out.add(f); }
+    catch { /* skip unreadable untracked path */ }
+  }
+  cache.symlinks = [...out];
+  return cache.symlinks;
+}
+
+/** Read a Markdown file or in-repository Markdown symlink (strictly confining symlink targets inside the repo root). */
+function readInRepoMarkdown(ctx: PregateContext, doc: string, cache: MarkdownLinkCache): string | null | 'skip' {
+  const abs = path.join(ctx.repoRoot, doc);
+  let lst: fs.Stats;
+  try { lst = fs.lstatSync(abs); }
+  catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'skip' : null; }
+  let targetPath = abs;
+  let st = lst;
+  const isIndexedPlainLink = !lst.isSymbolicLink() && lst.isFile() && lst.size <= 4096 && !!cache.indexedLinks?.has(doc);
+  if (lst.isSymbolicLink() || isIndexedPlainLink) {
+    try {
+      const candidate = isIndexedPlainLink
+        ? path.resolve(path.dirname(abs), fs.readFileSync(abs, 'utf8').trim())
+        : abs;
+      const resolved = fs.realpathSync(candidate);
+      const root = repoRealRoot(ctx, cache);
+      const rel = path.relative(root, resolved);
+      if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return 'skip';
+      st = fs.statSync(resolved);
+      targetPath = resolved;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR' ? 'skip' : null;
+    }
+  }
+  if (!st.isFile()) return 'skip';
+  if (st.size > MARKDOWN_SCAN_CAP) return null;
+  try { return fs.readFileSync(targetPath, 'utf8'); }
+  catch { return null; }
 }
 
 function resolveDocTargets(doc: string, text: string): ReadonlySet<string> {
@@ -243,12 +304,11 @@ function resolveDocTargets(doc: string, text: string): ReadonlySet<string> {
 
 function docLinkTargets(ctx: PregateContext, doc: string, cache: MarkdownLinkCache): ReadonlySet<string> | null {
   if (cache.parsed.has(doc)) return cache.parsed.get(doc)!;
-  const abs = path.join(ctx.repoRoot, doc);
+  const text = readInRepoMarkdown(ctx, doc, cache);
+  if (text === 'skip') { cache.parsed.set(doc, EMPTY_TARGETS); return EMPTY_TARGETS; }
+  if (text === null) { cache.parsed.set(doc, null); return null; }
   try {
-    const st = fs.lstatSync(abs);
-    if (!st.isFile()) { cache.parsed.set(doc, EMPTY_TARGETS); return EMPTY_TARGETS; }
-    if (st.size > MARKDOWN_SCAN_CAP) { cache.parsed.set(doc, null); return null; }
-    const resolved = resolveDocTargets(doc, fs.readFileSync(abs, 'utf8'));
+    const resolved = resolveDocTargets(doc, text);
     cache.parsed.set(doc, resolved);
     return resolved;
   } catch {
@@ -263,13 +323,11 @@ function specialMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): str
   if (raw === null) { cache.specialDocs = null; return null; }
   const kept: string[] = [];
   for (const doc of raw) {
-    const abs = path.join(ctx.repoRoot, doc);
+    const text = readInRepoMarkdown(ctx, doc, cache);
+    if (text === 'skip') continue;
+    if (text === null) { cache.parsed.set(doc, null); kept.push(doc); continue; }
+    if (!hasSpecialLinkSite(text)) continue;
     try {
-      const st = fs.lstatSync(abs);
-      if (!st.isFile()) continue;
-      if (st.size > MARKDOWN_SCAN_CAP) { cache.parsed.set(doc, null); kept.push(doc); continue; }
-      const text = fs.readFileSync(abs, 'utf8');
-      if (!hasSpecialLinkSite(text)) continue;
       cache.parsed.set(doc, resolveDocTargets(doc, text));
       kept.push(doc);
     } catch {
@@ -295,7 +353,9 @@ function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkC
   if (byStem === null) return ['(git grep failed)'];
   const special = specialMarkdownDocs(ctx, cache);
   if (special === null) return ['(git grep failed)'];
-  return [...new Set([...byStem, ...special])].filter(doc => {
+  const symlinks = markdownSymlinks(ctx, cache);
+  if (symlinks === null) return ['(git grep failed)'];
+  return [...new Set([...byStem, ...special, ...symlinks])].filter(doc => {
     const targets = docLinkTargets(ctx, doc, cache);
     return targets === null || targets.has(file);
   });

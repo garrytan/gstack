@@ -411,6 +411,7 @@ describe('removed paths in lanes (#3529)', () => {
       ['a partially percent-encoded stem link', 'docs/guide.md', '[alpha](../test/util%2etest.js)'],
       ['a multiline percent-encoded link after a same-line ordinary link', 'docs/guide.md', '[intro](intro.md), then [coverage](\n  ../test/util%2Etest.js)'],
       ['an HTML numeric-entity stem href', 'docs/guide.md', '<a href="../test/&#117;til.test.js">alpha</a>'],
+      ['a leading-zero HTML5 numeric-entity stem href', 'docs/guide.md', '<a href="../test/&#000000117;til.test.js">alpha</a>'],
       ['an HTML5 named-entity href (&period;)', 'docs/guide.md', '<a href="../test/util&period;test.js">alpha</a>'],
       ['a case-insensitive .MD doc link', 'docs/GUIDE.MD', '[alpha](../test/util.test.js)'],
       ['an unquoted or multiline HTML href in an MDX doc', 'docs/guide.mdx', '<a\n  href =\n  ../test/util.test.js>alpha</a>'],
@@ -537,6 +538,10 @@ describe('removed paths in lanes (#3529)', () => {
       expect(extractMarkdownLinkTargets('Guide\n=====\n[run]: ../test/alpha.test.js\n\nSee [run].')).toEqual(['../test/alpha.test.js']);
       expect(extractMarkdownLinkTargets('Guide\n=====\n[run]: ../test/alpha.test.js')).toEqual(['../test/alpha.test.js']);
       expect(extractMarkdownLinkTargets('> [bq]: ../test/bq.test.js')).toEqual(['../test/bq.test.js']);
+      expect(extractMarkdownLinkTargets('[integration\n tests]: ../test/util.test.js')).toEqual(['../test/util.test.js']);
+      expect(extractMarkdownLinkTargets('> [integration\n>  tests]: ../test/util.test.js')).toEqual(['../test/util.test.js']);
+      expect(extractMarkdownLinkTargets('<a href="../test/&#000000117;til.test.js">d</a> <a href="../test/&#x00000075;til.test.js">h</a>')).toEqual(['../test/util.test.js']);
+      expect(hasSpecialLinkSite('<a href="../test/&#000000117;til.test.js">d</a>')).toBe(true);
       expect(extractMarkdownLinkTargets('```html\n[<a href="../test/evil.test.js">]: not-a-ref\n```')).toEqual([]);
       expect(extractMarkdownLinkTargets('[login](../app/\\(auth\\)/login.test.ts)')).toEqual(['../app/(auth)/login.test.ts']);
       expect(extractMarkdownLinkTargets('Use \\` then [ok](../test/u.test.js) and `x`')).toEqual(['../test/u.test.js']);
@@ -571,6 +576,8 @@ describe('removed paths in lanes (#3529)', () => {
         '<script\n'.repeat(4_000) + 'x',
         '<style\n'.repeat(4_000) + 'x',
         Array.from({ length: 4_000 }, (_, i) => `[a${i}]: x`).join('\n'),
+        '[\n'.repeat(4_000) + ']: x',
+        '&#' + '0'.repeat(10_000) + 'x',
         'href="'.repeat(4_000) + '../test/util.test.js',
         '[' + 'a'.repeat(8_000),
         Array.from({ length: 200 }, (_, i) => '`'.repeat(i + 1) + 'a').join(''),
@@ -607,6 +614,46 @@ describe('removed paths in lanes (#3529)', () => {
       const cr = lanes(control);
       expect(cr.check.status).toBe('pass');
       expect(cr.ran).not.toContain('test/links.test.js');
+    }, 20_000);
+
+    // Value: protects=tracked in-repo Markdown symlinks select their link checker relative to the symlink's directory, while
+    //   a symlink escaping outside the repo is skipped and never reads external files (#3538); fails_when=lstatSync drops in-repo
+    //   Markdown aliases or realpathSync containment is bypassed; seam=markdownSymlinks + readInRepoMarkdown
+    test('in-repo Markdown symlink runs its link checker; out-of-repo Markdown symlink is ignored (#3538)', () => {
+      const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-md-'));
+      try {
+        const outsideDoc = path.join(outsideDir, 'secret.md');
+        fs.writeFileSync(outsideDoc, '[leak](../test/util.test.js)\n');
+        const repo = fixture({ baseFiles: {
+          'docs/canonical.md': '# Guide\n\n[alpha](../test/util.test.js)\n',
+          'test/links.test.js': linkCheckFor('docs/guide.md'),
+          'test/outside.test.js': "const test = require('node:test');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads outside alias', () => { fs.lstatSync(path.join(__dirname, '..', 'docs/outside.md')); });\n",
+        } });
+        linkOnMain(repo, { 'docs/guide.md': 'canonical.md', 'docs/outside.md': outsideDoc });
+        const before = runNodeTest(repo, 'test/links.test.js');
+        expect(before.status, before.stdout + before.stderr).toBe(0);
+        commit(repo, { 'test/util.test.js': null });
+        const r = lanes(repo);
+        expect(r.ran).toContain('test/links.test.js');
+        expect(r.ran).not.toContain('test/outside.test.js');
+        expect(r.check.status).toBe('fail');
+      } finally {
+        fs.rmSync(outsideDir, { recursive: true, force: true });
+      }
+    }, 20_000);
+
+    // Value: protects=large Markdown docs (>2 MiB like CHANGELOG.md) are parsed instead of falling back to matching every
+    //   removed test (#3538); fails_when=MARKDOWN_SCAN_CAP triggers parsed=null on >2 MiB docs and pulls in unrelated tests;
+    //   seam=specialMarkdownDocs + MARKDOWN_SCAN_CAP
+    test('a >2 MiB Markdown file without a link to the removed test does not trigger its reader (#3538)', () => {
+      const bigLog = '# Changelog\n\n' + '- 100% pass & zero \\n flakes across [other](other.md)\n'.repeat(42_000);
+      expect(Buffer.byteLength(bigLog)).toBeGreaterThan(2 * 1024 * 1024);
+      const passReader = "const test = require('node:test');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads changelog', () => { fs.readFileSync(path.join(__dirname, '..', 'CHANGELOG.md'), 'utf8'); });\n";
+      const repo = fixture({ baseFiles: { 'CHANGELOG.md': bigLog, 'test/changelog.test.js': passReader } });
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.check.status).toBe('pass');
+      expect(r.ran).not.toContain('test/changelog.test.js');
     }, 20_000);
 
     // Value: protects=copied non-Claude/Windows runtime roots (bin/, lib/, crew/lib/, scripts/ without node_modules) can start
