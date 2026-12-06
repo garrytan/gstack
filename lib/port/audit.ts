@@ -33,6 +33,7 @@ import {
   revParseTree,
   runGit,
 } from './git';
+import { restoreMutantTargetSafe } from './hard-audit';
 import {
   PortError,
   type AuditResult,
@@ -264,12 +265,12 @@ function classifyMutantParityResult(
   startedAt: number,
   maxOutputBytes: number,
 ): MutantVerdict {
-  if (pRes.outputCapExceeded) {
-    throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${mutant.id}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
-  }
   const safeFile = redactCompleteOutput(mutant.file, false);
   if (pRes.timedOut) {
     return { id: mutant.id, file: safeFile, status: 'timeout', duration_ms: Date.now() - startedAt, detail: 'parity suite timed out' };
+  }
+  if (pRes.outputCapExceeded) {
+    throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `parity_test_cmd[${mutant.id}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
   }
   const sigKind = classifySignalExit(pRes.exitCode, pRes.signalCode);
   if (sigKind === 'infra') {
@@ -294,27 +295,29 @@ function classifyMutantParityResult(
       detail: `parity process crashed with signal ${sigLabel}`,
     };
   }
+  const parityCmd = loaded.config.commands?.parity_test_cmd;
+  const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw, {
+    commandSelectsFiles: parityCmd ? parityCmdSelectsFiles(parityCmd) : true,
+  });
   if (pRes.exitCode !== 0) {
     const combined = `${pRes.stderrRedacted}\n${pRes.stdoutRedacted}`;
-    const parityCmd = loaded.config.commands?.parity_test_cmd;
-    const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw, {
-      commandSelectsFiles: parityCmd ? parityCmdSelectsFiles(parityCmd) : true,
-    });
-    const ranAnyTest = summary.executedCases > 0 || /\bRan\s+[1-9]\d*\s+tests?\b/i.test(combined);
+    const ranAnyRealTest = summary.passedCases + summary.failedCases > 0 || /\bRan\s+[1-9]\d*\s+tests?\b/i.test(combined);
     const zeroTestsCollected =
       /\b(?:collected\s+0\s+items|no\s+tests?\s+ran|ran\s+0\s+tests?|0\s+tests?\s+ran|running\s+0\s+tests?|tests:\s+0\s+total)\b|\[no\s+test\s+files\]/i.test(
         combined,
       ) ||
-      (pRes.exitCode === 5 && summary.failedCases === 0 && !ranAnyTest);
+      (pRes.exitCode === 5 && summary.failedCases === 0 && !ranAnyRealTest);
     const runnerInfraError = /\b(?:ENOENT|EACCES|ENOSPC|command not found|unknown option|unrecognized option|invalid option|Cannot find module|ModuleNotFoundError|No such file or directory|No space left on device|Permission denied)\b/i.test(combined);
     const explicitFailureLine =
-      /^(?:FAIL|FAILED)\s+\S+|^\(fail\)\s|^---\s+FAIL:\s+\S+|^test\s+\S+\s+\.\.\.\s+FAILED\b|\bAssertionError\b|\bpanicked at\b/m.test(
+      /^(?:FAIL|FAILED)\s+\S+|^\(fail\)\s|^[ \t]*---\s+FAIL:\s+\S+|^test\s+\S+\s+\.\.\.\s+FAILED\b|\bAssertionError\b|\bpanicked at\b/m.test(
         combined,
       );
     const hasFailureEvidence = summary.structured
-      ? summary.failedCases > 0
-      : summary.failedCases > 0 ||
-        (!zeroTestsCollected && !isCompileFailureOutput(combined) && !runnerInfraError && explicitFailureLine);
+      ? summary.executedCases > 0 && summary.failedCases > 0
+      : !zeroTestsCollected &&
+        !isCompileFailureOutput(combined) &&
+        ((summary.executedCases > 0 && summary.failedCases > 0 && !(summary.passedCases === 0 && runnerInfraError)) ||
+          (!runnerInfraError && explicitFailureLine));
     if (!hasFailureEvidence) {
       return {
         id: mutant.id,
@@ -334,6 +337,16 @@ function classifyMutantParityResult(
       exit_code: pRes.exitCode,
       caught_by: caughtBy ? redactCompleteOutput(caughtBy, false) : undefined,
       detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
+    };
+  }
+  if (summary.executedCases === 0) {
+    return {
+      id: mutant.id,
+      file: safeFile,
+      status: 'unbuildable',
+      duration_ms: Date.now() - startedAt,
+      exit_code: 0,
+      detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400) || 'parity exited 0 with 0 executed test cases',
     };
   }
   return { id: mutant.id, file: safeFile, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };
@@ -440,13 +453,14 @@ async function evaluateSingleMutant(opts: {
     }
     return finalVerdict;
   } finally {
-    try {
-      if (fs.lstatSync(targetPath).isSymbolicLink()) fs.unlinkSync(targetPath);
-    } catch {
-      // File may have been removed before restore.
-    }
-    fs.writeFileSync(targetPath, origBytes);
-    bumpMtimeForward(targetPath, mutatedMtimeMs + 2000);
+    restoreMutantTargetSafe({
+      worktreeDir,
+      relFile: mutant.file,
+      origBytes,
+      minMtimeMs: mutatedMtimeMs + 2000,
+      mutantId: mutant.id,
+      safeFile,
+    });
   }
 }
 
@@ -502,6 +516,7 @@ function initOrResumeAuditJournal(opts: {
   configSha: string;
   catalogSha: string;
   expectedIds: string[];
+  order: 'forward' | 'reverse';
 }): { runId: string; journalPath: string; resumedFrom?: string; completed: Map<string, MutantVerdict> } {
   const completed = new Map<string, MutantVerdict>();
   if (opts.resume) {
@@ -510,6 +525,7 @@ function initOrResumeAuditJournal(opts: {
       configSha: opts.configSha,
       catalogSha: opts.catalogSha,
       expectedIds: opts.expectedIds,
+      order: opts.order,
     });
     for (const [k, v] of resumed.completed.entries()) completed.set(k, v);
     return { runId: resumed.runId, journalPath: resumed.journalPath, resumedFrom: resumed.runId, completed };
@@ -525,6 +541,7 @@ function initOrResumeAuditJournal(opts: {
     config_sha: opts.configSha,
     catalog_sha: opts.catalogSha,
     expected_ids: opts.expectedIds,
+    order: opts.order,
     created_at: new Date().toISOString(),
   };
   atomicWriteSync(journalPath, JSON.stringify(header) + '\n', { mode: 0o600 });
@@ -535,10 +552,18 @@ function collectAuditParityFiles(repoRoot: string, headSha: string, loaded: Load
   const headTree = listTreeEntries(repoRoot, headSha);
   const ciGlobs = loaded.config.ci_parity?.globs ?? [];
   const parityFilesSet = new Set<string>();
+  const missingDeclared: string[] = [];
   for (const m of loaded.memberMap) {
     for (const pf of m.parity_files ?? []) {
       if (headTree.has(pf)) parityFilesSet.add(pf);
+      else missingDeclared.push(pf);
     }
+  }
+  if (missingDeclared.length > 0) {
+    throw new PortError(
+      'PORT_SLICE_MISSING_PARITY',
+      `declared member_map parity file(s) missing from HEAD: ${[...new Set(missingDeclared)].sort().join(', ')}`,
+    );
   }
   for (const p of headTree.keys()) {
     if (matchesAnyGlob(p, ciGlobs)) parityFilesSet.add(p);
@@ -627,6 +652,7 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
 
   let selected: MutantSpec[];
   let selectedCatalogSha: string;
+  let parityFiles: string[];
   let journalInit: ReturnType<typeof initOrResumeAuditJournal>;
   try {
     const catalog = await loadMutantsCatalog({
@@ -652,17 +678,17 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
       Boolean(opts.allowRepoCommands),
       loaded.trust === 'base' ? 'base' : 'candidate',
     );
+    parityFiles = collectAuditParityFiles(repoRoot, headSha, loaded);
     selectedCatalogSha = sha256Hex(JSON.stringify(selected));
     journalInit = initOrResumeAuditJournal({
       stateDir, resume: opts.resume, treeOid, headSha, configSha: loaded.configSha,
-      catalogSha: selectedCatalogSha, expectedIds: selected.map((m) => m.id),
+      catalogSha: selectedCatalogSha, expectedIds: selected.map((m) => m.id), order,
     });
   } catch (err) {
     dropPreWt();
     throw err;
   }
   const { runId, journalPath, resumedFrom, completed } = journalInit;
-  const parityFiles = collectAuditParityFiles(repoRoot, headSha, loaded);
   const arms = loaded.config.arms ? [...loaded.config.arms.port_arms] : ['default'];
   const preflightArms = [...new Set([...arms, ...selected.map((m) => m.arm).filter((a): a is string => Boolean(a))])];
   const wt = preWt ?? createPrivateWorktree(repoRoot, wtParent, headSha, 'audit', wtAttemptId);
