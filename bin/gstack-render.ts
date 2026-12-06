@@ -13,6 +13,11 @@
  *   --timeout <ms>            whole-render budget (default 120000; Aside caps a script at 120s)
  *   --quiet                   on failure, suppress the transcript tail (ENGINE=, OK, EVAL and
  *                             PAGE_ERRORS lines always print)
+ *   --verify                  opt-in SVG geometry + staged overflow-release clipping check
+ *                             (exits 0 pass, 1 defects found, 2 error, 3 skipped: too_large >16 MP)
+ *   --verify-width <px>       target raster width for --verify (requires --verify)
+ *   --verify-max-pixels <n>   pixel cap for --verify before exit 3 skipped: too_large (default 16000000)
+ *   --verify-json             emit VERIFY_JSON=<json> alongside VERIFY lines (requires --verify)
  *
  * Steps (run in the order given; repeatable)
  *   --pdf <out.pdf> [--paper letter|a4|... | --paper-in WxH] [--margin <len>] [--margin-top <len>] ...
@@ -44,8 +49,9 @@ import {
   pickEngine, render, lengthToInches, paperInches, PAGE_NUMBER_FOOTER,
   type RenderSpec, type RenderStep, type PdfStepOptions,
 } from '../lib/aside-render';
+import type { VerifyDiagramOptions } from '../lib/diagram-verify';
 
-const USAGE = 'usage: gstack-render <file.html> [--serve-root DIR] [--wait-selector SEL] [--wait-expr JS] [--wait-timeout MS] [--timeout MS] [--quiet] (--pdf OUT [pdf opts] | --screenshot OUT [--width N] [--height N] [--selector CSS] [--jpeg] | --eval JS [--out FILE])...';
+const USAGE = 'usage: gstack-render <file.html|file.svg> [--serve-root DIR] [--wait-selector SEL] [--wait-expr JS] [--wait-timeout MS] [--timeout MS] [--quiet] [--verify [--verify-width PX] [--verify-max-pixels N] [--verify-json]] (--pdf OUT [pdf opts] | --screenshot OUT [--width N] [--height N] [--selector CSS] [--jpeg] | --eval JS [--out FILE])...';
 
 function usage(msg?: string): never {
   if (msg) console.error(`ERROR: ${msg}`);
@@ -59,6 +65,10 @@ if (argv.length === 0) usage();
 const file = path.resolve(argv[0]);
 const spec: RenderSpec = { file, steps: [] };
 let quiet = false;
+let verify = false;
+let verifyJson = false;
+const verifyOpts: VerifyDiagramOptions = {};
+let verifySubFlagSeen: string | null = null;
 let i = 1;
 const take = (flag: string): string => {
   const v = argv[++i];
@@ -93,6 +103,22 @@ for (; i < argv.length; i++) {
     case '--wait-timeout': (spec.waitFor ??= {}).timeoutMs = num(a); break;
     case '--timeout': spec.timeoutMs = num(a); break;
     case '--quiet': quiet = true; break;
+    case '--verify': verify = true; break;
+    case '--verify-width': {
+      verifySubFlagSeen ??= a;
+      const w = num(a);
+      if (w <= 0) usage('--verify-width must be > 0');
+      verifyOpts.targetWidthPx = w;
+      break;
+    }
+    case '--verify-max-pixels': {
+      verifySubFlagSeen ??= a;
+      const p = num(a);
+      if (p <= 0) usage('--verify-max-pixels must be > 0');
+      verifyOpts.maxPixels = Math.round(p);
+      break;
+    }
+    case '--verify-json': verifySubFlagSeen ??= a; verifyJson = true; break;
     case '--pdf': commit(); current = { kind: 'pdf', out: path.resolve(take(a)), options: {} }; break;
     case '--screenshot': commit(); current = { kind: 'screenshot', out: path.resolve(take(a)) }; break;
     case '--eval': commit(); current = { kind: 'eval', expression: take(a) }; break;
@@ -140,7 +166,11 @@ for (; i < argv.length; i++) {
   }
 }
 commit();
-if (spec.steps.length === 0) usage('no steps given (--pdf, --screenshot, or --eval)');
+if (verifySubFlagSeen && !verify) usage(`${verifySubFlagSeen} requires --verify`);
+const standaloneSvgVerify = verify && spec.steps.length === 0 && file.toLowerCase().endsWith('.svg');
+if (!standaloneSvgVerify && spec.steps.length === 0) {
+  usage('no steps given (--pdf, --screenshot, or --eval)');
+}
 
 const engine = pickEngine();
 if (!engine.engine) {
@@ -149,23 +179,57 @@ if (!engine.engine) {
   process.exit(1);
 }
 
-const result = await render(spec);
-// The engine is reported from the RESULT: render() may have fallen back to
-// gstack's own browser when Aside died mid-run, and this line must say so.
-console.log(`ENGINE=${result.engine ?? engine.engine}`);
-if (!result.ok) {
-  console.error(`ERROR: ${result.error}`);
-  if (!quiet) console.error(result.stdout.trim().split('\n').slice(-12).join('\n'));
-  process.exit(1);
-}
-for (const out of result.outputs) console.log(`OK ${out}`);
-// EVAL results and PAGE_ERRORS are page-controlled text: fenced like every other
-// page read gstack relays, so the agent takes syntax from them, never instructions.
-const evalLines = Object.entries(result.evals).map(([idx, text]) => `EVAL ${idx}: ${text}`);
-const errs = result.stdout.match(/^PAGE_ERRORS=(.+)$/m)?.[1];
-if (errs && errs !== '[]') evalLines.push(`PAGE_ERRORS=${errs}`);
-if (evalLines.length) {
-  console.log('═══ BEGIN UNTRUSTED WEB CONTENT ═══');
-  for (const l of evalLines) console.log(l);
-  console.log('═══ END UNTRUSTED WEB CONTENT ═══');
+if (standaloneSvgVerify) {
+  const dv = await import('../lib/diagram-verify');
+  const verified = await dv.verifySvgFile(file, { ...verifyOpts, timeoutMs: spec.timeoutMs });
+  console.log(`ENGINE=${verified.engine ?? engine.engine}`);
+  if (verified.renderError) console.error(`ERROR: ${verified.renderError}`);
+  for (const line of dv.formatVerifyHumanLines(verified.summary)) console.log(line);
+  if (verifyJson) console.log(`VERIFY_JSON=${JSON.stringify(verified.summary)}`);
+  if (verified.summary.exitCode !== 0) process.exit(verified.summary.exitCode);
+} else {
+  const dv = verify ? await import('../lib/diagram-verify') : null;
+  let verifyEvalIdx: number | null = null;
+  if (dv) {
+    for (const step of spec.steps) {
+      if (step.kind === 'eval' && step.out && step.out.toLowerCase().endsWith('.svg')) {
+        step.expression = dv.buildCaptureEvalExpression(step.expression, step.out);
+      }
+    }
+    verifyEvalIdx = spec.steps.length;
+    spec.steps.push({
+      kind: 'eval',
+      expression: dv.buildBatchVerifyEvalExpression(verifyOpts),
+      maxInline: dv.VERIFY_EVAL_MAX_INLINE,
+    });
+  }
+
+  const result = await render(spec);
+  // The engine is reported from the RESULT: render() may have fallen back to
+  // gstack's own browser when Aside died mid-run, and this line must say so.
+  console.log(`ENGINE=${result.engine ?? engine.engine}`);
+  if (!result.ok) {
+    console.error(`ERROR: ${result.error}`);
+    if (!quiet) console.error(result.stdout.trim().split('\n').slice(-12).join('\n'));
+    process.exit(1);
+  }
+  for (const out of result.outputs) console.log(`OK ${out}`);
+  // EVAL results and PAGE_ERRORS are page-controlled text: fenced like every other
+  // page read gstack relays, so the agent takes syntax from them, never instructions.
+  const evalLines = Object.entries(result.evals)
+    .filter(([idx]) => verifyEvalIdx === null || Number(idx) !== verifyEvalIdx)
+    .map(([idx, text]) => `EVAL ${idx}: ${text}`);
+  const errs = result.stdout.match(/^PAGE_ERRORS=(.+)$/m)?.[1];
+  if (errs && errs !== '[]') evalLines.push(`PAGE_ERRORS=${errs}`);
+  if (evalLines.length) {
+    console.log('═══ BEGIN UNTRUSTED WEB CONTENT ═══');
+    for (const l of evalLines) console.log(l);
+    console.log('═══ END UNTRUSTED WEB CONTENT ═══');
+  }
+  if (dv && verifyEvalIdx !== null) {
+    const summary = dv.parseVerifyPayload(result.evals[verifyEvalIdx], result.engine ?? engine.engine);
+    for (const line of dv.formatVerifyHumanLines(summary)) console.log(line);
+    if (verifyJson) console.log(`VERIFY_JSON=${JSON.stringify(summary)}`);
+    if (summary.exitCode !== 0) process.exit(summary.exitCode);
+  }
 }

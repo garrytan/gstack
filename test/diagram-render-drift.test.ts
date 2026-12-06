@@ -14,7 +14,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -60,10 +60,15 @@ describe("diagram-render bundle drift", () => {
     // install for this nested package — this tier-1.5 fingerprint catches a
     // src edit committed without a rebuild using nothing but file hashes.
     const info = await Bun.file(BUILD_INFO).json();
-    const srcSha = createHash("sha256")
-      .update(await Bun.file(path.join(ROOT, "src", "entry.ts")).text())
-      .update(await Bun.file(BUILD_SCRIPT).text())
-      .digest("hex");
+    const srcDir = path.join(ROOT, "src");
+    const srcFiles = readdirSync(srcDir).filter((f) => f.endsWith(".ts")).sort();
+    const srcHash = createHash("sha256");
+    for (const f of srcFiles) {
+      srcHash.update(f + "\0");
+      srcHash.update(await Bun.file(path.join(srcDir, f)).text());
+    }
+    srcHash.update(await Bun.file(BUILD_SCRIPT).text());
+    const srcSha = srcHash.digest("hex");
     expect(srcSha).toBe(info.srcSha256);
   });
 

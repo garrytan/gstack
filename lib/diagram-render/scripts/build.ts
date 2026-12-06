@@ -16,10 +16,12 @@
  *    about:blank (page.setContent), where relative URL construction throws.
  */
 import { createHash } from "node:crypto";
+import { readdirSync } from "node:fs";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "..");
-const ENTRY = path.join(ROOT, "src", "entry.ts");
+const SRC_DIR = path.join(ROOT, "src");
+const ENTRY = path.join(SRC_DIR, "entry.ts");
 const DIST_DIR = path.join(ROOT, "dist");
 const DIST_HTML = path.join(DIST_DIR, "diagram-render.html");
 const BUILD_INFO = path.join(DIST_DIR, "BUILD_INFO.json");
@@ -99,10 +101,14 @@ const sha256 = createHash("sha256").update(html).digest("hex");
 // Source fingerprint: lets the drift test catch "edited src, forgot to
 // rebuild dist" WITHOUT needing node_modules for a full rebuild (the deep
 // rebuild check only runs where deps are installed).
-const srcSha256 = createHash("sha256")
-  .update(await Bun.file(ENTRY).text())
-  .update(await Bun.file(import.meta.path).text())
-  .digest("hex");
+const srcFiles = readdirSync(SRC_DIR).filter((f) => f.endsWith(".ts")).sort();
+const srcHash = createHash("sha256");
+for (const f of srcFiles) {
+  srcHash.update(f + "\0");
+  srcHash.update(await Bun.file(path.join(SRC_DIR, f)).text());
+}
+srcHash.update(await Bun.file(import.meta.path).text());
+const srcSha256 = srcHash.digest("hex");
 const info = {
   name: "gstack-diagram-render",
   sha256,

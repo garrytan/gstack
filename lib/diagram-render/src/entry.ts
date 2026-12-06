@@ -26,6 +26,7 @@
 import mermaid from "mermaid";
 import { parseMermaidToExcalidraw } from "@excalidraw/mermaid-to-excalidraw";
 import { convertToExcalidrawElements, exportToSvg } from "@excalidraw/excalidraw";
+import { verifyDiagramSvg, type VerifyDiagramOptions, type VerifyDiagramReport } from "./verify-svg";
 
 declare global {
   interface Window {
@@ -37,6 +38,7 @@ declare global {
     __downscaleRaster: (dataUri: string, targetWidthPx: number, mime: string) => Promise<string>;
     __mountForScreenshot: (svgText: string, targetWidthPx: number) => string;
     __probeImage: (src: string) => Promise<string>;
+    __verifyDiagram: (svgText: string, options?: VerifyDiagramOptions) => Promise<VerifyDiagramReport>;
     EXCALIDRAW_ASSET_PATH?: string;
     __errors: string[];
   }
@@ -198,6 +200,8 @@ window.__probeImage = async (src: string): Promise<string> => {
   });
   return JSON.stringify({ width: img.naturalWidth, height: img.naturalHeight });
 };
+
+window.__verifyDiagram = verifyDiagramSvg;
 
 // __BUNDLE_INFO__ is replaced at build time with the pinned dependency map.
 window.__bundleInfo = { name: "gstack-diagram-render", deps: __BUNDLE_INFO_DEPS__ };
