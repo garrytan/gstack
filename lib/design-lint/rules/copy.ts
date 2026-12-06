@@ -98,8 +98,8 @@ function codeOf(doc: Doc): Array<{ code: string; pos: number }> {
 
 const firstOpen = (doc: Doc, name: string): number => doc.tags.findIndex((t) => !t.close && t.name === name);
 
-const TEMPLATE_PARENTS = new Set(['template']);
-const TITLE_SKIP_PARENTS = new Set(['template', 'svg']);
+const SKIP_PARENTS = new Set(['template', 'textarea']);
+const TITLE_SKIP_PARENTS = new Set(['template', 'textarea', 'svg']);
 const OG_IMAGE_KEYS = new Set(['og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image', 'twitter:image:src']);
 
 function insideAny(doc: Doc, parent: Int32Array, idx: number, names: ReadonlySet<string>): boolean {
@@ -107,9 +107,18 @@ function insideAny(doc: Doc, parent: Int32Array, idx: number, names: ReadonlySet
   return false;
 }
 
-function normalizeUrl(raw: string): string {
+/** HTML5 attribute reader that keeps slashes in unquoted URLs and MIME types (stripping only a self-closing tag's trailing slash). */
+function rawHtmlAttr(attrStr: string, name: string): string | null {
+  const trimmed = attrStr.replace(/\/\s*$/, '');
+  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s"'=<>\x60]+))`, 'i');
+  const m = re.exec(trimmed);
+  if (!m) return null;
+  return m[2] ?? m[3] ?? m[4] ?? '';
+}
+
+function normalizeUrl(raw: string, baseHref: string | null): string {
   const trimmed = raw.trim();
-  try { return new URL(trimmed).href; } catch { return trimmed; }
+  try { return baseHref ? new URL(trimmed, baseHref).href : new URL(trimmed).href; } catch { return trimmed; }
 }
 
 /** Deterministic metadata checks (gate `meta`, page-only): duplicate singleton head tags, relative og:image/twitter:image, og:url vs canonical mismatch, and invalid JSON-LD. */
@@ -121,41 +130,51 @@ function checkMeta(doc: Doc, hit: (id: string, pos: number, what: string) => voi
     if (list) list.push(pos);
     else slots.set(slot, [pos]);
   };
+  let baseHref: string | null = null;
   let canonical: { val: string; pos: number } | null = null;
   let ogUrl: { val: string; pos: number } | null = null;
   for (let i = 0; i < doc.tags.length; i++) {
     const t = doc.tags[i];
     if (t.close) continue;
-    if (t.name === 'title' && !insideAny(doc, parent, i, TITLE_SKIP_PARENTS)) {
+    if (t.name === 'base' && !baseHref && !insideAny(doc, parent, i, SKIP_PARENTS)) {
+      const href = rawHtmlAttr(t.attrs, 'href')?.trim();
+      if (href) baseHref = href;
+    } else if (t.name === 'title' && !insideAny(doc, parent, i, TITLE_SKIP_PARENTS)) {
       recordSlot('<title>', t.pos);
-    } else if (t.name === 'meta' && !insideAny(doc, parent, i, TEMPLATE_PARENTS)) {
-      const name = (getAttr(t.attrs, 'name') ?? '').trim().toLowerCase();
-      const prop = (getAttr(t.attrs, 'property') ?? '').trim().toLowerCase();
+    } else if (t.name === 'meta' && !insideAny(doc, parent, i, SKIP_PARENTS)) {
+      const name = (rawHtmlAttr(t.attrs, 'name') ?? '').trim().toLowerCase();
+      const prop = (rawHtmlAttr(t.attrs, 'property') ?? '').trim().toLowerCase();
       if (name === 'description') recordSlot('meta[name="description"]', t.pos);
       if (name === 'robots') recordSlot('meta[name="robots"]', t.pos);
       const imgKey = OG_IMAGE_KEYS.has(prop) ? prop : OG_IMAGE_KEYS.has(name) ? name : null;
       if (imgKey) {
-        const content = getAttr(t.attrs, 'content')?.trim();
+        const content = rawHtmlAttr(t.attrs, 'content')?.trim();
         if (content && !/^https?:\/\/[^/\s]+/i.test(content)) hit('relative-og-image', t.pos, `${imgKey}="${trunc(content, 48)}"`);
       }
       if (!ogUrl && (prop === 'og:url' || name === 'og:url')) {
-        const content = getAttr(t.attrs, 'content')?.trim();
+        const content = rawHtmlAttr(t.attrs, 'content')?.trim();
         if (content) ogUrl = { val: content, pos: t.pos };
       }
-    } else if (t.name === 'link' && !insideAny(doc, parent, i, TEMPLATE_PARENTS)) {
-      const relTokens = (getAttr(t.attrs, 'rel') ?? '').trim().toLowerCase().split(/\s+/);
+    } else if (t.name === 'link' && !insideAny(doc, parent, i, SKIP_PARENTS)) {
+      const relTokens = (rawHtmlAttr(t.attrs, 'rel') ?? '').trim().toLowerCase().split(/\s+/);
       if (relTokens.includes('canonical')) {
         recordSlot('link[rel="canonical"]', t.pos);
         if (!canonical) {
-          const href = getAttr(t.attrs, 'href')?.trim();
+          const href = rawHtmlAttr(t.attrs, 'href')?.trim();
           if (href) canonical = { val: href, pos: t.pos };
         }
       }
-    } else if (t.name === 'script' && !insideAny(doc, parent, i, TEMPLATE_PARENTS)) {
-      const type = (getAttr(t.attrs, 'type') ?? '').trim().toLowerCase().split(';')[0].trim();
+    } else if (t.name === 'script' && !insideAny(doc, parent, i, SKIP_PARENTS)) {
+      const type = (rawHtmlAttr(t.attrs, 'type') ?? '').trim().toLowerCase().split(';')[0].trim();
       if (type !== 'application/ld+json' || hasAttr(t.attrs, 'src')) continue;
-      if (t.selfClosing || close[i] < 0) { hit('invalid-json-ld', t.pos, 'unclosed JSON-LD script'); continue; }
-      const raw = doc.raw.slice(t.end, doc.tags[close[i]].pos).trim();
+      let endPos = close[i] >= 0 ? doc.tags[close[i]].pos : -1;
+      if (endPos < 0 && !t.selfClosing) {
+        const rest = doc.raw.slice(t.end);
+        const m = /<\/script(?:\s[^>]*)?>/i.exec(rest);
+        if (m) endPos = t.end + m.index;
+      }
+      if (t.selfClosing || endPos < 0) { hit('invalid-json-ld', t.pos, 'unclosed JSON-LD script'); continue; }
+      const raw = doc.raw.slice(t.end, endPos).trim();
       if (!raw) { hit('invalid-json-ld', t.pos, 'empty JSON-LD block'); continue; }
       try { JSON.parse(raw); } catch (e) { hit('invalid-json-ld', t.pos, trunc((e as Error).message, 64)); }
     }
@@ -163,7 +182,7 @@ function checkMeta(doc: Doc, hit: (id: string, pos: number, what: string) => voi
   for (const [slot, positions] of slots) {
     if (positions.length > 1) for (const pos of positions.slice(1)) hit('duplicate-meta-tag', pos, slot);
   }
-  if (canonical && ogUrl && normalizeUrl(ogUrl.val) !== normalizeUrl(canonical.val)) {
+  if (canonical && ogUrl && normalizeUrl(ogUrl.val, baseHref) !== normalizeUrl(canonical.val, baseHref)) {
     hit('og-canonical-mismatch', ogUrl.pos, `og:url "${trunc(ogUrl.val, 44)}" vs canonical "${trunc(canonical.val, 44)}"`);
   }
 }

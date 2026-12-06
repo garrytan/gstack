@@ -540,6 +540,137 @@ describe('design-lint meta/a11y/motion: waivers and Vue templates', () => {
   });
 });
 
+describe('design-lint meta/a11y/motion: Pass 1 review edge-case regressions', () => {
+  test('unquoted HTML attributes with slashes parse completely (og:image URLs and application/ld+json)', async () => {
+    const cleanHtml = page({
+      head: [
+        '<meta property=og:image content=https://harbour.example/cover.png>',
+        '<script type=application/ld+json>{"@context":"https://schema.org","@type":"WebPage"}</script>',
+      ].join('\n'),
+    });
+    none(await lintText('index.html', cleanHtml), 'relative-og-image');
+    none(await lintText('index.html', cleanHtml), 'invalid-json-ld');
+
+    const badHtml = page({
+      head: [
+        '<meta property=og:image content=/cover.png>',
+        '<script type=application/ld+json>{ bad }</script>',
+      ].join('\n'),
+    });
+    const res = await lintText('index.html', badHtml);
+    expect(hits(res, 'relative-og-image')).toEqual([['blocks', lineOf(badHtml, 'content=/cover.png')]]);
+    expect(hits(res, 'invalid-json-ld')).toEqual([['blocks', lineOf(badHtml, '{ bad }')]]);
+  });
+
+  test('textarea raw text is not counted as duplicate meta, and JSON-LD containing <!-- parses cleanly', async () => {
+    const html = page({
+      head: '<script type="application/ld+json">{"@context":"https://schema.org","description":"Open an HTML comment with <!--"}</script>',
+      body: '<label for="snip">Snippet</label><textarea id="snip"><title>Example</title></textarea>',
+    });
+    const res = await lintText('index.html', html);
+    none(res, 'duplicate-meta-tag');
+    none(res, 'invalid-json-ld');
+  });
+
+  test('og-canonical-mismatch resolves relative URLs against <base href>', async () => {
+    const html = page({
+      head: [
+        '<base href="https://harbour.example/">',
+        '<link rel="canonical" href="/about">',
+        '<meta property="og:url" content="https://harbour.example/about">',
+      ].join('\n'),
+    });
+    none(await lintText('index.html', html), 'og-canonical-mismatch');
+  });
+
+  test('unlabeled-icon-button honors native <label> and child component labels, catches decorative img-only and hidden text', async () => {
+    const cleanHtml = page({
+      body: [
+        '<label for="copy-btn">Copy link</label><button id="copy-btn" type="button"><svg aria-hidden="true"></svg></button>',
+        '<label>Copy code <button type="button"><svg aria-hidden="true"></svg></button></label>',
+      ].join('\n'),
+    });
+    none(await lintText('index.html', cleanHtml), 'unlabeled-icon-button');
+
+    const cleanJsx = [
+      'export const Bar = () => (',
+      '  <div>',
+      '    <button type="button"><CloseIcon aria-label="Close" /></button>',
+      '    <button type="button"><AccessibleIcon label="Dismiss"><Cross1Icon /></AccessibleIcon></button>',
+      '  </div>',
+      ');',
+    ].join('\n');
+    none(await lintText('Bar.tsx', cleanJsx, 'component'), 'unlabeled-icon-button');
+
+    const badHtml = page({
+      body: [
+        '<button type="button"><img src="/close.svg" alt=""></button>',
+        '<button type="button"><svg aria-hidden="true"></svg><span hidden>Close</span></button>',
+      ].join('\n'),
+    });
+    const res = await lintText('index.html', badHtml);
+    expect(hits(res, 'unlabeled-icon-button')).toEqual([
+      ['blocks', lineOf(badHtml, 'close.svg')],
+      ['blocks', lineOf(badHtml, '<span hidden>Close</span>')],
+    ]);
+  });
+
+  test('clickable-non-interactive requires an interactive role and keyboard reachability (tabindex), allowing roving widget roles', async () => {
+    const badHtml = page({
+      body: [
+        '<div role="heading" onclick="open()" onkeydown="onKey(event)">Heading</div>',
+        '<div role="button" onclick="open()" onkeydown="onKey(event)">No tabindex</div>',
+        '<div role="button" tabindex="-1" onclick="open()" onkeydown="onKey(event)">Negative tabindex</div>',
+      ].join('\n'),
+    });
+    const res = await lintText('index.html', badHtml);
+    expect(hits(res, 'clickable-non-interactive')).toEqual([
+      ['ask', lineOf(badHtml, 'Heading')],
+      ['ask', lineOf(badHtml, 'No tabindex')],
+      ['ask', lineOf(badHtml, 'Negative tabindex')],
+    ]);
+
+    const rovingHtml = page({
+      body: '<div role="tab" tabindex="-1" onclick="selectTab()" onkeydown="onKey(event)">Tab 2</div>',
+    });
+    none(await lintText('index.html', rovingHtml), 'clickable-non-interactive');
+  });
+
+  test('unlabeled-form-control ignores ancestor <label for="other"> that targets a different control', async () => {
+    const html = page({
+      body: '<label for="other">Other: <input id="unrelated" type="text"></label><input id="other" type="text">',
+    });
+    const res = await lintText('index.html', html);
+    expect(hits(res, 'unlabeled-form-control')).toEqual([['ask', lineOf(html, 'id="unrelated"')]]);
+  });
+
+  test('continuous-blur-animation skips constant blur and overridden keyframes, and catches media-query infinite loops', async () => {
+    const cleanHtml = page({
+      css: [
+        '@keyframes constant-blur { from { filter: blur(2px); transform: translateY(0); } to { filter: blur(2px); transform: translateY(-4px); } }',
+        '@keyframes constant-single { 0%, 100% { filter: blur(2px); } }',
+        '@keyframes replaced { from { filter: blur(2px); } to { filter: blur(12px); } }',
+        '@keyframes replaced { from { opacity: 0.4; } to { opacity: 1; } }',
+        '.a { animation: constant-blur 3s ease-in-out infinite; }',
+        '.b { animation: constant-single 3s linear infinite; }',
+        '.c { animation: replaced 3s ease-in-out infinite; }',
+      ].join('\n'),
+    });
+    none(await lintText('index.html', cleanHtml), 'continuous-blur-animation');
+
+    const mediaHtml = page({
+      css: [
+        '@keyframes breathe { from { filter: blur(2px); } to { filter: blur(12px); } }',
+        '.orb { animation: breathe 1s ease-in-out; }',
+        '@media (min-width: 768px) { .orb { animation-iteration-count: infinite; } }',
+      ].join('\n'),
+    });
+    expect(hits(await lintText('index.html', mediaHtml), 'continuous-blur-animation')).toEqual([
+      ['ask', lineOf(mediaHtml, '.orb { animation: breathe')],
+    ]);
+  });
+});
+
 describe('design-lint meta/a11y/motion: zero false positives on clean fixtures', () => {
   test('existing clean design-lint fixture and real finalized page raise none of the 10 new rules', async () => {
     const set = new Set<string>(ALL_NEW);
