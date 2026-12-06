@@ -1,0 +1,415 @@
+/**
+ * Pure zero-dependency JSONL transcript parser for Claude Code and Codex CLI
+ * sessions, plus shell read-target extraction.
+ *
+ * Pure Node/Bun builtins only (zero third-party dependencies).
+ */
+import * as path from 'node:path';
+
+export type TranscriptFormat = 'claude' | 'codex';
+
+export class UnknownTranscriptShapeError extends Error {
+  readonly code = 'UNKNOWN_TRANSCRIPT_SHAPE';
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnknownTranscriptShapeError';
+  }
+}
+
+export interface ParsedToolCall {
+  id: string;
+  line: number;
+  name: string;
+  input: Record<string, unknown>;
+  output: string;
+  isError: boolean;
+}
+
+export interface ParsedTranscript {
+  format: TranscriptFormat;
+  sessionId: string | null;
+  cwds: string[];
+  subagent: boolean;
+  toolCalls: ParsedToolCall[];
+  passiveFiles: string[];
+  injectedSkills: string[];
+  slashSkills: string[];
+}
+
+const SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'shell_command', 'local_shell']);
+export const READ_FAILURE_RE = /No such file|cannot open|can't read|cannot access|Permission denied|Is a directory|Cannot find path|ENOENT|EACCES/i;
+const EXIT_CODE_RE = /(?:^|\n)Process exited with code (\d+)/;
+const READ_CMD_RE = /^(?:.*[\\/])?(cat|sed|head|tail|nl|less|more|bat|awk|grep|rg|Get-Content)$/;
+const CLAUDE_META_RE = /^\s*<(?:local-command-stdout|local-command-stderr|system-reminder|task-notification|user-prompt-submit-hook|user_instructions|bash-input|bash-stdout|bash-stderr)\b/;
+const CODEX_META_RE = /^\s*(?:<(?:environment_context|user_instructions|INSTRUCTIONS|skill|hook_prompt|subagent_notification|turn_aborted|user_shell_command|codex_internal_context|context_window_guidance|image_resize_notice|side_conversation)\b|# AGENTS\.md instructions)/;
+const SKILL_INJECTION_RE = /<skill>\s*<name>([^<]*)<\/name>\s*<path>([^<]+)<\/path>/g;
+const COMMAND_NAME_RE = /<command-name>\s*\/?([^<\s]+)\s*<\/command-name>/g;
+const ENV_CWD_RE = /<cwd>([^<]+)<\/cwd>/;
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+export function normalizePosix(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function contentText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  const parts: string[] = [];
+  for (const item of content) {
+    if (isObject(item) && typeof item.text === 'string') parts.push(item.text);
+  }
+  return parts.join('\n');
+}
+
+function shellLineFromInput(input: Record<string, unknown>): string | null {
+  for (const candidate of [input.command, input.cmd]) {
+    if (typeof candidate === 'string') return candidate;
+    if (Array.isArray(candidate) && candidate.every((x) => typeof x === 'string')) {
+      return candidate.join(' ');
+    }
+  }
+  return null;
+}
+
+export function isCodexRolloutText(text: string): boolean {
+  for (const raw of text.split('\n')) {
+    if (!raw.trim()) continue;
+    let rec: unknown;
+    try {
+      rec = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    return isObject(rec) && rec.type === 'session_meta' && isObject(rec.payload);
+  }
+  return false;
+}
+
+function extractPassiveMentions(text: string): string[] {
+  const hits: string[] = [];
+  const patterns = [
+    /#\s+AGENTS\.md\s+instructions\s+for\s+([^\n]+)/gi,
+    /Contents\s+of\s+([^\s()]+(?:AGENTS|CLAUDE|GEMINI|CODEX|SKILL)\.md)\b/gi,
+    /\b((?:\.cursor\/rules\/[^\s'"<>]+\.mdc|\.github\/copilot-instructions\.md|\.cursorrules|AGENTS\.md|CLAUDE\.md|GEMINI\.md))\b/gi,
+  ];
+  for (const re of patterns) {
+    for (const m of text.matchAll(re)) {
+      if (m[0].toLowerCase().startsWith('# agents.md instructions')) {
+        hits.push('AGENTS.md');
+      } else if (m[1]) {
+        hits.push(normalizePosix(m[1].trim()));
+      }
+    }
+  }
+  return hits;
+}
+
+function parseCodexCallInput(payload: Record<string, unknown>, line: number): Record<string, unknown> {
+  if (payload.type === 'custom_tool_call') {
+    return isObject(payload.input) ? payload.input : { input: payload.input };
+  }
+  if (isObject(payload.arguments)) return payload.arguments;
+  if (typeof payload.arguments === 'string') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(payload.arguments);
+    } catch {
+      throw new UnknownTranscriptShapeError(`line ${line}: function_call arguments are not valid JSON`);
+    }
+    if (!isObject(parsed)) {
+      throw new UnknownTranscriptShapeError(`line ${line}: function_call arguments must be a JSON object`);
+    }
+    return parsed;
+  }
+  throw new UnknownTranscriptShapeError(`line ${line}: function_call missing arguments object`);
+}
+
+function parseCodexTranscript(text: string): ParsedTranscript {
+  const records: Array<{ line: number; type: string; payload: Record<string, unknown> }> = [];
+  let nonEmpty = 0;
+  let validObjects = 0;
+  for (const [idx, raw] of text.split('\n').entries()) {
+    if (!raw.trim()) continue;
+    nonEmpty++;
+    let rec: unknown;
+    try { rec = JSON.parse(raw); } catch { continue; }
+    if (!isObject(rec) || typeof rec.type !== 'string') continue;
+    validObjects++;
+    if ((rec.type === 'session_meta' || rec.type === 'response_item') && !isObject(rec.payload)) {
+      throw new UnknownTranscriptShapeError(`line ${idx + 1}: ${rec.type} record missing payload object`);
+    }
+    if (isObject(rec.payload)) records.push({ line: idx + 1, type: rec.type, payload: rec.payload });
+  }
+  if (nonEmpty > 0 && validObjects === 0) {
+    throw new UnknownTranscriptShapeError('Codex rollout contains no valid JSON object lines');
+  }
+
+  const outputs = new Map<string, string>();
+  for (const { type, payload } of records) {
+    if (
+      type === 'response_item'
+      && (payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output')
+      && typeof payload.call_id === 'string'
+    ) {
+      const rawOut = isObject(payload.output) ? payload.output.content : payload.output;
+      outputs.set(payload.call_id, contentText(rawOut));
+    }
+  }
+
+  let sessionId: string | null = null;
+  let subagent = false;
+  let messages = 0;
+  const cwds = new Set<string>();
+  const toolCalls: ParsedToolCall[] = [];
+  const passiveFiles = new Set<string>();
+  const injectedSkills = new Set<string>();
+
+  for (const { line, type, payload } of records) {
+    if (type === 'session_meta') {
+      if (sessionId === null && typeof payload.id === 'string') sessionId = payload.id;
+      if (typeof payload.cwd === 'string' && payload.cwd.trim()) cwds.add(payload.cwd.trim());
+      if (isObject(payload.source) && 'subagent' in payload.source) subagent = true;
+      continue;
+    }
+    if (type !== 'response_item') continue;
+    if (payload.type === 'message') {
+      if (!Array.isArray(payload.content)) {
+        throw new UnknownTranscriptShapeError(`line ${line}: message content is not an array`);
+      }
+      messages++;
+      const body = contentText(payload.content);
+      if (payload.role === 'user' && body) {
+        const cwdMatch = ENV_CWD_RE.exec(body);
+        if (cwdMatch?.[1]) cwds.add(cwdMatch[1].trim());
+        for (const m of body.matchAll(SKILL_INJECTION_RE)) {
+          if (m[2]) injectedSkills.add(normalizePosix(m[2].trim()));
+        }
+        if (CODEX_META_RE.test(body)) {
+          for (const f of extractPassiveMentions(body)) passiveFiles.add(f);
+        }
+      }
+    } else if ((payload.type === 'function_call' || payload.type === 'custom_tool_call') && typeof payload.name === 'string') {
+      const id = String(payload.call_id ?? '');
+      const input = parseCodexCallInput(payload, line);
+      const out = outputs.get(id) ?? '';
+      const exitMatch = EXIT_CODE_RE.exec(out);
+      const isError = Boolean(exitMatch && exitMatch[1] !== '0');
+      const shellCmd = SHELL_TOOLS.has(payload.name) ? shellLineFromInput(input) : null;
+      toolCalls.push({
+        id,
+        line,
+        name: shellCmd !== null ? 'Bash' : payload.name,
+        input: shellCmd !== null ? { command: shellCmd } : input,
+        output: out,
+        isError,
+      });
+    }
+  }
+  if (messages === 0) {
+    throw new UnknownTranscriptShapeError('Codex rollout has no response_item message records');
+  }
+  return {
+    format: 'codex',
+    sessionId,
+    cwds: [...cwds],
+    subagent,
+    toolCalls,
+    passiveFiles: [...passiveFiles],
+    injectedSkills: [...injectedSkills],
+    slashSkills: [],
+  };
+}
+
+function parseClaudeTranscript(text: string, includeSidechain: boolean): ParsedTranscript {
+  let sessionId: string | null = null;
+  let nonEmpty = 0;
+  let validObjects = 0;
+  let messages = 0;
+  const cwds = new Set<string>();
+  const pendingCalls: Array<{ id: string; line: number; name: string; input: Record<string, unknown> }> = [];
+  const results = new Map<string, { text: string; isError: boolean }>();
+  const passiveFiles = new Set<string>();
+  const slashSkills = new Set<string>();
+
+  for (const [idx, raw] of text.split('\n').entries()) {
+    if (!raw.trim()) continue;
+    nonEmpty++;
+    let rec: unknown;
+    try { rec = JSON.parse(raw); } catch { continue; }
+    if (!isObject(rec)) continue;
+    validObjects++;
+    if (typeof rec.cwd === 'string' && rec.cwd.trim()) cwds.add(rec.cwd.trim());
+    if (typeof rec.sessionId === 'string') sessionId = rec.sessionId;
+    if (rec.type !== 'user' && rec.type !== 'assistant') continue;
+    const line = idx + 1;
+    if (!isObject(rec.message)) {
+      throw new UnknownTranscriptShapeError(`line ${line}: ${rec.type} record missing message object`);
+    }
+    const content = rec.message.content;
+    if (typeof content !== 'string' && !Array.isArray(content)) {
+      throw new UnknownTranscriptShapeError(`line ${line}: message content is neither string nor block array`);
+    }
+    messages++;
+    if (rec.isSidechain === true && !includeSidechain) continue;
+    const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+    for (const block of blocks) {
+      if (!isObject(block)) continue;
+      if (rec.type === 'assistant' && block.type === 'tool_use' && typeof block.name === 'string') {
+        pendingCalls.push({
+          id: String(block.id ?? ''),
+          line,
+          name: block.name,
+          input: isObject(block.input) ? block.input : {},
+        });
+      } else if (rec.type === 'user' && block.type === 'tool_result') {
+        results.set(String(block.tool_use_id ?? ''), {
+          text: contentText(block.content),
+          isError: block.is_error === true,
+        });
+      } else if (rec.type === 'user' && block.type === 'text' && typeof block.text === 'string') {
+        for (const m of block.text.matchAll(COMMAND_NAME_RE)) {
+          if (m[1]) slashSkills.add(m[1].trim().toLowerCase());
+        }
+        if (rec.isMeta === true || CLAUDE_META_RE.test(block.text)) {
+          for (const f of extractPassiveMentions(block.text)) passiveFiles.add(f);
+        }
+      }
+    }
+  }
+  if (nonEmpty === 0) throw new UnknownTranscriptShapeError('Transcript file is empty');
+  if (validObjects === 0) throw new UnknownTranscriptShapeError('Transcript contains no valid JSON object lines');
+  if (messages === 0) throw new UnknownTranscriptShapeError('Transcript contains no user or assistant message records');
+
+  const toolCalls: ParsedToolCall[] = pendingCalls.map((c) => {
+    const res = results.get(c.id);
+    return { ...c, output: res?.text ?? '', isError: res?.isError ?? false };
+  });
+  return {
+    format: 'claude',
+    sessionId,
+    cwds: [...cwds],
+    subagent: false,
+    toolCalls,
+    passiveFiles: [...passiveFiles],
+    injectedSkills: [],
+    slashSkills: [...slashSkills],
+  };
+}
+
+export function parseSessionTranscript(text: string, opts: { includeSidechain?: boolean } = {}): ParsedTranscript {
+  if (isCodexRolloutText(text)) return parseCodexTranscript(text);
+  return parseClaudeTranscript(text, opts.includeSidechain === true);
+}
+
+export function splitShellCommands(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '\\' && quote !== "'" && i + 1 < line.length) {
+      cur += c + line[++i];
+      continue;
+    }
+    if (quote) {
+      if (c === quote) quote = '';
+      cur += c;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      cur += c;
+      continue;
+    }
+    if ((c === '&' || c === '|') && line[i + 1] === c) {
+      out.push(cur);
+      cur = '';
+      i++;
+      continue;
+    }
+    if (c === ';' || c === '|' || c === '\n') {
+      out.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+
+function unquoteToken(tok: string): string {
+  if ((tok.startsWith('"') && tok.endsWith('"')) || (tok.startsWith("'") && tok.endsWith("'"))) {
+    return tok.slice(1, -1);
+  }
+  return tok;
+}
+
+export function tokenizeCommand(cmd: string): string[] {
+  const raw = cmd.match(/(?:[^\s'"]+|'[^']*'|"(?:\\.|[^"\\])*")+/g) ?? [];
+  return raw.map(unquoteToken);
+}
+
+export function extractShellReadTargets(command: string): Array<{ file: string; isLastSingle: boolean }> {
+  const cmds = splitShellCommands(command).map((c) => c.trim()).filter(Boolean);
+  const targets: Array<{ file: string; isLastSingle: boolean }> = [];
+  cmds.forEach((cmd, idx) => {
+    const words = tokenizeCommand(cmd);
+    const progIdx = words.findIndex((w) => READ_CMD_RE.test(w));
+    if (progIdx < 0) return;
+    const prog = READ_CMD_RE.exec(words[progIdx])![1];
+    let skipNextArg = false;
+    let expectPattern = prog === 'sed' || prog === 'awk' || prog === 'grep' || prog === 'rg';
+    const cmdFiles: string[] = [];
+    for (let i = progIdx + 1; i < words.length; i++) {
+      const w = words[i];
+      if (skipNextArg) { skipNextArg = false; continue; }
+      if (/^\d*[<>]/.test(w)) {
+        if (/^\d*[<>]+&?$/.test(w)) skipNextArg = true;
+        continue;
+      }
+      if (/^-(?:[efnmABCg]|-expression|-file|-regexp|-max-count|-glob)$/.test(w)) {
+        if (w === '-e' || w === '-f' || w === '--expression' || w === '--file' || w === '--regexp') {
+          expectPattern = false;
+        }
+        skipNextArg = true;
+        continue;
+      }
+      if (w.startsWith('-') || /^\+?\d+$/.test(w)) continue;
+      if (expectPattern) { expectPattern = false; continue; }
+      cmdFiles.push(w);
+    }
+    const isLast = idx === cmds.length - 1;
+    for (const file of cmdFiles) {
+      targets.push({ file, isLastSingle: isLast && cmdFiles.length === 1 });
+    }
+  });
+  return targets;
+}
+
+export function shellReadFailed(
+  output: string,
+  file: string,
+  isLastSingle: boolean,
+  isError: boolean,
+  allFiles: string[] = [file],
+): boolean {
+  if (isLastSingle && isError) return true;
+  if (!output) return false;
+  const base = path.posix.basename(normalizePosix(file));
+  const others = allFiles
+    .filter((f) => f !== file)
+    .map((f) => ({ raw: f, base: path.posix.basename(normalizePosix(f)) }));
+  for (const line of output.split('\n')) {
+    if (!READ_FAILURE_RE.test(line)) continue;
+    const mentionsSelf = line.includes(file) || line.includes(base);
+    if (mentionsSelf) return true;
+    const mentionsOther = others.some((o) => line.includes(o.raw) || line.includes(o.base));
+    if (mentionsOther) continue;
+    if (!/[\\/]/.test(line)) return true;
+  }
+  return false;
+}

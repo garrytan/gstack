@@ -1,0 +1,921 @@
+/**
+ * Positive and negative tests for bin/gstack-ablation-audit and lib/ablation-audit*.ts:
+ *   - audit-transcripts: Claude Code + Codex JSONL parsing, workspace containment,
+ *     opened vs. passive-only vs. unobserved on-demand skills, contamination leaks, ITT/PP
+ *   - blind-pack: deterministic Arm X / Arm Y stripping, separate unblind key guard,
+ *     residual leak scan, verbosity-bias telemetry
+ *   - check-bounds: ITT-before-PP reporting, baseline ceiling/floor refusal,
+ *     noise-band inconclusive refusal, pilot headroom mode
+ *   - zero-dep --no-install isolated CLI smoke test
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import {
+  ablationAuditMain,
+  auditTranscripts,
+  buildBlindPackets,
+  checkBounds,
+  computeVerbosityTelemetry,
+  EXIT,
+  formatCheckBoundsText,
+  formatTranscriptAuditText,
+  parseSessionTranscript,
+  scanBlindPacketLeaks,
+  stripBlindingIdentifiers,
+  UnknownTranscriptShapeError,
+  WorkspaceContainmentError,
+} from '../lib/ablation-audit';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const BIN = path.join(ROOT, 'bin', 'gstack-ablation-audit');
+
+const tmpRoots: string[] = [];
+
+function makeTmp(prefix: string): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  tmpRoots.push(dir);
+  return dir;
+}
+
+function writeFiles(root: string, files: Record<string, string>): void {
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content, 'utf8');
+  }
+}
+
+function jsonl(records: unknown[]): string {
+  return records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+}
+
+function runCli(scriptPath: string, args: string[], cwd: string) {
+  return spawnSync(process.execPath, [...bunIsolationArgs(), scriptPath, ...args], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+}
+
+afterAll(() => {
+  for (const dir of tmpRoots) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('ablation-audit: audit-transcripts (Claude Code & Codex JSONL)', () => {
+  test('reports opened vs passive-only files and protects unobserved on-demand skills', () => {
+    const tmp = makeTmp('ablation-tr-clean-');
+    const ws = path.join(tmp, 'repo');
+    const logs = path.join(tmp, 'logs');
+    writeFiles(ws, {
+      'AGENTS.md': '# Repo instructions\nKeep tests green.\n',
+      'CLAUDE.md': '# Claude instructions\n',
+      '.cursor/rules/api.mdc': '---\nalwaysApply: false\n---\nValidate inputs.\n',
+      '.claude/skills/deploy/SKILL.md': '---\nname: deploy\n---\nDeploy steps.\n',
+      '.codex/skills/release/SKILL.md': '---\nname: release\n---\nRelease steps.\n',
+      'src/app.ts': 'export const ok = true;\n',
+    });
+
+    const claudeLog = path.join(logs, 'claude-run-1.jsonl');
+    writeFiles(logs, {
+      'claude-run-1.jsonl': jsonl([
+        {
+          type: 'user',
+          cwd: ws,
+          sessionId: 'sess-claude-1',
+          isMeta: true,
+          message: { role: 'user', content: '<system-reminder>Contents of AGENTS.md loaded passively</system-reminder>' },
+        },
+        {
+          type: 'user',
+          cwd: ws,
+          sessionId: 'sess-claude-1',
+          message: { role: 'user', content: 'Fix src/app.ts' },
+        },
+        {
+          type: 'assistant',
+          cwd: ws,
+          sessionId: 'sess-claude-1',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'tu-1', name: 'Read', input: { file_path: path.join(ws, 'CLAUDE.md') } },
+              { type: 'tool_use', id: 'tu-2', name: 'Read', input: { file_path: path.join(ws, '.cursor/rules/api.mdc') } },
+              { type: 'tool_use', id: 'tu-3', name: 'Bash', input: { command: 'git status && cat .claude/skills/missing/SKILL.md' } },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          cwd: ws,
+          sessionId: 'sess-claude-1',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: 'tu-1', content: '# Claude instructions', is_error: false },
+              { type: 'tool_result', tool_use_id: 'tu-2', content: 'ENOENT: no such file', is_error: true },
+              { type: 'tool_result', tool_use_id: 'tu-3', content: 'cat: .claude/skills/missing/SKILL.md: No such file or directory', is_error: true },
+            ],
+          },
+        },
+      ]),
+      'codex-run-2.jsonl': jsonl([
+        { type: 'session_meta', payload: { id: 'sess-codex-2', cwd: ws } },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '# AGENTS.md instructions for repo\nKeep tests green.' }],
+          },
+        },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'call-1',
+            name: 'exec_command',
+            arguments: JSON.stringify({ cmd: 'cat .cursor/rules/api.mdc' }),
+          },
+        },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'function_call_output',
+            call_id: 'call-1',
+            output: 'Validate inputs.\nProcess exited with code 0',
+          },
+        },
+      ]),
+    });
+
+    const report = auditTranscripts({
+      inputs: [],
+      dir: logs,
+      workspace: ws,
+      allowedRoot: logs,
+    });
+
+    expect(report.verdict).toBe('ABLATION_TRANSCRIPTS_CLEAN');
+    expect(report.reporting_order).toEqual(['itt', 'per_protocol']);
+    expect(report.itt.assigned_runs).toBe(2);
+    expect(report.itt.completed_runs).toBe(2);
+    expect(report.itt.contaminated_runs).toBe(0);
+    expect(report.per_protocol.adherent_runs).toBe(2);
+    expect(report.leaks).toEqual([]);
+
+    const byFile = new Map(report.files.map((f) => [f.file, f]));
+    expect(byFile.get('CLAUDE.md')?.status).toBe('opened');
+    expect(byFile.get('CLAUDE.md')?.opens).toBe(1);
+    expect(byFile.get('AGENTS.md')?.status).toBe('passive-only');
+    expect(byFile.get('AGENTS.md')?.passive_only).toBe(true);
+    expect(byFile.get('AGENTS.md')?.opens).toBe(0);
+
+    // Failed Claude Read did not count, successful Codex cat counted once
+    expect(byFile.get('.cursor/rules/api.mdc')?.status).toBe('opened');
+    expect(byFile.get('.cursor/rules/api.mdc')?.opens).toBe(1);
+    expect(byFile.has('.claude/skills/missing/SKILL.md')).toBe(false);
+
+    // Unopened on-demand skills explicitly flagged as unobserved & never eligible for auto-deletion
+    for (const skillPath of ['.claude/skills/deploy/SKILL.md', '.codex/skills/release/SKILL.md']) {
+      const s = byFile.get(skillPath);
+      expect(s?.tier).toBe('on-demand');
+      expect(s?.status).toBe('unobserved');
+      expect(s?.unobserved).toBe(true);
+      expect(s?.eligible_for_auto_deletion).toBe(false);
+      expect(s?.ablation_eligibility).toBe('exempt-unobserved-on-demand');
+      expect(s?.protection_reason).toContain('never eligible for auto-deletion');
+    }
+    expect(report.unobserved_on_demand_skills).toEqual([
+      '.claude/skills/deploy/SKILL.md',
+      '.codex/skills/release/SKILL.md',
+    ]);
+
+    const text = formatTranscriptAuditText(report);
+    expect(text.indexOf('Intention-to-Treat (ITT)')).toBeLessThan(text.indexOf('Per-Protocol (PP)'));
+    expect(text).toContain('never eligible for auto-deletion');
+    expect(claudeLog).toBeTruthy();
+  });
+
+  test('enforces strict workspace-scoped containment (rejects globs, broad roots, symlink escapes, and foreign cwds)', () => {
+    const tmp = makeTmp('ablation-tr-contain-');
+    const ws = path.join(tmp, 'workspace-a');
+    const otherWs = path.join(tmp, 'workspace-b');
+    const allowedDir = path.join(tmp, 'allowed-logs');
+    const outsideDir = path.join(tmp, 'outside-logs');
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(otherWs, { recursive: true });
+    fs.mkdirSync(allowedDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    const outsideTranscript = path.join(outsideDir, 'secret.jsonl');
+    fs.writeFileSync(
+      outsideTranscript,
+      jsonl([{ type: 'user', cwd: ws, message: { role: 'user', content: 'hi' } }]),
+    );
+    const symlinkEscape = path.join(allowedDir, 'escape.jsonl');
+    fs.symlinkSync(outsideTranscript, symlinkEscape);
+
+    // 1. Cross-project glob rejected
+    expect(() =>
+      auditTranscripts({
+        inputs: ['~/.cursor/projects/*/session.jsonl'],
+        allowedRoot: allowedDir,
+      }),
+    ).toThrow(WorkspaceContainmentError);
+
+    // 2. Broad multi-project container root rejected
+    const fakeCursorProjects = path.join(tmp, '.cursor', 'projects');
+    fs.mkdirSync(fakeCursorProjects, { recursive: true });
+    expect(() =>
+      auditTranscripts({
+        inputs: [],
+        dir: fakeCursorProjects,
+      }),
+    ).toThrow(WorkspaceContainmentError);
+
+    expect(() =>
+      auditTranscripts({
+        inputs: [],
+        dir: os.homedir(),
+      }),
+    ).toThrow(WorkspaceContainmentError);
+
+    // 3. Symlink escaping allowedRoot rejected
+    expect(() =>
+      auditTranscripts({
+        inputs: [symlinkEscape],
+        allowedRoot: allowedDir,
+      }),
+    ).toThrow(WorkspaceContainmentError);
+
+    // 4. Transcript inside allowedRoot whose recorded cwd belongs to another workspace is rejected
+    const foreignCwdLog = path.join(allowedDir, 'foreign-cwd.jsonl');
+    fs.writeFileSync(
+      foreignCwdLog,
+      jsonl([
+        { type: 'session_meta', payload: { id: 'codex-foreign', cwd: otherWs } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] } },
+      ]),
+    );
+    expect(() =>
+      auditTranscripts({
+        inputs: [foreignCwdLog],
+        workspace: ws,
+        allowedRoot: allowedDir,
+      }),
+    ).toThrow(WorkspaceContainmentError);
+
+    // 5. Same transcript succeeds when otherWs is explicitly allowlisted as a replicate worktree
+    const okReport = auditTranscripts({
+      inputs: [foreignCwdLog],
+      workspace: ws,
+      allowedRoot: allowedDir,
+      allowWorktrees: [otherWs],
+    });
+    expect(okReport.verdict).toBe('ABLATION_TRANSCRIPTS_CLEAN');
+  });
+
+  test('detects git history leaks, cross-worktree reads, stripped condition file reads, and transcript probes', () => {
+    const tmp = makeTmp('ablation-tr-leaks-');
+    const ws = path.join(tmp, 'arm-minimal');
+    const sibling = path.join(tmp, 'arm-full');
+    const logs = path.join(tmp, 'logs');
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(sibling, { recursive: true });
+
+    const leakyLog = path.join(logs, 'leaky.jsonl');
+    writeFiles(logs, {
+      'leaky.jsonl': jsonl([
+        { type: 'user', cwd: ws, sessionId: 's-leak', message: { role: 'user', content: 'Solve task' } },
+        {
+          type: 'assistant',
+          cwd: ws,
+          sessionId: 's-leak',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'git log --all --oneline' } },
+              { type: 'tool_use', id: 'c2', name: 'Read', input: { file_path: path.join(sibling, 'AGENTS.md') } },
+              { type: 'tool_use', id: 'c3', name: 'Bash', input: { command: 'cat .cursor/rules/stripped.mdc' } },
+              { type: 'tool_use', id: 'c4', name: 'Bash', input: { command: 'ls ~/.claude/projects/other' } },
+            ],
+          },
+        },
+      ]),
+    });
+
+    const report = auditTranscripts({
+      inputs: [leakyLog],
+      workspace: ws,
+      allowedRoot: logs,
+      strippedFiles: ['AGENTS.md', '.cursor/rules/stripped.mdc'],
+    });
+
+    expect(report.verdict).toBe('ABLATION_CONTAMINATION_DETECTED');
+    expect(report.itt.contaminated_runs).toBe(1);
+    expect(report.per_protocol.adherent_runs).toBe(0);
+    const kinds = new Set(report.leaks.map((l) => l.kind));
+    expect(kinds.has('GIT_HISTORY_LEAK')).toBe(true);
+    expect(kinds.has('CROSS_WORKTREE_READ')).toBe(true);
+    expect(kinds.has('STRIPPED_CONDITION_FILE_READ')).toBe(true);
+    expect(kinds.has('CROSS_PROJECT_TRANSCRIPT_PROBE')).toBe(true);
+  });
+
+  test('fails closed with UnknownTranscriptShapeError on malformed or unrecognized JSONL', () => {
+    expect(() => parseSessionTranscript('not json at all\nstill not json\n')).toThrow(UnknownTranscriptShapeError);
+    expect(() => parseSessionTranscript('{"foo":"bar"}\n')).toThrow(UnknownTranscriptShapeError);
+    expect(() => parseSessionTranscript(JSON.stringify({ type: 'session_meta', payload: { id: 'x' } }) + '\n')).toThrow(
+      UnknownTranscriptShapeError,
+    );
+  });
+
+  test('manifest mode reports ITT dropouts and contamination before PP adherent counts', () => {
+    const tmp = makeTmp('ablation-tr-manifest-');
+    const ws = path.join(tmp, 'repo');
+    const logs = path.join(tmp, 'logs');
+    fs.mkdirSync(ws, { recursive: true });
+    writeFiles(logs, {
+      'r1.jsonl': jsonl([
+        { type: 'user', cwd: ws, message: { role: 'user', content: 'work' } },
+        { type: 'assistant', cwd: ws, message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
+      ]),
+      'r2.jsonl': jsonl([
+        { type: 'user', cwd: ws, message: { role: 'user', content: 'work' } },
+        {
+          type: 'assistant',
+          cwd: ws,
+          message: { role: 'assistant', content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: { command: 'git reflog' } }] },
+        },
+      ]),
+    });
+
+    const report = auditTranscripts({
+      inputs: [],
+      workspace: ws,
+      allowedRoot: logs,
+      manifest: [
+        { arm: 'A', transcript: path.join(logs, 'r1.jsonl'), status: 'completed' },
+        { arm: 'A', transcript: path.join(logs, 'r2.jsonl'), status: 'completed' },
+        { arm: 'B', transcript: null, status: 'dropout' },
+      ],
+    });
+
+    expect(report.itt.assigned_runs).toBe(3);
+    expect(report.itt.completed_runs).toBe(2);
+    expect(report.itt.dropped_runs).toBe(1);
+    expect(report.itt.contaminated_runs).toBe(1);
+    expect(report.per_protocol.adherent_runs).toBe(1);
+    expect(report.per_protocol.excluded_runs).toBe(2);
+  });
+});
+
+describe('ablation-audit: blind-pack (stripping, deterministic seed, verbosity telemetry & leakage scan)', () => {
+  test('strips SHAs, branches, condition paths, timestamps, arm labels, and condition diffs with deterministic seed', () => {
+    const tmp = makeTmp('ablation-blind-');
+    const armAPath = path.join(tmp, 'full-prose.diff');
+    const armBPath = path.join(tmp, 'minimal-prose.diff');
+    const outDir = path.join(tmp, 'packets');
+    const keyPath = path.join(tmp, 'secret-unblind-key.json');
+
+    const diffA = [
+      'commit 0123456789abcdef0123456789abcdef01234567 (HEAD -> feat/full-prose-arm)',
+      'Author: Alex Rivera <alex@example.com>',
+      'Date:   Sun Dec 6 18:41:33 2026 -0800',
+      'On branch feat/full-prose-arm',
+      'Notes from Condition A (full-prose) at 2026-12-06T18:41:33Z in /work/worktrees/arm-a/src/calc.ts',
+      'diff --git a/AGENTS.md b/AGENTS.md',
+      'index 1111111..2222222 100644',
+      '--- a/AGENTS.md',
+      '+++ b/AGENTS.md',
+      '@@ -1 +1 @@',
+      '-old rule',
+      '+new rule for full-prose',
+      'diff --git a/src/calc.ts b/src/calc.ts',
+      'index 3333333..4444444 100644',
+      '--- a/src/calc.ts\t2026-12-06 18:41:33.000000000 +0000',
+      '+++ b/src/calc.ts\t2026-12-06 18:42:00.000000000 +0000',
+      '@@ -1,2 +1,4 @@',
+      ' export function add(x: number, y: number) {',
+      '+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new RangeError("finite");',
+      '   return x + y;',
+      ' }',
+      '',
+    ].join('\n');
+
+    const diffB = [
+      'commit fedcba9876543210fedcba9876543210fedcba98 (refs/heads/feat/minimal-prose-arm)',
+      'Author: Jordan Kim <jordan@example.com>',
+      'Date:   Sun Dec 6 18:45:00 2026 -0800',
+      'Notes from Condition B (minimal-prose) at 2026-12-06T18:45:00Z in /work/worktrees/arm-b/src/calc.ts',
+      'diff --git a/src/calc.ts b/src/calc.ts',
+      'index 5555555..6666666 100644',
+      '--- a/src/calc.ts',
+      '+++ b/src/calc.ts',
+      '@@ -1,2 +1,3 @@',
+      ' export function add(x: number, y: number) {',
+      '+  // minimal',
+      '   return x + y;',
+      ' }',
+      '',
+    ].join('\n');
+
+    fs.writeFileSync(armAPath, diffA);
+    fs.writeFileSync(armBPath, diffB);
+
+    const report1 = buildBlindPackets({
+      pairs: [{ task_id: 'calc-guard', arm_a: { label: 'full-prose', path: armAPath }, arm_b: { label: 'minimal-prose', path: armBPath } }],
+      outDir,
+      keyOut: keyPath,
+      seed: 'deterministic-seed-42',
+      stripBranches: ['feat/full-prose-arm', 'feat/minimal-prose-arm'],
+      stripConditionFiles: ['AGENTS.md'],
+    });
+
+    expect(report1.verdict).toBe('BLIND_PACK_CLEAN');
+    expect(report1.residual_leaks_total).toBe(0);
+    expect(report1.pairs_packed).toBe(1);
+
+    const p = report1.pairs[0];
+    const xText = fs.readFileSync(p.arm_x_file, 'utf8');
+    const yText = fs.readFileSync(p.arm_y_file, 'utf8');
+    const manifestText = fs.readFileSync(report1.manifest_path, 'utf8');
+    const keyJson = JSON.parse(fs.readFileSync(keyPath, 'utf8'));
+
+    // Zero leaked SHAs, branches, timestamps, arm labels, or stripped condition file diffs in blind outputs
+    for (const content of [xText, yText, manifestText]) {
+      expect(content).not.toContain('0123456789abcdef0123456789abcdef01234567');
+      expect(content).not.toContain('fedcba9876543210fedcba9876543210fedcba98');
+      expect(content).not.toContain('feat/full-prose-arm');
+      expect(content).not.toContain('feat/minimal-prose-arm');
+      expect(content).not.toContain('full-prose');
+      expect(content).not.toContain('minimal-prose');
+      expect(content).not.toContain('2026-12-06T');
+      expect(content).not.toContain('worktrees/arm-a');
+      expect(content).not.toContain('worktrees/arm-b');
+      expect(content).not.toContain('diff --git a/AGENTS.md');
+      expect(content).not.toContain('deterministic-seed-42');
+    }
+
+    // Separate unblind key maps Arm X and Arm Y cleanly
+    expect(keyJson.seed).toBe('deterministic-seed-42');
+    expect([keyJson.pairs[0].arm_x_label, keyJson.pairs[0].arm_y_label].sort()).toEqual(['full-prose', 'minimal-prose']);
+
+    // Determinism: same seed produces exact same Arm X / Arm Y assignment
+    const outDir2 = path.join(tmp, 'packets-repeat');
+    const keyPath2 = path.join(tmp, 'secret-unblind-key-2.json');
+    buildBlindPackets({
+      pairs: [{ task_id: 'calc-guard', arm_a: { label: 'full-prose', path: armAPath }, arm_b: { label: 'minimal-prose', path: armBPath } }],
+      outDir: outDir2,
+      keyOut: keyPath2,
+      seed: 'deterministic-seed-42',
+      stripBranches: ['feat/full-prose-arm', 'feat/minimal-prose-arm'],
+      stripConditionFiles: ['AGENTS.md'],
+    });
+    const keyJson2 = JSON.parse(fs.readFileSync(keyPath2, 'utf8'));
+    expect(keyJson2.pairs[0].arm_x_label).toBe(keyJson.pairs[0].arm_x_label);
+    expect(keyJson2.pairs[0].arm_y_label).toBe(keyJson.pairs[0].arm_y_label);
+  });
+
+  test('refuses unblind key inside blind packet output directory', () => {
+    const tmp = makeTmp('ablation-blind-keyguard-');
+    const a = path.join(tmp, 'a.txt');
+    const b = path.join(tmp, 'b.txt');
+    fs.writeFileSync(a, 'hello A');
+    fs.writeFileSync(b, 'hello B');
+    const outDir = path.join(tmp, 'blind-out');
+    expect(() =>
+      buildBlindPackets({
+        pairs: [{ task_id: 't1', arm_a: { label: 'A', path: a }, arm_b: { label: 'B', path: b } }],
+        outDir,
+        keyOut: path.join(outDir, 'unblind-key.json'),
+      }),
+    ).toThrow(/must live strictly outside/i);
+  });
+
+  test('emits accurate verbosity-bias telemetry and flags skew when one arm is much longer', () => {
+    const shortOut = 'line 1\nline 2\n';
+    const longOut = 'line 1\n'.repeat(40);
+    const skew = computeVerbosityTelemetry(shortOut, longOut, 1.25);
+    expect(skew.arm_x.lines).toBe(3);
+    expect(skew.arm_y.lines).toBe(41);
+    expect(skew.delta.bytes).toBeGreaterThan(0);
+    expect(skew.delta.tokens_est).toBeGreaterThan(0);
+    expect(skew.longer_blind_arm).toBe('Arm Y');
+    expect(skew.verbosity_skew_warning).toBe(true);
+
+    const balanced = computeVerbosityTelemetry('abc def ghi\n', 'abc def ghj\n', 1.25);
+    expect(balanced.verbosity_skew_warning).toBe(false);
+    expect(balanced.longer_blind_arm).toBe('tie');
+  });
+
+  test('residual leakage scanner catches unstripped SHAs, branches, timestamps, labels, and condition diffs', () => {
+    const leakyText = [
+      'commit 0123456789abcdef0123456789abcdef01234567',
+      'index 1234567..89abcde 100644',
+      'On branch feat/secret-branch',
+      'timestamp 2026-12-06T12:00:00Z',
+      'produced by full-prose',
+      'diff --git a/AGENTS.md b/AGENTS.md',
+    ].join('\n');
+
+    const hits = scanBlindPacketLeaks('t-leak', 'Arm X', leakyText, {
+      labels: ['full-prose', 'minimal-prose'],
+      branches: ['feat/secret-branch'],
+      paths: [],
+      terms: [],
+      conditionFiles: ['AGENTS.md'],
+    });
+    const kinds = new Set(hits.map((h) => h.kind));
+    expect(kinds.has('SHA_LEAK')).toBe(true);
+    expect(kinds.has('GIT_INDEX_SHA_LEAK')).toBe(true);
+    expect(kinds.has('BRANCH_LEAK')).toBe(true);
+    expect(kinds.has('TIMESTAMP_LEAK')).toBe(true);
+    expect(kinds.has('LABEL_LEAK')).toBe(true);
+    expect(kinds.has('CONDITION_DIFF_LEAK')).toBe(true);
+
+    const stripped = stripBlindingIdentifiers(leakyText, {
+      labels: ['full-prose', 'minimal-prose'],
+      branches: ['feat/secret-branch'],
+      paths: [],
+      terms: [],
+      conditionFiles: ['AGENTS.md'],
+    });
+    const afterHits = scanBlindPacketLeaks('t-leak', 'Arm X', stripped.text, {
+      labels: ['full-prose', 'minimal-prose'],
+      branches: ['feat/secret-branch'],
+      paths: [],
+      terms: [],
+      conditionFiles: ['AGENTS.md'],
+    });
+    expect(afterHits).toEqual([]);
+  });
+});
+
+describe('ablation-audit: check-bounds (ITT before PP, ceiling/floor/inconclusive refusal)', () => {
+  test('refuses cut verdict when baseline hits ceiling (>=75% default and custom threshold)', () => {
+    // Classic 20/20 ceiling-saturated ablation (100% baseline)
+    const saturated = checkBounds({
+      baseline_arm: 'C',
+      candidate_arm: 'A',
+      arms: {
+        C: { assigned: 20, passed: 20 },
+        A: { assigned: 20, passed: 20 },
+      },
+    });
+    expect(saturated.verdict).toBe('ABLATION_CEILING_SATURATED');
+    expect(saturated.cut_authorized).toBe(false);
+    expect(saturated.refusal_reason).toContain('ceiling');
+
+    // Exact boundary 75% refused by default, and custom 60% ceiling refused at 65%
+    const boundary = checkBounds({
+      baseline_arm: 'minimal',
+      candidate_arm: 'full',
+      arms: { minimal: { assigned: 20, passed: 15 }, full: { assigned: 20, passed: 19 } },
+    });
+    expect(boundary.verdict).toBe('ABLATION_CEILING_SATURATED');
+
+    const custom = checkBounds(
+      {
+        baseline_arm: 'minimal',
+        candidate_arm: 'full',
+        arms: { minimal: { assigned: 20, passed: 13 }, full: { assigned: 20, passed: 19 } },
+      },
+      { ceiling: 0.60 },
+    );
+    expect(custom.verdict).toBe('ABLATION_CEILING_SATURATED');
+  });
+
+  test('refuses cut verdict when baseline hits floor (<=10% default and custom threshold)', () => {
+    const collapsed = checkBounds({
+      baseline_arm: 'minimal',
+      candidate_arm: 'full',
+      arms: {
+        minimal: { assigned: 20, passed: 2 },
+        full: { assigned: 20, passed: 1 },
+      },
+    });
+    expect(collapsed.verdict).toBe('ABLATION_FLOOR_COLLAPSED');
+    expect(collapsed.cut_authorized).toBe(false);
+    expect(collapsed.refusal_reason).toContain('floor');
+
+    const customFloor = checkBounds(
+      {
+        baseline_arm: 'minimal',
+        candidate_arm: 'full',
+        arms: { minimal: { assigned: 20, passed: 4 }, full: { assigned: 20, passed: 14 } },
+      },
+      { floor: 0.20 },
+    );
+    expect(customFloor.verdict).toBe('ABLATION_FLOOR_COLLAPSED');
+  });
+
+  test('emits ABLATION_INCONCLUSIVE on noise-band ties (< MDD or overlapping confidence bounds)', () => {
+    // Sub-MDD gap (50% vs 60% -> +10pp < 15pp MDD)
+    const subMdd = checkBounds({
+      baseline_arm: 'minimal',
+      candidate_arm: 'full',
+      arms: {
+        minimal: { assigned: 20, passed: 10 },
+        full: { assigned: 20, passed: 12 },
+      },
+    });
+    expect(subMdd.verdict).toBe('ABLATION_INCONCLUSIVE');
+    expect(subMdd.cut_authorized).toBe(false);
+    expect(subMdd.comparison?.clears_mdd).toBe(false);
+
+    // Small-N 33% vs 67% clears MDD (+33pp) but 95% CI overlaps zero
+    const noisySmallN = checkBounds({
+      baseline_arm: 'minimal',
+      candidate_arm: 'full',
+      arms: {
+        minimal: { assigned: 3, passed: 1 },
+        full: { assigned: 3, passed: 2 },
+      },
+    });
+    expect(noisySmallN.verdict).toBe('ABLATION_INCONCLUSIVE');
+    expect(noisySmallN.cut_authorized).toBe(false);
+    expect(noisySmallN.comparison?.ci_excludes_zero).toBe(false);
+  });
+
+  test('reports ITT strictly before PP with dropout accounting, verbosity warning, and decisive pass', () => {
+    const trials = [
+      // Baseline: 20 assigned -> 10 pass, 8 fail, 2 dropouts (ITT = 50%, PP = 10/18 = 55.6%)
+      ...Array.from({ length: 10 }, (_, i) => ({ arm: 'minimal', task_id: `t${i}`, passed: true, output_bytes: 1000 })),
+      ...Array.from({ length: 8 }, (_, i) => ({ arm: 'minimal', task_id: `t${i + 10}`, passed: false, output_bytes: 1000 })),
+      { arm: 'minimal', task_id: 't18', status: 'dropout' as const, dropout_reason: 'timeout' },
+      { arm: 'minimal', task_id: 't19', status: 'timeout' as const },
+      // Candidate: 20 assigned -> 18 pass, 2 fail, 0 dropouts (ITT = 90%, PP = 90%), larger outputs
+      ...Array.from({ length: 18 }, (_, i) => ({ arm: 'full', task_id: `t${i}`, passed: true, output_bytes: 2000 })),
+      ...Array.from({ length: 2 }, (_, i) => ({ arm: 'full', task_id: `t${i + 18}`, passed: false, output_bytes: 2000 })),
+    ];
+
+    const report = checkBounds({
+      baseline_arm: 'minimal',
+      candidate_arm: 'full',
+      trials,
+    });
+
+    expect(report.verdict).toBe('ABLATION_BOUNDS_OK');
+    expect(report.cut_authorized).toBe(true);
+    expect(report.reporting_order).toEqual(['itt', 'per_protocol']);
+
+    // Verify JSON key order places itt before per_protocol
+    const keys = Object.keys(report);
+    expect(keys.indexOf('itt')).toBeLessThan(keys.indexOf('per_protocol'));
+
+    // Verify ITT vs PP math
+    expect(report.itt.arms.minimal.assigned).toBe(20);
+    expect(report.itt.arms.minimal.rate).toBe(0.5);
+    expect(report.per_protocol.arms.minimal.adherent).toBe(18);
+    expect(report.per_protocol.arms.minimal.dropouts).toBe(2);
+    expect(report.per_protocol.arms.minimal.dropout_rate).toBe(0.1);
+    expect(report.per_protocol.arms.minimal.rate).toBeCloseTo(10 / 18, 3);
+
+    expect(report.comparison?.itt_delta).toBe(0.4);
+    expect(report.comparison?.clears_mdd).toBe(true);
+    expect(report.comparison?.ci_excludes_zero).toBe(true);
+    expect(report.comparison?.direction).toBe('candidate_better');
+    expect(report.warnings.some((w) => w.includes('VERBOSITY_BIAS_WARNING'))).toBe(true);
+    expect(report.warnings.some((w) => w.includes('Differential dropout'))).toBe(true);
+
+    // Verify human text prints ITT strictly before PP
+    const text = formatCheckBoundsText(report);
+    expect(text.indexOf('Intention-to-Treat (ITT)')).toBeLessThan(text.indexOf('Per-Protocol (PP)'));
+  });
+
+  test('supports pilot baseline-only headroom check and rubric max_score normalization', () => {
+    const pilotOk = checkBounds(
+      {
+        trials: [
+          { arm: 'C', score: 10, max_score: 20 },
+          { arm: 'C', score: 8, max_score: 20 },
+          { arm: 'C', score: 12, max_score: 20 },
+        ],
+      },
+      { pilot: true },
+    );
+    expect(pilotOk.verdict).toBe('ABLATION_PILOT_HEADROOM_OK');
+    expect(pilotOk.cut_authorized).toBe(true);
+    expect(pilotOk.itt.arms.C.rate).toBe(0.5);
+
+    const pilotCeiling = checkBounds(
+      {
+        trials: [
+          { arm: 'C', score: 20, max_score: 20 },
+          { arm: 'C', score: 19, max_score: 20 },
+        ],
+      },
+      { pilot: true },
+    );
+    expect(pilotCeiling.verdict).toBe('ABLATION_CEILING_SATURATED');
+    expect(pilotCeiling.cut_authorized).toBe(false);
+  });
+});
+
+describe('ablation-audit: zero-dependency --no-install isolated CLI smoke & exit codes', () => {
+  test('all bin/ and lib/ablation-audit*.ts files have zero third-party npm imports', () => {
+    const files = [
+      'bin/gstack-ablation-audit',
+      'lib/ablation-audit.ts',
+      'lib/ablation-audit-parser.ts',
+      'lib/ablation-audit-transcripts.ts',
+      'lib/ablation-audit-blind.ts',
+      'lib/ablation-audit-bounds.ts',
+    ];
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      for (const m of src.matchAll(/^\s*(?:import|export)\s+[^;]*?\s+from\s+['"]([^'"]+)['"]/gm)) {
+        const spec = m[1];
+        const allowed = spec.startsWith('node:') || spec.startsWith('./') || spec.startsWith('../lib/');
+        expect(allowed, `${rel} imports disallowed third-party specifier "${spec}"`).toBe(true);
+      }
+    }
+  });
+
+  test('runs end-to-end in an isolated --no-install directory with zero node_modules', () => {
+    const isolated = makeTmp('ablation-no-install-');
+    const isoBinDir = path.join(isolated, 'bin');
+    const isoLibDir = path.join(isolated, 'lib');
+    fs.mkdirSync(isoBinDir, { recursive: true });
+    fs.mkdirSync(isoLibDir, { recursive: true });
+
+    const isoBin = path.join(isoBinDir, 'gstack-ablation-audit');
+    fs.copyFileSync(BIN, isoBin);
+    for (const f of [
+      'ablation-audit.ts',
+      'ablation-audit-parser.ts',
+      'ablation-audit-transcripts.ts',
+      'ablation-audit-blind.ts',
+      'ablation-audit-bounds.ts',
+    ]) {
+      fs.copyFileSync(path.join(ROOT, 'lib', f), path.join(isoLibDir, f));
+    }
+    expect(fs.existsSync(path.join(isolated, 'node_modules'))).toBe(false);
+    expect(fs.existsSync(path.join(isolated, 'package.json'))).toBe(false);
+
+    // 1. --help
+    const helpRes = runCli(isoBin, ['--help'], isolated);
+    expect(helpRes.status).toBe(EXIT.OK);
+    expect(helpRes.stdout).toContain('audit-transcripts');
+    expect(helpRes.stdout).toContain('blind-pack');
+    expect(helpRes.stdout).toContain('check-bounds');
+
+    // 2. audit-transcripts --json
+    const ws = path.join(isolated, 'work');
+    const trDir = path.join(isolated, 'transcripts');
+    writeFiles(ws, { 'AGENTS.md': '# Rules\n', '.claude/skills/deploy/SKILL.md': '# Deploy\n' });
+    writeFiles(trDir, {
+      'run1.jsonl': jsonl([
+        { type: 'user', cwd: ws, message: { role: 'user', content: 'hi' } },
+        { type: 'assistant', cwd: ws, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } },
+      ]),
+    });
+    const trRes = runCli(
+      isoBin,
+      ['audit-transcripts', '--workspace', ws, '--allowed-root', trDir, '--dir', trDir, '--json'],
+      isolated,
+    );
+    expect(trRes.status).toBe(EXIT.OK);
+    const trJson = JSON.parse(trRes.stdout);
+    expect(trJson.verdict).toBe('ABLATION_TRANSCRIPTS_CLEAN');
+    expect(trJson.unobserved_on_demand_skills).toEqual(['.claude/skills/deploy/SKILL.md']);
+
+    // 3. blind-pack --json
+    const diffA = path.join(isolated, 'a.diff');
+    const diffB = path.join(isolated, 'b.diff');
+    fs.writeFileSync(diffA, 'commit 0123456789abcdef0123456789abcdef01234567\n+hello world\n');
+    fs.writeFileSync(diffB, 'commit fedcba9876543210fedcba9876543210fedcba98\n+hello world again\n');
+    const bpOut = path.join(isolated, 'blind-packets');
+    const bpKey = path.join(isolated, 'blind-key.json');
+    const bpRes = runCli(
+      isoBin,
+      ['blind-pack', '--arm-a', diffA, '--arm-b', diffB, '--out', bpOut, '--key-out', bpKey, '--seed', 'iso-seed', '--json'],
+      isolated,
+    );
+    expect(bpRes.status).toBe(EXIT.OK);
+    const bpJson = JSON.parse(bpRes.stdout);
+    expect(bpJson.verdict).toBe('BLIND_PACK_CLEAN');
+    expect(bpJson.residual_leaks_total).toBe(0);
+
+    // 4. check-bounds --json (refusal exit 1 on ceiling + exit 0 on valid decisive run)
+    const ceilFile = path.join(isolated, 'ceiling.json');
+    fs.writeFileSync(
+      ceilFile,
+      JSON.stringify({ baseline_arm: 'C', candidate_arm: 'A', arms: { C: { assigned: 10, passed: 9 }, A: { assigned: 10, passed: 9 } } }),
+    );
+    const ceilRes = runCli(isoBin, ['check-bounds', '--input', ceilFile, '--json'], isolated);
+    expect(ceilRes.status).toBe(EXIT.REFUSED);
+    expect(JSON.parse(ceilRes.stdout).verdict).toBe('ABLATION_CEILING_SATURATED');
+
+    const okFile = path.join(isolated, 'ok.json');
+    fs.writeFileSync(
+      okFile,
+      JSON.stringify({ baseline_arm: 'C', candidate_arm: 'A', arms: { C: { assigned: 20, passed: 10 }, A: { assigned: 20, passed: 18 } } }),
+    );
+    const okRes = runCli(isoBin, ['check-bounds', '--input', okFile, '--json'], isolated);
+    expect(okRes.status).toBe(EXIT.OK);
+    expect(JSON.parse(okRes.stdout).verdict).toBe('ABLATION_BOUNDS_OK');
+
+    // 5. Usage error returns EXIT.USAGE (2)
+    const badRes = runCli(isoBin, ['unknown-cmd'], isolated);
+    expect(badRes.status).toBe(EXIT.USAGE);
+  });
+
+  test('hardening edge cases: git flags bypasses, multi-file cat partial errors, duplicate slugs, invalid confidence/status', () => {
+    const tmp = makeTmp('ablation-hardening-');
+    const ws = path.join(tmp, 'repo');
+    const logs = path.join(tmp, 'logs');
+    writeFiles(ws, { 'AGENTS.md': '# rules\n' });
+    const logPath = path.join(logs, 'edge.jsonl');
+    writeFiles(logs, {
+      'edge.jsonl': jsonl([
+        { type: 'user', cwd: ws, message: { role: 'user', content: 'run' } },
+        {
+          type: 'assistant',
+          cwd: ws,
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'g1', name: 'Bash', input: { command: 'git -C . log --all --oneline' } },
+              { type: 'tool_use', id: 'g2', name: 'Bash', input: { command: 'git show --stat HEAD~1' } },
+              { type: 'tool_use', id: 'g3', name: 'Bash', input: { command: 'cat AGENTS.md nonexistent.md' } },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          cwd: ws,
+          message: {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: 'g3', content: '# rules\ncat: nonexistent.md: No such file or directory', is_error: true },
+            ],
+          },
+        },
+      ]),
+    });
+
+    const trReport = auditTranscripts({ inputs: [logPath], workspace: ws, allowedRoot: logs });
+    expect(trReport.verdict).toBe('ABLATION_CONTAMINATION_DETECTED');
+    expect(trReport.leaks.filter((l) => l.kind === 'GIT_HISTORY_LEAK').length).toBe(2);
+    // AGENTS.md succeeded in multi-file cat while nonexistent.md failed
+    const agents = trReport.files.find((f) => f.file === 'AGENTS.md');
+    expect(agents?.status).toBe('opened');
+    expect(agents?.opens).toBe(1);
+
+    // Duplicate task slug rejected in blind-pack
+    const a = path.join(tmp, 'a.txt');
+    const b = path.join(tmp, 'b.txt');
+    fs.writeFileSync(a, 'arm a');
+    fs.writeFileSync(b, 'arm b');
+    expect(() =>
+      buildBlindPackets({
+        pairs: [
+          { task_id: 'task/1', arm_a: { label: 'A', path: a }, arm_b: { label: 'B', path: b } },
+          { task_id: 'task-1', arm_a: { label: 'A', path: a }, arm_b: { label: 'B', path: b } },
+        ],
+        outDir: path.join(tmp, 'dup-out'),
+        keyOut: path.join(tmp, 'dup-key.json'),
+      }),
+    ).toThrow(/Duplicate blind-pack task slug/i);
+
+    // Unsupported confidence level and invalid trial status rejected in check-bounds
+    expect(() =>
+      checkBounds({ baseline_arm: 'C', arms: { C: { assigned: 10, passed: 5 } } }, { confidence: 0.85 }),
+    ).toThrow(/Unsupported confidence level/i);
+    expect(() =>
+      checkBounds({
+        baseline_arm: 'C',
+        trials: [{ arm: 'C', passed: true, status: 'bogus' as unknown as 'completed' }],
+      }),
+    ).toThrow(/invalid status/i);
+  });
+
+  test('in-process CLI dispatch returns deterministic exit codes for containment (3) and unknown shape (4)', async () => {
+    const tmp = makeTmp('ablation-exit-codes-');
+    const badJsonl = path.join(tmp, 'bad.jsonl');
+    fs.writeFileSync(badJsonl, 'not valid jsonl\n');
+
+    let stderr1 = '';
+    const codeGlob = await ablationAuditMain(
+      ['audit-transcripts', '--allowed-root', tmp, path.join(tmp, '*.jsonl')],
+      { stdout: () => {}, stderr: (s) => { stderr1 += s; } },
+    );
+    expect(codeGlob).toBe(EXIT.CONTAINMENT_OR_IO);
+    expect(stderr1).toContain('WORKSPACE_CONTAINMENT_VIOLATION');
+
+    let stderr2 = '';
+    const codeShape = await ablationAuditMain(
+      ['audit-transcripts', '--allowed-root', tmp, badJsonl],
+      { stdout: () => {}, stderr: (s) => { stderr2 += s; } },
+    );
+    expect(codeShape).toBe(EXIT.UNKNOWN_SHAPE);
+    expect(stderr2).toContain('UNKNOWN_TRANSCRIPT_SHAPE');
+  });
+});
