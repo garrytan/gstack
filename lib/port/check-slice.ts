@@ -28,7 +28,7 @@ import {
   revParseTree,
   runGit,
 } from './git';
-import { parityCmdSelectsFiles, parseParityTestSummary } from './parity-summary';
+import { parityCmdSelectsFiles, parseParityTestSummary, relativizeBatchForCmdCwd } from './parity-summary';
 import { classifyDiffEntry, isCountedSourcePath } from './plan';
 import { getPortStateDir } from './report';
 import { associateTestsToTargets } from './test-attach';
@@ -212,10 +212,8 @@ export async function executeParityCommandForArm(opts: {
   let anyBatchFailed = false;
   let failureDetail = '';
 
-  const cmdCwd = opts.parityCmd.cwd?.replace(/\\/g, '/').replace(/\/+$/, '');
   for (const batch of batches) {
-    const cmdBatch = cmdCwd ? batch.map((f) => path.posix.relative(cmdCwd, f)) : batch;
-    const repoPathOf = new Map(cmdBatch.map((c, i) => [c, batch[i]!]));
+    const { cmdBatch, toRepoPath } = relativizeBatchForCmdCwd(batch, opts.parityCmd.cwd);
     const pRes = await runAdapterCommand({
       name: `commands.parity_test_cmd[${opts.arm}]`,
       spec: opts.parityCmd,
@@ -250,7 +248,7 @@ export async function executeParityCommandForArm(opts: {
       summary.skippedCases === 0 &&
       summary.failedCases === 0;
     if (batchOk) {
-      for (const f of summary.filesExecuted) filesExecutedSet.add(redactCompleteOutput(repoPathOf.get(f) ?? f, false));
+      for (const f of summary.filesExecuted) filesExecutedSet.add(redactCompleteOutput(toRepoPath(f), false));
     } else {
       anyBatchFailed = true;
       if (!failureDetail) {

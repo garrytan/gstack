@@ -1,3 +1,5 @@
+import * as path from 'node:path';
+
 export interface ParityTestSummary {
   filesExecuted: string[];
   executedCases: number;
@@ -13,6 +15,25 @@ export interface ParseParityTestSummaryOpts {
 
 export function parityCmdSelectsFiles(spec: { argv: readonly string[] }): boolean {
   return spec.argv.some((a) => a.includes('{file}') || a.includes('{files}'));
+}
+
+export function relativizeBatchForCmdCwd(
+  batch: readonly string[],
+  cwd: string | undefined,
+): { cmdBatch: string[]; toRepoPath: (executedPath: string) => string } {
+  const cmdCwd = cwd?.replace(/\\/g, '/').replace(/\/+$/, '');
+  const cmdBatch = cmdCwd ? batch.map((f) => path.posix.relative(cmdCwd, f)) : [...batch];
+  const repoPathOf = new Map<string, string>();
+  for (let i = 0; i < cmdBatch.length; i += 1) {
+    const c = cmdBatch[i]!;
+    const orig = batch[i]!;
+    repoPathOf.set(c, orig);
+    repoPathOf.set(normHeader(c), orig);
+  }
+  return {
+    cmdBatch,
+    toRepoPath: (f: string) => repoPathOf.get(f) ?? repoPathOf.get(normHeader(f)) ?? f,
+  };
 }
 
 const RUNNER_SIGNAL_RE =

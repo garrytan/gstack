@@ -263,6 +263,7 @@ export interface PlanVerifySummary {
   first_unverified_slice: string | null;
   smoke: boolean;
   scope: 'all' | 'port_paths';
+  config_sha?: string;
   repairs: PlanVerifyRepair[];
   hint_notes: string[];
   unrepaired?: { items: string[]; diagnostics: string };

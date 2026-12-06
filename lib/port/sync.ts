@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { executeParityCommandForArm, getPortStateDir } from './check-slice';
+import { expandSpecEnv } from './cmd-vars';
 import {
   REDACTED_WITHHELD,
   assertAdapterSucceeded,
@@ -244,26 +245,30 @@ async function runSyncGapDiff(opts: {
       });
       assertAdapterSucceeded('commands.build_cmd[before]', bRes, maxOutputBytes);
     }
+    const beforeVars = { worktree: beforeWt.worktreeDir, target: beforeWt.worktreeDir, base: loaded.baseSha, head: trunkOld, trunk: trunkOld };
     const beforeRes = await runAdapterCommand({
       name: 'commands.gap_cmd[before]',
       spec: gapCmd,
       cwd: beforeWt.worktreeDir,
       allowRepoCommands,
       configProvenance: provenance,
-      vars: { worktree: beforeWt.worktreeDir, target: beforeWt.worktreeDir, base: loaded.baseSha, trunk: trunkOld },
+      vars: beforeVars,
       envPassthrough: envPass,
+      extraEnv: expandSpecEnv(gapCmd, beforeVars),
       timeoutMs,
       maxOutputBytes,
     });
     assertAdapterSucceeded('commands.gap_cmd[before]', beforeRes, maxOutputBytes);
+    const afterVars = { worktree: candidateWtDir, target: candidateWtDir, base: loaded.baseSha, head: candidateSha, trunk: candidateSha };
     const afterRes = await runAdapterCommand({
       name: 'commands.gap_cmd[after]',
       spec: gapCmd,
       cwd: candidateWtDir,
       allowRepoCommands,
       configProvenance: provenance,
-      vars: { worktree: candidateWtDir, target: candidateWtDir, base: loaded.baseSha, trunk: candidateSha },
+      vars: afterVars,
       envPassthrough: envPass,
+      extraEnv: expandSpecEnv(gapCmd, afterVars),
       timeoutMs,
       maxOutputBytes,
     });

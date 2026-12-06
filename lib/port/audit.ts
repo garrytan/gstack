@@ -15,6 +15,7 @@ import {
 
 export { extractCaughtBy };
 import { getPortStateDir, parityCmdSelectsFiles, parseParityTestSummary } from './check-slice';
+import { relativizeBatchForCmdCwd } from './parity-summary';
 import {
   assertRepoCommandsAllowed,
   assertSafeCandidateCiEvent,
@@ -121,13 +122,14 @@ async function runBaselinePreflight(opts: {
   for (const arm of arms) {
     const executedFiles = new Set<string>();
     for (const batch of batches) {
+      const { cmdBatch, toRepoPath } = relativizeBatchForCmdCwd(batch, parityCmd.cwd);
       const pRes = await runAdapterCommand({
         name: `commands.parity_test_cmd[baseline:${arm}]`,
         spec: parityCmd,
         cwd: worktreeDir,
         allowRepoCommands,
         configProvenance: provenance,
-        vars: { worktree: worktreeDir, arm, files: batch, file: batch[0] ?? '' },
+        vars: { worktree: worktreeDir, arm, files: cmdBatch, file: cmdBatch[0] ?? '' },
         envPassthrough: envPass,
         extraEnv: {
           ...cacheEnv,
@@ -141,7 +143,7 @@ async function runBaselinePreflight(opts: {
       if (pRes.outputCapExceeded) {
         throw new PortError('PORT_ADAPTER_OUTPUT_CAP', `baseline parity_test_cmd[${arm}] exceeded commands.max_output_bytes (${maxOutputBytes})`);
       }
-      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, batch, pRes.stderrRaw, {
+      const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, cmdBatch, pRes.stderrRaw, {
         commandSelectsFiles: parityCmdSelectsFiles(parityCmd),
       });
       if (
@@ -159,7 +161,7 @@ async function runBaselinePreflight(opts: {
           `baseline parity failed on arm=${arm} file=${failFile}: ${clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 800)}`,
         );
       }
-      for (const f of summary.filesExecuted) executedFiles.add(f);
+      for (const f of summary.filesExecuted) executedFiles.add(toRepoPath(f));
     }
     const missingBaseline = parityFiles.filter((req) => !executedFiles.has(req));
     if (missingBaseline.length > 0) {
@@ -432,13 +434,14 @@ async function evaluateSingleMutant(opts: {
     const paritySpec = loaded.config.commands!.parity_test_cmd!;
     let finalVerdict: MutantVerdict = { id: mutant.id, file: safeFile, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };
     for (const batch of getAuditParityBatches(paritySpec, parityFiles)) {
+      const { cmdBatch } = relativizeBatchForCmdCwd(batch, paritySpec.cwd);
       const pRes = await runAdapterCommand({
         name: `commands.parity_test_cmd[${mutant.id}]`,
         spec: paritySpec,
         cwd: worktreeDir,
         allowRepoCommands,
         configProvenance: provenance,
-        vars: { worktree: worktreeDir, arm, files: batch, file: batch[0] ?? '', mutant_id: mutant.id },
+        vars: { worktree: worktreeDir, arm, files: cmdBatch, file: cmdBatch[0] ?? '', mutant_id: mutant.id },
         envPassthrough: envPass,
         extraEnv: {
           ...cacheEnv,
@@ -450,7 +453,7 @@ async function evaluateSingleMutant(opts: {
         timeoutMs,
         maxOutputBytes,
       });
-      finalVerdict = classifyMutantParityResult(mutant, pRes, loaded, batch, startedAt, maxOutputBytes);
+      finalVerdict = classifyMutantParityResult(mutant, pRes, loaded, cmdBatch, startedAt, maxOutputBytes);
       if (finalVerdict.status !== 'survived') break;
     }
     return finalVerdict;

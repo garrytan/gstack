@@ -34,7 +34,6 @@ export function restoreMutantTargetSafe(opts: {
   const flags =
     fs.constants.O_WRONLY |
     fs.constants.O_CREAT |
-    fs.constants.O_TRUNC |
     (fs.constants.O_NOFOLLOW ?? 0);
   let fd: number;
   try {
@@ -53,10 +52,14 @@ export function restoreMutantTargetSafe(opts: {
         `refused to restore mutant "${mutantId}" target "${safeFile}": non-regular file or hardlink (nlink=${st.nlink})`,
       );
     }
-    fs.writeFileSync(fd, origBytes);
+    fs.ftruncateSync(fd, 0);
+    let offset = 0;
+    while (offset < origBytes.length) {
+      offset += fs.writeSync(fd, origBytes, offset, origBytes.length - offset, offset);
+    }
+    const sec = Math.ceil(Math.max(Date.now(), minMtimeMs) / 1000) + 2;
+    fs.futimesSync(fd, sec, sec);
   } finally {
     fs.closeSync(fd);
   }
-  const sec = Math.ceil(Math.max(Date.now(), minMtimeMs) / 1000) + 2;
-  fs.utimesSync(safeTarget, sec, sec);
 }

@@ -10,8 +10,14 @@ export type JsonTokenKind =
   | 'number'
   | 'literal';
 
+export interface JsonPathSegment {
+  key: string;
+  isArrayIndex: boolean;
+}
+
 export interface JsonToken {
   path: string;
+  segments: readonly JsonPathSegment[];
   kind: JsonTokenKind;
   lexeme: string;
 }
@@ -48,7 +54,7 @@ class JsonLexer {
 
   run(): JsonToken[] {
     this.skipWs();
-    this.value('', 0);
+    this.value('', [], 0);
     this.skipWs();
     if (this.pos !== this.text.length) this.fail('trailing characters after the JSON value');
     return this.tokens;
@@ -87,19 +93,19 @@ class JsonLexer {
     return this.fail('unterminated string');
   }
 
-  private value(path: string, depth: number): void {
+  private value(path: string, segments: readonly JsonPathSegment[], depth: number): void {
     if (depth > MAX_JSON_DEPTH) this.fail('JSON nesting exceeds ' + MAX_JSON_DEPTH);
     const ch = this.text[this.pos];
-    if (ch === '{') return this.object(path, depth);
-    if (ch === '[') return this.array(path, depth);
+    if (ch === '{') return this.object(path, segments, depth);
+    if (ch === '[') return this.array(path, segments, depth);
     if (ch === '"') {
-      this.tokens.push({ path, kind: 'string', lexeme: this.stringLexeme() });
+      this.tokens.push({ path, segments, kind: 'string', lexeme: this.stringLexeme() });
       return;
     }
     for (const lit of ['true', 'false', 'null']) {
       if (this.text.startsWith(lit, this.pos)) {
         this.pos += lit.length;
-        this.tokens.push({ path, kind: 'literal', lexeme: lit });
+        this.tokens.push({ path, segments, kind: 'literal', lexeme: lit });
         return;
       }
     }
@@ -107,56 +113,58 @@ class JsonLexer {
     const m = NUMBER_RE.exec(this.text);
     if (!m || m[0].length === 0) this.fail('unexpected token');
     this.pos += m![0].length;
-    this.tokens.push({ path, kind: 'number', lexeme: m![0] });
+    this.tokens.push({ path, segments, kind: 'number', lexeme: m![0] });
   }
 
-  private object(path: string, depth: number): void {
-    this.tokens.push({ path, kind: 'begin_object', lexeme: '{' });
+  private object(path: string, segments: readonly JsonPathSegment[], depth: number): void {
+    this.tokens.push({ path, segments, kind: 'begin_object', lexeme: '{' });
     this.pos += 1;
     this.skipWs();
     if (this.text[this.pos] === '}') {
       this.pos += 1;
-      this.tokens.push({ path, kind: 'end_object', lexeme: '}' });
+      this.tokens.push({ path, segments, kind: 'end_object', lexeme: '}' });
       return;
     }
     for (;;) {
       this.skipWs();
       if (this.text[this.pos] !== '"') this.fail('expected an object key');
       const keyLexeme = this.stringLexeme();
-      this.tokens.push({ path, kind: 'key', lexeme: keyLexeme });
+      this.tokens.push({ path, segments, kind: 'key', lexeme: keyLexeme });
       this.skipWs();
       if (this.text[this.pos] !== ':') this.fail('expected ":" after an object key');
       this.pos += 1;
       this.skipWs();
-      this.value(path + '/' + escapePointerSegment(JSON.parse(keyLexeme) as string), depth + 1);
+      const key = escapePointerSegment(JSON.parse(keyLexeme) as string);
+      this.value(path + '/' + key, [...segments, { key, isArrayIndex: false }], depth + 1);
       this.skipWs();
       const sep = this.text[this.pos];
       this.pos += 1;
       if (sep === '}') break;
       if (sep !== ',') this.fail('expected "," or "}" in an object');
     }
-    this.tokens.push({ path, kind: 'end_object', lexeme: '}' });
+    this.tokens.push({ path, segments, kind: 'end_object', lexeme: '}' });
   }
 
-  private array(path: string, depth: number): void {
-    this.tokens.push({ path, kind: 'begin_array', lexeme: '[' });
+  private array(path: string, segments: readonly JsonPathSegment[], depth: number): void {
+    this.tokens.push({ path, segments, kind: 'begin_array', lexeme: '[' });
     this.pos += 1;
     this.skipWs();
     if (this.text[this.pos] === ']') {
       this.pos += 1;
-      this.tokens.push({ path, kind: 'end_array', lexeme: ']' });
+      this.tokens.push({ path, segments, kind: 'end_array', lexeme: ']' });
       return;
     }
     for (let index = 0; ; index += 1) {
       this.skipWs();
-      this.value(path + '/' + index, depth + 1);
+      const key = String(index);
+      this.value(path + '/' + key, [...segments, { key, isArrayIndex: true }], depth + 1);
       this.skipWs();
       const sep = this.text[this.pos];
       this.pos += 1;
       if (sep === ']') break;
       if (sep !== ',') this.fail('expected "," or "]" in an array');
     }
-    this.tokens.push({ path, kind: 'end_array', lexeme: ']' });
+    this.tokens.push({ path, segments, kind: 'end_array', lexeme: ']' });
   }
 }
 
@@ -213,7 +221,7 @@ function validateOneTolerance(raw: unknown, pointer: string, source: string): Pa
   if (typeof obj.reason !== 'string' || obj.reason.trim().length < 10) invalid(pointer + '/reason', 'must explain the loss in at least 10 characters', source);
   out.reason = obj.reason as string;
   if (obj.expires !== undefined) {
-    if (typeof obj.expires !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(obj.expires)) invalid(pointer + '/expires', 'must be YYYY-MM-DD', source);
+    if (typeof obj.expires !== 'string' || !isValidIsoDate(obj.expires)) invalid(pointer + '/expires', 'must be a valid calendar date YYYY-MM-DD', source);
     out.expires = obj.expires as string;
   }
   return out;
@@ -235,36 +243,109 @@ export function validateTolerances(raw: readonly unknown[] | undefined, source: 
   return out;
 }
 
-function matchTolerance(pointer: string, tolerances: readonly ParityTolerance[]): ParityTolerance | null {
-  const segs = pointer.split('/');
+export function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const ms = Date.parse(value + 'T00:00:00Z');
+  return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === value;
+}
+
+function matchTolerance(segments: readonly JsonPathSegment[], tolerances: readonly ParityTolerance[]): ParityTolerance | null {
   for (const tol of tolerances) {
-    const pat = tol.path.split('/');
-    if (pat.length !== segs.length) continue;
-    if (pat.every((p, i) => p === segs[i] || (p === '*' && /^\d+$/.test(segs[i]!)))) return tol;
+    const pat = tol.path.split('/').slice(1);
+    if (pat.length !== segments.length) continue;
+    if (pat.every((p, i) => (p === '*' ? segments[i]!.isArrayIndex : p === segments[i]!.key))) return tol;
   }
   return null;
 }
 
-function numbersWithin(refLexeme: string, portLexeme: string, tol: ParityTolerance): boolean {
-  const isInt = (s: string) => /^-?\d+$/.test(s);
-  let diff: number;
-  let scale: number;
-  if (isInt(refLexeme) && isInt(portLexeme)) {
-    const a = BigInt(refLexeme);
-    const b = BigInt(portLexeme);
-    const d = a > b ? a - b : b - a;
-    diff = Number(d);
-    const abs = (v: bigint) => (v < 0n ? -v : v);
-    scale = Number(abs(a) > abs(b) ? abs(a) : abs(b));
-  } else {
-    const a = Number(refLexeme);
-    const b = Number(portLexeme);
-    if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
-    diff = Math.abs(a - b);
-    scale = Math.max(Math.abs(a), Math.abs(b));
+interface ExactDecimal {
+  mantissa: bigint;
+  exp: number;
+  digits: number;
+}
+
+function makeDecimal(mantissa: bigint, exp: number): ExactDecimal | null {
+  if (mantissa === 0n) return { mantissa: 0n, exp: 0, digits: 1 };
+  const neg = mantissa < 0n;
+  let s = (neg ? -mantissa : mantissa).toString();
+  let end = s.length;
+  let shift = 0;
+  while (end > 1 && s.charCodeAt(end - 1) === 48) {
+    end -= 1;
+    shift += 1;
   }
-  if (tol.abs !== undefined && diff <= tol.abs) return true;
-  return tol.rel !== undefined && diff <= tol.rel * scale;
+  const finalExp = exp + shift;
+  if (!Number.isSafeInteger(finalExp)) return null;
+  if (shift > 0) s = s.slice(0, end);
+  return { mantissa: neg ? -BigInt(s) : BigInt(s), exp: finalExp, digits: s.length };
+}
+
+function parseExactDecimal(lexeme: string): ExactDecimal | null {
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(lexeme);
+  if (!m) return null;
+  const sign = m[1]!;
+  const frac = m[3] ?? '';
+  const rawExp = m[4] ? Number(m[4]) : 0;
+  if (!Number.isSafeInteger(rawExp)) return null;
+  const exp = rawExp - frac.length;
+  if (!Number.isSafeInteger(exp)) return null;
+  const digits = (m[2]! + frac).replace(/^0+/, '');
+  if (!digits) return { mantissa: 0n, exp: 0, digits: 1 };
+  return makeDecimal(sign === '-' ? -BigInt(digits) : BigInt(digits), exp);
+}
+
+function absDecimal(d: ExactDecimal): ExactDecimal {
+  return d.mantissa < 0n ? { mantissa: -d.mantissa, exp: d.exp, digits: d.digits } : d;
+}
+
+function cmpAbsDecimal(a: ExactDecimal, b: ExactDecimal): number {
+  if (a.mantissa === 0n && b.mantissa === 0n) return 0;
+  if (a.mantissa === 0n) return -1;
+  if (b.mantissa === 0n) return 1;
+  const magA = a.digits + a.exp;
+  const magB = b.digits + b.exp;
+  if (magA !== magB) return magA < magB ? -1 : 1;
+  const minExp = Math.min(a.exp, b.exp);
+  const absA = a.mantissa < 0n ? -a.mantissa : a.mantissa;
+  const absB = b.mantissa < 0n ? -b.mantissa : b.mantissa;
+  const sa = absA * (10n ** BigInt(a.exp - minExp));
+  const sb = absB * (10n ** BigInt(b.exp - minExp));
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+function numbersWithin(refLexeme: string, portLexeme: string, tol: ParityTolerance): boolean {
+  const a = parseExactDecimal(refLexeme);
+  const b = parseExactDecimal(portLexeme);
+  if (!a || !b) return false;
+  if (a.mantissa === b.mantissa && a.exp === b.exp) return true;
+  const absTol = tol.abs !== undefined ? parseExactDecimal(String(tol.abs)) : null;
+  const relTol = tol.rel !== undefined ? parseExactDecimal(String(tol.rel)) : null;
+  const maxShift = Math.max(10_000, refLexeme.length + portLexeme.length + 100);
+  if (a.mantissa !== 0n && b.mantissa !== 0n && Math.abs(a.exp - b.exp) > maxShift) {
+    const hi = cmpAbsDecimal(a, b) >= 0 ? a : b;
+    const hiAbs = absDecimal(hi);
+    const sameSign = (a.mantissa < 0n) === (b.mantissa < 0n);
+    if (absTol) {
+      const cmp = cmpAbsDecimal(hiAbs, absTol);
+      if (cmp < 0 || (cmp === 0 && sameSign)) return true;
+    }
+    if (relTol) {
+      const one: ExactDecimal = { mantissa: 1n, exp: 0, digits: 1 };
+      const cmp = cmpAbsDecimal(relTol, one);
+      if (cmp > 0 || (cmp === 0 && sameSign)) return true;
+    }
+    return false;
+  }
+  const minExp = a.mantissa === 0n ? b.exp : b.mantissa === 0n ? a.exp : Math.min(a.exp, b.exp);
+  const av = a.mantissa === 0n ? 0n : a.mantissa * (10n ** BigInt(a.exp - minExp));
+  const bv = b.mantissa === 0n ? 0n : b.mantissa * (10n ** BigInt(b.exp - minExp));
+  const diff = makeDecimal(av >= bv ? av - bv : bv - av, minExp);
+  if (!diff) return false;
+  if (absTol && cmpAbsDecimal(diff, absTol) <= 0) return true;
+  if (!relTol) return false;
+  const scale = cmpAbsDecimal(a, b) >= 0 ? absDecimal(a) : absDecimal(b);
+  const limit = makeDecimal(relTol.mantissa * scale.mantissa, relTol.exp + scale.exp);
+  return limit !== null && cmpAbsDecimal(diff, limit) <= 0;
 }
 
 /**
@@ -285,7 +366,7 @@ export function compareJsonLexical(
     const b = port[i]!;
     if (a.kind === b.kind && a.lexeme === b.lexeme) continue;
     if (a.kind === 'number' && b.kind === 'number' && a.path === b.path) {
-      const tol = matchTolerance(a.path, tolerances);
+      const tol = matchTolerance(a.segments, tolerances);
       if (tol && numbersWithin(a.lexeme, b.lexeme, tol)) {
         applied.add(tol.name);
         continue;

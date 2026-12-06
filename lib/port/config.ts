@@ -8,6 +8,7 @@ import {
   readRegularFileBounded,
 } from '../safe-report-root';
 import { resolveRefWithOriginFallback } from './detect';
+import { validateTolerances } from './parity-json';
 import {
   isAncestor,
   hasPromisorRemote,
@@ -345,9 +346,18 @@ function validateOptionalSections(obj: Record<string, unknown>, out: PortConfig,
       parsed.line_endings = pa.line_endings;
     }
     if (pa.expiry_warn_days !== undefined) parsed.expiry_warn_days = asPosInt(pa.expiry_warn_days, '/parity/expiry_warn_days', source);
-    if (pa.refusal_pattern !== undefined) parsed.refusal_pattern = asNonEmptyString(pa.refusal_pattern, '/parity/refusal_pattern', source);
+    if (pa.refusal_pattern !== undefined) {
+      const pattern = asNonEmptyString(pa.refusal_pattern, '/parity/refusal_pattern', source);
+      try {
+        new RegExp(pattern);
+      } catch (err) {
+        cfgInvalid('/parity/refusal_pattern', `is not a valid regular expression: ${(err as Error).message}`, source);
+      }
+      parsed.refusal_pattern = pattern;
+    }
     if (pa.tolerances !== undefined) {
       if (!Array.isArray(pa.tolerances)) cfgInvalid('/parity/tolerances', 'must be an array', source);
+      validateTolerances(pa.tolerances, source);
       parsed.tolerances = pa.tolerances;
     }
     out.parity = parsed;
@@ -565,14 +575,29 @@ function checkBootstrapMemberMap(opts: LoadPortConfigOpts, config: PortConfig, b
   loadMemberMapExternal(opts.repoRoot, config.member_map_file, fromHead ? 'base' : 'worktree', fromHead ? revParse(opts.repoRoot, opts.head!) : baseSha, bootSource);
 }
 
-/** A pull request that edits the config is judged by the base config; its own copy is still parsed so a broken one cannot land. */
-function validateHeadConfigAsData(opts: LoadPortConfigOpts, baseText: string, warnings: string[]): void {
+/** A pull request that edits the config (or member_map_file) is judged by base; its own copy is still validated as data so a broken one cannot land. */
+function validateHeadConfigAsData(opts: LoadPortConfigOpts, baseConfig: PortConfig, baseText: string, baseSha: string, warnings: string[]): void {
   if (!opts.head) return;
   const headSha = revParseOptional(opts.repoRoot, opts.head);
-  const headBlob = headSha ? readBaseBlob(opts.repoRoot, headSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES) : { found: false as const };
-  if (!headBlob.found || headBlob.content === baseText) return;
-  parseAndValidateConfig(headBlob.content, `head@${headSha!.slice(0, 12)}`);
-  warnings.push(`the candidate commit changes ${DEFAULT_CONFIG_REL_PATH}; it was validated as data only and takes effect after it lands on the base branch`);
+  if (!headSha) return;
+  const headSource = `head@${headSha.slice(0, 12)}`;
+  const headBlob = readBaseBlob(opts.repoRoot, headSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES);
+  if (headBlob.found && headBlob.content !== baseText) {
+    const headConfig = parseAndValidateConfig(headBlob.content, headSource);
+    if (headConfig.member_map_file) {
+      loadMemberMapExternal(opts.repoRoot, headConfig.member_map_file, 'base', headSha, headSource);
+    }
+    warnings.push(`the candidate commit changes ${DEFAULT_CONFIG_REL_PATH}; it was validated as data only and takes effect after it lands on the base branch`);
+    return;
+  }
+  if (baseConfig.member_map_file) {
+    const baseMap = readBaseBlob(opts.repoRoot, baseSha, baseConfig.member_map_file, MAX_MEMBER_MAP_BYTES);
+    const headMap = readBaseBlob(opts.repoRoot, headSha, baseConfig.member_map_file, MAX_MEMBER_MAP_BYTES);
+    if (!headMap.found || !baseMap.found || headMap.content !== baseMap.content) {
+      loadMemberMapExternal(opts.repoRoot, baseConfig.member_map_file, 'base', headSha, headSource);
+      warnings.push(`the candidate commit changes ${baseConfig.member_map_file}; it was validated as data only and takes effect after it lands on the base branch`);
+    }
+  }
 }
 
 export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
@@ -689,7 +714,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   }
 
   const config = parseAndValidateConfig(rawText, configSource);
-  if (effectiveTrust === 'base') validateHeadConfigAsData(opts, rawText, warnings);
+  if (effectiveTrust === 'base') validateHeadConfigAsData(opts, config, rawText, baseSha, warnings);
   if (opts.base) verifyBaseConsistency(opts.repoRoot, opts.base, config.base_branch, Boolean(opts.overrideBase));
   let memberMap: MemberMapEntry[] = [];
   let memberMapRaw: string | null = null;

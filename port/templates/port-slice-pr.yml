@@ -1,8 +1,8 @@
 # Copy to .github/workflows/port-slice-pr.yml
-# Trusted half of the /port slice gate. It runs on pull_request_target with read-only
-# permissions and no secrets, checks out the BASE branch only, and reads the pull request
-# as data: slice size, strict-path rules, and config come from the base-owned
-# .gstack/port.json. It never executes pull request code.
+# Trusted half of the /port slice gate. It runs on pull_request_target and merge_group with
+# read-only permissions and no secrets, checks out the BASE commit only, and reads the
+# candidate commit as data: slice size, strict-path rules, and config come from the
+# base-owned .gstack/port.json. It never executes pull request code.
 # The candidate half lives in port-slice-pr-candidate.yml. They are two workflow files on
 # purpose: a job skipped by an event filter still reports success, so twin jobs in one file
 # could satisfy a required check without running.
@@ -14,12 +14,13 @@ on:
     # Replace 'main' with your .gstack/port.json base_branch.
     branches: [main]
     types: [opened, synchronize, reopened]
+  merge_group:
 
 permissions:
   contents: read
 
 concurrency:
-  group: port-slice-size-${{ github.event.pull_request.number }}
+  group: port-slice-size-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -30,22 +31,28 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Checkout base branch only (never execute PR code here)
+      - name: Checkout base commit only (never execute PR code here)
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.base_ref }}
+          ref: ${{ github.event_name == 'pull_request_target' && github.base_ref || github.event.merge_group.base_sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Fetch PR head commit as data only
+      - name: Fetch candidate commit as data only
         env:
           GH_FETCH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BASE_REF: ${{ github.base_ref }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
-          export GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
-          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-${PR_NUMBER}"
-          git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "${QUEUE_HEAD}"
+          else
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-${PR_NUMBER}"
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+          fi
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -59,11 +66,18 @@ jobs:
 
       - name: Run static check-slice (zero repo commands)
         env:
+          EVENT_NAME: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            set -- --base "${QUEUE_BASE}" --override-base --head "${QUEUE_HEAD}"
+          else
+            set -- --base "origin/${PR_BASE_REF}" --head "${PR_HEAD_SHA}"
+          fi
           "$RUNNER_TEMP/gstack/bin/gstack-port" check-slice \
             --ci \
-            --base "origin/${PR_BASE_REF}" \
-            --head "${PR_HEAD_SHA}" \
+            "$@" \
             --public-safe

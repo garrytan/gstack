@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSync } from '../fs-atomic';
@@ -28,6 +29,7 @@ import { attachTestsToPlannedSlices, type FloatingTestMeta } from './test-attach
 import { enforceTestImportOrder } from './test-order';
 import {
   PortError,
+  type CommandSpec,
   type GitDiffEntry,
   type LineCountMode,
   type LoadedPortConfig,
@@ -561,15 +563,54 @@ function writePlanFile(writePath: string, result: PlanResult, opts: { publicSafe
   return safeTarget;
 }
 
-function loadResumeSlices(resumePath: string, expect: { mergeBase: string; trunkSha: string; cap: number }): SliceSpec[] {
+function canonicalCommandSpec(spec: CommandSpec | undefined): Record<string, unknown> | null {
+  if (!spec) return null;
+  const env = spec.env
+    ? Object.fromEntries(Object.entries(spec.env).sort(([a], [b]) => a.localeCompare(b)))
+    : null;
+  return { argv: spec.argv, cwd: spec.cwd ?? null, env, bun_config: spec.bun_config ?? null };
+}
+
+export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineCountMode): string {
+  const cmds = loaded.config.commands;
+  const payload = {
+    trust: loaded.trust,
+    line_count_mode: lineMode,
+    verify_scope: cmds?.verify_scope ?? 'all',
+    env_passthrough: [...(cmds?.env_passthrough ?? [])].sort(),
+    setup_cmd: canonicalCommandSpec(cmds?.setup_cmd),
+    verify_cmd: canonicalCommandSpec(cmds?.verify_cmd),
+    smoke_cmd: canonicalCommandSpec(cmds?.smoke_cmd),
+    paths: {
+      port_paths: loaded.config.paths.port_paths,
+      port_named_globs: loaded.config.paths.port_named_globs ?? [],
+      shared_paths: loaded.config.paths.shared_paths ?? [],
+      test_globs: loaded.config.paths.test_globs ?? [],
+      fixture_globs: loaded.config.paths.fixture_globs ?? [],
+      lockfile_globs: loaded.config.paths.lockfile_globs ?? [],
+      strict_globs: loaded.config.paths.strict_globs ?? [],
+      binary_source_allow_globs: loaded.config.paths.binary_source_allow_globs ?? [],
+    },
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function loadResumeSlices(
+  resumePath: string,
+  expect: { mergeBase: string; trunkSha: string; cap: number; lineMode: LineCountMode; verifyConfigSha: string },
+): SliceSpec[] {
   let parsed: PlanResult;
   try {
     parsed = JSON.parse(fs.readFileSync(path.resolve(resumePath), 'utf8')) as PlanResult;
   } catch (err) {
     throw new PortError('PORT_USAGE', '--verify-resume could not read ' + resumePath + ': ' + (err as Error).message);
   }
-  if (!parsed || !Array.isArray(parsed.slices) || parsed.merge_base !== expect.mergeBase || parsed.trunk_sha !== expect.trunkSha || parsed.cap_source_lines !== expect.cap) {
-    throw new PortError('PORT_USAGE', '--verify-resume plan was made for a different merge base, trunk commit, or cap; run plan --verify without it');
+  if (!parsed || !Array.isArray(parsed.slices) || parsed.merge_base !== expect.mergeBase || parsed.trunk_sha !== expect.trunkSha || parsed.cap_source_lines !== expect.cap || parsed.line_count_mode !== expect.lineMode) {
+    throw new PortError('PORT_USAGE', '--verify-resume plan was made for a different merge base, trunk commit, cap, or line-count mode; run plan --verify without it');
+  }
+  const claimsVerified = parsed.slices.some((s) => s.verification === 'verified' || Boolean(s.verified_tree));
+  if ((claimsVerified || parsed.verify !== undefined) && parsed.verify?.config_sha !== expect.verifyConfigSha) {
+    throw new PortError('PORT_USAGE', '--verify-resume plan was made with a different verification config (verify_cmd, smoke_cmd, setup_cmd, or scope); run plan --verify without it');
   }
   return parsed.slices;
 }
@@ -678,7 +719,15 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   const checkpoint = (p: PlanResult): void => {
     if (opts.writePath) p.written_path = writePlanFile(opts.writePath, p, { publicSafe: opts.publicSafe, repoRoot });
   };
-  if (staticOk && opts.resumePlanPath) result.slices = loadResumeSlices(opts.resumePlanPath, { mergeBase, trunkSha, cap });
+  if (staticOk && opts.resumePlanPath) {
+    result.slices = loadResumeSlices(opts.resumePlanPath, {
+      mergeBase,
+      trunkSha,
+      cap,
+      lineMode,
+      verifyConfigSha: computeVerifyConfigSha(loaded, lineMode),
+    });
+  }
   if (staticOk && opts.postProcess) {
     try {
       result = await opts.postProcess(result, { repoRoot, loaded, mergeBase, trunkSha, diffEntries, cutMode }, checkpoint);

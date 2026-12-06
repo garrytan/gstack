@@ -7,7 +7,7 @@ import {
 import { runAudit } from './audit';
 import { runCheckSlice } from './check-slice';
 import { resolveMaxOutputBytes } from './exec';
-import { runGaps } from './gaps';
+import { runGaps, type ScopedLabelApproval } from './gaps';
 import { runParity } from './parity';
 import { postProcessPlan } from './verify';
 import { resolveRepoRoot } from './git';
@@ -88,6 +88,7 @@ interface ParsedArgs {
   fromFile?: string;
   initBaseline: boolean;
   labels: string[];
+  approvedLabels: ScopedLabelApproval[];
   help: boolean;
   version: boolean;
 }
@@ -104,7 +105,7 @@ Commands:
   sync [--base <ref>] [--trunk <ref>] [--dry-run] [--allow-repo-commands] [--push] [--materialize-conflicts]
   audit [--head <ref>] [--allow-repo-commands] [--mutants-file <path>] [--mutant <id>] [--list] [--order forward|reverse] [--resume [<id>]] [--cleanup]
   parity [--today <YYYY-MM-DD>] --allow-repo-commands
-  gaps [--base <ref>] [--head <ref>] [--label <name>] [--from-file <rows>] [--init-baseline] --allow-repo-commands
+  gaps [--base <ref>] [--head <ref>] [--label <name>] [--approved-label <name>=<from>..<to>] [--from-file <rows>] [--init-baseline] --allow-repo-commands
 
 Global options:
   --root <dir>             Target git repository root (default: cwd)
@@ -148,6 +149,7 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
     verify: false,
     initBaseline: false,
     labels: [],
+    approvedLabels: [],
     help: false,
     version: false,
   };
@@ -209,6 +211,20 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
       case '--from-file': out.fromFile = next(); break;
       case '--init-baseline': out.initBaseline = true; break;
       case '--label': out.labels.push(...next().split(',').map((s) => s.trim()).filter(Boolean)); break;
+      case '--approved-label': {
+        const raw = next();
+        const eq = raw.lastIndexOf('=');
+        const label = eq > 0 ? raw.slice(0, eq).trim() : '';
+        const range = eq > 0 ? raw.slice(eq + 1) : '';
+        const dots = range.indexOf('..');
+        const fromRef = dots > 0 ? range.slice(0, dots).trim() : '';
+        const toRef = dots > 0 ? range.slice(dots + 2).trim() : '';
+        if (!label || !fromRef || !toRef || toRef.includes('..')) {
+          throw new PortError('PORT_USAGE', '--approved-label must be <label>=<from-ref>..<to-ref>');
+        }
+        out.approvedLabels.push({ label, fromRef, toRef });
+        break;
+      }
       case '--detect': out.detect = true; break;
       case '--force': out.force = true; break;
       case '--port-path': out.portPaths.push(next()); break;
@@ -444,7 +460,7 @@ async function dispatchLoadedCommand(
   if (command === 'gaps') {
     const res = await runGaps({
       repoRoot, loaded, headRef: args.head, fromFile: args.fromFile, initBaseline: args.initBaseline, labels: args.labels,
-      allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
+      approvedLabels: args.approvedLabels, allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
     });
     return emitSuccess({
       args, command, status: res.baseline_state === 'initialized' ? 'initialized' : 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),

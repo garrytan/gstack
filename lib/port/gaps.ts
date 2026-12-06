@@ -14,7 +14,7 @@ import {
 import { expandSpecEnv } from './cmd-vars';
 import { aggregateGapRows, diffGapRows, parseGapRows } from './gap-rows';
 import { assertFullHistory, createPrivateWorktree, readBaseBlob, revParse, runGit } from './git';
-import { PortError, type GapRow, type LoadedPortConfig, type PortGapsConfig } from './types';
+import { PortError, type CommandSpec, type GapRow, type LoadedPortConfig, type PortGapsConfig } from './types';
 
 const MAX_BASELINE_BYTES = 4 * 1024 * 1024;
 const MIN_REASON_CHARS = 30;
@@ -51,6 +51,12 @@ export interface GapsResult {
   warnings: string[];
 }
 
+export interface ScopedLabelApproval {
+  label: string;
+  fromRef: string;
+  toRef: string;
+}
+
 export interface RunGapsOpts {
   repoRoot: string;
   loaded: LoadedPortConfig;
@@ -58,6 +64,7 @@ export interface RunGapsOpts {
   fromFile?: string;
   initBaseline?: boolean;
   labels?: readonly string[];
+  approvedLabels?: readonly ScopedLabelApproval[];
   allowRepoCommands?: boolean;
   maxOutputBytesOverride?: number;
 }
@@ -72,6 +79,36 @@ function identity(row: Pick<GapRow, 'path' | 'symbol' | 'member' | 'callee' | 's
   return [row.path, row.symbol, row.member, row.callee, row.site_id ?? ''].join('\0');
 }
 
+const GAP_TARGET_BINDING_RE = /\{(?:target|head|trunk)\}/;
+
+function gapCmdBindsTarget(spec: CommandSpec): boolean {
+  return (
+    spec.argv.some((arg) => GAP_TARGET_BINDING_RE.test(arg)) ||
+    Object.values(spec.env ?? {}).some((val) => GAP_TARGET_BINDING_RE.test(val))
+  );
+}
+
+interface BaselineGroup {
+  row: GapRow;
+  entries: GapRow[];
+}
+
+function assertNoConflictingBaselineIdentities(rows: readonly GapRow[]): void {
+  const seen = new Map<string, GapRow['status']>();
+  for (const raw of rows) {
+    const row = canon(raw);
+    const key = identity(row);
+    const prev = seen.get(key);
+    if (prev !== undefined && prev !== row.status) {
+      throw new PortError(
+        'PORT_CONFIG_INVALID',
+        `gaps.baseline_file has conflicting duplicate identity "${row.path}" (${row.symbol || '-'} ${row.callee || '-'}): statuses "${prev}" and "${row.status}"`,
+      );
+    }
+    seen.set(key, row.status);
+  }
+}
+
 function aggregateByIdentity(rows: readonly GapRow[]): Map<string, GapRow> {
   const map = new Map<string, GapRow>();
   for (const raw of rows) {
@@ -82,6 +119,24 @@ function aggregateByIdentity(rows: readonly GapRow[]): Map<string, GapRow> {
     else {
       prev.count += row.count;
       if (!prev.cite && row.cite) prev.cite = row.cite;
+    }
+  }
+  return map;
+}
+
+function aggregateBaseline(rows: readonly GapRow[]): Map<string, BaselineGroup> {
+  assertNoConflictingBaselineIdentities(rows);
+  const map = new Map<string, BaselineGroup>();
+  for (const raw of rows) {
+    const row = canon(raw);
+    const key = identity(row);
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, { row: { ...row }, entries: [row] });
+    } else {
+      prev.row.count += row.count;
+      if (!prev.row.cite && row.cite) prev.row.cite = row.cite;
+      prev.entries.push(row);
     }
   }
   return map;
@@ -117,7 +172,11 @@ function baselineHeader(lines: readonly string[]): { header: string[]; skipFirst
 export function parseBaselineRows(text: string): GapRow[] {
   const lines = text.split(/\r?\n/);
   const firstData = lines.find((l) => l.trim() && !l.trim().startsWith('#'))?.trim() ?? '';
-  if (firstData.startsWith('{') || firstData.startsWith('[')) return parseGapRows(text).map(canon);
+  if (firstData.startsWith('{') || firstData.startsWith('[')) {
+    const jsonRows = parseGapRows(text).map(canon);
+    assertNoConflictingBaselineIdentities(jsonRows);
+    return jsonRows;
+  }
   const hdr = baselineHeader(lines);
   if (!hdr) {
     if (!firstData) return [];
@@ -154,6 +213,7 @@ export function parseBaselineRows(text: string): GapRow[] {
       reason: by.reason || undefined,
     }));
   });
+  assertNoConflictingBaselineIdentities(rows);
   return rows;
 }
 
@@ -185,17 +245,93 @@ function citeResolves(repoRoot: string, headSha: string, row: GapRow): boolean |
   return Number(m[2]) >= 1 && Number(m[2]) <= blob.stdout.split('\n').length;
 }
 
-function judgeNewRow(
-  row: GapRow,
-  cfg: { policy: AcceptPolicy; label: string | undefined; labels: readonly string[]; repoRoot: string; headSha: string },
-): { accepted_by: string } | { refused: string } {
-  if (cfg.policy === 'never') return { refused: 'policy "never": this baseline may only shrink for ' + row.status + ' rows' };
+interface ScopedAllowance {
+  countBudget: number;
+  allowsStatus: boolean;
+}
+
+function buildScopedAllowances(
+  repoRoot: string,
+  baselineFile: string,
+  approvedLabels: readonly ScopedLabelApproval[],
+): Map<string, ScopedAllowance> {
+  const map = new Map<string, ScopedAllowance>();
+  const seenRanges = new Set<string>();
+  for (const item of approvedLabels) {
+    const fromSha = revParse(repoRoot, item.fromRef);
+    const toSha = revParse(repoRoot, item.toRef);
+    const rangeKey = [item.label, fromSha, toSha].join('\0');
+    if (seenRanges.has(rangeKey)) continue;
+    seenRanges.add(rangeKey);
+    const toBlob = readBaseBlob(repoRoot, toSha, baselineFile, MAX_BASELINE_BYTES);
+    if (!toBlob.found) continue;
+    const fromBlob = readBaseBlob(repoRoot, fromSha, baselineFile, MAX_BASELINE_BYTES);
+    const toMap = aggregateBaseline(parseBaselineRows(toBlob.content));
+    const fromMap = fromBlob.found ? aggregateBaseline(parseBaselineRows(fromBlob.content)) : new Map<string, BaselineGroup>();
+    for (const [key, toGroup] of toMap) {
+      const fromGroup = fromMap.get(key);
+      const delta = Math.max(0, toGroup.row.count - (fromGroup?.row.count ?? 0));
+      const statusChanged = !fromGroup || fromGroup.row.status !== toGroup.row.status;
+      if (delta === 0 && !statusChanged) continue;
+      const allowKey = [item.label, key, toGroup.row.status].join('\0');
+      const cur = map.get(allowKey) ?? { countBudget: 0, allowsStatus: false };
+      cur.countBudget += delta;
+      if (statusChanged) cur.allowsStatus = true;
+      map.set(allowKey, cur);
+    }
+  }
+  return map;
+}
+
+function unmatchedEntries(headEntries: readonly GapRow[], baseEntries: readonly GapRow[]): GapRow[] {
+  const sig = (r: GapRow) => [r.count, r.status, r.reason ?? '', r.cite ?? ''].join('\0');
+  const pool = new Map<string, number>();
+  for (const b of baseEntries) {
+    const k = sig(b);
+    pool.set(k, (pool.get(k) ?? 0) + 1);
+  }
+  const delta: GapRow[] = [];
+  for (const h of headEntries) {
+    const k = sig(h);
+    const left = pool.get(k) ?? 0;
+    if (left > 0) pool.set(k, left - 1);
+    else delta.push(h);
+  }
+  return delta.length > 0 ? delta : [...headEntries];
+}
+
+function judgeBaselineChange(cfg: {
+  key: string;
+  row: GapRow;
+  entries: readonly GapRow[];
+  requiredDelta: number;
+  needsStatusApproval: boolean;
+  policy: AcceptPolicy;
+  label: string | undefined;
+  labels: readonly string[];
+  scopedAllowances: ReadonlyMap<string, ScopedAllowance>;
+  repoRoot: string;
+  headSha: string;
+}): { accepted_by: string } | { refused: string } {
+  if (cfg.policy === 'never') return { refused: 'policy "never": this baseline may only shrink for ' + cfg.row.status + ' rows' };
   if (cfg.policy === 'label') {
     if (cfg.label && cfg.labels.includes(cfg.label)) return { accepted_by: 'label:' + cfg.label };
-    return { refused: 'needs the "' + (cfg.label ?? 'gaps.accept_label') + '" label passed with --label' };
+    if (cfg.label) {
+      const allowance = cfg.scopedAllowances.get([cfg.label, cfg.key, cfg.row.status].join('\0'));
+      if (allowance && allowance.countBudget >= cfg.requiredDelta && (!cfg.needsStatusApproval || allowance.allowsStatus)) {
+        return { accepted_by: 'label:' + cfg.label };
+      }
+    }
+    return { refused: 'needs the "' + (cfg.label ?? 'gaps.accept_label') + '" label passed with --label or --approved-label' };
   }
-  if ((row.reason ?? '').trim().length < MIN_REASON_CHARS) return { refused: 'needs a reason of at least ' + MIN_REASON_CHARS + ' characters' };
-  if (citeResolves(cfg.repoRoot, cfg.headSha, row) === false) return { refused: 'its cited file:line does not exist at the head commit' };
+  for (const entry of cfg.entries) {
+    if ((entry.reason ?? '').trim().length < MIN_REASON_CHARS) {
+      return { refused: 'needs a reason of at least ' + MIN_REASON_CHARS + ' characters' };
+    }
+    if (citeResolves(cfg.repoRoot, cfg.headSha, entry) === false) {
+      return { refused: 'its cited file:line does not exist at the head commit' };
+    }
+  }
   return { accepted_by: 'codeowners' };
 }
 
@@ -302,40 +438,56 @@ function compareBaselines(ctx: {
   loaded: LoadedPortConfig;
   headSha: string;
   labels: readonly string[];
+  scopedAllowances: ReadonlyMap<string, ScopedAllowance>;
   detected: ReadonlyMap<string, GapRow>;
   headBaseline: readonly GapRow[];
   baseBaseline: readonly GapRow[] | null;
   result: GapsResult;
 }): void {
   const { detected, result } = ctx;
-  const head = aggregateByIdentity(ctx.headBaseline);
+  const head = aggregateBaseline(ctx.headBaseline);
   for (const [key, row] of detected) {
-    const covered = head.get(key);
+    const covered = head.get(key)?.row;
     if (!covered) result.regressions.push(finding('uncovered', row, 0, row.count, 'call is not in the baseline: replace it or add a reviewed row'));
     else if (row.count > covered.count) result.regressions.push(finding('count_raised', row, covered.count, row.count, 'more calls than the baseline row allows'));
   }
-  for (const [key, row] of head) {
+  for (const [key, group] of head) {
+    const row = group.row;
     const seen = detected.get(key)?.count ?? 0;
     if (seen < row.count) result.stale.push(finding('stale', row, row.count, seen, 'baseline allows more calls than exist: lower or delete the row'));
   }
   const gapsCfg = ctx.loaded.config.gaps ?? {};
   if (!ctx.baseBaseline) {
     result.baseline_state = 'adopted';
-    for (const row of head.values()) result.accepted.push({ path: scrub(row.path), symbol: scrub(row.symbol), callee: scrub(row.callee), status: row.status, accepted_by: 'baseline-adoption' });
+    for (const { row } of head.values()) result.accepted.push({ path: scrub(row.path), symbol: scrub(row.symbol), callee: scrub(row.callee), status: row.status, accepted_by: 'baseline-adoption' });
     return;
   }
   result.baseline_state = 'compared';
-  const base = aggregateByIdentity(ctx.baseBaseline);
-  for (const [key, row] of head) {
-    const prev = base.get(key);
-    const worse = prev && prev.status === 'safe' && row.status !== 'safe';
-    if (prev && row.count <= prev.count && !worse) continue;
+  const base = aggregateBaseline(ctx.baseBaseline);
+  for (const [key, headGroup] of head) {
+    const row = headGroup.row;
+    const prevGroup = base.get(key);
+    const prev = prevGroup?.row;
+    const statusChanged = Boolean(prev && prev.status !== row.status);
+    if (prev && row.count <= prev.count && !statusChanged) continue;
     const policy: AcceptPolicy = row.status === 'safe' ? gapsCfg.accept_new_rows ?? 'codeowners' : gapsCfg.accept_known_gap_rows ?? 'never';
-    const verdict = judgeNewRow(row, { policy, label: gapsCfg.accept_label, labels: ctx.labels, repoRoot: ctx.repoRoot, headSha: ctx.headSha });
+    const verdict = judgeBaselineChange({
+      key,
+      row,
+      entries: unmatchedEntries(headGroup.entries, prevGroup?.entries ?? []),
+      requiredDelta: Math.max(0, row.count - (prev?.count ?? 0)),
+      needsStatusApproval: !prev || statusChanged,
+      policy,
+      label: gapsCfg.accept_label,
+      labels: ctx.labels,
+      scopedAllowances: ctx.scopedAllowances,
+      repoRoot: ctx.repoRoot,
+      headSha: ctx.headSha,
+    });
     if ('accepted_by' in verdict) {
       result.accepted.push({ path: scrub(row.path), symbol: scrub(row.symbol), callee: scrub(row.callee), status: row.status, accepted_by: verdict.accepted_by });
     } else {
-      const what = !prev ? 'new ' + row.status + ' row' : worse ? 'row changed from safe to ' + row.status : 'count raised';
+      const what = !prev ? 'new ' + row.status + ' row' : statusChanged ? 'row changed from ' + prev.status + ' to ' + row.status : 'count raised';
       result.weakened.push(finding('weakened', row, prev?.count ?? 0, row.count, what + ': ' + verdict.refused));
     }
   }
@@ -344,7 +496,15 @@ function compareBaselines(ctx: {
 export async function runGaps(opts: RunGapsOpts): Promise<GapsResult> {
   const { repoRoot, loaded } = opts;
   const baselineFile = loaded.config.gaps?.baseline_file ?? null;
-  if (!opts.fromFile && !loaded.config.commands?.gap_cmd) throw new PortError('PORT_CONFIG_INVALID', 'gaps needs commands.gap_cmd in .gstack/port.json (or --from-file <rows> for a local look)');
+  if (!opts.fromFile) {
+    if (!loaded.config.commands?.gap_cmd) throw new PortError('PORT_CONFIG_INVALID', 'gaps needs commands.gap_cmd in .gstack/port.json (or --from-file <rows> for a local look)');
+    if (!gapCmdBindsTarget(loaded.config.commands.gap_cmd)) {
+      throw new PortError(
+        'PORT_CONFIG_INVALID',
+        'commands.gap_cmd must reference {target}, {head}, or {trunk} in argv or env: gaps runs the scanner from one trusted checkout against both base and head, so a cwd-only scanner would scan the same tree twice',
+      );
+    }
+  }
   if (baselineFile && (path.isAbsolute(baselineFile) || baselineFile.split(/[\\/]/).includes('..'))) {
     throw new PortError('PORT_UNSAFE_PATH', 'gaps.baseline_file "' + baselineFile + '" escapes repository root');
   }
@@ -390,8 +550,11 @@ export async function runGaps(opts: RunGapsOpts): Promise<GapsResult> {
     const headBaseline = parseBaselineRows(headBlob.content);
     result.baseline_safe_rows = headBaseline.filter((r) => r.status === 'safe').length;
     result.baseline_known_gap_rows = headBaseline.length - result.baseline_safe_rows;
+    const scopedAllowances = opts.approvedLabels?.length
+      ? buildScopedAllowances(repoRoot, baselineFile, opts.approvedLabels)
+      : new Map<string, ScopedAllowance>();
     compareBaselines({
-      repoRoot, loaded, headSha, labels: opts.labels ?? [], detected, headBaseline,
+      repoRoot, loaded, headSha, labels: opts.labels ?? [], scopedAllowances, detected, headBaseline,
       baseBaseline: baseBlob.found ? parseBaselineRows(baseBlob.content) : null, result,
     });
   } else if (baseRows) {

@@ -301,6 +301,12 @@ describe('port CLI hardening', () => {
     expect(e2eRes.status).toBe(2);
     expect(JSON.parse(e2eRes.stdout).error.code).toBe('PORT_UNSAFE_PATH');
     expect(fs.readFileSync(victim, 'utf8')).toBe('OUTSIDE_ORIGINAL\n');
+
+    // Never pass O_TRUNC to openSync before fstatSync verifies st.nlink === 1; use fd-based futimesSync
+    const hardAuditSrc = fs.readFileSync(path.join(ROOT, 'lib/port/hard-audit.ts'), 'utf8');
+    expect(hardAuditSrc).not.toContain('O_TRUNC');
+    expect(hardAuditSrc).toContain('ftruncateSync');
+    expect(hardAuditSrc).toContain('futimesSync');
   }, 30_000);
 
   test('6, 7, 8, 9, 10: audit incomplete classifications, missing parity preflight, resume order, setup persistence, and filename redaction', () => {

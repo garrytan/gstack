@@ -4,7 +4,7 @@ import * as path from 'path';
 import { expandSpecEnv } from './cmd-vars';
 import { assertAdapterSucceeded, clipRedactedTail, registerCleanupHook, runAdapterCommand, type AdapterRunResult } from './exec';
 import { countBlobLines, createPrivateWorktree, matchesAnyGlob, runGit } from './git';
-import { classifyDiffEntry, DEFAULT_LOCKFILE_GLOBS, isCountedSourcePath } from './plan';
+import { classifyDiffEntry, computeVerifyConfigSha, DEFAULT_LOCKFILE_GLOBS, isCountedSourcePath } from './plan';
 import {
   PortError,
   type CommandSpec,
@@ -194,11 +194,37 @@ async function runStage(ctx: Ctx, name: string, spec: CommandSpec, label: string
   return res;
 }
 
-function failsInScope(ctx: Ctx, output: string): boolean {
+const RUNTIME_CRASH_RE =
+  /(?:^\s+at\s+(?:.*\()?[^()\n]+:\d+(?::\d+)?\)?\s*$|^Traceback \(most recent call last\):|^thread '[^']*' panicked at|^panic:|\bFATAL ERROR:|\bJavaScript heap out of memory\b|\b(?:SyntaxError|ReferenceError|TypeError|RangeError|URIError|UnhandledPromiseRejection):)/m;
+
+function compilerErrorPaths(output: string, worktreeDir: string, known: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  const text = output.split(worktreeDir + '/').join('');
+  const hasRustError = /^error(?:\[E\d+\])?:/m.test(text);
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.length > 2000 ? rawLine.slice(0, 2000) : rawLine;
+    const m =
+      /^\s*([^\s:()]+)\(\d+,\d+\):\s*error\b/i.exec(line) ??
+      /^\s*([^\s:()]+):\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/i.exec(line) ??
+      (hasRustError ? /^\s*-->\s*([^\s:()]+):\d+(?::\d+)?/.exec(line) : null);
+    if (!m) continue;
+    const clean = m[1]!.replace(/^\.\//, '');
+    if (clean.startsWith('node_modules/') || clean.includes('/node_modules/') || clean.split('/').includes('..')) continue;
+    if (!known.has(clean) && !(clean.includes('/') && fs.existsSync(path.join(worktreeDir, clean)))) continue;
+    out.add(clean);
+  }
+  return out;
+}
+
+function failsInScope(ctx: Ctx, res: AdapterRunResult, output: string): boolean {
   if ((ctx.post.loaded.config.commands?.verify_scope ?? 'all') === 'all') return true;
-  const diag = parseDiagnosticPaths(output, ctx.wt, ctx.known);
-  if (diag.size === 0) return true;
-  return [...diag.keys()].some((p) => isCountedSourcePath(p, ctx.post.loaded.config.paths));
+  if (res.signalCode !== null || res.exitCode === null || res.exitCode >= 128) return true;
+  if (RUNTIME_CRASH_RE.test(output)) return true;
+  const anyDiag = parseDiagnosticPaths(output, ctx.wt, ctx.known);
+  if ([...anyDiag.keys()].some((p) => isCountedSourcePath(p, ctx.post.loaded.config.paths))) return true;
+  const errPaths = compilerErrorPaths(output, ctx.wt, ctx.known);
+  if (errPaths.size === 0) return true;
+  return [...errPaths].some((p) => isCountedSourcePath(p, ctx.post.loaded.config.paths));
 }
 
 async function check(ctx: Ctx, label: string, prevTree: string, items: readonly VerifyItem[]): Promise<CheckOutcome> {
@@ -223,7 +249,7 @@ async function check(ctx: Ctx, label: string, prevTree: string, items: readonly 
       const res = await runStage(ctx, 'commands.' + stage + '_cmd', spec, label, tmp);
       if (res.exitCode === 0 && !res.signalCode) continue;
       const output = res.stdoutRaw.toString('utf8') + '\n' + res.stderrRaw.toString('utf8');
-      if (stage === 'verify' && !failsInScope(ctx, output)) continue;
+      if (stage === 'verify' && !failsInScope(ctx, res, output)) continue;
       const redactedTail = clipRedactedTail((res.stdoutRedacted + '\n' + res.stderrRedacted).trim(), 1500);
       const named = [...parseDiagnosticPaths(output, ctx.wt, ctx.known).keys()];
       ctx.opts.log?.('verify: ' + label + ' run ' + ctx.summary.runs + ' ' + stage + '=fail exit=' + (res.exitCode ?? res.signalCode) + ' names ' + named.length + ' file(s)' + (named.length > 0 ? ': ' + named.slice(0, 4).join(', ') : ''));
@@ -277,7 +303,7 @@ function planPulls(ctx: Ctx, index: number, ws: WorkSlice, diag: ReadonlyMap<str
   let room = ctx.cap - sliceLines(ws.items);
   const tryPull = (failing: string, target: { item: VerifyItem; at: number } | undefined): void => {
     if (!target) return;
-    const group = bundleOf(ctx.work[target.at]!, [target.item]).filter((it) => it === target.item || it.group === target.item.group);
+    const group = bundleOf(ctx.work[target.at]!, [target.item]).filter((it) => it === target.item || (target.item.group !== undefined && it.group === target.item.group));
     const cost = sliceLines(group.filter((it) => !out.pulls.includes(it)));
     const usable = allowPulls && group.every((it) => !banned.has(it) && it.strict === ws.strict) && cost <= room;
     if (!usable) {
@@ -452,8 +478,12 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
     if (out.ok) {
       const counted = countedSliceLines(ctx, ws);
       if (counted > ctx.cap) {
-        if (ws.items.length === 1) throw new PortError('PORT_SLICE_OVERSIZED', 'a single unit of ' + counted + ' source lines exceeds cap ' + ctx.cap + ' (' + ws.items[0]!.key + '); no repair may raise the cap');
-        placeAtFront(ctx.work, index + 1, [ws.items.pop()!]);
+        const spill = bundleOf(ws, [ws.items[ws.items.length - 1]!]);
+        if (spill.length >= ws.items.length) {
+          throw new PortError('PORT_SLICE_OVERSIZED', 'a single unit of ' + counted + ' source lines exceeds cap ' + ctx.cap + ' (' + spill.map((it) => it.key).join(', ') + '); no repair may raise the cap');
+        }
+        ws.items = ws.items.filter((it) => !spill.includes(it));
+        placeAtFront(ctx.work, index + 1, spill);
         continue;
       }
       for (const it of ws.items) if (it.kind === 'hunk') it.hunk!.file.landed.add(it.hunk!.id);
@@ -552,7 +582,7 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
     post, opts, wt: handle.worktreeDir, cap, work, plan, info,
     lastTree: '',
     known: new Set(work.flatMap((s) => s.items.map((it) => it.path))),
-    summary: { runs: 0, verified_slices: 0, total_slices: work.length, first_unverified_slice: null, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', repairs: [], hint_notes: hintNotes },
+    summary: { runs: 0, verified_slices: 0, total_slices: work.length, first_unverified_slice: null, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', config_sha: computeVerifyConfigSha(post.loaded, plan.line_count_mode), repairs: [], hint_notes: hintNotes },
     unrepaired: [],
     lastDiagnostics: '',
     setupSig: null,

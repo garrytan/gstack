@@ -113,6 +113,29 @@ describe('parity JSON comparator', () => {
     expect(() => validateTolerances([{ name: 'a', cases: ['c'], path: '/x/*', abs: 1, reason }, { name: 'b', cases: ['c'], path: '/x/0', abs: 1, reason }], 't')).toThrow(/overlaps/);
     expect(() => validateTolerances([{ name: 'a', cases: ['c'], path: '/x', reason }], 't')).toThrow(/abs/);
   });
+
+  test('array wildcard does not match numeric object keys, and large decimals are compared without rounding', () => {
+    const objKey = compareJsonLexical('{"rows":{"0":{"score":1.0}}}', '{"rows":{"0":{"score":1.000001}}}', tol);
+    expect(objKey.equal).toBe(false);
+    expect(objKey.first_diff?.path).toBe('/rows/0/score');
+    expect(objKey.first_diff?.reason).toBe('number lexemes differ');
+
+    const subUnit = validateTolerances([{ name: 'tiny', cases: ['c'], path: '/x', abs: 0.01, reason: 'allow sub-unit decimal rounding only' }], 't');
+    expect(compareJsonLexical('{"x":9007199254740992.0}', '{"x":9007199254740993.0}', subUnit).equal).toBe(false);
+    expect(compareJsonLexical('{"x":9007199254740992}', '{"x":9007199254740993.0}', subUnit).equal).toBe(false);
+    expect(compareJsonLexical('{"x":9007199254740992.00}', '{"x":9007199254740992.01}', subUnit).equal).toBe(true);
+    expect(compareJsonLexical('{"x":9007199254740992.00}', '{"x":9007199254740992.02}', subUnit).equal).toBe(false);
+    expect(compareJsonLexical('{"x":1e100000}', '{"x":1}', subUnit).equal).toBe(false);
+    expect(compareJsonLexical('{"x":1e-100000}', '{"x":0}', subUnit).equal).toBe(true);
+  });
+
+  test('validateTolerances rejects impossible calendar dates in expires', () => {
+    const reason = 'explained in ten or more characters';
+    for (const bad of ['2026-99-99', '2026-20-01', '2026-02-30', '2026-04-31']) {
+      expect(() => validateTolerances([{ name: 'a', cases: ['c'], path: '/x', abs: 1, reason, expires: bad }], 't')).toThrow(/valid calendar date/);
+    }
+    expect(validateTolerances([{ name: 'a', cases: ['c'], path: '/x', abs: 1, reason, expires: '2028-02-29' }], 't')[0]!.expires).toBe('2028-02-29');
+  });
 });
 
 const ARM_SCRIPT = String.raw`
@@ -225,6 +248,59 @@ describe('gstack-port parity', () => {
     const privileged = runPort(repo, state, PARITY_ARGS, { GITHUB_EVENT_NAME: 'pull_request_target' });
     expect(privileged.status).toBe(2);
     expect(privileged.json().error?.code).toBe('PORT_UNSAFE_CI_EVENT');
+  });
+
+  test('refusal_pattern fails an expected_outcome=error case as refused instead of match, and --today rejects impossible dates', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'err-arm.mjs'), String.raw`
+import fs from 'node:fs';
+import path from 'node:path';
+const [arm, _id, dir] = process.argv.slice(2);
+fs.writeFileSync(path.join(dir, 'stdout'), '');
+fs.writeFileSync(path.join(dir, 'stderr'), arm === 'reference' ? 'invalid flag\n' : 'not supported by this engine\n');
+fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ harness: 'ok', exit_code: 2 }));
+`);
+    write(repo, 'parity-cases.json', JSON.stringify({ schema_version: 1, cases: [{ id: 'bad-flag', expected_outcome: 'error' }] }));
+    writeConfig(repo, {
+      arms: { reference_arm: 'reference', port_arms: ['port'] },
+      parity: {
+        arm_cmd: { argv: [BUN, path.join(tools, 'err-arm.mjs'), '{arm}', '{case}', '{artifact_dir}'], env: { CUSTOM_ART: '{artifact_dir}' } },
+        cases_file: 'parity-cases.json',
+        refusal_pattern: 'not supported by this engine',
+      },
+    });
+    commitAll(repo, 'base');
+    const r = runPort(repo, state, PARITY_ARGS);
+    expect(r.status).toBe(1);
+    expect(r.json().result!.cases[0].status).toBe('refused');
+    expect(r.json().result!.cases[0].detail).toContain('expected-error');
+    const badToday = runPort(repo, state, [...PARITY_ARGS, '--today', '2026-02-30']);
+    expect(badToday.status).toBe(2);
+    expect(badToday.json().error?.detail).toContain('valid calendar date');
+  });
+
+  test('parity arm_cmd expands placeholders in spec.env', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'env-arm.mjs'), String.raw`
+import fs from 'node:fs';
+import path from 'node:path';
+const dir = process.env.MY_ART;
+if (!dir || dir.includes('{')) process.exit(2);
+fs.writeFileSync(path.join(dir, 'out.txt'), 'ok:' + process.env.MY_CASE);
+console.log('ok');
+`);
+    write(repo, 'parity-cases.json', JSON.stringify({ schema_version: 1, cases: [{ id: 'env-ok', artifacts: ['out.txt'] }] }));
+    writeConfig(repo, {
+      arms: { reference_arm: 'reference', port_arms: ['port'] },
+      parity: {
+        arm_cmd: { argv: [BUN, path.join(tools, 'env-arm.mjs')], env: { MY_ART: '{artifact_dir}', MY_CASE: '{case}' } },
+        cases_file: 'parity-cases.json',
+      },
+    });
+    commitAll(repo, 'base');
+    const r = runPort(repo, state, PARITY_ARGS);
+    expect(r.status).toBe(0);
+    expect(r.json().result!.matched).toBe(1);
   });
 });
 
@@ -388,6 +464,163 @@ describe('gstack-port gaps', () => {
     const rows = parseBaselineRows(BASELINE_HEADER + STORE_ROW + 'src/b.ts\tg\trawCall\t3\tknown-gap\twhy\n');
     expect(rows.map((r) => [r.path, r.symbol, r.callee, r.count, r.status])).toEqual([['src/store.ts', 'readAll', 'rawCall', 1, 'safe'], ['src/b.ts', 'g', 'rawCall', 3, 'known-gap']]);
     expect(() => parseBaselineRows('src/a.ts\tf\trawCall\n')).toThrow(/Columns/);
+  });
+
+  test('gaps refuses a cwd-only scanner rather than passing a head-only gap, and supports env-bound {target} in gaps and sync', () => {
+    const { repo, state } = newRepo();
+    write(repo, 'tools/cwd-scan.mjs', [
+      "import fs from 'node:fs';",
+      "console.log('path\tsymbol\tmember\tcallee\tcount\tstatus');",
+      "if (fs.existsSync('src/head-only.ts')) console.log('src/head-only.ts\tfn\t\trawCall\t1\trefused');",
+    ].join('\n') + '\n');
+    write(repo, 'src/ok.ts', 'export const ok = 1;\n');
+    writeConfig(repo, { commands: { gap_cmd: { argv: [BUN, 'tools/cwd-scan.mjs'] } } });
+    commitAll(repo, 'base');
+    branchCommit(repo, 'adds-gap', 'main', () => write(repo, 'src/head-only.ts', 'export const g = 1;\n'));
+    const refused = runPort(repo, state, [...GAPS_ARGS, '--head', 'adds-gap']);
+    expect(refused.status).toBe(2);
+    expect(refused.json().error?.code).toBe('PORT_CONFIG_INVALID');
+    expect(refused.json().error?.detail).toContain('{target}');
+
+    // Env-bound {target} works in both gaps and sync
+    const envRepo = newRepo();
+    write(envRepo.repo, 'tools/env-scan.mjs', [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      'const root = process.env.SCAN_ROOT;',
+      "console.log('path\tsymbol\tmember\tcallee\tcount\tstatus');",
+      "if (root && fs.existsSync(path.join(root, 'src/head-only.ts'))) console.log('src/head-only.ts\tfn\t\trawCall\t1\trefused');",
+    ].join('\n') + '\n');
+    write(envRepo.repo, 'tools/ok-parity.mjs', "console.log(JSON.stringify({ files_executed: ['test/p.test.ts'], executed_cases: 1, passed_cases: 1, skipped_cases: 0, failed_cases: 0 }));\n");
+    write(envRepo.repo, 'test/p.test.ts', 'export const p = 1;\n');
+    writeConfig(envRepo.repo, {
+      arms: { reference_arm: 'ts', port_arms: ['rust'] },
+      ci_parity: { globs: ['test/**/*.test.ts'] },
+      commands: {
+        parity_test_cmd: { argv: [BUN, 'tools/ok-parity.mjs'] },
+        gap_cmd: { argv: [BUN, 'tools/env-scan.mjs'], env: { SCAN_ROOT: '{target}' } },
+      },
+    });
+    commitAll(envRepo.repo, 'base');
+    git(envRepo.repo, ['checkout', '-q', '-b', 'trunk']);
+    write(envRepo.repo, 'src/t.ts', 'export const t = 1;\n');
+    commitAll(envRepo.repo, 'trunk');
+    git(envRepo.repo, ['checkout', '-q', 'main']);
+    branchCommit(envRepo.repo, 'head-gap', 'main', () => write(envRepo.repo, 'src/head-only.ts', 'export const g = 1;\n'));
+    const caught = runPort(envRepo.repo, envRepo.state, [...GAPS_ARGS, '--head', 'head-gap']);
+    expect(caught.status).toBe(1);
+    expect(caught.json().error?.code).toBe('PORT_GAP_REGRESSION');
+    write(envRepo.repo, 'src/head-only.ts', 'export const g = 1;\n');
+    commitAll(envRepo.repo, 'main adds gap');
+    const synced = runPort(envRepo.repo, envRepo.state, ['sync', '--base', 'main', '--trunk', 'trunk', '--allow-repo-commands', '--json']);
+    expect(synced.status).toBe(0);
+    expect(synced.json().result!.new_gaps).toBe(1);
+  });
+
+  test('mixed-status duplicate baseline identities fail in either order, and duplicate safe rows cannot reuse an earlier reason', () => {
+    const safeRow = 'src/store.ts\treadAll\trawCall\t1\tsafe-read\tread-only probe guarded in src/store.ts:2 by the caller\n';
+    const gapRow = 'src/store.ts\treadAll\trawCall\t1\tknown-gap\ttracked gap waiting for implementation\n';
+    expect(() => parseBaselineRows(BASELINE_HEADER + safeRow + gapRow)).toThrow(/conflicting duplicate identity/);
+    expect(() => parseBaselineRows(BASELINE_HEADER + gapRow + safeRow)).toThrow(/conflicting duplicate identity/);
+
+    const { repo, state } = gapsRepo({ baseline: STORE_ROW });
+    const twoCalls = 'export function readAll() {\n  rawCall("a");\n  return rawCall("b");\n}\n';
+    branchCommit(repo, 'mixed-safe-first', 'main', () => {
+      write(repo, 'src/store.ts', twoCalls);
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + gapRow);
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'mixed-safe-first']).status).toBe(2);
+    branchCommit(repo, 'mixed-gap-first', 'main', () => {
+      write(repo, 'src/store.ts', twoCalls);
+      write(repo, 'gaps.tsv', BASELINE_HEADER + gapRow + STORE_ROW);
+    });
+    expect(runPort(repo, state, [...GAPS_ARGS, '--head', 'mixed-gap-first']).status).toBe(2);
+    branchCommit(repo, 'dup-short-reason', 'main', () => {
+      write(repo, 'src/store.ts', twoCalls);
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/store.ts\treadAll\trawCall\t1\tsafe-read\tshort\n');
+    });
+    const dupShort = runPort(repo, state, [...GAPS_ARGS, '--head', 'dup-short-reason']);
+    expect(dupShort.status).toBe(1);
+    expect(dupShort.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+  });
+
+  test('reclassifying a known-gap baseline row to safe or refused enforces the acceptance policy', () => {
+    const initRow = 'src/store.ts\treadAll\trawCall\t1\tknown-gap\tunreviewed initial row\n';
+    const { repo, state } = gapsRepo({ baseline: initRow });
+    branchCommit(repo, 'to-safe-short', 'main', () => {
+      write(repo, 'gaps.tsv', BASELINE_HEADER + 'src/store.ts\treadAll\trawCall\t1\tsafe-read\ttoo short\n');
+    });
+    const shortRes = runPort(repo, state, [...GAPS_ARGS, '--head', 'to-safe-short']);
+    expect(shortRes.status).toBe(1);
+    expect(shortRes.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+    expect(shortRes.json().result!.weakened[0].detail).toContain('known-gap to safe');
+
+    branchCommit(repo, 'to-safe-valid', 'main', () => {
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW);
+    });
+    const validRes = runPort(repo, state, [...GAPS_ARGS, '--head', 'to-safe-valid']);
+    expect(validRes.status).toBe(0);
+    expect(validRes.json().result!.accepted[0]).toEqual(expect.objectContaining({ status: 'safe', accepted_by: 'codeowners' }));
+
+    branchCommit(repo, 'to-refused', 'main', () => {
+      write(repo, 'gaps.tsv', BASELINE_HEADER + 'src/store.ts\treadAll\trawCall\t1\trefused\tstill refused by port\n');
+    });
+    const refusedRes = runPort(repo, state, [...GAPS_ARGS, '--head', 'to-refused']);
+    expect(refusedRes.status).toBe(1);
+    expect(refusedRes.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+
+    const neverSafe = gapsRepo({ baseline: initRow, gaps: { accept_new_rows: 'never' } });
+    branchCommit(neverSafe.repo, 'to-safe', 'main', () => {
+      write(neverSafe.repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW);
+    });
+    expect(runPort(neverSafe.repo, neverSafe.state, [...GAPS_ARGS, '--head', 'to-safe']).status).toBe(1);
+  });
+
+  test('a scoped --approved-label passes a label-approved row on queue and push without approving unrelated rows or extra count', () => {
+    const { repo, state } = gapsRepo({ baseline: STORE_ROW, gaps: { accept_known_gap_rows: 'label', accept_label: 'port-gap-ok' } });
+    const baseSha = git(repo, ['rev-parse', 'main']);
+    const rowA = 'src/a.ts\treadA\trawCall\t1\tknown-gap\tapproved gap A\n';
+    const rowB = 'src/b.ts\treadB\trawCall\t1\tknown-gap\tunapproved gap B\n';
+    const prA = branchCommit(repo, 'pr-a', 'main', () => {
+      write(repo, 'src/a.ts', 'export function readA() {\n  return rawCall("a");\n}\n');
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + rowA);
+    });
+    // Single approved PR in queue/push passes with scoped --approved-label (no global --label)
+    const okOne = runPort(repo, state, [
+      'gaps', '--trust', 'base', '--base', baseSha, '--override-base', '--head', prA,
+      '--approved-label', 'port-gap-ok=' + baseSha + '..' + prA,
+      '--allow-repo-commands', '--json',
+    ]);
+    expect(okOne.status).toBe(0);
+    expect(okOne.json().result!.accepted).toEqual([expect.objectContaining({ path: 'src/a.ts', accepted_by: 'label:port-gap-ok' })]);
+
+    // Queue/push combining approved pr-a + unapproved pr-b must fail on rowB
+    const both = branchCommit(repo, 'queue-both', 'pr-a', () => {
+      write(repo, 'src/b.ts', 'export function readB() {\n  return rawCall("b");\n}\n');
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + rowA + rowB);
+    });
+    const failUnrelated = runPort(repo, state, [
+      'gaps', '--trust', 'base', '--base', baseSha, '--override-base', '--head', both,
+      '--approved-label', 'port-gap-ok=' + baseSha + '..' + prA,
+      '--allow-repo-commands', '--json',
+    ]);
+    expect(failUnrelated.status).toBe(1);
+    expect(failUnrelated.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+    expect(failUnrelated.json().result!.accepted.map((a: any) => a.path)).toEqual(['src/a.ts']);
+    expect(failUnrelated.json().result!.weakened.map((w: any) => w.path)).toEqual(['src/b.ts']);
+
+    // Approved +1 on src/a.ts must not approve an extra unapproved +1 on the same identity
+    const bumped = branchCommit(repo, 'queue-bumped', 'pr-a', () => {
+      write(repo, 'src/a.ts', 'export function readA() {\n  rawCall("a1");\n  return rawCall("a2");\n}\n');
+      write(repo, 'gaps.tsv', BASELINE_HEADER + STORE_ROW + 'src/a.ts\treadA\trawCall\t2\tknown-gap\tapproved gap A plus unapproved\n');
+    });
+    const failBump = runPort(repo, state, [
+      'gaps', '--trust', 'base', '--base', baseSha, '--override-base', '--head', bumped,
+      '--approved-label', 'port-gap-ok=' + baseSha + '..' + prA,
+      '--allow-repo-commands', '--json',
+    ]);
+    expect(failBump.status).toBe(1);
+    expect(failBump.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
   });
 });
 
@@ -876,6 +1109,63 @@ describe('gstack-port plan --verify', () => {
     expect([...diag.keys()].sort()).toEqual(['src/a.ts', 'src/core/b.rs', 'src/x/y.ts']);
     expect(referencedPaths('src/a.ts', diag.get('src/a.ts')!, ['src/x/y.ts', 'src/other.ts'])).toEqual(['src/x/y.ts']);
   });
+
+  test('changing smoke_cmd or verify_cmd invalidates a verified checkpoint on --verify-resume', () => {
+    const { repo, state } = verifyRepo();
+    const out = path.join(repo, '..', path.basename(repo) + '-resume-cfg.json');
+    tempDirs.push(out);
+    const first = runPort(repo, state, [...VERIFY_ARGS, '--write', out]);
+    expect(first.status).toBe(0);
+    expect(first.json().result!.verify.config_sha).toMatch(/^[0-9a-f]{64}$/);
+    const cfgPath = path.join(repo, '.gstack/port.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    // Add a failing smoke_cmd on base without changing merge_base, trunk, or cap
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...cfg, commands: { ...cfg.commands, smoke_cmd: { argv: [BUN, '-e', 'process.exit(1)'] } } }));
+    const afterSmoke = runPort(repo, state, [...VERIFY_ARGS, '--verify-resume', out]);
+    expect(afterSmoke.status).toBe(2);
+    expect(afterSmoke.json().error?.code).toBe('PORT_USAGE');
+    expect(afterSmoke.json().error?.detail).toContain('different verification config');
+
+    // Removing verify.config_sha from a checkpoint claiming verified slices is also refused
+    const stripped = JSON.parse(fs.readFileSync(out, 'utf8'));
+    delete stripped.verify;
+    fs.writeFileSync(out, JSON.stringify(stripped));
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg));
+    const noSha = runPort(repo, state, [...VERIFY_ARGS, '--verify-resume', out]);
+    expect(noSha.status).toBe(2);
+    expect(noSha.json().error?.code).toBe('PORT_USAGE');
+  });
+
+  test('verify_scope port_paths fails closed on runtime crashes in node_modules or scripts/, signal exits, and warning-only output', () => {
+    const crashCases = [
+      { name: 'node_modules stack frame', script: "console.error('TypeError: boom\n    at node_modules/tool/index.js:12:3'); process.exit(1);", file: 'node_modules/tool/index.js' },
+      { name: 'scripts stack frame', script: "console.error('ReferenceError: bad\n    at scripts/verify.ts:5:1'); process.exit(1);", file: 'scripts/verify.ts' },
+      { name: 'warning-only non-zero exit', script: "console.log('test/w.test.mod(1,1): warning: unused'); process.exit(1);", file: 'test/w.test.mod' },
+      { name: 'signal exit after non-port error', script: "console.log('test/w.test.mod(1,1): error: non-port'); process.kill(process.pid, 'SIGABRT');", file: 'test/w.test.mod' },
+    ];
+    for (const c of crashCases) {
+      const { repo, state } = verifyRepo({
+        baseExtra: (r) => write(r, c.file, '// fixture\n'),
+        commands: { verify_scope: 'port_paths', verify_cmd: { argv: [BUN, '-e', c.script] } },
+      });
+      const res = runPort(repo, state, VERIFY_ARGS);
+      expect([c.name, res.status]).toEqual([c.name, 3]);
+    }
+  });
+
+  test('settleSlice cap spill preserves co_land groups when a verified slice exceeds cap', () => {
+    const { repo, state } = verifyRepo({
+      cap: 12,
+      hints: { co_land: [['src/a.mod', 'src/b.mod']] },
+    });
+    const r = runPort(repo, state, VERIFY_ARGS);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    const aSlice = plan.slices.findIndex((s: any) => s.files.includes('src/a.mod'));
+    const bSlice = plan.slices.findIndex((s: any) => s.files.includes('src/b.mod'));
+    expect(aSlice).toBe(bSlice);
+    expect(plan.slices.every((s: any) => s.source_lines <= 12)).toBe(true);
+  });
 });
 
 describe('config and slice-check hardening', () => {
@@ -929,6 +1219,64 @@ describe('config and slice-check hardening', () => {
     const broken = runPort(repo, state, ['check-slice', '--base', 'main', '--head', 'edits-config', '--json']);
     expect(broken.status).toBe(2);
     expect(broken.json().error?.detail).toContain('must not repeat reference_arm');
+
+    // Invalid parity.tolerances in candidate config edit is rejected
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...cfg, parity: { tolerances: [{ name: 'bad', cases: ['*'], path: '/x', abs: 1, reason: 'wildcard should be rejected' }] } }));
+    commitAll(repo, 'bad tolerance');
+    expect(runPort(repo, state, ['check-slice', '--base', 'main', '--head', 'edits-config', '--json']).status).toBe(2);
+
+    // Invalid parity.refusal_pattern regex in candidate config edit is rejected
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...cfg, parity: { refusal_pattern: '[unclosed' } }));
+    commitAll(repo, 'bad refusal_pattern');
+    const badRegex = runPort(repo, state, ['check-slice', '--base', 'main', '--head', 'edits-config', '--json']);
+    expect(badRegex.status).toBe(2);
+    expect(badRegex.json().error?.detail).toContain('regular expression');
+
+    // Broken member_map_file in candidate config edit is rejected
+    const { member_map: _drop, ...cfgNoMap } = cfg;
+    write(repo, '.gstack/bad-members.json', '{not json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...cfgNoMap, member_map_file: '.gstack/bad-members.json' }));
+    commitAll(repo, 'bad member_map_file');
+    expect(runPort(repo, state, ['check-slice', '--base', 'main', '--head', 'edits-config', '--json']).status).toBe(2);
+
+    // Breaking an existing base-referenced member_map_file without touching port.json is also rejected
+    git(repo, ['checkout', '-q', 'main']);
+    write(repo, '.gstack/members.json', JSON.stringify(cfg.member_map));
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...cfgNoMap, member_map_file: '.gstack/members.json' }));
+    commitAll(repo, 'base external member map');
+    git(repo, ['checkout', '-q', '-b', 'breaks-map', 'main']);
+    write(repo, '.gstack/members.json', '{broken');
+    commitAll(repo, 'break member map only');
+    expect(runPort(repo, state, ['check-slice', '--base', 'main', '--head', 'breaks-map', '--json']).status).toBe(2);
+  });
+
+  test('audit runs preflight and mutants cleanly when commands.parity_test_cmd.cwd is set', () => {
+    const { repo, state } = sliceRepo();
+    git(repo, ['checkout', '-q', 'main']);
+    write(repo, 'pkg/src/core.ts', 'export const core = 1;\n');
+    write(repo, 'pkg/tests/core.test.ts', 'export const t = 1;\n');
+    write(repo, 'pkg/run-parity.ts', String.raw`
+import fs from 'node:fs';
+const files = process.argv.slice(2);
+for (const f of files) if (!fs.existsSync(f)) { console.error('missing ' + f); process.exit(1); }
+if (fs.readFileSync('src/core.ts', 'utf8').includes('core = 2')) {
+  console.error('FAIL ' + files[0]);
+  console.log('0 pass\n1 fail');
+  process.exit(1);
+}
+console.log(JSON.stringify({ files_executed: files, executed_cases: files.length, passed_cases: files.length, skipped_cases: 0, failed_cases: 0 }));
+`);
+    write(repo, '.gstack/mutants.json', JSON.stringify({
+      mutants: [{ id: 'm-cwd', file: 'pkg/src/core.ts', find: 'core = 1;', replace: 'core = 2;' }],
+    }));
+    const cfgPath = path.join(repo, '.gstack/port.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...cfg, audit: { mutants_file: '.gstack/mutants.json' } }));
+    commitAll(repo, 'audit cwd setup');
+    const r = runPort(repo, state, ['audit', '--base', 'main', '--head', 'main', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    expect(r.json().result!.caught).toBe(1);
+    expect(r.json().result!.survived).toBe(0);
   });
 });
 
@@ -937,30 +1285,38 @@ describe('port workflow templates', () => {
   const triggers = (text: string) => (/^on:\n((?:  .*\n|\n)+)/m.exec(text)?.[1] ?? '').split('\n').filter((l) => /^  \w/.test(l)).map((l) => l.trim().replace(':', ''));
   const jobs = (text: string) => [...text.slice(text.indexOf('\njobs:')).matchAll(/^  ([a-z0-9-]+):$/gm)].map((m) => m[1]);
 
-  test('the trusted and candidate gates are separate files with separate triggers and job names', () => {
+  test('the trusted and candidate gates are separate files with separate triggers, merge_group coverage, and read-only permissions', () => {
     const trusted = ['port-pr-gate.yml', 'port-slice-pr.yml'];
     const candidate = ['port-pr-candidate.yml', 'port-slice-pr-candidate.yml'];
     for (const name of trusted) {
       const text = read(name);
       expect(triggers(text)).not.toContain('pull_request');
       expect(triggers(text)).toContain('pull_request_target');
+      expect(triggers(text)).toContain('merge_group');
       expect(text).not.toMatch(/--run-parity|gstack-port" parity|plan --verify|secrets\.\w/);
       expect(text).not.toMatch(/ref: \$\{\{ github\.event\.pull_request\.head/);
     }
     for (const name of candidate) {
       const text = read(name);
-      expect(triggers(text)).toEqual(['pull_request']);
+      expect(triggers(text).sort()).toEqual(['merge_group', 'pull_request']);
       expect(text).not.toMatch(/pull_request_target|workflow_run|secrets\.\w/);
     }
     for (const name of [...trusted, ...candidate]) {
       const text = read(name);
       expect(text).toContain('persist-credentials: false');
-      expect(text).toMatch(/^permissions:\n  contents: read$/m);
+      expect(text).toMatch(/^permissions:\n  contents: read/m);
+      expect(text).not.toMatch(/:\s*write\b|write-all/);
       expect(text).not.toMatch(/^\s+if: github\.event_name/m);
     }
     const names = [...trusted, ...candidate].flatMap((n) => jobs(read(n)));
     expect(new Set(names).size).toBe(names.length);
-    expect(triggers(read('port-pr-gate.yml')).sort()).toEqual(['merge_group', 'pull_request_target', 'push']);
-    expect(read('port-pr-gate.yml')).toContain('github.event.before');
+    const gate = read('port-pr-gate.yml');
+    expect(triggers(gate).sort()).toEqual(['merge_group', 'pull_request_target', 'push']);
+    expect(gate).toContain('labeled');
+    expect(gate).toContain('unlabeled');
+    expect(gate).toContain('github.event.before');
+    expect(gate).toContain('--approved-label');
+    expect(gate).toContain('github.event.merge_group.base_sha');
+    expect(read('port-pr-candidate.yml')).toContain('--head');
   });
 });

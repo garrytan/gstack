@@ -7,9 +7,10 @@ import {
   readRegularFileBounded,
   SafeReportRootError,
 } from '../safe-report-root';
+import { expandSpecEnv } from './cmd-vars';
 import { redactCompleteOutput, REDACTED_WITHHELD, resolveMaxOutputBytes, runAdapterCommand } from './exec';
 import { readBaseBlob } from './git';
-import { compareJsonLexical, validateTolerances, type ParityTolerance } from './parity-json';
+import { compareJsonLexical, isValidIsoDate, validateTolerances, type ParityTolerance } from './parity-json';
 import { PortError, type CommandSpec, type LoadedPortConfig } from './types';
 
 const MAX_CASES_BYTES = 1024 * 1024;
@@ -144,8 +145,8 @@ export function parseParityCases(text: string, source: string): ParityCaseSpec[]
 
 function resolveToday(explicit?: string): string {
   const today = explicit ?? new Date().toISOString().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(today + 'T00:00:00Z'))) {
-    throw new PortError('PORT_USAGE', '--today must be YYYY-MM-DD (got ' + today + ')');
+  if (!isValidIsoDate(today)) {
+    throw new PortError('PORT_USAGE', '--today must be a valid calendar date YYYY-MM-DD (got ' + today + ')');
   }
   return today;
 }
@@ -195,7 +196,11 @@ async function captureArm(ctx: {
       configProvenance: ctx.loaded.trust === 'base' ? 'base' : 'candidate',
       vars: { arm: ctx.arm, case: ctx.parityCase.id, args: ctx.parityCase.args, artifact_dir: artifactDir },
       envPassthrough: ctx.loaded.config.commands?.env_passthrough,
-      extraEnv: { GSTACK_PORT_ARM: ctx.arm, GSTACK_PORT_ARTIFACT_DIR: artifactDir },
+      extraEnv: {
+        ...expandSpecEnv(ctx.spec, { arm: ctx.arm, case: ctx.parityCase.id, artifact_dir: artifactDir }),
+        GSTACK_PORT_ARM: ctx.arm,
+        GSTACK_PORT_ARTIFACT_DIR: artifactDir,
+      },
       timeoutMs: ctx.loaded.config.commands?.timeout_ms,
       maxOutputBytes: ctx.maxOutputBytes,
     });
@@ -302,9 +307,19 @@ function judgeCase(
   } else if (ref.exitCode !== 0) {
     return harness('reference arm exited ' + ref.exitCode + ' on an expected-success case' + (port.exitCode !== 0 ? ' (port arm exited ' + port.exitCode + ' too: shared crash)' : ''));
   }
-  if (parityCase.expected_outcome === 'success' && cfg.refusal) {
+  if (cfg.refusal) {
     const hit = (c: ArmCapture) => cfg.refusal!.test(c.stdout.toString('utf8')) || cfg.refusal!.test(c.stderr.toString('utf8'));
-    if (hit(port)) return { ...base, status: 'refused', detail: hit(ref) ? 'both arms printed the refusal pattern; equal refusals are not parity' : 'port arm refused a call the reference arm served' };
+    if (hit(port)) {
+      return {
+        ...base,
+        status: 'refused',
+        detail: hit(ref)
+          ? 'both arms printed the refusal pattern; equal refusals are not parity'
+          : parityCase.expected_outcome === 'error'
+            ? 'port arm printed the refusal pattern on an expected-error case; a refusal is not error-path parity'
+            : 'port arm refused a call the reference arm served',
+      };
+    }
   }
   if (ref.exitCode !== port.exitCode) return { ...base, status: 'mismatch', detail: 'exit code differs: reference=' + ref.exitCode + ' port=' + port.exitCode };
   const applied = new Set<string>();
