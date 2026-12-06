@@ -1,0 +1,425 @@
+/**
+ * Deterministic unit, synthetic-control, anti-coincidental backing, template
+ * attribution, CLI gate/issue-draft, security, and --no-install isolated smoke
+ * tests for the W102 prose-only-invariant pass in bin/gstack-prose-bill.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import {
+  buildProseBill,
+  renderProseBillMarkdown,
+  renderProseBillText,
+} from "../lib/agent-prose-bill";
+import { renderInvariantIssueDrafts } from "../lib/agent-prose-bill-format";
+import { analyzeProseUnit, extractProseUnits } from "../lib/agent-prose-invariants";
+import { bunIsolationArgs } from "../lib/bun-isolation";
+
+const REPO_ROOT = path.resolve(import.meta.dir, "..");
+const BIN_PATH = path.join(REPO_ROOT, "bin", "gstack-prose-bill");
+const IS_WIN = process.platform === "win32";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function writeFile(root: string, rel: string, content: string): string {
+  const full = path.join(root, ...rel.split("/"));
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, "utf8");
+  return full;
+}
+
+function runCli(args: string[], opts: { cwd?: string; bin?: string } = {}): { status: number; stdout: string; stderr: string } {
+  const proc = spawnSync(process.execPath, [...bunIsolationArgs(), "--no-install", opts.bin ?? BIN_PATH, ...args], {
+    cwd: opts.cwd ?? REPO_ROOT,
+    encoding: "utf8",
+    timeout: 30_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return {
+    status: proc.status ?? -1,
+    stdout: proc.stdout ?? "",
+    stderr: proc.stderr ?? "",
+  };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup errors on temp dirs
+    }
+  }
+});
+
+describe("W102 synthetic controls (positives, judgment-prose traps, backed-rule traps)", () => {
+  test("catches 10/10 unbacked mechanical invariants, 0/10 judgment-prose traps, and 0/4 backed rules", () => {
+    const repo = makeTempDir("gstack-w102-synth-");
+    writeFile(
+      repo,
+      ".githooks/pre-push",
+      '#!/bin/sh\nif echo "$@" | grep -q -- "--force"; then\n  echo "FORBIDDEN"\n  exit 1\nfi\n',
+    );
+    writeFile(repo, "tsconfig.json", JSON.stringify({ compilerOptions: { strict: true } }));
+    writeFile(repo, ".gitignore", ".env.local\n");
+    writeFile(
+      repo,
+      "test/no-eval-ratchet.test.ts",
+      'import fs from "node:fs";\nconst src = fs.readFileSync("src/app.ts", "utf8");\nexpect(src).not.toContain("eval(");\n',
+    );
+
+    const positives = [
+      "Never run `rm -rf build/` inside release scripts.",
+      "Do not commit `.secrets.json` to the repository.",
+      "Always pass `--frozen-lockfile` when installing packages.",
+      "Never hand-edit `dist/schema.generated.ts` directly.",
+      "Every CLI script must start with `#!/usr/bin/env -S bun --no-env-file`.",
+      "Keep bundle output under 250 KB for every build.",
+      "Never use `git checkout -f` to discard local edits.",
+      "Do not set `NODE_TLS_REJECT_UNAUTHORIZED=0` in test harnesses.",
+      "Never call `child_process.execSync` without a timeout option.",
+      "Commit fixes using `fix(api): TICKET-123` prefix.",
+    ];
+    const judgmentTraps = [
+      "Write clear, concise code that is easy for teammates to maintain.",
+      "Never over-engineer simple utilities or add unneeded abstractions.",
+      "Always keep PR descriptions in plain English without jargon.",
+      "Do not skip edge cases when reasoning about user flows.",
+      "Never editorialize or make lazy claims without concrete evidence.",
+      "Keep visual hierarchy crisp and float headings closer to their content.",
+      "Always prefer small, focused diffs that map to a single logical change.",
+      "Never weaken a test just to make it pass.",
+      "Do not guess when a teammate asks about production behavior.",
+      "Always think carefully about trade-offs before introducing a new layer.",
+    ];
+    const backedTraps = [
+      "Never run `git push --force` on shared branches.",
+      "Always keep `strict: true` enabled in `tsconfig.json`.",
+      "Do not commit `.env.local` files to git.",
+      "Never call `eval()` in application source files.",
+    ];
+
+    const lines = ["# Synthetic Policy", "", "## Positives"];
+    const posLines: number[] = [];
+    const judgeLines: number[] = [];
+    const backedLines: number[] = [];
+    for (const s of positives) {
+      lines.push(`- ${s}`);
+      posLines.push(lines.length);
+    }
+    lines.push("", "## Judgment");
+    for (const s of judgmentTraps) {
+      lines.push(`- ${s}`);
+      judgeLines.push(lines.length);
+    }
+    lines.push("", "## Backed");
+    for (const s of backedTraps) {
+      lines.push(`- ${s}`);
+      backedLines.push(lines.length);
+    }
+    writeFile(repo, "AGENTS.md", lines.join("\n") + "\n");
+
+    const report = buildProseBill({ repo });
+    const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    const hitLine = (line: number) => inv.some((f) => f.file === "AGENTS.md" && f.line === line);
+
+    const posHits = posLines.filter(hitLine);
+    const judgeFPs = judgeLines.filter(hitLine);
+    const backedFPs = backedLines.filter(hitLine);
+
+    expect(posHits.length).toBe(positives.length);
+    expect(judgeFPs).toEqual([]);
+    expect(backedFPs).toEqual([]);
+    for (const f of inv) {
+      expect(f.ruleId).toBe("W102");
+      expect(f.severity).toBe("warning");
+      expect(f.category).toBeDefined();
+      expect(f.recommendedMechanism).toBeDefined();
+      expect(f.mechanicalTokens?.length ?? 0).toBeGreaterThan(0);
+    }
+  });
+
+  test("handles list-header ban inheritance, subject-before-ban, formula caps, and pronoun context", () => {
+    const md = [
+      "**NEVER do:**",
+      "- Use `Write` tool on CHANGELOG.md — always use `Edit`.",
+      "",
+      "- Preparation and `--list` modes must not start background monitors.",
+      "- `install-cache`: never edit; the updater overwrites it.",
+      "- Source control: `GeneratedBridge/` is generated; never hand-edit it.",
+      "- Read at most `--max-candidates × 3` files before summarizing.",
+      "- Remaining Work: Every item starts with `Open.` (never `[done]` or `[executed]`).",
+    ].join("\n");
+
+    const units = extractProseUnits(md);
+    const candidates = units.map((u) => analyzeProseUnit(u)).filter((c) => c !== null);
+    expect(candidates.length).toBe(6);
+    expect(candidates.some((c) => c!.category === "file-path" && c!.tokens.includes("CHANGELOG.md"))).toBe(true);
+    expect(candidates.some((c) => c!.category === "flag-or-env" && c!.tokens.includes("--list"))).toBe(true);
+    expect(candidates.some((c) => c!.category === "file-path" && c!.tokens.includes("install-cache"))).toBe(true);
+    const bridge = candidates.find((c) => c!.tokens.includes("GeneratedBridge/"));
+    expect(bridge?.clause).toContain("GeneratedBridge/");
+    expect(candidates.some((c) => c!.category === "threshold" && c!.tokens.includes("--max-candidates × 3"))).toBe(true);
+    expect(candidates.some((c) => c!.category === "format-schema" && c!.tokens.includes("[done]"))).toBe(true);
+  });
+});
+
+describe("anti-coincidental backing evidence", () => {
+  test("prose-presence tests, fixture commands, helper files, and comments do not suppress real bans", () => {
+    const repo = makeTempDir("gstack-w102-anti-coinc-");
+    writeFile(
+      repo,
+      "AGENTS.md",
+      [
+        "# Rules",
+        "- Never run `git add -A` when committing.",
+        "- Do not edit `<resolved>.sync.tmp` in place.",
+        "- Never pass `--secret-flag` in CI scripts.",
+      ].join("\n") + "\n",
+    );
+    // Coincidental fixture command in a regular unit test (NOT a guard/ratchet)
+    writeFile(
+      repo,
+      "test/worktree.test.ts",
+      'import { execFileSync } from "node:child_process";\nexecFileSync("git", ["add", "-A"]);\nexpect(true).toBe(true);\n',
+    );
+    // Prose-presence-only test asserting SKILL text mentions the temp path (NOT enforcing a ban)
+    writeFile(
+      repo,
+      "test/sync-harness.test.ts",
+      'import fs from "node:fs";\nconst doc = fs.readFileSync("AGENTS.md", "utf8");\nexpect(doc).toContain("<resolved>.sync.tmp");\nexpect(doc).not.toContain("unrelated");\n',
+    );
+    // Helper file under test/helpers/ (not an executable *.test.* suite)
+    writeFile(
+      repo,
+      "test/helpers/flags.ts",
+      'export const FORBIDDEN_FLAGS = ["--secret-flag"];\n',
+    );
+    // Comment-only mention in a hook
+    writeFile(
+      repo,
+      ".githooks/pre-commit",
+      '#!/bin/sh\n# TODO: maybe block --secret-flag and git add -A someday\nexit 0\n',
+    );
+
+    const report = buildProseBill({ repo });
+    const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(inv.length).toBe(3);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("git add -A"))).toBe(true);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("<resolved>.sync.tmp"))).toBe(true);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("--secret-flag"))).toBe(true);
+  });
+
+  test("real guard test with negative assertions suppresses backed invariant", () => {
+    const repo = makeTempDir("gstack-w102-real-backing-");
+    writeFile(repo, "AGENTS.md", "- Never pass `--secret-flag` in CI scripts.\n");
+    writeFile(
+      repo,
+      "test/secret-flag-ratchet.test.ts",
+      [
+        'import fs from "node:fs";',
+        'const src = fs.readFileSync("scripts/ci.sh", "utf8");',
+        'expect(src).not.toContain("--secret-flag");',
+      ].join("\n") + "\n",
+    );
+
+    const report = buildProseBill({ repo });
+    const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(inv).toEqual([]);
+  });
+});
+
+describe("generated SKILL.md -> .tmpl attribution and deduplication", () => {
+  test("maps direct template lines and deduplicates placeholder-expanded rules across generated skills", () => {
+    const repo = makeTempDir("gstack-w102-tmpl-");
+    writeFile(
+      repo,
+      "alpha/SKILL.md.tmpl",
+      [
+        "# Alpha",
+        "{{PREAMBLE}}",
+        "Never run `fly deploy` directly from this skill.",
+      ].join("\n") + "\n",
+    );
+    writeFile(
+      repo,
+      "alpha/SKILL.md",
+      [
+        "<!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->",
+        "# Alpha",
+        "Never `pkill` running evaluation processes.",
+        "Never run `fly deploy` directly from this skill.",
+      ].join("\n") + "\n",
+    );
+    writeFile(
+      repo,
+      "beta/SKILL.md.tmpl",
+      [
+        "# Beta",
+        "{{PREAMBLE}}",
+      ].join("\n") + "\n",
+    );
+    writeFile(
+      repo,
+      "beta/SKILL.md",
+      [
+        "<!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->",
+        "# Beta",
+        "Never `pkill` running evaluation processes.",
+      ].join("\n") + "\n",
+    );
+
+    const report = buildProseBill({ repo });
+    const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(inv.length).toBe(2);
+
+    const direct = inv.find((f) => f.mechanicalTokens?.includes("fly deploy"));
+    expect(direct?.file).toBe("alpha/SKILL.md");
+    expect(direct?.sourceFile).toBe("alpha/SKILL.md.tmpl");
+    expect(direct?.sourceLine).toBe(3);
+    expect(direct?.sourceOrigin).toBe("template");
+
+    const shared = inv.find((f) => f.mechanicalTokens?.includes("pkill"));
+    expect(shared?.sourceFile).toBe("alpha/SKILL.md.tmpl");
+    expect(shared?.sourceLine).toBe(2);
+    expect(shared?.sourceOrigin).toBe("placeholder");
+    expect(shared?.occurrences).toBe(2);
+    expect(shared?.message).toContain("shared across 2 generated skills");
+
+    const drafts = renderInvariantIssueDrafts(report.findings);
+    expect(drafts).toContain("alpha/SKILL.md.tmpl:3");
+    expect(drafts).toContain("`fly deploy`");
+  });
+});
+
+describe("CLI advisory default, --gate, --no-invariants, --issue-drafts, security, and --no-install", () => {
+  test("advisory default exits 0; --gate exits 1 on findings and fails closed on truncation; --no-invariants skips pass", () => {
+    const repo = makeTempDir("gstack-w102-cli-");
+    writeFile(repo, "AGENTS.md", "# Repo\n- Never run `fly deploy` manually.\n");
+
+    const adv = runCli(["--repo", repo, "--json"]);
+    expect(adv.status).toBe(0);
+    const advJson = JSON.parse(adv.stdout);
+    expect(advJson.ok).toBe(true);
+    expect(advJson.findings.filter((f: { code: string }) => f.code === "PROSE_ONLY_INVARIANT").length).toBe(1);
+
+    const gated = runCli(["--repo", repo, "--gate"]);
+    expect(gated.status).toBe(1);
+    expect(gated.stdout).toContain("Invariant gate: FAIL");
+
+    const skipped = runCli(["--repo", repo, "--no-invariants", "--json"]);
+    expect(skipped.status).toBe(0);
+    const skipJson = JSON.parse(skipped.stdout);
+    expect(skipJson.findings.filter((f: { code: string }) => f.code === "PROSE_ONLY_INVARIANT")).toEqual([]);
+
+    const draftsText = runCli(["--repo", repo, "--issue-drafts"]);
+    expect(draftsText.status).toBe(0);
+    expect(draftsText.stdout).toContain("## Unbacked Prose-Only Invariants — Issue Drafts (1)");
+    expect(draftsText.stdout).toContain("AGENTS.md:2");
+
+    const draftsMd = runCli(["--repo", repo, "--markdown", "--issue-drafts"]);
+    expect(draftsMd.status).toBe(0);
+    expect(draftsMd.stdout).toContain("### Advisory prose-only invariants — W102 (1)");
+    expect(draftsMd.stdout).toContain("## Unbacked Prose-Only Invariants — Issue Drafts (1)");
+
+    // Conflicting flag combinations return usage error exit 2
+    expect(runCli(["--repo", repo, "--gate", "--no-invariants"]).status).toBe(2);
+    expect(runCli(["--repo", repo, "--issue-drafts", "--no-invariants"]).status).toBe(2);
+    expect(runCli(["--repo", repo, "--json", "--issue-drafts"]).status).toBe(2);
+
+    // Clean repo passes --gate with exit 0
+    const cleanRepo = makeTempDir("gstack-w102-clean-");
+    writeFile(cleanRepo, "AGENTS.md", "# Clean\nWrite clear, concise code.\n");
+    const cleanGate = runCli(["--repo", cleanRepo, "--gate"]);
+    expect(cleanGate.status).toBe(0);
+    expect(cleanGate.stdout).toContain("Invariant gate: PASS");
+
+    // Truncated scan fails --gate closed even when 0 findings were observed
+    for (let i = 0; i < 25; i++) writeFile(cleanRepo, `src/f${i}.ts`, "export const x = 1;\n");
+    const truncReport = buildProseBill({ repo: cleanRepo, gate: true, maxWalkEntries: 5 });
+    expect(truncReport.truncated).toBe(true);
+    expect(truncReport.ok).toBe(false);
+    expect(truncReport.invariantGate?.passed).toBe(false);
+    expect(renderProseBillText(truncReport)).toContain("Invariant gate: FAIL");
+    expect(renderProseBillMarkdown(truncReport)).toContain("**Invariant gate:** FAIL");
+  });
+
+  test("strictly read-only and blocks symlink escapes inside test/ backing files", () => {
+    const repo = makeTempDir("gstack-w102-sec-");
+    const outside = makeTempDir("gstack-w102-outside-");
+    writeFile(repo, "AGENTS.md", "- Never run `fly deploy` manually.\n");
+    writeFile(outside, "evil-ratchet.test.ts", 'expect(src).not.toContain("fly deploy");\n');
+    if (!IS_WIN) {
+      fs.mkdirSync(path.join(repo, "test"), { recursive: true });
+      fs.symlinkSync(path.join(outside, "evil-ratchet.test.ts"), path.join(repo, "test", "evil-ratchet.test.ts"));
+    }
+
+    const beforeEntries = fs.readdirSync(repo).sort();
+    const report = buildProseBill({ repo });
+    const afterEntries = fs.readdirSync(repo).sort();
+    expect(afterEntries).toEqual(beforeEntries);
+
+    const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(inv.length).toBe(1);
+    if (!IS_WIN) {
+      expect(report.findings.some((f) => f.code === "SYMLINK_ESCAPE")).toBe(true);
+    }
+  });
+
+  test("zero third-party imports and --no-install isolated smoke runs W102 --gate and --issue-drafts", () => {
+    const files = [
+      "lib/agent-prose-bill.ts",
+      "lib/agent-prose-bill-checks.ts",
+      "lib/agent-prose-bill-diff.ts",
+      "lib/agent-prose-bill-format.ts",
+      "lib/agent-prose-invariants.ts",
+      "lib/agent-prose-invariants-extract.ts",
+      "lib/agent-prose-invariants-backing.ts",
+    ];
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+      for (const m of src.matchAll(/^\s*import\s+(?:type\s+)?[^"']*["']([^"']+)["']/gm)) {
+        const spec = m[1]!;
+        expect(spec.startsWith("node:") || spec.startsWith("./") || spec.startsWith("../")).toBe(true);
+      }
+    }
+
+    const isolatedRoot = makeTempDir("gstack-w102-no-install-");
+    const fixtureRepo = makeTempDir("gstack-w102-smoke-");
+    writeFile(fixtureRepo, "AGENTS.md", "# Smoke\n- Never run `fly deploy` manually.\n");
+
+    fs.mkdirSync(path.join(isolatedRoot, "bin"), { recursive: true });
+    fs.copyFileSync(BIN_PATH, path.join(isolatedRoot, "bin", "gstack-prose-bill"));
+    fs.cpSync(path.join(REPO_ROOT, "lib"), path.join(isolatedRoot, "lib"), { recursive: true });
+
+    const isolatedBin = path.join(isolatedRoot, "bin", "gstack-prose-bill");
+    const gated = runCli(["--repo", fixtureRepo, "--gate", "--issue-drafts"], { cwd: isolatedRoot, bin: isolatedBin });
+    expect(gated.status).toBe(1);
+    expect(gated.stdout).toContain("PROSE_ONLY_INVARIANT");
+    expect(gated.stdout).toContain("## Unbacked Prose-Only Invariants — Issue Drafts (1)");
+  });
+
+  test("dogfood: maps 100% of generated SKILL.md W102 hits in garrytan/gstack back to .tmpl", () => {
+    const report = buildProseBill({ repo: REPO_ROOT });
+    const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(inv.length).toBeGreaterThan(0);
+
+    const generatedSkillHits = inv.filter(
+      (f) => f.file.endsWith("SKILL.md") && fs.existsSync(path.join(REPO_ROOT, `${f.file}.tmpl`)),
+    );
+    expect(generatedSkillHits.length).toBeGreaterThan(0);
+    for (const hit of generatedSkillHits) {
+      expect(hit.sourceFile).toBe(`${hit.file}.tmpl`);
+      expect(hit.sourceOrigin === "template" || hit.sourceOrigin === "placeholder").toBe(true);
+    }
+  });
+});
