@@ -29,6 +29,8 @@ import {
 } from './verify-items';
 
 const MAX_PULL_ROUNDS = 4;
+/** Past this many failing files outside the slice, one change broke the build at large: the named files are victims, so only bisecting finds the cause. */
+const WIDESPREAD_FILES = 30;
 const DEFAULT_MAX_RUNS = 400;
 const PATH_RE = /(?:[A-Za-z0-9_@.+~-]+\/)*[A-Za-z0-9_@.+~-]+\.[A-Za-z0-9_]+/g;
 const QUOTED_RE = /['"`]([^'"`\s]{2,200})['"`]/g;
@@ -300,7 +302,7 @@ function deferItems(ctx: Ctx, index: number, ws: WorkSlice, seeds: readonly Veri
   }
   let target = index + 1;
   for (const it of moving) {
-    const backoff = index + 2 ** Math.min(it.deferrals, 5);
+    const backoff = index + 2 ** Math.min(it.deferrals + (action === 'bisect_defer' ? 1 : 0), 5);
     target = Math.max(target, jumps.get(it.path) ?? backoff);
     it.deferrals += 1;
   }
@@ -325,6 +327,9 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
     }
     ctx.lastDiagnostics = out.stage + '_cmd failed: ' + out.redactedTail;
     const diag = parseDiagnosticPaths(out.output, ctx.wt, ctx.known);
+    const outside = [...diag.keys()].filter((p) => !ws.items.some((it) => it.path === p)).length;
+    const widespread = outside > Math.max(WIDESPREAD_FILES, 2 * ws.items.length);
+    if (widespread) diag.clear();
     const pullPlan = planPulls(ctx, index, ws, diag, banned, pullRounds < MAX_PULL_ROUNDS);
     let drops = ws.items.filter((it) => diag.has(it.path) && !pullPlan.rescued.has(it.path));
     for (const it of blameImports(ctx, ws, diag, pullPlan)) if (!drops.includes(it)) drops.push(it);
