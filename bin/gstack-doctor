@@ -12,6 +12,11 @@
 #                          workflow to certify; --require names components; the
 #                          default is every host installed from this checkout.
 #                          Rows and ids: bin/gstack-doctor-components.sh.
+#   gstack-doctor --scan-repo [path] [--json]
+#                          statically scan a repository (default: current directory)
+#                          for hidden execution and prompt-injection traps without
+#                          running target code. Exit 0 clean, 1 findings/warnings,
+#                          2 usage error.
 #
 # Rows: install root, rescue refs, state root, bun, hooks, windows bash (on
 # Windows only), codex, codex hooks (when hooks.json holds gstack's), codex probe, artifacts sync, browse bundle, binaries,
@@ -43,16 +48,42 @@ set -u
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 
 usage() {
-  sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'
 }
 
-LIVE=0 CHECK=0 CHECK_JSON=0 CHECK_FOR="" CHECK_REQUIRE="" CHECK_PROJECT="" CHECK_REVISION="" CHECK_MIN_REVISION=""
+LIVE=0 CHECK=0 JSON_FLAG=0 CHECK_JSON=0 CHECK_FOR="" CHECK_REQUIRE="" CHECK_PROJECT="" CHECK_REVISION="" CHECK_MIN_REVISION=""
+SCAN_REPO=0 SCAN_PATH="" SCAN_PATH_SET=0 SCAN_END_OPTS=0
 _need_value() { [ -n "${2:-}" ] || { echo "gstack-doctor: $1 needs a value" >&2; usage >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
+  if [ "$SCAN_END_OPTS" -eq 1 ]; then
+    if [ -z "$1" ]; then
+      echo "gstack-doctor: --scan-repo path must not be empty" >&2; usage >&2; exit 2
+    fi
+    if [ "$SCAN_PATH_SET" -eq 1 ]; then
+      echo "gstack-doctor: unexpected extra argument '$1'" >&2; usage >&2; exit 2
+    fi
+    SCAN_PATH="$1"; SCAN_PATH_SET=1; shift; continue
+  fi
   case "$1" in
     --live) LIVE=1 ;;
     --check) CHECK=1 ;;
-    --json) CHECK=1; CHECK_JSON=1 ;;
+    --json) JSON_FLAG=1 ;;
+    --scan-repo) SCAN_REPO=1 ;;
+    --scan-repo=*)
+      SCAN_REPO=1
+      if [ -z "${1#--scan-repo=}" ]; then
+        echo "gstack-doctor: --scan-repo needs a non-empty path" >&2; usage >&2; exit 2
+      fi
+      if [ "$SCAN_PATH_SET" -eq 1 ]; then
+        echo "gstack-doctor: multiple paths passed to --scan-repo" >&2; usage >&2; exit 2
+      fi
+      SCAN_PATH="${1#--scan-repo=}"; SCAN_PATH_SET=1 ;;
+    --)
+      if [ "$SCAN_REPO" -eq 1 ]; then
+        SCAN_END_OPTS=1
+      else
+        echo "gstack-doctor: unknown argument '--'" >&2; usage >&2; exit 2
+      fi ;;
     --for) _need_value "$1" "${2:-}"; CHECK=1; CHECK_FOR="$2"; shift ;;
     --for=*) CHECK=1; CHECK_FOR="${1#--for=}" ;;
     --require) _need_value "$1" "${2:-}"; CHECK=1; CHECK_REQUIRE="$2"; shift ;;
@@ -64,15 +95,55 @@ while [ $# -gt 0 ]; do
     --min-revision) _need_value "$1" "${2:-}"; CHECK=1; CHECK_MIN_REVISION="$2"; shift ;;
     --min-revision=*) CHECK=1; CHECK_MIN_REVISION="${1#--min-revision=}" ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "gstack-doctor: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+    -*) echo "gstack-doctor: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+    *)
+      if [ "$SCAN_REPO" -eq 1 ] && [ "$SCAN_PATH_SET" -eq 0 ] && [ -n "$1" ]; then
+        SCAN_PATH="$1"; SCAN_PATH_SET=1
+      else
+        echo "gstack-doctor: unknown argument '$1'" >&2; usage >&2; exit 2
+      fi ;;
   esac
   shift
 done
+
+if [ "$SCAN_REPO" -eq 1 ]; then
+  if [ "$CHECK" -eq 1 ] || [ "$LIVE" -eq 1 ]; then
+    echo "gstack-doctor: --scan-repo cannot be combined with --check or --live" >&2; usage >&2; exit 2
+  fi
+elif [ "$JSON_FLAG" -eq 1 ]; then
+  CHECK=1
+  CHECK_JSON=1
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)" || { echo "gstack-doctor: cannot resolve the install root" >&2; exit 1; }
 ROOT_REAL="$(cd "$ROOT" && pwd -P)"
 BIN="$ROOT/bin"
 SRC="$ROOT_REAL"
+
+if [ "$SCAN_REPO" -eq 1 ]; then
+  if ! command -v bun >/dev/null 2>&1; then
+    echo "gstack-doctor: --scan-repo requires bun on PATH" >&2
+    exit 1
+  fi
+  if [ ! -f "$BIN/gstack-repo-trap-scan.ts" ]; then
+    echo "gstack-doctor: $BIN/gstack-repo-trap-scan.ts is missing; reinstall with cd $SRC && ./setup" >&2
+    exit 1
+  fi
+  if [ "$JSON_FLAG" -eq 1 ]; then
+    if [ "$SCAN_PATH_SET" -eq 1 ]; then
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts" --json -- "$SCAN_PATH"
+    else
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts" --json
+    fi
+  else
+    if [ "$SCAN_PATH_SET" -eq 1 ]; then
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts" -- "$SCAN_PATH"
+    else
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts"
+    fi
+  fi
+  exit $?
+fi
 DOCS="https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md"
 DOCS_STATE_ROOT="https://github.com/garrytan/gstack/blob/main/docs/state-root.md"
 CODEX_FEATURES="outside reviews in /review, /ship, /autoplan and /codex"
