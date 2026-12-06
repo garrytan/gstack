@@ -154,12 +154,14 @@ function execBounded(
     let spawnError: string | null = null;
     let settled = false;
     let hardKillTimer: ReturnType<typeof setTimeout> | null = null;
+    let exitDrainTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (exitCode: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (hardKillTimer) clearTimeout(hardKillTimer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       const elapsedMs = Date.now() - start;
       const errMsg = overflow
         ? `${exe}: output exceeded ${MAX_CAPTURE_BYTES} bytes (SPAWN_OUTPUT_INCOMPLETE)`
@@ -175,9 +177,20 @@ function execBounded(
       });
     };
 
+    const forceClosePipes = () => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+    };
+
     const stopTree = () => {
+      if (hardKillTimer) return;
       killProcessTree(child.pid, 'SIGTERM');
-      hardKillTimer = setTimeout(() => killProcessTree(child.pid, 'SIGKILL'), 150);
+      hardKillTimer = setTimeout(() => {
+        killProcessTree(child.pid, 'SIGKILL');
+        forceClosePipes();
+        finish(null, 'SIGKILL');
+      }, 150);
     };
 
     const timer = setTimeout(() => {
@@ -208,6 +221,14 @@ function execBounded(
     child.on('error', (err: Error) => {
       spawnError = err.message;
       finish(null, null);
+    });
+
+    child.on('exit', (code, signal) => {
+      if (settled || exitDrainTimer) return;
+      exitDrainTimer = setTimeout(() => {
+        forceClosePipes();
+        finish(code, signal);
+      }, 250);
     });
 
     child.on('close', (code, signal) => {

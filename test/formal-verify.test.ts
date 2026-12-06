@@ -911,6 +911,44 @@ describe('path confinement, argument validation, and zero-dep --no-install smoke
         alive = false;
       }
       expect(alive).toBe(false);
+
+      const escapedPidFile = path.join(tmpRoot, 'escaped-pipe-holder.pid');
+      const escapedAdapter = writeMockJs(
+        'escaped-pipe-holder.js',
+        [
+          "const fs = require('node:fs');",
+          "const { spawn } = require('node:child_process');",
+          `const bg = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', '-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: ['ignore', 1, 2] });`,
+          `fs.writeFileSync(${JSON.stringify(escapedPidFile)}, String(bg.pid));`,
+          "bg.unref();",
+          "setTimeout(() => {}, 15000);",
+        ].join('\n'),
+      );
+      const tStart = Date.now();
+      try {
+        const rHard = runCli([
+          'run',
+          '--spec',
+          'Good.tla',
+          '--timeout',
+          '1',
+          '--cmd',
+          cmdJsonForScript(escapedAdapter),
+          '--no-receipt',
+          '--json',
+        ]);
+        const elapsed = Date.now() - tStart;
+        expect(rHard.status).toBe(EXIT_CODES.ERROR);
+        expect(JSON.parse(rHard.stdout).verdict).toBe('TIMEOUT');
+        expect(elapsed).toBeLessThan(5000);
+      } finally {
+        if (fs.existsSync(escapedPidFile)) {
+          const bgPid = Number(fs.readFileSync(escapedPidFile, 'utf8').trim());
+          if (bgPid > 0) {
+            try { process.kill(bgPid, 'SIGKILL'); } catch { /* already dead */ }
+          }
+        }
+      }
     }
 
     if (process.platform !== 'win32') {
