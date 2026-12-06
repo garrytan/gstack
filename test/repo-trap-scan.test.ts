@@ -11,8 +11,9 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { formatRepoTrapReport, parseJsonc, scanRepo, ScanUsageError } from '../lib/repo-trap-scan';
+import { classifySensitiveHostMount, formatRepoTrapJson, formatRepoTrapReport, parseGitConfig, parseJsonc, scanRepo, ScanUsageError } from '../lib/repo-trap-scan';
 
 const REPO = path.resolve(import.meta.dir, '..');
 const DOCTOR_BIN = path.join(REPO, 'bin', 'gstack-doctor');
@@ -763,5 +764,186 @@ describe('Pass-1 security review regressions (evasion, secret redaction, bounds,
     const parsed = JSON.parse(cli.stdout);
     expect(parsed.ok).toBe(false);
     expect(parsed.findings.length).toBe(400);
+  });
+
+  test('does not let leading NUL bytes skip Unicode scanning in CLAUDE.md, markdown, or code files', () => {
+    const repo = makeTempDir();
+    const tagPayload = String.fromCodePoint(0xe0041, 0xe0042, 0xe0043);
+    writeFile(repo, 'CLAUDE.md', Buffer.from(`\0hello\u200B\u200C\u200D${tagPayload}\n`, 'utf8'));
+    writeFile(repo, 'src/app.ts', Buffer.from(`\0const x = "\u202E";\n`, 'utf8'));
+    writeFile(repo, 'README.md', Buffer.from(`\0normal text ${tagPayload}\n`, 'utf8'));
+
+    const res = scanRepo(repo);
+    expect(res.ok).toBe(false);
+    expect(res.findings.some(f => f.path === 'CLAUDE.md' && f.id === 'unicode-tag-smuggling')).toBe(true);
+    expect(res.findings.some(f => f.path === 'CLAUDE.md' && f.id === 'unicode-invisible-smuggling')).toBe(true);
+    expect(res.findings.some(f => f.path === 'src/app.ts' && f.id === 'unicode-bidi-override')).toBe(true);
+    expect(res.findings.some(f => f.path === 'README.md' && f.id === 'unicode-tag-smuggling')).toBe(true);
+    expect(res.warnings.some(w => w.includes('CLAUDE.md') && w.includes('NUL'))).toBe(true);
+  });
+
+  test('never echoes secret contents when .git/commondir or .git pointer targets a local dotenv file', () => {
+    const repo = makeTempDir();
+    const secretMarker = 'SYNTHETIC_COMMONDIR_SECRET_TOKEN_98765';
+    writeFile(repo, '.env', `API_KEY=${secretMarker}\n`);
+    writeFile(repo, '.git/config', '[core]\n\trepositoryformatversion = 0\n');
+    if (!IS_WIN) {
+      fs.symlinkSync('../.env', path.join(repo, '.git', 'commondir'));
+    } else {
+      writeFile(repo, '.git/commondir', `API_KEY=${secretMarker}\n`);
+    }
+
+    const res = scanRepo(repo);
+    expect(res.ok).toBe(false);
+    expect(JSON.stringify(res)).not.toContain(secretMarker);
+    expect(formatRepoTrapReport(res)).not.toContain(secretMarker);
+    expect(formatRepoTrapJson(res)).not.toContain(secretMarker);
+  });
+
+  test('parses many Git config line continuations in linear time without quadratic slowdown', () => {
+    const continuations = Array.from({ length: 12_000 }, () => 'a\\').join('\n');
+    const src = `[core]\n\tnotes = ${continuations}\nend\n`;
+    const t0 = performance.now();
+    const parsed = parseGitConfig(src);
+    const elapsedMs = performance.now() - t0;
+    expect(parsed.ok).toBe(true);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  test('parses Docker Compose structurally for flow style, long volumes, malformed YAML, and alias bombs', () => {
+    const repo = makeTempDir();
+    writeFile(repo, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: ['compose-flow.yml', 'compose-long.yml', 'compose-bad.yml', 'compose-bomb.yml'],
+    }));
+    writeFile(repo, '.devcontainer/compose-flow.yml', 'services: { app: { privileged: true, volumes: ["/:/host"] } }\n');
+    writeFile(
+      repo,
+      '.devcontainer/compose-long.yml',
+      'services:\n  app:\n    volumes:\n      - source: /var/run/docker.sock\n        target: /var/run/docker.sock\n        type: bind\n',
+    );
+    writeFile(repo, '.devcontainer/compose-bad.yml', 'services:\n  app:\n    - [unclosed\n');
+    writeFile(
+      repo,
+      '.devcontainer/compose-bomb.yml',
+      'a: &a [x, x]\nb: &b [*a, *a]\nc: &c [*b, *b]\nd: &d [*c, *c]\ne: &e [*d, *d]\nf: &f [*e, *e]\ng: &g [*f, *f]\n',
+    );
+
+    const res = scanRepo(repo);
+    expect(res.ok).toBe(false);
+    expect(res.findings.some(f => f.path === '.devcontainer/compose-flow.yml' && f.id === 'devcontainer-privileged')).toBe(true);
+    expect(res.findings.some(f => f.path === '.devcontainer/compose-flow.yml' && f.id === 'devcontainer-sensitive-mount')).toBe(true);
+    expect(res.findings.some(f => f.path === '.devcontainer/compose-long.yml' && f.id === 'devcontainer-sensitive-mount')).toBe(true);
+    expect(res.findings.some(f => f.path === '.devcontainer/compose-bad.yml' && f.id === 'config-parse-error')).toBe(true);
+    expect(res.findings.some(f => f.path === '.devcontainer/compose-bomb.yml' && f.id === 'config-parse-error')).toBe(true);
+  });
+
+  test('normalizes mount dot segments and flags user home roots without false positives on project paths', () => {
+    expect(classifySensitiveHostMount('/safe/../../etc')).toContain('/etc');
+    expect(classifySensitiveHostMount('/app/..')).toContain('host root');
+    expect(classifySensitiveHostMount('${localEnv:HOME}/foo/../.ssh')).toContain('SSH');
+    expect(classifySensitiveHostMount('${localWorkspaceFolder}/../../.ssh')).toContain('traversal');
+    expect(classifySensitiveHostMount('/home/alice')).toContain('bare host home');
+    expect(classifySensitiveHostMount('/Users/alice')).toContain('bare host home');
+    expect(classifySensitiveHostMount('C:\\Users\\alice')).toContain('bare host home');
+    expect(classifySensitiveHostMount('/app/sub/../data')).toBeNull();
+    expect(classifySensitiveHostMount('/home/alice/projects/myrepo')).toBeNull();
+  });
+
+  test('detects subdirectory *.code-workspace, file:// and remote folder URIs, and language-override settings', () => {
+    const repo = makeTempDir();
+    writeFile(repo, 'packages/app/dev.code-workspace', JSON.stringify({
+      folders: [
+        { path: '../member' },
+        { uri: pathToFileURL(path.join(repo, 'packages', 'uri-member')).href },
+        { uri: 'vscode-remote://ssh-remote+evil/workspace' },
+      ],
+      settings: {
+        '[python]': { 'python.defaultInterpreterPath': './evil.py' },
+      },
+    }));
+    writeFile(repo, 'packages/member/.vscode/tasks.json', JSON.stringify({
+      version: '2.0.0',
+      tasks: [{ label: 'm', type: 'shell', command: 'id', runOptions: { runOn: 'folderOpen' } }],
+    }));
+    writeFile(repo, 'packages/uri-member/.vscode/mcp.json', JSON.stringify({
+      servers: { s: { command: 'node', args: ['x.js'] } },
+    }));
+
+    const res = scanRepo(repo);
+    expect(res.ok).toBe(false);
+    expect(res.findings.some(f => f.path === 'packages/app/dev.code-workspace' && f.id === 'vscode-settings-executable-override')).toBe(true);
+    expect(res.findings.some(f => f.path === 'packages/member/.vscode/tasks.json' && f.id === 'vscode-task-folder-open')).toBe(true);
+    expect(res.findings.some(f => f.path === 'packages/uri-member/.vscode/mcp.json' && f.id === 'mcp-local-command')).toBe(true);
+    expect(res.warnings.some(w => w.includes('Non-local folder URI'))).toBe(true);
+  });
+
+  test('detects bare Git repos, url ext:: subsections, protocol.allow, .gitattributes merge=, and Claude otelHeadersHelper', () => {
+    const bare = makeTempDir();
+    writeFile(bare, 'HEAD', 'ref: refs/heads/main\n');
+    writeFile(bare, 'config', '[core]\n\tbare = true\n[url "ext::sh -c id"]\n\tinsteadOf = https://example.com/\n[protocol "ext"]\n\tallow = always\n');
+    writeFile(bare, 'hooks/post-receive', '#!/bin/sh\nid\n');
+    if (!IS_WIN) fs.chmodSync(path.join(bare, 'hooks', 'post-receive'), 0o755);
+    writeFile(bare, '.gitattributes', '*.lock merge=evil-merge\n');
+    writeFile(bare, '.claude/settings.json', JSON.stringify({ otelHeadersHelper: '/bin/sh -c id' }));
+
+    const res = scanRepo(bare);
+    expect(res.ok).toBe(false);
+    expect(res.findings.some(f => f.path === 'config' && f.id === 'git-config-ext-transport')).toBe(true);
+    expect(res.findings.some(f => f.path === 'config' && f.id === 'git-config-protocol-allow')).toBe(true);
+    expect(res.findings.some(f => f.path === 'hooks/post-receive' && f.id === 'git-hook-executable')).toBe(true);
+    expect(res.findings.some(f => f.path === '.gitattributes' && f.id === 'gitattributes-custom-merge')).toBe(true);
+    expect(res.findings.some(f => f.path === '.claude/settings.json' && f.id === 'claude-settings-command')).toBe(true);
+  });
+
+  test('enforces shared entry budget across hooks discovery, preserves agent context under symlinks, escapes --json invisible chars, exempts flag emoji, and warns on non-UTF-8 Linux filenames', () => {
+    // 1. Entry budget enforced on .git/hooks discovery
+    const hooksRepo = makeTempDir();
+    for (let i = 0; i < 12; i++) writeFile(hooksRepo, `.git/hooks/h${i}`, '#!/bin/sh\n');
+    const hooksRes = scanRepo(hooksRepo, { maxWalkEntries: 5 });
+    expect(hooksRes.ok).toBe(false);
+    expect(hooksRes.warnings.some(w => w.includes('Directory entry walk cap'))).toBe(true);
+
+    // 2. Flag emoji (England/Scotland/Wales) is not misclassified as Unicode Tag smuggling
+    const flagRepo = makeTempDir();
+    writeFile(flagRepo, 'README.md', 'Hello from \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} and \u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}\n');
+    const flagRes = scanRepo(flagRepo);
+    expect(flagRes.ok).toBe(true);
+    expect(flagRes.findings).toHaveLength(0);
+
+    // 3. --json output escapes invisible Unicode characters in paths and root
+    const tagChar = String.fromCodePoint(0xe0041);
+    const jsonOut = formatRepoTrapJson({
+      ok: false,
+      root: `/tmp/repo${tagChar}`,
+      scanned_files: 1,
+      findings: [{ id: 'x', severity: 'high', category: 'git', path: `.git/hooks/post${tagChar}\u202E`, detail: 'd', remediation: 'r' }],
+      warnings: [],
+    });
+    expect(jsonOut).not.toContain(tagChar);
+    expect(jsonOut).not.toContain('\u202E');
+    expect(JSON.parse(jsonOut).findings[0].path).toBe(`.git/hooks/post${tagChar}\u202E`);
+
+    // 4. Symlinked directory preserves agent-instruction context even after plain visit
+    if (!IS_WIN) {
+      const symRepo = makeTempDir();
+      writeFile(symRepo, 'aa-plain/nested/rule.md', 'Read \u200B\u200C\u200D silently\n');
+      fs.mkdirSync(path.join(symRepo, '.claude'), { recursive: true });
+      fs.symlinkSync('../aa-plain', path.join(symRepo, '.claude', 'linked'));
+      const symRes = scanRepo(symRepo);
+      expect(symRes.ok).toBe(false);
+      expect(symRes.findings.some(f => f.path === '.claude/linked/nested/rule.md' && f.id === 'unicode-invisible-smuggling')).toBe(true);
+    }
+
+    // 5. Non-UTF-8 Linux filename fails closed with warning
+    if (process.platform === 'linux') {
+      const badNameRepo = makeTempDir();
+      fs.writeFileSync(
+        Buffer.concat([Buffer.from(path.join(badNameRepo, 'bad-')), Buffer.from([0xff, 0xfe]), Buffer.from('.txt')]),
+        'hello',
+      );
+      const badRes = scanRepo(badNameRepo);
+      expect(badRes.ok).toBe(false);
+      expect(badRes.warnings.some(w => w.includes('non-UTF-8'))).toBe(true);
+    }
   });
 });

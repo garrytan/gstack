@@ -2,17 +2,19 @@
  * Clean-room static untrusted-repository supply-chain & prompt-injection trap
  * scanner behind `bin/gstack-doctor --scan-repo [path] [--json]`.
  *
- * Security invariants:
- * - Strictly static and read-only: never spawns subprocesses, never evaluates
- *   or imports target files, never writes into the target repository.
- * - Component-by-component symlink containment plus post-open fd verification
- *   (dev/ino match on POSIX and /proc/self/fd realpath on Linux) to close
- *   intermediate-directory TOCTOU races.
- * - Special-file protection: checks lstat before open and opens with
- *   O_NOFOLLOW | O_NONBLOCK + fstat verification so FIFOs/devices cannot hang.
- * - Unified bounded budget across config reads, directory entries, binary
- *   sniffs, and text scans; fails closed (ok=false, warning emitted) on any
- *   truncation, unreadable file, or budget limit hit.
+ * Threat model & security invariants:
+ * - Pre-open static linter over a quiescent untrusted checkout (not a
+ *   privileged daemon racing a live local attacker). Strictly pure TypeScript
+ *   with zero native FFI, zero subprocesses, zero target-file evaluation, and
+ *   zero writes into the target repository.
+ * - Symlink containment: resolves path components one by one with lstat/realpath
+ *   and opens files with O_NOFOLLOW | O_NONBLOCK + fstat verification (plus
+ *   Linux /proc/self/fd realpath verification and POSIX dev/ino identity match).
+ * - Special-file protection: rejects FIFOs, sockets, and device nodes before
+ *   and after open so special files cannot hang the scanner.
+ * - Unified bounded budget across config reads, streamed directory entries
+ *   (opendirSync), binary sniffs, and text scans; fails closed (ok=false,
+ *   warning emitted) on truncation, unreadable/non-UTF-8 entries, or cap hits.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -23,6 +25,7 @@ import {
   DEFAULT_MAX_TOTAL_WALK_BYTES,
   DEFAULT_MAX_WALK_ENTRIES,
   DEFAULT_MAX_WALK_FILES,
+  type BoundedDirListing,
   type PathInspectOutcome,
   type RepoTrapScanOptions,
   type RepoTrapScanResult,
@@ -30,9 +33,23 @@ import {
   type ScanContext,
   type TrapFinding,
 } from './repo-trap/types';
-import { checkGitAttributesFile, checkGitTraps, checkIdeTraps, isInsideRoot, readAndParseJsonc } from './repo-trap/git-ide';
+import {
+  checkGitAttributesFile,
+  checkGitTraps,
+  checkIdeTraps,
+  inspectCodeWorkspaceFile,
+  isInsideRoot,
+  readAndParseJsonc,
+} from './repo-trap/git-ide';
 import { checkAgentConfigTraps, checkDevcontainerTraps, inspectMcpConfigNode } from './repo-trap/devcontainer-agent';
-import { sanitizeForDisplay, scanUnicodeText } from './repo-trap/unicode';
+import {
+  escapeInvisibleForJson,
+  isAgentInstructionFile,
+  isCodeOrConfigFile,
+  isPlainTextDocFile,
+  sanitizeForDisplay,
+  scanUnicodeText,
+} from './repo-trap/unicode';
 
 export * from './repo-trap/types';
 export { parseJsonc } from './repo-trap/jsonc';
@@ -132,10 +149,11 @@ function inspectPathWithinRoot(
   relPath: string,
   onEscape: (escapedRel: string, rawTarget: string) => void,
   onWarning: (msg: string) => void,
+  redactPathLabel?: string,
 ): PathInspectOutcome {
   if (!isInsideRoot(rootReal, absPath)) {
-    onEscape(relPath, absPath);
-    return { kind: 'escaped', target: absPath };
+    onEscape(redactPathLabel ?? relPath, redactPathLabel ? '<redacted>' : absPath);
+    return { kind: 'escaped', target: redactPathLabel ? '<redacted>' : absPath };
   }
   const relNative = path.relative(rootReal, absPath);
   const parts = relNative ? relNative.split(path.sep).filter(Boolean) : [];
@@ -145,7 +163,7 @@ function inspectPathWithinRoot(
 
   for (let i = 0; i < parts.length; i++) {
     cur = path.join(cur, parts[i]!);
-    const curRel = parts.slice(0, i + 1).join('/');
+    const curRel = redactPathLabel ?? parts.slice(0, i + 1).join('/');
     let lst: fs.Stats;
     try {
       lst = fs.lstatSync(cur);
@@ -163,6 +181,7 @@ function inspectPathWithinRoot(
       sawSymlink = true;
       let linkTarget = '';
       try { linkTarget = fs.readlinkSync(cur); } catch { linkTarget = '<unreadable>'; }
+      const safeTarget = redactPathLabel ? '<redacted>' : linkTarget;
       let resolved: string;
       try {
         resolved = fs.realpathSync(cur);
@@ -170,8 +189,8 @@ function inspectPathWithinRoot(
         if (errorCode(err) === 'ENOENT') {
           const lexicalTarget = path.resolve(path.dirname(cur), linkTarget);
           if (!isInsideRoot(rootReal, lexicalTarget)) {
-            onEscape(curRel, linkTarget);
-            return { kind: 'escaped', target: linkTarget };
+            onEscape(curRel, safeTarget);
+            return { kind: 'escaped', target: safeTarget };
           }
           return { kind: 'dangling-symlink' };
         }
@@ -179,8 +198,8 @@ function inspectPathWithinRoot(
         return { kind: 'dangling-symlink' };
       }
       if (!isInsideRoot(rootReal, resolved)) {
-        onEscape(curRel, linkTarget);
-        return { kind: 'escaped', target: linkTarget };
+        onEscape(curRel, safeTarget);
+        return { kind: 'escaped', target: safeTarget };
       }
       let targetStat: fs.Stats;
       try {
@@ -325,15 +344,56 @@ function hasNulByte(buf: Buffer, limit: number): boolean {
   return false;
 }
 
-function isUnderSkippedDir(rootReal: string, realTarget: string): boolean {
-  const rel = path.relative(rootReal, realTarget);
-  if (!rel || rel.startsWith('..')) return false;
-  return rel.split(path.sep).some(seg => SKIPPED_WALK_DIRS.has(seg));
-}
-
 function isAgentWalkDir(relPath: string): boolean {
   const lower = relPath.toLowerCase();
   return AGENT_WALK_DIR_PREFIXES.some(p => lower === p || lower.startsWith(`${p}/`));
+}
+
+function listDirectoryBounded(
+  dirReal: string,
+  relDir: string,
+  budget: ScanBudget,
+  onWarning: (msg: string) => void,
+): BoundedDirListing | null {
+  if (budget.hitEntryCap) return { names: [], truncated: true };
+  let dir: fs.Dir;
+  try {
+    dir = fs.opendirSync(dirReal);
+  } catch (err) {
+    onWarning(`Unreadable directory ${sanitizeForDisplay(relDir || '.')}: ${errorMessage(err)}`);
+    return null;
+  }
+  const names: string[] = [];
+  const seenDecoded = new Set<string>();
+  let truncated = false;
+  try {
+    for (;;) {
+      const dirent = dir.readSync();
+      if (!dirent) break;
+      budget.entriesVisited++;
+      if (budget.entriesVisited > budget.maxEntries) {
+        truncated = true;
+        if (!budget.hitEntryCap) {
+          budget.hitEntryCap = true;
+          onWarning(`Directory entry walk cap (${budget.maxEntries} entries) reached; scan incomplete (failing closed).`);
+        }
+        break;
+      }
+      const name = dirent.name;
+      if (seenDecoded.has(name)) {
+        onWarning(`Ambiguous non-UTF-8 directory entry collision in ${sanitizeForDisplay(relDir || '.')}; cannot inspect safely (failing closed).`);
+        continue;
+      }
+      seenDecoded.add(name);
+      names.push(name);
+    }
+  } catch (err) {
+    onWarning(`Error reading directory ${sanitizeForDisplay(relDir || '.')}: ${errorMessage(err)}`);
+  } finally {
+    try { dir.closeSync(); } catch { /* ignore close errors */ }
+  }
+  names.sort();
+  return { names, truncated };
 }
 
 function walkRepoTextFiles(
@@ -341,10 +401,13 @@ function walkRepoTextFiles(
   unicodeScanned: Set<string>,
   budget: ScanBudget,
   maxDirDepth: number,
+  seenWorkspaceFolders: Set<string>,
+  seenWorkspaces: Set<string>,
+  onWorkspaceFolder: (folderReal: string, folderRel: string) => void,
 ): void {
-  const visitedCanonicalDirs = new Set<string>([ctx.rootReal]);
-  const stack: Array<{ absDir: string; relDir: string; depth: number; ancestors: Set<string> }> = [
-    { absDir: ctx.rootReal, relDir: '', depth: 0, ancestors: new Set([ctx.rootReal]) },
+  const visitedDirs = new Set<string>([`${ctx.rootReal}|0`]);
+  const stack: Array<{ absDir: string; relDir: string; depth: number; inAgentDir: boolean; ancestors: Set<string> }> = [
+    { absDir: ctx.rootReal, relDir: '', depth: 0, inAgentDir: false, ancestors: new Set([ctx.rootReal]) },
   ];
 
   while (stack.length > 0) {
@@ -353,25 +416,11 @@ function walkRepoTextFiles(
       ctx.addWarning(`Directory nesting limit (${maxDirDepth}) exceeded at ${sanitizeForDisplay(cur.relDir)}; failing closed.`);
       continue;
     }
-    let names: string[];
-    try {
-      names = fs.readdirSync(cur.absDir).sort();
-    } catch (err) {
-      ctx.addWarning(`Unreadable directory ${sanitizeForDisplay(cur.relDir || '.')}: ${errorMessage(err)}`);
-      continue;
-    }
+    const listed = ctx.listDirBounded(cur.absDir, cur.relDir);
+    if (!listed) continue;
 
-    for (let i = names.length - 1; i >= 0; i--) {
-      budget.entriesVisited++;
-      if (budget.entriesVisited > budget.maxEntries) {
-        if (!budget.hitEntryCap) {
-          budget.hitEntryCap = true;
-          ctx.addWarning(`Directory entry walk cap (${budget.maxEntries} entries) reached; scan incomplete (failing closed).`);
-        }
-        return;
-      }
-
-      const name = names[i]!;
+    for (let i = listed.names.length - 1; i >= 0; i--) {
+      const name = listed.names[i]!;
       const rel = cur.relDir ? `${cur.relDir}/${name}` : name;
       const abs = path.join(cur.absDir, name);
       if (SKIPPED_WALK_DIRS.has(name)) {
@@ -382,16 +431,19 @@ function walkRepoTextFiles(
       }
 
       const info = ctx.inspectPath(abs, rel);
+      if (info.kind === 'missing' && name.includes('\uFFFD')) {
+        ctx.addWarning(`Directory entry with non-UTF-8 filename in ${sanitizeForDisplay(cur.relDir || '.')}; cannot inspect safely (failing closed).`);
+        continue;
+      }
       if (info.kind === 'dir') {
-        if (cur.ancestors.has(info.realPath)) continue; // symlink cycle guard
-        const shouldDescend = !info.isSymlink
-          ? !visitedCanonicalDirs.has(info.realPath)
-          : (isUnderSkippedDir(ctx.rootReal, info.realPath) || isAgentWalkDir(rel) || !visitedCanonicalDirs.has(info.realPath));
-        if (!shouldDescend) continue;
-        if (!info.isSymlink) visitedCanonicalDirs.add(info.realPath);
+        if (cur.ancestors.has(info.realPath)) continue;
+        const nextAgentDir = cur.inAgentDir || isAgentWalkDir(rel);
+        const visitKey = `${info.realPath}|${nextAgentDir ? '1' : '0'}`;
+        if (visitedDirs.has(visitKey)) continue;
+        visitedDirs.add(visitKey);
         const nextAncestors = new Set(cur.ancestors);
         nextAncestors.add(info.realPath);
-        stack.push({ absDir: info.realPath, relDir: rel, depth: cur.depth + 1, ancestors: nextAncestors });
+        stack.push({ absDir: info.realPath, relDir: rel, depth: cur.depth + 1, inAgentDir: nextAgentDir, ancestors: nextAncestors });
         continue;
       }
       if (info.kind === 'special') {
@@ -403,9 +455,14 @@ function walkRepoTextFiles(
       if (name === '.gitattributes' && rel !== '.gitattributes') {
         checkGitAttributesFile(ctx, abs, rel);
       }
+      if (name.endsWith('.code-workspace')) {
+        inspectCodeWorkspaceFile(ctx, abs, rel, seenWorkspaceFolders, seenWorkspaces, onWorkspaceFolder);
+      }
 
+      const isAgentDoc = isAgentInstructionFile(rel);
       const ext = path.extname(name).toLowerCase();
-      if (BINARY_EXTENSIONS.has(ext)) continue;
+      if (!isAgentDoc && BINARY_EXTENSIONS.has(ext)) continue;
+      if (unicodeScanned.has(rel)) continue;
 
       budget.filesScanned++;
       if (budget.filesScanned > budget.maxFiles) {
@@ -415,9 +472,9 @@ function walkRepoTextFiles(
         }
         return;
       }
-      if (unicodeScanned.has(rel)) continue;
 
-      const readRes = readBoundedRegularFile(ctx.rootReal, info, ctx.maxTextFileBytes, true, budget);
+      const mustNotBinarySkip = isAgentDoc || isCodeOrConfigFile(rel) || isPlainTextDocFile(rel);
+      const readRes = readBoundedRegularFile(ctx.rootReal, info, ctx.maxTextFileBytes, !mustNotBinarySkip, budget);
       if (readRes.kind === 'budget-exhausted') {
         ctx.addWarning(`Total scanned byte cap (${budget.maxTotalBytes} bytes) reached; scan incomplete (failing closed).`);
         return;
@@ -438,6 +495,9 @@ function walkRepoTextFiles(
 
       ctx.scannedPaths.add(rel);
       unicodeScanned.add(rel);
+      if (mustNotBinarySkip && readRes.hasRawNul) {
+        ctx.addWarning(`Text or instruction file ${sanitizeForDisplay(rel)} contains NUL bytes; scanned for hidden Unicode and failing closed.`);
+      }
       if (readRes.truncated) {
         const why = readRes.truncatedByBudget ? 'total walk byte cap reached' : `exceeds ${ctx.maxTextFileBytes} byte limit`;
         ctx.addWarning(`Truncated file (${why}) at ${readRes.bytesRead} bytes: ${sanitizeForDisplay(rel)}`);
@@ -448,6 +508,7 @@ function walkRepoTextFiles(
       }
       for (const f of scanUnicodeText(rel, readRes.text)) ctx.addFinding(f);
     }
+    if (listed.truncated || budget.hitEntryCap) return;
   }
 }
 
@@ -488,8 +549,11 @@ function createScanContext(
     });
   };
 
-  const inspectPath = (absPath: string, relPath: string): PathInspectOutcome =>
-    inspectPathWithinRoot(rootReal, absPath, relPath, onEscape, addWarning);
+  const inspectPath = (absPath: string, relPath: string, redactPathLabel?: string): PathInspectOutcome =>
+    inspectPathWithinRoot(rootReal, absPath, relPath, onEscape, addWarning, redactPathLabel);
+
+  const listDirBounded = (dirReal: string, relDir: string): BoundedDirListing | null =>
+    listDirectoryBounded(dirReal, relDir, budget, addWarning);
 
   const readConfigFile = (absPath: string, relPath: string): SafeReadOutcome => {
     const info = inspectPath(absPath, relPath);
@@ -550,7 +614,7 @@ function createScanContext(
     return { kind: 'ok', text: readRes.text, truncated: readRes.truncated, realPath: info.realPath, mode: readRes.mode };
   };
 
-  return { rootReal, maxConfigBytes, maxTextFileBytes, scannedPaths, findings, warnings, addFinding, addWarning, readConfigFile, inspectPath };
+  return { rootReal, maxConfigBytes, maxTextFileBytes, scannedPaths, findings, warnings, addFinding, addWarning, readConfigFile, inspectPath, listDirBounded };
 }
 
 export function scanRepo(targetPath: string, options: RepoTrapScanOptions = {}): RepoTrapScanResult {
@@ -577,15 +641,19 @@ export function scanRepo(targetPath: string, options: RepoTrapScanOptions = {}):
   const unicodeScanned = new Set<string>();
   const ctx = createScanContext(rootReal, maxConfigBytes, maxTextFileBytes, unicodeScanned, budget);
 
-  checkGitTraps(ctx);
-  checkIdeTraps(ctx, (folderReal, folderRel) => {
+  const seenWorkspaceFolders = new Set<string>([rootReal]);
+  const seenWorkspaces = new Set<string>();
+  const onWorkspaceFolder = (folderReal: string, folderRel: string): void => {
     const mcpRel = folderRel ? `${folderRel}/.vscode/mcp.json` : '.vscode/mcp.json';
     const node = readAndParseJsonc(ctx, path.join(folderReal, '.vscode', 'mcp.json'), mcpRel, 'agent-config');
     if (node) inspectMcpConfigNode(ctx, mcpRel, node);
-  });
+  };
+
+  checkGitTraps(ctx);
+  checkIdeTraps(ctx);
   checkDevcontainerTraps(ctx);
   checkAgentConfigTraps(ctx);
-  walkRepoTextFiles(ctx, unicodeScanned, budget, maxDirDepth);
+  walkRepoTextFiles(ctx, unicodeScanned, budget, maxDirDepth, seenWorkspaceFolders, seenWorkspaces, onWorkspaceFolder);
 
   ctx.findings.sort((a, b) => {
     const sevRank = (s: TrapFinding['severity']) => (s === 'high' ? 0 : 1);
@@ -605,6 +673,10 @@ export function scanRepo(targetPath: string, options: RepoTrapScanOptions = {}):
     findings: ctx.findings,
     warnings: ctx.warnings,
   };
+}
+
+export function formatRepoTrapJson(result: RepoTrapScanResult): string {
+  return escapeInvisibleForJson(JSON.stringify(result, null, 2) + '\n');
 }
 
 export function formatRepoTrapReport(result: RepoTrapScanResult): string {

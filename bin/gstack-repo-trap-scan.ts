@@ -12,7 +12,7 @@
  *   1  findings detected or fail-closed warning (unreadable/truncated/malformed)
  *   2  usage error (invalid flag, extra argument, or missing/non-directory path)
  */
-import { formatRepoTrapReport, scanRepo, ScanUsageError } from '../lib/repo-trap-scan';
+import { formatRepoTrapJson, formatRepoTrapReport, scanRepo, ScanUsageError } from '../lib/repo-trap-scan';
 
 const USAGE = 'Usage: gstack-doctor --scan-repo [path] [--json]';
 
@@ -54,7 +54,7 @@ function main(): void {
 
   try {
     const result = scanRepo(targetPath ?? process.cwd());
-    const output = json ? JSON.stringify(result, null, 2) + '\n' : formatRepoTrapReport(result);
+    const output = json ? formatRepoTrapJson(result) : formatRepoTrapReport(result);
     process.stdout.write(output);
     process.exitCode = result.ok ? 0 : 1;
   } catch (err) {

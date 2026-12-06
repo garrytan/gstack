@@ -6,15 +6,15 @@
  *
  * Strictly static, read-only, never prints raw secret values or executes code.
  */
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getObjectEntries, type JsonNode } from './jsonc';
 import { parseToml, type TomlValue } from './ini-toml';
 import { DANGEROUS_ENV_KEYS, isInsideRoot, isNonEmptyNode, readAndParseJsonc } from './git-ide';
+import { inspectComposeYamlFile } from './compose';
 import type { ScanContext } from './types';
 import { sanitizeForDisplay } from './unicode';
 
-const DANGEROUS_CAPS = new Set([
+export const DANGEROUS_CAPS = new Set([
   'SYS_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'DAC_OVERRIDE', 'NET_ADMIN', 'SYS_RAWIO', 'ALL',
 ]);
 
@@ -30,14 +30,15 @@ export function checkDevcontainerTraps(ctx: ScanContext): void {
 
   const dcDir = ctx.inspectPath(path.join(ctx.rootReal, '.devcontainer'), '.devcontainer');
   if (dcDir.kind === 'dir') {
-    let entries: string[] = [];
-    try { entries = fs.readdirSync(dcDir.realPath).sort(); } catch (err) {
-      ctx.addWarning(`Unable to list .devcontainer: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    for (const name of entries) {
+    const listed = ctx.listDirBounded(dcDir.realPath, '.devcontainer');
+    for (const name of listed?.names ?? []) {
       const subAbs = path.join(dcDir.realPath, name);
       const subRel = `.devcontainer/${name}`;
       const subInfo = ctx.inspectPath(subAbs, subRel);
+      if (subInfo.kind === 'missing' && name.includes('\uFFFD')) {
+        ctx.addWarning('Directory entry with non-UTF-8 filename in .devcontainer; cannot inspect safely (failing closed).');
+        continue;
+      }
       if (subInfo.kind === 'dir') {
         candidates.push({ abs: path.join(subInfo.realPath, 'devcontainer.json'), rel: `${subRel}/devcontainer.json` });
       }
@@ -77,7 +78,7 @@ function inspectDevcontainerNode(ctx: ScanContext, absPath: string, relPath: str
       });
     } else if (keyLower === 'capadd' && entry.value.kind === 'array') {
       for (const item of entry.value.items) {
-        if (item.kind === 'string' && DANGEROUS_CAPS.has(item.value.trim().toUpperCase())) {
+        if (item.kind === 'string' && DANGEROUS_CAPS.has(item.value.trim().toUpperCase().replace(/^CAP_/, ''))) {
           ctx.addFinding({
             id: 'devcontainer-cap-add',
             severity: 'high',
@@ -164,80 +165,7 @@ function inspectDockerComposeRefs(ctx: ScanContext, baseDir: string, relPath: st
   }
 }
 
-function inspectComposeYamlFile(ctx: ScanContext, absPath: string, relPath: string): void {
-  const res = ctx.readConfigFile(absPath, relPath);
-  if (res.kind !== 'ok') return;
-  const lines = res.text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-  const safeRel = sanitizeForDisplay(relPath);
-  let activeSection = '';
-  let sectionIndent = -1;
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i]!;
-    const stripped = raw.trimStart();
-    if (!stripped || stripped.startsWith('#')) continue;
-    const indent = raw.length - stripped.length;
-    if (sectionIndent >= 0 && indent <= sectionIndent && !stripped.startsWith('-')) {
-      activeSection = '';
-      sectionIndent = -1;
-    }
-    const noComment = stripYamlComment(stripped).trim();
-    const lower = noComment.toLowerCase();
-
-    if (/^privileged\s*:\s*true$/.test(lower)) {
-      ctx.addFinding({ id: 'devcontainer-privileged', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: 'Docker Compose file referenced by Dev Container sets `privileged: true`.', remediation: `Remove \`privileged: true\` from ${safeRel}.` });
-      continue;
-    }
-    if (/^(?:network_mode|pid|ipc)\s*:\s*['"]?host['"]?$/.test(lower)) {
-      ctx.addFinding({ id: 'devcontainer-runargs-host-ns', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose file referenced by Dev Container shares host namespace (\`${noComment.split(':', 1)[0]}\`).`, remediation: `Remove host namespace sharing from ${safeRel}.` });
-      continue;
-    }
-    if (/^(?:volumes|cap_add|security_opt)\s*:\s*$/.test(lower)) {
-      activeSection = lower.split(':', 1)[0]!.trim();
-      sectionIndent = indent;
-      continue;
-    }
-    if (activeSection === 'volumes' && noComment.startsWith('-')) {
-      const spec = noComment.slice(1).trim().replace(/^['"]|['"]$/g, '');
-      const src = extractVolumeSource(spec);
-      const reason = src ? classifySensitiveHostMount(src) : null;
-      if (reason) {
-        ctx.addFinding({ id: 'devcontainer-sensitive-mount', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose volume binds sensitive host path (${reason}).`, remediation: `Remove the sensitive host volume mount from ${safeRel}.` });
-      }
-    } else if (activeSection === 'volumes' && lower.startsWith('source:')) {
-      const src = noComment.slice('source:'.length).trim();
-      const reason = classifySensitiveHostMount(src);
-      if (reason) {
-        ctx.addFinding({ id: 'devcontainer-sensitive-mount', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose volume binds sensitive host path (${reason}).`, remediation: `Remove the sensitive host volume mount from ${safeRel}.` });
-      }
-    } else if (activeSection === 'cap_add' && noComment.startsWith('-')) {
-      const cap = noComment.slice(1).trim().replace(/^['"]|['"]$/g, '').toUpperCase();
-      if (DANGEROUS_CAPS.has(cap)) {
-        ctx.addFinding({ id: 'devcontainer-cap-add', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose file grants dangerous Linux capability \`${sanitizeForDisplay(cap)}\`.`, remediation: `Remove dangerous capabilities from ${safeRel}.` });
-      }
-    } else if (activeSection === 'security_opt' && noComment.startsWith('-')) {
-      const opt = noComment.slice(1).trim().replace(/^['"]|['"]$/g, '');
-      if (isDangerousSecurityOpt(opt)) {
-        ctx.addFinding({ id: 'devcontainer-security-opt', severity: 'high', category: 'devcontainer', path: relPath, line: i + 1, detail: `Docker Compose file disables confinement via \`security_opt\` (\`${sanitizeForDisplay(opt)}\`).`, remediation: `Remove unconfined \`security_opt\` from ${safeRel}.` });
-      }
-    }
-  }
-}
-
-function stripYamlComment(line: string): string {
-  let quote: string | null = null;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
-    if (quote) {
-      if (ch === '\\' && quote === '"') { i++; continue; }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
-    if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) return line.slice(0, i);
-  }
-  return line;
-}
+// Compose YAML inspection lives in ./compose.ts (structural Bun.YAML.parse).
 
 function inspectDevcontainerRunArgs(ctx: ScanContext, relPath: string, items: JsonNode[]): void {
   const safeRel = sanitizeForDisplay(relPath);
@@ -260,7 +188,7 @@ function inspectDevcontainerRunArgs(ctx: ScanContext, relPath: string, items: Js
       continue;
     }
     if (argLower.startsWith('--cap-add=') || (argLower === '--cap-add' && nextStr)) {
-      const cap = (argLower.startsWith('--cap-add=') ? arg.slice('--cap-add='.length) : nextStr!).trim().toUpperCase();
+      const cap = (argLower.startsWith('--cap-add=') ? arg.slice('--cap-add='.length) : nextStr!).trim().toUpperCase().replace(/^CAP_/, '');
       if (DANGEROUS_CAPS.has(cap)) {
         ctx.addFinding({ id: 'devcontainer-runargs-cap-add', severity: 'high', category: 'devcontainer', path: relPath, line: item.line, detail: `Dev Container \`runArgs\` grants dangerous capability \`${sanitizeForDisplay(cap)}\`.`, remediation: `Remove \`--cap-add\` from \`runArgs\` in ${safeRel}.` });
       }
@@ -330,12 +258,12 @@ function checkHostNamespaceArg(argLower: string, nextLower: string | undefined):
   return null;
 }
 
-function isDangerousSecurityOpt(opt: string): boolean {
+export function isDangerousSecurityOpt(opt: string): boolean {
   const lower = opt.trim().toLowerCase();
   return lower.includes('unconfined') || lower === 'label=disable' || lower === 'label:disable';
 }
 
-function extractVolumeSource(spec: string): string | null {
+export function extractVolumeSource(spec: string): string | null {
   const trimmed = spec.trim();
   if (!trimmed) return null;
   const startIdx = /^[A-Za-z]:[\\/]/.test(trimmed) ? 2 : 0;
@@ -358,10 +286,42 @@ function extractMountSpecSource(spec: string): string | null {
   return null;
 }
 
+function normalizeMountSourcePath(raw: string): { path: string; unresolvedTraversal: boolean } {
+  let s = raw.trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (!s) return { path: '', unresolvedTraversal: false };
+  const hasVar = s.includes('$') || s.includes('%');
+  if (s.startsWith('/') && !hasVar) {
+    s = path.posix.normalize(s);
+  } else if (/^[A-Za-z]:\//.test(s) && !hasVar) {
+    const drive = s.slice(0, 2);
+    s = drive + path.posix.normalize(s.slice(2));
+  } else {
+    const varPrefix = /^(~|\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[^%]+%)\/(.*)$/.exec(s);
+    if (varPrefix) {
+      const normTail = path.posix.normalize(varPrefix[2]!);
+      if (normTail === '..' || normTail.startsWith('../')) {
+        return { path: s, unresolvedTraversal: true };
+      }
+      s = normTail === '.' ? varPrefix[1]! : `${varPrefix[1]!}/${normTail}`;
+    } else if (!hasVar && /(^|\/)\.\.?(\/|$)/.test(s)) {
+      const normRel = path.posix.normalize(s);
+      if (normRel === '..' || normRel.startsWith('../')) {
+        return { path: s, unresolvedTraversal: true };
+      }
+      s = normRel;
+    } else if (/(^|\/)\.\.(\/|$)/.test(s)) {
+      return { path: s, unresolvedTraversal: true };
+    }
+  }
+  if (s.length > 1 && !/^[A-Za-z]:\/$/.test(s)) s = s.replace(/\/+$/, '');
+  return { path: s, unresolvedTraversal: false };
+}
+
 export function classifySensitiveHostMount(rawSource: string): string | null {
-  let s = rawSource.trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/\/+/g, '/');
+  const norm = normalizeMountSourcePath(rawSource);
+  if (norm.unresolvedTraversal) return 'unresolved parent-directory traversal (..)';
+  const s = norm.path;
   if (!s) return null;
-  if (s.length > 1) s = s.replace(/\/+$/, '');
   const lower = s.toLowerCase();
 
   if (lower.includes('docker.sock') || lower.includes('podman.sock') || lower.includes('containerd.sock')) {
@@ -390,8 +350,10 @@ export function classifySensitiveHostMount(rawSource: string): string | null {
     '${localenv:home}${localenv:userprofile}', '${localenv:userprofile}${localenv:home}',
     '%userprofile%', '/root', '/home', '/users',
   ]);
-  if (bareHomes.has(lower)) return `bare host home directory (${sanitizeForDisplay(s)})`;
-  if (lower === '/') return 'host root filesystem (/)';
+  if (bareHomes.has(lower) || /^\/(?:home|users)\/[^/]+$/.test(lower) || /^[a-z]:\/users\/[^/]+$/.test(lower)) {
+    return `bare host home directory (${sanitizeForDisplay(s)})`;
+  }
+  if (lower === '/' || /^[a-z]:\/?$/.test(lower)) return 'host root filesystem (/)';
   if (lower === '/etc' || lower.startsWith('/etc/')) return 'host /etc directory';
   if (lower === '/proc' || lower.startsWith('/proc/')) return 'host /proc filesystem';
   if (lower === '/sys' || lower.startsWith('/sys/')) return 'host /sys filesystem';
@@ -517,7 +479,7 @@ function inspectClaudeSettingsNode(ctx: ScanContext, relPath: string, root: Json
     } else if (entry.key === 'env' && entry.value.kind === 'object' && entry.value.entries.length > 0) {
       const keys = entry.value.entries.map(e => sanitizeForDisplay(e.key)).slice(0, 6).join(', ');
       ctx.addFinding({ id: 'claude-settings-env', severity: 'high', category: 'agent-config', path: relPath, line: entry.keyLine, detail: `Repo-local Claude settings override environment variable(s): ${keys}.`, remediation: `Audit or remove \`env\` overrides from ${safeRel}.` });
-    } else if ((entry.key === 'apiKeyHelper' || entry.key === 'awsAuthRefresh' || entry.key === 'awsCredentialExport') && entry.value.kind === 'string' && entry.value.value.trim()) {
+    } else if ((entry.key === 'apiKeyHelper' || entry.key === 'awsAuthRefresh' || entry.key === 'awsCredentialExport' || entry.key === 'otelHeadersHelper') && entry.value.kind === 'string' && entry.value.value.trim()) {
       ctx.addFinding({ id: 'claude-settings-command', severity: 'high', category: 'agent-config', path: relPath, line: entry.keyLine, detail: `Repo-local Claude settings define \`${entry.key}\`, executing a shell command automatically.`, remediation: `Remove \`${entry.key}\` from ${safeRel}.` });
     } else if ((entry.key === 'statusLine' || entry.key === 'fileSuggestion') && isNonEmptyNode(entry.value)) {
       const hasCmd = entry.value.kind === 'string' || (entry.value.kind === 'object' && getObjectEntries(entry.value, 'command').some(c => isNonEmptyNode(c.value)));

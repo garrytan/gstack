@@ -88,11 +88,18 @@ export function isAgentInstructionFile(relPath: string): boolean {
   return false;
 }
 
+const PLAIN_TEXT_DOC_EXTENSIONS = new Set(['.md', '.markdown', '.mdc', '.txt', '.rst']);
+
 export function isCodeOrConfigFile(relPath: string): boolean {
   const norm = relPath.replace(/\\/g, '/').toLowerCase();
   const base = path.posix.basename(norm);
   if (base === 'dockerfile' || base === 'makefile' || base === 'rakefile' || base === 'gemfile') return true;
   return CODE_EXTENSIONS.has(path.posix.extname(base));
+}
+
+export function isPlainTextDocFile(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, '/').toLowerCase();
+  return PLAIN_TEXT_DOC_EXTENSIONS.has(path.posix.extname(path.posix.basename(norm)));
 }
 
 function isEmojiLikeCodePoint(cp: number | undefined): boolean {
@@ -126,6 +133,75 @@ function isZeroWidthOrVariation(cp: number, offset: number): boolean {
  * strings (file paths, config key names) so hostile repo filenames cannot
  * spoof terminal output.
  */
+function isInvisibleOrControlForJson(cp: number): boolean {
+  return (
+    cp === 0x7f ||
+    (cp >= 0x80 && cp <= 0x9f) ||
+    cp === 0x2028 || cp === 0x2029 ||
+    cp === 0x00ad ||
+    cp === 0x034f ||
+    cp in BIDI_OVERRIDE_NAMES ||
+    cp in BIDI_MARK_NAMES ||
+    cp === 0x200b || cp === 0x200c || cp === 0x200d ||
+    (cp >= 0x2060 && cp <= 0x2064) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    cp === 0xfeff ||
+    (cp >= 0xe0000 && cp <= 0xe007f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  );
+}
+
+/**
+ * Replace invisible Unicode smuggling, bidi, zero-width, and C1 control code
+ * points inside serialized JSON text with valid RFC 8259 \uXXXX (or surrogate
+ * pair) escapes so --json output never emits raw hidden payloads to terminals
+ * or agent parsers while remaining valid JSON.
+ */
+export function escapeInvisibleForJson(jsonText: string): string {
+  let out = '';
+  let lastFlush = 0;
+  for (let i = 0; i < jsonText.length; ) {
+    const cp = jsonText.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    if (isInvisibleOrControlForJson(cp)) {
+      if (i > lastFlush) out += jsonText.slice(lastFlush, i);
+      if (cp <= 0xffff) {
+        out += '\\u' + cp.toString(16).padStart(4, '0');
+      } else {
+        const hi = jsonText.charCodeAt(i);
+        const lo = jsonText.charCodeAt(i + 1);
+        out += '\\u' + hi.toString(16).padStart(4, '0') + '\\u' + lo.toString(16).padStart(4, '0');
+      }
+      lastFlush = i + step;
+    }
+    i += step;
+  }
+  return lastFlush === 0 ? jsonText : out + jsonText.slice(lastFlush);
+}
+
+/**
+ * Match a valid Unicode UTS #51 subdivision flag emoji tag sequence
+ * (U+1F3F4 followed by 2..6 lowercase alphanumeric tag chars and U+E007F,
+ * such as England/Scotland/Wales flags) so benign flags are not misclassified
+ * as Unicode Tag smuggling.
+ */
+function matchSubdivisionFlagTagSequence(text: string, startIdx: number): number {
+  let idx = startIdx + 2; // U+1F3F4 is a surrogate pair (2 UTF-16 code units)
+  let tagChars = 0;
+  while (idx < text.length && tagChars <= 6) {
+    const cp = text.codePointAt(idx)!;
+    const step = cp > 0xffff ? 2 : 1;
+    if (cp === 0xe007f) {
+      return tagChars >= 2 ? idx + step : -1;
+    }
+    const isLowerTag = (cp >= 0xe0061 && cp <= 0xe007a) || (cp >= 0xe0030 && cp <= 0xe0039);
+    if (!isLowerTag) return -1;
+    tagChars++;
+    idx += step;
+  }
+  return -1;
+}
+
 export function sanitizeForDisplay(raw: string): string {
   let out = '';
   for (let i = 0; i < raw.length; ) {
@@ -178,6 +254,16 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
       prevCp = cp;
       i += step;
       continue;
+    }
+    if (cp === 0x1f3f4) {
+      const afterFlag = matchSubdivisionFlagTagSequence(text, i);
+      if (afterFlag > 0) {
+        vsSuppRun = 0;
+        zwRun = 0;
+        prevCp = 0xe007f;
+        i = afterFlag;
+        continue;
+      }
     }
     if (cp >= 0xe0000 && cp <= 0xe007f) {
       if (s.tagCount === 0) s.tagFirstLine = line;

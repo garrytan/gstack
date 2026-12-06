@@ -66,6 +66,11 @@ export type SafeReadOutcome =
   | { kind: 'not-file' }
   | { kind: 'unreadable'; error: string };
 
+export interface BoundedDirListing {
+  names: string[];
+  truncated: boolean;
+}
+
 export interface ScanContext {
   readonly rootReal: string;
   readonly maxConfigBytes: number;
@@ -76,7 +81,8 @@ export interface ScanContext {
   addFinding(finding: TrapFinding): void;
   addWarning(message: string): void;
   readConfigFile(absPath: string, relPath: string): SafeReadOutcome;
-  inspectPath(absPath: string, relPath: string): PathInspectOutcome;
+  inspectPath(absPath: string, relPath: string, redactPathLabel?: string): PathInspectOutcome;
+  listDirBounded(dirReal: string, relDir: string): BoundedDirListing | null;
 }
 
 export type PathInspectOutcome =

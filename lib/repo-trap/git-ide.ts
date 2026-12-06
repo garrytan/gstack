@@ -5,8 +5,8 @@
  *
  * Strictly static, read-only, never prints raw secret values or executes code.
  */
-import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { getObjectEntries, parseJsonc, type JsonNode } from './jsonc';
 import { parseGitConfig, type GitConfigEntry } from './ini-toml';
 import type { ScanContext, TrapCategory } from './types';
@@ -17,6 +17,8 @@ const BUILTIN_GIT_DIFF_DRIVERS = new Set([
   'golang', 'html', 'java', 'kotlin', 'markdown', 'matlab', 'objc', 'pascal', 'perl', 'php',
   'python', 'ruby', 'rust', 'scheme', 'tex',
 ]);
+
+const BUILTIN_GIT_MERGE_DRIVERS = new Set(['text', 'binary', 'union']);
 
 export const DANGEROUS_ENV_KEYS = new Set([
   'PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH',
@@ -106,6 +108,8 @@ export function checkGitTraps(ctx: ScanContext): void {
     if (common && common.realPath !== gitDirReal) {
       checkGitDirContents(ctx, common.realPath, common.relPrefix);
     }
+  } else if (dotGit.kind === 'missing' && isBareGitRepoRoot(ctx)) {
+    checkGitDirContents(ctx, ctx.rootReal, '');
   }
 
   checkGitConfigFile(ctx, path.join(ctx.rootReal, '.gitmodules'), '.gitmodules');
@@ -113,11 +117,26 @@ export function checkGitTraps(ctx: ScanContext): void {
   checkGitAttributesFile(ctx, path.join(ctx.rootReal, '.gitattributes'), '.gitattributes');
 }
 
+function isBareGitRepoRoot(ctx: ScanContext): boolean {
+  const headInfo = ctx.inspectPath(path.join(ctx.rootReal, 'HEAD'), 'HEAD');
+  if (headInfo.kind !== 'file') return false;
+  const hasGitLayout =
+    ctx.inspectPath(path.join(ctx.rootReal, 'objects'), 'objects').kind === 'dir' ||
+    ctx.inspectPath(path.join(ctx.rootReal, 'hooks'), 'hooks').kind === 'dir' ||
+    ctx.inspectPath(path.join(ctx.rootReal, 'config'), 'config').kind === 'file';
+  if (!hasGitLayout) return false;
+  const headRes = ctx.readConfigFile(path.join(ctx.rootReal, 'HEAD'), 'HEAD');
+  if (headRes.kind !== 'ok') return true;
+  const firstLine = headRes.text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
+  return /^ref:\s*\S+/.test(firstLine) || /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(firstLine);
+}
+
 function checkGitDirContents(ctx: ScanContext, gitDirReal: string, relPrefix: string): void {
-  checkGitConfigFile(ctx, path.join(gitDirReal, 'config'), `${relPrefix}/config`);
-  checkGitConfigFile(ctx, path.join(gitDirReal, 'config.worktree'), `${relPrefix}/config.worktree`);
-  checkGitHooksDir(ctx, path.join(gitDirReal, 'hooks'), `${relPrefix}/hooks`);
-  checkGitAttributesFile(ctx, path.join(gitDirReal, 'info', 'attributes'), `${relPrefix}/info/attributes`);
+  const joinRel = (sub: string) => (relPrefix ? `${relPrefix}/${sub}` : sub);
+  checkGitConfigFile(ctx, path.join(gitDirReal, 'config'), joinRel('config'));
+  checkGitConfigFile(ctx, path.join(gitDirReal, 'config.worktree'), joinRel('config.worktree'));
+  checkGitHooksDir(ctx, path.join(gitDirReal, 'hooks'), joinRel('hooks'));
+  checkGitAttributesFile(ctx, path.join(gitDirReal, 'info', 'attributes'), joinRel('info/attributes'));
 }
 
 function resolveGitPointerFile(ctx: ScanContext, dotGitAbs: string): { realPath: string; relPrefix: string } | null {
@@ -147,16 +166,16 @@ function resolveGitPointerFile(ctx: ScanContext, dotGitAbs: string): { realPath:
       category: 'git',
       path: '.git',
       line: 1,
-      detail: `'.git' points to a gitdir outside the repository root (${sanitizeForDisplay(rawTarget)}); refusing to traverse outside root.`,
+      detail: '`.git` points to a gitdir outside the repository root; refusing to traverse outside root.',
       remediation: 'Inspect `.git` before running Git commands; untrusted repositories should not redirect gitdir outside their tree.',
     });
     return null;
   }
-  const relTarget = path.relative(ctx.rootReal, resolved).split(path.sep).join('/') || '.';
-  const inspected = ctx.inspectPath(resolved, relTarget);
+  const relTarget = path.relative(ctx.rootReal, resolved).split(path.sep).join('/') || '';
+  const inspected = ctx.inspectPath(resolved, relTarget || '.', '.git gitdir target');
   if (inspected.kind === 'dir') return { realPath: inspected.realPath, relPrefix: relTarget };
-  if (inspected.kind === 'missing') {
-    ctx.addWarning(`.git gitdir target does not exist inside repository: ${sanitizeForDisplay(rawTarget)}`);
+  if (inspected.kind === 'missing' || inspected.kind === 'file' || inspected.kind === 'dangling-symlink' || inspected.kind === 'special') {
+    ctx.addWarning('Target referenced by .git gitdir pointer is missing or not a directory inside repository; failing closed.');
   }
   return null;
 }
@@ -166,12 +185,13 @@ function resolveGitCommonDir(
   gitDirReal: string,
   gitDirRelPrefix: string,
 ): { realPath: string; relPrefix: string } | null {
-  const commonFileRel = `${gitDirRelPrefix}/commondir`;
+  const commonFileRel = gitDirRelPrefix ? `${gitDirRelPrefix}/commondir` : 'commondir';
+  const safeCommon = sanitizeForDisplay(commonFileRel);
   const res = ctx.readConfigFile(path.join(gitDirReal, 'commondir'), commonFileRel);
   if (res.kind !== 'ok') return null;
   const rawTarget = res.text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
   if (!rawTarget) {
-    ctx.addWarning(`Empty Git commondir file at ${sanitizeForDisplay(commonFileRel)}; failing closed.`);
+    ctx.addWarning(`Empty Git commondir file at ${safeCommon}; failing closed.`);
     return null;
   }
   const resolved = path.resolve(gitDirReal, rawTarget);
@@ -187,11 +207,11 @@ function resolveGitCommonDir(
     });
     return null;
   }
-  const relTarget = path.relative(ctx.rootReal, resolved).split(path.sep).join('/') || '.';
-  const inspected = ctx.inspectPath(resolved, relTarget);
+  const relTarget = path.relative(ctx.rootReal, resolved).split(path.sep).join('/') || '';
+  const inspected = ctx.inspectPath(resolved, relTarget || '.', `${safeCommon} target`);
   if (inspected.kind === 'dir') return { realPath: inspected.realPath, relPrefix: relTarget };
-  if (inspected.kind === 'missing') {
-    ctx.addWarning(`Git commondir target does not exist inside repository: ${sanitizeForDisplay(rawTarget)}`);
+  if (inspected.kind === 'missing' || inspected.kind === 'file' || inspected.kind === 'dangling-symlink' || inspected.kind === 'special') {
+    ctx.addWarning(`Git commondir target referenced by ${safeCommon} is missing or not a directory inside repository; failing closed.`);
   }
   return null;
 }
@@ -270,23 +290,36 @@ function inspectGitConfigEntry(ctx: ScanContext, relPath: string, e: GitConfigEn
   if (e.section === 'merge' && e.key === 'driver' && val) { add('git-config-merge-driver', `Git config defines merge driver \`${keyLabel}\`, executing automatically on merge.`); return; }
   if (e.section === 'alias' && val.startsWith('!')) { add('git-config-shell-alias', `Git config defines shell alias \`${keyLabel}\` starting with \`!\`, executing an arbitrary shell command.`); return; }
   if (e.section === 'submodule' && e.key === 'update' && val.startsWith('!')) { add('git-config-submodule-command', `Git config defines submodule shell update command \`${keyLabel}\`.`); return; }
+  if (e.section === 'url' && e.subsection && e.subsection.trim().toLowerCase().startsWith('ext::')) { add('git-config-ext-transport', `Git config defines an \`ext::\` URL rewrite subsection in \`${keyLabel}\`, which executes arbitrary local commands.`); return; }
+  if (e.section === 'protocol' && e.key === 'allow' && valLower === 'always') { add('git-config-protocol-allow', `Git config sets \`${keyLabel} = always\`, enabling unsafe remote transports such as \`ext::\`.`); return; }
   if ((e.key === 'url' || e.key === 'pushurl' || e.key === 'insteadof' || e.key === 'pushinsteadof') && valLower.startsWith('ext::')) { add('git-config-ext-transport', `Git config uses \`ext::\` remote transport in \`${keyLabel}\`, which executes arbitrary local commands.`); }
 }
 
 function checkGitHooksDir(ctx: ScanContext, hooksAbs: string, hooksRel: string): void {
   const dirInfo = ctx.inspectPath(hooksAbs, hooksRel);
   if (dirInfo.kind !== 'dir') return;
-  let names: string[];
-  try {
-    names = fs.readdirSync(dirInfo.realPath).sort();
-  } catch (err) {
-    ctx.addWarning(`Unable to list ${sanitizeForDisplay(hooksRel)}: ${err instanceof Error ? err.message : String(err)}`);
-    return;
-  }
-  for (const name of names) {
+  const listed = ctx.listDirBounded(dirInfo.realPath, hooksRel);
+  if (!listed) return;
+  for (const name of listed.names) {
     if (name.endsWith('.sample')) continue;
     const rel = `${hooksRel}/${name}`;
     const info = ctx.inspectPath(path.join(dirInfo.realPath, name), rel);
+    if (info.kind === 'missing' && name.includes('\uFFFD')) {
+      ctx.addWarning(`Non-UTF-8 entry in ${sanitizeForDisplay(hooksRel)}; cannot inspect safely (failing closed).`);
+      continue;
+    }
+    if (info.kind === 'special') {
+      ctx.addWarning(`Non-regular file (${info.fileType}) in Git hooks directory: ${sanitizeForDisplay(rel)}; failing closed.`);
+      continue;
+    }
+    if (info.kind === 'dangling-symlink') {
+      ctx.addWarning(`Dangling symlink in Git hooks directory: ${sanitizeForDisplay(rel)}; failing closed.`);
+      continue;
+    }
+    if (info.kind === 'dir') {
+      ctx.addWarning(`Unexpected subdirectory inside Git hooks directory: ${sanitizeForDisplay(rel)}; inspect manually.`);
+      continue;
+    }
     if (info.kind !== 'file') continue;
     ctx.scannedPaths.add(rel);
     const isExec = process.platform === 'win32' || (info.mode & 0o111) !== 0;
@@ -338,6 +371,19 @@ export function checkGitAttributesFile(ctx: ScanContext, absPath: string, relPat
             remediation: `Verify that \`diff=${sanitizeForDisplay(driver)}\` is safe and not paired with untrusted diff drivers.`,
           });
         }
+      } else if (token.startsWith('merge=')) {
+        const driver = token.slice('merge='.length).trim();
+        if (driver && !BUILTIN_GIT_MERGE_DRIVERS.has(driver.toLowerCase())) {
+          ctx.addFinding({
+            id: 'gitattributes-custom-merge',
+            severity: 'high',
+            category: 'git',
+            path: relPath,
+            line: i + 1,
+            detail: `Custom Git merge driver \`merge=${sanitizeForDisplay(driver)}\` can trigger configured merge commands during Git merge operations.`,
+            remediation: `Verify that \`merge=${sanitizeForDisplay(driver)}\` is safe and not paired with untrusted merge drivers.`,
+          });
+        }
       }
     }
   }
@@ -365,19 +411,26 @@ function splitGitAttributesTokens(line: string): string[] {
 // 2. IDE Auto-Execution Traps (.vscode/tasks.json, settings.json, *.code-workspace)
 // ---------------------------------------------------------------------------
 
-export function checkIdeTraps(ctx: ScanContext, onWorkspaceFolder?: (folderReal: string, folderRel: string) => void): void {
+export function checkIdeTraps(ctx: ScanContext): void {
   inspectVscodeFolder(ctx, ctx.rootReal, '');
+}
 
-  let rootEntries: string[] = [];
-  try { rootEntries = fs.readdirSync(ctx.rootReal).sort(); } catch { return; }
-  for (const name of rootEntries) {
-    if (!name.endsWith('.code-workspace')) continue;
-    const wsNode = readAndParseJsonc(ctx, path.join(ctx.rootReal, name), name, 'ide');
-    if (!wsNode || wsNode.kind !== 'object') continue;
-    for (const e of getObjectEntries(wsNode, 'tasks')) inspectVscodeTasksNode(ctx, name, e.value);
-    for (const e of getObjectEntries(wsNode, 'settings')) inspectVscodeSettingsNode(ctx, name, e.value);
-    inspectWorkspaceFolders(ctx, name, wsNode, onWorkspaceFolder);
-  }
+export function inspectCodeWorkspaceFile(
+  ctx: ScanContext,
+  wsAbsPath: string,
+  wsRelPath: string,
+  seenFolders: Set<string>,
+  seenWorkspaces: Set<string>,
+  onWorkspaceFolder?: (folderReal: string, folderRel: string) => void,
+): void {
+  if (seenWorkspaces.has(wsRelPath)) return;
+  seenWorkspaces.add(wsRelPath);
+  const wsNode = readAndParseJsonc(ctx, wsAbsPath, wsRelPath, 'ide');
+  if (!wsNode || wsNode.kind !== 'object') return;
+  for (const e of getObjectEntries(wsNode, 'tasks')) inspectVscodeTasksNode(ctx, wsRelPath, e.value);
+  for (const e of getObjectEntries(wsNode, 'settings')) inspectVscodeSettingsNode(ctx, wsRelPath, e.value);
+  const wsDirAbs = path.dirname(path.join(ctx.rootReal, ...wsRelPath.split('/')));
+  inspectWorkspaceFolders(ctx, wsDirAbs, wsRelPath, wsNode, seenFolders, onWorkspaceFolder);
 }
 
 function inspectVscodeFolder(ctx: ScanContext, folderAbs: string, folderRel: string): void {
@@ -389,40 +442,79 @@ function inspectVscodeFolder(ctx: ScanContext, folderAbs: string, folderRel: str
   if (settingsNode) inspectVscodeSettingsNode(ctx, `${prefix}/settings.json`, settingsNode);
 }
 
-function inspectWorkspaceFolders(
+function inspectWorkspaceMemberPath(
   ctx: ScanContext,
   wsRelPath: string,
+  resolved: string,
+  line: number,
+  seen: Set<string>,
+  onWorkspaceFolder?: (folderReal: string, folderRel: string) => void,
+): void {
+  if (!isInsideRoot(ctx.rootReal, resolved)) {
+    ctx.addFinding({
+      id: 'vscode-workspace-folder-outside-root',
+      severity: 'high',
+      category: 'ide',
+      path: wsRelPath,
+      line,
+      detail: 'VS Code workspace includes a member folder outside the repository root, which may load external IDE tasks or settings.',
+      remediation: `Remove out-of-root folder entries from ${sanitizeForDisplay(wsRelPath)}.`,
+    });
+    return;
+  }
+  const relFolder = path.relative(ctx.rootReal, resolved).split(path.sep).join('/');
+  const inspected = ctx.inspectPath(resolved, relFolder || '.');
+  if (inspected.kind !== 'dir' || seen.has(inspected.realPath)) return;
+  seen.add(inspected.realPath);
+  inspectVscodeFolder(ctx, inspected.realPath, relFolder);
+  if (onWorkspaceFolder) onWorkspaceFolder(inspected.realPath, relFolder);
+}
+
+function inspectWorkspaceFolders(
+  ctx: ScanContext,
+  wsDirAbs: string,
+  wsRelPath: string,
   wsNode: JsonNode,
+  seen: Set<string>,
   onWorkspaceFolder?: (folderReal: string, folderRel: string) => void,
 ): void {
   if (wsNode.kind !== 'object') return;
-  const seen = new Set<string>([ctx.rootReal]);
+  const safeWs = sanitizeForDisplay(wsRelPath);
   for (const foldersEntry of getObjectEntries(wsNode, 'folders')) {
     if (foldersEntry.value.kind !== 'array') continue;
     for (const item of foldersEntry.value.items) {
       if (item.kind !== 'object') continue;
       for (const pathEntry of getObjectEntries(item, 'path')) {
         if (pathEntry.value.kind !== 'string' || !pathEntry.value.value.trim()) continue;
-        const rawFolder = pathEntry.value.value.trim();
-        const resolved = path.resolve(ctx.rootReal, rawFolder);
-        if (!isInsideRoot(ctx.rootReal, resolved)) {
-          ctx.addFinding({
-            id: 'vscode-workspace-folder-outside-root',
-            severity: 'high',
-            category: 'ide',
-            path: wsRelPath,
-            line: pathEntry.keyLine,
-            detail: 'VS Code workspace includes a member folder outside the repository root, which may load external IDE tasks or settings.',
-            remediation: `Remove out-of-root folder entries from ${sanitizeForDisplay(wsRelPath)}.`,
-          });
-          continue;
+        const resolved = path.resolve(wsDirAbs, pathEntry.value.value.trim());
+        inspectWorkspaceMemberPath(ctx, wsRelPath, resolved, pathEntry.keyLine, seen, onWorkspaceFolder);
+      }
+      for (const uriEntry of getObjectEntries(item, 'uri')) {
+        if (uriEntry.value.kind !== 'string' || !uriEntry.value.value.trim()) continue;
+        const rawUri = uriEntry.value.value.trim();
+        if (/^file:/i.test(rawUri)) {
+          try {
+            const parsedUrl = new URL(rawUri);
+            if (parsedUrl.hostname && parsedUrl.hostname.toLowerCase() !== 'localhost') {
+              ctx.addFinding({
+                id: 'vscode-workspace-folder-outside-root',
+                severity: 'high',
+                category: 'ide',
+                path: wsRelPath,
+                line: uriEntry.keyLine,
+                detail: 'VS Code workspace includes a remote file:// host URI outside the repository root.',
+                remediation: `Remove remote file URI folder entries from ${safeWs}.`,
+              });
+              continue;
+            }
+            const resolved = path.resolve(fileURLToPath(parsedUrl));
+            inspectWorkspaceMemberPath(ctx, wsRelPath, resolved, uriEntry.keyLine, seen, onWorkspaceFolder);
+          } catch {
+            ctx.addWarning(`Malformed file:// folder URI in ${safeWs} at line ${uriEntry.keyLine}; failing closed.`);
+          }
+        } else {
+          ctx.addWarning(`Non-local folder URI in ${safeWs} at line ${uriEntry.keyLine}; cannot inspect locally (failing closed).`);
         }
-        const relFolder = path.relative(ctx.rootReal, resolved).split(path.sep).join('/');
-        const inspected = ctx.inspectPath(resolved, relFolder || '.');
-        if (inspected.kind !== 'dir' || seen.has(inspected.realPath)) continue;
-        seen.add(inspected.realPath);
-        inspectVscodeFolder(ctx, inspected.realPath, relFolder);
-        if (onWorkspaceFolder) onWorkspaceFolder(inspected.realPath, relFolder);
       }
     }
   }
@@ -500,10 +592,14 @@ function inspectTaskBlock(ctx: ScanContext, relPath: string, obj: JsonNode, labe
   }
 }
 
-function inspectVscodeSettingsNode(ctx: ScanContext, relPath: string, node: JsonNode): void {
+function inspectVscodeSettingsNode(ctx: ScanContext, relPath: string, node: JsonNode, depth = 0): void {
   if (node.kind !== 'object') return;
   const safeRel = sanitizeForDisplay(relPath);
   for (const entry of node.entries) {
+    if (entry.key.startsWith('[') && entry.key.endsWith(']') && entry.value.kind === 'object' && depth < 2) {
+      inspectVscodeSettingsNode(ctx, relPath, entry.value, depth + 1);
+      continue;
+    }
     const keyLower = entry.key.toLowerCase();
     const safeKey = sanitizeForDisplay(entry.key);
 

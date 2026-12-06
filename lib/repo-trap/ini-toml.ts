@@ -128,13 +128,25 @@ export function parseGitConfig(input: string): GitConfigResult {
 
   for (let idx = 0; idx < rawLines.length; idx++) {
     const startLine = idx + 1;
-    let line = rawLines[idx]!;
-    let trimmed = line.trimStart();
-    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
-    while (hasActiveTrailingBackslash(line) && idx + 1 < rawLines.length) {
-      line = line.slice(0, -1) + rawLines[++idx]!;
+    const first = rawLines[idx]!;
+    const firstTrimmed = first.trimStart();
+    if (!firstTrimmed || firstTrimmed.startsWith('#') || firstTrimmed.startsWith(';')) continue;
+
+    const parts: string[] = [];
+    let inQuote = false;
+    for (;;) {
+      const seg = rawLines[idx]!;
+      const st = scanContinuationSegment(seg, inQuote);
+      inQuote = st.inQuote;
+      if (st.continued && idx + 1 < rawLines.length) {
+        parts.push(seg.slice(0, -1));
+        idx++;
+        continue;
+      }
+      parts.push(seg);
+      break;
     }
-    trimmed = line.trimStart();
+    let trimmed = (parts.length === 1 ? parts[0]! : parts.join('')).trimStart();
     if (trimmed.startsWith('[')) {
       const hdr = parseGitSectionHeader(trimmed, startLine);
       if ('error' in hdr) return { ok: false, error: hdr.error, line: hdr.line };
@@ -154,16 +166,15 @@ export function parseGitConfig(input: string): GitConfigResult {
 }
 
 /**
- * Git continues a line on a trailing backslash only in active syntax, never
- * inside a trailing # or ; comment outside quotes.
+ * Single-pass physical-line scanner carrying quote state across Git config
+ * line continuations so every input character is visited at most once (O(N)).
  */
-function hasActiveTrailingBackslash(line: string): boolean {
-  let inQuote = false;
-  let activeEnd = line.length;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
+function scanContinuationSegment(seg: string, inQuoteStart: boolean): { continued: boolean; inQuote: boolean } {
+  let inQuote = inQuoteStart;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i]!;
     if (ch === '\\') {
-      if (i + 1 === line.length) return true;
+      if (i + 1 === seg.length) return { continued: true, inQuote };
       i++;
       continue;
     }
@@ -172,12 +183,10 @@ function hasActiveTrailingBackslash(line: string): boolean {
       continue;
     }
     if (!inQuote && (ch === '#' || ch === ';')) {
-      activeEnd = i;
-      break;
+      return { continued: false, inQuote };
     }
   }
-  if (activeEnd < line.length) return false;
-  return false;
+  return { continued: false, inQuote };
 }
 
 function isValidGitKey(key: string): boolean {
