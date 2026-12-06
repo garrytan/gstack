@@ -51,14 +51,14 @@ Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_br
 ## Step 1: Check branch
 1. Empty diff: print **"Nothing to review — you're on the base branch or have no changes against it."** and stop.
 2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
-3. **Inline fast path:** run `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base "$DIFF_BASE"`. On `single-pass-inline` (no `--deep`): **skip reading `plan-completion.md`, `full-workflow.md`, `review-army.md`, `shared-code-reuse.md`**; review + edge-case audit inline, run `~/.claude/skills/gstack/bin/gstack-codex-probe preflight --native-review` (read `edge-case-audit.md` only if `ready`/`unverified`), and log `edge-case-audit` (`source:"in-host"`) + `review` via `gstack-review-log`.
+3. **Inline fast path** (skip on `--deep`/`--all-specialists`/`--<specialist>`): recompute `DIFF_BASE`, run `~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base "$DIFF_BASE"` (infers scope). On `single-pass-inline`: **skip reading `plan-completion.md`, `full-workflow.md`, `review-army.md`, `shared-code-reuse.md`**; run `~/.claude/skills/gstack/bin/gstack-gate-diff <base>`, review + audit inline, run `~/.claude/skills/gstack/bin/gstack-codex-probe preflight --native-review` (read `edge-case-audit.md` only if `ready`/`unverified`), bind `edge-case-audit` (`source:"in-host"`) + `review` via `~/.claude/skills/gstack/bin/gstack-review-log --start/--finish`.
 4. `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (`--contributor` if asked); on `CONTRIBUTOR_MODE: on`, apply Steps 4–5 & log 5.8.
 
 ## Step 1.5: Scope Drift Detection
 {{SECTION:plan-completion}}
 
 ## Step 2: Read the checklist
-Read `~/.claude/skills/gstack/review/checklist.md` (else INCOMPLETE, `Checklist: unavailable`). Refs: `references/blocker-gate.md`, `references/secondary-flows.md`.
+Read `~/.claude/skills/gstack/review/checklist.md` (else INCOMPLETE, `Checklist: unavailable`).
 
 ## Step 2.5: Check for review bot comments
 PR bots: read `~/.claude/skills/gstack/review/greptile-triage.md`.
@@ -71,11 +71,11 @@ Read diff/callers/guards.
 - **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets (`path:line` + trigger + trace). **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`.**
 - **Broken CLI/API contract = `CRITICAL`** (bad flag/arg/precedence, exit `0` on error).
-- **`INFORMATIONAL`:** non-defect (style, naming, docs, tests, speculative). `NO FINDINGS` is fine.
+- **`INFORMATIONAL`:** style, naming, docs, speculative. `NO FINDINGS` is fine.
 - **One root cause = one finding:** dedup at max severity.
 
 **Evidence-Backed Blocker Gate:** `path:line`, disk quote, trigger + trace, callers/guards/types.
-**Never `CRITICAL`:** nits, speculative/unreached nulls, dups.
+**Never `CRITICAL`:** nits, speculative nulls, dups.
 **Read-Only Sandbox Calibration:** code-traced bugs stay `CRITICAL` w/o tests; drop guesses.
 **Focused Specialists:** `review-army.md` (`<=300L`: risk-matched; `>200L`: cross-cutting).
 
@@ -85,7 +85,7 @@ Read diff/callers/guards.
 
 ## Confidence Calibration
 **Pre-Report Self-Verify & Dedup:** re-check `path:line`, drop weak/dups. **REQUIRED if `CRITICAL >= 1`:** `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text`.
-Score: `9–10` proven, `7–8` verified, `5–6` medium, `1–4` drop.
+Score `9–10` proven, `7–8` verified, `5–6` medium, `1–4` drop.
 Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10) path:line — bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE|none: why>`.
 
 ## Step 5: Fix-First Review
@@ -93,7 +93,7 @@ Read-only: report & stop. Interactive: Step 4.7 QA & Step 4.8 first.
 {{SECTION:shared-code-reuse}}
 
 ## Step 5.8: Persist Eng Review result
-`full-workflow.md` (or `gstack-review-log` directly on `single-pass-inline`).
+`full-workflow.md` (or `~/.claude/skills/gstack/bin/gstack-review-log` on `single-pass-inline`).
 
 ## Important Rules
 - Verify `path:line` on disk; `NO FINDINGS` beats false blockers. Never commit/push/PR (`/gstack-ship`).

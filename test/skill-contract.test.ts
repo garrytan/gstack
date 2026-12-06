@@ -1605,7 +1605,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       say('Fixed the handler bug, verified tests, and saved the learning.'),
     ]);
     expect(withReviewLogAndLearn.met).toBe(true);
-    expect(withReviewLogAndLearn.items.find(i => i.id === 'review-report')?.detail).toContain('verified gstack-review-log completion record');
+    expect(withReviewLogAndLearn.items.find(i => i.id === 'review-report')?.detail).toContain('gstack-review-log completion record');
 
     const missingReviewLog = checkRealReview([
       ...baseInline,
@@ -1729,15 +1729,100 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(gateEditsLogged.met).toBe(true);
 
-    const gateErrorUnreported = checkRealReview([
+    for (const [text, isErr] of [
+      ['GATE_ERROR=no_base ref=main', false],
+      ['GATE_ERROR=no_base ref=main', true],
+      ['fatal: ambiguous argument', true],
+    ] as Array<[string, boolean]>) {
+      const gateErrorUnreported = checkRealReview([
+        ...baseInline,
+        tool('gd', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-gate-diff main' }),
+        result('gd', text, isErr),
+        tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"completed":true,"converged":true}'` }),
+        result('b4', ''),
+        say('All done.'),
+      ]);
+      expect(gateErrorUnreported.missing, `${text} err=${isErr}`).toContain('review-report');
+    }
+
+    // Same-call post-log mutation, unexecuted/masked conditionals, /tmp worktree Edit, and unfinished --start review
+    const reviewLogJson = `'{"skill":"review","status":"clean","critical":0,"completed":true,"converged":true}'`;
+    for (const badCmd of [
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} && sed -i s/a/b/ src/x.ts`,
+      `false && ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} || true`,
+      `false && ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}; echo ok`,
+      `true || ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} || true`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}; echo ok`,
+      `if false; then ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}; fi`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} | true`,
+    ]) {
+      const r = checkRealReview([
+        ...baseInline,
+        tool('b4', 'Bash', { command: badCmd }),
+        result('b4', ''),
+        say('All done.'),
+      ]);
+      expect(r.missing, badCmd).toContain('review-report');
+    }
+
+    for (const okCmd of [
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} && git status`,
+      `set -e; ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}; echo ok`,
+    ]) {
+      const r = checkRealReview([
+        ...baseInline,
+        tool('b4', 'Bash', { command: okCmd }),
+        result('b4', ''),
+        say('All done.'),
+      ]);
+      expect(r.met, okCmd).toBe(true);
+    }
+
+    // Worktree under /tmp/ must still count as a repository edit
+    const staleTmpWorktreeEdit = checkRealReview([
       ...baseInline,
-      tool('gd', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-gate-diff main' }),
-      result('gd', 'GATE_ERROR=no_base ref=main'),
-      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"completed":true,"converged":true}'` }),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}` }),
       result('b4', ''),
-      say('All done.'),
+      tool('e2', 'Edit', { file_path: '/tmp/worktree-123/src/app.ts', old_string: 'a', new_string: 'b' }),
+      result('e2', 'edited'),
+      say('Done.'),
     ]);
-    expect(gateErrorUnreported.missing).toContain('review-report');
+    expect(staleTmpWorktreeEdit.missing).toContain('review-report');
+
+    // Explicit --start review requires --finish <token>
+    const unfinishedStart = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b3s', 'tok-12345'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(unfinishedStart.missing).toContain('review-report');
+
+    const boundFinish = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b3s', 'tok-12345'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} --finish tok-12345` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(boundFinish.met).toBe(true);
+    expect(boundFinish.items.find(i => i.id === 'review-report')?.detail).toContain('bound gstack-review-log completion record');
+
+    // Auth-scoped role file in CHANGED_PATHS never qualifies for inline mode
+    const userRoleInline = checkRealReview([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'echo "DIFF_LINES: 20\nCHANGED_PATHS: app/models/user_role.rb"' }),
+      result('b1', 'DIFF_LINES: 20\nCHANGED_PATHS: app/models/user_role.rb'),
+      tool('b2', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-codex-probe preflight' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(userRoleInline.missing).toContain('edge-case-audit');
 
     const placeholderProse = checkRealReview([
       ...baseInline,
@@ -1796,7 +1881,10 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
   test('review/SKILL.md instructs single-pass-inline fast path to skip multi-agent section reads', () => {
     const reviewMd = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
     expect(reviewMd).toContain('single-pass-inline');
+    expect(reviewMd).toContain('--all-specialists');
     expect(reviewMd).toContain('skip reading `plan-completion.md`, `full-workflow.md`, `review-army.md`, `shared-code-reuse.md`');
+    expect(reviewMd).toContain('gstack-gate-diff <base>');
     expect(reviewMd).toContain('gstack-codex-probe preflight --native-review');
+    expect(reviewMd).toContain('gstack-review-log --start/--finish');
   });
 });

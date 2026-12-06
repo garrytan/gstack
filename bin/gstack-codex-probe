@@ -1024,8 +1024,11 @@ _gstack_codex_preflight() {
       *) return 64 ;;
     esac
   done
+  local _env_no_voice _env_codex_mode
+  _env_no_voice=$(printf '%s' "${GSTACK_NO_VOICE:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
+  _env_codex_mode=$(printf '%s' "${CODEX_MODE:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
   _cfg=$("$_GSTACK_CODEX_BIN/gstack-config" get --stored codex_reviews 2>/dev/null || true)
-  if [ "$_cfg" = "disabled" ] || [ "$_cfg" = "unreadable" ]; then
+  if [ "$_env_no_voice" = "1" ] || [ "$_env_no_voice" = "true" ] || [ "$_env_codex_mode" = "disabled" ] || { [ -n "$_cfg" ] && [ "$_cfg" != "enabled" ] && [ "$_cfg" != "unset" ]; }; then
     _mode="disabled"
   elif { [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${GSTACK_ACTIVE_HOST:-}" = codex ]; }; then
     _mode="under_codex"

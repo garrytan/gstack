@@ -336,6 +336,19 @@ describe('gstack-codex-probe subcommands', () => {
 
       fs.writeFileSync(path.join(f.home, '.codex', 'auth.json'), '{}');
 
+      // Session opt-outs fail closed before any paid codex exec/review probe runs (even with auth.json)
+      const optOutEnvs: Array<Record<string, string>> = [
+        { GSTACK_NO_VOICE: '1' },
+        { GSTACK_NO_VOICE: ' true ' },
+        { CODEX_MODE: 'disabled' },
+        { CODEX_MODE: ' DISABLED ' },
+      ];
+      for (const env of optOutEnvs) {
+        const optedOut = probe(f, 'preflight', env);
+        expect([optedOut.code, optedOut.stdout.trim()]).toEqual([0, 'CODEX_MODE: disabled']);
+      }
+      expect(calls(f)).toEqual([]);
+
       if (process.platform === 'linux') {
         const noSandbox = probe(f, 'preflight', { STUB_SANDBOX: 'userns' });
         expect(noSandbox.code).toBe(0);

@@ -2789,4 +2789,24 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(fullWorkflowDoc).toContain('gstack-review-precision gate');
     expect(fullWorkflowDoc).toContain('caller_guard_checked: true');
   });
+
+  test('auth-scoped role and entitlements paths route to multi-agent even without explicit --scope flags', () => {
+    for (const p of ['app/models/user_role.rb', 'ios/App.entitlements']) {
+      const direct = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 20, prodDiffLines: 20, testDiffLines: 0 });
+      expect(direct.smallLowRisk, p).toBe(false);
+      expect(direct.reviewMode, p).toBe('multi-agent');
+      expect(direct.highRiskTriggers, p).toContain('auth/security');
+
+      const cli = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(cli.status, p).toBe(0);
+      const parsed = JSON.parse(cli.stdout);
+      expect(parsed.smallLowRisk, p).toBe(false);
+      expect(parsed.reviewMode, p).toBe('multi-agent');
+      expect(parsed.highRiskTriggers, p).toContain('auth/security');
+    }
+  });
 });

@@ -988,7 +988,7 @@ export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLi
 }
 
 const AUTH_SECURITY_PATH =
-  /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook|(?:^|[/._-])secur|secur(?:e|ed|es|ing|ity))/i;
+  /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|role|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook|(?:^|[/._-])secur|secur(?:e|ed|es|ing|ity)|(?:-Info\.plist|\.(?:entitlements|xcprivacy))$)/i;
 const MIGRATION_PATH =
   /(?:migrations?\/|schema\.(?:sql|prisma|rb|ts)|\.sql$|drizzle\/|alembic\/|knexfile|db\/migrate)/i;
 const API_CONTRACT_PATH =
