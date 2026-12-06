@@ -12,9 +12,9 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.6 KB (~2,202 tok) | 89.0 KB (~21,823 tok) | ~2,729 tok | ~2,746 tok (`/office-hours`) | 1.2 MB (~307,747 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
+| **Core (`core`)** | 10 | 8.6 KB (~2,202 tok) | 89.0 KB (~21,822 tok) | ~2,729 tok | ~2,746 tok (`/office-hours`) | 1.2 MB (~307,745 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
 | **Opt-in (`opt-in`)** | 54 | 25.6 KB (~6,582 tok) | 1.1 MB (~277,038 tok) | ~4,441 tok | ~18,630 tok (`/design-review`) | 1.7 MB (~439,077 tok) | ~30,417 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 64 | 34.2 KB (~8,784 tok) | 1.2 MB (~298,861 tok) | ~3,619 tok | ~18,630 tok (`/design-review`) | 2.9 MB (~746,824 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
+| **Total shipped top-level catalog** | 64 | 34.2 KB (~8,784 tok) | 1.2 MB (~298,860 tok) | ~3,619 tok | ~18,630 tok (`/design-review`) | 2.9 MB (~746,822 tok) | ~90,968 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 53 opt-in skills omitted), cutting passive session-start frontmatter by ~6,511 tok (74%) vs all 64 shipped top-level skills (pack membership alone: 10 core vs 64 total is ~6,582 tok, 75%).
 
@@ -42,7 +42,7 @@ Ranked by full-run tokens descending: entry-file invoked body plus all remaining
 | Rank | Skill | Pack | Invoked body | Additional sections & refs | Full run |
 |---:|---|---|---:|---:|---:|
 | 1 | `/gstack-ship` (`ship`) | core | 11.1 KB (~2,726 tok) | 336.1 KB (~88,242 tok) (20 files) | 347.2 KB (~90,968 tok) |
-| 2 | `/review` | core | 11.1 KB (~2,735 tok) | 219.1 KB (~57,385 tok) (21 files) | 230.2 KB (~60,120 tok) |
+| 2 | `/review` | core | 11.1 KB (~2,734 tok) | 219.1 KB (~57,384 tok) (21 files) | 230.2 KB (~60,118 tok) |
 | 3 | `/plan-ceo-review` | core | 11.1 KB (~2,714 tok) | 123.9 KB (~32,527 tok) (2 files) | 134.9 KB (~35,241 tok) |
 | 4 | `/office-hours` | core | 11.2 KB (~2,746 tok) | 114.1 KB (~29,970 tok) (11 files) | 125.3 KB (~32,716 tok) |
 | 5 | `/plan-eng-review` | core | 11.1 KB (~2,736 tok) | 112.7 KB (~29,597 tok) (2 files) | 123.9 KB (~32,333 tok) |
@@ -98,7 +98,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/qa` | core | 432 B (~108 tok) | 11.2 KB (~2,745 tok); +1.4 KB preamble | 87.8 KB (~22,733 tok); +9 sections, +4 refs | ~27,450 tok | ~68,625 tok | pending counted run |
 | `/landing-report` | opt-in | 396 B (~99 tok) | 11.2 KB (~2,742 tok); +1.4 KB preamble | 11.2 KB (~2,742 tok) | ~27,420 tok | ~68,550 tok | pending counted run |
 | `/plan-eng-review` | core | 494 B (~124 tok) | 11.1 KB (~2,736 tok); +1.4 KB preamble | 123.9 KB (~32,333 tok); +2 sections | ~27,360 tok | ~68,400 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 1](#measured-eval-notes)) |
-| `/review` | core | 1.1 KB (~292 tok) | 11.1 KB (~2,735 tok); +1.4 KB preamble | 230.2 KB (~60,120 tok); +5 sections, +16 refs | ~27,350 tok | ~68,375 tok | +33.33pp [+16.67, +50.00] Recall@minP>=0.5 (33.33% [10/30] vs 0.00% [0/30] two-pass plain Opus none-2x, sign-flip p=0.00199, McNemar p=0.00195), F1 +31.33pp [+16.67, +46.89] (31.33% vs 0.00%, p=0.00097; $2.95 vs $1.17/PR metered API cost, $1.26/PR ledger-committed); vs intact #5002 (n=29): 34.48% vs 13.79% (+20.69pp [-3.45, +41.38], NI p=0.00236), F1 32.41% vs 13.79% (+18.62pp [-1.84, +38.62], NI p=0.00140), -19.5% API cost/PR ($2.92 vs $3.63, p=0.00178), -70.7% $/grader-matched blocker ($7.70 vs $26.30), -36.0% specialists (110 vs 172) ([gstack-evals#535 @ fe84a7ba84aa](https://github.com/garrytan/gstack-evals/blob/fe84a7ba84aa23536609fe30ac16c8a4c0ba2889/wiki/board/2026-12-05-review-5088-heldout-confirmation-results/README.md); [note 2](#measured-eval-notes)) |
+| `/review` | core | 1.1 KB (~292 tok) | 11.1 KB (~2,734 tok); +1.4 KB preamble | 230.2 KB (~60,118 tok); +5 sections, +16 refs | ~27,340 tok | ~68,350 tok | +33.33pp [+16.67, +50.00] Recall@minP>=0.5 (33.33% [10/30] vs 0.00% [0/30] two-pass plain Opus none-2x, sign-flip p=0.00199, McNemar p=0.00195), F1 +31.33pp [+16.67, +46.89] (31.33% vs 0.00%, p=0.00097; $2.95 vs $1.17/PR metered API cost, $1.26/PR ledger-committed); vs intact #5002 (n=29): 34.48% vs 13.79% (+20.69pp [-3.45, +41.38], NI p=0.00236), F1 32.41% vs 13.79% (+18.62pp [-1.84, +38.62], NI p=0.00140), -19.5% API cost/PR ($2.92 vs $3.63, p=0.00178), -70.7% $/grader-matched blocker ($7.70 vs $26.30), -36.0% specialists (110 vs 172) ([gstack-evals#535 @ fe84a7ba84aa](https://github.com/garrytan/gstack-evals/blob/fe84a7ba84aa23536609fe30ac16c8a4c0ba2889/wiki/board/2026-12-05-review-5088-heldout-confirmation-results/README.md); [note 2](#measured-eval-notes)) |
 | `/autoplan` | core | 1.6 KB (~402 tok) | 11.1 KB (~2,731 tok); +1.4 KB preamble | 118.6 KB (~30,946 tok); +10 sections, +1 ref | ~27,310 tok | ~68,275 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 3](#measured-eval-notes)) |
 | `/gstack-ship` (`ship`) | core | 457 B (~115 tok) | 11.1 KB (~2,726 tok); +1.4 KB preamble | 347.2 KB (~90,968 tok); +19 sections, +1 ref | ~27,260 tok | ~68,150 tok | pending counted run |
 | `/plan-ceo-review` | core | 1.3 KB (~341 tok) | 11.1 KB (~2,714 tok); +1.4 KB preamble | 134.9 KB (~35,241 tok); +2 sections | ~27,140 tok | ~67,850 tok | +0.0pp [-7.3, +7.2] (34.3% vs 34.3%); GPT-6.1 Sol +0.0pp [-6.0, +6.0] ([gstack-evals#273](https://github.com/garrytan/gstack-evals/pull/273); [note 4](#measured-eval-notes)) |

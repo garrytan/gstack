@@ -2828,7 +2828,24 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(isDocOnlyPath('docs/mobile/Info.plist')).toBe(false);
     expect(isDocOnlyPath('docs/sample/App.entitlements')).toBe(false);
     expect(isDocOnlyPath('docs/sample/PrivacyInfo.xcprivacy')).toBe(false);
+    expect(isDocOnlyPath('docs/api/login.php')).toBe(false);
+    expect(isDocOnlyPath('docs/bin/deploy')).toBe(false);
+    expect(isDocOnlyPath('docs/images/arch.png')).toBe(true);
     expect(isPureDocsDiff(['./docs/auth.md', 'docs/api/openapi.md'])).toBe(true);
+    expect(isPureDocsDiff(['docs/api/login.php'])).toBe(false);
+
+    // Unknown executable extensions under docs/ must NOT be treated as pure prose
+    const phpDoc = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/api/login.php'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(phpDoc.status).toBe(0);
+    expect(JSON.parse(phpDoc.stdout)).toMatchObject({
+      smallLowRisk: false,
+      reviewMode: 'multi-agent',
+      highRiskTriggers: ['api'],
+    });
     expect(isPureDocsDiff(['review/references/blocker-gate.md'])).toBe(false);
     expect(isPureDocsDiff(['docs/mobile/Info.plist'])).toBe(false);
 
@@ -3047,6 +3064,40 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       fs.rmSync(hugeCode, { force: true });
     }
 
+    // E2E test-only files stay consistent with isTestPath (no state-machine false trigger)
+    fs.mkdirSync(path.join(repo, 'e2e'), { recursive: true });
+    const e2eFile = path.join(repo, 'e2e/items.ts');
+    fs.writeFileSync(e2eFile, 'export const approved = "pending";\n');
+    try {
+      expect(detectStateMachineInDiff(repo, baseSha)).toBe('false');
+      const e2eSelect = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--markers'],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(e2eSelect.status).toBe(0);
+      expect(e2eSelect.stdout).toContain('SCOPE_STATE_MACHINE=false');
+      expect(JSON.parse(e2eSelect.stdout.trim().split('\n').at(-1)!)).toMatchObject({
+        smallLowRisk: true,
+        reviewMode: 'single-pass-inline',
+      });
+    } finally {
+      fs.rmSync(e2eFile, { force: true });
+    }
+
+    // Hunk lines starting with ++ / -- must not corrupt file headers in changedDiffLines
+    fs.writeFileSync(
+      path.join(repo, 'src/items.ts'),
+      [
+        'export const count = (xs: string[]) => xs.length;',
+        '++ docs/fake.md',
+        'export function approveProposal(proposal: { pending: boolean }) { return proposal.pending ? "approved" : "rejected"; }',
+        '',
+      ].join('\n'),
+    );
+    expect(detectStateMachineInDiff(repo, baseSha)).toBe('true');
+    gitExec(['checkout', '--', 'src/items.ts']);
+
     // Oversized (>4 MiB) untracked doc does not falsely return 'unknown'
     const hugeDoc = path.join(repo, 'docs/huge.md');
     fs.writeFileSync(hugeDoc, '# Notes\n' + 'x'.repeat(4 * 1024 * 1024 + 64) + '\n');
@@ -3113,13 +3164,17 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(doc).toContain('--all-specialists');
 
       const startIdx = doc.indexOf('gstack-review-log --start review');
+      const selectIdx = doc.indexOf('gstack-review-precision select --diff-base');
       const finishIdx = doc.indexOf('--finish');
       expect(startIdx).toBeGreaterThan(-1);
-      expect(finishIdx).toBeGreaterThan(startIdx);
+      expect(selectIdx).toBeGreaterThan(startIdx);
+      expect(finishIdx).toBeGreaterThan(selectIdx);
+      expect(doc).toContain('`main`/`master`');
       expect(doc).toContain('before reading diff/code');
       expect(doc).toContain('git diff "$DIFF_BASE"');
-      expect(doc).toContain('git ls-files --others --exclude-standard');
+      expect(doc).toContain('each file from `git ls-files --others --exclude-standard`');
       expect(doc).toContain('skip `full-workflow.md`');
+      expect(doc).toContain('keep 4.7 smoke');
       expect(doc).toContain('references/blocker-gate.md');
       expect(doc).toContain('references/secondary-flows.md');
       expect(doc).toContain('skip `STOP` reads');

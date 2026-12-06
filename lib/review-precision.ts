@@ -844,7 +844,8 @@ export function verifyAndDeduplicateFindings(
 }
 
 const DOC_EXTENSION_PATH = /\.(?:md|mdx|txt|rst|adoc)$/i;
-const ROOT_DOC_BASENAME = /^(?:README|CHANGELOG|LICENSE|CONTRIBUTING|NOTICE|AUTHORS)(?:\.[^/]+)?$/i;
+const DOC_ASSET_EXT = /\.(?:png|jpe?g|gif|webp|svg|pdf)$/i;
+const ROOT_DOC_BASENAME = /^(?:README|CHANGELOG|LICENSE|CONTRIBUTING|NOTICE|AUTHORS)(?:\.(?:md|mdx|txt|rst|adoc))?$/i;
 const CODE_OR_FRONTEND_EXT = /\.(?:html?|css|scss|sass|less|[cm]?[jt]sx?|vue|svelte|sh|bash|zsh|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sql|json|ya?ml|toml|graphql|proto|wasm)$/i;
 const SKILL_OR_PROMPT_PATH = /(?:SKILL\.md(?:\.tmpl)?|(?:^|\/)(?:sections|specialists|references)\/|checklist\.md|gate-integrity\.md|greptile-triage\.md|TODOS-format\.md|(?:^|\/)(?:DRIVER|AGENTS|CLAUDE|CREW)\.md(?:\.tmpl)?$|\.tmpl$)/;
 const TEST_CODE_EXT =
@@ -937,7 +938,7 @@ function detectStateMachineLines(files: Map<string, Array<{ line: number; text: 
   let hasSubject = false;
   let hasAction = false;
   for (const [file, lines] of files) {
-    if (STATE_MACHINE_NON_CODE_PATH.test(file)) continue;
+    if (!isStateMachineCandidatePath(file)) continue;
     for (const l of lines) {
       const words = l.text
         .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -960,29 +961,35 @@ function changedDiffLines(diff: string): Map<string, Array<{ line: number; text:
   let newFile = '';
   let oldLine = 0;
   let newLine = 0;
+  let inHunk = false;
   for (const raw of diff.split('\n')) {
     if (raw.startsWith('diff --git ')) {
       oldFile = '';
       newFile = '';
+      inHunk = false;
       continue;
     }
-    if (raw.startsWith('--- ')) {
-      oldFile = raw.slice(4).replace(/^a\//, '').replace(/\t.*$/, '');
-      if (oldFile === '/dev/null') oldFile = '';
-      continue;
+    if (!inHunk) {
+      if (raw.startsWith('--- ')) {
+        oldFile = raw.slice(4).replace(/^a\//, '').replace(/\t.*$/, '');
+        if (oldFile === '/dev/null') oldFile = '';
+        continue;
+      }
+      if (raw.startsWith('+++ ')) {
+        newFile = raw.slice(4).replace(/^b\//, '').replace(/\t.*$/, '');
+        if (newFile === '/dev/null') newFile = '';
+        continue;
+      }
+      if (raw.startsWith('index ')) continue;
     }
-    if (raw.startsWith('+++ ')) {
-      newFile = raw.slice(4).replace(/^b\//, '').replace(/\t.*$/, '');
-      if (newFile === '/dev/null') newFile = '';
-      continue;
-    }
-    if (raw.startsWith('index ')) continue;
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
     if (hunk) {
       oldLine = Number(hunk[1]);
       newLine = Number(hunk[2]);
+      inHunk = true;
       continue;
     }
+    if (!inHunk) continue;
     const file = newFile || oldFile;
     if (!file) continue;
     if (raw.startsWith('+')) {
@@ -997,23 +1004,50 @@ function changedDiffLines(diff: string): Map<string, Array<{ line: number; text:
   return out;
 }
 
+const MAX_TRACKED_DIFF_BYTES = 64 * 1024 * 1024;
+const TRACKED_PATH_BATCH_SIZE = 200;
+
 export function detectStateMachineInDiff(repoRoot: string, diffBase: string): 'true' | 'false' | 'unknown' {
   const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
-  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 120_000, maxBuffer: 256 * 1024 * 1024 };
-  const diff = spawnSync(
-    'git',
-    ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=0', '--no-color', baseSha, '--'],
-    gitOpts,
-  );
-  if (diff.error || diff.status !== 0) {
-    throw new Error(`git diff failed for ${baseSha}`);
+  const listOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
+  const diffOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 120_000, maxBuffer: MAX_TRACKED_DIFF_BYTES };
+  const nameOnly = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', baseSha, '--'], listOpts);
+  if (nameOnly.error || nameOnly.status !== 0) {
+    throw new Error(`git diff --name-only failed for ${baseSha}`);
   }
-  const files = changedDiffLines(diff.stdout);
-  const untracked = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard'], gitOpts);
+  const candidateTracked = nameOnly.stdout
+    .split('\0')
+    .filter(Boolean)
+    .filter((rel) => isStateMachineCandidatePath(rel.replace(/^\.\//, '').replace(/\\/g, '/')));
+
+  const files = new Map<string, Array<{ line: number; text: string }>>();
+  let hasUnscannedCode = false;
+  for (let i = 0; i < candidateTracked.length; i += TRACKED_PATH_BATCH_SIZE) {
+    const batch = candidateTracked.slice(i, i + TRACKED_PATH_BATCH_SIZE);
+    const diff = spawnSync(
+      'git',
+      ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=0', '--no-color', baseSha, '--', ...batch],
+      diffOpts,
+    );
+    const errCode = (diff.error as NodeJS.ErrnoException | undefined)?.code;
+    if (errCode === 'ENOBUFS' || errCode === 'ETIMEDOUT') {
+      hasUnscannedCode = true;
+      break;
+    }
+    if (diff.error || diff.status !== 0) {
+      throw new Error(`git diff failed for ${baseSha}`);
+    }
+    for (const [file, lines] of changedDiffLines(diff.stdout)) {
+      const existing = files.get(file);
+      if (existing) existing.push(...lines);
+      else files.set(file, lines);
+    }
+    if (detectStateMachineLines(files)) return 'true';
+  }
+  const untracked = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard'], listOpts);
   if (untracked.error || untracked.status !== 0) {
     throw new Error('git ls-files --others failed');
   }
-  let hasUnscannedCode = false;
   for (const rel of untracked.stdout.split('\0')) {
     if (!rel) continue;
     const norm = rel.replace(/^\.\//, '').replace(/\\/g, '/');
@@ -1153,8 +1187,8 @@ const APPLE_SECURITY_CONFIG_PATH = /(?:(?:^|\/)Info\.plist|-Info\.plist|\.(?:pli
 
 export function isDocOnlyPath(p: string): boolean {
   const norm = p.replace(/^\.\//, '').replace(/\\/g, '/');
-  if (SKILL_OR_PROMPT_PATH.test(norm) || CODE_OR_FRONTEND_EXT.test(norm) || APPLE_SECURITY_CONFIG_PATH.test(norm)) return false;
-  return DOC_EXTENSION_PATH.test(norm) || ROOT_DOC_BASENAME.test(norm) || /^docs\//i.test(norm);
+  if (!norm || SKILL_OR_PROMPT_PATH.test(norm) || CODE_OR_FRONTEND_EXT.test(norm) || APPLE_SECURITY_CONFIG_PATH.test(norm)) return false;
+  return DOC_EXTENSION_PATH.test(norm) || ROOT_DOC_BASENAME.test(norm) || (/^docs\//i.test(norm) && DOC_ASSET_EXT.test(norm));
 }
 
 export function isPureDocsDiff(paths: string[]): boolean {
