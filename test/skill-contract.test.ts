@@ -1040,6 +1040,9 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       ['contract:\n  version: 1\n  items: [{id: a, kind: report_labels, heading: X, labels: [Y], inline_under: { marker: "DIFF_LINES: N", under: 100 }}]', 'inline_under applies only to agent_dispatch'],
       ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, inline_under: { marker: "DIFF_LINES", under: 100 }}]', 'inline_under applies only to agent_dispatch'],
       ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, inline_under: { marker: "DIFF_LINES: N", under: 0 }}]', 'inline_under applies only to agent_dispatch'],
+      ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, inline_under: { marker: "PROD_DIFF_LINES: N", under: 100, total_marker: "DIFF_LINES: N" }}]', 'total_marker and total_under must be provided together'],
+      ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, inline_under: { marker: "PROD_DIFF_LINES: N", under: 100, total_marker: "DIFF_LINES", total_under: 500 }}]', 'total_marker must contain N'],
+      ['contract:\n  version: 1\n  items: [{id: a, kind: agent_dispatch, match: x, inline_under: { marker: "PROD_DIFF_LINES: N", under: 100, total_marker: "DIFF_LINES: N", total_under: 50 }}]', 'total_under must be an integer >= under'],
     ];
     for (const [fm, msg] of bad) {
       const r = parseContract(fm);
@@ -1314,5 +1317,87 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(smallFrontendHighRisk.missing).toContain('specialists-dispatched');
     expect(smallFrontendHighRisk.items.find(i => i.id === 'specialists-dispatched')?.detail).toContain('design');
+
+    // 14. Production-line gating: 7 prod lines + 184 test lines (191 total < 500) qualifies for inline single-pass
+    const prodSmallLargeTests = checkRealReview([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'if [ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && _SEL=$(~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base abc123); then printf "%s\n" "$_SEL"; fi' }),
+      result('b1', `SCOPE_STATE_MACHINE=false\nSCOPE_AUTH=false\nDIFF_LINES: 191\nCHANGED_PATHS: pkg/handler.go,pkg/handler_test.go\nPROD_DIFF_LINES: 7\nTEST_DIFF_LINES: 184\n${JSON.stringify({ selected: [], skipped: [], gated: [], dispatchLine: 'Dispatching 0 specialists: none.', smallLowRisk: true, reviewMode: 'single-pass-inline', edgeCaseAuditMode: 'inline', prodDiffLines: 7, testDiffLines: 184, totalDiffLines: 191, highRiskTriggers: [], modeLine: '' })}`),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(prodSmallLargeTests.met).toBe(true);
+    expect(prodSmallLargeTests.missing).toEqual([]);
+
+    // 15. Production-line gating over 200 total lines (10 prod + 250 test = 260 total < 500) does NOT require cross-cutting
+    const prodSmallOver200 = checkRealReview([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: '_SEL=$(gstack-review-precision select --diff-base abc123)' }),
+      result('b1', `SCOPE_STATE_MACHINE=false\nDIFF_LINES: 260\nCHANGED_PATHS: pkg/handler.go,pkg/handler_test.go\nPROD_DIFF_LINES: 10\nTEST_DIFF_LINES: 250\n${JSON.stringify({ selected: [], skipped: [], gated: [], dispatchLine: 'Dispatching 0 specialists: none.', smallLowRisk: true, reviewMode: 'single-pass-inline', edgeCaseAuditMode: 'inline', prodDiffLines: 10, testDiffLines: 250, totalDiffLines: 260, highRiskTriggers: [], modeLine: '' })}`),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(prodSmallOver200.met).toBe(true);
+    expect(prodSmallOver200.missing).toEqual([]);
+
+    // 16. Total cap >= 500 disqualifies inline single-pass even when PROD_DIFF_LINES < 100
+    const over500Cap = checkRealReview([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: '_SEL=$(gstack-review-precision select --diff-base abc123)' }),
+      result('b1', `SCOPE_STATE_MACHINE=false\nDIFF_LINES: 520\nCHANGED_PATHS: pkg/handler.go,pkg/handler_test.go\nPROD_DIFF_LINES: 10\nTEST_DIFF_LINES: 510\n${selectJson(false, 'subagent')}`),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(over500Cap.missing).toContain('edge-case-audit');
+    expect(over500Cap.missing).toContain('specialists-dispatched');
+
+    // 17. Anti-spoof: PROD_DIFF_LINES < 100 is rejected when CHANGED_PATHS contains no test files
+    const spoofedProdCount = checkRealReview([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_STATE_MACHINE=false\nDIFF_LINES: 191\nPROD_DIFF_LINES: 7\nCHANGED_PATHS: pkg/handler.go,pkg/other.go'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(spoofedProdCount.missing).toContain('edge-case-audit');
+
+    // 18. GST-5298: XML-wrapped slash-command args like <command-args>--deep</command-args> trigger deep override
+    const xmlDeepOverride = checkRealReview([
+      user('<command-name>/review</command-name><command-args>--deep</command-args>'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: '_SEL=$(gstack-review-precision select --diff-base abc123)' }),
+      result('b1', `SCOPE_STATE_MACHINE=false\nDIFF_LINES: 40\nPROD_DIFF_LINES: 40\nCHANGED_PATHS: src/utils/slug.ts\n${selectJson(true, 'inline')}`),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(xmlDeepOverride.missing).toContain('edge-case-audit');
+
+    // 19. Custom skill without inline_under preserves its own large_diff threshold (no /review exemption leak)
+    const customContractRes = parseContract(
+      'contract:\n  version: 1\n  items: [{ id: specs, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 50, names: [testing] } }]',
+    );
+    if (!customContractRes || !('contract' in customContractRes)) throw new Error('custom contract parse failed');
+    const customCheck = checkContract(
+      parseTranscript([
+        user('run custom'),
+        tool('s1', 'Skill', { skill: 'custom' }),
+        tool('b1', 'Bash', { command: 'echo "DIFF_LINES: 60"; echo "PROD_DIFF_LINES: 60"; echo "CHANGED_PATHS: src/a.ts"' }),
+        result('b1', 'DIFF_LINES: 60\nPROD_DIFF_LINES: 60\nCHANGED_PATHS: src/a.ts'),
+        say('Dispatching 0 specialists: none.'),
+      ].join('\n')),
+      'custom',
+      customContractRes.contract,
+    );
+    expect(customCheck.met).toBe(false);
+    expect(customCheck.missing).toContain('specs');
   });
 });

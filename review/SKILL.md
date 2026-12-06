@@ -25,7 +25,7 @@ contract:
   version: 1
   items:
     - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [cross-cutting] } }
-    - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit, inline_under: { marker: "DIFF_LINES: N", under: 100 } }
+    - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit, inline_under: { marker: "PROD_DIFF_LINES: N", under: 100, total_marker: "DIFF_LINES: N", total_under: 500 } }
     - { id: outside-voice, kind: outside_voice, pass: edge-case }
     - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
@@ -37,7 +37,7 @@ contract:
 Finish only when each of these exists (contract v1):
 
 - `specialists-dispatched`: the specialist selection printed (`Dispatching N specialists:` ...), then one Agent dispatch per specialist it names (none when a small diff skips them), plus `cross-cutting` when Bash prints `DIFF_LINES: N` over 200.
-- `edge-case-audit`: an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and `DIFF_LINES: N` < 100).
+- `edge-case-audit`: an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and `PROD_DIFF_LINES: N` < 100, `DIFF_LINES: N` < 500).
 - `outside-voice`: Step 4.8's `gstack-outside-voice --pass edge-case` status, or a non-ready `CODEX_MODE:`.
 - `review-report`: a `Pre-Landing Review` with Gate edits filled in (`none: <why>` where the skill's own stop rule leaves one empty); run `gstack-review-precision gate` if CRITICAL >= 1.
 
@@ -121,16 +121,16 @@ Read diff/callers/guards (interactive: `full-workflow.md`).
 
 ## Step 4: Critical pass (core review)
 Classify symmetrically (Pass 1 & Pass 2):
-- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** would fail a test, break production, or lose data or secrets — on-disk `path:line` + trigger + mechanism (wrong return/state, crash, race, auth/guard skip, leak, regression). **Never downgrade a verified bug to `INFORMATIONAL`.**
+- **Verified concrete behavioral defect = `CRITICAL` (`blocking: yes`):** would fail a test, break production, or lose data or secrets — disk `path:line` + trigger + trace. **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`** (fail-open, trust-boundary, data-loss, uncapped spend).
 - **Broken CLI/API contract = `CRITICAL`** (ignored/misparsed flag/arg, wrong precedence, exit `0` on error).
-- **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactors, docs, extra tests, speculative hardening. `NO FINDINGS` is fine.
+- **`INFORMATIONAL` (`blocking: no`) = non-defect only:** style, naming, refactors, docs, tests, speculative notes. `NO FINDINGS` is fine.
 - **One root cause = one finding:** dedup at max severity (`primary:line (also: sec:line)`).
 
-**Evidence-Backed Blocker Gate (ALL 4):** 1. Exact `path:line`. 2. Disk verbatim quote. 3. Reachable trigger + trace. 4. Callers/validators/types checked.
-**Never `CRITICAL`:** "consider adding", hypothetical "what if", style nits, unreached nulls, unanchored claims, duplicates.
+**Evidence-Backed Blocker Gate (ALL 4):** 1. Exact `path:line`. 2. Disk verbatim quote. 3. Reachable trigger + trace. 4. Callers/guards/types checked.
+**Never `CRITICAL`:** "consider adding", "what if", style nits, unreached nulls, unanchored/dups.
 **Read-Only Sandbox Calibration:** code-traced bugs **stay `CRITICAL` (`blocking: yes`)** without tests; drop guesses.
-**Focused Specialists:** `review-army.md` (`<100L` low-risk: inline, 0 subagents; `<=300L`: risk-matched; `>200L`: cross-cutting; `maintainability`/`simplification` advisory).
+**Focused Specialists:** `review-army.md` (`<100L` prod/`<500L` total low-risk: inline, 0 subagents; `<=300L`: risk-matched; `>200L`: cross-cutting; `maintainability`/`simplification` advisory).
 
 ## Step 4.5: Review Army & Edge-Case Audit
 > **STOP.** Before Step 4.5 Review Army, Read `~/.claude/skills/gstack/review/sections/review-army.md` and execute it
@@ -139,9 +139,9 @@ Classify symmetrically (Pass 1 & Pass 2):
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** re-check `path:line`, drop weak premises, dedup. **REQUIRED if `CRITICAL >= 1`:** pipe JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if 0/stripped).
+**Pre-Report Self-Verify & Dedup:** re-check `path:line`, drop weak/dups. **REQUIRED if `CRITICAL >= 1`:** pipe JSONL to `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip if 0/stripped).
 Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4` drop.
-Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: sec:line) — trigger + bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE|none: why>`.
+Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: sec:line) — bug. Fix: ...`; `Gate edits: <summary|UNAVAILABLE|none: why>`.
 
 ## Step 5: Fix-First Review
 Read-only: report & stop. Interactive: Step 4.7 QA & Step 4.8 first.

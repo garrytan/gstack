@@ -14,10 +14,17 @@ gstack_harness_pid() {
   _hp_pid="$1"
   _hp_hops=0
   while [ "$_hp_hops" -lt 8 ]; do
-    _hp_comm=$(ps -o comm= -p "$_hp_pid" 2>/dev/null | head -1) || break
+    _hp_comm=$(ps -o comm= -p "$_hp_pid" 2>/dev/null | head -1) || _hp_comm=""
+    if [ -z "$_hp_comm" ] && [ -r "/proc/$_hp_pid/comm" ]; then
+      _hp_comm=$(head -1 "/proc/$_hp_pid/comm" 2>/dev/null) || _hp_comm=""
+    fi
+    [ -n "$_hp_comm" ] || break
     _hp_comm=${_hp_comm##*/}; _hp_comm=${_hp_comm#-}
     case "$_hp_comm" in bash|sh|zsh|dash|ksh|mksh|ash|fish|busybox) ;; *) break ;; esac
     _hp_up=$(ps -o ppid= -p "$_hp_pid" 2>/dev/null | tr -d ' ')
+    if [ -z "$_hp_up" ] && [ -r "/proc/$_hp_pid/stat" ]; then
+      _hp_up=$(awk '{ if (sub(/^.*\) /, "")) print $2 }' "/proc/$_hp_pid/stat" 2>/dev/null)
+    fi
     case "$_hp_up" in ''|*[!0-9]*|0|1) break ;; esac
     _hp_pid="$_hp_up"
     _hp_hops=$((_hp_hops + 1))
@@ -32,7 +39,11 @@ gstack_harness_pid() {
 GSTACK_SHARED_HARNESSES="capy-server"
 # gstack_shared_harness PID — true when PID's command is a shared harness.
 gstack_shared_harness() {
-  _sh_comm=$(ps -o comm= -p "$1" 2>/dev/null | head -1) || return 1
+  _sh_comm=$(ps -o comm= -p "$1" 2>/dev/null | head -1) || _sh_comm=""
+  if [ -z "$_sh_comm" ] && [ -r "/proc/$1/comm" ]; then
+    _sh_comm=$(head -1 "/proc/$1/comm" 2>/dev/null) || _sh_comm=""
+  fi
+  [ -n "$_sh_comm" ] || return 1
   _sh_comm=${_sh_comm##*/}; _sh_comm=${_sh_comm#-}
   case " $GSTACK_SHARED_HARNESSES " in *" $_sh_comm "*) [ -n "$_sh_comm" ] ;; *) return 1 ;; esac
 }
