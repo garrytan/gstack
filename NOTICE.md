@@ -191,7 +191,16 @@ Derived, modified:
   state captures, canvas/video/iframe blind-spot reporting, sRGB k-means palette extraction,
   labelled pixel grid, nearest-neighbor crop, and 3x3 mean RGB eyedropper), driving gstack's
   existing browser layer (`lib/aside-render.ts`) and `sharp` instead of a separate browser finder.
-- `scripts/resolvers/design.ts` (Phase 2 extraction) and `design-consultation/SKILL.md.tmpl`
-  (Phase 2 research): invoke `gstack-design-measure.ts` instead of the inline 500-node DOM probe.
+- `lib/design-measure-check.ts` and `bin/gstack-design-measure.ts check`: clean-room deterministic
+  fidelity and specimen-hygiene checker comparing generated HTML/CSS specimens or `DESIGN.md`
+  against measured `digest.json` / `palette.json` outputs via CIEDE2000 Delta-E, font family,
+  spacing, and border-radius coverage.
+- `design/assets/taste-canvas.js` and `design-taste/SKILL.md.tmpl`: clean-room zero-dependency
+  Shadow-DOM pan/zoom specimen canvas runtime (skyline packing, click-to-copy tokens, WCAG
+  contrast badges, live type scale, and hover/focus specimen viewer) and opt-in `/design-taste`
+  skill workflow.
+- `scripts/resolvers/design.ts` (Phase 2 extraction), `design-consultation/SKILL.md.tmpl`, and
+  `design-shotgun/SKILL.md.tmpl`: invoke `gstack-design-measure.ts` and `taste-canvas.js` for
+  quantitative measurement and reference-taste extraction.
 - Sibling clean-room ports from `ibelick/skills` (`fixing-metadata`, `fixing-accessibility`,
   `fixing-motion-performance`, `create-design-md`) share `licenses/MIT-ibelick.txt`.
