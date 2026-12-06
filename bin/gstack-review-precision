@@ -1,9 +1,15 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { resolveClaudeCommand } from '../lib/claude-bin';
+import { classifyScopePaths } from '../lib/diff-scope';
+import { outsideConsent } from '../lib/outside-consent';
 import {
+  detectStateMachineInDiff,
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_HINT,
+  isDocOnlyPath,
+  isPureDocsDiff,
   measureDiffLineSplit,
   REVIEW_BODY_BYTE_BUDGET,
   REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
@@ -12,12 +18,14 @@ import {
   verifyAndDeduplicateFindings,
   type CandidateFindingInput,
 } from '../lib/review-precision';
+import { runScriptSync } from '../lib/script-invocation';
 
 function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
   stream.write(
     'Usage:\n' +
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json]\n' +
-      '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--deep]\n' +
+      '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--deep] [--markers]\n' +
+      '  gstack-review-precision preflight [--host claude|codex]\n' +
       '  gstack-review-precision budget [--root <dir>]\n' +
       'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n',
   );
@@ -272,6 +280,7 @@ function runSelect(args: string[]): void {
   let allSpecialists = false;
   let deep = false;
   let hasVerifiedBlocker = false;
+  let emitMarkers = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--diff-lines' && args[i + 1] !== undefined) {
@@ -320,6 +329,8 @@ function runSelect(args: string[]): void {
       deep = true;
     } else if (arg === '--verified-blocker') {
       hasVerifiedBlocker = true;
+    } else if (arg === '--markers') {
+      emitMarkers = true;
     } else {
       usage();
     }
@@ -342,8 +353,29 @@ function runSelect(args: string[]): void {
   } else {
     if (repoRoot !== null || diffLines === null) usage();
   }
+  const normalizedPaths = changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
+  const pureDocs = isPureDocsDiff(normalizedPaths);
+  if (normalizedPaths.length > 0 && !pureDocs) {
+    const nonDocPaths = normalizedPaths.filter((p) => !isDocOnlyPath(p));
+    if (nonDocPaths.length > 0) {
+      const inferred = classifyScopePaths(nonDocPaths).flags;
+      if (scope.SCOPE_AUTH === undefined) scope.SCOPE_AUTH = String(inferred.auth);
+      if (scope.SCOPE_MIGRATIONS === undefined) scope.SCOPE_MIGRATIONS = String(inferred.migrations);
+      if (scope.SCOPE_API === undefined) scope.SCOPE_API = String(inferred.api);
+      if (scope.SCOPE_FRONTEND === undefined) scope.SCOPE_FRONTEND = String(inferred.frontend);
+      if (scope.SCOPE_BACKEND === undefined) scope.SCOPE_BACKEND = String(inferred.backend);
+      if (diffBase !== null && scope.SCOPE_STATE_MACHINE === undefined) {
+        try {
+          scope.SCOPE_STATE_MACHINE = detectStateMachineInDiff(repoRoot ?? process.cwd(), diffBase);
+        } catch (err) {
+          process.stderr.write(`gstack-review-precision select error: ${(err as Error).message}\n`);
+          process.exit(2);
+        }
+      }
+    }
+  }
   const res = selectDiffTriggeredSpecialists({
-    changedPaths,
+    changedPaths: normalizedPaths,
     diffLines,
     prodDiffLines,
     testDiffLines,
@@ -353,7 +385,91 @@ function runSelect(args: string[]): void {
     deep,
     hasVerifiedBlocker,
   });
+  if (emitMarkers) {
+    const smVal =
+      scope.SCOPE_STATE_MACHINE ??
+      (normalizedPaths.length === 0 || pureDocs || diffBase !== null ? 'false' : 'unknown');
+    process.stdout.write(`DIFF_LINES: ${res.totalDiffLines}\n`);
+    process.stdout.write(`PROD_DIFF_LINES: ${res.prodDiffLines}\n`);
+    process.stdout.write(`TEST_DIFF_LINES: ${res.testDiffLines}\n`);
+    process.stdout.write(`CHANGED_PATHS: ${normalizedPaths.join(',')}\n`);
+    process.stdout.write(`SCOPE_STATE_MACHINE=${smVal}\n`);
+  }
   process.stdout.write(JSON.stringify(res) + '\n');
+}
+
+function isExecutableCommand(cmd: string): boolean {
+  if (!cmd) return false;
+  const looksLikePath = path.isAbsolute(cmd) || cmd.includes('/') || cmd.includes('\\');
+  if (!looksLikePath) return Boolean(Bun.which(cmd));
+  try {
+    const st = fs.statSync(cmd);
+    if (!st.isFile()) return false;
+    if (process.platform !== 'win32') fs.accessSync(cmd, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function runPreflight(args: string[]): void {
+  let host: 'claude' | 'codex' = 'claude';
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--host' && (args[i + 1] === 'claude' || args[i + 1] === 'codex')) {
+      host = args[++i] as 'claude' | 'codex';
+    } else if (arg === '--host=claude' || arg === '--host=codex') {
+      host = arg.slice('--host='.length) as 'claude' | 'codex';
+    } else {
+      usage();
+    }
+  }
+  const env = process.env;
+  if (!outsideConsent({ userInvoked: false, env }).allowed) {
+    process.stdout.write('CODEX_MODE: disabled\n');
+    return;
+  }
+  if (host === 'codex') {
+    if (Boolean(env.CLAUDECODE) || env.GSTACK_ACTIVE_HOST === 'claude') {
+      process.stdout.write('CODEX_MODE: under_current_harness\n');
+      return;
+    }
+    const resolved = resolveClaudeCommand(env);
+    process.stdout.write(resolved && isExecutableCommand(resolved.command) ? 'CODEX_MODE: ready\n' : 'CODEX_MODE: not_installed\n');
+    return;
+  }
+  if (Boolean(env.CODEX_THREAD_ID) || Boolean(env.CODEX_SANDBOX) || env.GSTACK_ACTIVE_HOST === 'codex') {
+    process.stdout.write('CODEX_MODE: under_codex\n');
+    return;
+  }
+  if (!Bun.which('codex')) {
+    process.stdout.write('CODEX_MODE: not_installed\n');
+    return;
+  }
+  const probePath = path.join(import.meta.dir, 'gstack-codex-probe');
+  if (!fs.existsSync(probePath)) {
+    process.stdout.write('CODEX_MODE: helper_unavailable\n');
+    return;
+  }
+  const auth = runScriptSync(probePath, ['check-auth'], { encoding: 'utf8', timeout: 30_000, env });
+  if (auth.error || (auth.status !== 0 && /BASH_UNAVAILABLE/i.test(auth.stderr ?? ''))) {
+    process.stdout.write('CODEX_MODE: helper_unavailable\n');
+    return;
+  }
+  if (auth.status !== 0) {
+    process.stdout.write('CODEX_MODE: not_authed\n');
+    return;
+  }
+  const sandbox = runScriptSync(probePath, ['check-sandbox'], { encoding: 'utf8', timeout: 30_000, env });
+  if (sandbox.error || (sandbox.status !== 0 && /BASH_UNAVAILABLE/i.test(sandbox.stderr ?? ''))) {
+    process.stdout.write('CODEX_MODE: helper_unavailable\n');
+    return;
+  }
+  if (sandbox.status !== 0) {
+    process.stdout.write('CODEX_MODE: sandbox_unavailable\n');
+    return;
+  }
+  process.stdout.write('CODEX_MODE: ready\n');
 }
 
 function runBudget(args: string[]): void {
@@ -397,6 +513,7 @@ function runBudget(args: string[]): void {
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === 'gate') await runGate(rest);
 else if (cmd === 'select') runSelect(rest);
+else if (cmd === 'preflight') runPreflight(rest);
 else if (cmd === 'budget') runBudget(rest);
 else if (cmd === '--help' || cmd === '-h') usage(process.stdout, 0);
 else usage();
