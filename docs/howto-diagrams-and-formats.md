@@ -130,8 +130,8 @@ For documents, embed the `.mmd` source in your markdown instead of the PNG —
 ## Verify diagrams for clipping and overlap (`--verify`)
 
 Pass the opt-in `--verify` flag to `bin/gstack-render.ts` to run a deterministic
-SVG geometry and staged overflow-release clipping check in the same offline
-browser session (zero extra dependencies, zero AI calls):
+SVG geometry and staged overflow-release clipping check in the offline
+diagram renderer (zero extra dependencies, zero AI calls):
 
 ```bash
 # Verify an SVG produced during a render

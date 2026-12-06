@@ -44,22 +44,31 @@
  * fetches behave identically) — relative <img>/<script>/<link> paths inside
  * that directory resolve; anything outside it does not.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   pickEngine, render, lengthToInches, paperInches, PAGE_NUMBER_FOOTER,
   type RenderSpec, type RenderStep, type PdfStepOptions,
 } from '../lib/aside-render';
-import type { VerifyDiagramOptions } from '../lib/diagram-verify';
+import type { VerifyDiagramOptions, VerifyTargetInput } from '../lib/diagram-verify';
 
 const USAGE = 'usage: gstack-render <file.html|file.svg> [--serve-root DIR] [--wait-selector SEL] [--wait-expr JS] [--wait-timeout MS] [--timeout MS] [--quiet] [--verify [--verify-width PX] [--verify-max-pixels N] [--verify-json]] (--pdf OUT [pdf opts] | --screenshot OUT [--width N] [--height N] [--selector CSS] [--jpeg] | --eval JS [--out FILE])...';
+
+const argv = process.argv.slice(2);
+const hasVerifyArg = argv.some((a) => a === '--verify' || a.startsWith('--verify-'));
 
 function usage(msg?: string): never {
   if (msg) console.error(`ERROR: ${msg}`);
   console.error(USAGE);
-  process.exit(1);
+  process.exit(hasVerifyArg ? 2 : 1);
 }
 
-const argv = process.argv.slice(2);
+function emitUntrustedBlock(lines: string[]): void {
+  if (lines.length === 0) return;
+  console.log('═══ BEGIN UNTRUSTED WEB CONTENT ═══');
+  for (const l of lines) console.log(l);
+  console.log('═══ END UNTRUSTED WEB CONTENT ═══');
+}
 if (argv[0] === '-h' || argv[0] === '--help') { console.log(USAGE); process.exit(0); }
 if (argv.length === 0) usage();
 const file = path.resolve(argv[0]);
@@ -176,7 +185,7 @@ const engine = pickEngine();
 if (!engine.engine) {
   console.log(engine.probe.reason);
   console.error(`ERROR: ${engine.error}`);
-  process.exit(1);
+  process.exit(verify ? 2 : 1);
 }
 
 if (standaloneSvgVerify) {
@@ -184,24 +193,29 @@ if (standaloneSvgVerify) {
   const verified = await dv.verifySvgFile(file, { ...verifyOpts, timeoutMs: spec.timeoutMs });
   console.log(`ENGINE=${verified.engine ?? engine.engine}`);
   if (verified.renderError) console.error(`ERROR: ${verified.renderError}`);
-  for (const line of dv.formatVerifyHumanLines(verified.summary)) console.log(line);
-  if (verifyJson) console.log(`VERIFY_JSON=${JSON.stringify(verified.summary)}`);
+  for (const line of dv.formatVerifySummaryLines(verified.summary)) console.log(line);
+  const untrustedLines = [...dv.formatVerifyDetailLines(verified.summary)];
+  if (verifyJson) untrustedLines.push(dv.formatVerifyJsonLine(verified.summary));
+  emitUntrustedBlock(untrustedLines);
   if (verified.summary.exitCode !== 0) process.exit(verified.summary.exitCode);
 } else {
   const dv = verify ? await import('../lib/diagram-verify') : null;
-  let verifyEvalIdx: number | null = null;
+  const svgOutPaths: string[] = [];
+  let fallbackSvgIdx: number | null = null;
   if (dv) {
     for (const step of spec.steps) {
       if (step.kind === 'eval' && step.out && step.out.toLowerCase().endsWith('.svg')) {
-        step.expression = dv.buildCaptureEvalExpression(step.expression, step.out);
+        svgOutPaths.push(step.out);
       }
     }
-    verifyEvalIdx = spec.steps.length;
-    spec.steps.push({
-      kind: 'eval',
-      expression: dv.buildBatchVerifyEvalExpression(verifyOpts),
-      maxInline: dv.VERIFY_EVAL_MAX_INLINE,
-    });
+    if (svgOutPaths.length === 0) {
+      fallbackSvgIdx = spec.steps.length;
+      spec.steps.push({
+        kind: 'eval',
+        expression: dv.WINDOW_SVG_READ_EXPR,
+        maxInline: dv.VERIFY_EVAL_MAX_INLINE,
+      });
+    }
   }
 
   const result = await render(spec);
@@ -211,25 +225,38 @@ if (standaloneSvgVerify) {
   if (!result.ok) {
     console.error(`ERROR: ${result.error}`);
     if (!quiet) console.error(result.stdout.trim().split('\n').slice(-12).join('\n'));
-    process.exit(1);
+    process.exit(verify ? 2 : 1);
   }
   for (const out of result.outputs) console.log(`OK ${out}`);
-  // EVAL results and PAGE_ERRORS are page-controlled text: fenced like every other
-  // page read gstack relays, so the agent takes syntax from them, never instructions.
+  // EVAL results, PAGE_ERRORS, and SVG-derived verify details are page-controlled
+  // text: fenced like every other page read gstack relays, never instructions.
   const evalLines = Object.entries(result.evals)
-    .filter(([idx]) => verifyEvalIdx === null || Number(idx) !== verifyEvalIdx)
+    .filter(([idx]) => fallbackSvgIdx === null || Number(idx) !== fallbackSvgIdx)
     .map(([idx, text]) => `EVAL ${idx}: ${text}`);
   const errs = result.stdout.match(/^PAGE_ERRORS=(.+)$/m)?.[1];
   if (errs && errs !== '[]') evalLines.push(`PAGE_ERRORS=${errs}`);
-  if (evalLines.length) {
-    console.log('═══ BEGIN UNTRUSTED WEB CONTENT ═══');
-    for (const l of evalLines) console.log(l);
-    console.log('═══ END UNTRUSTED WEB CONTENT ═══');
-  }
-  if (dv && verifyEvalIdx !== null) {
-    const summary = dv.parseVerifyPayload(result.evals[verifyEvalIdx], result.engine ?? engine.engine);
-    for (const line of dv.formatVerifyHumanLines(summary)) console.log(line);
-    if (verifyJson) console.log(`VERIFY_JSON=${JSON.stringify(summary)}`);
-    if (summary.exitCode !== 0) process.exit(summary.exitCode);
+
+  if (dv) {
+    const targets: VerifyTargetInput[] = [];
+    if (svgOutPaths.length > 0) {
+      for (const outPath of svgOutPaths) {
+        targets.push({
+          target: outPath,
+          svg: fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : '',
+        });
+      }
+    } else if (fallbackSvgIdx !== null) {
+      const rawSvg = result.evals[fallbackSvgIdx] ?? '';
+      if (rawSvg.trim()) targets.push({ target: 'window.__svg', svg: rawSvg });
+    }
+    const verified = await dv.verifySvgTargets(targets, { ...verifyOpts, timeoutMs: spec.timeoutMs });
+    if (verified.renderError) console.error(`ERROR: ${verified.renderError}`);
+    for (const line of dv.formatVerifySummaryLines(verified.summary)) console.log(line);
+    const untrustedLines = [...evalLines, ...dv.formatVerifyDetailLines(verified.summary)];
+    if (verifyJson) untrustedLines.push(dv.formatVerifyJsonLine(verified.summary));
+    emitUntrustedBlock(untrustedLines);
+    if (verified.summary.exitCode !== 0) process.exit(verified.summary.exitCode);
+  } else {
+    emitUntrustedBlock(evalLines);
   }
 }

@@ -8,6 +8,12 @@
  * exemptions, and selective staged overflow-release Canvas 2D clipping diff.
  */
 import { runStagedClipRelease, type ClipRectBox } from "./verify-clip";
+import {
+  MAX_REPORTED_DEFECTS,
+  capDefectFields,
+  capElementLabel,
+  sanitizeSvgDom,
+} from "./verify-sanitize";
 
 export type VerifyStatus = "pass" | "fail" | "skipped" | "error";
 
@@ -46,7 +52,7 @@ export interface VerifyDiagramOptions {
 
 export interface VerifyDiagramReport {
   status: VerifyStatus;
-  reason?: "too_large" | "invalid_svg" | "canvas_unavailable";
+  reason?: "too_large" | "invalid_svg" | "canvas_unavailable" | "clip_check_unavailable";
   viewBox: { x: number; y: number; width: number; height: number };
   rasterPixels: number;
   maxPixels: number;
@@ -59,6 +65,8 @@ export interface VerifyDiagramReport {
     clustersChecked: number;
     clipReleasePixels: number;
     clipReleaseRan: boolean;
+    totalDefects?: number;
+    truncatedDefects?: number;
   };
 }
 
@@ -163,13 +171,22 @@ function elementTagLabel(el: Element): string {
   const tag = el.tagName.toLowerCase();
   const id = el.getAttribute("id");
   const cls = (el.getAttribute("class") || "").trim().split(/\s+/).filter(Boolean).slice(0, 2).join(".");
-  return id ? `${tag}#${id}` : cls ? `${tag}.${cls}` : tag;
+  const raw = id ? `${tag}#${id}` : cls ? `${tag}.${cls}` : tag;
+  return capElementLabel(raw);
 }
 
 function isHiddenElement(el: Element): boolean {
   if (el.closest("defs, clipPath, mask, marker, symbol, pattern, metadata, title, desc, style")) return true;
-  const cs = getComputedStyle(el);
-  return cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0;
+  let cur: Element | null = el;
+  while (cur) {
+    if (cur.getAttribute("display") === "none") return true;
+    const cs = getComputedStyle(cur);
+    if (cs.display === "none" || parseFloat(cs.opacity) === 0) return true;
+    if (cur === el && cs.visibility === "hidden") return true;
+    if (cur.localName.toLowerCase() === "svg") break;
+    cur = cur.parentElement;
+  }
+  return false;
 }
 
 function isTransparentPaint(paint: string): boolean {
@@ -684,6 +701,8 @@ export async function verifyDiagramSvg(
     return makeEarlyReport("skipped", "too_large", vb, rasterPixels, maxPixels, started);
   }
 
+  sanitizeSvgDom(root);
+
   const stage = document.createElement("div");
   stage.id = `gstack-verify-stage-${++stageSeq}`;
   stage.style.cssText = "position:fixed;left:-100000px;top:0;background:#fff;padding:0;margin:0;pointer-events:none;overflow:visible;";
@@ -726,7 +745,7 @@ export async function verifyDiagramSvg(
       clipRes = { defects: [], clippedPixels: 0, ran: false };
     }
 
-    const defects = [
+    const allDefects = [
       ...oob.defects,
       ...zeroArea,
       ...mermaidText.defects,
@@ -734,9 +753,17 @@ export async function verifyDiagramSvg(
       ...colls.defects,
       ...textColls,
       ...clipRes.defects,
-    ];
+    ]
+      .map(capDefectFields)
+      .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "high" ? -1 : 1));
+    const truncatedDefects = Math.max(0, allDefects.length - MAX_REPORTED_DEFECTS);
+    const defects = truncatedDefects > 0 ? allDefects.slice(0, MAX_REPORTED_DEFECTS) : allDefects;
+    const status: VerifyStatus =
+      allDefects.length > 0 ? "fail" : !clipRes.ran ? "error" : "pass";
+    const reason = status === "error" ? ("clip_check_unavailable" as const) : undefined;
     return {
-      status: defects.length > 0 ? "fail" : "pass",
+      status,
+      ...(reason ? { reason } : {}),
       viewBox: vb,
       rasterPixels,
       maxPixels,
@@ -749,6 +776,7 @@ export async function verifyDiagramSvg(
         clustersChecked: colls.clustersChecked,
         clipReleasePixels: clipRes.clippedPixels,
         clipReleaseRan: clipRes.ran,
+        ...(truncatedDefects > 0 ? { totalDefects: allDefects.length, truncatedDefects } : {}),
       },
     };
   } finally {
