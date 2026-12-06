@@ -22,7 +22,7 @@
  * a rejected decision exits 1 with a message, nothing persisted.
  */
 
-import { dirname, join } from "path";
+import { dirname } from "path";
 import { existsSync } from "fs";
 import { mkdirpSync } from "../lib/fs-utils";
 import { spawnSync } from "child_process";
@@ -40,6 +40,7 @@ import {
 import {
   REPO_DECISIONS_REL,
   appendRepoEvents,
+  assertNoSymlinkEscape,
   checkAppendOnly,
   initRepoDecisionStore,
   nextMonotonicIso,
@@ -221,13 +222,22 @@ function applyMonotonicRepoTs(
 ): number {
   if (parsed.hasExplicitTs) {
     const explicitMs = Date.parse(parsed.event.ts ?? "");
-    if (lastTsMs > 0 && (Number.isNaN(explicitMs) || explicitMs <= lastTsMs)) {
+    if (Number.isNaN(explicitMs)) {
+      process.stderr.write("gstack-decision-log: ts must be a valid ISO-8601 timestamp\n");
+      process.exit(1);
+    }
+    if (lastTsMs > 0 && explicitMs <= lastTsMs) {
       process.stderr.write(
         "gstack-decision-log: explicit ts must be strictly later than the latest entry in .gstack/decisions.jsonl to preserve merge order\n",
       );
       process.exit(1);
     }
-    return !Number.isNaN(explicitMs) && explicitMs > lastTsMs ? explicitMs : lastTsMs;
+    // Canonicalize to fixed-width UTC milliseconds (YYYY-MM-DDTHH:mm:ss.sssZ) so
+    // gstack-jsonl-merge's raw string sort matches chronological instant order.
+    const canonical = new Date(explicitMs).toISOString();
+    parsed.event.ts = canonical;
+    if (!parsed.hasExplicitDate) parsed.event.date = canonical;
+    return explicitMs;
   }
   const iso = nextMonotonicIso(lastTsMs);
   parsed.event.ts = iso;
@@ -275,8 +285,15 @@ if (args.includes("--repo")) {
     process.exit(1);
   }
 
-  const existingLogPath = join(rootRes.rootReal, REPO_DECISIONS_REL);
-  let lastTsMs = readMaxEventTsMs(existingLogPath);
+  const existingLogCheck = assertNoSymlinkEscape(rootRes.rootReal, REPO_DECISIONS_REL, {
+    expectKind: "file",
+    allowMissing: true,
+  });
+  if (!existingLogCheck.ok) {
+    process.stderr.write(`gstack-decision-log: ${existingLogCheck.error}\n`);
+    process.exit(1);
+  }
+  let lastTsMs = existingLogCheck.exists ? readMaxEventTsMs(existingLogCheck.absPath) : 0;
 
   const ref = parseRefTarget();
   if (ref) {

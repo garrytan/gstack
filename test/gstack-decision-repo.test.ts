@@ -288,6 +288,66 @@ describe("gstack-decision-log --repo writes & validation", () => {
     expect(lines[1].ts > lines[0].ts).toBe(true);
   });
 
+  test("canonicalizes offset and second-precision explicit ts to UTC ms so merge-driver order matches write order", () => {
+    const repo = makeRepo("offset-ts-merge");
+    expect(runBin(LOG, ["--init-repo"], repo).status).toBe(0);
+    // Offset +09:00 equals 11:00:00.000Z; without canonicalization raw string "20:00:00+09:00" would sort after "11:00:00.001Z"
+    expect(
+      runBin(
+        LOG,
+        ["--repo", JSON.stringify({ decision: "Offset ts entry", scope: "repo", source: "user", ts: "2026-12-06T20:00:00+09:00" })],
+        repo,
+      ).status,
+    ).toBe(0);
+    expect(
+      runBin(
+        LOG,
+        ["--repo", JSON.stringify({ decision: "Auto-stamped follow-up", scope: "repo", source: "user" })],
+        repo,
+      ).status,
+    ).toBe(0);
+
+    const baseLines = fs.readFileSync(path.join(repo, REPO_DECISIONS_REL), "utf-8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(baseLines[0].ts).toBe("2026-12-06T11:00:00.000Z");
+    expect(baseLines[1].ts > baseLines[0].ts).toBe(true);
+
+    git(repo, ["add", ".gitattributes", REPO_DECISIONS_REL]);
+    git(repo, ["commit", "-q", "-m", "base with canonicalized offset ts"]);
+    const baseSha = git(repo, ["rev-parse", "HEAD"]).stdout.trim();
+
+    git(repo, ["checkout", "-q", "-b", "br-a"]);
+    expect(runBin(LOG, ["--repo", JSON.stringify({ decision: "Branch A", scope: "repo", source: "agent" })], repo).status).toBe(0);
+    git(repo, ["add", REPO_DECISIONS_REL]);
+    git(repo, ["commit", "-q", "-m", "br a"]);
+
+    git(repo, ["checkout", "-q", "-b", "br-b", baseSha]);
+    expect(runBin(LOG, ["--repo", JSON.stringify({ decision: "Branch B", scope: "repo", source: "agent" })], repo).status).toBe(0);
+    git(repo, ["add", REPO_DECISIONS_REL]);
+    git(repo, ["commit", "-q", "-m", "br b"]);
+
+    git(repo, ["checkout", "-q", "br-a"]);
+    expect(git(repo, ["merge", "--no-edit", "br-b"], false).status).toBe(0);
+    const check = runBin(LOG, ["--check-append-only", "--base", baseSha, "--json"], repo);
+    expect(check.status).toBe(0);
+    expect((JSON.parse(check.stdout) as AppendOnlyCheckResult).ok).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("rejects symlinked .gstack/decisions.jsonl in --repo mode before reading", () => {
+    const repo = makeRepo("symlink-repo-write");
+    const outside = path.join(tmpRoot, "outside-future.jsonl");
+    fs.writeFileSync(
+      outside,
+      JSON.stringify({ id: "out-1", kind: "decide", decision: "Outside", scope: "repo", date: "2099-01-01T00:00:00.000Z", ts: "2099-01-01T00:00:00.000Z", source: "user" }) + "\n",
+    );
+    fs.mkdirSync(path.join(repo, ".gstack"), { recursive: true });
+    fs.symlinkSync(outside, path.join(repo, REPO_DECISIONS_REL));
+
+    const r = runBin(LOG, ["--repo", JSON.stringify({ decision: "Should fail on symlink", scope: "repo", source: "user" })], repo);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("symlink");
+    expect(fs.readFileSync(outside, "utf-8")).not.toContain("Should fail on symlink");
+  });
+
   test("local mode without --repo stays unchanged and does not touch .gstack/decisions.jsonl", () => {
     const repo = makeRepo();
     const stateRoot = path.join(tmpRoot, "local-state");
