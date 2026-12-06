@@ -27,6 +27,7 @@ export interface AANoiseResult {
   ok: boolean;
   reason: string | null;
   paired: boolean;
+  has_session_ids: boolean;
   n_a1: number;
   n_a2: number;
   n_pairs: number | null;
@@ -71,6 +72,7 @@ export interface MonteCarloResult {
   mode: AANoiseMode;
   distribution: 'normal' | 'bernoulli';
   trials: number;
+  conclusive_trials: number;
   n_per_arm: number;
   alpha: number;
   seed: number;
@@ -196,11 +198,11 @@ function seededShuffle<T>(items: T[], seed: number): T[] {
 function inconclusiveResult(
   mode: AANoiseMode,
   reason: string,
-  o: { alpha: number; mdd: number | null; mddPct: number | null; nA1?: number; nA2?: number; nPairs?: number | null; paired?: boolean },
+  o: { alpha: number; mdd: number | null; mddPct: number | null; nA1?: number; nA2?: number; nPairs?: number | null; paired?: boolean; hasSessionIds?: boolean },
 ): AANoiseResult {
   return {
     schema_version: 1, kind: 'gstack-eval-aa-noise', mode, status: 'inconclusive', ok: false, reason,
-    paired: o.paired ?? (mode === 'microbenchmark'), n_a1: o.nA1 ?? 0, n_a2: o.nA2 ?? 0, n_pairs: o.nPairs ?? null,
+    paired: o.paired ?? (mode === 'microbenchmark'), has_session_ids: o.hasSessionIds ?? false, n_a1: o.nA1 ?? 0, n_a2: o.nA2 ?? 0, n_pairs: o.nPairs ?? null,
     alpha: o.alpha, mdd: o.mdd, mdd_pct: o.mddPct,
     mean_a1: null, mean_a2: null, mean_diff: null, within_sd: null, se: null, df: null,
     t_stat: null, p_value: null, noise_floor: null, noise_floor_pct: null, power80_mdd: null, ci: null,
@@ -334,7 +336,7 @@ function evaluatePairedDiffs(
   mode: AANoiseMode,
   a1: number[],
   a2: number[],
-  o: { alpha: number; mdd: number | null; mddPct: number | null },
+  o: { alpha: number; mdd: number | null; mddPct: number | null; hasSessionIds: boolean },
 ): AANoiseResult {
   const n = a1.length;
   if (n < 2) {
@@ -367,7 +369,7 @@ function evaluatePairedDiffs(
   else if (o.mddPct !== null && noiseFloorPct !== null && noiseFloorPct >= o.mddPct) { status = 'underpowered'; reason = 'jitter_exceeds_mdd_pct'; }
   return {
     schema_version: 1, kind: 'gstack-eval-aa-noise', mode, status, ok: status === 'pass', reason,
-    paired: true, n_a1: n, n_a2: n, n_pairs: n, alpha: o.alpha, mdd: o.mdd, mdd_pct: o.mddPct,
+    paired: true, has_session_ids: o.hasSessionIds, n_a1: n, n_a2: n, n_pairs: n, alpha: o.alpha, mdd: o.mdd, mdd_pct: o.mddPct,
     mean_a1: meanA1, mean_a2: meanA2, mean_diff: meanDiff, within_sd: sdDiff, se, df,
     t_stat: tStat, p_value: pValue, noise_floor: noiseFloor, noise_floor_pct: noiseFloorPct,
     power80_mdd: power80Mdd, ci: [meanDiff - noiseFloor, meanDiff + noiseFloor],
@@ -377,7 +379,7 @@ function evaluatePairedDiffs(
 function evaluateWelchTwoSample(
   a1: number[],
   a2: number[],
-  o: { alpha: number; mdd: number | null; mddPct: number | null },
+  o: { alpha: number; mdd: number | null; mddPct: number | null; hasSessionIds: boolean },
 ): AANoiseResult {
   const n1 = a1.length;
   const n2 = a2.length;
@@ -414,7 +416,7 @@ function evaluateWelchTwoSample(
   else if (o.mddPct !== null && noiseFloorPct !== null && noiseFloorPct >= o.mddPct) { status = 'underpowered'; reason = 'jitter_exceeds_mdd_pct'; }
   return {
     schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status, ok: status === 'pass', reason,
-    paired: false, n_a1: n1, n_a2: n2, n_pairs: null, alpha: o.alpha, mdd: o.mdd, mdd_pct: o.mddPct,
+    paired: false, has_session_ids: o.hasSessionIds, n_a1: n1, n_a2: n2, n_pairs: null, alpha: o.alpha, mdd: o.mdd, mdd_pct: o.mddPct,
     mean_a1: m1, mean_a2: m2, mean_diff: meanDiff, within_sd: withinSd, se, df,
     t_stat: tStat, p_value: pValue, noise_floor: noiseFloor, noise_floor_pct: noiseFloorPct,
     power80_mdd: power80Mdd, ci: [meanDiff - noiseFloor, meanDiff + noiseFloor],
@@ -452,7 +454,7 @@ export function evaluateAANoise(input: ParsedAAInput, opts: AANoiseOptions): AAN
     if (pairs.length < minPairs) {
       return inconclusiveResult('microbenchmark', `insufficient_pairs: got ${pairs.length}, need at least ${minPairs}`, { ...baseMeta, nA1: pairs.length, nA2: pairs.length, nPairs: pairs.length });
     }
-    return evaluatePairedDiffs('microbenchmark', pairs.map(p => p[0]), pairs.map(p => p[1]), baseMeta);
+    return evaluatePairedDiffs('microbenchmark', pairs.map(p => p[0]), pairs.map(p => p[1]), { ...baseMeta, hasSessionIds: true });
   }
 
   // mode === 'sessions': independent repeated same-arm session scores vs MDD
@@ -466,14 +468,18 @@ export function evaluateAANoise(input: ParsedAAInput, opts: AANoiseOptions): AAN
   const minPerArm = Math.max(2, Number.isFinite(rawMinPerArm) ? Math.floor(rawMinPerArm) : DEFAULT_MIN_SESSIONS_PER_ARM);
   if (input.sessions) {
     const seenIds = new Set<string>();
+    let allHaveIds = input.sessions.length > 0;
     for (const s of input.sessions) {
-      if (s.session_id) {
+      if (s.session_id && s.session_id.trim()) {
         if (seenIds.has(s.session_id)) {
           return inconclusiveResult('sessions', `duplicate_session_id: ${s.session_id} reused across observations`, { ...baseMeta, paired: false });
         }
         seenIds.add(s.session_id);
+      } else {
+        allHaveIds = false;
       }
     }
+    const evalMeta = { ...baseMeta, hasSessionIds: allHaveIds };
     const hasArms = input.sessions.some(s => s.arm !== undefined);
     if (hasArms) {
       const a1Rows = input.sessions.filter(s => s.arm === 'a1');
@@ -491,37 +497,37 @@ export function evaluateAANoise(input: ParsedAAInput, opts: AANoiseOptions): AAN
         }
         const a1Paired: number[] = [];
         const a2Paired: number[] = [];
-        for (const slot of byTask.values()) {
+        for (const key of [...byTask.keys()].sort()) {
+          const slot = byTask.get(key)!;
           if (slot.a1.length !== slot.a2.length || slot.a1.length === 0) {
             return inconclusiveResult('sessions', 'unbalanced_task_pairs', { ...baseMeta, paired: true, nA1: a1Rows.length, nA2: a2Rows.length });
           }
-          for (let i = 0; i < slot.a1.length; i++) {
-            a1Paired.push(slot.a1[i]!);
-            a2Paired.push(slot.a2[i]!);
-          }
+          // Aggregate repeated observations per (task_id, arm) by mean so pairing is order-invariant.
+          a1Paired.push(meanOf(slot.a1));
+          a2Paired.push(meanOf(slot.a2));
         }
         if (a1Paired.length < minPerArm) {
-          return inconclusiveResult('sessions', `insufficient_sessions: got ${a1Paired.length} pairs, need at least ${minPerArm}`, { ...baseMeta, paired: true, nA1: a1Paired.length, nA2: a2Paired.length, nPairs: a1Paired.length });
+          return inconclusiveResult('sessions', `insufficient_sessions: got ${a1Paired.length} tasks, need at least ${minPerArm}`, { ...baseMeta, paired: true, nA1: a1Paired.length, nA2: a2Paired.length, nPairs: a1Paired.length });
         }
-        return evaluatePairedDiffs('sessions', a1Paired, a2Paired, baseMeta);
+        return evaluatePairedDiffs('sessions', a1Paired, a2Paired, evalMeta);
       }
       if (a1Rows.length < minPerArm || a2Rows.length < minPerArm) {
         return inconclusiveResult('sessions', `insufficient_sessions: got a1=${a1Rows.length} a2=${a2Rows.length}, need at least ${minPerArm} per arm`, { ...baseMeta, paired: false, nA1: a1Rows.length, nA2: a2Rows.length });
       }
-      return evaluateWelchTwoSample(a1Rows.map(s => s.score), a2Rows.map(s => s.score), baseMeta);
+      return evaluateWelchTwoSample(a1Rows.map(s => s.score), a2Rows.map(s => s.score), evalMeta);
     }
     if (input.sessions.length < minPerArm * 2) {
       return inconclusiveResult('sessions', `insufficient_sessions: got ${input.sessions.length}, need at least ${minPerArm * 2}`, { ...baseMeta, paired: false, nA1: input.sessions.length });
     }
     const shuffled = seededShuffle(input.sessions.map(s => s.score), opts.seed ?? 42);
     const half = Math.floor(shuffled.length / 2);
-    return evaluateWelchTwoSample(shuffled.slice(0, half), shuffled.slice(half, half * 2), baseMeta);
+    return evaluateWelchTwoSample(shuffled.slice(0, half), shuffled.slice(half, half * 2), evalMeta);
   }
   if (input.a1 && input.a2) {
     if (input.a1.length < minPerArm || input.a2.length < minPerArm) {
       return inconclusiveResult('sessions', `insufficient_sessions: got a1=${input.a1.length} a2=${input.a2.length}, need at least ${minPerArm} per arm`, { ...baseMeta, paired: false, nA1: input.a1.length, nA2: input.a2.length });
     }
-    return evaluateWelchTwoSample(input.a1, input.a2, baseMeta);
+    return evaluateWelchTwoSample(input.a1, input.a2, { ...baseMeta, hasSessionIds: false });
   }
   return inconclusiveResult('sessions', 'missing_session_scores', { ...baseMeta, paired: false });
 }
@@ -547,26 +553,34 @@ export function monteCarloNullCalibration(opts: MonteCarloOptions): MonteCarloRe
     const u2 = rand();
     return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
   };
+  const validCounts = Number.isInteger(trials) && trials >= 1 && Number.isInteger(nPerArm) && nPerArm >= 2;
   let falseWins = 0;
-  for (let t = 0; t < trials; t++) {
-    if (opts.mode === 'microbenchmark') {
-      const pairs: Array<[number, number]> = [];
-      for (let i = 0; i < nPerArm; i++) {
-        const base = 50 + nextNormal() * 5;
-        pairs.push([Math.max(0.1, base + nextNormal() * 1.5), Math.max(0.1, base + nextNormal() * 1.5)]);
+  let conclusive = 0;
+  if (validCounts) {
+    for (let t = 0; t < trials; t++) {
+      let r: AANoiseResult;
+      if (opts.mode === 'microbenchmark') {
+        const pairs: Array<[number, number]> = [];
+        for (let i = 0; i < nPerArm; i++) {
+          const base = 50 + nextNormal() * 5;
+          pairs.push([Math.max(0.1, base + nextNormal() * 1.5), Math.max(0.1, base + nextNormal() * 1.5)]);
+        }
+        r = evaluateAANoise({ pairs }, { mode: 'microbenchmark', alpha, mdd: 1e9 });
+      } else {
+        const draw = () => (distribution === 'bernoulli' ? (rand() < 0.5 ? 1 : 0) : 0.5 + nextNormal() * 0.12);
+        const a1 = Array.from({ length: nPerArm }, draw);
+        const a2 = Array.from({ length: nPerArm }, draw);
+        r = evaluateAANoise({ a1, a2, mdd: 10 }, { mode: 'sessions', alpha, mdd: 10 });
       }
-      const r = evaluateAANoise({ pairs }, { mode: 'microbenchmark', alpha, mdd: 1e9 });
-      if (r.reason === 'aa_false_win') falseWins++;
-    } else {
-      const draw = () => (distribution === 'bernoulli' ? (rand() < 0.5 ? 1 : 0) : 0.5 + nextNormal() * 0.12);
-      const a1 = Array.from({ length: nPerArm }, draw);
-      const a2 = Array.from({ length: nPerArm }, draw);
-      const r = evaluateAANoise({ a1, a2, mdd: 10 }, { mode: 'sessions', alpha, mdd: 10 });
-      if (r.reason === 'aa_false_win') falseWins++;
+      if (r.status !== 'inconclusive') {
+        conclusive++;
+        if (r.reason === 'aa_false_win') falseWins++;
+      }
     }
   }
-  const rate = trials > 0 ? falseWins / trials : 0;
-  return { mode: opts.mode, distribution, trials, n_per_arm: nPerArm, alpha, seed, false_wins: falseWins, false_win_rate: rate, max_false_win_rate: maxRate, ok: rate <= maxRate };
+  const rate = conclusive > 0 ? falseWins / conclusive : 1;
+  const ok = validCounts && conclusive === trials && rate <= maxRate;
+  return { mode: opts.mode, distribution, trials, conclusive_trials: conclusive, n_per_arm: nPerArm, alpha, seed, false_wins: falseWins, false_win_rate: rate, max_false_win_rate: maxRate, ok };
 }
 
 export function renderAANoise(r: AANoiseResult): string {

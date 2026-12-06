@@ -10,9 +10,10 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { bunIsolationArgs, emptyBunConfig } from './bun-isolation';
 import { STAGE0_MIN_PAID_USD, type ReadRun } from './eval-plan-checks';
 import { spawnSync } from './spawn-sync';
-import { verifyGraderLock } from './eval-grader-lock';
+import { verifyGraderLock, type LockedGraderFile } from './eval-grader-lock';
 export * from './eval-aa-noise';
 export * from './eval-grader-lock';
 
@@ -28,7 +29,9 @@ export const gateIntegrityGrandfathered = (frozen: string | null): boolean =>
 export const SELFTEST_FIXTURE_PLACEHOLDER = '{fixture}';
 export const SELFTEST_SCORE_PLACEHOLDER = '{score}';
 export const DEFAULT_SELFTEST_TIMEOUT_MS = 30_000;
+export const MAX_SELFTEST_TIMEOUT_MS = 2_147_483_647;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+const RUNTIME_CRASH_RE = /(?:Traceback \(most recent call last\):|\b(?:SyntaxError|ReferenceError|TypeError|ModuleNotFoundError|ImportError|UnhandledPromiseRejection|Segmentation fault):|Cannot find module\b|\bENOENT:|command not found\b|No such file or directory\b|\bpanic:)/i;
 const SAFE_ENV_ALLOWLIST = [
   'PATH', 'LANG', 'LC_ALL', 'TZ', 'TERM', 'SHELL',
   'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'WINDIR',
@@ -67,6 +70,7 @@ export interface SelftestResult {
   keyless: true;
   grader: string;
   grader_lock_manifest_sha256: string | null;
+  grader_lock_materialized_dir?: string | null;
   order: SelftestOrder;
   timeout_ms: number;
   duration_ms: number;
@@ -89,6 +93,41 @@ export interface SelftestOptions {
 
 const sha256Buf = (buf: Buffer | string) => createHash('sha256').update(buf).digest('hex');
 
+function findBunExecutable(parentPath: string | undefined): string | null {
+  if (path.basename(process.execPath).toLowerCase().startsWith('bun') && fs.existsSync(process.execPath)) {
+    return process.execPath;
+  }
+  if (!parentPath) return null;
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', ''] : [''];
+  for (const dir of parentPath.split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, `bun${ext}`);
+      try { if (fs.statSync(candidate).isFile()) return candidate; } catch { /* skip */ }
+    }
+  }
+  return null;
+}
+
+function installIsolatedBunShim(attemptRoot: string, parentPath: string | undefined): string | null {
+  const realBun = findBunExecutable(parentPath);
+  if (!realBun) return null;
+  const binDir = path.join(attemptRoot, 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const isoArgs = bunIsolationArgs();
+  if (process.platform === 'win32') {
+    const shim = path.join(binDir, 'bun.cmd');
+    const cfg = emptyBunConfig('win32');
+    fs.writeFileSync(shim, `@echo off\r\n"${realBun}" --no-env-file --config="${cfg}" %*\r\n`);
+    return shim;
+  }
+  const shim = path.join(binDir, 'bun');
+  const sq = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
+  fs.writeFileSync(shim, `#!/bin/sh\nexec ${sq(realBun)} ${isoArgs.map(sq).join(' ')} "$@"\n`);
+  fs.chmodSync(shim, 0o755);
+  return shim;
+}
+
 /** Build a strictly keyless child environment from an explicit non-secret allowlist. */
 export function buildKeylessEnv(
   attemptRoot: string,
@@ -108,6 +147,8 @@ export function buildKeylessEnv(
     TMP: tmpDir,
     XDG_CONFIG_HOME: path.join(homeDir, '.config'),
     XDG_CACHE_HOME: path.join(homeDir, '.cache'),
+    DOTENV_CONFIG_PATH: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    PYTHONNOUSERSITE: '1',
     GSTACK_SELFTEST_ISOLATED: '1',
     GSTACK_SELFTEST_FIXTURE: fixturePath,
   };
@@ -115,10 +156,15 @@ export function buildKeylessEnv(
   for (const key of SAFE_ENV_ALLOWLIST) {
     if (parentEnv[key] !== undefined) env[key] = parentEnv[key];
   }
+  const bunShim = installIsolatedBunShim(attemptRoot, env.PATH);
+  if (bunShim) {
+    env.GSTACK_SELFTEST_BUN_SHIM = bunShim;
+    env.PATH = env.PATH ? `${path.dirname(bunShim)}${path.delimiter}${env.PATH}` : path.dirname(bunShim);
+  }
   return env;
 }
 
-function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals, allowSinglePidFallback = true): void {
   if (!pid || pid <= 0) return;
   if (process.platform === 'win32') {
     if (signal === 'SIGKILL' || signal === 'SIGTERM') {
@@ -127,7 +173,9 @@ function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void
     return;
   }
   try { process.kill(-pid, signal); } catch {
-    try { process.kill(pid, signal); } catch { /* already dead */ }
+    if (allowSinglePidFallback) {
+      try { process.kill(pid, signal); } catch { /* already dead */ }
+    }
   }
 }
 
@@ -146,8 +194,13 @@ function parseVerdictObject(raw: string): { verdict: 'pass' | 'fail' } | { error
   return { error: 'partial_output: JSON missing boolean pass/ok or verdict' };
 }
 
+function lastRawLine(text: string): string {
+  const lines = text.trim().split(/\r?\n/).filter(l => l.trim());
+  return lines.length ? lines[lines.length - 1]!.trim() : '';
+}
+
 function tailLine(text: string): string {
-  return text.trim().split('\n').filter(l => l.trim()).slice(-1)[0]?.slice(0, 200) ?? '';
+  return lastRawLine(text).slice(0, 200);
 }
 
 interface RawSpawnResult {
@@ -176,18 +229,21 @@ function spawnGraderProcess(
     let stderr = '';
     let timedOut = false;
     let settled = false;
+    let childExited = false;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
     let exitReapTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const append = (cur: string, chunk: Buffer) =>
-      cur.length >= MAX_OUTPUT_BYTES ? cur : cur + chunk.toString('utf8', 0, Math.max(0, MAX_OUTPUT_BYTES - cur.length));
+    const append = (cur: string, chunk: Buffer) => {
+      const next = cur + chunk.toString('utf8');
+      return next.length <= MAX_OUTPUT_BYTES ? next : next.slice(next.length - MAX_OUTPUT_BYTES);
+    };
     child.stdout?.on('data', (c: Buffer) => { stdout = append(stdout, c); });
     child.stderr?.on('data', (c: Buffer) => { stderr = append(stderr, c); });
 
     const timeoutTimer = setTimeout(() => {
       timedOut = true;
-      killProcessGroup(child.pid, 'SIGTERM');
-      killTimer = setTimeout(() => killProcessGroup(child.pid, 'SIGKILL'), 150);
+      killProcessGroup(child.pid, 'SIGTERM', !childExited);
+      killTimer = setTimeout(() => killProcessGroup(child.pid, 'SIGKILL', !childExited), 150);
       killTimer.unref();
     }, timeoutMs);
     timeoutTimer.unref();
@@ -198,20 +254,21 @@ function spawnGraderProcess(
       clearTimeout(timeoutTimer);
       if (killTimer) clearTimeout(killTimer);
       if (exitReapTimer) clearTimeout(exitReapTimer);
-      killProcessGroup(child.pid, 'SIGKILL');
+      killProcessGroup(child.pid, 'SIGKILL', !childExited);
       resolve({ exitCode, signal, timedOut, spawnError, stdout, stderr, durationMs: Date.now() - start });
     };
 
     // If the leader exits while a backgrounded grandchild still holds stdout/stderr open, reap the whole group promptly.
     child.on('exit', (code, sig) => {
+      childExited = true;
       exitReapTimer = setTimeout(() => {
-        killProcessGroup(child.pid, 'SIGKILL');
+        killProcessGroup(child.pid, 'SIGKILL', false);
         finish(code, sig, null);
       }, 60);
       exitReapTimer.unref();
     });
     child.on('error', err => finish(null, null, err.message));
-    child.on('close', (code, sig) => finish(code, sig, null));
+    child.on('close', (code, sig) => { childExited = true; finish(code, sig, null); });
   });
 }
 
@@ -242,10 +299,12 @@ function classifyControlRun(
   }
   if (scoreCheck) {
     if (!fs.existsSync(scoreCheck.path)) return make('inconclusive', 'missing_score_file');
-    const st = fs.statSync(scoreCheck.path);
+    const lst = fs.lstatSync(scoreCheck.path);
+    if (lst.isSymbolicLink() || !lst.isFile()) return make('inconclusive', 'invalid_score_file_type');
+    if (lst.size > MAX_OUTPUT_BYTES) return make('inconclusive', 'score_file_too_large');
     const bytes = fs.readFileSync(scoreCheck.path);
     const hash = sha256Buf(bytes);
-    if (scoreCheck.preExists && st.mtimeMs <= scoreCheck.backdatedMs + 250 && hash === scoreCheck.preSha256) {
+    if (scoreCheck.preExists && lst.mtimeMs <= scoreCheck.backdatedMs + 250 && hash === scoreCheck.preSha256) {
       return make('fail', 'stale_score_file', true);
     }
     const parsed = parseVerdictObject(bytes.toString('utf8'));
@@ -256,18 +315,96 @@ function classifyControlRun(
     return make(parsed.verdict, parsed.verdict === expected ? null : (kind === 'pass' ? 'gold_rejected' : 'broken_accepted'));
   }
   if (jsonOutput) {
-    const last = tailLine(raw.stdout);
+    const last = lastRawLine(raw.stdout);
     if (!last) return make('inconclusive', 'partial_output: empty stdout');
     const parsed = parseVerdictObject(last);
     if ('error' in parsed) return make('inconclusive', parsed.error);
     return make(parsed.verdict, parsed.verdict === expected ? null : (kind === 'pass' ? 'gold_rejected' : 'broken_accepted'));
   }
-  const last = tailLine(raw.stdout);
+  const last = lastRawLine(raw.stdout);
   if (last.startsWith('{')) {
     try { JSON.parse(last); } catch { return make('inconclusive', 'partial_output: truncated JSON stdout'); }
   }
+  if (raw.exitCode === 1 && RUNTIME_CRASH_RE.test(raw.stderr)) {
+    return make('inconclusive', 'runtime_crash: grader exited 1 with an uncaught runtime error');
+  }
   const observed: 'pass' | 'fail' = raw.exitCode === 0 ? 'pass' : 'fail';
   return make(observed, observed === expected ? null : (kind === 'pass' ? 'gold_rejected' : 'broken_accepted'));
+}
+
+function isInsideOrEqual(parentReal: string, targetReal: string): boolean {
+  const rel = path.relative(parentReal, targetReal);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function copyFixtureIsolated(src: string, dst: string, srcRootReal: string, visited = new Set<string>()): string | null {
+  let real: string;
+  try { real = fs.realpathSync(src); } catch { return `broken_fixture_symlink: ${src}`; }
+  if (!isInsideOrEqual(srcRootReal, real)) return `escaping_fixture_symlink: ${src} resolves outside fixture root`;
+  const st = fs.statSync(real);
+  if (st.isDirectory()) {
+    if (visited.has(real)) return `fixture_symlink_cycle: ${src}`;
+    visited.add(real);
+    fs.mkdirSync(dst, { recursive: true });
+    for (const name of fs.readdirSync(real)) {
+      const err = copyFixtureIsolated(path.join(real, name), path.join(dst, name), srcRootReal, visited);
+      if (err) return err;
+    }
+    visited.delete(real);
+    return null;
+  }
+  if (st.isFile()) {
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.writeFileSync(dst, fs.readFileSync(real));
+    if (process.platform !== 'win32') fs.chmodSync(dst, st.mode & 0o777);
+    return null;
+  }
+  return `unsupported_fixture_entry: ${src}`;
+}
+
+function splitCommandTokens(cmd: string): string[] {
+  const out: string[] = [];
+  const re = /'([^']*)'|"([^"]*)"|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(cmd)) !== null) out.push(m[1] ?? m[2] ?? m[3] ?? '');
+  return out.filter(Boolean);
+}
+
+function validateGraderLockBinding(
+  graderCmd: string,
+  effectiveCwd: string,
+  matDirReal: string,
+  sourceRootReal: string | null,
+  lockedFiles: LockedGraderFile[],
+): string | null {
+  let cwdReal: string;
+  try { cwdReal = fs.realpathSync(effectiveCwd); } catch { return `grader_lock_unbound: --cwd ${effectiveCwd} does not exist`; }
+  if (!isInsideOrEqual(matDirReal, cwdReal)) {
+    return `grader_lock_unbound: --cwd (${cwdReal}) must sit inside materialized_dir (${matDirReal})`;
+  }
+  const lockedPaths = new Set(lockedFiles.map(f => path.resolve(matDirReal, ...f.path.split('/'))));
+  let matchedLocked = false;
+  for (const tok of splitCommandTokens(graderCmd)) {
+    if (tok === SELFTEST_FIXTURE_PLACEHOLDER || tok === SELFTEST_SCORE_PLACEHOLDER || tok.startsWith('-')) continue;
+    const candidate = path.isAbsolute(tok) ? tok : path.resolve(cwdReal, tok);
+    if (!fs.existsSync(candidate)) continue;
+    let candReal: string;
+    try { candReal = fs.realpathSync(candidate); } catch { continue; }
+    if (!fs.statSync(candReal).isFile()) continue;
+    if (lockedPaths.has(candReal)) { matchedLocked = true; continue; }
+    if (sourceRootReal && isInsideOrEqual(sourceRootReal, candReal)) {
+      return `grader_lock_unbound: grader references editable source file ${tok} instead of materialized_dir`;
+    }
+    if (!isInsideOrEqual(matDirReal, candReal)) {
+      const norm = candReal.replace(/\\/g, '/');
+      const isSystemBin = /^\/(?:bin|usr|sbin|opt|nix)\//.test(norm) || /\/(?:\.bun|node_modules)\//.test(norm);
+      if (!isSystemBin) return `grader_lock_unbound: grader references file outside materialized_dir (${tok})`;
+    }
+  }
+  if (!matchedLocked) {
+    return `grader_lock_unbound: --grader command must invoke a locked file inside materialized_dir (${matDirReal})`;
+  }
+  return null;
 }
 
 async function runSingleControl(
@@ -275,45 +412,44 @@ async function runSingleControl(
   kind: SelftestControlKind,
   fixtureSrc: string,
   timeoutMs: number,
+  lockedMatDir: string | null,
 ): Promise<SelftestControlResult> {
   const expected: 'pass' | 'fail' = kind === 'pass' ? 'pass' : 'fail';
+  const incControl = (reason: string): SelftestControlResult => ({
+    kind, fixture: fixtureSrc, expected, observed: 'inconclusive', ok: false, stale: false,
+    exit_code: null, signal: null, timed_out: false, reason, duration_ms: 0, stdout_tail: '', stderr_tail: '',
+  });
   const resolvedSrc = path.resolve(fixtureSrc);
-  if (!fs.existsSync(resolvedSrc)) {
-    return {
-      kind, fixture: fixtureSrc, expected, observed: 'inconclusive', ok: false, stale: false,
-      exit_code: null, signal: null, timed_out: false, reason: `missing_fixture: ${fixtureSrc}`,
-      duration_ms: 0, stdout_tail: '', stderr_tail: '',
-    };
-  }
+  if (!fs.existsSync(resolvedSrc)) return incControl(`missing_fixture: ${fixtureSrc}`);
   const attemptRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-selftest-'));
   try {
-    const srcStat = fs.statSync(resolvedSrc);
+    const srcRootReal = fs.realpathSync(resolvedSrc);
+    const srcStat = fs.statSync(srcRootReal);
     const fixtureCopy = srcStat.isDirectory()
       ? path.join(attemptRoot, 'fixture')
       : path.join(attemptRoot, 'fixture', path.basename(resolvedSrc));
-    fs.mkdirSync(path.dirname(fixtureCopy), { recursive: true });
-    fs.cpSync(resolvedSrc, fixtureCopy, { recursive: true });
+    const copyErr = copyFixtureIsolated(resolvedSrc, fixtureCopy, srcRootReal);
+    if (copyErr) return incControl(copyErr);
+
+    const workDir = path.join(attemptRoot, 'work');
+    fs.mkdirSync(workDir, { recursive: true });
 
     let scoreCheck: { path: string; preExists: boolean; preSha256: string | null; backdatedMs: number } | null = null;
     if (opts.scoreFile) {
       if (path.isAbsolute(opts.scoreFile) || opts.scoreFile.split(/[\\/]/).includes('..')) {
-        return {
-          kind, fixture: fixtureSrc, expected, observed: 'inconclusive', ok: false, stale: false,
-          exit_code: null, signal: null, timed_out: false, reason: `invalid_score_path: ${opts.scoreFile}`,
-          duration_ms: 0, stdout_tail: '', stderr_tail: '',
-        };
+        return incControl(`invalid_score_path: ${opts.scoreFile}`);
       }
       const usesScorePh = opts.grader.includes(SELFTEST_SCORE_PLACEHOLDER);
       const scorePath = usesScorePh
         ? path.join(attemptRoot, 'out', opts.scoreFile)
         : srcStat.isDirectory()
           ? path.join(fixtureCopy, opts.scoreFile)
-          : path.join(attemptRoot, 'work', opts.scoreFile);
+          : path.join(workDir, opts.scoreFile);
       fs.mkdirSync(path.dirname(scorePath), { recursive: true });
       let preExists = false;
       let preSha256: string | null = null;
       const backdatedMs = Date.now() - 10_000;
-      if (fs.existsSync(scorePath) && fs.statSync(scorePath).isFile()) {
+      if (fs.existsSync(scorePath) && fs.lstatSync(scorePath).isFile()) {
         preExists = true;
         preSha256 = sha256Buf(fs.readFileSync(scorePath));
         const past = new Date(backdatedMs);
@@ -323,11 +459,22 @@ async function runSingleControl(
     }
 
     const usesFixturePh = opts.grader.includes(SELFTEST_FIXTURE_PLACEHOLDER);
-    const command = opts.grader
-      .split(SELFTEST_FIXTURE_PLACEHOLDER).join('"$GSTACK_SELFTEST_FIXTURE"')
-      .split(SELFTEST_SCORE_PLACEHOLDER).join('"$GSTACK_SELFTEST_SCORE"');
-    const cwd = opts.cwd ? path.resolve(opts.cwd) : (srcStat.isDirectory() && !usesFixturePh ? fixtureCopy : process.cwd());
+    const isWin = process.platform === 'win32';
+    const fixtureRef = isWin ? '"%GSTACK_SELFTEST_FIXTURE%"' : '"$GSTACK_SELFTEST_FIXTURE"';
+    const scoreRef = isWin ? '"%GSTACK_SELFTEST_SCORE%"' : '"$GSTACK_SELFTEST_SCORE"';
     const env = buildKeylessEnv(attemptRoot, fixtureCopy, scoreCheck?.path ?? null, opts.parentEnv);
+    let command = opts.grader
+      .split(SELFTEST_FIXTURE_PLACEHOLDER).join(fixtureRef)
+      .split(SELFTEST_SCORE_PLACEHOLDER).join(scoreRef);
+    if (env.GSTACK_SELFTEST_BUN_SHIM && path.basename(process.execPath).toLowerCase().startsWith('bun')) {
+      const shimRef = isWin ? '"%GSTACK_SELFTEST_BUN_SHIM%"' : '"$GSTACK_SELFTEST_BUN_SHIM"';
+      command = command.split(process.execPath).join(shimRef);
+    }
+    const cwd = lockedMatDir
+      ? (opts.cwd ? path.resolve(opts.cwd) : lockedMatDir)
+      : opts.cwd
+        ? path.resolve(opts.cwd)
+        : (srcStat.isDirectory() && !usesFixturePh ? fixtureCopy : workDir);
     const raw = await spawnGraderProcess(command, cwd, env, timeoutMs);
     return classifyControlRun(kind, fixtureSrc, raw, scoreCheck, opts.jsonOutput === true);
   } finally {
@@ -338,20 +485,37 @@ async function runSingleControl(
 /** Run keyless grader selftest against known-gold (--pass) and known-broken (--broken) fixtures. */
 export async function runGraderSelftest(opts: SelftestOptions): Promise<SelftestResult> {
   const start = Date.now();
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_SELFTEST_TIMEOUT_MS;
+  const rawTimeout = opts.timeoutMs ?? DEFAULT_SELFTEST_TIMEOUT_MS;
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 1
+    ? Math.min(Math.floor(rawTimeout), MAX_SELFTEST_TIMEOUT_MS)
+    : DEFAULT_SELFTEST_TIMEOUT_MS;
   const order: SelftestOrder = opts.order ?? 'pass-first';
   let lockManifestSha: string | null = null;
+  let lockMatDir: string | null = null;
   if (opts.lockPath) {
     const v = verifyGraderLock({ lock: opts.lockPath });
-    if (!v.ok || !v.manifest_sha256) {
+    if (!v.ok || !v.manifest_sha256 || !v.materialized_dir) {
       const detail = v.violations.map(x => `${x.kind}(${x.path}): ${x.detail}`).join('; ') || v.status;
       return {
         schema_version: 1, kind: 'gstack-eval-selftest', status: 'fail', ok: false, keyless: true,
-        grader: opts.grader, grader_lock_manifest_sha256: null, order, timeout_ms: timeoutMs,
-        duration_ms: Date.now() - start, reason: `grader_lock_invalid: ${detail}`, controls: [],
+        grader: opts.grader, grader_lock_manifest_sha256: null, grader_lock_materialized_dir: null,
+        order, timeout_ms: timeoutMs, duration_ms: Date.now() - start,
+        reason: `grader_lock_invalid: ${detail}`, controls: [],
+      };
+    }
+    const lockJson = JSON.parse(fs.readFileSync(path.resolve(opts.lockPath), 'utf8')) as { root?: string; files?: LockedGraderFile[] };
+    const matDirReal = fs.realpathSync(v.materialized_dir);
+    const srcRootReal = lockJson.root && fs.existsSync(lockJson.root) ? fs.realpathSync(lockJson.root) : null;
+    const bindErr = validateGraderLockBinding(opts.grader, opts.cwd ? path.resolve(opts.cwd) : matDirReal, matDirReal, srcRootReal, lockJson.files ?? []);
+    if (bindErr) {
+      return {
+        schema_version: 1, kind: 'gstack-eval-selftest', status: 'fail', ok: false, keyless: true,
+        grader: opts.grader, grader_lock_manifest_sha256: null, grader_lock_materialized_dir: matDirReal,
+        order, timeout_ms: timeoutMs, duration_ms: Date.now() - start, reason: bindErr, controls: [],
       };
     }
     lockManifestSha = v.manifest_sha256;
+    lockMatDir = matDirReal;
   }
   const passList: Array<[SelftestControlKind, string]> = opts.passFixtures.map(f => ['pass', f]);
   const brokenList: Array<[SelftestControlKind, string]> = opts.brokenFixtures.map(f => ['broken', f]);
@@ -363,7 +527,7 @@ export async function runGraderSelftest(opts: SelftestOptions): Promise<Selftest
 
   const controls: SelftestControlResult[] = [];
   for (const [kind, fixture] of schedule) {
-    controls.push(await runSingleControl(opts, kind, fixture, timeoutMs));
+    controls.push(await runSingleControl(opts, kind, fixture, timeoutMs, lockMatDir));
   }
   const stale = controls.find(c => c.stale);
   const inc = controls.find(c => c.observed === 'inconclusive');
@@ -375,8 +539,8 @@ export async function runGraderSelftest(opts: SelftestOptions): Promise<Selftest
   else if (failed) { status = 'fail'; reason = `${failed.kind}(${failed.fixture}): ${failed.reason}`; }
   return {
     schema_version: 1, kind: 'gstack-eval-selftest', status, ok: status === 'pass', keyless: true,
-    grader: opts.grader, grader_lock_manifest_sha256: lockManifestSha, order, timeout_ms: timeoutMs,
-    duration_ms: Date.now() - start, reason, controls,
+    grader: opts.grader, grader_lock_manifest_sha256: lockManifestSha, grader_lock_materialized_dir: lockMatDir,
+    order, timeout_ms: timeoutMs, duration_ms: Date.now() - start, reason, controls,
   };
 }
 
@@ -434,10 +598,22 @@ function validateSelftestReceipt(
     return `selftest: ${file} is not a gstack-eval-selftest receipt JSON`;
   }
   if (row.keyless !== true) return `selftest: ${file} must be keyless (keyless: true)`;
-  if (row.status !== 'pass') return `selftest: ${file} has status ${String(row.status)} (must be pass)`;
-  if (!Array.isArray(row.controls) || !row.controls.some((c: any) => c?.kind === 'pass') || !row.controls.some((c: any) => c?.kind === 'broken')) {
+  if (row.status !== 'pass' || row.ok !== true) return `selftest: ${file} has status ${String(row.status)} (must be pass with ok: true)`;
+  if (!Array.isArray(row.controls) || row.controls.length < 2) {
     return `selftest: ${file} must include at least one pass and one broken control`;
   }
+  let hasPass = false;
+  let hasBroken = false;
+  for (const c of row.controls as Array<Record<string, unknown>>) {
+    if (!c || typeof c !== 'object') return `selftest: ${file} contains invalid control record`;
+    const exp = c.kind === 'pass' ? 'pass' : c.kind === 'broken' ? 'fail' : null;
+    if (!exp) return `selftest: ${file} has unknown control kind ${String(c.kind)}`;
+    if (c.ok !== true || c.stale === true || c.timed_out === true || c.observed !== exp) {
+      return `selftest: ${file} control ${String(c.kind)} did not cleanly match expected outcome (${exp})`;
+    }
+    if (c.kind === 'pass') hasPass = true; else hasBroken = true;
+  }
+  if (!hasPass || !hasBroken) return `selftest: ${file} must include at least one pass and one broken control`;
   if (expectedLockSha !== null && row.grader_lock_manifest_sha256 !== expectedLockSha) {
     return `selftest: ${file} grader_lock_manifest_sha256 (${String(row.grader_lock_manifest_sha256 ?? 'missing')}) does not match grader-lock manifest ${expectedLockSha}`;
   }
@@ -446,7 +622,25 @@ function validateSelftestReceipt(
 
 const isPosNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
-function validateAANoiseReceipt(file: string, readRun: ReadRun): string | null {
+function parseDeclaredMdd(scoring: string[] | null | undefined): { mdd: number | null; mddPct: number | null } {
+  const raw = extractKeys([scoring]).mdd;
+  if (!raw) return { mdd: null, mddPct: null };
+  const pct = /(\d+(?:\.\d+)?)\s*(?:%|pp\b)/i.exec(raw);
+  if (pct) {
+    const n = Number(pct[1]);
+    return Number.isFinite(n) && n > 0 ? { mdd: null, mddPct: n } : { mdd: null, mddPct: null };
+  }
+  const numMatch = /(\d+(?:\.\d+)?)/.exec(raw);
+  if (!numMatch) return { mdd: null, mddPct: null };
+  const n = Number(numMatch[1]);
+  return Number.isFinite(n) && n > 0 ? { mdd: n, mddPct: null } : { mdd: null, mddPct: null };
+}
+
+function validateAANoiseReceipt(
+  file: string,
+  readRun: ReadRun,
+  declared: { mdd: number | null; mddPct: number | null } = { mdd: null, mddPct: null },
+): string | null {
   const text = readRun(file);
   if (text === null) return `aa-noise: ${file} is not a readable file beside the plan`;
   let row: Record<string, unknown> | null = null;
@@ -457,15 +651,37 @@ function validateAANoiseReceipt(file: string, readRun: ReadRun): string | null {
   if (row.mode !== 'microbenchmark' && row.mode !== 'sessions') {
     return `aa-noise: ${file} has invalid mode ${String(row.mode)} (expected microbenchmark or sessions)`;
   }
-  if (row.status !== 'pass') return `aa-noise: ${file} has status ${String(row.status)} (must be pass)`;
+  if (row.status !== 'pass' || row.ok !== true) return `aa-noise: ${file} has status ${String(row.status)} (must be pass with ok: true)`;
+  if (row.mode === 'sessions' && row.has_session_ids !== true) {
+    return `aa-noise: ${file} sessions receipt must include unique session_id provenance (has_session_ids: true)`;
+  }
   if (!isPosNum(row.mdd) && !isPosNum(row.mdd_pct)) {
     return `aa-noise: ${file} must declare a positive mdd or mdd_pct`;
   }
-  if (typeof row.p_value !== 'number' || !Number.isFinite(row.p_value) || row.p_value < 0 || row.p_value > 1) {
-    return `aa-noise: ${file} has non-finite or out-of-range p_value`;
+  const alpha = typeof row.alpha === 'number' && Number.isFinite(row.alpha) && row.alpha > 0 && row.alpha < 1 ? row.alpha : null;
+  if (alpha === null) return `aa-noise: ${file} has invalid alpha`;
+  if (typeof row.p_value !== 'number' || !Number.isFinite(row.p_value) || row.p_value < alpha || row.p_value > 1) {
+    return `aa-noise: ${file} has invalid or significant p_value (${String(row.p_value)})`;
   }
   if (typeof row.noise_floor !== 'number' || !Number.isFinite(row.noise_floor) || row.noise_floor < 0) {
     return `aa-noise: ${file} has non-finite or negative noise_floor`;
+  }
+  if (isPosNum(row.mdd) && row.noise_floor >= row.mdd) {
+    return `aa-noise: ${file} noise_floor (${row.noise_floor}) >= receipt mdd (${row.mdd})`;
+  }
+  if (isPosNum(row.mdd_pct) && (typeof row.noise_floor_pct !== 'number' || !Number.isFinite(row.noise_floor_pct) || row.noise_floor_pct >= row.mdd_pct)) {
+    return `aa-noise: ${file} noise_floor_pct (${String(row.noise_floor_pct)}) >= receipt mdd_pct (${row.mdd_pct})`;
+  }
+  if (declared.mdd !== null) {
+    if (!isPosNum(row.mdd) || row.mdd > declared.mdd + 1e-12 || row.noise_floor >= declared.mdd) {
+      return `aa-noise: ${file} mdd (${String(row.mdd)}) / noise_floor (${row.noise_floor}) does not satisfy plan Scoring mdd (${declared.mdd})`;
+    }
+  } else if (declared.mddPct !== null) {
+    const pctOk = isPosNum(row.mdd_pct) && row.mdd_pct <= declared.mddPct + 1e-12 && typeof row.noise_floor_pct === 'number' && row.noise_floor_pct < declared.mddPct;
+    const decOk = isPosNum(row.mdd) && row.mdd <= declared.mddPct / 100 + 1e-12 && row.noise_floor < declared.mddPct / 100;
+    if (!pctOk && !decOk) {
+      return `aa-noise: ${file} does not satisfy plan Scoring mdd (${declared.mddPct}%)`;
+    }
   }
   const hasPairs = typeof row.n_pairs === 'number' && Number.isFinite(row.n_pairs) && row.n_pairs >= 2;
   const hasArms = typeof row.n_a1 === 'number' && Number.isFinite(row.n_a1) && row.n_a1 >= 2
@@ -493,6 +709,7 @@ export function checkGateIntegrity(opts: {
   frozen: string | null;
   stage0: string[] | null;
   gateIntegrity: string[] | null;
+  scoring?: string[] | null;
   readRun?: ReadRun;
 }): GateIntegrityCheck {
   const kv = extractKeys([opts.stage0, opts.gateIntegrity]);
@@ -502,6 +719,7 @@ export function checkGateIntegrity(opts: {
   const required = opts.paid !== null && opts.paid >= STAGE0_MIN_PAID_USD;
   const grandfathered = gateIntegrityGrandfathered(opts.frozen);
   const issues: GateIntegrityIssue[] = [];
+  const declaredMdd = parseDeclaredMdd(opts.scoring);
 
   let expectedLockSha: string | null = null;
   if (isFilled(lockVal ?? undefined) && opts.readRun) {
@@ -522,7 +740,7 @@ export function checkGateIntegrity(opts: {
     if (!isFilled(aaVal ?? undefined)) {
       issues.push({ check: 'aa-noise', code: 'EVAL_AA_FAILED', message: 'aa-noise: missing A/A noise-floor receipt (run `gstack-eval-plan aa-noise --out <file>`)' });
     } else if (opts.readRun) {
-      const err = validateAANoiseReceipt(aaVal!, opts.readRun);
+      const err = validateAANoiseReceipt(aaVal!, opts.readRun, declaredMdd);
       if (err) issues.push({ check: 'aa-noise', code: 'EVAL_AA_FAILED', message: err });
     }
   }

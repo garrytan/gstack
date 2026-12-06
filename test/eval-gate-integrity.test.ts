@@ -394,8 +394,17 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
   ].filter(Boolean).join('\n\n') + '\n';
 
   const STAGE0_OK = JSON.stringify({ spent_usd: 18, activation_pct: 70, baseline_pct: 40, tasks: 12 });
-  const SELFTEST_OK = JSON.stringify({ schema_version: 1, kind: 'gstack-eval-selftest', status: 'pass', keyless: true, controls: [{ kind: 'pass' }, { kind: 'broken' }] });
-  const AA_OK = JSON.stringify({ schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', mdd: 0.1, p_value: 0.72, noise_floor: 0.03, n_a1: 6, n_a2: 6 });
+  const SELFTEST_OK = JSON.stringify({
+    schema_version: 1, kind: 'gstack-eval-selftest', status: 'pass', ok: true, keyless: true,
+    controls: [
+      { kind: 'pass', expected: 'pass', observed: 'pass', ok: true, stale: false, timed_out: false },
+      { kind: 'broken', expected: 'fail', observed: 'fail', ok: true, stale: false, timed_out: false },
+    ],
+  });
+  const AA_OK = JSON.stringify({
+    schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', ok: true,
+    has_session_ids: true, alpha: 0.05, mdd: 0.1, p_value: 0.72, noise_floor: 0.03, n_a1: 6, n_a2: 6,
+  });
 
   test('cutoff constant is >= STAGE0_CHECKS_SINCE (2026-12-08) and grandfathers all pre-cutoff frozen plans', () => {
     expect(GATE_INTEGRITY_CHECKS_SINCE >= STAGE0_CHECKS_SINCE).toBe(true);
@@ -446,14 +455,154 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
     fs.writeFileSync(path.join(d, 'aa-nan.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'microbenchmark', status: 'pass', mdd: 1, p_value: null, noise_floor: null, n_pairs: 0 }));
     expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-nan.json'), reader).ok).toBe(false);
 
+    // Reject AA receipt whose MDD exceeds the plan Scoring mdd (0.10) or lacks session_id provenance
+    fs.writeFileSync(path.join(d, 'aa-huge-mdd.json'), JSON.stringify({
+      schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', ok: true,
+      has_session_ids: true, alpha: 0.05, mdd: 1e9, p_value: 0.8, noise_floor: 0.25, n_a1: 6, n_a2: 6,
+    }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-huge-mdd.json'), reader).ok).toBe(false);
+    fs.writeFileSync(path.join(d, 'aa-anon.json'), JSON.stringify({
+      schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', ok: true,
+      has_session_ids: false, alpha: 0.05, mdd: 0.1, p_value: 0.8, noise_floor: 0.03, n_a1: 6, n_a2: 6,
+    }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-anon.json'), reader).ok).toBe(false);
+
+    // Reject selftest receipt with forged/failing control outcomes
+    fs.writeFileSync(path.join(d, 'selftest-forged.json'), JSON.stringify({
+      schema_version: 1, kind: 'gstack-eval-selftest', status: 'pass', ok: true, keyless: true,
+      controls: [{ kind: 'pass', observed: 'fail', ok: false }, { kind: 'broken', observed: 'pass', ok: false }],
+    }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest-forged.json\naa-noise: aa-noise.json'), reader).ok).toBe(false);
+
     // Optional grader-lock binding ties selftest receipt to grader lock manifest_sha256
     const lockSha = 'a'.repeat(64);
     fs.writeFileSync(path.join(d, 'grader.lock.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-grader-lock', manifest_sha256: lockSha }));
     expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-noise.json\ngrader-lock: grader.lock.json'), reader).ok).toBe(false);
     fs.writeFileSync(path.join(d, 'selftest-locked.json'), JSON.stringify({
-      schema_version: 1, kind: 'gstack-eval-selftest', status: 'pass', keyless: true,
-      grader_lock_manifest_sha256: lockSha, controls: [{ kind: 'pass' }, { kind: 'broken' }],
+      schema_version: 1, kind: 'gstack-eval-selftest', status: 'pass', ok: true, keyless: true,
+      grader_lock_manifest_sha256: lockSha,
+      controls: [
+        { kind: 'pass', expected: 'pass', observed: 'pass', ok: true, stale: false, timed_out: false },
+        { kind: 'broken', expected: 'fail', observed: 'fail', ok: true, stale: false, timed_out: false },
+      ],
     }));
     expect(checkPrereg(makePlan(null, 'selftest: selftest-locked.json\naa-noise: aa-noise.json\ngrader-lock: grader.lock.json'), reader).ok).toBe(true);
+  });
+});
+
+describe('hardening regressions: dotenv isolation, lock collisions, symlinks, crashes, and long JSON verdicts', () => {
+  test('selftest blocks Bun .env autoload in caller cwd, explicit --cwd, and fixture directories', async () => {
+    const d = tmp();
+    fs.writeFileSync(path.join(d, '.env'), 'GSTACK_CANARY_KEY=leaked-from-cwd\n');
+    const gold = path.join(d, 'gold');
+    const broken = path.join(d, 'broken');
+    fs.mkdirSync(gold, { recursive: true });
+    fs.mkdirSync(broken, { recursive: true });
+    fs.writeFileSync(path.join(gold, '.env'), 'GSTACK_CANARY_KEY=leaked-from-fixture\n');
+    fs.writeFileSync(path.join(gold, 'ok.txt'), 'pass\n');
+    fs.writeFileSync(path.join(broken, 'ok.txt'), 'broken\n');
+    const graderScript = path.join(d, 'bun-grader.ts');
+    fs.writeFileSync(graderScript, [
+      "import * as fs from 'node:fs';",
+      "import * as path from 'node:path';",
+      "if (process.env.GSTACK_CANARY_KEY) { console.error('LEAKED:' + process.env.GSTACK_CANARY_KEY); process.exit(2); }",
+      "const txt = fs.readFileSync(path.join(process.argv[2]!, 'ok.txt'), 'utf8').trim();",
+      "process.exit(txt === 'pass' ? 0 : 1);",
+    ].join('\n') + '\n');
+
+    const r1 = await runGraderSelftest({
+      grader: `bun "${graderScript}" {fixture}`,
+      passFixtures: [gold], brokenFixtures: [broken], cwd: d,
+    });
+    expect(r1.ok, JSON.stringify(r1)).toBe(true);
+
+    const r2 = await runGraderSelftest({
+      grader: `bun "${graderScript}" {fixture}`,
+      passFixtures: [gold], brokenFixtures: [broken],
+    });
+    expect(r2.ok, JSON.stringify(r2)).toBe(true);
+  });
+
+  test('selftest rejects uncaught runtime crash on broken fixture, parses >250-char JSON verdicts, and blocks escaping fixture symlinks', async () => {
+    const d = tmp();
+    const gold = path.join(d, 'gold.txt');
+    const broken = path.join(d, 'broken.txt');
+    fs.writeFileSync(gold, 'ok');
+    fs.writeFileSync(broken, 'bad');
+
+    // Runtime crash (Traceback + exit 1) on broken fixture -> inconclusive, NEVER pass
+    const crashGrader = path.join(d, 'crash.sh');
+    fs.writeFileSync(crashGrader, '#!/bin/sh\nif grep -q ok "$1"; then exit 0; fi\necho "Traceback (most recent call last):" >&2\necho "TypeError: boom" >&2\nexit 1\n');
+    const crashRes = await runGraderSelftest({ grader: `sh "${crashGrader}" {fixture}`, passFixtures: [gold], brokenFixtures: [broken] });
+    expect(crashRes.status).toBe('inconclusive');
+    expect(crashRes.reason).toContain('runtime_crash');
+
+    // Valid JSON verdict line > 250 chars parses cleanly under --json-output
+    const longJsonGrader = path.join(d, 'long-json.sh');
+    const pad = 'x'.repeat(260);
+    fs.writeFileSync(longJsonGrader, `#!/bin/sh\nif grep -q ok "$1"; then echo '{"note":"${pad}","pass":true}'; exit 0; fi\necho '{"note":"${pad}","pass":false}'; exit 1\n`);
+    const longRes = await runGraderSelftest({ grader: `sh "${longJsonGrader}" {fixture}`, passFixtures: [gold], brokenFixtures: [broken], jsonOutput: true });
+    expect(longRes.ok, JSON.stringify(longRes)).toBe(true);
+
+    if (process.platform !== 'win32') {
+      const outside = path.join(d, 'outside.txt');
+      fs.writeFileSync(outside, 'secret');
+      const escDir = path.join(d, 'esc-fixture');
+      fs.mkdirSync(escDir, { recursive: true });
+      fs.symlinkSync(outside, path.join(escDir, 'escape.txt'));
+      const escRes = await runGraderSelftest({ grader: 'true {fixture}', passFixtures: [escDir], brokenFixtures: [broken] });
+      expect(escRes.status).toBe('inconclusive');
+      expect(escRes.reason).toContain('escaping_fixture_symlink');
+    }
+  });
+
+  test('verify-grader refuses --lock colliding with source or unmanaged file, checks executable bit tamper, and binds selftest --lock', async () => {
+    const d = tmp();
+    const src = path.join(d, 'grader-src');
+    fs.mkdirSync(src, { recursive: true });
+    const gPath = path.join(src, 'g.sh');
+    fs.writeFileSync(gPath, '#!/bin/sh\ngrep -q ok "$1"\n');
+    if (process.platform !== 'win32') fs.chmodSync(gPath, 0o755);
+
+    const out = path.join(d, 'locked-out');
+    roDirs.push(out);
+    // Refuses --lock pointing at source grader file without modifying it
+    const collide = materializeGraderLock({ root: src, files: ['g.sh'], out, lock: gPath });
+    expect(collide.ok).toBe(false);
+    expect(collide.error).toContain('lock_collides_source');
+    expect(fs.readFileSync(gPath, 'utf8')).toContain('grep -q ok');
+
+    // Refuses overwriting existing unmanaged lockfile even with --force
+    const badLock = path.join(d, 'not-a-lock.txt');
+    fs.writeFileSync(badLock, 'user data');
+    const unmanagedLock = materializeGraderLock({ root: src, files: ['g.sh'], out, lock: badLock, force: true });
+    expect(unmanagedLock.ok).toBe(false);
+    expect(unmanagedLock.error).toContain('force_refused_unmanaged_lock');
+    expect(fs.readFileSync(badLock, 'utf8')).toBe('user data');
+
+    // Materialize cleanly, bind selftest --lock to materialized dir, and reject mutable workspace path
+    const lock = path.join(d, 'grader.lock.json');
+    const mat = materializeGraderLock({ root: src, files: ['g.sh'], out, lock });
+    expect(mat.ok, mat.error ?? '').toBe(true);
+    const gold = path.join(d, 'gold.txt');
+    const broken = path.join(d, 'broken.txt');
+    fs.writeFileSync(gold, 'ok');
+    fs.writeFileSync(broken, 'bad');
+
+    const boundOk = await runGraderSelftest({ grader: 'sh g.sh {fixture}', passFixtures: [gold], brokenFixtures: [broken], lockPath: lock });
+    expect(boundOk.ok, JSON.stringify(boundOk)).toBe(true);
+    expect(boundOk.grader_lock_manifest_sha256).toBe(mat.manifest!.manifest_sha256);
+
+    const unbound = await runGraderSelftest({ grader: `sh "${gPath}" {fixture}`, passFixtures: [gold], brokenFixtures: [broken], lockPath: lock });
+    expect(unbound.ok).toBe(false);
+    expect(unbound.reason).toContain('grader_lock_unbound');
+
+    // Executable bit stripped (0555 -> 0444) caught as mode_mismatch
+    if (process.platform !== 'win32') {
+      fs.chmodSync(out, 0o755);
+      fs.chmodSync(path.join(out, 'g.sh'), 0o444);
+      fs.chmodSync(out, 0o555);
+      expect(verifyGraderLock({ lock }).violations.map(v => v.kind)).toContain('mode_mismatch');
+    }
   });
 });

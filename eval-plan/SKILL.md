@@ -213,7 +213,8 @@ and `aa-noise:`):
 - `verify-grader --materialize` is opt-in for autonomous hill-climbing loops: it
   locks grader files by SHA-256 into a read-only (`0444`/`0555`) snapshot and verifies
   it before scoring without reading the mutable workspace (`EVAL_GRADER_TAMPERED` /
-  `EVAL_GRADER_LOCK_INVALID`).
+  `EVAL_GRADER_LOCK_INVALID`). Pass `--lock grader.lock.json` to `selftest` and cite
+  `grader-lock: grader.lock.json` in `## Stage 0` to bind the selftest receipt to that lock.
 
 ### Step 1b: Arms and their price
 

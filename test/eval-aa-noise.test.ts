@@ -251,6 +251,29 @@ describe('aa-noise mode: sessions (independent repeated same-arm scores vs MDD)'
     const singleItem = evaluateAANoise({ a1: [0.5], a2: [0.5], mdd: 0.1 }, { mode: 'sessions', minPerArm: 1 });
     expect(singleItem.status).toBe('inconclusive');
     expect(singleItem.ok).toBe(false);
+
+    // Multiple reps per (task_id, arm) aggregate by per-task mean so result is order-invariant
+    const rowsA = [
+      { session_id: 'r1', arm: 'a1', task_id: 't1', score: 0.2 },
+      { session_id: 'r2', arm: 'a1', task_id: 't1', score: 0.8 },
+      { session_id: 'r3', arm: 'a2', task_id: 't1', score: 0.3 },
+      { session_id: 'r4', arm: 'a2', task_id: 't1', score: 0.7 },
+      { session_id: 'r5', arm: 'a1', task_id: 't2', score: 0.6 },
+      { session_id: 'r6', arm: 'a1', task_id: 't2', score: 0.4 },
+      { session_id: 'r7', arm: 'a2', task_id: 't2', score: 0.55 },
+      { session_id: 'r8', arm: 'a2', task_id: 't2', score: 0.50 },
+      { session_id: 'r9', arm: 'a1', task_id: 't3', score: 0.7 },
+      { session_id: 'r10', arm: 'a1', task_id: 't3', score: 0.9 },
+      { session_id: 'r11', arm: 'a2', task_id: 't3', score: 0.75 },
+      { session_id: 'r12', arm: 'a2', task_id: 't3', score: 0.80 },
+    ];
+    const rowsB = [...rowsA].reverse();
+    const ordA = evaluateAANoise(parseAAInput(JSON.stringify({ mode: 'sessions', mdd: 0.2, sessions: rowsA }), 'sessions'), { mode: 'sessions', minPerArm: 3 });
+    const ordB = evaluateAANoise(parseAAInput(JSON.stringify({ mode: 'sessions', mdd: 0.2, sessions: rowsB }), 'sessions'), { mode: 'sessions', minPerArm: 3 });
+    expect(ordA.ok).toBe(true);
+    expect(ordA.has_session_ids).toBe(true);
+    expect(ordA.mean_diff).toBeCloseTo(ordB.mean_diff!, 10);
+    expect(ordA.noise_floor).toBeCloseTo(ordB.noise_floor!, 10);
   });
 });
 
@@ -271,7 +294,12 @@ describe('deterministic Monte Carlo null calibration (1,000 trials at alpha=5%)'
     const repeat = monteCarloNullCalibration({ mode: 'sessions', distribution: 'normal', trials: 1000, nPerArm: 15, alpha: 0.05, seed: 20261206 });
     expect(repeat.false_wins).toBe(sessionsNormal.false_wins);
 
+    expect(monteCarloNullCalibration({ mode: 'sessions', trials: 0, nPerArm: 10 }).ok).toBe(false);
+    expect(monteCarloNullCalibration({ mode: 'sessions', trials: 10, nPerArm: 1 }).ok).toBe(false);
+
     const d = tmp();
+    expect(cli(['aa-noise', '--calibrate', '--mode', 'sessions', '--trials', '0'], d).code).toBe(2);
+    expect(cli(['aa-noise', '--calibrate', '--mode', 'sessions', '--n', '1'], d).code).toBe(2);
     const cliCal = cli(['aa-noise', '--calibrate', '--mode', 'sessions', '--trials', '1000', '--seed', '20261206'], d);
     expect(cliCal.code, cliCal.err).toBe(0);
     expect(cliCal.out).toContain('AA_CALIBRATION: status=ok mode=sessions');

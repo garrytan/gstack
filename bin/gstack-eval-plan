@@ -114,7 +114,7 @@ const HELP = `gstack-eval-plan — preregistration, priced arms, $0 dry run, pri
                                      price a paid gate from its GSTACK_EVAL_CALLS v1 call-plan file (--plan-file, else the base
                                      policy's price_file at HEAD); checks the gate/head/input binding, executes nothing, writes a
                                      receipt (default .gstack/tmp/price-gate/); docs/eval-calls.md
-  selftest --grader "<cmd>" --pass <path> --broken <path> [--cwd d] [--timeout-ms N] [--score-file rel] [--json-output] [--order pass-first|broken-first|both] [--out file] [--json]
+  selftest --grader "<cmd>" --pass <path> --broken <path> [--lock <lock.json>] [--cwd d] [--timeout-ms N] [--score-file rel] [--json-output] [--order pass-first|broken-first|both] [--out file] [--json]
                                      keyless deterministic preflight: runs the grader on isolated temp copies of known-gold
                                      (--pass) and known-broken (--broken) fixtures with stripped API keys and process-group
                                      timeout cleanup; exit 0 pass, 1 fail (broken grader / stale score), 3 inconclusive (crash/timeout/partial)
@@ -371,9 +371,13 @@ async function doSelftest(rest: string[]): Promise<number> {
   if (!passFixtures.length || !brokenFixtures.length) return usage('selftest needs at least one --pass <path> and one --broken <path>');
   const order = (flag(rest, '--order') ?? 'pass-first') as SelftestOrder;
   if (!SELFTEST_ORDERS.includes(order)) return usage(`--order needs one of ${SELFTEST_ORDERS.join(', ')}`);
+  const timeoutMs = num(rest, '--timeout-ms');
+  if (timeoutMs !== undefined && (timeoutMs < 1 || timeoutMs > 2_147_483_647)) {
+    return usage('--timeout-ms must be between 1 and 2147483647');
+  }
   const r = await runGraderSelftest({
     grader, passFixtures, brokenFixtures,
-    cwd: flag(rest, '--cwd'), timeoutMs: num(rest, '--timeout-ms'),
+    cwd: flag(rest, '--cwd'), timeoutMs,
     scoreFile: flag(rest, '--score-file'), jsonOutput: rest.includes('--json-output'), order,
     lockPath: flag(rest, '--lock'),
   });
@@ -391,8 +395,12 @@ function doAANoise(rest: string[]): number {
   if (rest.includes('--calibrate')) {
     const dist = flag(rest, '--distribution') ?? 'normal';
     if (dist !== 'normal' && dist !== 'bernoulli') return usage('--distribution needs normal or bernoulli');
+    const trials = num(rest, '--trials');
+    if (trials !== undefined && (!Number.isInteger(trials) || trials < 1)) return usage('--trials must be an integer >= 1');
+    const nPerArm = num(rest, '--n');
+    if (nPerArm !== undefined && (!Number.isInteger(nPerArm) || nPerArm < 2)) return usage('--n must be an integer >= 2');
     const r = monteCarloNullCalibration({
-      mode, trials: num(rest, '--trials'), nPerArm: num(rest, '--n'),
+      mode, trials, nPerArm,
       alpha: num(rest, '--alpha'), seed: num(rest, '--seed'), distribution: dist,
     });
     process.stdout.write(rest.includes('--json') ? JSON.stringify(r) + '\n' : renderMonteCarlo(r));

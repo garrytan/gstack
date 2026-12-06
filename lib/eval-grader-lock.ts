@@ -34,7 +34,7 @@ export interface GraderLockManifest {
 export interface GraderViolation {
   kind:
     | 'invalid_lock' | 'manifest_mismatch' | 'missing_dir' | 'dir_is_symlink'
-    | 'writable_directory' | 'writable_file' | 'unexpected_symlink' | 'unexpected_entry'
+    | 'writable_directory' | 'writable_file' | 'mode_mismatch' | 'unexpected_symlink' | 'unexpected_entry'
     | 'unlisted_file' | 'missing_file' | 'size_mismatch' | 'hash_mismatch' | 'source_drift';
   path: string;
   detail: string;
@@ -350,12 +350,37 @@ export function materializeGraderLock(opts: MaterializeGraderOptions): Materiali
   const outRealSkip = fs.existsSync(outDir) ? fs.realpathSync(outDir) : (fs.existsSync(path.dirname(outDir)) ? path.join(fs.realpathSync(path.dirname(outDir)), path.basename(outDir)) : outDir);
   const expanded = expandGraderPatterns(rootReal, opts.files, outRealSkip);
   if ('error' in expanded) return fail(expanded.error);
+  if (expanded.files.some(f => f.absReal === lockCanon) || isInsideRoot(rootReal, lockCanon)) {
+    return fail('lock_collides_source: --lock must sit outside --root so materialization cannot overwrite grader source files');
+  }
+  if (fs.existsSync(lockPath)) {
+    const lockLst = fs.lstatSync(lockPath);
+    if (lockLst.isSymbolicLink() || !lockLst.isFile()) return fail(`lock_not_regular_file: ${lockPath}`);
+    if (!opts.force) return fail(`lock_exists: ${lockPath} already exists (use a fresh lock path or pass --force)`);
+    const existingLock = parseLockManifest(lockPath);
+    if ('error' in existingLock) {
+      return fail(`force_refused_unmanaged_lock: --force only replaces an existing valid gstack-eval-grader-lock manifest (${existingLock.error})`);
+    }
+  }
 
   fs.mkdirSync(path.dirname(outDir), { recursive: true });
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const mtxPath = `${outDir}.gstack-materialize.mtx`;
+  let mtxFd: number | null = null;
+  try { mtxFd = fs.openSync(mtxPath, 'wx'); } catch {
+    return fail(`materialize_concurrent: another materialization holds lock ${mtxPath}`);
+  }
   const stageDir = path.join(path.dirname(outDir), `.gstack-grader-stage-${randomBytes(6).toString('hex')}`);
+  const backupDir = path.join(path.dirname(outDir), `.gstack-grader-backup-${randomBytes(6).toString('hex')}`);
+  const lockTmp = `${lockPath}.tmp-${randomBytes(4).toString('hex')}`;
+  let movedOldToBackup = false;
+  let movedStageToOut = false;
   fs.mkdirSync(stageDir, { recursive: true });
   try {
+    // Re-check destination under mutex so concurrent callers cannot clobber each other without --force.
+    if (fs.existsSync(outDir) && fs.readdirSync(outDir).length > 0 && !opts.force) {
+      return fail(`out_not_empty: ${outDir} already has files (use a fresh directory or pass --force)`);
+    }
     const lockedFiles: LockedGraderFile[] = [];
     for (const item of expanded.files) {
       // Read once into memory, hash the exact buffer, and write that exact buffer (zero TOCTOU).
@@ -369,31 +394,44 @@ export function materializeGraderLock(opts: MaterializeGraderOptions): Materiali
       lockedFiles.push({ path: item.relPosix, sha256: digest, bytes: raw.length, mode });
     }
     lockDirReadOnlyBottomUp(stageDir);
-    if (fs.existsSync(outDir)) cleanupMaterializedDir(outDir);
-    fs.renameSync(stageDir, outDir);
-
+    const finalMatDir = path.join(fs.realpathSync(path.dirname(outDir)), path.basename(outDir));
     const manifest: GraderLockManifest = {
       schema_version: 1,
       kind: 'gstack-eval-grader-lock',
       created_at: (opts.now ?? new Date()).toISOString(),
       root: rootReal,
-      materialized_dir: fs.realpathSync(outDir),
+      materialized_dir: finalMatDir,
       patterns: [...opts.files],
       file_count: lockedFiles.length,
       manifest_sha256: computeManifestDigest(lockedFiles),
       files: lockedFiles,
     };
+    fs.writeFileSync(lockTmp, JSON.stringify(manifest, null, 2) + '\n');
     if (fs.existsSync(lockPath) && process.platform !== 'win32') {
       try { fs.chmodSync(lockPath, 0o600); } catch { /* ignore */ }
     }
-    const lockTmp = `${lockPath}.tmp-${randomBytes(4).toString('hex')}`;
-    fs.writeFileSync(lockTmp, JSON.stringify(manifest, null, 2) + '\n');
+    if (fs.existsSync(outDir)) {
+      fs.renameSync(outDir, backupDir);
+      movedOldToBackup = true;
+    }
+    fs.renameSync(stageDir, outDir);
+    movedStageToOut = true;
     fs.renameSync(lockTmp, lockPath);
     if (process.platform !== 'win32') fs.chmodSync(lockPath, 0o444);
+    if (movedOldToBackup) cleanupMaterializedDir(backupDir);
     return { ok: true, manifest, lock_path: lockPath, materialized_dir: manifest.materialized_dir, error: null };
   } catch (err) {
+    try { if (fs.existsSync(lockTmp)) fs.unlinkSync(lockTmp); } catch { /* ignore */ }
+    if (movedStageToOut && movedOldToBackup) {
+      try { cleanupMaterializedDir(outDir); fs.renameSync(backupDir, outDir); } catch { /* ignore */ }
+    } else if (movedOldToBackup && !fs.existsSync(outDir)) {
+      try { fs.renameSync(backupDir, outDir); } catch { /* ignore */ }
+    }
     cleanupMaterializedDir(stageDir);
     return fail(`materialize_failed: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    if (mtxFd !== null) { try { fs.closeSync(mtxFd); } catch { /* ignore */ } }
+    try { if (fs.existsSync(mtxPath)) fs.unlinkSync(mtxPath); } catch { /* ignore */ }
   }
 }
 
@@ -466,8 +504,15 @@ function scanMaterializedTree(
       continue;
     }
     seen.add(rel);
-    if (process.platform !== 'win32' && (lst.mode & 0o222) !== 0) {
-      violations.push({ kind: 'writable_file', path: rel, detail: `file mode 0${(lst.mode & 0o777).toString(8)} is writable (expected read-only ${locked.mode})` });
+    if (process.platform !== 'win32') {
+      const actualMode = lst.mode & 0o777;
+      if ((actualMode & 0o222) !== 0) {
+        violations.push({ kind: 'writable_file', path: rel, detail: `file mode 0${actualMode.toString(8)} is writable (expected read-only ${locked.mode})` });
+      }
+      const expectedExec = locked.mode === '0555' ? 0o111 : 0;
+      if ((actualMode & 0o111) !== expectedExec) {
+        violations.push({ kind: 'mode_mismatch', path: rel, detail: `file mode 0${actualMode.toString(8)} execute bits do not match locked ${locked.mode}` });
+      }
     }
     const raw = fs.readFileSync(abs);
     if (raw.length !== locked.bytes) {
