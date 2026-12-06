@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import { assertNoUserSymlinks, readRegularFileBounded } from '../safe-report-root';
-import { PortError, type PlanResult, type SliceSpec, type StatusPlanFile } from './types';
+import { PortError, type PlanResult, type SliceSpec, type StatusPlanFile, type StatusSliceProgress } from './types';
 
 const MAX_PLAN_BYTES = 64 * 1024 * 1024;
 
@@ -48,4 +48,19 @@ export function loadSavedPlan(planPath: string, expect: { mergeBase: string; tru
       first_unverified_slice: first === -1 ? null : slices[first]!.id,
     },
   };
+}
+
+export const STATIC_PLAN_NOTE =
+  'commands.deps_cmd is configured, so a plan made with --allow-repo-commands can order and name slices differently from this static count; pass --plan <file written by plan --write> to report against that plan';
+
+export function savedPlanWarnings(saved: SavedPlan | undefined, nextSlice: StatusSliceProgress | null): string[] {
+  if (!saved) return [];
+  const out: string[] = [];
+  if (!saved.info.current) {
+    out.push('the plan given with --plan was made at merge base ' + saved.info.merge_base.slice(0, 12) + ' and trunk ' + saved.info.trunk_sha.slice(0, 12) + ', which have moved; its slices may miss later changes, so make the plan again');
+  }
+  if (nextSlice && nextSlice.ready_to_cut !== true) {
+    out.push('the next slice to land (' + nextSlice.id + ') is unverified in the plan given with --plan (verified up to slice ' + saved.info.verified_slices + ' of ' + saved.info.total_slices + '); do not cut it until plan --verify passes it');
+  }
+  return out;
 }

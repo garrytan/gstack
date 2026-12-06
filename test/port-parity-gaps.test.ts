@@ -587,6 +587,26 @@ describe('gstack-port plan --verify', () => {
     expect([moved.plan_file.current, moved.warnings.some((w: string) => w.includes('which have moved'))]).toEqual([false, true]);
   });
 
+  test('the cap cannot be raised through a resume file: an oversized slice marked verified is taken apart again', () => {
+    const { repo, state } = verifyRepo();
+    const out = path.join(repo, '..', path.basename(repo) + '-forged.json');
+    tempDirs.push(out);
+    const plan = runPort(repo, state, VERIFY_ARGS).json().result!;
+    expect(plan.slices.map((s: any) => s.source_lines)).toEqual([10, 12, 0]);
+    const [one, two, three] = plan.slices;
+    const merged = { ...two, files: [...one.files, ...two.files].sort(), source_lines: one.source_lines + two.source_lines };
+    fs.writeFileSync(out, JSON.stringify({ ...plan, slices: [merged, three] }));
+    const r = runPort(repo, state, [...VERIFY_ARGS, '--verify-resume', out]);
+    const again = r.json().result!;
+    expect([r.status, again.plan_status, again.cap_source_lines]).toEqual([0, 'verified', 12]);
+    expect(r.stderr).not.toContain('resumed');
+    expect(again.slices.every((s: any) => s.source_lines <= 12)).toBe(true);
+    expect(again.slices.flatMap((s: any) => s.files).sort()).toEqual(plan.slices.flatMap((s: any) => s.files).sort());
+    for (const flag of [['--cap', '24'], ['--cap', '11']]) {
+      expect(runPort(repo, state, [...VERIFY_ARGS, ...flag, '--verify-resume', out]).status).toBe(2);
+    }
+  });
+
   test('readiness is a verified prefix: a slice after an unverified one is never ready and loses its verified mark', () => {
     const mk = (id: string, verified: boolean): any => ({ id, verification: verified ? 'verified' : 'unverified', ...(verified ? { verified_tree: 'a'.repeat(40) } : {}) });
     const slices = [mk('slice-01', true), mk('slice-02', false), mk('slice-03', true)];

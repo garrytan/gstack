@@ -13,7 +13,7 @@ import {
   runGit,
 } from './git';
 import { classifyDiffEntry, computeStaticPlannedSlices } from './plan';
-import { loadSavedPlan, type SavedPlan } from './status-plan';
+import { loadSavedPlan, savedPlanWarnings, STATIC_PLAN_NOTE, type SavedPlan } from './status-plan';
 import {
   PortError,
   type GitDiffEntry,
@@ -495,15 +495,8 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
 
   const warnings: string[] = [...slicePlan.warnings];
   const nextSlice = sliceProgress.find((s) => !s.landed) ?? null;
-  if (saved && !saved.info.current) {
-    warnings.push('the plan given with --plan was made at merge base ' + saved.info.merge_base.slice(0, 12) + ' and trunk ' + saved.info.trunk_sha.slice(0, 12) + ', which have moved; its slices may miss later changes, so make the plan again');
-  }
-  if (saved && nextSlice && nextSlice.ready_to_cut !== true) {
-    warnings.push('the next slice to land (' + nextSlice.id + ') is unverified in the plan given with --plan (verified up to slice ' + saved.info.verified_slices + ' of ' + saved.info.total_slices + '); do not cut it until plan --verify passes it');
-  }
-  const planNote = !saved && loaded.config.commands?.deps_cmd
-    ? 'commands.deps_cmd is configured, so a plan made with --allow-repo-commands can order and name slices differently from this static count; pass --plan <file written by plan --write> to report against that plan'
-    : undefined;
+  warnings.push(...savedPlanWarnings(saved, nextSlice));
+  const planNote = !saved && loaded.config.commands?.deps_cmd ? STATIC_PLAN_NOTE : undefined;
   if (!slicePlan.ok && slicePlan.planError) {
     warnings.push(`slice planning failed (${slicePlan.planError}); run gstack-port plan to inspect blockers`);
   }

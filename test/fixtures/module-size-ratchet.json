@@ -276,6 +276,7 @@
     { "file": "lib/port/verify.ts", "movedFrom": "(new: plan verify-and-repair loop over cumulative slices)" },
     { "file": "lib/port/verify-items.ts", "movedFrom": "(new: movable slice items, plan hints, cap spill, and slice rebuild for plan verification)" },
     { "file": "lib/port/verify-hunks.ts", "movedFrom": "(new: cutting one file's remaining change into regions and writing them back as file parts)" },
+    { "file": "lib/port/status-plan.ts", "movedFrom": "(new: reading a saved plan file for status and its warnings)" },
     { "file": "lib/port/cmd-vars.ts", "movedFrom": "(new: placeholder expansion for command env values)" },
     { "file": "lib/port/plan.ts", "movedFrom": "(new: byte-aware slice planner, Tarjan SCC cycle detector, parity binder, and mutually exclusive slice-cut recipes)" },
     { "file": "lib/port/check-slice.ts", "movedFrom": "(new: slice PR cap/strict gate, isolated detached-worktree parity runner, and tree-bound receipt writer)" },
