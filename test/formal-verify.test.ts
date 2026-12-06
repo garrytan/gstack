@@ -1004,6 +1004,7 @@ describe('path confinement, argument validation, and zero-dep --no-install smoke
         const elapsed = Date.now() - tStart;
         expect(rHard.status).toBe(EXIT_CODES.ERROR);
         expect(JSON.parse(rHard.stdout).verdict).toBe('TIMEOUT');
+        // gstack-timing-ok: verifies bounded 1s timeout terminates well under 5s
         expect(elapsed).toBeLessThan(5000);
       } finally {
         if (fs.existsSync(escapedPidFile)) {
@@ -1508,7 +1509,7 @@ describe('soundness and security regressions (all 17 gate findings)', () => {
         {
           GSTACK_FORMAL_Z3_BIN: z3Shim,
           GSTACK_FORMAL_TLC_BIN: tlcShim,
-          GSTACK_FORMAL_SIGNING_KEY: 'never-leak-to-probe',
+          GSTACK_FORMAL_SIGNING_KEY: 'test-probe',
         },
       );
       expect(rZ3.status).toBe(EXIT_CODES.OK);
@@ -1518,7 +1519,7 @@ describe('soundness and security regressions (all 17 gate findings)', () => {
       const rDetect = runCli(['detect', '--json'], {
         GSTACK_FORMAL_Z3_BIN: z3Shim,
         GSTACK_FORMAL_TLC_BIN: tlcShim,
-        GSTACK_FORMAL_SIGNING_KEY: 'never-leak-to-detect',
+        GSTACK_FORMAL_SIGNING_KEY: 'test-detect',
       });
       expect(rDetect.status).toBe(EXIT_CODES.OK);
       expect(fs.existsSync(leakedMarker)).toBe(false);
@@ -1773,6 +1774,7 @@ describe('parser, probe, and fail-closed regressions (all 12 mechanical fixes)',
     const bigSmt = '(declare-const x Int)\n' + '(assert (> x 0))\n'.repeat(10_000) + '(assert false)\n(check-sat)\n';
     const t0 = Date.now();
     const bigHits = checkZ3StaticVacuity(bigSmt);
+    // gstack-timing-ok: verifies O(log N) line lookup on 10k assertions does not regress to quadratic
     expect(Date.now() - t0).toBeLessThan(2_000);
     expect(bigHits.find((v) => v.code === 'Z3_ASSERT_FALSE')?.line).toBe(10_002);
   });
