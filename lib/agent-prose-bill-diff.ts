@@ -103,6 +103,8 @@ interface VirtualFile {
 
 export const ALL_TIERS: readonly ProseTier[] = ["always-on", "scoped", "on-demand", "reference-doc"];
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
+export const MAX_DIR_DEPTH = 16;
 export const MAX_SYMLINK_DIRS = 256;
 const GIT_TIMEOUT_MS = 15_000;
 const GIT_MAX_BUFFER = 32 * 1024 * 1024;
@@ -253,6 +255,12 @@ export function findGitignoredFiles(rootReal: string, files: { path: string; sym
   return out;
 }
 
+interface GitByteBudget {
+  bytesRead: number;
+  maxTotalBytes: number;
+  capped: boolean;
+}
+
 function preflightGitBlobSizes(rootReal: string, uniqueOids: string[]): Map<string, number> {
   const sizes = new Map<string, number>();
   if (uniqueOids.length === 0) return sizes;
@@ -262,9 +270,17 @@ function preflightGitBlobSizes(rootReal: string, uniqueOids: string[]): Map<stri
     if (!line) continue;
     const parts = line.split(" ");
     const oid = parts[0]!;
-    if (parts[1] !== "blob") continue;
+    const kind = parts[1] ?? "malformed";
     const size = Number.parseInt(parts[2] ?? "-1", 10);
-    if (Number.isFinite(size) && size >= 0) sizes.set(oid, size);
+    if (kind !== "blob" || !Number.isFinite(size) || size < 0) {
+      throw new Error(`git base object ${oid} is unavailable (${kind}); fetch missing blobs before running --diff`);
+    }
+    sizes.set(oid, size);
+  }
+  for (const oid of uniqueOids) {
+    if (!sizes.has(oid)) {
+      throw new Error(`git cat-file --batch-check omitted object ${oid}; fetch missing blobs before running --diff`);
+    }
   }
   return sizes;
 }
@@ -274,6 +290,9 @@ function batchReadGitBlobs(
   oids: string[],
   maxFileBytes: number,
   oversizeOids: Set<string>,
+  byteBudget: GitByteBudget,
+  warnings: string[],
+  truncatedReasons: string[],
 ): Map<string, Buffer> {
   const unique = [...new Set(oids)];
   const map = new Map<string, Buffer>();
@@ -285,12 +304,21 @@ function batchReadGitBlobs(
   let curBytes = 0;
 
   for (const oid of unique) {
-    const size = sizes.get(oid);
-    if (size === undefined) continue;
+    const size = sizes.get(oid)!;
     if (size > maxFileBytes) {
       oversizeOids.add(oid);
       continue;
     }
+    if (byteBudget.bytesRead + size > byteBudget.maxTotalBytes) {
+      if (!byteBudget.capped) {
+        byteBudget.capped = true;
+        const msg = `Git base scan reached ${byteBudget.maxTotalBytes} byte cap.`;
+        warnings.push(msg);
+        truncatedReasons.push(msg);
+      }
+      break;
+    }
+    byteBudget.bytesRead += size;
     if (cur.length > 0 && curBytes + size + 128 > GIT_BATCH_CHUNK_BYTES) {
       chunks.push(cur);
       cur = [];
@@ -308,22 +336,39 @@ function batchReadGitBlobs(
     let pos = 0;
     while (pos < buf.length) {
       const nl = buf.indexOf(0x0a, pos);
-      if (nl < 0) break;
+      if (nl < 0) throw new Error("truncated git cat-file --batch header");
       const header = buf.subarray(pos, nl).toString("utf8");
       pos = nl + 1;
       const parts = header.split(" ");
       const oid = parts[0]!;
-      if (parts[1] === "missing") continue;
-      const size = Number.parseInt(parts[2] ?? "0", 10);
-      if (!Number.isFinite(size) || size < 0 || pos + size > buf.length) break;
-      map.set(oid, buf.subarray(pos, pos + size));
+      const kind = parts[1] ?? "malformed";
+      if (kind !== "blob") {
+        throw new Error(`git base object ${oid} is unavailable (${kind}); fetch missing blobs before running --diff`);
+      }
+      const size = Number.parseInt(parts[2] ?? "-1", 10);
+      if (!Number.isFinite(size) || size < 0 || pos + size > buf.length) {
+        throw new Error(`truncated git cat-file --batch payload for ${oid}`);
+      }
+      // Copy blob bytes so the up-to-16 MiB batch stdout buffer can be reclaimed immediately
+      map.set(oid, Buffer.from(buf.subarray(pos, pos + size)));
       pos += size + 1;
+    }
+    for (const oid of chunk) {
+      if (!map.has(oid)) {
+        throw new Error(`git cat-file --batch omitted object ${oid}; fetch missing blobs before running --diff`);
+      }
     }
   }
   return map;
 }
 
-function listGitTree(rootReal: string, baseSha: string, prefix: string): Map<string, GitTreeEntry> {
+function listGitTree(
+  rootReal: string,
+  baseSha: string,
+  prefix: string,
+  warnings: string[],
+  truncatedReasons: string[],
+): Map<string, GitTreeEntry> {
   const treeSpec = prefix ? `${baseSha}:${prefix}` : baseSha;
   if (prefix) {
     const exists = runGit(rootReal, ["cat-file", "-t", treeSpec]);
@@ -334,6 +379,7 @@ function listGitTree(rootReal: string, baseSha: string, prefix: string): Map<str
     throw new Error(`git ls-tree failed for '${treeSpec}': ${ls.stderr.trim() || "unknown error"}`);
   }
   const byPath = new Map<string, GitTreeEntry>();
+  let depthWarned = false;
   for (const rec of ls.stdout.toString("utf8").split("\0")) {
     if (!rec) continue;
     const tab = rec.indexOf("\t");
@@ -341,6 +387,16 @@ function listGitTree(rootReal: string, baseSha: string, prefix: string): Map<str
     const [mode, type, oid] = rec.slice(0, tab).split(" ");
     const relPath = rec.slice(tab + 1);
     if (type !== "blob" || !mode || !oid || !relPath || isIgnoredRelPath(relPath)) continue;
+    const depth = relPath.split("/").length - 1;
+    if (depth > MAX_DIR_DEPTH) {
+      if (!depthWarned) {
+        depthWarned = true;
+        const msg = `Git tree reached depth cap (${MAX_DIR_DEPTH}) at ${relPath}.`;
+        warnings.push(msg);
+        truncatedReasons.push(msg);
+      }
+      continue;
+    }
     byPath.set(relPath, { mode, oid, path: relPath });
   }
   return byPath;
@@ -373,16 +429,26 @@ function expandGitSymlinks(
   rootReal: string,
   byPath: Map<string, GitTreeEntry>,
   includeDocs: boolean,
-): { virtuals: VirtualFile[]; escapes: BloatFinding[]; warnings: string[] } {
+  byteBudget: GitByteBudget,
+  warnings: string[],
+  truncatedReasons: string[],
+): { virtuals: VirtualFile[]; escapes: BloatFinding[]; linkTargets: Map<string, string> } {
   const allSymlinks = [...byPath.values()].filter((e) => e.mode === "120000");
   const virtuals: VirtualFile[] = [];
   const escapes: BloatFinding[] = [];
-  const warnings: string[] = [];
-  if (allSymlinks.length === 0) return { virtuals, escapes, warnings };
+  const linkTargets = new Map<string, string>();
+  if (allSymlinks.length === 0) return { virtuals, escapes, linkTargets };
 
   const oversizeLinks = new Set<string>();
-  const linkBlobs = batchReadGitBlobs(rootReal, allSymlinks.map((e) => e.oid), 4096, oversizeLinks);
-  const linkTargets = new Map<string, string>();
+  const linkBlobs = batchReadGitBlobs(
+    rootReal,
+    allSymlinks.map((e) => e.oid),
+    4096,
+    oversizeLinks,
+    byteBudget,
+    warnings,
+    truncatedReasons,
+  );
   for (const sym of allSymlinks) {
     const raw = (linkBlobs.get(sym.oid)?.toString("utf8") ?? "").trim();
     if (raw) linkTargets.set(sym.path, raw);
@@ -416,7 +482,9 @@ function expandGitSymlinks(
     if (matching.length === 0) continue;
     if (++expandedDirCount > MAX_SYMLINK_DIRS) {
       if (expandedDirCount === MAX_SYMLINK_DIRS + 1) {
-        warnings.push(`Git tree symlinked-directory expansion reached ${MAX_SYMLINK_DIRS} cap.`);
+        const msg = `Git tree symlinked-directory expansion reached ${MAX_SYMLINK_DIRS} cap.`;
+        warnings.push(msg);
+        truncatedReasons.push(msg);
       }
       continue;
     }
@@ -424,13 +492,15 @@ function expandGitSymlinks(
       const virtPath = `${sym.path}/${reg.path.slice(dirPrefix.length)}`;
       if (byPath.has(virtPath) || isIgnoredRelPath(virtPath)) continue;
       if (virtuals.length >= MAX_SYMLINK_EXPANDED_FILES) {
-        warnings.push(`Git tree symlink expansion reached ${MAX_SYMLINK_EXPANDED_FILES} file cap.`);
-        return { virtuals, escapes, warnings };
+        const msg = `Git tree symlink expansion reached ${MAX_SYMLINK_EXPANDED_FILES} file cap.`;
+        warnings.push(msg);
+        truncatedReasons.push(msg);
+        return { virtuals, escapes, linkTargets };
       }
       virtuals.push({ path: virtPath, realPath: reg.path, oid: reg.oid, symlinkTarget: reg.path });
     }
   }
-  return { virtuals, escapes, warnings };
+  return { virtuals, escapes, linkTargets };
 }
 
 function collectGitLinkedDocs(
@@ -438,34 +508,81 @@ function collectGitLinkedDocs(
   docs: ScannedDoc[],
   seenPaths: Set<string>,
   byPath: Map<string, GitTreeEntry>,
+  virtualByPath: Map<string, VirtualFile>,
+  linkTargets: Map<string, string>,
   blobs: Map<string, Buffer>,
   oversizeOids: Set<string>,
+  byteBudget: GitByteBudget,
+  escapes: BloatFinding[],
+  warnings: string[],
+  truncatedReasons: string[],
 ): void {
-  const linkedPaths: string[] = [];
+  const linkedFiles: VirtualFile[] = [];
   const linkedOids: string[] = [];
+  const queuedPaths = new Set<string>();
+  const seenEscapes = new Set(escapes.map((e) => e.file));
   for (const rootDoc of docs.filter((d) => d.tier === "always-on")) {
     const dir = path.posix.dirname(rootDoc.path);
     for (const linked of extractRootLinkedDocPaths(rootDoc.text)) {
+      if (path.posix.isAbsolute(linked)) continue;
       const norm = path.posix.normalize(dir === "." ? linked : path.posix.join(dir, linked));
-      if (norm === ".." || norm.startsWith("../") || path.posix.isAbsolute(linked)) continue;
-      if (seenPaths.has(norm) || isIgnoredRelPath(norm)) continue;
+      if (norm === ".." || norm.startsWith("../")) continue;
+      if (seenPaths.has(norm) || queuedPaths.has(norm) || isIgnoredRelPath(norm)) continue;
       const entry = byPath.get(norm);
-      if (!entry || entry.mode === "120000") continue;
-      linkedPaths.push(norm);
-      if (!blobs.has(entry.oid) && !oversizeOids.has(entry.oid)) linkedOids.push(entry.oid);
+      let resolved: VirtualFile | null = null;
+      if (entry && entry.mode !== "120000") {
+        resolved = { path: norm, realPath: norm, oid: entry.oid };
+      } else if (entry?.mode === "120000") {
+        const chain = resolveGitLinkChain(norm, byPath, linkTargets);
+        if (chain.kind === "escaped") {
+          if (!seenEscapes.has(norm)) {
+            seenEscapes.add(norm);
+            escapes.push(makeEscapeFinding(norm, chain.raw));
+            warnings.push(`Blocked git symlink escape at ${norm} -> ${chain.raw}`);
+          }
+          continue;
+        }
+        if (chain.kind === "file" && !isIgnoredRelPath(chain.entry.path)) {
+          resolved = {
+            path: norm,
+            realPath: chain.entry.path,
+            oid: chain.entry.oid,
+            symlinkTarget: chain.entry.path,
+          };
+        }
+      } else if (virtualByPath.has(norm)) {
+        resolved = virtualByPath.get(norm)!;
+      }
+      if (!resolved) continue;
+      queuedPaths.add(norm);
+      linkedFiles.push(resolved);
+      if (!blobs.has(resolved.oid) && !oversizeOids.has(resolved.oid)) linkedOids.push(resolved.oid);
     }
   }
-  for (const [k, v] of batchReadGitBlobs(rootReal, linkedOids, MAX_FILE_BYTES, oversizeOids)) blobs.set(k, v);
-  for (const rel of linkedPaths) {
-    if (seenPaths.has(rel)) continue;
-    const entry = byPath.get(rel);
-    const buf = entry ? blobs.get(entry.oid) : undefined;
+  const fetched = batchReadGitBlobs(rootReal, linkedOids, MAX_FILE_BYTES, oversizeOids, byteBudget, warnings, truncatedReasons);
+  for (const [k, v] of fetched) blobs.set(k, v);
+  for (const vf of linkedFiles) {
+    if (seenPaths.has(vf.path)) continue;
+    if (oversizeOids.has(vf.oid)) {
+      const msg = `Skipped base blob '${vf.path}': exceeds ${MAX_FILE_BYTES} byte cap.`;
+      warnings.push(msg);
+      truncatedReasons.push(msg);
+      continue;
+    }
+    const buf = blobs.get(vf.oid);
     if (!buf) continue;
     const text = buf.toString("utf8");
-    seenPaths.add(rel);
+    seenPaths.add(vf.path);
     docs.push({
-      path: rel, realPath: rel, tier: "reference-doc", tierReason: "root-linked-doc",
-      bytes: buf.length, lines: countLines(text), tokens: estimateTokens(buf.length), text,
+      path: vf.path,
+      realPath: vf.realPath,
+      tier: "reference-doc",
+      tierReason: "root-linked-doc",
+      bytes: buf.length,
+      lines: countLines(text),
+      tokens: estimateTokens(buf.length),
+      text,
+      symlinkTarget: vf.symlinkTarget,
     });
   }
 }
@@ -475,6 +592,7 @@ export function collectDocsFromGitRef(
   rootReal: string,
   baseRef: string,
   includeDocs: boolean,
+  maxBaseReadBytes: number = MAX_TOTAL_BYTES,
 ): { baseSha: string; data: TreeScanData } {
   const rev = runGit(rootReal, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`]);
   if (!rev.ok) {
@@ -483,8 +601,14 @@ export function collectDocsFromGitRef(
   const baseSha = rev.stdout.toString("utf8").trim();
   const prefixRes = runGit(rootReal, ["rev-parse", "--show-prefix"]);
   const prefix = prefixRes.ok ? prefixRes.stdout.toString("utf8").trim().replace(/\/+$/, "") : "";
-  const byPath = listGitTree(rootReal, baseSha, prefix);
-  const { virtuals, escapes, warnings } = expandGitSymlinks(rootReal, byPath, includeDocs);
+  const warnings: string[] = [];
+  const truncatedReasons: string[] = [];
+  const byteBudget: GitByteBudget = { bytesRead: 0, maxTotalBytes: maxBaseReadBytes, capped: false };
+  const byPath = listGitTree(rootReal, baseSha, prefix, warnings, truncatedReasons);
+  const { virtuals, escapes, linkTargets } = expandGitSymlinks(
+    rootReal, byPath, includeDocs, byteBudget, warnings, truncatedReasons,
+  );
+  const virtualByPath = new Map(virtuals.map((v) => [v.path, v]));
 
   const candidates: VirtualFile[] = [];
   for (const entry of byPath.values()) {
@@ -504,14 +628,18 @@ export function collectDocsFromGitRef(
   }
 
   const oversizeOids = new Set<string>();
-  const blobs = batchReadGitBlobs(rootReal, candidates.map((c) => c.oid), MAX_FILE_BYTES, oversizeOids);
+  const blobs = batchReadGitBlobs(
+    rootReal, candidates.map((c) => c.oid), MAX_FILE_BYTES, oversizeOids, byteBudget, warnings, truncatedReasons,
+  );
   const docs: ScannedDoc[] = [];
   const seenPaths = new Set<string>();
 
   for (const c of candidates) {
     if (seenPaths.has(c.path) || c.path === "package.json" || c.path === "Makefile" || c.path === "makefile") continue;
     if (oversizeOids.has(c.oid)) {
-      warnings.push(`Skipped base blob '${c.path}': exceeds ${MAX_FILE_BYTES} byte cap.`);
+      const msg = `Skipped base blob '${c.path}': exceeds ${MAX_FILE_BYTES} byte cap.`;
+      warnings.push(msg);
+      truncatedReasons.push(msg);
       continue;
     }
     const buf = blobs.get(c.oid);
@@ -534,7 +662,12 @@ export function collectDocsFromGitRef(
     });
   }
 
-  if (includeDocs) collectGitLinkedDocs(rootReal, docs, seenPaths, byPath, blobs, oversizeOids);
+  if (includeDocs) {
+    collectGitLinkedDocs(
+      rootReal, docs, seenPaths, byPath, virtualByPath, linkTargets, blobs, oversizeOids,
+      byteBudget, escapes, warnings, truncatedReasons,
+    );
+  }
   const deduped = markSymlinkDeduplication(docs);
   const allPaths = [...byPath.keys(), ...virtuals.map((v) => v.path)];
   const allPathSet = new Set(allPaths);
@@ -546,7 +679,10 @@ export function collectDocsFromGitRef(
     return b ? b.toString("utf8") : null;
   };
   const bloat = runStaticBloatChecks(deduped, (rel) => allPathSet.has(rel), readText, hasSuffix);
-  return { baseSha, data: { docs: deduped, findings: sortFindings([...escapes, ...bloat]), warnings, truncatedReasons: [] } };
+  return {
+    baseSha,
+    data: { docs: deduped, findings: sortFindings([...escapes, ...bloat]), warnings, truncatedReasons },
+  };
 }
 
 /** Compute per-tier, per-file, and total deltas between base ref and current tree. */

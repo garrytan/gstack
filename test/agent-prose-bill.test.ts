@@ -13,6 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { bunIsolationArgs } from "../lib/bun-isolation";
 import { estimateTokens } from "../lib/context-bill";
+import { classifyAgentFile } from "../lib/agent-prose-bill-checks";
 import {
   buildProseBill,
   ProseBillError,
@@ -45,10 +46,11 @@ function runCli(args: string[], opts: { cwd?: string; bin?: string } = {}) {
     cwd: opts.cwd ?? REPO_ROOT,
     encoding: "utf8",
     timeout: 30_000,
+    maxBuffer: 16 * 1024 * 1024,
   });
 }
 
-function gitCmd(cwd: string, args: string[]): void {
+function gitCmd(cwd: string, args: string[]): string {
   const r = spawnSync("git", ["-C", cwd, ...args], {
     encoding: "utf8",
     timeout: 15_000,
@@ -56,6 +58,7 @@ function gitCmd(cwd: string, args: string[]): void {
   if (r.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${r.stderr || r.stdout}`);
   }
+  return r.stdout ?? "";
 }
 
 function initGitFixture(dir: string): void {
@@ -648,5 +651,102 @@ describe("Step 11 security, truncation, and parity regressions", () => {
     writeFile(repo, "CLAUDE.local.md", "# Local notes\n");
     const report = buildProseBill({ repo, diffRef: "HEAD" });
     expect(report.warnings.some((w) => w.includes("CLAUDE.local.md") && w.includes("gitignored"))).toBe(true);
+  });
+
+  test("CLI drains piped stdout >128 KiB without truncating --json output", () => {
+    const repo = makeTempDir("gstack-prose-large-stdout-");
+    for (let i = 0; i < 650; i++) {
+      writeFile(
+        repo,
+        `.claude/skills/skill-${String(i).padStart(3, "0")}/SKILL.md`,
+        `# Skill ${i}\nThis skill covers workflow ${i} with enough detail to stay distinct.\n`,
+      );
+    }
+    const res = runCli(["--repo", repo, "--json"]);
+    expect(res.status).toBe(0);
+    expect(res.stdout.length).toBeGreaterThan(150_000);
+    const parsed = JSON.parse(res.stdout);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.tiers["on-demand"].files).toBe(650);
+  });
+
+  test("--diff fails explicitly when a base git blob is missing (partial clone)", () => {
+    const repo = makeTempDir("gstack-prose-missing-blob-");
+    initGitFixture(repo);
+    writeFile(repo, "AGENTS.md", "# Base version\nUnique historical blob content.\n");
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "v1"]);
+    const oid = gitCmd(repo, ["rev-parse", "HEAD:AGENTS.md"]).trim();
+
+    writeFile(repo, "AGENTS.md", "# Updated version\nNew head content.\n");
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "v2"]);
+
+    // Remove the historical loose blob so git cat-file --batch-check prints '<oid> missing' with exit 0
+    const objPath = path.join(repo, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+    fs.chmodSync(objPath, 0o644);
+    fs.unlinkSync(objPath);
+
+    expect(() => buildProseBill({ repo, diffRef: "HEAD~1" })).toThrow(/unavailable \(missing\)/);
+  });
+
+  test("--diff enforces aggregate base-byte cap and fails --budget closed when capped", () => {
+    const repo = makeTempDir("gstack-prose-base-cap-");
+    initGitFixture(repo);
+    writeFile(repo, "AGENTS.md", "# Root\n" + "a".repeat(800) + "\n");
+    writeFile(repo, "CLAUDE.md", "# Claude\n" + "b".repeat(800) + "\n");
+    writeFile(repo, ".claude/rules/r1.md", "---\npaths:\n  - src/**\n---\n" + "c".repeat(800) + "\n");
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "initial"]);
+
+    const report = buildProseBill({ repo, diffRef: "HEAD", budgetTokens: 100_000, maxBaseReadBytes: 500 });
+    expect(report.truncated).toBe(true);
+    expect(report.ok).toBe(false);
+    expect(report.budget?.passed).toBe(false);
+    expect(report.warnings.some((w) => w.includes("[diff base] Git base scan reached 500 byte cap."))).toBe(true);
+  });
+
+  test("depth cap marks scan truncated, fails --budget closed, and matches --diff base depth bound", () => {
+    const repo = makeTempDir("gstack-prose-depth-cap-");
+    initGitFixture(repo);
+    const deepRel = [".github", "instructions", ..."abcdefghijklmnop".split(""), "deep.instructions.md"].join("/");
+    writeFile(repo, deepRel, "---\napplyTo: \"**\"\n---\n" + "x".repeat(4000) + "\n");
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "deep instructions"]);
+
+    const report = buildProseBill({ repo, budgetTokens: 10_000, diffRef: "HEAD" });
+    expect(report.truncated).toBe(true);
+    expect(report.ok).toBe(false);
+    expect(report.budget?.passed).toBe(false);
+    expect(report.warnings.some((w) => w.includes("Walk reached depth cap (16)"))).toBe(true);
+    expect(report.diff!.totals.deltaBytes).toBe(0);
+    expect(report.diff!.files).toEqual([]);
+  });
+
+  test("classifyAgentFile recognizes unindented column-0 YAML list items under paths:", () => {
+    const scoped = classifyAgentFile(".claude/rules/scoped.md", "---\npaths:\n- src/**\n---\nScoped rule.\n");
+    expect(scoped).toEqual({ tier: "scoped", reason: "claude-path-scoped-rule" });
+
+    const unconditional = classifyAgentFile(
+      ".claude/rules/global.md",
+      "---\npaths:\ndescription: always active\n---\nUnconditional rule.\n",
+    );
+    expect(unconditional).toEqual({ tier: "always-on", reason: "claude-unconditional-rule" });
+  });
+
+  test("--include-docs --diff resolves symlinked root-linked docs consistently on base and head", () => {
+    if (IS_WIN) return;
+    const repo = makeTempDir("gstack-prose-linked-sym-");
+    initGitFixture(repo);
+    writeFile(repo, "notes/arch.md", "# Architecture\nCore invariants live here.\n");
+    fs.symlinkSync("notes/arch.md", path.join(repo, "spec.md"));
+    writeFile(repo, "AGENTS.md", "# Root\nRead [spec](spec.md) before modifying storage.\n");
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "linked symlink doc"]);
+
+    const report = buildProseBill({ repo, includeDocs: true, diffRef: "HEAD" });
+    expect(report.files.some((f) => f.path === "spec.md" && f.tier === "reference-doc")).toBe(true);
+    expect(report.diff!.totals.deltaBytes).toBe(0);
+    expect(report.diff!.files).toEqual([]);
   });
 });

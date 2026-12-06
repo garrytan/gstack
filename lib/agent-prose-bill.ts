@@ -43,8 +43,10 @@ import {
   isIgnoredRelPath,
   makeEscapeFinding,
   markSymlinkDeduplication,
+  MAX_DIR_DEPTH,
   MAX_FILE_BYTES,
   MAX_SYMLINK_DIRS,
+  MAX_TOTAL_BYTES,
   summarizeTree,
   type ProseDiffFileRow,
   type ProseDiffSummary,
@@ -77,8 +79,9 @@ export interface ProseBillOptions {
   budgetTokens?: number;
   budgetBytes?: number;
   diffRef?: string;
-  /** Optional cap override for tests exercising truncated scans. */
+  /** Optional cap overrides for tests exercising truncated scans. */
   maxWalkEntries?: number;
+  maxBaseReadBytes?: number;
 }
 
 export interface BudgetCheckResult {
@@ -109,8 +112,6 @@ export interface ProseBillReport {
 }
 
 const DEFAULT_MAX_WALK_ENTRIES = 50_000;
-const MAX_DIR_DEPTH = 16;
-const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
 const HAS_PROC_SELF_FD = process.platform === "linux" && fs.existsSync("/proc/self/fd");
 
 const USAGE = `Usage: gstack-prose-bill [options] [repo-dir]
@@ -371,7 +372,7 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean, maxWalkEntrie
   const seenPaths = new Set<string>();
   const seenEscapes = new Set<string>();
   const walkedFiles: string[] = [];
-  const budget = { entries: 0, bytesRead: 0, symlinkDirs: 0 };
+  const budget = { entries: 0, bytesRead: 0, symlinkDirs: 0, depthWarned: false };
 
   const onWarning = (msg: string) => { warnings.push(msg); };
   const onTruncated = (reason: string) => { truncatedReasons.push(reason); };
@@ -406,7 +407,15 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean, maxWalkEntrie
   };
 
   const walk = (dirAbs: string, relPrefix: string, depth: number, ancestors: Set<string>) => {
-    if (depth > MAX_DIR_DEPTH) return;
+    if (depth > MAX_DIR_DEPTH) {
+      if (!budget.depthWarned) {
+        budget.depthWarned = true;
+        const msg = `Walk reached depth cap (${MAX_DIR_DEPTH}) at ${relPrefix || "."}.`;
+        onWarning(msg);
+        onTruncated(msg);
+      }
+      return;
+    }
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => {
@@ -544,7 +553,6 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
   const maxWalkEntries = options.maxWalkEntries ?? DEFAULT_MAX_WALK_ENTRIES;
   const scan = collectDocsFromFs(rootReal, includeDocs, maxWalkEntries);
   const summary = summarizeTree(scan.docs);
-  const budget = evaluateBudget(summary.tiers["always-on"], scan.truncatedReasons, options.budgetTokens, options.budgetBytes);
 
   let diff: ProseDiffSummary | undefined;
   if (options.diffRef !== undefined) {
@@ -552,9 +560,10 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
       throw new ProseBillUsageError(`invalid --diff ref '${options.diffRef}'`);
     }
     try {
-      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs);
+      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs, options.maxBaseReadBytes);
       diff = computeProseDiff(options.diffRef, base.baseSha, base.data, summary, scan.findings.length);
       for (const w of base.data.warnings) scan.warnings.push(`[diff base] ${w}`);
+      for (const t of base.data.truncatedReasons) scan.truncatedReasons.push(`[diff base] ${t}`);
       for (const ignored of findGitignoredFiles(rootReal, summary.files)) {
         scan.warnings.push(
           `Billed head file '${ignored}' is gitignored and absent from tracked git ref '${options.diffRef}'.`,
@@ -564,6 +573,7 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
       throw new ProseBillError(err instanceof Error ? err.message : String(err));
     }
   }
+  const budget = evaluateBudget(summary.tiers["always-on"], scan.truncatedReasons, options.budgetTokens, options.budgetBytes);
 
   return {
     schemaVersion: 1,

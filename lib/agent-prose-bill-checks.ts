@@ -147,12 +147,12 @@ export function parseFrontmatter(text: string): Record<string, string | boolean>
     else if (unquoted === "false") out[key] = false;
     else if (unquoted.length > 0) out[key] = unquoted;
     else {
-      // Multi-line YAML sequence/block following an empty key value (e.g. paths:\n  - "test/**")
+      // Multi-line YAML sequence/block following an empty key value (indented or column-0 "- item")
       let hasBlockVal = false;
       for (let j = i + 1; j < lines.length; j++) {
         const next = lines[j]!;
         if (/^\s*(?:#.*)?$/.test(next)) continue;
-        if (/^[ \t]+/.test(next)) { hasBlockVal = true; break; }
+        if (/^[ \t]+/.test(next) || /^-(?:[ \t]|$)/.test(next)) { hasBlockVal = true; break; }
         break;
       }
       if (hasBlockVal) out[key] = "[block]";

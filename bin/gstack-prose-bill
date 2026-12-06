@@ -3,4 +3,4 @@
 // detect static bloat, and ratchet always-on context budgets. Logic: lib/agent-prose-bill.ts.
 import { proseBillMain } from "../lib/agent-prose-bill";
 
-process.exit(proseBillMain(process.argv.slice(2)));
+process.exitCode = proseBillMain(process.argv.slice(2));
