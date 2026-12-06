@@ -214,20 +214,22 @@ export function resolveConfinedOutputPath(
     }
   }
 
-  try {
-    const ls = fs.lstatSync(candidate);
-    if (ls.isSymbolicLink()) {
-      throw new FormalVerifyUsageError('OUT_SYMLINK', `--out refuses to overwrite a symlink: ${outPath}`);
+  for (const checkPath of candidate === canonicalCandidate ? [canonicalCandidate] : [candidate, canonicalCandidate]) {
+    try {
+      const ls = fs.lstatSync(checkPath);
+      if (ls.isSymbolicLink()) {
+        throw new FormalVerifyUsageError('OUT_SYMLINK', `--out refuses to overwrite a symlink: ${outPath}`);
+      }
+      if (ls.isDirectory()) {
+        throw new FormalVerifyUsageError('OUT_IS_DIRECTORY', `--out must be a file path, not a directory: ${outPath}`);
+      }
+    } catch (err) {
+      if (err instanceof FormalVerifyUsageError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
-    if (ls.isDirectory()) {
-      throw new FormalVerifyUsageError('OUT_IS_DIRECTORY', `--out must be a file path, not a directory: ${outPath}`);
-    }
-  } catch (err) {
-    if (err instanceof FormalVerifyUsageError) throw err;
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
 
-  return candidate;
+  return canonicalCandidate;
 }
 
 export function defaultReceiptPath(
@@ -244,33 +246,43 @@ export function defaultReceiptPath(
   return path.join(stateRoot, 'projects', slug, 'formal-receipts', `${stamp}-${kind}-${tool}-${suffix}.json`);
 }
 
-export function writePrivateJsonAtomic(filePath: string, payload: unknown): void {
+export function writePrivateJsonAtomic(filePath: string, payload: unknown, allowedRoots?: readonly string[]): void {
   const dir = path.dirname(filePath);
+  const baseName = path.basename(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const realDir = fs.realpathSync(dir);
+  if (allowedRoots && allowedRoots.length > 0) {
+    const inAllowed = allowedRoots.some((root) => {
+      const realAllowed = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+      return isWithinRoot(realAllowed, realDir);
+    });
+    if (!inAllowed) {
+      throw new FormalVerifyUsageError('OUT_PATH_TRAVERSAL', `output directory escaped allowed root before write: ${realDir}`);
+    }
+  }
+  const targetPath = path.join(realDir, baseName);
   try {
-    const ls = fs.lstatSync(filePath);
+    const ls = fs.lstatSync(targetPath);
     if (ls.isSymbolicLink()) {
-      throw new FormalVerifyUsageError('OUT_SYMLINK', `refusing to overwrite symlink: ${filePath}`);
+      throw new FormalVerifyUsageError('OUT_SYMLINK', `refusing to overwrite symlink: ${targetPath}`);
     }
   } catch (err) {
     if (err instanceof FormalVerifyUsageError) throw err;
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
-  const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`;
+  const tmpPath = path.join(realDir, `.${baseName}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`);
   const data = `${JSON.stringify(payload, null, 2)}\n`;
   let renamed = false;
   try {
     const fd = fs.openSync(tmpPath, 'wx', 0o600);
     try {
+      if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
       fs.writeFileSync(fd, data, 'utf8');
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmpPath, filePath);
+    fs.renameSync(tmpPath, targetPath);
     renamed = true;
-    if (process.platform !== 'win32') {
-      fs.chmodSync(filePath, 0o600);
-    }
   } catch (err) {
     if (!renamed) {
       try {

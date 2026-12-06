@@ -37,6 +37,7 @@ function stripNestedCommentsAndStrings(
   lineCh: string,
   blockA: string,
   blockB: string,
+  maskStrings = true,
 ): string {
   const out = src.split('');
   let i = 0;
@@ -45,60 +46,39 @@ function stripNestedCommentsAndStrings(
     const ch = src[i];
     const next = src[i + 1];
     if (blockDepth > 0) {
-      if (ch === blockA && next === blockB) {
-        out[i] = ' ';
-        out[i + 1] = ' ';
-        blockDepth += 1;
-        i += 2;
-        continue;
-      }
-      if (ch === blockB && next === blockA) {
-        out[i] = ' ';
-        out[i + 1] = ' ';
-        blockDepth -= 1;
-        i += 2;
-        continue;
-      }
+      if (ch === blockA && next === blockB) { out[i] = ' '; out[i + 1] = ' '; blockDepth += 1; i += 2; continue; }
+      if (ch === blockB && next === blockA) { out[i] = ' '; out[i + 1] = ' '; blockDepth -= 1; i += 2; continue; }
       if (ch !== '\n') out[i] = ' ';
       i += 1;
       continue;
     }
     if (ch === lineCh && next === lineCh) {
-      while (i < src.length && src[i] !== '\n') {
-        out[i] = ' ';
-        i += 1;
-      }
+      while (i < src.length && src[i] !== '\n') { out[i] = ' '; i += 1; }
       continue;
     }
-    if (ch === blockA && next === blockB) {
-      out[i] = ' ';
-      out[i + 1] = ' ';
-      blockDepth = 1;
-      i += 2;
-      continue;
-    }
+    if (ch === blockA && next === blockB) { out[i] = ' '; out[i + 1] = ' '; blockDepth = 1; i += 2; continue; }
     if (ch === '"') {
-      out[i] = ' ';
+      if (maskStrings) out[i] = ' ';
       i += 1;
       while (i < src.length && src[i] !== '"') {
         if (src[i] === '\\' && i + 1 < src.length) {
-          if (src[i] !== '\n') out[i] = ' ';
-          if (src[i + 1] !== '\n') out[i + 1] = ' ';
+          if (maskStrings) { if (src[i] !== '\n') out[i] = ' '; if (src[i + 1] !== '\n') out[i + 1] = ' '; }
           i += 2;
           continue;
         }
-        if (src[i] !== '\n') out[i] = ' ';
+        if (maskStrings && src[i] !== '\n') out[i] = ' ';
         i += 1;
       }
-      if (i < src.length) {
-        out[i] = ' ';
-        i += 1;
-      }
+      if (i < src.length) { if (maskStrings) out[i] = ' '; i += 1; }
       continue;
     }
     i += 1;
   }
   return out.join('');
+}
+
+function stripLeanCommentsOnly(src: string): string {
+  return stripNestedCommentsAndStrings(src, '-', '/', '-', false);
 }
 
 export function stripLeanCommentsAndStrings(src: string): string {
@@ -154,6 +134,7 @@ export function stripSmtCommentsAndStrings(src: string): string {
 interface TopLevelSexpr {
   head: string;
   body: string;
+  prevEnd: number;
   start: number;
   end: number;
   raw: string;
@@ -163,21 +144,12 @@ function parseTopLevelSexprs(src: string, stripped: string): TopLevelSexpr[] {
   const sexprs: TopLevelSexpr[] = [];
   let i = 0;
   while (i < stripped.length) {
-    if (stripped[i] === '|') {
-      i = skipSmtQuotedSymbol(stripped, i);
-      continue;
-    }
-    if (stripped[i] !== '(') {
-      i += 1;
-      continue;
-    }
+    if (stripped[i] === '|') { i = skipSmtQuotedSymbol(stripped, i); continue; }
+    if (stripped[i] !== '(') { i += 1; continue; }
     const start = i;
     let depth = 0;
     while (i < stripped.length) {
-      if (stripped[i] === '|') {
-        i = skipSmtQuotedSymbol(stripped, i);
-        continue;
-      }
+      if (stripped[i] === '|') { i = skipSmtQuotedSymbol(stripped, i); continue; }
       if (stripped[i] === '(') depth += 1;
       else if (stripped[i] === ')') {
         depth -= 1;
@@ -188,6 +160,7 @@ function parseTopLevelSexprs(src: string, stripped: string): TopLevelSexpr[] {
           sexprs.push({
             head: m ? m[1]! : '',
             body: m && m[2] ? m[2].trim() : '',
+            prevEnd: sexprs.length > 0 ? sexprs[sexprs.length - 1]!.end : 0,
             start,
             end,
             raw: src.slice(start, end),
@@ -218,10 +191,12 @@ export interface LeanScanResult {
   allSpans: LeanDeclSpan[];
 }
 
-const LEAN_MODIFIERS = new Set(['private', 'protected', 'noncomputable', 'unsafe', 'local', 'scoped', 'partial', 'nonrec', 'mutual']);
+const LEAN_MODIFIERS = new Set(['private', 'protected', 'noncomputable', 'unsafe', 'local', 'scoped', 'partial', 'nonrec']);
 const LEAN_OTHER_DECLS = new Set([
   'def', 'abbrev', 'structure', 'inductive', 'class', 'instance', 'opaque', 'constant',
-  'macro', 'syntax', 'elab', 'notation', 'infix', 'infixl', 'infixr', 'prefix', 'postfix',
+  'macro', 'macro_rules', 'syntax', 'elab', 'elab_rules', 'notation', 'infix', 'infixl', 'infixr',
+  'prefix', 'postfix', 'import', 'open', 'variable', 'variables', 'universe', 'universes',
+  'set_option', 'attribute', 'export', 'deriving', 'initialize', 'builtin_initialize', 'declare_syntax_cat',
 ]);
 
 function readLeanIdent(src: string, pos: number, sameLineOnly = false): { ident: string; next: number } | null {
@@ -265,6 +240,7 @@ export function scanLeanDeclarations(src: string): LeanScanResult {
   const rawDecls: Array<{ kind: 'proof' | 'axiom' | 'other'; name: string | null; qualifiedName: string | null; isPrivate: boolean; startLine: number }> = [];
   const scopes: Array<{ kind: 'namespace' | 'section'; name: string | null }> = [];
   const qualify = (name: string): string => {
+    if (name.startsWith('_root_.')) return name.slice('_root_.'.length);
     const ns = scopes.filter((s) => s.kind === 'namespace' && s.name).map((s) => s.name!);
     return ns.length > 0 ? `${ns.join('.')}.${name}` : name;
   };
@@ -275,6 +251,10 @@ export function scanLeanDeclarations(src: string): LeanScanResult {
     if (ch === '\n') { line += 1; i += 1; atLineStart = true; continue; }
     if (ch === ' ' || ch === '\t' || ch === '\r') { i += 1; continue; }
     if (parenDepth === 0 && (atLineStart || pendingHeader)) {
+      if (ch === '#') {
+        rawDecls.push({ kind: 'other', name: null, qualifiedName: null, isPrivate: false, startLine: line });
+        atLineStart = false; pendingHeader = false; sawPrivate = false; i += 1; continue;
+      }
       if (ch === '@' && stripped[i + 1] === '[') {
         const end = skipBalancedBrackets(stripped, i + 1);
         for (let k = i; k < end; k += 1) if (stripped[k] === '\n') line += 1;
@@ -288,6 +268,11 @@ export function scanLeanDeclarations(src: string): LeanScanResult {
           i = tok.next; atLineStart = false; pendingHeader = true; continue;
         }
         const reset = () => { atLineStart = false; pendingHeader = false; sawPrivate = false; };
+        if (w === 'mutual') {
+          scopes.push({ kind: 'section', name: null });
+          rawDecls.push({ kind: 'other', name: null, qualifiedName: null, isPrivate: false, startLine: line });
+          i = tok.next; reset(); continue;
+        }
         if (w === 'namespace' || w === 'section') {
           const id = readLeanIdent(stripped, tok.next, w === 'section');
           scopes.push({ kind: w, name: id ? id.ident : null });
@@ -366,13 +351,19 @@ export function checkLeanStaticVacuity(src: string, allowedAxioms: ReadonlySet<s
   const lineStarts = buildLineStarts(stripped);
   const violations: VacuityViolation[] = [];
 
-  for (const m of stripped.matchAll(/\b(sorry|admit)\b/g)) {
+  for (const m of stripped.matchAll(/\b(sorry|admit|(?:Lean\.Elab\.)?admitGoal)\b/g)) {
     const line = lineNumberAtOffset(lineStarts, m.index ?? 0);
-    violations.push({
-      code: 'LEAN_SORRY',
-      line,
-      message: `Lean spec uses '${m[1]}' at line ${line}; incomplete proofs cannot pass`,
-    });
+    violations.push({ code: 'LEAN_SORRY', line, message: `Lean spec uses '${m[1]}' at line ${line}; incomplete proofs cannot pass` });
+  }
+  for (const m of stripped.matchAll(/(#exit\b|\bIO\.Process\.exit\b|\b(?:debug\.)?skipKernelTC\b|\b(?:command_elab|elabPrintAxioms)\b)/g)) {
+    const line = lineNumberAtOffset(lineStarts, m.index ?? 0);
+    violations.push({ code: 'LEAN_AXIOM_PROBE_FAILED', line, message: `Lean spec uses forbidden directive '${m[1]}' at line ${line} that can bypass proof or axiom checks` });
+  }
+  const commentStripped = stripLeanCommentsOnly(src);
+  if (/\b(?:syntax|macro|macro_rules|elab|elab_rules)\b/.test(stripped) && /(?:#print|printAxioms|PrintAxioms)/.test(commentStripped)) {
+    const m = commentStripped.match(/(?:#print|printAxioms|PrintAxioms)/);
+    const line = lineNumberAtOffset(lineStarts, m?.index ?? 0);
+    violations.push({ code: 'LEAN_AXIOM_PROBE_FAILED', line, message: `Lean spec defines custom syntax/macro/elab referencing #print axioms at line ${line}` });
   }
 
   for (const m of stripped.matchAll(/\b(native_decide|Lean\.ofReduceBool|ofReduceBool|Lean\.trustCompiler|trustCompiler)\b/g)) {
@@ -533,6 +524,8 @@ export function checkZ3StaticVacuity(src: string): VacuityViolation[] {
       violations.push({ code: 'Z3_OUTPUT_SPOOF_COMMAND', line, message: `SMT-LIB2 spec calls (exit) at line ${line} before the final (check-sat)` });
     } else if (s.head === 'set-option' && Z3_FORBIDDEN_OPTION_RE.test(s.body)) {
       violations.push({ code: 'Z3_OUTPUT_SPOOF_COMMAND', line, message: `SMT-LIB2 spec sets forbidden output/file option at line ${line}` });
+    } else if (s.head === 'include') {
+      violations.push({ code: 'Z3_UNSUPPORTED_INCLUDE', line, message: `SMT-LIB2 (include ...) at line ${line} is rejected in v1 single-file verification` });
     } else if (s.head === 'check-sat-assuming') {
       const lits = parseSmtListItems(s.body);
       const litSet = new Set(lits);
@@ -557,25 +550,36 @@ export function checkZ3StaticVacuity(src: string): VacuityViolation[] {
   return violations;
 }
 
-function findGoalAssertIndex(forms: TopLevelSexpr[], src: string): number {
+function findGoalAssert(forms: TopLevelSexpr[], src: string): { index: number; ambiguous: boolean } {
   const assertIndices: number[] = [];
+  const marked: number[] = [];
   for (let i = 0; i < forms.length; i += 1) {
-    if (forms[i]!.head === 'assert') assertIndices.push(i);
-  }
-  if (assertIndices.length === 0) return -1;
-  for (let k = assertIndices.length - 1; k >= 0; k -= 1) {
-    const idx = assertIndices[k]!;
-    const form = forms[idx]!;
-    const before = src.slice(Math.max(0, form.start - 160), form.start);
-    if (/;\s*@(?:property|invariant|goal)\b/i.test(before) || /:named\s+[^\s)]*(?:prop|inv|goal)/i.test(form.raw)) {
-      return idx;
+    const form = forms[i]!;
+    if (form.head !== 'assert') continue;
+    assertIndices.push(i);
+    const gap = src.slice(form.prevEnd, form.start);
+    if (/;\s*@(?:property|invariant|goal)\b/i.test(gap) || /:named\s+[^\s)]*(?:prop|inv|goal)/i.test(form.raw)) {
+      marked.push(i);
     }
   }
+  if (assertIndices.length === 0) return { index: -1, ambiguous: false };
+  if (marked.length === 1) return { index: marked[0]!, ambiguous: false };
+  if (marked.length > 1) return { index: -1, ambiguous: true };
   const lastIdx = assertIndices[assertIndices.length - 1]!;
-  const unwrapped = unwrapSmtAnnotation(forms[lastIdx]!.body);
-  if (/^\(\s*not\b/.test(unwrapped)) return lastIdx;
-  return -1;
+  if (/^\(\s*not\b/.test(unwrapSmtAnnotation(forms[lastIdx]!.body))) return { index: lastIdx, ambiguous: false };
+  return { index: -1, ambiguous: false };
 }
+
+function parseExactStackCount(body: string): number | null {
+  const t = body.trim();
+  if (!t) return 1;
+  if (!/^\d+$/.test(t)) return null;
+  const n = Number(t);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+const MAX_Z3_PROBES = 64;
+const MAX_Z3_PROBE_TOTAL_BYTES = 4 * 1024 * 1024;
 
 export interface Z3AssumptionProbePlan {
   probes: string[];
@@ -584,8 +588,7 @@ export interface Z3AssumptionProbePlan {
 
 /**
  * Derive assumption-only SMT-LIB2 probes for EVERY (check-sat) / (check-sat-assuming)
- * scope by simulating the SMT-LIB2 push/pop/reset frame stack. Preserves live
- * check-sat-assuming literals and flags multi-assertion scopes without an identifiable goal.
+ * scope by simulating the SMT-LIB2 push/pop/reset frame stack under a strict memory cap.
  */
 export function planZ3AssumptionProbes(src: string): Z3AssumptionProbePlan {
   const stripped = stripSmtCommentsAndStrings(src);
@@ -594,37 +597,40 @@ export function planZ3AssumptionProbes(src: string): Z3AssumptionProbePlan {
   let frames: TopLevelSexpr[][] = [[]];
   const probes: string[] = [];
   const seen = new Set<string>();
+  let totalProbeBytes = 0;
   let hasUnprobedScope = false;
 
-  const emitProbe = (forms: TopLevelSexpr[], checkCmd = '(check-sat)') => {
+  const emitProbe = (forms: TopLevelSexpr[], checkCmd = '(check-sat)', allowNoAsserts = false) => {
     const kept = forms.filter((f) => !dropHeads.has(f.head));
-    if (!kept.some((f) => f.head === 'assert')) return;
+    if (!allowNoAsserts && !kept.some((f) => f.head === 'assert')) return;
+    const estBytes = kept.reduce((sum, f) => sum + f.raw.length + 1, 0) + checkCmd.length + 1;
+    if (probes.length >= MAX_Z3_PROBES || totalProbeBytes + estBytes > MAX_Z3_PROBE_TOTAL_BYTES) {
+      hasUnprobedScope = true;
+      return;
+    }
     const text = [...kept.map((f) => f.raw), checkCmd].join('\n') + '\n';
     if (!seen.has(text)) {
       seen.add(text);
+      totalProbeBytes += text.length;
       probes.push(text);
     }
   };
 
   for (const s of sexprs) {
     if (s.head === 'push') {
-      const n = Math.min(64, Math.max(1, parseInt(s.body, 10) || 1));
+      const n = parseExactStackCount(s.body);
+      if (n === null || frames.length + n > 64) { hasUnprobedScope = true; continue; }
       for (let k = 0; k < n; k += 1) frames.push([]);
       continue;
     }
     if (s.head === 'pop') {
-      const n = Math.max(1, parseInt(s.body, 10) || 1);
-      for (let k = 0; k < n && frames.length > 1; k += 1) frames.pop();
+      const n = parseExactStackCount(s.body);
+      if (n === null || n >= frames.length) { hasUnprobedScope = true; continue; }
+      for (let k = 0; k < n; k += 1) frames.pop();
       continue;
     }
-    if (s.head === 'reset') {
-      frames = [[]];
-      continue;
-    }
-    if (s.head === 'reset-assertions') {
-      frames = [frames[0]!.filter((f) => f.head !== 'assert')];
-      continue;
-    }
+    if (s.head === 'reset') { frames = [[]]; continue; }
+    if (s.head === 'reset-assertions') { frames = [frames[0]!.filter((f) => f.head !== 'assert')]; continue; }
     if (s.head === 'check-sat' || s.head === 'check-sat-assuming') {
       const isAssuming = s.head === 'check-sat-assuming';
       const assumingLits = isAssuming ? parseSmtListItems(s.body) : [];
@@ -635,8 +641,8 @@ export function planZ3AssumptionProbes(src: string): Z3AssumptionProbePlan {
       const innerAsserts = innerForms.filter((f) => f.head === 'assert');
       if (frames.length > 1 && outerHasAssert && innerAsserts.length > 0) {
         if (innerAsserts.length >= 2) {
-          const innerGoal = findGoalAssertIndex(innerForms, src);
-          if (innerGoal >= 0) emitProbe([...outerForms, ...innerForms.filter((_, idx) => idx !== innerGoal)], probeCmd);
+          const innerGoal = findGoalAssert(innerForms, src);
+          if (innerGoal.index >= 0) emitProbe([...outerForms, ...innerForms.filter((_, idx) => idx !== innerGoal.index)], probeCmd);
           else hasUnprobedScope = true;
         } else {
           emitProbe([...outerForms, ...innerForms.filter((f) => f.head !== 'assert')], probeCmd);
@@ -645,13 +651,19 @@ export function planZ3AssumptionProbes(src: string): Z3AssumptionProbePlan {
         const active = frames.flat();
         const assertCount = active.filter((f) => f.head === 'assert').length;
         if (assertCount >= 2) {
-          const goalIdx = findGoalAssertIndex(active, src);
-          if (goalIdx >= 0) emitProbe(active.filter((_, idx) => idx !== goalIdx), probeCmd);
-          else if (isAssuming && assumingLits.length === 1) emitProbe(active, '(check-sat)');
+          const goal = findGoalAssert(active, src);
+          if (goal.index >= 0) emitProbe(active.filter((_, idx) => idx !== goal.index), probeCmd);
+          else if (!goal.ambiguous && isAssuming && assumingLits.length === 1) emitProbe(active, '(check-sat)');
           else hasUnprobedScope = true;
         } else if (isAssuming && assertCount === 1) {
-          if (assumingLits.length === 1) emitProbe(active, '(check-sat)');
-          else if (assumingLits.length >= 2) hasUnprobedScope = true;
+          const goal = findGoalAssert(active, src);
+          if (assumingLits.length === 1) {
+            if (goal.index >= 0) emitProbe(active.filter((_, idx) => idx !== goal.index), probeCmd, true);
+            else emitProbe(active, '(check-sat)');
+          } else if (assumingLits.length >= 2) {
+            if (goal.index >= 0) emitProbe(active.filter((_, idx) => idx !== goal.index), probeCmd, true);
+            else hasUnprobedScope = true;
+          }
         }
       }
       continue;

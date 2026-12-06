@@ -3,6 +3,7 @@
  * for TLC, Lean 4, Z3, Kani, and custom adapters.
  * Zero external dependencies (Node/Bun builtins only).
  */
+import * as path from 'node:path';
 import {
   MAX_EXCERPT_CHARS,
   type CounterexampleReport,
@@ -105,29 +106,40 @@ function parseIntComma(raw: string | undefined): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+function parseTlcSummaryStats(text: string): VerificationStats | null {
+  const stateMatches = [...text.matchAll(/^\s*([\d,]+)\s+states generated,\s+([\d,]+)\s+distinct states found(?:,\s+([\d,]+)\s+states left on queue)?/gim)];
+  const lastStates = stateMatches.length > 0 ? stateMatches[stateMatches.length - 1] : undefined;
+  const depthMatches = [...text.matchAll(/depth of the complete state graph search is\s+([\d,]+)/gi)];
+  const lastDepth = depthMatches.length > 0 ? depthMatches[depthMatches.length - 1] : undefined;
+  if (!lastStates && !lastDepth) return null;
+  return {
+    states_generated: parseIntComma(lastStates?.[1]),
+    distinct_states: parseIntComma(lastStates?.[2]),
+    states_left: parseIntComma(lastStates?.[3]),
+    depth: parseIntComma(lastDepth?.[1]),
+  };
+}
+
 export function classifyTlc(exec: ExecOutcome): ClassificationResult {
   const combined = combineOutput(exec);
   const excerpt = boundText(combined).text;
   const incomplete = incompleteExecResult(exec, excerpt);
   if (incomplete) return incomplete;
 
-  const statesMatch = combined.match(
-    /([\d,]+)\s+states generated,\s+([\d,]+)\s+distinct states found(?:,\s+([\d,]+)\s+states left on queue)?/i,
-  );
-  const depthMatch = combined.match(/depth of the complete state graph search is\s+([\d,]+)/i);
-  const stats: VerificationStats | null = statesMatch || depthMatch
-    ? {
-        states_generated: parseIntComma(statesMatch?.[1]),
-        distinct_states: parseIntComma(statesMatch?.[2]),
-        states_left: parseIntComma(statesMatch?.[3]),
-        depth: parseIntComma(depthMatch?.[1]),
-      }
-    : null;
+  const stats = parseTlcSummaryStats(combined);
+  const hasViolationMsg = /Error:\s*(?:Invariant|Temporal properties|Deadlock|Action property|Behavior up to this point|Property|The first argument of Assert evaluated to FALSE)/i.test(combined);
+  if (/Error:\s*Assumption\b[^\r\n]*\bis false/i.test(combined) || (exec.exitCode === 10 && !hasViolationMsg)) {
+    return {
+      verdict: 'TOOL_ERROR',
+      reasonCode: 'TLC_ASSUMPTION_FAILED',
+      vacuity: { passed: false, violations: [] },
+      stats,
+      counterexample: noCounterexample(),
+      outputExcerpt: excerpt,
+    };
+  }
 
-  const isCounterexample =
-    /Error:\s*(?:Invariant|Temporal properties|Deadlock|Action property|Behavior up to this point|Property|The first argument of Assert evaluated to FALSE)/i.test(combined) ||
-    (exec.exitCode !== null && [10, 11, 12, 13, 14].includes(exec.exitCode));
-
+  const isCounterexample = hasViolationMsg || (exec.exitCode !== null && [11, 12, 13, 14].includes(exec.exitCode));
   if (isCounterexample) {
     const errIdx = combined.search(/Error:\s*(?:Invariant|Temporal properties|Deadlock|Action property|Behavior up to this point|Property|The first argument of Assert evaluated to FALSE)|^State 1:/im);
     return {
@@ -140,45 +152,32 @@ export function classifyTlc(exec: ExecOutcome): ClassificationResult {
     };
   }
 
-  if (exec.exitCode === 0 && /Model checking completed\.\s*No error has been found\./i.test(combined)) {
+  const completionMatches = [...combined.matchAll(/^\s*Model checking completed\.\s*No error has been found\./gim)];
+  const lastCompletion = completionMatches.length > 0 ? completionMatches[completionMatches.length - 1] : undefined;
+  if (exec.exitCode === 0 && lastCompletion && lastCompletion.index !== undefined) {
+    const afterCompletion = combined.slice(lastCompletion.index + lastCompletion[0].length);
+    const summaryStats = parseTlcSummaryStats(afterCompletion);
     const violations: VacuityViolation[] = [];
-    if (stats?.states_generated === undefined || stats?.distinct_states === undefined) {
+    if (summaryStats?.states_generated === undefined || summaryStats?.distinct_states === undefined) {
       violations.push({
         code: 'TLC_MISSING_STATE_COUNTS',
-        message: 'TLC reported completion without parseable state counts; refusing to certify PROVED',
+        message: 'TLC reported completion without parseable post-summary state counts; refusing to certify PROVED',
       });
     } else {
-      if (stats.states_generated === 0) {
-        violations.push({
-          code: 'TLC_ZERO_STATES_GENERATED',
-          message: 'TLC generated 0 states; Init predicate is likely unsatisfiable (vacuous pass)',
-        });
+      if (summaryStats.states_generated === 0) {
+        violations.push({ code: 'TLC_ZERO_STATES_GENERATED', message: 'TLC generated 0 states; Init predicate is likely unsatisfiable (vacuous pass)' });
       }
-      if (stats.distinct_states === 0) {
-        violations.push({
-          code: 'TLC_ZERO_DISTINCT_STATES',
-          message: 'TLC explored 0 distinct states; invariants were never exercised (vacuous pass)',
-        });
+      if (summaryStats.distinct_states === 0) {
+        violations.push({ code: 'TLC_ZERO_DISTINCT_STATES', message: 'TLC explored 0 distinct states; invariants were never exercised (vacuous pass)' });
       }
+    }
+    if (/Finished computing initial states:\s*0\s+distinct\s+state/i.test(combined) && !violations.some((v) => v.code === 'TLC_ZERO_DISTINCT_STATES')) {
+      violations.push({ code: 'TLC_ZERO_DISTINCT_STATES', message: 'TLC computed 0 distinct initial states; Init predicate is unsatisfiable' });
     }
     if (violations.length > 0) {
-      return {
-        verdict: 'TOOL_ERROR',
-        reasonCode: 'VACUOUS_PROOF_REJECTED',
-        vacuity: { passed: false, violations },
-        stats,
-        counterexample: noCounterexample(),
-        outputExcerpt: excerpt,
-      };
+      return { verdict: 'TOOL_ERROR', reasonCode: 'VACUOUS_PROOF_REJECTED', vacuity: { passed: false, violations }, stats: summaryStats ?? stats, counterexample: noCounterexample(), outputExcerpt: excerpt };
     }
-    return {
-      verdict: 'PROVED',
-      reasonCode: null,
-      vacuity: { passed: true, violations: [] },
-      stats,
-      counterexample: noCounterexample(),
-      outputExcerpt: excerpt,
-    };
+    return { verdict: 'PROVED', reasonCode: null, vacuity: { passed: true, violations: [] }, stats: summaryStats, counterexample: noCounterexample(), outputExcerpt: excerpt };
   }
 
   return {
@@ -221,11 +220,21 @@ export interface LeanAxiomProbeResult {
   error?: string;
 }
 
+function missingLeanAxiomReports(output: string, targets: readonly string[]): string[] {
+  const reported = new Set<string>();
+  for (const m of output.matchAll(/^\s*(?:[^\r\n:]+:\d+:\d+:\s*info:\s*)?(?:'([^']+)'|(\S+))\s+(?:depends on axioms:\s*\[[^\]]*\]|does not depend on any axioms\b)/gim)) {
+    const name = (m[1] ?? m[2] ?? '').replace(/^_root_\./, '');
+    if (name) reported.add(name);
+  }
+  return targets.filter((t) => !reported.has(t.replace(/^_root_\./, '')));
+}
+
 export function classifyLean(
   exec: ExecOutcome,
   specSrc: string,
   allowedAxioms: ReadonlySet<string>,
   axiomProbe?: LeanAxiomProbeResult,
+  specPath?: string,
 ): ClassificationResult {
   const combined = combineOutput(exec);
   const excerpt = boundText(combined).text;
@@ -246,39 +255,26 @@ export function classifyLean(
 
   if (exec.exitCode === 0) {
     if (LEAN_ERROR_DIAG_RE.test(combined)) {
-      return {
-        verdict: 'TOOL_ERROR',
-        reasonCode: 'LEAN_ERROR',
-        vacuity: { passed: false, violations },
-        stats: null,
-        counterexample: noCounterexample(),
-        outputExcerpt: excerpt,
-      };
+      return { verdict: 'TOOL_ERROR', reasonCode: 'LEAN_ERROR', vacuity: { passed: false, violations }, stats: null, counterexample: noCounterexample(), outputExcerpt: excerpt };
     }
-    if (violations.length === 0 && planLeanAxiomProbe(specSrc).uncoveredCount > 0) {
-      violations.push({
-        code: 'LEAN_AXIOM_PROBE_FAILED',
-        message: 'Lean spec has proof obligation(s) without #print axioms coverage; declare a named theorem or lemma',
-      });
+    const probePlan = planLeanAxiomProbe(specSrc);
+    if (violations.length === 0 && probePlan.uncoveredCount > 0) {
+      violations.push({ code: 'LEAN_AXIOM_PROBE_FAILED', message: 'Lean spec has proof obligation(s) without #print axioms coverage; declare a named theorem or lemma' });
+    }
+    if (violations.length === 0) {
+      if (!axiomProbe?.ran) {
+        violations.push({ code: 'LEAN_AXIOM_PROBE_FAILED', message: 'Lean #print axioms dependency probe did not run; refusing to certify PROVED' });
+      } else {
+        const missing = missingLeanAxiomReports(axiomProbe.output, probePlan.targets);
+        if (missing.length > 0) {
+          violations.push({ code: 'LEAN_AXIOM_PROBE_FAILED', message: `Lean #print axioms probe did not report axioms for: ${missing.join(', ')}` });
+        }
+      }
     }
     if (violations.length > 0) {
-      return {
-        verdict: 'TOOL_ERROR',
-        reasonCode: 'VACUOUS_PROOF_REJECTED',
-        vacuity: { passed: false, violations },
-        stats: null,
-        counterexample: noCounterexample(),
-        outputExcerpt: excerpt,
-      };
+      return { verdict: 'TOOL_ERROR', reasonCode: 'VACUOUS_PROOF_REJECTED', vacuity: { passed: false, violations }, stats: null, counterexample: noCounterexample(), outputExcerpt: excerpt };
     }
-    return {
-      verdict: 'PROVED',
-      reasonCode: null,
-      vacuity: { passed: true, violations: [] },
-      stats: null,
-      counterexample: noCounterexample(),
-      outputExcerpt: excerpt,
-    };
+    return { verdict: 'PROVED', reasonCode: null, vacuity: { passed: true, violations: [] }, stats: null, counterexample: noCounterexample(), outputExcerpt: excerpt };
   }
 
   const isSyntaxOrEnvError =
@@ -293,14 +289,21 @@ export function classifyLean(
     /(?:type mismatch|application type mismatch|could not synthesize|failed to synthesize)/i.test(combined);
 
   const scan = scanLeanDeclarations(specSrc);
+  const specBase = specPath ? path.basename(specPath) : null;
   const errorLines: number[] = [];
-  for (const m of combined.matchAll(/^[^\r\n]+:(\d+):\d+:\s*error:/gim)) {
-    const ln = Number(m[1]);
-    if (Number.isFinite(ln)) errorLines.push(ln);
+  let hasForeignFileError = false;
+  for (const m of combined.matchAll(/^([^\r\n:]+):(\d+):\d+:\s*error:/gim)) {
+    const fileBase = path.basename(m[1]!.trim());
+    const ln = Number(m[2]);
+    if (specBase && fileBase !== specBase) {
+      hasForeignFileError = true;
+    } else if (Number.isFinite(ln)) {
+      errorLines.push(ln);
+    }
   }
   const inProofSpan = (ln: number) => scan.proofSpans.some((s) => ln >= s.startLine && ln <= s.endLine);
-  const hasOutsideProofError = errorLines.length > 0 && errorLines.some((ln) => !inProofSpan(ln));
-  const hasInsideProofError = errorLines.length > 0 && errorLines.every((ln) => inProofSpan(ln));
+  const hasOutsideProofError = hasForeignFileError || (errorLines.length > 0 && errorLines.some((ln) => !inProofSpan(ln)));
+  const hasInsideProofError = !hasForeignFileError && errorLines.length > 0 && errorLines.every((ln) => inProofSpan(ln));
 
   if (!isSyntaxOrEnvError && !hasOutsideProofError && scan.proofSpans.length > 0) {
     if (isStrongProofFailure || (isTypeProofFailure && hasInsideProofError)) {
@@ -517,11 +520,14 @@ export function classifyKani(exec: ExecOutcome, specSrc: string): Classification
   }
 
   const violations = checkKaniStaticVacuity(specSrc);
-  if (/No harnesses\b|0\s+total\s+harnesses|0\s+harnesses/i.test(combined) || checksTotal === 0 || harnessesTotal === 0) {
+  const blocks = /^Checking harness\s+/im.test(combined) ? combined.split(/(?=^Checking harness\s+)/im).filter((b) => /^Checking harness\s+/im.test(b)) : [combined];
+  const anyZeroBlock = blocks.some((b) => /\*\*\s*0\s+of\s+0\s+failed/i.test(b));
+  const anyUnreachableBlock = blocks.some((b) => /Status:\s*UNREACHABLE/i.test(b) && !/Status:\s*SUCCESS/i.test(b));
+  if (/No harnesses\b|0\s+total\s+harnesses|0\s+harnesses/i.test(combined) || checksTotal === 0 || harnessesTotal === 0 || anyZeroBlock) {
     violations.push({ code: 'KANI_ZERO_CHECKS', message: 'Kani executed 0 checks/harnesses (vacuous verification)' });
   }
-  if (/Status:\s*UNREACHABLE/i.test(combined) && !/Status:\s*SUCCESS/i.test(combined)) {
-    violations.push({ code: 'KANI_UNREACHABLE_ASSERTIONS', message: 'Every Kani assertion was UNREACHABLE (vacuous verification)' });
+  if (anyUnreachableBlock) {
+    violations.push({ code: 'KANI_UNREACHABLE_ASSERTIONS', message: 'A Kani harness had only UNREACHABLE assertions (vacuous verification)' });
   }
 
   if (exec.exitCode === 0 && /VERIFICATION:-\s*SUCCESSFUL/i.test(combined)) {
@@ -650,12 +656,12 @@ export function classifyOutcome(
   tool: FormalToolName,
   exec: ExecOutcome,
   specSrc: string,
-  opts: { allowedAxioms: ReadonlySet<string>; z3AssumptionProbe?: Z3AssumptionProbe; leanAxiomProbe?: LeanAxiomProbeResult },
+  opts: { allowedAxioms: ReadonlySet<string>; z3AssumptionProbe?: Z3AssumptionProbe; leanAxiomProbe?: LeanAxiomProbeResult; specPath?: string },
 ): ClassificationResult {
   const incomplete = incompleteExecResult(exec, boundText(combineOutput(exec)).text, tool === 'z3' ? 'skipped' : undefined);
   if (incomplete) return incomplete;
   if (tool === 'tlc') return classifyTlc(exec);
-  if (tool === 'lean') return classifyLean(exec, specSrc, opts.allowedAxioms, opts.leanAxiomProbe);
+  if (tool === 'lean') return classifyLean(exec, specSrc, opts.allowedAxioms, opts.leanAxiomProbe, opts.specPath);
   if (tool === 'z3') return classifyZ3(exec, specSrc, opts.z3AssumptionProbe);
   if (tool === 'kani') return classifyKani(exec, specSrc);
   return classifyCustom(exec);

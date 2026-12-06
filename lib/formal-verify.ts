@@ -6,7 +6,6 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { spawn } from 'node:child_process';
 import { resolveStateRoot } from './state-root';
 import { classifyCustom, classifyKani, classifyLean, classifyOutcome, classifyTlc, classifyZ3, type LeanAxiomProbeResult, type Z3AssumptionProbe } from './formal-verify-classify';
 import {
@@ -17,7 +16,7 @@ import {
   planZ3AssumptionProbes,
   verifyKaniCrateSpecLinkage,
 } from './formal-verify-vacuity';
-import { detectTool, detectTools, formatDetectText, type DetectOptions } from './formal-verify-detect';
+import { detectTool, detectTools, execBounded, formatDetectText, type DetectOptions } from './formal-verify-detect';
 import {
   FormalVerifyUsageError,
   computeReceiptDigest,
@@ -124,138 +123,7 @@ function findAncestorFile(startDir: string, stopRoot: string, filenames: string[
   return null;
 }
 
-const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
-
-function killProcessTree(pid: number | undefined, signal: NodeJS.Signals): void {
-  if (!pid || pid <= 0) return;
-  try {
-    if (process.platform !== 'win32') process.kill(-pid, signal);
-    else process.kill(pid, signal);
-  } catch {
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // process already exited
-    }
-  }
-}
-
-function execBounded(
-  exe: string,
-  args: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  timeoutMs: number,
-): Promise<ExecOutcome> {
-  return new Promise((resolve) => {
-    const start = Date.now();
-    const detached = process.platform !== 'win32';
-    const child = spawn(exe, args, {
-      cwd,
-      env: sanitizeChildEnv(env),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached,
-    });
-
-    const outChunks: Buffer[] = [];
-    const errChunks: Buffer[] = [];
-    let outBytes = 0;
-    let errBytes = 0;
-    let overflow = false;
-    let timedOut = false;
-    let spawnError: string | null = null;
-    let settled = false;
-    let hardKillTimer: ReturnType<typeof setTimeout> | null = null;
-    let exitDrainTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const finish = (exitCode: number | null, signal: NodeJS.Signals | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (hardKillTimer) clearTimeout(hardKillTimer);
-      if (exitDrainTimer) clearTimeout(exitDrainTimer);
-      if (timedOut || overflow) killProcessTree(child.pid, 'SIGKILL');
-      else if (detached && child.pid) killProcessTree(child.pid, 'SIGTERM');
-      const elapsedMs = Date.now() - start;
-      const errMsg = overflow
-        ? `${exe}: output exceeded ${MAX_CAPTURE_BYTES} bytes (SPAWN_OUTPUT_INCOMPLETE)`
-        : spawnError;
-      const incomplete = overflow || Boolean(errMsg?.includes('SPAWN_OUTPUT_INCOMPLETE'));
-      resolve({
-        exitCode: incomplete || timedOut ? null : exitCode,
-        signal,
-        timedOut,
-        spawnError: timedOut ? null : errMsg,
-        stdout: Buffer.concat(outChunks).toString('utf8'),
-        stderr: Buffer.concat(errChunks).toString('utf8'),
-        elapsedMs,
-      });
-    };
-
-    const forceClosePipes = () => {
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-      child.unref();
-    };
-
-    const stopTree = () => {
-      if (hardKillTimer) return;
-      killProcessTree(child.pid, 'SIGTERM');
-      hardKillTimer = setTimeout(() => {
-        killProcessTree(child.pid, 'SIGKILL');
-        forceClosePipes();
-        finish(null, 'SIGKILL');
-      }, 150);
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      stopTree();
-    }, timeoutMs);
-
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (outBytes + chunk.length <= MAX_CAPTURE_BYTES) {
-        outChunks.push(chunk);
-        outBytes += chunk.length;
-      } else if (!overflow) {
-        overflow = true;
-        stopTree();
-      }
-    });
-
-    child.stderr?.on('data', (chunk: Buffer) => {
-      if (errBytes + chunk.length <= MAX_CAPTURE_BYTES) {
-        errChunks.push(chunk);
-        errBytes += chunk.length;
-      } else if (!overflow) {
-        overflow = true;
-        stopTree();
-      }
-    });
-
-    child.on('error', (err: Error) => {
-      spawnError = err.message;
-      finish(null, null);
-    });
-
-    child.on('exit', () => {
-      if (settled || exitDrainTimer) return;
-      exitDrainTimer = setTimeout(() => {
-        killProcessTree(child.pid, 'SIGTERM');
-        killProcessTree(child.pid, 'SIGKILL');
-        forceClosePipes();
-        if (!timedOut && !overflow && !spawnError) {
-          spawnError = `${exe}: descendant process kept stdio pipes open after exit (SPAWN_OUTPUT_INCOMPLETE)`;
-        }
-        finish(null, null);
-      }, 250);
-    });
-
-    child.on('close', (code, signal) => {
-      finish(code, signal);
-    });
-  });
-}
+// Subprocess execution (execBounded / killProcessTree) lives in lib/formal-verify-detect.ts.
 
 interface BackendCommand {
   exe: string;
@@ -317,11 +185,23 @@ function buildBackendInvocation(
     const metaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-tlc-'));
     if (process.platform !== 'win32') fs.chmodSync(metaDir, 0o700);
     cleanupDirs.push(metaDir);
+    if (boundsMap.simulate && boundsMap.simulate !== 'true' && boundsMap.simulate !== 'false') {
+      throw new FormalVerifyUsageError('UNSUPPORTED_TLC_BOUND', 'TLC --bounds simulate must be true or false');
+    }
+    if (boundsMap.depth && boundsMap.simulate !== 'true') {
+      throw new FormalVerifyUsageError(
+        'UNSUPPORTED_TLC_BOUND',
+        'TLC -depth applies only to random simulation (-simulate), not BFS model checking; pass simulate=true,depth=<n> or workers=<n>',
+      );
+    }
     const tlcArgs: string[] = [];
     const jar = detected.auxiliary?.jar;
     if (jar) tlcArgs.push('-cp', jar, 'tlc2.TLC');
-    tlcArgs.push('-metadir', metaDir, '-workers', boundsMap.workers || '1');
-    if (boundsMap.depth) tlcArgs.push('-depth', boundsMap.depth);
+    tlcArgs.push('-metadir', metaDir, '-noGenerateSpecTE', '-workers', boundsMap.workers || '1');
+    if (boundsMap.simulate === 'true') {
+      tlcArgs.push('-simulate');
+      if (boundsMap.depth) tlcArgs.push('-depth', boundsMap.depth);
+    }
     if (configAbsPath) tlcArgs.push('-config', configAbsPath);
     tlcArgs.push(specAbsPath);
     return {
@@ -355,16 +235,20 @@ function buildBackendInvocation(
   if (boundsMap.unwind) kaniArgs.push('--default-unwind', boundsMap.unwind);
   if (boundsMap.harness) kaniArgs.push('--harness', boundsMap.harness);
   if (crateDir && path.basename(detected.executable!).startsWith('cargo-kani')) {
-    if (path.basename(specAbsPath) !== 'Cargo.toml') {
-      if (!boundsMap.harness) {
-        throw new FormalVerifyUsageError(
-          'KANI_CRATE_SPEC',
-          'cargo-kani in crate mode verifies the whole crate rather than a standalone .rs file; pass --spec path/to/Cargo.toml or --bounds harness=<name>',
-        );
-      }
-      const linked = verifyKaniCrateSpecLinkage(specAbsPath, specSrc, crateDir, boundsMap.harness);
-      if (!linked.ok) throw new FormalVerifyUsageError(linked.code, linked.message);
+    if (path.basename(specAbsPath) === 'Cargo.toml') {
+      throw new FormalVerifyUsageError(
+        'KANI_CRATE_SPEC',
+        'v1 single-file Kani mode requires a crate-linked .rs spec file with --bounds harness=<name> rather than Cargo.toml',
+      );
     }
+    if (!boundsMap.harness) {
+      throw new FormalVerifyUsageError(
+        'KANI_CRATE_SPEC',
+        'cargo-kani in crate mode requires --bounds harness=<name> matching a #[kani::proof] function in --spec',
+      );
+    }
+    const linked = verifyKaniCrateSpecLinkage(specAbsPath, specSrc, crateDir, boundsMap.harness);
+    if (!linked.ok) throw new FormalVerifyUsageError(linked.code, linked.message);
     return { exe: detected.executable!, args: kaniArgs, cwd: crateDir, env: cleanEnv, toolPath: detected.executable, toolVersion: detected.version, cleanupDirs };
   }
   return { exe: detected.executable!, args: [...kaniArgs, specAbsPath], cwd: path.dirname(specAbsPath), env: cleanEnv, toolPath: detected.executable, toolVersion: detected.version, cleanupDirs };
@@ -373,7 +257,7 @@ function buildBackendInvocation(
 async function runZ3AssumptionProbe(
   specSrc: string,
   inv: BackendCommand,
-  timeoutSec: number,
+  deadlineMs: number,
   customCmd?: string,
   customArgs?: string[],
 ): Promise<Z3AssumptionProbe> {
@@ -384,9 +268,8 @@ async function runZ3AssumptionProbe(
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-z3-probe-'));
   if (process.platform !== 'win32') fs.chmodSync(tmpDir, 0o700);
   try {
-    const deadline = Date.now() + timeoutSec * 1000;
     for (let i = 0; i < plan.probes.length; i += 1) {
-      const remainingMs = deadline - Date.now();
+      const remainingMs = deadlineMs - Date.now();
       if (remainingMs <= 0) return { ran: true, status: 'inconclusive' };
       const probeFile = path.join(tmpDir, `assumptions-${i}.smt2`);
       fs.writeFileSync(probeFile, plan.probes[i]!, { encoding: 'utf8', mode: 0o600 });
@@ -413,7 +296,7 @@ async function runLeanAxiomProbe(
   specSrc: string,
   specAbsPath: string,
   inv: BackendCommand,
-  timeoutSec: number,
+  deadlineMs: number,
   customCmd?: string,
   customArgs?: string[],
   bounds?: string,
@@ -427,15 +310,20 @@ async function runLeanAxiomProbe(
       error: 'Lean spec has proof obligation(s) without #print axioms coverage (anonymous example or namespaced private theorem)',
     };
   }
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    return { ran: true, ok: false, output: '', error: 'Lean axiom dependency probe exceeded shared --timeout budget' };
+  }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-lean-axioms-'));
   if (process.platform !== 'win32') fs.chmodSync(tmpDir, 0o700);
   try {
     const probeFile = path.join(tmpDir, path.basename(specAbsPath));
     fs.writeFileSync(probeFile, plan.source, { encoding: 'utf8', mode: 0o600 });
+    const perSec = Math.max(1, Math.ceil(remainingMs / 1000));
     const probeCmd = customCmd
-      ? buildCustomInvocation(customCmd, customArgs ?? [], probeFile, inv.cwd, inv.env, timeoutSec, bounds)
+      ? buildCustomInvocation(customCmd, customArgs ?? [], probeFile, inv.cwd, inv.env, perSec, bounds)
       : { ...inv, args: inv.args.map((a) => (a === specAbsPath ? probeFile : a)) };
-    const r = await execBounded(probeCmd.exe, probeCmd.args, probeCmd.cwd, probeCmd.env, timeoutSec * 1000);
+    const r = await execBounded(probeCmd.exe, probeCmd.args, probeCmd.cwd, probeCmd.env, remainingMs);
     const output = `${r.stdout}\n${r.stderr}`;
     const hasDiagError = /^[^\r\n]+:\d+:\d+:\s*error:/im.test(output);
     const ok = !r.timedOut && !r.spawnError && r.signal === null && r.exitCode === 0 && !hasDiagError;
@@ -477,7 +365,8 @@ function persistReceiptIfRequested(
   const target = outFlag
     ? resolveConfinedOutputPath(outFlag, workspaceRoot, stateRoot, forbiddenPaths)
     : resolveConfinedOutputPath(defaultReceiptPath(workspaceRoot, kind, tool, env, platform), workspaceRoot, stateRoot, forbiddenPaths, { stateOnly: true });
-  writePrivateJsonAtomic(target, receipt);
+  const allowedRoots = outFlag ? [workspaceRoot, stateRoot] : [stateRoot];
+  writePrivateJsonAtomic(target, receipt, allowedRoots);
   return target;
 }
 
@@ -486,21 +375,35 @@ function resolveImplicitConfig(
   explicitConfig: string | undefined,
   tool: FormalToolName,
   workspaceRoot: string,
-): ConfinedPath | null {
-  if (explicitConfig) return resolveConfinedInputPath(explicitConfig, workspaceRoot, { label: '--config' });
-  if (tool === 'tlc') {
-    const siblingCfg = specAbsPath.replace(/\.tla$/i, '.cfg');
-    if (siblingCfg !== specAbsPath && fs.existsSync(siblingCfg)) {
-      return resolveConfinedInputPath(siblingCfg, workspaceRoot, { label: 'TLC config' });
-    }
-  }
+  hasCustomCmd = false,
+): { config: ConfinedPath | null; extraForbidden: string[] } {
+  const extraForbidden: string[] = [];
+  let cargoManifest: ConfinedPath | null = null;
   if (tool === 'kani' && path.basename(specAbsPath) !== 'Cargo.toml') {
     const crateDir = findAncestorFile(path.dirname(specAbsPath), workspaceRoot, ['Cargo.toml']);
     if (crateDir) {
-      return resolveConfinedInputPath(path.join(crateDir, 'Cargo.toml'), workspaceRoot, { label: 'Cargo.toml' });
+      cargoManifest = resolveConfinedInputPath(path.join(crateDir, 'Cargo.toml'), workspaceRoot, { label: 'Cargo.toml' });
+      extraForbidden.push(cargoManifest.absPath);
     }
   }
-  return null;
+  if (explicitConfig) {
+    const conf = resolveConfinedInputPath(explicitConfig, workspaceRoot, { label: '--config' });
+    if (tool === 'kani' && !hasCustomCmd && cargoManifest && conf.absPath !== cargoManifest.absPath) {
+      throw new FormalVerifyUsageError(
+        'KANI_CONFIG_NOT_SUPPORTED',
+        'native Kani uses the enclosing Cargo.toml; omit --config or point it to that Cargo.toml',
+      );
+    }
+    return { config: conf, extraForbidden };
+  }
+  if (tool === 'tlc') {
+    const siblingCfg = specAbsPath.replace(/\.tla$/i, '.cfg');
+    if (siblingCfg !== specAbsPath && fs.existsSync(siblingCfg)) {
+      return { config: resolveConfinedInputPath(siblingCfg, workspaceRoot, { label: 'TLC config' }), extraForbidden };
+    }
+  }
+  if (cargoManifest) return { config: cargoManifest, extraForbidden };
+  return { config: null, extraForbidden };
 }
 
 function inputsUnchanged(specPath: string, specSha: string, configPath: string | null, configSha: string | null): boolean {
@@ -526,9 +429,9 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
   const allowAxiomsList = [...new Set((options.allowAxioms ?? []).map((s) => s.trim()).filter(Boolean))].sort();
 
   const tool = resolveTool(options.tool, spec.relPath, Boolean(options.cmd));
-  const configConfined = resolveImplicitConfig(spec.absPath, options.config, tool, workspaceRoot);
+  const { config: configConfined, extraForbidden } = resolveImplicitConfig(spec.absPath, options.config, tool, workspaceRoot, Boolean(options.cmd));
   const configSha = configConfined ? sha256File(configConfined.absPath) : null;
-  const forbiddenOutputs = [spec.absPath, ...(configConfined ? [configConfined.absPath] : [])];
+  const forbiddenOutputs = [spec.absPath, ...(configConfined ? [configConfined.absPath] : []), ...extraForbidden];
 
   const stateRoot = resolveStateRoot(env, platform);
   if (options.out && !options.noReceipt) {
@@ -542,7 +445,10 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
     if (tool === 'cmd') {
       throw new FormalVerifyUsageError('MISSING_CMD', '--tool cmd requires --cmd <argv>');
     }
-    const detected = detectTool(tool, { env, platform });
+    const leanCwd = tool === 'lean'
+      ? (findAncestorFile(path.dirname(spec.absPath), workspaceRoot, ['lakefile.lean', 'lakefile.toml', 'lean-toolchain']) ?? path.dirname(spec.absPath))
+      : undefined;
+    const detected = detectTool(tool, { env, platform, cwd: leanCwd });
     if (!detected.available || !detected.executable) {
       const hint = TOOL_INSTALL_HINTS[tool].hint;
       const receipt = signReceipt(
@@ -579,33 +485,36 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
   }
 
   try {
+    const runStart = Date.now();
+    const deadlineMs = runStart + timeoutSec * 1000;
     const preZ3Violations = tool === 'z3' ? checkZ3StaticVacuity(specSrc) : [];
     const mutatedBefore = !inputsUnchanged(spec.absPath, specSha, configConfined?.absPath ?? null, configSha);
     const exec = mutatedBefore || preZ3Violations.length > 0
       ? { exitCode: null, signal: null, timedOut: false, spawnError: mutatedBefore ? 'input spec or config changed before solver start (INPUT_MUTATED_DURING_RUN)' : null, stdout: '', stderr: '', elapsedMs: 0 }
-      : await execBounded(inv.exe, inv.args, inv.cwd, inv.env, timeoutSec * 1000);
-    const mutatedAfter = !mutatedBefore && !inputsUnchanged(spec.absPath, specSha, configConfined?.absPath ?? null, configSha);
+      : await execBounded(inv.exe, inv.args, inv.cwd, inv.env, Math.max(1, deadlineMs - Date.now()));
+    const mutatedAfterMain = !mutatedBefore && !inputsUnchanged(spec.absPath, specSha, configConfined?.absPath ?? null, configSha);
 
     const allowedAxioms = new Set(allowAxiomsList);
     let z3Probe: Z3AssumptionProbe | undefined;
     let leanAxiomProbe: LeanAxiomProbeResult | undefined;
-    if (!mutatedBefore && !mutatedAfter && preZ3Violations.length === 0 && !exec.timedOut && exec.exitCode === 0 && !exec.spawnError && exec.signal === null) {
+    if (!mutatedBefore && !mutatedAfterMain && preZ3Violations.length === 0 && !exec.timedOut && exec.exitCode === 0 && !exec.spawnError && exec.signal === null) {
       if (tool === 'z3' && !/\(error\s+"/i.test(`${exec.stdout}\n${exec.stderr}`)) {
         const lines = exec.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l === 'sat' || l === 'unsat' || l === 'unknown');
         const expectedChecks = countZ3CheckSats(specSrc);
         if (lines.length > 0 && lines.every((l) => l === 'unsat') && (expectedChecks === 0 || lines.length === expectedChecks)) {
-          z3Probe = await runZ3AssumptionProbe(specSrc, inv, timeoutSec, options.cmd, options.cmdArgs);
+          z3Probe = await runZ3AssumptionProbe(specSrc, inv, deadlineMs, options.cmd, options.cmdArgs);
         }
-      } else if (tool === 'lean' && checkLeanStaticVacuity(specSrc, allowedAxioms).length === 0) {
-        leanAxiomProbe = await runLeanAxiomProbe(specSrc, spec.absPath, inv, timeoutSec, options.cmd, options.cmdArgs, options.bounds);
+      } else if (tool === 'lean' && checkLeanStaticVacuity(specSrc, allowedAxioms).length === 0 && !/^[^\r\n]+:\d+:\d+:\s*error:/im.test(`${exec.stdout}\n${exec.stderr}`)) {
+        leanAxiomProbe = await runLeanAxiomProbe(specSrc, spec.absPath, inv, deadlineMs, options.cmd, options.cmdArgs, options.bounds);
       }
     }
+    const mutatedAfter = mutatedAfterMain || (!mutatedBefore && !inputsUnchanged(spec.absPath, specSha, configConfined?.absPath ?? null, configSha));
 
     const classified = mutatedBefore || mutatedAfter
       ? { verdict: 'TOOL_ERROR' as const, reasonCode: 'INPUT_MUTATED_DURING_RUN', vacuity: { passed: false, violations: [] }, stats: null, counterexample: { present: false, summary: null, truncated: false }, outputExcerpt: 'input spec or config changed during verification; refusing to bind receipt to stale hash' }
       : preZ3Violations.length > 0
         ? { verdict: 'TOOL_ERROR' as const, reasonCode: 'VACUOUS_PROOF_REJECTED', vacuity: { passed: false, violations: preZ3Violations, assumption_consistency: 'skipped' as const }, stats: null, counterexample: { present: false, summary: null, truncated: false }, outputExcerpt: preZ3Violations.map((v) => v.message).join('\n') }
-        : classifyOutcome(tool, exec, specSrc, { allowedAxioms, z3AssumptionProbe: z3Probe, leanAxiomProbe });
+        : classifyOutcome(tool, exec, specSrc, { allowedAxioms, z3AssumptionProbe: z3Probe, leanAxiomProbe, specPath: spec.absPath });
     const receipt: FormalVerifyReceipt = signReceipt(
       {
         schema_version: 1 as const,
@@ -621,7 +530,7 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
         allow_axioms: allowAxiomsList,
         bounds: options.bounds ?? null,
         timeout_sec: timeoutSec,
-        elapsed_ms: exec.elapsedMs,
+        elapsed_ms: Date.now() - runStart,
         exit_code: exec.exitCode,
         verdict: classified.verdict,
         reason_code: classified.reasonCode,
@@ -648,13 +557,17 @@ export async function runVacuityCheck(options: VacuityCheckOptions): Promise<Vac
   const specConfined = resolveConfinedInputPath(options.spec, workspaceRoot, { label: '--spec' });
   const mutantConfined = resolveConfinedInputPath(options.mutant, workspaceRoot, { label: '--mutant' });
   const tool = resolveTool(options.tool, specConfined.relPath, Boolean(options.cmd));
-  const specConfig = resolveImplicitConfig(specConfined.absPath, options.config, tool, workspaceRoot);
-  const mutantSiblingConfig = options.config ? null : resolveImplicitConfig(mutantConfined.absPath, undefined, tool, workspaceRoot);
+  const specCfgRes = resolveImplicitConfig(specConfined.absPath, options.config, tool, workspaceRoot, Boolean(options.cmd));
+  const specConfig = specCfgRes.config;
+  const mutantCfgRes = options.config ? { config: null, extraForbidden: [] } : resolveImplicitConfig(mutantConfined.absPath, undefined, tool, workspaceRoot, Boolean(options.cmd));
+  const mutantSiblingConfig = mutantCfgRes.config;
   const forbiddenOutputs = [
     specConfined.absPath,
     mutantConfined.absPath,
     ...(specConfig ? [specConfig.absPath] : []),
     ...(mutantSiblingConfig ? [mutantSiblingConfig.absPath] : []),
+    ...specCfgRes.extraForbidden,
+    ...mutantCfgRes.extraForbidden,
   ];
 
   const stateRoot = resolveStateRoot(env, platform);

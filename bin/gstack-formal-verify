@@ -52,7 +52,7 @@ Options (run / vacuity-check):
   --config <path>       Optional TLC .cfg file confined inside --root
   --root <dir>          Workspace confinement root (default: current working directory)
   --timeout <sec>       Bounded timeout in seconds (${MIN_TIMEOUT_SEC}..${MAX_TIMEOUT_SEC}, default: ${DEFAULT_TIMEOUT_SEC})
-  --bounds <k=v,...>    Safe verifier bounds (e.g. depth=50,workers=1 or unwind=10,harness=foo)
+  --bounds <k=v,...>    Safe verifier bounds (e.g. workers=2, simulate=true,depth=50, or unwind=10,harness=foo)
   --out <file.json>     Write JSON record here (confined to --root or state root; mode 0600)
   --no-receipt          Do not write a record file to disk (stdout only)
   --cmd <argv>          Custom/mock verifier executable or JSON argv array (no shell execution;
