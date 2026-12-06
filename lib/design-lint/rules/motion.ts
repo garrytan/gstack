@@ -457,6 +457,138 @@ function hiddenAtRest(ctx: LintContext, r: Reporter): void {
   }
 }
 
+const WILL_CHANGE_RESET = /^(?:auto|initial|unset|inherit|revert)$/i;
+const WILL_CHANGE_STATE = /:(?:hover|active|focus|focus-visible|focus-within|checked|target)\b|\.(?:is-[\w-]+|active|animating|dragging|moving|opening|closing|entering|leaving|exiting|scrolling|swiping|pressing|interacting|in-motion|expanding|collapsing|transitioning)\b|\[(?:open|data-state|data-animating|data-dragging|data-open|data-entering|data-leaving|data-active|aria-expanded\s*=\s*["']?true|aria-pressed\s*=\s*["']?true|aria-busy\s*=\s*["']?true)/i;
+const BROAD_WILL_CHANGE_TAG = /^(?:html|body|main|section|article|div|ul|ol|li|p)(?::[a-z-]+(?:\([^)]*\))?)*$/i;
+
+function isBroadWillChangeSelector(part: string): boolean {
+  const trimmed = part.trim();
+  if (trimmed.replace(/\[[^\]]*\]/g, '').includes('*')) return true;
+  return BROAD_WILL_CHANGE_TAG.test(trimmed);
+}
+
+// gstack motion: will-change promotes GPU layers and wastes VRAM when declared unconditionally or on broad selectors
+function staticWillChange(ctx: LintContext, r: Reporter): void {
+  const groups = new Map<string, { selector: string; entries: Array<{ file: string; decl: { prop: string; value: string; line: number } }> }>();
+  for (const rule of ctx.rules) {
+    if (rule.keyframes || REDUCED(rule) || rule.selector === '@font-face') continue;
+    const key = `${rule.selector}@@${rule.media || ''}`;
+    let group = groups.get(key);
+    if (!group) { group = { selector: rule.selector, entries: [] }; groups.set(key, group); }
+    for (const decl of rule.decls) group.entries.push({ file: rule.file, decl });
+  }
+  for (const { selector, entries } of groups.values()) {
+    let lastWc: { file: string; line: number; value: string } | null = null;
+    let hasActiveAnim = false;
+    for (const { file, decl } of entries) {
+      if (decl.prop === 'will-change') lastWc = { file, line: decl.line, value: resolveVars(decl.value, ctx.tokens).trim() };
+      else if (decl.prop === 'animation' || decl.prop === 'animation-name') hasActiveAnim = !/^none$/i.test(resolveVars(decl.value, ctx.tokens).trim());
+    }
+    if (!lastWc || !lastWc.value || WILL_CHANGE_RESET.test(lastWc.value)) continue;
+    const parts = splitTop(selector);
+    const broad = parts.find(isBroadWillChangeSelector);
+    if (broad) {
+      r.report('static-will-change', lastWc.file, lastWc.line, `will-change: ${trunc(lastWc.value, 24)} on broad selector ${trunc(broad.trim(), 36)}`);
+      continue;
+    }
+    const unguarded = parts.find((p) => !hasActiveAnim && !WILL_CHANGE_STATE.test(p.replace(/:not\([^)]*\)/g, '')));
+    if (unguarded) {
+      r.report('static-will-change', lastWc.file, lastWc.line, `static will-change: ${trunc(lastWc.value, 24)} on ${trunc(unguarded.trim(), 36)}`);
+    }
+  }
+}
+
+interface KfStop { sel: string; filter: string; backdrop: string; backdropProp: string | null }
+
+/** Last-wins effective @keyframes map: only names whose filter: blur() or backdrop-filter actually changes across stops. */
+function effectiveBlurKeyframes(ctx: LintContext): Map<string, string> {
+  const blocks = new Map<string, KfStop[]>();
+  let prevKf: string | null = null, prevFile = '', prevMedia: string | null = null;
+  let seenStops = new Set<string>();
+  for (const rule of ctx.rules) {
+    if (!rule.keyframes) { prevKf = null; seenStops = new Set(); continue; }
+    const stopKey = rule.selector.trim().toLowerCase();
+    const isNewBlock = rule.keyframes !== prevKf || rule.file !== prevFile || rule.media !== prevMedia || seenStops.has(stopKey);
+    if (isNewBlock) { blocks.set(rule.keyframes, []); seenStops = new Set(); }
+    seenStops.add(stopKey);
+    prevKf = rule.keyframes; prevFile = rule.file; prevMedia = rule.media;
+    let filter = 'none', backdrop = 'none', backdropProp: string | null = null;
+    for (const d of rule.decls) {
+      const val = resolveVars(d.value, ctx.tokens).trim().replace(/\s+/g, ' ').toLowerCase();
+      if (d.prop === 'filter') filter = val || 'none';
+      else if (d.prop === 'backdrop-filter' || d.prop === '-webkit-backdrop-filter') { backdrop = val || 'none'; backdropProp = d.prop; }
+    }
+    blocks.get(rule.keyframes)!.push({ sel: stopKey, filter, backdrop, backdropProp });
+  }
+  const coversBothEnds = (sel: string): boolean => {
+    const parts = splitTop(sel).map((s) => s.trim());
+    return parts.some((p) => /^(?:from|0%?)$/.test(p)) && parts.some((p) => /^(?:to|100%)$/.test(p));
+  };
+  const out = new Map<string, string>();
+  for (const [name, stops] of blocks) {
+    const singleConstant = stops.length === 1 && coversBothEnds(stops[0].sel);
+    const filterVals = new Set(stops.map((s) => s.filter));
+    const hasBlur = stops.some((s) => /\bblur\s*\(/i.test(s.filter));
+    if (hasBlur && (filterVals.size > 1 || (stops.length === 1 && !singleConstant))) { out.set(name, 'filter: blur()'); continue; }
+    const bdVals = new Set(stops.map((s) => s.backdrop));
+    const bdProp = stops.find((s) => s.backdrop !== 'none')?.backdropProp;
+    if (bdProp && (bdVals.size > 1 || (stops.length === 1 && !singleConstant))) out.set(name, bdProp);
+  }
+  return out;
+}
+
+// gstack motion: animating blur() or backdrop-filter continuously in an infinite loop forces full-layer repaints every frame
+function continuousBlurAnimation(ctx: LintContext, r: Reporter): void {
+  const blurKeyframes = effectiveBlurKeyframes(ctx);
+  if (!blurKeyframes.size) return;
+  type AnimEntry = { file: string; decl: { prop: string; value: string; line: number } };
+  const groups = new Map<string, { selector: string; media: string | null; entries: AnimEntry[] }>();
+  const baseBySel = new Map<string, AnimEntry[]>();
+  for (const rule of ctx.rules) {
+    if (rule.keyframes || REDUCED(rule) || rule.selector === '@font-face') continue;
+    const animDecls = rule.decls.filter((d) => d.prop === 'animation' || d.prop === 'animation-name' || d.prop === 'animation-iteration-count');
+    if (!animDecls.length) continue;
+    const key = `${rule.selector}@@${rule.media || ''}`;
+    let group = groups.get(key);
+    if (!group) { group = { selector: rule.selector, media: rule.media, entries: [] }; groups.set(key, group); }
+    for (const decl of animDecls) {
+      const entry = { file: rule.file, decl };
+      group.entries.push(entry);
+      if (!rule.media) {
+        const list = baseBySel.get(rule.selector);
+        if (list) list.push(entry); else baseBySel.set(rule.selector, [entry]);
+      }
+    }
+  }
+  for (const { selector, media, entries } of groups.values()) {
+    const merged = media && baseBySel.has(selector) ? [...baseBySel.get(selector)!, ...entries] : entries;
+    let names: Array<{ name: string; file: string; line: number }> = [];
+    let counts: boolean[] = [];
+    for (const { file, decl } of merged) {
+      const val = resolveVars(decl.value, ctx.tokens);
+      if (decl.prop === 'animation') {
+        const parts = splitTop(val);
+        names = parts.map((p) => {
+          const tok = p.trim().split(/\s+/).map((w) => w.replace(/^["']|["']$/g, '')).find((w) => blurKeyframes.has(w)) ?? '';
+          return { name: tok, file, line: decl.line };
+        });
+        counts = parts.map((p) => /\binfinite\b/i.test(p));
+      } else if (decl.prop === 'animation-name') {
+        names = splitTop(val).map((s) => ({ name: s.trim().replace(/^["']|["']$/g, ''), file, line: decl.line }));
+      } else if (decl.prop === 'animation-iteration-count') {
+        counts = splitTop(val).map((s) => /\binfinite\b/i.test(s));
+      }
+    }
+    for (let idx = 0; idx < names.length; idx++) {
+      const { name, file, line } = names[idx];
+      const isInfinite = counts.length > 0 ? counts[idx % counts.length] : false;
+      if (isInfinite && blurKeyframes.has(name)) {
+        r.report('continuous-blur-animation', file, line, `@keyframes ${name} animates ${blurKeyframes.get(name)} infinitely on ${trunc(selector, 40)}`);
+      }
+    }
+  }
+}
+
 export function run(ctx: LintContext, r: Reporter): void {
   layoutTransitions(ctx, r);
   const hoverTold = hoverTells(ctx, r);
@@ -465,6 +597,8 @@ export function run(ctx: LintContext, r: Reporter): void {
   scaleZeroEntrance(ctx, r);
   ungatedHoverMotion(ctx, r, hoverTold);
   slowUiDuration(ctx, r);
+  staticWillChange(ctx, r);
+  continuousBlurAnimation(ctx, r);
   focusRingFade(ctx, r);
   tooltipDelay(ctx, r);
   autorotate(ctx, r);

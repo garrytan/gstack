@@ -19,7 +19,6 @@
 import { describe, test, expect } from 'bun:test';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
-import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -47,19 +46,10 @@ function baseEnv(stateFile: string): Record<string, string> {
   return env;
 }
 
-/** Grab a port that is definitely closed (bind, read, release). */
-async function closedPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === 'string') { reject(new Error('bad address')); return; }
-      const port = addr.port;
-      srv.close(() => resolve(port));
-    });
-  });
-}
+// Reserved privileged port (<1024) never handed out by OS bind(0) ephemeral
+// pools. Binding and releasing port 0 races concurrent test workers whose own
+// bind(0) can immediately reuse the released port and absorb our /health probe.
+const UNREACHABLE_LOOPBACK_PORT = 1;
 
 function writeStateFile(stateFile: string, pid: number, port: number): void {
   fs.writeFileSync(stateFile, JSON.stringify({
@@ -191,7 +181,7 @@ describe('tunnel against no daemon (#2254 — never boot one)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-tunnel-stale-'));
     const stateFile = path.join(tmpDir, 'browse.json');
     try {
-      writeStateFile(stateFile, 2147483646, await closedPort());
+      writeStateFile(stateFile, 2147483646, UNREACHABLE_LOOPBACK_PORT);
       const before = fs.readFileSync(stateFile, 'utf-8');
       const result = await runCli(['tunnel', 'agents'], baseEnv(stateFile));
       expect(result.code).toBe(0);
@@ -444,7 +434,7 @@ describe('tunnel against a lying or unreachable daemon (stub harness)', () => {
     try {
       // Alive pid (this test process) is what routes to the fetch-failure
       // branch; a dead pid + dead port would be the exit-0 "no daemon" path.
-      writeStateFile(stateFile, process.pid, await closedPort());
+      writeStateFile(stateFile, process.pid, UNREACHABLE_LOOPBACK_PORT);
       const result = await runCli(['tunnel', 'revoke', 'anyone'], baseEnv(stateFile));
       expect(result.code).toBe(1);
       expect(result.stderr).toContain('Could not reach daemon');

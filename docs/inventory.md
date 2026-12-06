@@ -95,7 +95,7 @@ Load per run: a skill's SKILL.md plus the files it must read on every use (`perI
 
 ## Measure next
 
-Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.5 and GPT-6.1 Sol, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.
+Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.5 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.
 
 | Order | Part | Load per run (tokens) | Plan |
 |---|---|---|---|

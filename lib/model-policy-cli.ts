@@ -1,5 +1,6 @@
 import * as path from 'node:path';
-import { CODEX_EFFORT_LEVELS, MODEL_CATALOG, MODEL_CATALOG_VERSION, MODEL_PROVIDERS, MODEL_TIERS, modelCatalogSha256, type EscalationProvider, type ModelProvider } from './model-catalog';
+import { CODEX_EFFORT_LEVELS, MODEL_CATALOG, MODEL_CATALOG_VERSION, MODEL_PROVIDERS, MODEL_TIERS, modelCatalogSha256, type EscalationProvider, type ModelProvider, type ModelTier } from './model-catalog';
+import { newestModel } from './model-families';
 import {
   CODEX_MODEL_REPAIR,
   codexNativeModel,
@@ -17,6 +18,7 @@ import {
   type ModelPolicyErrorJson,
   type ModelRole,
   type ModelSelection,
+  type TierChoice,
 } from './model-policy';
 import {
   classifyEscalation,
@@ -52,7 +54,7 @@ export const MODELS_HELP = `Usage:
   gstack-models [list] [--json]
   gstack-models resolve --role plan-review --provider anthropic|openai [--json]
   gstack-models resolve --role implementation [--provider anthropic|openai] [--json]
-  gstack-models resolve --role eval-arms [--provider anthropic|openai] [--json]
+  gstack-models resolve --role eval-arms [--provider anthropic|google|openai] [--json]
   gstack-models resolve --role agent [--request <model>] [--json]
   gstack-models resolve --role escalation [--providers <list>] [--json]
   gstack-models classify [options]
@@ -77,9 +79,12 @@ Roles:
                   Environment overrides do not apply. Without --provider both
                   provider recommendations are shown. gstack never switches your
                   session's model.
-  eval-arms       The arms /eval-plan compares: the implementation-tier model of
-                  each provider under the same precedence (plan E1). Pricing per
-                  arm comes from lib/pricing.ts via gstack-eval-plan arms.
+  eval-arms       The arms /eval-plan compares: defaults to the frontier eval
+                  pair (claude-opus-5-5 and gemini-4-neon). Anthropic honors
+                  implementation_tier and model_<tier>_claude; the default
+                  Google arm stays on gemini-4-neon unless model_<tier>_openai
+                  is explicitly pinned or --provider openai is passed.
+                  Pricing per arm comes from lib/pricing.ts via gstack-eval-plan arms.
   agent           The model you want gstack's working agents (lanes, subagents,
                   reviewers) to run on: your preference, not a gstack policy.
                   Precedence: --request (one job, never saved), then agent_model
@@ -152,7 +157,42 @@ export function codexEffortSetting(env: StateRootEnv): { value: string | null; s
   return stored ? pick(stored, 'config') : { value: null, source: 'gate-default', valid: true };
 }
 
-function document(command: 'list' | 'resolve' | null, config: ModelPolicyConfig | null, selections: ModelSelection[], errors: CliError[], env: StateRootEnv = {}) {
+const GOOGLE_EVAL_PRICING_URL = 'https://ai.google.dev/gemini-api/docs/pricing';
+const GOOGLE_EVAL_VERIFIED_AT = '2026-12-06';
+
+type EvalGoogleSelection = {
+  role: 'eval-arms';
+  provider: 'google';
+  tier: ModelTier;
+  tierFrom: TierChoice<ModelTier>;
+  catalog: null;
+  status: 'selected';
+  requestedModel: string;
+  source: { kind: 'eval-default'; verifiedAt: string; sourceUrl: string; label: string };
+};
+type CliSelection = ModelSelection | EvalGoogleSelection;
+
+function googleEvalArmSelection(config: ModelPolicyConfig): EvalGoogleSelection {
+  const model = newestModel('neon');
+  const tier = config.implementationTier.value;
+  return {
+    role: 'eval-arms',
+    provider: 'google',
+    tier,
+    tierFrom: config.implementationTier,
+    catalog: null,
+    status: 'selected',
+    requestedModel: model,
+    source: {
+      kind: 'eval-default',
+      verifiedAt: GOOGLE_EVAL_VERIFIED_AT,
+      sourceUrl: GOOGLE_EVAL_PRICING_URL,
+      label: `R54 frontier eval default (${model}, verified ${GOOGLE_EVAL_VERIFIED_AT})`,
+    },
+  };
+}
+
+function document(command: 'list' | 'resolve' | null, config: ModelPolicyConfig | null, selections: CliSelection[], errors: CliError[], env: StateRootEnv = {}) {
   return {
     schemaVersion: 1,
     command,
@@ -265,10 +305,10 @@ function renderList(config: ModelPolicyConfig, selections: ModelSelection[], env
   return lines.join('\n') + '\n';
 }
 
-function renderEvalArms(config: ModelPolicyConfig, selections: ModelSelection[]): string {
+function renderEvalArms(config: ModelPolicyConfig, selections: CliSelection[]): string {
   const choice = config.implementationTier;
-  const lines = [`eval-arms: tier ${choice.value} (${choice.origin === 'config' ? `${choice.key} in ${choice.path}` : `default; set ${choice.key}`}) - one arm per provider; price them with gstack-eval-plan arms`];
-  for (const s of selections) lines.push(`  ${s.provider}: ${s.requestedModel ?? 'host-controlled'}`);
+  const lines = [`eval-arms: tier ${choice.value} (${choice.origin === 'config' ? `${choice.key} in ${choice.path}` : `default; set ${choice.key}`}) - frontier eval arms; price them with gstack-eval-plan arms`];
+  for (const s of selections) lines.push(`  ${s.provider}: ${s.requestedModel ?? 'host-controlled'}${s.provider === 'google' ? ' (fixed R54 Google frontier arm)' : ''}`);
   lines.push(`(${OFFLINE_NOTE})`);
   return lines.join('\n') + '\n';
 }
@@ -580,7 +620,8 @@ export function modelsMain(args: string[], env: StateRootEnv = process.env, plat
     }
     if (providersArg !== undefined) return usage('--providers applies only to --role escalation', json);
     if (options['--request'] !== undefined) return usage('--request applies only to --role agent', json);
-    if (providerArg !== undefined && !provider) return usage(`unknown provider '${providerArg}': use anthropic or openai`, json);
+    const evalGoogleProvider = role === 'eval-arms' && providerArg === 'google';
+    if (providerArg !== undefined && !provider && !evalGoogleProvider) return usage(role === 'eval-arms' ? `unknown provider '${providerArg}': use anthropic, google or openai` : `unknown provider '${providerArg}': use anthropic or openai`, json);
     if (role === 'plan-review' && !provider) return usage('resolve --role plan-review needs --provider anthropic|openai (the opposing provider for your host)', json);
   }
 
@@ -605,22 +646,40 @@ export function modelsMain(args: string[], env: StateRootEnv = process.env, plat
     }
   };
   const selections: ModelSelection[] = [];
+  const cliSelections: CliSelection[] = [];
   const errors: CliError[] = [];
-  const roles: ModelRole[] = command === 'list' ? ['plan-review', 'implementation'] : [role === 'eval-arms' ? 'implementation' : role as ModelRole];
-  for (const r of roles) {
-    for (const p of provider ? [provider] : MODEL_PROVIDERS) {
-      attempt(r, p, () => r === 'plan-review'
-        ? [resolvePlanReviewModel({ provider: p, env, platform, cwd, config, ...(p === 'openai' ? { nativeModel } : {}) })]
-        : resolveImplementationModels({ provider: p, env, platform, cwd, config }), selections, errors);
+  if (command === 'resolve' && role === 'eval-arms') {
+    if (providerArg === 'google') {
+      cliSelections.push(googleEvalArmSelection(config));
+    } else if (provider) {
+      attempt('implementation', provider, () => resolveImplementationModels({ provider, env, platform, cwd, config }), selections, errors);
+      for (const s of selections) { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
+    } else {
+      attempt('implementation', 'anthropic', () => resolveImplementationModels({ provider: 'anthropic', env, platform, cwd, config }), selections, errors);
+      if (config.overrides.openai[config.implementationTier.value] !== null) {
+        attempt('implementation', 'openai', () => resolveImplementationModels({ provider: 'openai', env, platform, cwd, config }), selections, errors);
+        for (const s of selections) { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
+      } else {
+        for (const s of selections) { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
+        cliSelections.push(googleEvalArmSelection(config));
+      }
     }
+  } else {
+    const roles: ModelRole[] = command === 'list' ? ['plan-review', 'implementation'] : [role as ModelRole];
+    for (const r of roles) {
+      for (const p of provider ? [provider] : MODEL_PROVIDERS) {
+        attempt(r, p, () => r === 'plan-review'
+          ? [resolvePlanReviewModel({ provider: p, env, platform, cwd, config, ...(p === 'openai' ? { nativeModel } : {}) })]
+          : resolveImplementationModels({ provider: p, env, platform, cwd, config }), selections, errors);
+      }
+    }
+    cliSelections.push(...selections);
   }
-  // eval-arms (plan E1): the implementation-tier resolution of each provider, one arm each.
-  if (role === 'eval-arms') for (const s of selections) (s as { role: string }).role = 'eval-arms';
   const code = errors.length ? 1 : 0;
   if (json) {
-    const doc = document(command, config, selections, errors, env);
+    const doc = document(command, config, cliSelections, errors, env);
     return { code, stdout: `${JSON.stringify(command === 'list' ? { ...doc, agent: agentOrError(env, platform) } : doc, null, 2)}\n`, stderr: '' };
   }
-  const stdout = command === 'list' ? renderList(config, selections, env, platform) : role === 'eval-arms' ? renderEvalArms(config, selections) : renderResolve(role as ModelRole, config, selections);
+  const stdout = command === 'list' ? renderList(config, selections, env, platform) : role === 'eval-arms' ? renderEvalArms(config, cliSelections) : renderResolve(role as ModelRole, config, selections);
   return { code, stdout, stderr: errors.map(renderError).join('') };
 }

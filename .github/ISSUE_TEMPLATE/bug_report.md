@@ -1,8 +1,10 @@
 ---
 name: Bug report
-about: A gstack skill, helper or setup step broke or did something unexpected
+about: Report a broken skill, helper, or setup step — minimal repros are the fastest path to a shipped fix
 labels: bug
 ---
+
+<!-- Issues and minimal repros are the highest-leverage contributions — we triage quickly and ship verified fixes internally with attribution. -->
 
 ## What happened
 

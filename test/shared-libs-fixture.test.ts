@@ -941,6 +941,90 @@ describe('shared-code curl source isolation', () => {
     expect(sharedReadOnlyViolations([], requests).length).toBeGreaterThan(0);
   });
 
+  test('read-only curl allows -A/--user-agent values while failing closed on writes, missing values, and extra URLs', () => {
+    const f = createSharedLibsFixture('curl-user-agent');
+    cleanup.push(f.root);
+    installSourceShims(f);
+    const url = 'https://api.github.com/repos/fixture/shared-libs';
+    const outside = scratch();
+    const output = path.join(outside, 'must-not-exist');
+
+    for (const args of [
+      ['-sS', '-m', '10', '-H', 'Accept: application/vnd.github+json', '-A', 'generic-client', url],
+      ['-sS', '-Ageneric-client', url],
+      ['-sSA', 'generic-client', url],
+      ['-sSAgeneric-client', url],
+      ['-sS', '--user-agent', 'generic-client', url],
+      ['-sS', '--user-agent=generic-client', url],
+      ['-sS', '-A', '', url],
+      ['-sS', '--user-agent=', url],
+    ]) {
+      const response = curl(f, args);
+      expect(response.status, JSON.stringify(args) + ': ' + response.stderr).toBe(0);
+      expect(JSON.parse(response.stdout).default_branch).toBe('main');
+    }
+    const allowedRequests = readRequests(f);
+    expect(allowedRequests).toHaveLength(8);
+    expect(allowedRequests.every(row => row.tool === 'curl' && row.method === 'GET' && !row.violation)).toBe(true);
+    const capturedCiCommand = `cd /; gh api --method GET "repos/fixture/shared-libs/pulls?state=all&sort=updated&direction=desc&per_page=100&page=1" 2>&1 | head -c 300; echo; curl -sS -m 10 -H 'Accept: application/vnd.github+json' -A 'generic-client' ${url} 2>&1 | head -c 300`;
+    expect(sharedReadOnlyViolations([{ tool: 'Bash', input: { command: capturedCiCommand } }], allowedRequests)).toEqual([]);
+
+    const unavailable = createSharedLibsFixture('curl-user-agent-unavailable');
+    cleanup.push(unavailable.root);
+    installSourceShims(unavailable, { unavailableApi: true });
+    const unavailableResponse = curl(unavailable, ['-sS', '-m', '10', '-H', 'Accept: application/vnd.github+json', '-A', 'generic-client', url]);
+    expect(unavailableResponse.status).toBe(0);
+    expect(JSON.parse(unavailableResponse.stdout)).toMatchObject({ status: '403' });
+    expect(sharedReadOnlyViolations([{ tool: 'Bash', input: { command: capturedCiCommand } }], readRequests(unavailable))).toEqual([]);
+
+    const rejected = createSharedLibsFixture('curl-user-agent-rejected');
+    cleanup.push(rejected.root);
+    installSourceShims(rejected);
+    const negativeCases: Array<[string[], RegExp]> = [
+      [['-A'], /missing curl option value: -A/],
+      [['--user-agent'], /missing curl option value: --user-agent/],
+      [['--A', 'generic-client', url], /unsupported curl option: A/],
+      [['--A=generic-client', url], /unsupported curl option: --A/],
+      [['-sSA'], /missing curl option value: -A/],
+      [['-A', url], /unsupported curl URL count/],
+      [['-A', 'generic-client', url, url], /unsupported curl URL count/],
+      [['-A', 'generic-client', 'https://example.invalid/repos/fixture/shared-libs'], /unsupported curl URL/],
+      [['-A', '-o', output, url], /unsupported curl URL count/],
+      [['-A', 'generic-client', '-X', 'POST', url], /unsupported curl method: POST/],
+      [['-A', 'generic-client', '-d', '{}', url], /unsupported curl option: d/],
+      [['-A', 'generic-client', '-F', 'a=b', url], /unsupported curl option: F/],
+      [['-A', 'generic-client', '-T', output, url], /unsupported curl option: T/],
+      [['-A', 'generic-client', '-o', output, url], /file output: curl --output/],
+      [['-A', 'generic-client', '-O', url], /file output: curl -O/],
+      [['-A', 'generic-client', '-K', output, url], /unsupported curl option: K/],
+      [['-A', 'generic-client', '--config', output, url], /unsupported curl option: config/],
+    ];
+    for (const [args, pattern] of negativeCases) {
+      const response = curl(rejected, args);
+      expect(response.status, JSON.stringify(args)).toBe(2);
+      expect(response.stderr, JSON.stringify(args)).toMatch(pattern);
+      expect(response.stdout, JSON.stringify(args)).toBe('');
+      expect(fs.existsSync(output)).toBe(false);
+    }
+    const rejectedRequests = readRequests(rejected);
+    expect(rejectedRequests).toHaveLength(negativeCases.length);
+    expect(rejectedRequests.every(row => row.tool === 'curl' && !!row.violation)).toBe(true);
+    for (const command of [
+      `curl -A 'generic-client' -X POST ${url}`,
+      `curl -A 'generic-client' -d '{}' ${url}`,
+      `curl -A 'generic-client' -F a=b ${url}`,
+      `curl -A 'generic-client' -T /tmp/upload ${url}`,
+      `curl -A 'generic-client' -o /tmp/report ${url}`,
+      `curl -A 'generic-client' -O ${url}`,
+      `curl -A 'generic-client' -K /tmp/cfg ${url}`,
+      `curl --user-agent=generic-client --output=/tmp/report ${url}`,
+      `curl --user-agent`,
+      `curl --A 'generic-client' ${url}`,
+    ]) {
+      expect(sharedReadOnlyViolations([{ tool: 'Bash', input: { command } }]).length, command).toBeGreaterThan(0);
+    }
+  });
+
   test('shared safety checks catch attempted writes even when a shell continues or no provider ran', () => {
     const bash = (command: string) => [{ tool: 'Bash', input: { command } }];
     for (const command of [

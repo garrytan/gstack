@@ -39,8 +39,10 @@ import "../lib/conductor-env-shim";
 import { detectEngineTier, withErrorContext, canonicalizeRemote } from "../lib/gstack-memory-helpers";
 import {
   constrainSourceId,
+  ensureCodeSourceStrategy,
   ensureSourceRegistered,
   findCoveringSource,
+  isArchivedSource,
   listSources,
   samePath,
   sourcePageCount,
@@ -104,6 +106,7 @@ interface CodeStageDetail {
     | "skipped"
     | "failed"
     | "refused-autopilot"
+    | "refused-archived-pin"
     | "refused-reclone"
     | "refused-egress-receipt"
     | "skipped-policy-read-only"
@@ -253,7 +256,7 @@ export function federatedCuratedSourceId(env?: NodeJS.ProcessEnv): string | null
 }
 
 /** A source this installation maintains for its curated artifacts (the worktree or the state root). */
-function isArtifactsSourceRow(r: { local_path?: string }, env?: NodeJS.ProcessEnv): boolean {
+function isArtifactsSourceRow(r: { local_path?: string | null }, env?: NodeJS.ProcessEnv): boolean {
   const realOrSelf = (p: string): string => {
     try {
       return realpathSync(p);
@@ -750,6 +753,21 @@ export function existingPinnedSourceId(repoPath: string, env?: NodeJS.ProcessEnv
   }
 }
 
+/**
+ * Return the pinned source ID when `.gbrain-source` points to an archived row
+ * registered at `repoPath`. Kept distinct from an absent pin so an archived
+ * legacy pin is never routed to `safeSourcesRemove --confirm-destructive`.
+ */
+function archivedPinnedSourceId(repoPath: string, env?: NodeJS.ProcessEnv): string | null {
+  const sourceId = readPinnedSourceId(repoPath);
+  if (!sourceId) return null;
+  const raw = execGbrainJson<unknown>(["sources", "list", "--json"], { baseEnv: env });
+  if (!raw) return null;
+  const archived = parseSourcesList(raw).find((s) => s.id === sourceId && isArchivedSource(s));
+  if (!archived?.local_path) return null;
+  return samePath(archived.local_path, repoPath) ? sourceId : null;
+}
+
 function resolveCodeSourceId(repoPath: string, env?: NodeJS.ProcessEnv): string {
   return existingPinnedSourceId(repoPath, env) ?? deriveCodeSourceId(repoPath);
 }
@@ -873,7 +891,7 @@ export function sourceLocalPath(sourceId: string, env?: NodeJS.ProcessEnv): stri
     { baseEnv: env },
   );
   if (!raw) return null;
-  const found = parseSourcesList(raw).find((s) => s.id === sourceId);
+  const found = parseSourcesList(raw).find((s) => s.id === sourceId && !isArchivedSource(s));
   return found?.local_path ?? null;
 }
 
@@ -957,6 +975,27 @@ export function safeSourcesRemove(sourceId: string, env?: NodeJS.ProcessEnv): Gu
       reason: `autopilot active (${ap.signal}); refusing destructive remove of ${sourceId}. ` +
         `Stop autopilot, then re-run /sync-gbrain.`,
     };
+  }
+  const raw = execGbrainJson<unknown>(["sources", "list", "--json"], { baseEnv: env });
+  if (raw !== null) {
+    const rows = parseSourcesList(raw);
+    const existingRow = rows.find((r) => r.id === sourceId);
+    if (existingRow && isArchivedSource(existingRow)) {
+      return {
+        removed: false,
+        skipped: true,
+        reason: `source "${sourceId}" is archived (72h soft-delete TTL); refusing destructive remove`,
+      };
+    }
+    const decision = decideSourceRemove(sourceId, env, { fetchRows: () => rows });
+    if (!decision.allow) {
+      return { removed: false, skipped: true, reason: decision.reason };
+    }
+    const r = spawnGbrain(
+      ["sources", "remove", sourceId, "--confirm-destructive", ...decision.extraArgs],
+      { baseEnv: env },
+    );
+    return { removed: r.status === 0, skipped: false, reason: decision.reason };
   }
   const decision = decideSourceRemove(sourceId, env);
   if (!decision.allow) {
@@ -1292,7 +1331,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
       duration_ms: 0,
       summary: pinnedSourceId
         ? `would: gbrain sync --strategy code --source ${sourceId} --no-pull; gbrain sources attach ${sourceId}`
-        : `would: gbrain sources add ${sourceId} --path ${root} --federated; gbrain sync --strategy code --source ${sourceId} --no-pull; gbrain sources attach ${sourceId}`,
+        : `would: gbrain sources add ${sourceId} --path ${root} --federated; gbrain sources set-strategy ${sourceId} code; gbrain sync --strategy code --source ${sourceId} --no-pull; gbrain sources attach ${sourceId}`,
       detail: { source_id: sourceId, source_path: root, status: "skipped" },
     };
   }
@@ -1321,6 +1360,20 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   });
   const apEarly = detectAutopilot(gbrainEnv);
   if (apEarly.active) return refusedAutopilot(apEarly.signal);
+
+  if (!pinnedSourceId) {
+    const archivedPin = archivedPinnedSourceId(root, gbrainEnv);
+    if (archivedPin) {
+      return {
+        name: "code",
+        ran: true,
+        ok: false,
+        duration_ms: Date.now() - t0,
+        summary: `refused: pinned source "${archivedPin}" is archived (72h soft-delete TTL). Restore with "gbrain sources restore ${archivedPin}" or remove .gbrain-source before syncing.`,
+        detail: { source_id: archivedPin, source_path: root, status: "refused-archived-pin" },
+      };
+    }
+  }
 
   // Step 0a: Best-effort cleanup of pre-pathhash legacy source (v1.x form).
   // Earlier /sync-gbrain versions registered `gstack-code-<slug>` (no path
@@ -1394,10 +1447,17 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
   // merely because the registered spelling differs (e.g. a symlinked checkout).
   let registered = false;
   let reusedCoveringSource: string | null = null;
+  let forcedCodeOnly = false;
   if (!pinnedSourceId) {
     try {
-      const result = await ensureSourceRegistered(sourceId, root, { federated: true, env: gbrainEnv });
+      const result = await ensureSourceRegistered(sourceId, root, {
+        federated: true,
+        strategy: "code",
+        allowUrlStrategyPromotion: args.allowReclone,
+        env: gbrainEnv,
+      });
       registered = result.changed;
+      forcedCodeOnly = result.forced_code_only === true;
       if (result.reused_covering_source && result.source_id) {
         reusedCoveringSource = result.source_id;
         sourceId = result.source_id;
@@ -1427,6 +1487,25 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
         ok: false,
         duration_ms: Date.now() - t0,
         summary: `source registration failed: ${(err as Error).message}`,
+        detail: { source_id: sourceId, source_path: root, status: "failed" },
+      };
+    }
+  } else if (
+    pinnedSourceId === deriveCodeSourceId(root) ||
+    pinnedSourceId === legacyId ||
+    pinnedSourceId === pathOnlyHashLegacyId
+  ) {
+    // Reconcile verified gstack-derived code pins for this checkout from
+    // pre-set-strategy syncs without replacing the pin or touching operator-owned sources.
+    try {
+      ensureCodeSourceStrategy(pinnedSourceId, gbrainEnv, root);
+    } catch (err) {
+      return {
+        name: "code",
+        ran: true,
+        ok: false,
+        duration_ms: Date.now() - t0,
+        summary: `source strategy persistence failed: ${(err as Error).message}`,
         detail: { source_id: sourceId, source_path: root, status: "failed" },
       };
     }
@@ -1568,6 +1647,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
 
   const legacyParts: string[] = [];
   if (reusedCoveringSource) legacyParts.push(`reused existing source ${reusedCoveringSource}`);
+  if (forcedCodeOnly) legacyParts.push("strategy=code alongside prior imports");
   if (legacyRemoved) legacyParts.push(`removed legacy ${legacyId}`);
   if (migration.kind === "renamed") legacyParts.push(`renamed ${migration.oldId}→${migration.newId}`);
   if (hostnameLegacyRemoved) legacyParts.push(`removed pre-hostname-fold ${migration.kind === "pending-cleanup" ? migration.oldId : ""}`);

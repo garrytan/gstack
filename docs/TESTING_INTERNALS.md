@@ -2239,7 +2239,7 @@ under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
 `frozen:` date before 2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
 `stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
 line gets the full checks. Frozen plans also keep the
-models they named; new plans name `gpt-6.2-sol`.
+models they named; new plans pair `claude-opus-5-5` with `gemini-4-neon`.
 
 ## Frontier models under test
 
@@ -2249,7 +2249,7 @@ models like Opus and 6.1 Sol... just transfer from Haiku to Sonnet, who gives a
 shit about that, man?"
 
 **Models under test are frontier models.** Today that's `claude-opus-5-5` and
-`gpt-6.2-sol` (a plan frozen on `gpt-6.1-sol` keeps it), plus at most one low-cost primary the preregistration names. Haiku
+`gemini-4-neon` (a plan frozen on `gpt-6.2-sol` or `gpt-6.1-sol` keeps it), plus at most one low-cost primary the preregistration names. Haiku
 and Sonnet are not models under test. They aren't stand-ins for a frontier model,
 and an eval has no tier-transfer arms (Haiku against Sonnet, say) unless its
 preregistration says it is asking about that tier.
@@ -2291,7 +2291,7 @@ roles a plan chooses, so this check doesn't read them.
 is Haiku or Sonnet. When every arm is one, the dry run fails unless
 `--tier-question "<what the preregistration asks about that tier>"` is passed.
 When only some arms are, it warns. Either way it prints the whole plan's price
-on `claude-opus-5-5` and `gpt-6.2-sol`. The dry run doesn't enforce that number:
+on `claude-opus-5-5` and `gemini-4-neon`. The dry run doesn't enforce that number:
 compare it with the brief cap before any arm is swapped. `pilot start` refuses a
 pilot whose every arm is Haiku or Sonnet unless its dry run recorded a tier
 question.
@@ -2326,7 +2326,7 @@ people's, at the same count and kappa bar. `## Scoring` then says:
 - `labels-by: google/gemini-4-neon`: the labeller, as `<provider>/<model>`,
   from a family neither the judge nor any arm shares. Gemini 4 Neon is the
   labeller unless Gemini is the judge or an arm (then another third family,
-  such as `x-ai/grok-4.7`), or a `labeller-fallback:` line names the run
+  such as `xai/grok-4.7`, `deepseek/deepseek-v4-pro`, or `meta/muse-spark-1.3`, or a blind 3+-family panel), or a `labeller-fallback:` line names the run
   where Neon missed its anchor pass line.
 - `label-kind: code`: the judge grades code. Labels for anything else,
   quality and taste calls included (R124), stay with people, construction

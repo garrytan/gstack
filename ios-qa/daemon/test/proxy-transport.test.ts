@@ -1,4 +1,5 @@
 import { describe, expect, test, spyOn, mock } from 'bun:test';
+import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import * as http from 'http';
 import type { ClientRequest, IncomingMessage } from 'http';
@@ -11,6 +12,8 @@ import { startDaemon, type RunningDaemon } from '../src/index';
 
 const ATTEMPT_MS = 100;
 const SCHEDULING_TOLERANCE_MS = 1_000;
+// Reserved privileged port (<1024) never handed out by OS bind(0) ephemeral pools.
+const UNREACHABLE_LOOPBACK_PORT = 1;
 
 async function within<T>(promise: Promise<T>, ms = SCHEDULING_TOLERANCE_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
@@ -24,7 +27,10 @@ async function within<T>(promise: Promise<T>, ms = SCHEDULING_TOLERANCE_MS): Pro
   }
 }
 
-async function startUpstream(handle: (socket: Socket, request: string) => void) {
+async function startUpstream(
+  handle: (socket: Socket, request: string) => void,
+  opts: { authToken?: string } = {},
+) {
   const sockets = new Set<Socket>();
   const requests: string[] = [];
   const server = createServer((socket) => {
@@ -39,6 +45,18 @@ async function startUpstream(handle: (socket: Socket, request: string) => void) 
       const length = Number(received.slice(0, headerEnd).match(/^content-length: (\d+)/im)?.[1] ?? 0);
       if (Buffer.byteLength(received.slice(headerEnd + 4)) < length) return;
       socket.off('data', onData);
+      if (opts.authToken) {
+        const authLine = received
+          .slice(0, headerEnd)
+          .split('\r\n')
+          .slice(1)
+          .find(line => /^authorization:/i.test(line));
+        const token = authLine?.replace(/^authorization:\s*/i, '').match(/^bearer\s+(.+)$/i)?.[1]?.trim();
+        if (token !== opts.authToken) {
+          reply(socket, '403 Forbidden', '{"error":"foreign_probe"}');
+          return;
+        }
+      }
       requests.push(received);
       handle(socket, received);
     };
@@ -78,8 +96,8 @@ function partial(socket: Socket) {
   socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n');
 }
 
-function tunnel(port: number): DeviceTunnel {
-  return { udid: 'fixture', ipv6Addr: '127.0.0.1', port, bootTokenRotated: 'fixture-rotated' };
+function tunnel(port: number, bootTokenRotated = 'fixture-rotated'): DeviceTunnel {
+  return { udid: 'fixture', ipv6Addr: '127.0.0.1', port, bootTokenRotated };
 }
 
 function attempt(port: number, timeoutMs: number | undefined = ATTEMPT_MS, overrides: Partial<Parameters<typeof proxyToDevice>[0]> = {}) {
@@ -180,9 +198,7 @@ describe('proxy transport deadline', () => {
   }
 
   test('connection refusal retains the device_disconnected response', async () => {
-    const upstream = await startUpstream(socket => reply(socket));
-    await upstream.close();
-    const result = await within(attempt(upstream.port));
+    const result = await within(attempt(UNREACHABLE_LOOPBACK_PORT));
     expect(result.status).toBe(503);
     expect(JSON.parse(result.body.toString())).toEqual({ error: 'device_disconnected' });
   });
@@ -327,14 +343,15 @@ describe('daemon transport recovery', () => {
       for (const method of ['GET', 'POST'] as const) {
         test(`${listener} ${method} after ${failure} preserves refresh and replay policy`, async () => {
           const root = mkdtempSync(join(tmpdir(), 'ios-proxy-recovery-'));
+          const bootToken = `fixture-rotated-${randomUUID()}`;
           const failing = await startUpstream((socket) => {
             if (failure === 'unauthorized') reply(socket, '401 Unauthorized', '{"error":"unauthorized"}');
             else {
               partial(socket);
               if (failure === 'abort') socket.end();
             }
-          });
-          const healthy = await startUpstream(socket => reply(socket));
+          }, { authToken: bootToken });
+          const healthy = await startUpstream(socket => reply(socket), { authToken: bootToken });
           let daemon: RunningDaemon | undefined;
           let bootstraps = 0;
           try {
@@ -347,7 +364,7 @@ describe('daemon transport recovery', () => {
               allowlistPath: join(root, 'allowlist.json'),
               probeImpl: async () => ({ ok: true }),
               proxyTimeoutMs: ATTEMPT_MS,
-              tunnelProvider: async () => tunnel(++bootstraps === 1 ? failing.port : healthy.port),
+              tunnelProvider: async () => tunnel(++bootstraps === 1 ? failing.port : healthy.port, bootToken),
             });
             if ('error' in started) throw new Error(started.error);
             daemon = started;
@@ -390,8 +407,9 @@ describe('daemon transport recovery', () => {
   for (const method of ['HEAD', 'OPTIONS']) {
     test(`${method} remains replayable after a timed-out attempt`, async () => {
       const root = mkdtempSync(join(tmpdir(), 'ios-proxy-readonly-'));
-      const failing = await startUpstream(() => {});
-      const healthy = await startUpstream(socket => reply(socket, '200 OK', method === 'HEAD' ? '' : '{"ok":true}'));
+      const bootToken = `fixture-rotated-${randomUUID()}`;
+      const failing = await startUpstream(() => {}, { authToken: bootToken });
+      const healthy = await startUpstream(socket => reply(socket, '200 OK', method === 'HEAD' ? '' : '{"ok":true}'), { authToken: bootToken });
       let daemon: RunningDaemon | undefined;
       let bootstraps = 0;
       try {
@@ -400,7 +418,7 @@ describe('daemon transport recovery', () => {
           tailnetEnabled: false,
           pidfilePath: join(root, 'daemon.pid'),
           proxyTimeoutMs: ATTEMPT_MS,
-          tunnelProvider: async () => tunnel(++bootstraps === 1 ? failing.port : healthy.port),
+          tunnelProvider: async () => tunnel(++bootstraps === 1 ? failing.port : healthy.port, bootToken),
         });
         if ('error' in started) throw new Error(started.error);
         daemon = started;
@@ -428,7 +446,8 @@ describe('daemon transport recovery', () => {
   for (const method of ['GET', 'POST']) {
     test(`${method} preserves the failure when rebootstrap finds no device`, async () => {
       const root = mkdtempSync(join(tmpdir(), 'ios-proxy-no-device-'));
-      const failing = await startUpstream(socket => partial(socket));
+      const bootToken = `fixture-rotated-${randomUUID()}`;
+      const failing = await startUpstream(socket => partial(socket), { authToken: bootToken });
       let daemon: RunningDaemon | undefined;
       let bootstraps = 0;
       try {
@@ -437,7 +456,7 @@ describe('daemon transport recovery', () => {
           tailnetEnabled: false,
           pidfilePath: join(root, 'daemon.pid'),
           proxyTimeoutMs: ATTEMPT_MS,
-          tunnelProvider: async () => ++bootstraps === 1 ? tunnel(failing.port) : null,
+          tunnelProvider: async () => ++bootstraps === 1 ? tunnel(failing.port, bootToken) : null,
         });
         if ('error' in started) throw new Error(started.error);
         daemon = started;
@@ -462,8 +481,9 @@ describe('daemon transport recovery', () => {
 
   test('a timed-out replacement gets only one retry and is not cached for the next request', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ios-proxy-retry-'));
-    const failing = await startUpstream(socket => partial(socket));
-    const healthy = await startUpstream(socket => reply(socket));
+    const bootToken = `fixture-rotated-${randomUUID()}`;
+    const failing = await startUpstream(socket => partial(socket), { authToken: bootToken });
+    const healthy = await startUpstream(socket => reply(socket), { authToken: bootToken });
     let daemon: RunningDaemon | undefined;
     let bootstraps = 0;
     try {
@@ -472,7 +492,7 @@ describe('daemon transport recovery', () => {
         tailnetEnabled: false,
         pidfilePath: join(root, 'daemon.pid'),
         proxyTimeoutMs: ATTEMPT_MS,
-        tunnelProvider: async () => tunnel(++bootstraps <= 2 ? failing.port : healthy.port),
+        tunnelProvider: async () => tunnel(++bootstraps <= 2 ? failing.port : healthy.port, bootToken),
       });
       if ('error' in started) throw new Error(started.error);
       daemon = started;
@@ -488,6 +508,61 @@ describe('daemon transport recovery', () => {
       expect(await next.json()).toEqual({ ok: true });
       expect(bootstraps).toBe(3);
       expect(healthy.requests).toHaveLength(1);
+      await healthy.idle();
+    } finally {
+      await within(daemon?.close() ?? Promise.resolve());
+      await failing.close();
+      await healthy.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('stray unauthenticated loopback probes do not pollute healthy upstream request counts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ios-proxy-probe-isolation-'));
+    const bootToken = `fixture-rotated-${randomUUID()}`;
+    const failing = await startUpstream(socket => partial(socket), { authToken: bootToken });
+    const healthy = await startUpstream(socket => reply(socket), { authToken: bootToken });
+    let daemon: RunningDaemon | undefined;
+    let bootstraps = 0;
+    try {
+      const started = await startDaemon({
+        loopbackPort: 0,
+        tailnetEnabled: false,
+        pidfilePath: join(root, 'daemon.pid'),
+        proxyTimeoutMs: ATTEMPT_MS,
+        tunnelProvider: async () => tunnel(++bootstraps === 1 ? failing.port : healthy.port, bootToken),
+      });
+      if ('error' in started) throw new Error(started.error);
+      daemon = started;
+      const strayProbe = await fetch(`http://127.0.0.1:${healthy.port}/health`, {
+        headers: { connection: 'close' },
+        signal: AbortSignal.timeout(SCHEDULING_TOLERANCE_MS),
+      });
+      expect(strayProbe.status).toBe(403);
+      await strayProbe.text();
+
+      const first = await fetch(`http://127.0.0.1:${daemon.loopbackPort}/tap`, {
+        method: 'POST',
+        headers: { connection: 'close' },
+        body: '{"x":1}',
+        signal: AbortSignal.timeout(SCHEDULING_TOLERANCE_MS),
+      });
+      expect(first.status).toBe(504);
+      expect(await first.json()).toEqual({ error: 'upstream_timeout' });
+      expect(bootstraps).toBe(2);
+      expect(failing.requests).toHaveLength(1);
+      expect(healthy.requests).toHaveLength(0);
+
+      const next = await fetch(`http://127.0.0.1:${daemon.loopbackPort}/tap`, {
+        method: 'POST',
+        headers: { connection: 'close' },
+        body: '{"x":2}',
+        signal: AbortSignal.timeout(SCHEDULING_TOLERANCE_MS),
+      });
+      expect(next.status).toBe(200);
+      expect(await next.json()).toEqual({ ok: true });
+      expect(healthy.requests).toHaveLength(1);
+      await failing.idle();
       await healthy.idle();
     } finally {
       await within(daemon?.close() ?? Promise.resolve());

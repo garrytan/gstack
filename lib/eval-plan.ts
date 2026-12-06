@@ -16,7 +16,7 @@ import * as path from 'node:path';
 import { FRONTIER_MODELS } from './model-families';
 import { modelsMain } from './model-policy-cli';
 import { isConfigUnavailable, loadConfigFromBase } from './pregate/config';
-import { EXCLUDED_BILLING_CATEGORIES, estimateCostUsd, hasPricing, PRICING, pricingRow } from './pricing';
+import { EXCLUDED_BILLING_CATEGORIES, estimateCostUsd, hasPricing, isDisallowedEvalArm, PRICING, pricingRow } from './pricing';
 import type { ResultCodeName } from './result-codes';
 import type { ModelRulesCheck } from './eval-models';
 import { readLedger, release, reserve, settle, SpendCapExceeded, summarize, type SpendLedger, type SpendSummary } from './spend-ledger';
@@ -49,7 +49,7 @@ export function preregTemplate(title = 'Eval preregistration'): string {
 <!-- One \`if <result>: <what we do>\` line per way the run can come out (a pass, a miss, no difference), at least two, written before anything is spent. If every result leads to the same action, the eval changes nothing: do not run it. -->
 
 ## Arms
-<!-- One line per arm: the arm identity first (\`<model>\` or \`<model>#<loadout>\`, the model in lib/pricing.ts, e.g. \`claude-opus-5-5#no-gstack\`), settings, and the per-item cost from \`gstack-eval-plan arms\`. Models under test are frontier models (today \`claude-opus-5-5\`, \`gpt-6.2-sol\`) plus at most one named low-cost primary; a Haiku or Sonnet arm only with a stated tier question. No gpt-4o and no model lib/pricing.ts marks \`superseded_by\` (R116). -->
+<!-- One line per arm: the arm identity first (\`<model>\` or \`<model>#<loadout>\`, the model in lib/pricing.ts, e.g. \`claude-opus-5-5#no-gstack\`), settings, and the per-item cost from \`gstack-eval-plan arms\`. Models under test are frontier models (today \`claude-opus-5-5\`, \`gemini-4-neon\`) plus at most one named low-cost primary; a Haiku or Sonnet arm only with a stated tier question. No gpt-4o and no model lib/pricing.ts marks \`superseded_by\` (R116). -->
 
 ## Comparison
 <!-- \`stack: loaded\` when any arm loads gstack or another skill stack (review variants, preamble loadouts, skill diets, a model panel under a stack); otherwise \`stack: none\` and a \`why:\` line. -->
@@ -58,7 +58,7 @@ export function preregTemplate(title = 'Eval preregistration'): string {
 <!-- Required with \`stack: loaded\`: \`arms:\` one \`<model>#no-gstack\` Arms line per model; \`inputs:\` the same rows and fixture; \`prompt:\` the task only (no SKILL.md, preamble, hooks or installed skills); \`panel:\` the same E2E kind, trials and judge; \`report:\` its row beside the variants; \`masking:\` how the run agent is kept from gstack (an empty directory bind-mounted over ~/.capy/drive/user-garry-tan and ~/.capy/drive/org-gstack-gbrain before it starts, or a container that sees no Capy drive); \`install:\` no gstack at ~/.local/share/gstack or ~/.claude/skills; \`audit:\` the per-arm drive-read audit (an arm that read a gstack skill file is contaminated and gets zero credit). -->
 
 ## Scoring
-<!-- \`judge: none\` when a rule scores every metric; otherwise \`judge: <model>\` from another model family than every arm, \`labels: <n>\` hand-labelled outputs it is checked against (at least 100, or 40 for a plan frozen before 2026-11-22; never held-out rows) and \`agreement: <kappa bar>\` (at least 0.6), \`per-arm: yes\` (agreement read on each arm's outputs, not pooled) and \`effort: <the reasoning effort set in the judge's start>\`; GPT-6 Astra or GPT-6.2 Astra judges Claude arms, Claude Opus 5.5 judges GPT arms. \`labels-by:\` is people when absent (or \`construction\`, \`rule\`); only a judge that grades code may name a third-family model there (R126: \`labels-by: google/gemini-4-neon\`, \`label-kind: code\`, \`blind: yes\`, \`anchors: <n frozen known-answer anchors>\`, \`anchor-pass: <k right before its labels count>\`, \`anchors-digest: <gstack-eval-plan anchors --hash of the frozen anchors>\`), and the results then say "judge checked against <model>, a third model, not against people"; or a blind panel spanning three or more provider families besides the judge's, each family one vote (\`labels-by: panel google/gemini-4-neon, google/gemini-4-carbon, anthropic/claude-opus-5-5, xai/grok-4.7\` — seat a fourth independent provider family such as \`xai/grok-4.7\`, \`deepseek/deepseek-v4-pro\`, or \`meta/muse-spark-1.3\` at weight 1.0 whenever excluding the judge's family leaves fewer than three families; label rows carry \`"votes"\`, at most 15% can't tell), whose results say "judge checked against a model panel (<models>), one vote per provider family, not against people". With two or more arms: \`paired: yes\`, \`interval: 95%\` and \`mdd: <the smallest difference this run can detect>\`. -->
+<!-- \`judge: none\` when a rule scores every metric; otherwise \`judge: <model>\` from another model family than every arm, \`labels: <n>\` hand-labelled outputs it is checked against (at least 100, or 40 for a plan frozen before 2026-11-22; never held-out rows) and \`agreement: <kappa bar>\` (at least 0.6), \`per-arm: yes\` (agreement read on each arm's outputs, not pooled) and \`effort: <the reasoning effort set in the judge's start>\`; GPT-6.2 Astra judges Claude and Gemini arms (Claude Opus 5.5 also judges Gemini-only or GPT arms). \`labels-by:\` is people when absent (or \`construction\`, \`rule\`); only a judge that grades code may name a third-family model there (R126: \`labels-by: google/gemini-4-neon\` when Google is neither an arm nor the judge, else another third family such as \`xai/grok-4.7\`, \`deepseek/deepseek-v4-pro\`, or \`meta/muse-spark-1.3\`, \`label-kind: code\`, \`blind: yes\`, \`anchors: <n frozen known-answer anchors>\`, \`anchor-pass: <k right before its labels count>\`, \`anchors-digest: <gstack-eval-plan anchors --hash of the frozen anchors>\`), and the results then say "judge checked against <model>, a third model, not against people"; or a blind panel spanning three or more provider families besides the judge's, each family one vote (\`labels-by: panel google/gemini-4-neon, google/gemini-4-carbon, anthropic/claude-opus-5-5, xai/grok-4.7\` — seat a fourth independent provider family such as \`xai/grok-4.7\`, \`deepseek/deepseek-v4-pro\`, or \`meta/muse-spark-1.3\` at weight 1.0 whenever excluding the judge's family leaves fewer than three families; label rows carry \`"votes"\`, at most 15% can't tell), whose results say "judge checked against a model panel (<models>), one vote per provider family, not against people". With two or more arms: \`paired: yes\`, \`interval: 95%\` and \`mdd: <the smallest difference this run can detect>\`. -->
 
 ## Models
 <!-- Optional: every other model the run starts, as \`reader: <model>\` and \`simulator: <model>\` lines. R116 refuses gpt-4o, any model lib/pricing.ts marks \`superseded_by\` and an unpriced older generation of a priced family in every role, arms and the judge included, and names the replacement. \`vendor-default: <model> <system>\` keeps a competitor system's built-in model when that system (an arm) is tested as its vendor ships it; the check records it and the results must name it. -->
@@ -287,9 +287,8 @@ function priceArm(model: string, source: string, provider: string | null, tokens
 export function armsFromPolicyDoc(file: string): string[] {
   const text = fs.readFileSync(file, 'utf8');
   const found = new Set<string>();
-  for (const model of Object.keys(PRICING)) {
-    const re = new RegExp(`(^|[^A-Za-z0-9._-])${model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9._-])`, 'm');
-    if (re.test(text)) found.add(model);
+  for (const [model, row] of Object.entries(PRICING)) {
+    if (row.eval_arm !== false && new RegExp(`(^|[^A-Za-z0-9._-])${model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9._-])`, 'm').test(text)) found.add(model);
   }
   return [...found];
 }
@@ -297,25 +296,18 @@ export function armsFromPolicyDoc(file: string): string[] {
 export interface ArmsOptions { cwd: string; explicit?: string[]; policyDoc?: string; tokens?: TokenEstimate; env?: NodeJS.ProcessEnv; modelsCli?: (args: string[]) => { code: number; stdout: string } }
 
 /** `gstack-models resolve --role eval-arms --json`, else the repo policy doc, else `--arms`. Every arm carries its source. */
+const checkArmAdmission = (arms: Arm[]): ArmsResult['errors'] => arms.flatMap<ArmsResult['errors'][number]>(a => !a.priced ? [{ code: 'EVAL_PRICE_MISSING', message: `${a.model} has no row in lib/pricing.ts` }] : isDisallowedEvalArm(armModel(a.model)) ? [{ code: 'EVAL_MODEL_DENIED', message: `${a.model} is read-only audit/calibration-only (eval_arm: false in lib/pricing.ts)` }] : []);
 export function resolveArms(o: ArmsOptions): ArmsResult {
   const tokens = o.tokens ?? DEFAULT_TOKENS;
   const errors: ArmsResult['errors'] = [];
-  if (o.explicit?.length) {
-    const arms = o.explicit.map(m => priceArm(m, 'flag:--arms', null, tokens));
-    for (const a of arms) if (!a.priced) errors.push({ code: 'EVAL_PRICE_MISSING', message: `${a.model} has no row in lib/pricing.ts` });
-    return { arms, source: 'flag:--arms', errors };
-  }
+  if (o.explicit?.length) { const arms = o.explicit.map(m => priceArm(m, 'flag:--arms', null, tokens)); return { arms, source: 'flag:--arms', errors: checkArmAdmission(arms) }; }
   const cli = o.modelsCli ?? ((args: string[]) => modelsMain(args, o.env ?? process.env, process.platform, o.cwd));
   const r = cli(['resolve', '--role', 'eval-arms', '--json']);
   if (r.code === 0) {
     try {
       const doc = JSON.parse(r.stdout) as { selections?: Array<{ provider?: string; requestedModel?: string | null; status?: string; tier?: string }> };
       const selected = (doc.selections ?? []).filter(s => s.status === 'selected' && s.requestedModel);
-      if (selected.length) {
-        const arms = selected.map(s => priceArm(s.requestedModel!, `policy:eval-arms/${s.tier ?? 'tier'}`, s.provider ?? null, tokens));
-        for (const a of arms) if (!a.priced) errors.push({ code: 'EVAL_PRICE_MISSING', message: `${a.model} has no row in lib/pricing.ts` });
-        return { arms, source: 'policy:eval-arms', errors };
-      }
+      if (selected.length) { const arms = selected.map(s => priceArm(s.requestedModel!, `policy:eval-arms/${s.tier ?? 'tier'}`, s.provider ?? null, tokens)); return { arms, source: 'policy:eval-arms', errors: checkArmAdmission(arms) }; }
     } catch { /* fall through to the policy document */ }
   }
   const doc = o.policyDoc ?? POLICY_DOCS.map(p => path.join(o.cwd, p)).find(p => fs.existsSync(p));
@@ -343,7 +335,7 @@ export interface DryRunResult {
   schema_version: 1; input: string; rows: number; bad_rows: DryRunRow[]; est_input_tokens: number; est_output_tokens: number;
   arms: string[];
   checks: {
-    price_table: { ok: boolean; missing: string[] }; output_budget: { ok: boolean; budget: number; floor: number }; retry_prompt: { ok: boolean; text: string | null };
+    price_table: { ok: boolean; missing: string[] }; eval_arms: { ok: boolean; disallowed: string[] }; output_budget: { ok: boolean; budget: number; floor: number }; retry_prompt: { ok: boolean; text: string | null };
     /** Present with `cap`: one call per arm (the largest row's input plus the output budget), priced, fits under the cap. */
     reservation_fits_cap?: { ok: boolean; cap: number; max_input_tokens: number; per_arm: Record<string, number | null> };
     /** Present when the caller linted the arms against .gstack/eval-models.json (lib/eval-models.ts). */
@@ -384,11 +376,11 @@ export function dryRun(o: DryRunOptions): DryRunResult {
   });
   const retryText = o.retryPrompt && fs.existsSync(o.retryPrompt) ? fs.readFileSync(o.retryPrompt, 'utf8').trim() : null;
   const missingPrice = o.arms.filter(a => !hasPricing(armModel(a)));
-  const perItem: Record<string, number | null> = {};
+  const disallowedArms = o.arms.filter(a => isDisallowedEvalArm(armModel(a)));
   const avgIn = rows ? Math.ceil(inputTokens / rows) : 0;
-  for (const a of o.arms) perItem[a] = hasPricing(armModel(a)) ? estimateCostUsd({ input: avgIn, output: budget }, armModel(a)) : null;
+  const perItem: Record<string, number | null> = Object.fromEntries(o.arms.map(a => [a, hasPricing(armModel(a)) ? estimateCostUsd({ input: avgIn, output: budget }, armModel(a)) : null]));
   const checks = {
-    price_table: { ok: missingPrice.length === 0 && o.arms.length > 0, missing: missingPrice },
+    price_table: { ok: missingPrice.length === 0 && o.arms.length > 0, missing: missingPrice }, eval_arms: { ok: disallowedArms.length === 0, disallowed: disallowedArms },
     output_budget: { ok: budget >= REASONING_OUTPUT_FLOOR, budget, floor: REASONING_OUTPUT_FLOOR },
     retry_prompt: { ok: !!retryText, text: retryText },
   } as DryRunResult['checks'];
@@ -404,7 +396,7 @@ export function dryRun(o: DryRunOptions): DryRunResult {
   checks.generation = checkModelGenerations({ arms: o.arms, models: o.prereg?.models, frozen: o.prereg?.frozen });
   return {
     schema_version: 1, input: o.input, rows, bad_rows: bad, est_input_tokens: inputTokens, est_output_tokens: rows * budget, arms: o.arms, checks, per_item_usd: perItem, ...(o.prereg ? { prereg: o.prereg } : {}),
-    excluded_billing: EXCLUDED_BILLING_CATEGORIES, pass: rows > 0 && bad.length === 0 && checks.price_table.ok && checks.output_budget.ok && checks.retry_prompt.ok && (checks.reservation_fits_cap?.ok ?? true) && (checks.model_rules?.ok ?? true) && checks.frontier.ok && checks.generation.ok, stub: 'stub-model (no network, $0)',
+    excluded_billing: EXCLUDED_BILLING_CATEGORIES, pass: rows > 0 && bad.length === 0 && checks.price_table.ok && checks.eval_arms.ok && checks.output_budget.ok && checks.retry_prompt.ok && (checks.reservation_fits_cap?.ok ?? true) && (checks.model_rules?.ok ?? true) && checks.frontier.ok && checks.generation.ok, stub: 'stub-model (no network, $0)',
   };
 }
 
@@ -413,6 +405,7 @@ export function renderDryRun(r: DryRunResult): string {
     `DRY_RUN: ${r.stub} input=${r.input} rows=${r.rows} bad_rows=${r.bad_rows.length} est_input_tokens=${r.est_input_tokens} est_output_tokens=${r.est_output_tokens}`,
     ...r.bad_rows.slice(0, 20).map(b => `DRY_RUN_ROW: line ${b.line} missing=${b.missing.join(',')}`),
     `CHECK: price-table ${r.checks.price_table.ok ? 'ok' : `missing ${r.checks.price_table.missing.join(',') || '(no arms)'}`}`,
+    ...(r.checks.eval_arms?.disallowed.length ? [`CHECK: eval-arms refused ${r.checks.eval_arms.disallowed.join(',')} (read-only audit/calibration-only, eval_arm: false in lib/pricing.ts)`] : []),
     `CHECK: output-budget ${r.checks.output_budget.ok ? 'ok' : 'too small'} (${r.checks.output_budget.budget} tokens; reasoning floor ${r.checks.output_budget.floor})`,
     `CHECK: retry-prompt ${r.checks.retry_prompt.ok ? `ok — ${JSON.stringify(r.checks.retry_prompt.text)}` : 'missing (pass --retry-prompt <file> with the exact text the run will send)'}`,
     ...(r.checks.reservation_fits_cap ? [renderReservationCheck(r.checks.reservation_fits_cap, r.checks.output_budget.budget)] : []),
@@ -453,6 +446,7 @@ export function startPilot(o: PilotStartOptions): { record: PilotRecord; error?:
   const dry = JSON.parse(fs.readFileSync(o.dryRun, 'utf8')) as DryRunResult;
   if (!dry.pass) return { record: null as unknown as PilotRecord, error: { code: 'EVAL_DRY_RUN_FAILED', message: `${o.dryRun} did not pass; the pilot never starts on a failed dry run` } };
   if (o.arms.length && o.arms.every(a => isSmallTierModel(armModel(a))) && !dry.checks.frontier?.tier_question) return { record: null as unknown as PilotRecord, error: { code: 'EVAL_DRY_RUN_FAILED', message: `every pilot arm is Haiku or Sonnet and ${o.dryRun} records no --tier-question (R54, docs/TESTING_INTERNALS.md#frontier-models-under-test)` } };
+  const disallowed = o.arms.filter(a => isDisallowedEvalArm(armModel(a))); if (disallowed.length) return { record: null as unknown as PilotRecord, error: { code: 'EVAL_MODEL_DENIED', message: `${disallowed.join(', ')} is read-only audit/calibration-only (eval_arm: false in lib/pricing.ts)` } };
   const stale = checkModelGenerations({ arms: o.arms, models: dry.prereg?.models, frozen: o.arms.every(a => dry.arms.includes(a)) ? dry.prereg?.frozen : null }).refused; if (stale.length) return { record: null as unknown as PilotRecord, error: { code: 'EVAL_MODEL_OLD_GENERATION', message: stale.map(a => `${a.model} is an older generation; use ${a.replacement} (R116)`).join('; ') } };
   const tokens = o.tokens ?? { input: dry.rows ? Math.ceil(dry.est_input_tokens / dry.rows) : DEFAULT_TOKENS.input, output: dry.checks.output_budget.budget };
   const seat = o.seatMetered ?? [];
