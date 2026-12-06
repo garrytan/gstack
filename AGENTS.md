@@ -42,6 +42,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/design-shotgun` | build + review |
 | `/design-html` | build + review |
 | `/design-motion` | build + review |
+| `/design-taste` | build + review |
 | `/devex-review` | build + review |
 | `/qa` | build + review |
 | `/qa-only` | build + review |

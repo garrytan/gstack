@@ -109,6 +109,13 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: design-shotgun: untested (never measured)"
     },
+    "design-taste": {
+      "status": "untested",
+      "plan": "docs/evals/design-taste-prereg.md",
+      "reason": "new opt-in design pack skill for extracting measured visual taste into an interactive specimen canvas and checking palette, font, spacing, and border-radius fidelity via bin/gstack-design-measure.ts check",
+      "owner": "garrytan/gstack maintainers",
+      "measure_by": "2027-01-31"
+    },
     "deslop-shared-libs": {
       "status": "untested",
       "grandfathered": true,

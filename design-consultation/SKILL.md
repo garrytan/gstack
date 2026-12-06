@@ -436,6 +436,8 @@ bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-desi
 
 When running headless (`$B`), replace `--engine aside` with `--engine browse --browse-bin "$B"`.
 
+**Reference URL or screenshot taste extraction:** When the user gives a reference URL or screenshot to match or extract taste from (or invokes `/design-taste`), measure it with `gstack-design-measure.ts site|image`, build an interactive specimen canvas with `~/.claude/skills/gstack/design/assets/taste-canvas.js`, and verify fidelity with `gstack-design-measure.ts check <artifact> --digest <digest.json|palette.json>`.
+
 Assess fonts, palette, layout, density and aesthetic from site screenshots, snapshots, and measured digests.
 
 If a site shows a sign-in wall or a bot check, skip it and note why — never ask the user to sign in to a competitor's site for research.

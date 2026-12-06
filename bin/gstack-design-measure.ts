@@ -1,12 +1,12 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
- * gstack-design-measure — weighted site and image measurement CLI.
+ * gstack-design-measure — weighted site, image, and fidelity measurement CLI.
  *
  * Clean-room TypeScript port of ibelick/skills (skills/extract-taste/measure.mjs
  * at aa3806d9, MIT, Copyright (c) 2026 Julien Thibeaut; see NOTICE.md and
  * licenses/MIT-ibelick.txt). Drives gstack's browser layer (Aside first, then
- * bundled browse) for `site` and sharp RGBA pixel math for `image`/`grid`/
- * `crop`/`pick` — zero external browser finders or npx calls.
+ * bundled browse) for `site`, sharp RGBA pixel math for `image`/`grid`/
+ * `crop`/`pick`, and zero-dependency token fidelity verification for `check`.
  *
  * Usage:
  *   gstack-design-measure.ts site  <url> <out-dir> [--engine auto|aside|browse] [--browse-bin <path>] [--json] [--no-dismiss-consent] [--no-mobile] [--no-hover] [--timeout <ms>]
@@ -14,14 +14,13 @@
  *   gstack-design-measure.ts grid  <file> <out.png> [--step <px>] [--json]
  *   gstack-design-measure.ts crop  <file> <x,y,w,h> <out.png> [--zoom <n>] [--json]
  *   gstack-design-measure.ts pick  <file> <x,y> [x,y ...] [--json]
+ *   gstack-design-measure.ts check <artifact> [--digest <digest.json|palette.json>] [--max-delta-e <n>] [--exact-hex] [--min-font-coverage <0..1>] [--min-spacing-coverage <0..1>] [--min-radius-coverage <0..1>] [--strict-specimen] [--json]
  */
-import {
-  cropImage, formatPaletteText, measureImage, measureSite, pickColors,
-  renderGridImage, UNTRUSTED_BEGIN, UNTRUSTED_END,
-} from '../lib/design-measure';
+import { checkDesignArtifact, formatCheckText } from '../lib/design-measure-check';
+import { UNTRUSTED_BEGIN, UNTRUSTED_END } from '../lib/design-measure-digest';
 
 const USAGE = [
-  'gstack-design-measure — weighted site and image design measurement',
+  'gstack-design-measure — weighted site, image, and fidelity design measurement',
   '',
   'Usage:',
   '  gstack-design-measure.ts site  <url> <out-dir> [--engine auto|aside|browse] [--browse-bin <path>] [--json] [--no-dismiss-consent] [--no-mobile] [--no-hover] [--timeout <ms>]',
@@ -29,6 +28,7 @@ const USAGE = [
   '  gstack-design-measure.ts grid  <file> <out.png> [--step <px>] [--json]',
   '  gstack-design-measure.ts crop  <file> <x,y,w,h> <out.png> [--zoom <n>] [--json]',
   '  gstack-design-measure.ts pick  <file> <x,y> [x,y ...] [--json]',
+  '  gstack-design-measure.ts check <artifact> [--digest|--reference|--ref <digest.json|palette.json>] [--max-delta-e <n>] [--exact-hex] [--min-font-coverage <0..1>] [--min-spacing-coverage <0..1>] [--min-radius-coverage <0..1>] [--strict-specimen] [--json]',
 ].join('\n');
 
 interface ParsedArgs {
@@ -37,8 +37,15 @@ interface ParsedArgs {
   flags: Record<string, string | boolean>;
 }
 
-const VALUE_FLAGS = new Set(['--colors', '--step', '--zoom', '--timeout', '--settle', '--engine', '--browse-bin']);
-const BOOL_FLAGS = new Set(['--json', '--no-dismiss-consent', '--no-mobile', '--no-hover', '--help', '-h']);
+const VALUE_FLAGS = new Set([
+  '--colors', '--step', '--zoom', '--timeout', '--settle', '--engine', '--browse-bin',
+  '--digest', '--reference', '--ref', '--max-delta-e',
+  '--min-font-coverage', '--min-spacing-coverage', '--min-radius-coverage',
+]);
+const BOOL_FLAGS = new Set([
+  '--json', '--no-dismiss-consent', '--no-mobile', '--no-hover',
+  '--exact-hex', '--strict-specimen', '--help', '-h',
+]);
 
 function parseArgs(argv: string[]): ParsedArgs {
   const cmd = argv[0] ?? '';
@@ -69,6 +76,14 @@ function parseNumberFlag(flags: Record<string, string | boolean>, name: string):
   return n;
 }
 
+function parseRatioFlag(flags: Record<string, string | boolean>, name: string): number | undefined {
+  const n = parseNumberFlag(flags, name);
+  if (n !== undefined && (n < 0 || n > 1)) {
+    throw new Error(name + ' must be between 0 and 1 (got ' + n + ').');
+  }
+  return n;
+}
+
 async function runSite(positionals: string[], flags: Record<string, string | boolean>): Promise<number> {
   const [url, outDir] = positionals;
   if (!url || !outDir || positionals.length !== 2) {
@@ -78,6 +93,7 @@ async function runSite(positionals: string[], flags: Record<string, string | boo
   if (rawEngine !== undefined && rawEngine !== 'auto' && rawEngine !== 'aside' && rawEngine !== 'browse') {
     throw new Error('--engine must be one of auto, aside, or browse (got "' + rawEngine + '").');
   }
+  const { measureSite } = await import('../lib/design-measure-site');
   const res = await measureSite(url, outDir, {
     dismissConsent: !flags['--no-dismiss-consent'],
     mobile: !flags['--no-mobile'],
@@ -113,6 +129,40 @@ async function runSite(positionals: string[], flags: Record<string, string | boo
   return 0;
 }
 
+function runCheck(positionals: string[], flags: Record<string, string | boolean>, asJson: boolean): number {
+  if (positionals.length < 1 || positionals.length > 2) {
+    throw new Error('Usage: gstack-design-measure.ts check <artifact> [--digest|--reference|--ref <digest.json|palette.json>] [--max-delta-e <n>] [--exact-hex] [--min-font-coverage <0..1>] [--min-spacing-coverage <0..1>] [--min-radius-coverage <0..1>] [--strict-specimen] [--json]');
+  }
+  const [artifactPath, positionalDigest] = positionals;
+  const flagDigest = [flags['--digest'], flags['--reference'], flags['--ref']].find((v): v is string => typeof v === 'string');
+  if (positionalDigest && flagDigest) {
+    throw new Error('Specify the reference digest either positionally or with --digest, not both.');
+  }
+  const maxDeltaE = parseNumberFlag(flags, '--max-delta-e');
+  if (maxDeltaE !== undefined && maxDeltaE < 0) {
+    throw new Error('--max-delta-e must be >= 0.');
+  }
+  const res = checkDesignArtifact(artifactPath, {
+    digestPath: flagDigest ?? positionalDigest,
+    maxDeltaE,
+    exactHex: Boolean(flags['--exact-hex']),
+    minFontCoverage: parseRatioFlag(flags, '--min-font-coverage'),
+    minSpacingCoverage: parseRatioFlag(flags, '--min-spacing-coverage'),
+    minRadiusCoverage: parseRatioFlag(flags, '--min-radius-coverage'),
+    strictSpecimen: Boolean(flags['--strict-specimen']),
+  });
+  if (asJson) {
+    console.log(JSON.stringify(res, null, 2));
+  } else if (res.digestPath) {
+    console.log(UNTRUSTED_BEGIN);
+    console.log(formatCheckText(res));
+    console.log(UNTRUSTED_END);
+  } else {
+    console.log(formatCheckText(res));
+  }
+  return res.ok ? 0 : 1;
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') {
@@ -127,10 +177,12 @@ async function main(): Promise<number> {
   const asJson = Boolean(flags['--json']);
 
   if (cmd === 'site') return runSite(positionals, flags);
+  if (cmd === 'check') return runCheck(positionals, flags, asJson);
 
   if (cmd === 'image') {
     const [file, outDir] = positionals;
     if (!file || !outDir || positionals.length !== 2) throw new Error('Usage: gstack-design-measure.ts image <file> <out-dir>');
+    const { measureImage, formatPaletteText } = await import('../lib/design-measure-image');
     const res = await measureImage(file, outDir, parseNumberFlag(flags, '--colors') ?? 10);
     console.log(asJson ? JSON.stringify(res, null, 2) : formatPaletteText(res));
     return 0;
@@ -139,6 +191,7 @@ async function main(): Promise<number> {
   if (cmd === 'grid') {
     const [file, outPath] = positionals;
     if (!file || !outPath || positionals.length !== 2) throw new Error('Usage: gstack-design-measure.ts grid <file> <out.png>');
+    const { renderGridImage } = await import('../lib/design-measure-image');
     const res = await renderGridImage(file, outPath, parseNumberFlag(flags, '--step'));
     console.log(
       asJson
@@ -151,6 +204,7 @@ async function main(): Promise<number> {
   if (cmd === 'crop') {
     const [file, box, outPath] = positionals;
     if (!file || !box || !outPath || positionals.length !== 3) throw new Error('Usage: gstack-design-measure.ts crop <file> <x,y,w,h> <out.png> [--zoom <n>]');
+    const { cropImage } = await import('../lib/design-measure-image');
     const res = await cropImage(file, box, outPath, parseNumberFlag(flags, '--zoom') ?? 4);
     console.log(
       asJson
@@ -163,6 +217,7 @@ async function main(): Promise<number> {
   if (cmd === 'pick') {
     const [file, ...points] = positionals;
     if (!file || points.length === 0) throw new Error('Usage: gstack-design-measure.ts pick <file> <x,y> [x,y ...]');
+    const { pickColors } = await import('../lib/design-measure-image');
     const res = await pickColors(file, points);
     console.log(
       asJson
