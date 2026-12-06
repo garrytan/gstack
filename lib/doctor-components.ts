@@ -148,6 +148,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'design-consultation': BROWSER,
   'design-html': BROWSER,
   'design-motion': BROWSER,
+  'design-taste': BROWSER,
   'devex-review': BROWSER,
   scrape: BROWSER,
   skillify: BROWSER,

@@ -18,13 +18,14 @@
   "packs": {
     "design": {
       "description": "Design systems, visual mockups, HTML/motion craft, and design reviews.",
-      "count": 6,
+      "count": 7,
       "skills": [
         "design-consultation",
         "design-html",
         "design-motion",
         "design-review",
         "design-shotgun",
+        "design-taste",
         "plan-design-review"
       ]
     },
@@ -242,6 +243,14 @@
       "description": "Design shotgun: generate AI design variants, open a comparison board, get feedback, iterate. Use for: explore design variants, build working versions. (gstack)",
       "path": "design-shotgun/SKILL.md",
       "template_path": "design-shotgun/SKILL.md.tmpl"
+    },
+    {
+      "name": "design-taste",
+      "dir": "design-taste",
+      "pack": "design",
+      "description": "Measure a URL or image into a taste specimen canvas with verified tokens and DESIGN.md. (gstack)",
+      "path": "design-taste/SKILL.md",
+      "template_path": "design-taste/SKILL.md.tmpl"
     },
     {
       "name": "deslop-shared-libs",

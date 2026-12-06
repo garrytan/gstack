@@ -1,0 +1,7 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+// gstack-ablation-audit — deterministic CLI for auditing agent instruction ablations.
+// All logic lives in lib/ablation-audit*.ts; this file is a thin zero-dependency shim.
+
+import { ablationAuditMain } from '../lib/ablation-audit';
+
+process.exit(await ablationAuditMain(process.argv.slice(2)));
