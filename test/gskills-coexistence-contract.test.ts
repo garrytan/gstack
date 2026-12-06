@@ -130,6 +130,18 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
+function isTomlCompatibleValue(v: unknown): boolean {
+  if (v === null) return false;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) return false;
+    if (Number.isInteger(v) && !Number.isSafeInteger(v)) return false;
+    return true;
+  }
+  if (Array.isArray(v)) return v.every(isTomlCompatibleValue);
+  if (isPlainObject(v)) return Object.values(v).every(isTomlCompatibleValue);
+  return typeof v === 'string' || typeof v === 'boolean';
+}
+
 function assertCodex0170HooksSchema(doc: unknown): void {
   expect(isPlainObject(doc)).toBe(true);
   const top = doc as Record<string, unknown>;
@@ -166,6 +178,14 @@ function assertCodex0170HooksSchema(doc: unknown): void {
         }
         if (h.type === 'command') {
           expect(typeof h.command).toBe('string');
+        }
+        if (h.type === 'mcp_tool') {
+          expect(typeof h.server, 'mcp_tool requires string server').toBe('string');
+          expect(typeof h.tool, 'mcp_tool requires string tool').toBe('string');
+          if (h.input !== undefined) {
+            expect(isPlainObject(h.input), 'mcp_tool.input must be a plain object').toBe(true);
+            expect(isTomlCompatibleValue(h.input), 'mcp_tool.input must be TOML-compatible').toBe(true);
+          }
         }
         for (const numKey of ['timeout', 'additionalContextLimit']) {
           if (h[numKey] !== undefined) {
@@ -244,9 +264,13 @@ function listInstalledClaudeGstackSkills(skillsDir: string, ignore: Set<string>)
 }
 
 function expectedCoreInstalledNames(): string[] {
-  const names = new Set(
-    [...resolveSkillPacks({ packs: DEFAULT_PACK }).enabledSkills].map(s => (s === 'ship' ? 'gstack-ship' : s)),
-  );
+  const names = new Set<string>(EXPECTED_CORE_10.map(s => (s === 'ship' ? 'gstack-ship' : s)));
+  names.add('gstack-upgrade');
+  return [...names].sort();
+}
+
+function expectedCodexCoreInstalledNames(): string[] {
+  const names = new Set<string>(EXPECTED_CORE_10.map(s => `gstack-${s}`));
   names.add('gstack-upgrade');
   return [...names].sort();
 }
@@ -443,7 +467,11 @@ describe('gskills coexistence: Core-10 +0 passive token & manifest contract', ()
     expect(registry.default_pack).toBe(DEFAULT_PACK);
     expect(registry.routing).toBe('explicit-opt-in');
     expect(registry.packs.core?.default).toBe(true);
+    expect(registry.packs.core?.includes_packs).toBeUndefined();
     expect(registry.packs.core?.skills).toEqual([...EXPECTED_CORE_10]);
+    expect([...resolveSkillPacks({ packs: DEFAULT_PACK, registry }).enabledSkills].sort()).toEqual(
+      [...EXPECTED_CORE_10].sort(),
+    );
 
     // Acyclicity check across includes_packs graph (DFS).
     const packNames = Object.keys(registry.packs);
@@ -536,13 +564,13 @@ describe('gskills coexistence: Core-10 +0 passive token & manifest contract', ()
     expect(readSkillSwitch('skill_routing', envWithBoth)).toEqual({ on: false, source: 'default' });
     expect(readSkillSwitch('destructive_guard', envWithBoth)).toEqual({ on: true, source: 'default' });
 
-    // Without GSTACK_STATE_ROOT, GSKILLS_STATE_ROOT still does not affect resolveStateRoot.
+    // Without GSTACK_STATE_ROOT, GSKILLS_STATE_ROOT / GSKILLS_HOME never redirect gstack's fallback.
     const envOnlyGskills: NodeJS.ProcessEnv = {
       HOME: fakeHome,
       GSKILLS_STATE_ROOT: gskillsRoot,
       GSKILLS_HOME: gskillsRoot,
     };
-    expect(resolveStateRoot(envOnlyGskills)).not.toBe(gskillsRoot);
+    expect(resolveStateRoot(envOnlyGskills)).toBe(path.join(fakeHome, '.gstack'));
   });
 });
 
@@ -576,13 +604,7 @@ describe.skipIf(process.platform === 'win32')('gskills coexistence: ./setup & in
       path.join(fx.codexHome, 'skills'),
       new Set(['gstack', 'gskills-writing']),
     );
-    const expectedCodexCore = new Set(
-      [...resolveSkillPacks({ packs: DEFAULT_PACK }).enabledSkills].map(s =>
-        s.startsWith('gstack-') ? s : `gstack-${s}`,
-      ),
-    );
-    expectedCodexCore.add('gstack-upgrade');
-    expect(codexInstalled).toEqual([...expectedCodexCore].sort());
+    expect(codexInstalled).toEqual(expectedCodexCoreInstalledNames());
     for (const optInSkill of ['setup-gbrain', 'sync-gbrain', 'design-review', 'ios-qa', 'guard', 'browse']) {
       expect(fs.existsSync(path.join(fx.claudeDir, 'skills', optInSkill)), `unexpected opt-in Claude skill: ${optInSkill}`).toBe(false);
       expect(fs.existsSync(path.join(fx.codexHome, 'skills', optInSkill)), `unexpected opt-in Codex skill: ${optInSkill}`).toBe(false);
@@ -597,12 +619,26 @@ describe.skipIf(process.platform === 'win32')('gskills coexistence: ./setup & in
     expect(fs.readFileSync(fx.codexConfigFile, 'utf8')).toBe(codexConfigBefore);
     expect(fs.existsSync(path.join(fx.gskillsStateRoot, 'installs.tsv'))).toBe(false);
 
-    // 3. installs.tsv contains only gstack rows (claude + codex), never gskills paths or state roots.
+    // 3. installs.tsv contains only gstack rows (claude + codex) with exact fixture paths, never gskills paths.
     const rows = registryRows(fx.f, fx.gstackStateRoot);
     expect(rows.map(r => r[0]).sort()).toEqual(['claude', 'codex']);
-    const tsvText = fs.readFileSync(path.join(fx.gstackStateRoot, 'installs.tsv'), 'utf8');
-    expect(tsvText).not.toContain('gskills');
-    expect(tsvText).not.toContain(fx.gskillsStateRoot);
+    const byHost = new Map(rows.map(r => [r[0], r]));
+    const claudeRow = byHost.get('claude')!;
+    const codexRow = byHost.get('codex')!;
+    expect(fs.realpathSync(claudeRow[3]!)).toBe(fs.realpathSync(path.join(fx.claudeDir, 'skills')));
+    expect(fs.realpathSync(claudeRow[4]!)).toBe(fs.realpathSync(path.join(fx.claudeDir, 'skills', 'gstack')));
+    expect(fs.realpathSync(claudeRow[5]!)).toBe(fs.realpathSync(fx.src));
+    expect(fs.realpathSync(codexRow[3]!)).toBe(fs.realpathSync(path.join(fx.codexHome, 'skills')));
+    expect(fs.realpathSync(codexRow[4]!)).toBe(fs.realpathSync(path.join(fx.codexHome, 'skills', 'gstack')));
+    expect(fs.realpathSync(codexRow[5]!)).toBe(fs.realpathSync(fx.src));
+    for (const row of rows) {
+      for (const col of [row[3], row[4], row[5]]) {
+        expect(col).not.toContain(fx.gskillsStateRoot);
+        expect(col).not.toContain(fx.gskillsHome);
+        expect(col).not.toContain(fx.gskillsApp);
+        expect(col).not.toContain('gskills-writing');
+      }
+    }
 
     // 4. Claude settings.json keeps all gskills hooks, permissions, and plugin state AND stays single-router.
     const claudeDoc = JSON.parse(fs.readFileSync(fx.claudeSettingsFile, 'utf8')) as HooksDoc;
@@ -835,6 +871,39 @@ describe.skipIf(process.platform === 'win32')('gskills coexistence: Codex 0.170+
     ]);
     expect(rejected.status).toBe(3);
     expect(fs.readFileSync(hooksFile, 'utf8')).toBe(badDoc);
+
+    // Negative control: malformed mcp_tool handler (missing server/tool or non-TOML null input) is rejected.
+    const malformedMcpDoc = {
+      hooks: {
+        PreToolUse: [{ matcher: 'mcp__.*', hooks: [{ type: 'mcp_tool' }] }],
+      },
+    };
+    expect(() => assertCodex0170HooksSchema(malformedMcpDoc)).toThrow();
+    const nullInputMcpDoc = {
+      hooks: {
+        PreToolUse: [
+          { matcher: 'mcp__.*', hooks: [{ type: 'mcp_tool', server: 'gmail', tool: 'send', input: { bad: null } }] },
+        ],
+      },
+    };
+    expect(() => assertCodex0170HooksSchema(nullInputMcpDoc)).toThrow();
+    const malformedMcpRaw = JSON.stringify(malformedMcpDoc);
+    fs.writeFileSync(hooksFile, malformedMcpRaw);
+    const rejectedMcp = runSettingsHook([
+      'ensure-event',
+      '--event',
+      'PreToolUse',
+      '--command',
+      guardCmd,
+      '--source',
+      'gstack-destructive-guard',
+      '--matcher',
+      'Bash',
+      '--timeout',
+      '10',
+    ]);
+    expect(rejectedMcp.status).toBe(3);
+    expect(fs.readFileSync(hooksFile, 'utf8')).toBe(malformedMcpRaw);
   });
 });
 
@@ -1011,69 +1080,70 @@ describe(
   'live @gskills/core@1.0.0 tarball coexistence (GSTACK_LIVE_GSKILLS_COEXISTENCE=1)',
   () => {
     const skipLive = !LIVE_GSKILLS_ENABLED || process.platform === 'win32';
-    let liveRoot = '';
-    let tarballLoaded = false;
+    const liveTempDirs: string[] = [];
+    let liveLoadPromise: Promise<void> | null = null;
     let packsMod: GskillsCorePacksModule;
     let hooksMod: GskillsCoreHooksModule;
     let pathsMod: GskillsCorePathsModule;
     let verifiedSha256 = '';
     let pkgExports: Record<string, unknown> = {};
 
-    async function ensureTarballLoaded() {
-      if (tarballLoaded) return;
-      const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-live-gskills-core-')));
-      liveRoot = tmp;
-      const tgzPath = path.join(tmp, 'gskills-core-1.0.0.tgz');
-      const consumerDir = path.join(tmp, 'consumer');
-      fs.mkdirSync(consumerDir, { recursive: true });
+    function ensureTarballLoaded(): Promise<void> {
+      if (liveLoadPromise) return liveLoadPromise;
+      liveLoadPromise = (async () => {
+        const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-live-gskills-core-')));
+        liveTempDirs.push(tmp);
+        const tgzPath = path.join(tmp, 'gskills-core-1.0.0.tgz');
+        const consumerDir = path.join(tmp, 'consumer');
+        fs.mkdirSync(consumerDir, { recursive: true });
 
-      const res = await fetch(GSKILLS_CORE_TARBALL_URL, { signal: AbortSignal.timeout(30_000) });
-      expect(res.ok, `failed to fetch ${GSKILLS_CORE_TARBALL_URL}: HTTP ${res.status}`).toBe(true);
-      const bytes = Buffer.from(await res.arrayBuffer());
+        const res = await fetch(GSKILLS_CORE_TARBALL_URL, { signal: AbortSignal.timeout(30_000) });
+        expect(res.ok, `failed to fetch ${GSKILLS_CORE_TARBALL_URL}: HTTP ${res.status}`).toBe(true);
+        const bytes = Buffer.from(await res.arrayBuffer());
 
-      verifiedSha256 = createHash('sha256').update(bytes).digest('hex');
-      const verifiedSri = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
-      expect(verifiedSha256).toBe(GSKILLS_CORE_TARBALL_SHA256);
-      expect(verifiedSri).toBe(GSKILLS_CORE_TARBALL_SRI);
+        verifiedSha256 = createHash('sha256').update(bytes).digest('hex');
+        const verifiedSri = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
+        expect(verifiedSha256).toBe(GSKILLS_CORE_TARBALL_SHA256);
+        expect(verifiedSri).toBe(GSKILLS_CORE_TARBALL_SRI);
 
-      fs.writeFileSync(tgzPath, bytes);
-      fs.writeFileSync(
-        path.join(consumerDir, 'package.json'),
-        JSON.stringify(
-          {
-            name: 'gstack-coexistence-live-consumer',
-            private: true,
-            type: 'module',
-            dependencies: { '@gskills/core': `file:${tgzPath}` },
-          },
-          null,
-          2,
-        ) + '\n',
-      );
-      const installRes = spawnSync(process.execPath, [...bunIsolationArgs(), 'install', '--production'], {
-        cwd: consumerDir,
-        encoding: 'utf8',
-        timeout: 60_000,
-      });
-      expect(installRes.status, installRes.stdout + installRes.stderr).toBe(0);
+        fs.writeFileSync(tgzPath, bytes);
+        fs.writeFileSync(
+          path.join(consumerDir, 'package.json'),
+          JSON.stringify(
+            {
+              name: 'gstack-coexistence-live-consumer',
+              private: true,
+              type: 'module',
+              dependencies: { '@gskills/core': `file:${tgzPath}` },
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+        const installRes = spawnSync(process.execPath, [...bunIsolationArgs(), 'install', '--production'], {
+          cwd: consumerDir,
+          encoding: 'utf8',
+          timeout: 60_000,
+        });
+        expect(installRes.status, installRes.stdout + installRes.stderr).toBe(0);
 
-      const pkgDir = path.join(consumerDir, 'node_modules', '@gskills', 'core');
-      const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')) as {
-        exports: Record<string, unknown>;
-      };
-      pkgExports = pkgJson.exports;
+        const pkgDir = path.join(consumerDir, 'node_modules', '@gskills', 'core');
+        const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')) as {
+          exports: Record<string, unknown>;
+        };
+        pkgExports = pkgJson.exports;
 
-      const distDir = path.join(pkgDir, 'dist');
-      packsMod = (await import(pathToFileURL(path.join(distDir, 'packs.js')).href)) as GskillsCorePacksModule;
-      hooksMod = (await import(pathToFileURL(path.join(distDir, 'hooks.js')).href)) as GskillsCoreHooksModule;
-      pathsMod = (await import(pathToFileURL(path.join(distDir, 'paths.js')).href)) as GskillsCorePathsModule;
-      tarballLoaded = true;
+        const distDir = path.join(pkgDir, 'dist');
+        packsMod = (await import(pathToFileURL(path.join(distDir, 'packs.js')).href)) as GskillsCorePacksModule;
+        hooksMod = (await import(pathToFileURL(path.join(distDir, 'hooks.js')).href)) as GskillsCoreHooksModule;
+        pathsMod = (await import(pathToFileURL(path.join(distDir, 'paths.js')).href)) as GskillsCorePathsModule;
+      })();
+      return liveLoadPromise;
     }
 
     afterAll(() => {
-      if (liveRoot) {
-        fs.rmSync(liveRoot, { recursive: true, force: true });
-        liveRoot = '';
+      for (const dir of liveTempDirs.splice(0)) {
+        fs.rmSync(dir, { recursive: true, force: true });
       }
     });
 
