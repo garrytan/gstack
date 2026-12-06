@@ -9,11 +9,17 @@
  *   gstack-decision-log --redact <decision-id>
  *   gstack-decision-log --compact
  *   gstack-decision-log --rebuild-snapshot <project-slug>
+ *   gstack-decision-log --init-repo
+ *   gstack-decision-log --repo '<JSON>'
+ *   gstack-decision-log --repo --supersede <decision-id> ['<replacement JSON>']
+ *   gstack-decision-log --repo --redact <decision-id>
+ *   gstack-decision-log --check-append-only [--base <ref>] [--file <path>] [--json]
  *
  * Event-sourced (lib/gstack-decision): every call appends an event and refreshes the
- * bounded active snapshot. NON-INTERACTIVE — never prompts (agents/skills call this;
- * a prompt would hang them). Validation + injection + HIGH-secret rejection happen in
- * validateDecide; a rejected decision exits 1 with a message, nothing persisted.
+ * bounded active snapshot (or appends to <repo-root>/.gstack/decisions.jsonl in --repo
+ * mode). NON-INTERACTIVE — never prompts (agents/skills call this; a prompt would hang
+ * them). Validation + injection + HIGH/MEDIUM-secret rejection happen in validateDecide;
+ * a rejected decision exits 1 with a message, nothing persisted.
  */
 
 import { dirname } from "path";
@@ -24,6 +30,7 @@ import {
   DECISION_SCOPES,
   DECISION_SOURCES,
   decisionPaths,
+  isCanonicalUtcIsoTimestamp,
   validateDecide,
   makeRefEvent,
   appendEvent,
@@ -31,6 +38,21 @@ import {
   compact,
   type DecisionEvent,
 } from "../lib/gstack-decision";
+import { hasInjection } from "../lib/jsonl-store";
+import { scan } from "../lib/redact-engine";
+import {
+  REPO_DECISIONS_REL,
+  appendRepoEvents,
+  assertNoSymlinkEscape,
+  checkAppendOnly,
+  initRepoDecisionStore,
+  nextMonotonicIso,
+  readRepoDecisionEvents,
+  readRepoLogState,
+  resolveGitRepoRoot,
+  validateRepoEventsForAppend,
+  withRepoDecisionLock,
+} from "../lib/gstack-decision-repo";
 import { resolveSlug, gitBranch, flagValue } from "../lib/bin-context";
 
 const HERE = import.meta.dir;
@@ -42,6 +64,11 @@ const usage = `Usage:
   gstack-decision-log --redact <decision-id>
   gstack-decision-log --compact
   gstack-decision-log --rebuild-snapshot <project-slug>
+  gstack-decision-log --init-repo
+  gstack-decision-log --repo '<JSON>'
+  gstack-decision-log --repo --supersede <decision-id> ['<replacement JSON>']
+  gstack-decision-log --repo --redact <decision-id>
+  gstack-decision-log --check-append-only [--base <ref>] [--file <path>] [--json]
   gstack-decision-log --help
 
 Decision JSON:
@@ -52,7 +79,7 @@ Decision JSON:
   branch: branch name; inferred from git for scope=branch when omitted
   issue: issue identifier for issue-scoped retrieval
   confidence: optional integer 1-10
-  id, date, session: optional record metadata; id/date are generated when omitted
+  id, date, ts, session: optional record metadata; id/date/ts are generated when omitted
 Only these payload fields are stored; skill and tags are not record fields.
 
 Pass JSON as one argument, not stdin. A quoted heredoc preserves apostrophes:
@@ -67,6 +94,13 @@ Supersede retires the old decision and optionally records a validated replacemen
 Redact accepts no replacement; compact removes redacted history and archives superseded records.
 Rebuild-snapshot rewrites one project's decisions.active.json from its decisions.jsonl
 (gstack-brain-sync runs it when a merge of two machines' snapshots conflicts).
+Repo mode (--init-repo, --repo) stores append-only decisions in <repo-root>/.gstack/decisions.jsonl
+with .gitattributes and a local merge.jsonl-append.driver wired to gstack-jsonl-merge (conflict-free
+for local git merges where the driver is configured; remote web UI merges do not run custom local
+Git merge drivers). In --repo mode, --redact hides the entry from reads while the original line
+remains in the append-only file and Git history until history is rewritten.
+Check-append-only verifies that no historical line from --base (default HEAD) was edited,
+deleted, or reordered, and validates every newly appended JSONL event.
 Help prints this schema and exits without resolving the project or writing state.
 `;
 
@@ -78,6 +112,279 @@ if (args.includes("--help")) {
 if (args.every((arg) => !arg.trim())) {
   process.stderr.write(usage);
   process.exit(1);
+}
+
+function readOptionValue(flag: string): { present: boolean; value?: string; missing?: boolean } {
+  const idx = args.indexOf(flag);
+  if (idx < 0) return { present: false };
+  const val = args[idx + 1];
+  if (!val || val.startsWith("--")) return { present: true, missing: true };
+  return { present: true, value: val };
+}
+
+if (args.includes("--check-append-only")) {
+  const asJson = args.includes("--json");
+  const baseOpt = readOptionValue("--base");
+  const fileOpt = readOptionValue("--file");
+  if (baseOpt.missing || fileOpt.missing) {
+    const flag = baseOpt.missing ? "--base" : "--file";
+    const code = baseOpt.missing ? "INVALID_BASE" : "INVALID_PATH";
+    const message = `${flag} requires a value`;
+    if (asJson) {
+      console.log(JSON.stringify({
+        ok: false,
+        base: baseOpt.value ?? "HEAD",
+        file: fileOpt.value ?? ".gstack/decisions.jsonl",
+        baseLines: 0,
+        headLines: 0,
+        appendedLines: 0,
+        violations: [{ code, message }],
+      }));
+    } else {
+      process.stderr.write(`gstack-decision-log: ${message}\n`);
+    }
+    process.exit(1);
+  }
+  const result = checkAppendOnly({ cwd: process.cwd(), base: baseOpt.value, file: fileOpt.value });
+  if (asJson) {
+    console.log(JSON.stringify(result));
+    process.exit(result.ok ? 0 : 1);
+  }
+  if (result.ok) {
+    if (result.baseLines === 0 && result.headLines === 0) {
+      console.log(`ok: ${result.file} has no entries against ${result.base}`);
+    } else {
+      console.log(
+        `ok: ${result.file} is append-only against ${result.base} (${result.baseLines} base, ${result.appendedLines} appended)`,
+      );
+    }
+    process.exit(0);
+  }
+  for (const v of result.violations) {
+    process.stderr.write(`gstack-decision-log: [${v.code}] ${v.message}\n`);
+  }
+  process.exit(1);
+}
+
+// The payload is identified by its leading `{`, not by "first non-flag arg" — a
+// `--supersede <id> '{...}'` call would otherwise mistake the target id for the payload.
+const jsonArg = args.find((a) => a.trimStart().startsWith("{"));
+
+if (args.includes("--init-repo")) {
+  if (
+    jsonArg ||
+    args.includes("--compact") ||
+    args.includes("--rebuild-snapshot") ||
+    args.includes("--supersede") ||
+    args.includes("--redact")
+  ) {
+    process.stderr.write("gstack-decision-log: --init-repo cannot be combined with write or maintenance flags\n");
+    process.exit(1);
+  }
+  const initRes = initRepoDecisionStore(process.cwd(), HERE, { forceDriverUpdate: true });
+  if (!initRes.ok) {
+    process.stderr.write(`gstack-decision-log: ${initRes.error}\n`);
+    process.exit(1);
+  }
+  if (initRes.gitignored) {
+    process.stderr.write(
+      "gstack-decision-log: note: .gstack/decisions.jsonl is currently untracked and ignored by Git; run 'git add -f -- .gstack/decisions.jsonl' once to track and commit it\n",
+    );
+  }
+  console.log(`initialized: ${initRes.logPath}`);
+  process.exit(0);
+}
+
+const GITIGNORED_NOTE =
+  "gstack-decision-log: note: .gstack/decisions.jsonl is currently untracked and ignored by Git; run 'git add -f -- .gstack/decisions.jsonl' once to track and commit it\n";
+
+/** Parse + validate a decision payload. Exits 1 (nothing persisted) when it's bad. */
+function validPayload(
+  raw: string,
+  opts: { stampTs?: boolean } = {},
+): { event: DecisionEvent; hasExplicitTs: boolean; hasExplicitDate: boolean } {
+  let obj: Partial<DecisionEvent>;
+  try {
+    obj = JSON.parse(raw);
+  } catch {
+    process.stderr.write("gstack-decision-log: invalid JSON\n");
+    process.exit(1);
+  }
+  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) {
+    process.stderr.write("gstack-decision-log: payload must be a JSON object\n");
+    process.exit(1);
+  }
+  const hasExplicitTs = obj.ts !== undefined;
+  const hasExplicitDate = obj.date !== undefined;
+  if (obj.scope === "branch" && !obj.branch) obj.branch = gitBranch();
+  const res = validateDecide(obj, opts);
+  if (!res.ok) {
+    process.stderr.write(`gstack-decision-log: ${res.error}\n`);
+    process.exit(1);
+  }
+  return { event: res.event, hasExplicitTs, hasExplicitDate };
+}
+
+function applyMonotonicRepoTs(
+  parsed: { event: DecisionEvent; hasExplicitTs: boolean; hasExplicitDate: boolean },
+  lastTsMs: number,
+): { ok: true; tsMs: number } | { ok: false; error: string } {
+  if (parsed.hasExplicitTs) {
+    const explicitMs = Date.parse(parsed.event.ts ?? "");
+    if (Number.isNaN(explicitMs)) {
+      return { ok: false, error: "ts must be a valid ISO-8601 timestamp" };
+    }
+    if (lastTsMs > 0 && explicitMs <= lastTsMs) {
+      return {
+        ok: false,
+        error: "explicit ts must be strictly later than the latest entry in .gstack/decisions.jsonl to preserve merge order",
+      };
+    }
+    // Canonicalize to fixed-width UTC milliseconds (YYYY-MM-DDTHH:mm:ss.sssZ) so
+    // gstack-jsonl-merge's raw string sort matches chronological instant order.
+    const canonical = new Date(explicitMs).toISOString();
+    if (!isCanonicalUtcIsoTimestamp(canonical)) {
+      return { ok: false, error: "ts must resolve to a valid 4-digit UTC year (YYYY-MM-DDTHH:mm:ss.sssZ)" };
+    }
+    parsed.event.ts = canonical;
+    if (!parsed.hasExplicitDate) parsed.event.date = canonical;
+    return { ok: true, tsMs: explicitMs };
+  }
+  const iso = nextMonotonicIso(lastTsMs);
+  parsed.event.ts = iso;
+  if (!parsed.hasExplicitDate) parsed.event.date = iso;
+  return { ok: true, tsMs: Date.parse(iso) };
+}
+
+function parseRefTarget(): { kind: "supersede" | "redact"; targetId: string } | undefined {
+  const hasSupersede = args.includes("--supersede");
+  const hasRedact = args.includes("--redact");
+  if (!hasSupersede && !hasRedact) return undefined;
+  if (hasSupersede && hasRedact) {
+    process.stderr.write("gstack-decision-log: specify either --supersede or --redact, not both\n");
+    process.exit(1);
+  }
+  const kind = hasSupersede ? "supersede" : "redact";
+  const targetId = flagValue(args, `--${kind}`);
+  if (!targetId || targetId.trimStart().startsWith("{") || targetId.startsWith("--")) {
+    process.stderr.write(`gstack-decision-log: --${kind} needs the target decision id before the replacement JSON\n`);
+    process.exit(1);
+  }
+  if (kind === "redact" && jsonArg) {
+    process.stderr.write(
+      "gstack-decision-log: --redact expunges and takes no replacement; log the replacement in its own call so it isn't dropped\n",
+    );
+    process.exit(1);
+  }
+  return { kind, targetId };
+}
+
+if (args.includes("--repo")) {
+  if (args.includes("--compact")) {
+    process.stderr.write(
+      "gstack-decision-log: --repo logs are append-only; use --supersede or --redact instead of --compact\n",
+    );
+    process.exit(1);
+  }
+  if (args.includes("--rebuild-snapshot")) {
+    process.stderr.write("gstack-decision-log: --repo logs do not use local active snapshots\n");
+    process.exit(1);
+  }
+  const rootRes = resolveGitRepoRoot(process.cwd());
+  if (!rootRes.ok) {
+    process.stderr.write(`gstack-decision-log: ${rootRes.error}\n`);
+    process.exit(1);
+  }
+
+  const ref = parseRefTarget();
+  if (ref) {
+    if (hasInjection(ref.targetId)) {
+      process.stderr.write("gstack-decision-log: target decision id contains instruction-like content (injection), rejected\n");
+      process.exit(1);
+    }
+    const targetScan = scan(ref.targetId);
+    if (targetScan.counts.HIGH > 0 || targetScan.counts.MEDIUM > 0) {
+      process.stderr.write(
+        `gstack-decision-log: target decision id contains sensitive/secret content (HIGH=${targetScan.counts.HIGH}, MEDIUM=${targetScan.counts.MEDIUM}), rejected\n`,
+      );
+      process.exit(1);
+    }
+  } else if (!jsonArg) {
+    process.stderr.write(
+      "gstack-decision-log: provide a JSON decision, or --supersede/--redact <id>, with --repo\n",
+    );
+    process.exit(1);
+  }
+
+  // Validate JSON payload before acquiring the lock or creating any repo files.
+  const parsedPayload = jsonArg ? validPayload(jsonArg, { stampTs: true }) : undefined;
+
+  let writeResult:
+    | { ok: true; outputLine: string; gitignored: boolean; isRedact: boolean }
+    | { ok: false; error: string };
+  try {
+    writeResult = withRepoDecisionLock(rootRes.rootReal, () => {
+      const existingLogCheck = assertNoSymlinkEscape(rootRes.rootReal, REPO_DECISIONS_REL, {
+        expectKind: "file",
+        allowMissing: true,
+      });
+      if (!existingLogCheck.ok) return { ok: false, error: existingLogCheck.error };
+
+      const logState = existingLogCheck.exists
+        ? readRepoLogState(existingLogCheck.absPath)
+        : { ok: true as const, maxTsMs: 0, existingIds: new Set<string>() };
+      if (!logState.ok) return { ok: false, error: logState.error };
+      let lastTsMs = logState.maxTsMs;
+
+      let eventsToWrite: DecisionEvent[];
+      let outputLine: string;
+      if (ref) {
+        if (parsedPayload) {
+          const tsRes = applyMonotonicRepoTs(parsedPayload, lastTsMs);
+          if (!tsRes.ok) return { ok: false, error: tsRes.error };
+          lastTsMs = tsRes.tsMs;
+        }
+        const replacement = parsedPayload ? { ...parsedPayload.event, supersedes: ref.targetId } : undefined;
+        const refIso = nextMonotonicIso(lastTsMs);
+        const refEvent = makeRefEvent(ref.kind, ref.targetId, { source: "agent", date: refIso, ts: refIso });
+        eventsToWrite = replacement ? [replacement, refEvent] : [refEvent];
+        outputLine = replacement ? `${ref.kind}: ${ref.targetId} -> ${replacement.id}` : `${ref.kind}: ${ref.targetId}`;
+      } else {
+        const tsRes = applyMonotonicRepoTs(parsedPayload!, lastTsMs);
+        if (!tsRes.ok) return { ok: false, error: tsRes.error };
+        eventsToWrite = [parsedPayload!.event];
+        outputLine = parsedPayload!.event.id;
+      }
+
+      // Screen EVERY completed serialized event (raw line, keys, values, duplicate id) BEFORE initializing or writing.
+      const batchCheck = validateRepoEventsForAppend(eventsToWrite, logState.existingIds);
+      if (!batchCheck.ok) return { ok: false, error: batchCheck.error };
+
+      const initRes = initRepoDecisionStore(process.cwd(), HERE, { forceDriverUpdate: false });
+      if (!initRes.ok) return { ok: false, error: initRes.error };
+
+      appendRepoEvents(initRes.repoRoot, eventsToWrite);
+      return { ok: true, outputLine, gitignored: initRes.gitignored, isRedact: ref?.kind === "redact" };
+    });
+  } catch (err) {
+    process.stderr.write(`gstack-decision-log: ${(err as Error).message}\n`);
+    process.exit(1);
+  }
+
+  if (!writeResult.ok) {
+    process.stderr.write(`gstack-decision-log: ${writeResult.error}\n`);
+    process.exit(1);
+  }
+  if (writeResult.isRedact) {
+    process.stderr.write(
+      "gstack-decision-log: note: --repo --redact hides this decision from reads; the original line remains in .gstack/decisions.jsonl and Git history until history is rewritten\n",
+    );
+  }
+  if (writeResult.gitignored) {
+    process.stderr.write(GITIGNORED_NOTE);
+  }
+  console.log(writeResult.outputLine);
+  process.exit(0);
 }
 
 if (args.includes("--rebuild-snapshot")) {
@@ -103,7 +410,11 @@ function enqueue(): void {
 }
 
 if (args.includes("--compact")) {
-  const r = compact(paths);
+  const repoRes = readRepoDecisionEvents(process.cwd(), { requireGitRepo: false });
+  const compactOpts = repoRes.ok
+    ? { repoIds: new Set(repoRes.events.filter((e) => e.kind === "decide").map((e) => e.id)) }
+    : { preserveAllTombstones: true };
+  const r = compact(paths, compactOpts);
   if (r.skipped) {
     console.log("compact skipped: a concurrent write/compact is in progress; log left intact — re-run");
     process.exit(0);
@@ -113,53 +424,18 @@ if (args.includes("--compact")) {
   process.exit(0);
 }
 
-// The payload is identified by its leading `{`, not by "first non-flag arg" — a
-// `--supersede <id> '{...}'` call would otherwise mistake the target id for the payload.
-const jsonArg = args.find((a) => a.trimStart().startsWith("{"));
-
-/** Parse + validate a decision payload. Exits 1 (nothing persisted) when it's bad. */
-function validPayload(raw: string): DecisionEvent {
-  let obj: Partial<DecisionEvent>;
-  try {
-    obj = JSON.parse(raw);
-  } catch {
-    process.stderr.write("gstack-decision-log: invalid JSON\n");
-    process.exit(1);
-  }
-  if (obj.scope === "branch" && !obj.branch) obj.branch = gitBranch();
-  const res = validateDecide(obj);
-  if (!res.ok) {
-    process.stderr.write(`gstack-decision-log: ${res.error}\n`);
-    process.exit(1);
-  }
-  return res.event;
-}
-
-const supersedeId = flagValue(args, "--supersede");
-const redactId = flagValue(args, "--redact");
-if (supersedeId || redactId) {
-  const kind = supersedeId ? "supersede" : "redact";
-  const targetId = (supersedeId || redactId) as string;
-  if (targetId.trimStart().startsWith("{")) {
-    process.stderr.write(`gstack-decision-log: --${kind} needs the target decision id before the replacement JSON\n`);
-    process.exit(1);
-  }
-  if (kind === "redact" && jsonArg) {
-    process.stderr.write(
-      "gstack-decision-log: --redact expunges and takes no replacement; log the replacement in its own call so it isn't dropped\n",
-    );
-    process.exit(1);
-  }
+const ref = parseRefTarget();
+if (ref) {
   // Validate the replacement BEFORE anything is written, then append it FIRST and
   // retire the old one SECOND. Appends are individually atomic, so the only visible
   // interleaving is "both active" (recoverable); the reverse order could retire the
   // old decision and lose the replacement the user was recording.
-  const replacement = jsonArg ? { ...validPayload(jsonArg), supersedes: targetId } : undefined;
+  const replacement = jsonArg ? { ...validPayload(jsonArg).event, supersedes: ref.targetId } : undefined;
   if (replacement) appendEvent(paths, replacement);
-  appendEvent(paths, makeRefEvent(kind, targetId, { source: "agent" }));
+  appendEvent(paths, makeRefEvent(ref.kind, ref.targetId, { source: "agent" }));
   rebuildSnapshot(paths);
   enqueue();
-  console.log(replacement ? `${kind}: ${targetId} -> ${replacement.id}` : `${kind}: ${targetId}`);
+  console.log(replacement ? `${ref.kind}: ${ref.targetId} -> ${replacement.id}` : `${ref.kind}: ${ref.targetId}`);
   process.exit(0);
 }
 
@@ -169,7 +445,7 @@ if (!jsonArg) {
   );
   process.exit(1);
 }
-const event = validPayload(jsonArg);
+const event = validPayload(jsonArg).event;
 appendEvent(paths, event);
 rebuildSnapshot(paths);
 enqueue();

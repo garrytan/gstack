@@ -40,6 +40,8 @@ export interface DecisionEvent {
   branch?: string;
   issue?: string;
   date: string;
+  /** ISO-8601 UTC timestamp used by gstack-jsonl-merge for deterministic ordering. */
+  ts?: string;
   session?: string;
   source: DecisionSource;
   confidence?: number;
@@ -91,6 +93,19 @@ export function datamark(text: string): string {
     .replace(/\b(human|assistant|system|user)(\s*):/gi, `$1${ZWSP}$2:`);
 }
 
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const CANONICAL_UTC_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+export function isValidIsoTimestamp(value: string): boolean {
+  return ISO_TIMESTAMP_RE.test(value) && !Number.isNaN(Date.parse(value));
+}
+
+export function isCanonicalUtcIsoTimestamp(value: string): boolean {
+  if (!CANONICAL_UTC_ISO_RE.test(value)) return false;
+  const ms = Date.parse(value);
+  return !Number.isNaN(ms) && new Date(ms).toISOString() === value;
+}
+
 export type ValidateResult =
   | { ok: true; event: DecisionEvent }
   | { ok: false; error: string };
@@ -101,17 +116,17 @@ export type ValidateResult =
  *  - injection-like content in any free-text field (datamark-on-write),
  *  - a HIGH-tier secret (redact engine) in any free-text field.
  */
-export function validateDecide(input: Partial<DecisionEvent>): ValidateResult {
+export function validateDecide(input: Partial<DecisionEvent>, opts: { stampTs?: boolean } = {}): ValidateResult {
   if (!input.decision || typeof input.decision !== "string" || !input.decision.trim()) {
     return { ok: false, error: "decision text is required" };
   }
   const scope = input.scope ?? "repo";
   if (!DECISION_SCOPES.includes(scope)) {
-    return { ok: false, error: `invalid scope "${scope}"; must be ${DECISION_SCOPES.join("|")}` };
+    return { ok: false, error: `invalid scope; must be ${DECISION_SCOPES.join("|")}` };
   }
   const source = input.source ?? "agent";
   if (!DECISION_SOURCES.includes(source)) {
-    return { ok: false, error: `invalid source "${source}"; must be ${DECISION_SOURCES.join("|")}` };
+    return { ok: false, error: `invalid source; must be ${DECISION_SOURCES.join("|")}` };
   }
   if (input.confidence !== undefined) {
     const c = Number(input.confidence);
@@ -119,10 +134,34 @@ export function validateDecide(input: Partial<DecisionEvent>): ValidateResult {
       return { ok: false, error: "confidence must be integer 1-10" };
     }
   }
+  if (input.ts !== undefined && (typeof input.ts !== "string" || !isValidIsoTimestamp(input.ts))) {
+    return { ok: false, error: "ts must be a valid ISO-8601 timestamp" };
+  }
+  if (input.date !== undefined && (typeof input.date !== "string" || !input.date.trim())) {
+    return { ok: false, error: "date must be a nonempty string" };
+  }
+  if (input.id !== undefined && (typeof input.id !== "string" || !input.id.trim())) {
+    return { ok: false, error: "id must be a nonempty string" };
+  }
+  for (const field of ["rationale", "alternatives_considered", "branch", "issue", "session"] as const) {
+    if (input[field] !== undefined && typeof input[field] !== "string") {
+      return { ok: false, error: `${field} must be a string` };
+    }
+  }
 
-  // Scan ALL stored free-text — incl. branch/issue, which are surfaced (and emitted raw
-  // via --json), so they must not carry secrets or injection either (Codex finding).
-  const freeText = [input.decision, input.rationale, input.alternatives_considered, input.branch, input.issue]
+  // Scan ALL stored string fields — incl. id/date/ts/branch/issue/session, which are
+  // persisted and emitted raw via --json, so they must not carry secrets or injection.
+  const freeText = [
+    input.id,
+    input.decision,
+    input.rationale,
+    input.alternatives_considered,
+    input.branch,
+    input.issue,
+    input.date,
+    input.ts,
+    input.session,
+  ]
     .filter((s): s is string => typeof s === "string")
     .join("\n");
 
@@ -147,6 +186,10 @@ export function validateDecide(input: Partial<DecisionEvent>): ValidateResult {
     };
   }
 
+  const nowIso = new Date().toISOString();
+  const date = input.date || input.ts || nowIso;
+  const ts = input.ts ?? (opts.stampTs ? (isValidIsoTimestamp(date) ? date : nowIso) : undefined);
+
   const event: DecisionEvent = {
     id: input.id || randomUUID(),
     kind: "decide",
@@ -156,7 +199,8 @@ export function validateDecide(input: Partial<DecisionEvent>): ValidateResult {
     scope,
     branch: input.branch || undefined,
     issue: input.issue || undefined,
-    date: input.date || new Date().toISOString(),
+    date,
+    ...(ts !== undefined ? { ts } : {}),
     session: input.session,
     source,
     confidence: input.confidence === undefined ? undefined : Number(input.confidence),
@@ -165,16 +209,65 @@ export function validateDecide(input: Partial<DecisionEvent>): ValidateResult {
 }
 
 /** Build a supersede/redact event referencing an existing decide-event id. */
-export function makeRefEvent(kind: "supersede" | "redact", targetId: string, opts: { session?: string; source?: DecisionSource } = {}): DecisionEvent {
+export function makeRefEvent(
+  kind: "supersede" | "redact",
+  targetId: string,
+  opts: { session?: string; source?: DecisionSource; date?: string; ts?: string } = {},
+): DecisionEvent {
+  const date = opts.date || opts.ts || new Date().toISOString();
   return {
     id: randomUUID(),
     kind,
     supersedes: targetId,
     scope: "repo",
-    date: new Date().toISOString(),
+    date,
+    ...(opts.ts !== undefined ? { ts: opts.ts } : {}),
     session: opts.session,
     source: opts.source ?? "agent",
   };
+}
+
+function eventOrderKey(e: DecisionEvent): string {
+  return e.ts || e.date || "";
+}
+
+/**
+ * Deduplicate events across multiple stores (e.g., repo-committed log + local state root)
+ * by event id while preserving first-seen order.
+ */
+export function mergeDecisionEvents(...lists: readonly (readonly DecisionEvent[])[]): DecisionEvent[] {
+  const seen = new Set<string>();
+  const merged: DecisionEvent[] = [];
+  for (const list of lists) {
+    for (const e of list) {
+      if (e.id) {
+        if (seen.has(e.id)) continue;
+        seen.add(e.id);
+      }
+      merged.push(e);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Compute all non-redacted `decide` events (active + superseded history, never redacted).
+ * Returned in chronological order (oldest first).
+ */
+export function computeNonRedacted(events: DecisionEvent[]): ActiveDecision[] {
+  const redacted = new Set<string>();
+  for (const e of events) {
+    if (e.kind === "redact" && e.supersedes) {
+      redacted.add(e.supersedes);
+    }
+  }
+  return events
+    .filter((e): e is ActiveDecision => e.kind === "decide" && !redacted.has(e.id))
+    .sort((a, b) => {
+      const ka = eventOrderKey(a);
+      const kb = eventOrderKey(b);
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
 }
 
 /**
@@ -192,7 +285,11 @@ export function computeActive(events: DecisionEvent[]): ActiveDecision[] {
   }
   return events
     .filter((e): e is ActiveDecision => e.kind === "decide" && !retired.has(e.id))
-    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    .sort((a, b) => {
+      const ka = eventOrderKey(a);
+      const kb = eventOrderKey(b);
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
 }
 
 /**
@@ -270,7 +367,10 @@ export interface CompactResult {
  * read, compact ABORTS untouched (returns skipped) so no decision is ever lost. The
  * caller re-runs. Atomic rewrite (tmp + rename); refreshes the snapshot.
  */
-export function compact(paths: DecisionPaths): CompactResult {
+export function compact(
+  paths: DecisionPaths,
+  opts: { repoIds?: ReadonlySet<string>; preserveAllTombstones?: boolean } = {},
+): CompactResult {
   const lockPath = `${paths.log}.compact.lock`;
   let lockFd: number;
   try {
@@ -286,9 +386,37 @@ export function compact(paths: DecisionPaths): CompactResult {
     const events = readEvents(paths);
     const active = computeActive(events);
     const activeIds = new Set(active.map((d) => d.id));
+    const localDecideIds = new Set(events.filter((e) => e.kind === "decide").map((e) => e.id));
     const redactedIds = new Set(
       events.filter((e) => e.kind === "redact" && e.supersedes).map((e) => e.supersedes as string),
     );
+    // Preserve minimal ID-only local redact/supersede tombstones targeting decisions outside
+    // the local log OR also present in the repo log so compact() never resurrects a locally
+    // redacted or superseded repo copy (even when the same id existed in both stores).
+    const externalRefs: DecisionEvent[] = [];
+    const seenExternalRefs = new Set<string>();
+    for (const e of events) {
+      if (
+        (e.kind === "redact" || e.kind === "supersede") &&
+        typeof e.supersedes === "string" &&
+        e.supersedes.length > 0 &&
+        (opts.preserveAllTombstones || !localDecideIds.has(e.supersedes) || Boolean(opts.repoIds?.has(e.supersedes)))
+      ) {
+        const key = `${e.kind}:${e.supersedes}`;
+        if (seenExternalRefs.has(key)) continue;
+        seenExternalRefs.add(key);
+        externalRefs.push({
+          id: e.id,
+          kind: e.kind,
+          supersedes: e.supersedes,
+          scope: "repo",
+          date: e.date,
+          ...(e.ts !== undefined ? { ts: e.ts } : {}),
+          source: e.source,
+        });
+      }
+    }
+    const expungedLocalCount = [...redactedIds].filter((id) => localDecideIds.has(id)).length;
     // Superseded = a decide that's neither active nor redacted. Archive these for history.
     const superseded = events.filter(
       (e): e is DecisionEvent => e.kind === "decide" && !activeIds.has(e.id) && !redactedIds.has(e.id),
@@ -307,10 +435,11 @@ export function compact(paths: DecisionPaths): CompactResult {
       appendFileSync(paths.archive, superseded.map((e) => JSON.stringify(e)).join("\n") + "\n", "utf-8");
     }
 
-    atomicWriteSync(paths.log, active.map((d) => JSON.stringify(d)).join("\n") + (active.length ? "\n" : ""));
+    const kept: DecisionEvent[] = [...active, ...externalRefs];
+    atomicWriteSync(paths.log, kept.map((d) => JSON.stringify(d)).join("\n") + (kept.length ? "\n" : ""));
     writeSnapshot(paths, active);
 
-    return { activeCount: active.length, archivedCount: superseded.length, expungedCount: redactedIds.size };
+    return { activeCount: active.length, archivedCount: superseded.length, expungedCount: expungedLocalCount };
   } finally {
     closeSync(lockFd);
     try {
