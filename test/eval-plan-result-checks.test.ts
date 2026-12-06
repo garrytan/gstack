@@ -71,7 +71,16 @@ describe('## Scoring', () => {
   test('model families: labs by name, provider prefixes and loadouts dropped, else the first word', () => {
     expect(['claude-opus-5-5', 'anthropic/claude-haiku-5-5', 'claude-opus-5-5#no-gstack'].map(modelFamily)).toEqual(['anthropic', 'anthropic', 'anthropic']);
     expect(['gpt-6.1-sol', 'openai/gpt-6-astra', 'o3'].map(modelFamily)).toEqual(['openai', 'openai', 'openai']);
-    expect(['gemini-4-carbon', 'grok-4.7', 'deepseek/deepseek-v4-pro', 'particle-ai/particle-1'].map(modelFamily)).toEqual(['google', 'xai', 'deepseek', 'particle']);
+    expect(['gemini-4-carbon', 'grok-4.7', 'deepseek/deepseek-v4-pro', 'particle-ai/particle-1', 'particle-1'].map(modelFamily)).toEqual(['google', 'xai', 'deepseek', 'deepseek', 'deepseek']);
+    expect(panelFamily('particle-ai/custom-1')).toBe('deepseek');
+    const particleScoring = checkScoring([
+      'judge: gpt-6.2-astra', 'labels: 100', 'agreement: 0.6', 'per-arm: yes', 'effort: high',
+      'paired: yes', 'interval: 95%', 'mdd: 3 of 20 items',
+      'labels-by: deepseek/deepseek-v4-pro', 'label-kind: code', 'blind: yes',
+      'anchors: 12', 'anchor-pass: 11', 'anchors-digest: ' + 'a'.repeat(64),
+    ], ['claude-opus-5-5', 'gemini-4-neon', 'particle-1'], '2026-12-06');
+    expect(particleScoring.errors).toEqual(['labels-by: deepseek/deepseek-v4-pro is the same model family (deepseek) as the judge or an arm; the labeller comes from a third family']);
+    expect(checkScoring(['judge: deepseek/deepseek-v4-pro', 'labels: 100', 'agreement: 0.6'], ['particle-1'], '2026-12-06').errors).toContain('judge deepseek/deepseek-v4-pro is the same model family (deepseek) as arm particle-1; use a judge from another family');
   });
 
   test('a preregistration frozen before the result checks keeps its rules; a later freeze date does not', () => {

@@ -16,7 +16,7 @@ import * as path from 'node:path';
 import { FRONTIER_MODELS } from './model-families';
 import { modelsMain } from './model-policy-cli';
 import { isConfigUnavailable, loadConfigFromBase } from './pregate/config';
-import { EXCLUDED_BILLING_CATEGORIES, estimateCostUsd, hasPricing, PRICING, pricingRow } from './pricing';
+import { EXCLUDED_BILLING_CATEGORIES, estimateCostUsd, hasPricing, isDisallowedEvalArm, PRICING, pricingRow } from './pricing';
 import type { ResultCodeName } from './result-codes';
 import type { ModelRulesCheck } from './eval-models';
 import { readLedger, release, reserve, settle, SpendCapExceeded, summarize, type SpendLedger, type SpendSummary } from './spend-ledger';
@@ -296,25 +296,18 @@ export function armsFromPolicyDoc(file: string): string[] {
 export interface ArmsOptions { cwd: string; explicit?: string[]; policyDoc?: string; tokens?: TokenEstimate; env?: NodeJS.ProcessEnv; modelsCli?: (args: string[]) => { code: number; stdout: string } }
 
 /** `gstack-models resolve --role eval-arms --json`, else the repo policy doc, else `--arms`. Every arm carries its source. */
+const checkArmAdmission = (arms: Arm[]): ArmsResult['errors'] => arms.flatMap<ArmsResult['errors'][number]>(a => !a.priced ? [{ code: 'EVAL_PRICE_MISSING', message: `${a.model} has no row in lib/pricing.ts` }] : isDisallowedEvalArm(armModel(a.model)) ? [{ code: 'EVAL_MODEL_DENIED', message: `${a.model} is read-only audit/calibration-only (eval_arm: false in lib/pricing.ts)` }] : []);
 export function resolveArms(o: ArmsOptions): ArmsResult {
   const tokens = o.tokens ?? DEFAULT_TOKENS;
   const errors: ArmsResult['errors'] = [];
-  if (o.explicit?.length) {
-    const arms = o.explicit.map(m => priceArm(m, 'flag:--arms', null, tokens));
-    for (const a of arms) if (!a.priced) errors.push({ code: 'EVAL_PRICE_MISSING', message: `${a.model} has no row in lib/pricing.ts` });
-    return { arms, source: 'flag:--arms', errors };
-  }
+  if (o.explicit?.length) { const arms = o.explicit.map(m => priceArm(m, 'flag:--arms', null, tokens)); return { arms, source: 'flag:--arms', errors: checkArmAdmission(arms) }; }
   const cli = o.modelsCli ?? ((args: string[]) => modelsMain(args, o.env ?? process.env, process.platform, o.cwd));
   const r = cli(['resolve', '--role', 'eval-arms', '--json']);
   if (r.code === 0) {
     try {
       const doc = JSON.parse(r.stdout) as { selections?: Array<{ provider?: string; requestedModel?: string | null; status?: string; tier?: string }> };
       const selected = (doc.selections ?? []).filter(s => s.status === 'selected' && s.requestedModel);
-      if (selected.length) {
-        const arms = selected.map(s => priceArm(s.requestedModel!, `policy:eval-arms/${s.tier ?? 'tier'}`, s.provider ?? null, tokens));
-        for (const a of arms) if (!a.priced) errors.push({ code: 'EVAL_PRICE_MISSING', message: `${a.model} has no row in lib/pricing.ts` });
-        return { arms, source: 'policy:eval-arms', errors };
-      }
+      if (selected.length) { const arms = selected.map(s => priceArm(s.requestedModel!, `policy:eval-arms/${s.tier ?? 'tier'}`, s.provider ?? null, tokens)); return { arms, source: 'policy:eval-arms', errors: checkArmAdmission(arms) }; }
     } catch { /* fall through to the policy document */ }
   }
   const doc = o.policyDoc ?? POLICY_DOCS.map(p => path.join(o.cwd, p)).find(p => fs.existsSync(p));
@@ -342,7 +335,7 @@ export interface DryRunResult {
   schema_version: 1; input: string; rows: number; bad_rows: DryRunRow[]; est_input_tokens: number; est_output_tokens: number;
   arms: string[];
   checks: {
-    price_table: { ok: boolean; missing: string[] }; output_budget: { ok: boolean; budget: number; floor: number }; retry_prompt: { ok: boolean; text: string | null };
+    price_table: { ok: boolean; missing: string[] }; eval_arms: { ok: boolean; disallowed: string[] }; output_budget: { ok: boolean; budget: number; floor: number }; retry_prompt: { ok: boolean; text: string | null };
     /** Present with `cap`: one call per arm (the largest row's input plus the output budget), priced, fits under the cap. */
     reservation_fits_cap?: { ok: boolean; cap: number; max_input_tokens: number; per_arm: Record<string, number | null> };
     /** Present when the caller linted the arms against .gstack/eval-models.json (lib/eval-models.ts). */
@@ -383,11 +376,11 @@ export function dryRun(o: DryRunOptions): DryRunResult {
   });
   const retryText = o.retryPrompt && fs.existsSync(o.retryPrompt) ? fs.readFileSync(o.retryPrompt, 'utf8').trim() : null;
   const missingPrice = o.arms.filter(a => !hasPricing(armModel(a)));
-  const perItem: Record<string, number | null> = {};
+  const disallowedArms = o.arms.filter(a => isDisallowedEvalArm(armModel(a)));
   const avgIn = rows ? Math.ceil(inputTokens / rows) : 0;
-  for (const a of o.arms) perItem[a] = hasPricing(armModel(a)) ? estimateCostUsd({ input: avgIn, output: budget }, armModel(a)) : null;
+  const perItem: Record<string, number | null> = Object.fromEntries(o.arms.map(a => [a, hasPricing(armModel(a)) ? estimateCostUsd({ input: avgIn, output: budget }, armModel(a)) : null]));
   const checks = {
-    price_table: { ok: missingPrice.length === 0 && o.arms.length > 0, missing: missingPrice },
+    price_table: { ok: missingPrice.length === 0 && o.arms.length > 0, missing: missingPrice }, eval_arms: { ok: disallowedArms.length === 0, disallowed: disallowedArms },
     output_budget: { ok: budget >= REASONING_OUTPUT_FLOOR, budget, floor: REASONING_OUTPUT_FLOOR },
     retry_prompt: { ok: !!retryText, text: retryText },
   } as DryRunResult['checks'];
@@ -403,7 +396,7 @@ export function dryRun(o: DryRunOptions): DryRunResult {
   checks.generation = checkModelGenerations({ arms: o.arms, models: o.prereg?.models, frozen: o.prereg?.frozen });
   return {
     schema_version: 1, input: o.input, rows, bad_rows: bad, est_input_tokens: inputTokens, est_output_tokens: rows * budget, arms: o.arms, checks, per_item_usd: perItem, ...(o.prereg ? { prereg: o.prereg } : {}),
-    excluded_billing: EXCLUDED_BILLING_CATEGORIES, pass: rows > 0 && bad.length === 0 && checks.price_table.ok && checks.output_budget.ok && checks.retry_prompt.ok && (checks.reservation_fits_cap?.ok ?? true) && (checks.model_rules?.ok ?? true) && checks.frontier.ok && checks.generation.ok, stub: 'stub-model (no network, $0)',
+    excluded_billing: EXCLUDED_BILLING_CATEGORIES, pass: rows > 0 && bad.length === 0 && checks.price_table.ok && checks.eval_arms.ok && checks.output_budget.ok && checks.retry_prompt.ok && (checks.reservation_fits_cap?.ok ?? true) && (checks.model_rules?.ok ?? true) && checks.frontier.ok && checks.generation.ok, stub: 'stub-model (no network, $0)',
   };
 }
 
@@ -412,6 +405,7 @@ export function renderDryRun(r: DryRunResult): string {
     `DRY_RUN: ${r.stub} input=${r.input} rows=${r.rows} bad_rows=${r.bad_rows.length} est_input_tokens=${r.est_input_tokens} est_output_tokens=${r.est_output_tokens}`,
     ...r.bad_rows.slice(0, 20).map(b => `DRY_RUN_ROW: line ${b.line} missing=${b.missing.join(',')}`),
     `CHECK: price-table ${r.checks.price_table.ok ? 'ok' : `missing ${r.checks.price_table.missing.join(',') || '(no arms)'}`}`,
+    ...(r.checks.eval_arms?.disallowed.length ? [`CHECK: eval-arms refused ${r.checks.eval_arms.disallowed.join(',')} (read-only audit/calibration-only, eval_arm: false in lib/pricing.ts)`] : []),
     `CHECK: output-budget ${r.checks.output_budget.ok ? 'ok' : 'too small'} (${r.checks.output_budget.budget} tokens; reasoning floor ${r.checks.output_budget.floor})`,
     `CHECK: retry-prompt ${r.checks.retry_prompt.ok ? `ok — ${JSON.stringify(r.checks.retry_prompt.text)}` : 'missing (pass --retry-prompt <file> with the exact text the run will send)'}`,
     ...(r.checks.reservation_fits_cap ? [renderReservationCheck(r.checks.reservation_fits_cap, r.checks.output_budget.budget)] : []),
@@ -452,6 +446,7 @@ export function startPilot(o: PilotStartOptions): { record: PilotRecord; error?:
   const dry = JSON.parse(fs.readFileSync(o.dryRun, 'utf8')) as DryRunResult;
   if (!dry.pass) return { record: null as unknown as PilotRecord, error: { code: 'EVAL_DRY_RUN_FAILED', message: `${o.dryRun} did not pass; the pilot never starts on a failed dry run` } };
   if (o.arms.length && o.arms.every(a => isSmallTierModel(armModel(a))) && !dry.checks.frontier?.tier_question) return { record: null as unknown as PilotRecord, error: { code: 'EVAL_DRY_RUN_FAILED', message: `every pilot arm is Haiku or Sonnet and ${o.dryRun} records no --tier-question (R54, docs/TESTING_INTERNALS.md#frontier-models-under-test)` } };
+  const disallowed = o.arms.filter(a => isDisallowedEvalArm(armModel(a))); if (disallowed.length) return { record: null as unknown as PilotRecord, error: { code: 'EVAL_MODEL_DENIED', message: `${disallowed.join(', ')} is read-only audit/calibration-only (eval_arm: false in lib/pricing.ts)` } };
   const stale = checkModelGenerations({ arms: o.arms, models: dry.prereg?.models, frozen: o.arms.every(a => dry.arms.includes(a)) ? dry.prereg?.frozen : null }).refused; if (stale.length) return { record: null as unknown as PilotRecord, error: { code: 'EVAL_MODEL_OLD_GENERATION', message: stale.map(a => `${a.model} is an older generation; use ${a.replacement} (R116)`).join('; ') } };
   const tokens = o.tokens ?? { input: dry.rows ? Math.ceil(dry.est_input_tokens / dry.rows) : DEFAULT_TOKENS.input, output: dry.checks.output_budget.budget };
   const seat = o.seatMetered ?? [];

@@ -165,10 +165,10 @@ type EvalGoogleSelection = {
   provider: 'google';
   tier: ModelTier;
   tierFrom: TierChoice<ModelTier>;
-  catalog: { tier: ModelTier; provider: 'google'; model: string; verifiedAt: string; sourceUrl: string };
+  catalog: null;
   status: 'selected';
   requestedModel: string;
-  source: { kind: 'catalog'; catalogVersion: number; verifiedAt: string; sourceUrl: string; label: string };
+  source: { kind: 'eval-default'; verifiedAt: string; sourceUrl: string; label: string };
 };
 type CliSelection = ModelSelection | EvalGoogleSelection;
 
@@ -180,12 +180,11 @@ function googleEvalArmSelection(config: ModelPolicyConfig): EvalGoogleSelection 
     provider: 'google',
     tier,
     tierFrom: config.implementationTier,
-    catalog: { tier, provider: 'google', model, verifiedAt: GOOGLE_EVAL_VERIFIED_AT, sourceUrl: GOOGLE_EVAL_PRICING_URL },
+    catalog: null,
     status: 'selected',
     requestedModel: model,
     source: {
-      kind: 'catalog',
-      catalogVersion: MODEL_CATALOG_VERSION,
+      kind: 'eval-default',
       verifiedAt: GOOGLE_EVAL_VERIFIED_AT,
       sourceUrl: GOOGLE_EVAL_PRICING_URL,
       label: `R54 frontier eval default (${model}, verified ${GOOGLE_EVAL_VERIFIED_AT})`,

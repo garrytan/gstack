@@ -104,6 +104,44 @@ describe('arms', () => {
     expect(hasPricing('gemini-4-carbon')).toBe(true);
   });
 
+  test('eval_arm: false models (gemini-4-carbon) are refused across explicit arms, dryRun, and startPilot while remaining priceable for calibration/priceGate', () => {
+    const d = tmp();
+    expect(hasPricing('google/gemini-4-carbon')).toBe(true);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000 }, 'google/gemini-4-carbon')).toBe(24);
+    for (const bad of ['gemini-4-carbon', 'google/gemini-4-carbon', 'gemini-4-carbon#no-gstack']) {
+      const explicit = resolveArms({ cwd: d, explicit: ['claude-opus-5-5', bad] });
+      expect(explicit.errors.map(e => e.code)).toEqual(['EVAL_MODEL_DENIED']);
+      expect(explicit.errors[0]!.message).toContain(bad);
+    }
+    const viaPolicy = resolveArms({
+      cwd: d,
+      modelsCli: () => ({ code: 0, stdout: JSON.stringify({ selections: [{ provider: 'google', requestedModel: 'gemini-4-carbon', status: 'selected', tier: 'frontier' }] }) }),
+    });
+    expect(viaPolicy.errors.map(e => e.code)).toEqual(['EVAL_MODEL_DENIED']);
+    const rows = path.join(d, 'rows.jsonl');
+    fs.writeFileSync(rows, JSON.stringify({ prompt: 'hello world' }) + '\n');
+    const retry = path.join(d, 'retry.txt');
+    fs.writeFileSync(retry, 'retry\n');
+    const dry = dryRun({ input: rows, arms: ['claude-opus-5-5', 'google/gemini-4-carbon'], retryPrompt: retry });
+    expect(dry.pass).toBe(false);
+    expect(dry.checks.price_table.ok).toBe(true);
+    expect(dry.checks.eval_arms).toEqual({ ok: false, disallowed: ['google/gemini-4-carbon'] });
+    expect(renderDryRun(dry)).toContain('CHECK: eval-arms refused google/gemini-4-carbon');
+    const dryCli = spawnSync(BIN, ['dry-run', '--input', rows, '--arms', 'google/gemini-4-carbon', '--retry-prompt', retry], { cwd: d, encoding: 'utf8', timeout: 30_000 });
+    expect(dryCli.status).toBe(1);
+    expect(dryCli.stderr).toContain('(EVAL_MODEL_DENIED)');
+    const okDry = path.join(d, 'ok-dry.json');
+    fs.writeFileSync(okDry, JSON.stringify(dryRun({ input: rows, arms: ['claude-opus-5-5'], retryPrompt: retry })));
+    const pilotDir = path.join(d, 'pilot-carbon');
+    const pilot = startPilot({ out: pilotDir, cap: 10, n: 1, arms: ['google/gemini-4-carbon'], dryRun: okDry });
+    expect(pilot.error?.code).toBe('EVAL_MODEL_DENIED');
+    expect(fs.existsSync(pilotDir)).toBe(false);
+    const pilotCli = spawnSync(BIN, ['pilot', 'start', '--out', pilotDir, '--cap', '10', '--arms', 'google/gemini-4-carbon', '--dry-run', okDry], { cwd: d, encoding: 'utf8', timeout: 30_000 });
+    expect(pilotCli.status).toBe(3);
+    expect(pilotCli.stderr).toContain('(EVAL_MODEL_DENIED)');
+    expect(fs.existsSync(pilotDir)).toBe(false);
+  });
+
   test('the eval-arms role is read through the models CLI seam, never the network', () => {
     const d = tmp();
     const calls: string[][] = [];
@@ -135,11 +173,13 @@ describe('arms', () => {
       ]);
       const raw = modelsMain(['resolve', '--role', 'eval-arms', '--json'], host.env, process.platform, host.base);
       expect(raw.code).toBe(0);
-      const parsed = JSON.parse(raw.stdout) as { selections: ModelSelection[] };
+      const parsed = JSON.parse(raw.stdout) as { selections: ModelSelection[]; catalog: { entries: Array<{ provider: string }> } };
       expect(parsed.selections.map(s => describeSelection(s))).toEqual([
         expect.stringContaining('eval-arms via anthropic: claude-opus-5-5'),
         expect.stringContaining('eval-arms via google: gemini-4-neon'),
       ]);
+      expect(parsed.selections[1]).toMatchObject({ provider: 'google', catalog: null, source: { kind: 'eval-default' } });
+      expect(parsed.catalog.entries.some(e => e.provider === 'google')).toBe(false);
       const cfgDir = path.join(host.env.GSTACK_STATE_ROOT!); fs.mkdirSync(cfgDir, { recursive: true });
       fs.writeFileSync(path.join(cfgDir, 'config.yaml'), 'model_smart_openai: gpt-6.2-sol\n');
       const pinned = resolveArms({ cwd: host.base, env: host.env });

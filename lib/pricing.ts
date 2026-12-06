@@ -35,7 +35,7 @@ export interface ModelPricing {
    * A point release (gpt-6-astra beside gpt-6.2-astra) is the same generation.
    */
   superseded_by?: string;
-  /** Set to false for read-only audit/calibration-only models that armsFromPolicyDoc must never admit as eval arms. */
+  /** Set to false for read-only audit/calibration-only models that remain priceable for calibration/priceGate but are never admitted as eval arms. */
   eval_arm?: false;
   as_of: string; // YYYY-MM
 }
@@ -159,6 +159,11 @@ export function pricingRow(model: string | undefined): ModelPricing | undefined 
 
 export function hasPricing(model: string | undefined): boolean {
   return pricingRow(model) !== undefined;
+}
+
+/** True when a priced model is marked read-only audit/calibration-only (eval_arm: false) and cannot run as an eval arm. */
+export function isDisallowedEvalArm(model: string | undefined): boolean {
+  return pricingRow(model)?.eval_arm === false;
 }
 
 /** gpt-4o in any variant, snapshot or provider form (`openrouter:openai/gpt-4o`, `gpt-4o-mini-2024-07-18`, `chatgpt-4o-latest`), priced or not. */

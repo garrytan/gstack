@@ -109,7 +109,19 @@ describe('the per-status schema', () => {
     expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-12-06-new-results'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results'], models: ['gpt-6.2-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results', 'gstack-evals run r9 results.json'], models: ['gpt-6.2-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['docs/evals/ship-panel-plain-reads-results.md'], models: ['gpt-6.2-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['docs/evals/ship-panel-plain-reads-results.md', 'gstack-evals run r42'], models: ['claude-opus-5-5', 'gpt-6.1-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results', 'wiki/board/2026-12-06-new-results'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['docs/evals/new-undated-results.md'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, sources: ['docs/evals/ship-panel-plain-reads-results.md'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results'], models: ['claude-opus-5-5', 'gpt-6.1-sol', 'particle-1'] })).toEqual([]);
+    // Colon- and slash-prefixed model IDs normalize consistently so Sol and Haiku/Sonnet cannot slip into the low-cost slot.
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'openai:gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'openrouter:openai/gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'openai:gpt-6.2-sol:custom'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['google:gemini-4-neon', 'particle-1'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'claude-haiku-5-5:free'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(validateEntry('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })[0]!.message).toContain('claude-opus-5-5 or gemini-4-neon');
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'claude-sonnet-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
