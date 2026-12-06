@@ -12,7 +12,7 @@
 import { execFileSync, spawnSync } from "child_process";
 import { createHash } from "crypto";
 import { realpathSync } from "fs";
-import { dirname } from "path";
+import { dirname, isAbsolute, relative, resolve, sep } from "path";
 import { withErrorContext } from "./gstack-memory-helpers";
 import { execGbrainJson, gbrainChildCwd, gbrainInvocation, spawnGbrain } from "./gbrain-exec";
 import {
@@ -34,6 +34,12 @@ export interface EnsureResult {
   changed: boolean;
   /** Final source state after the call. */
   state: SourceState;
+  /** Effective source id after registration (names the reused source when covered). */
+  source_id?: string;
+  /** True when an existing covering source was reused instead of adding a duplicate. */
+  reused_covering_source?: boolean;
+  /** Whether a reused covering source matches the exact target path or a wider ancestor directory. */
+  covering_scope?: "exact" | "ancestor";
 }
 
 /**
@@ -95,28 +101,103 @@ export interface EnsureOptions {
  * remove+add and a full re-index for a no-op (#1985 reporter hit the remove
  * on an unmoved repo).
  */
-function samePath(registered: string | undefined, requested: string): boolean {
+const VALID_SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+function normalizePathForCompare(p: string): string {
+  const resolved = resolve(p);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export function samePath(registered: string | undefined, requested: string): boolean {
   if (!registered) return false;
   if (registered === requested) return true;
-  const real = (p: string): string => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return p;
-    }
-  };
-  return real(registered) === real(requested);
+  return normalizePathForCompare(registered) === normalizePathForCompare(requested);
 }
 
 /**
- * Probe the registration state of a source by id.
- *
- * Errors:
- *   - "gbrain CLI not on PATH" (exit 127) — caller should treat as absent + skip stage.
- *   - "gbrain DB connection failed" — caller should treat as absent + skip stage.
- *   - JSON parse error — propagate via withErrorContext caller.
+ * True when `candidatePath` equals `targetPath` or is an ancestor directory
+ * containing `targetPath` (realpath-normalized). Returns false for child
+ * directories, sibling directories, and missing paths.
  */
-export function probeSource(id: string, env?: NodeJS.ProcessEnv): SourceState {
+export function coversPath(candidatePath: string | undefined | null, targetPath: string): boolean {
+  if (!candidatePath) return false;
+  const cand = normalizePathForCompare(candidatePath);
+  const target = normalizePathForCompare(targetPath);
+  if (cand === target) return true;
+  const rel = relative(cand, target);
+  if (!rel) return true;
+  if (rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Find the most specific registered source whose `local_path` covers
+ * `targetPath` (exact match or ancestor directory), excluding `excludeId`.
+ */
+export function findCoveringSource(
+  sources: GbrainSourceRow[],
+  targetPath: string,
+  excludeId?: string,
+): GbrainSourceRow | null {
+  const matches = sources.filter(
+    (s): s is GbrainSourceRow & { id: string; local_path: string } =>
+      typeof s.id === "string" &&
+      s.id.length > 0 &&
+      s.id !== excludeId &&
+      typeof s.local_path === "string" &&
+      s.local_path.length > 0 &&
+      coversPath(s.local_path, targetPath),
+  );
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => {
+    const lenDiff = normalizePathForCompare(b.local_path).length - normalizePathForCompare(a.local_path).length;
+    if (lenDiff !== 0) return lenDiff;
+    return a.id.localeCompare(b.id);
+  });
+  return matches[0];
+}
+
+export function isOverlappingPathError(output: string): boolean {
+  return (
+    /overlapping_path/i.test(output) ||
+    /already imported into source\s+["']/i.test(output) ||
+    /overlaps with existing source\s+["']/i.test(output)
+  );
+}
+
+export function parseOverlappingSourceIds(output: string): { all: string[]; priorImports: string[] } {
+  const normalized = output.replace(/\s+/g, " ");
+  const priorImports: string[] = [];
+  const all: string[] = [];
+  const pushUnique = (list: string[], candidate: string) => {
+    if (VALID_SOURCE_ID_RE.test(candidate) && !list.includes(candidate)) list.push(candidate);
+  };
+
+  const priorSection = normalized.match(/already imported into\s+(.+?)(?:\.\s|$)/i);
+  if (priorSection) {
+    for (const m of priorSection[1].matchAll(/source\s+["']([^"']+)["']/gi)) {
+      pushUnique(priorImports, m[1]);
+      pushUnique(all, m[1]);
+    }
+  }
+  for (const re of [
+    /overlaps with existing source\s+["']([^"']+)["']/gi,
+    /would nest inside or around source\s+["']([^"']+)["']/gi,
+  ]) {
+    for (const m of normalized.matchAll(re)) {
+      pushUnique(all, m[1]);
+    }
+  }
+  return { all, priorImports };
+}
+
+export function listSources(env?: NodeJS.ProcessEnv): GbrainSourceRow[] {
   let stdout: string;
   try {
     const inv = gbrainInvocation(["sources", "list", "--json"]);
@@ -147,7 +228,102 @@ export function probeSource(id: string, env?: NodeJS.ProcessEnv): SourceState {
     throw new Error(`gbrain sources list returned non-JSON output: ${(err as Error).message}`);
   }
 
-  const sources = parseSourcesList(parsed);
+  return parseSourcesList(parsed);
+}
+
+/**
+ * Probe the registration state of a source by id.
+ *
+ * Errors:
+ *   - "gbrain CLI not on PATH" (exit 127) — caller should treat as absent + skip stage.
+ *   - "gbrain DB connection failed" — caller should treat as absent + skip stage.
+ *   - JSON parse error — propagate via withErrorContext caller.
+ */
+function recoverOverlappingSource(
+  id: string,
+  path: string,
+  errOut: string,
+  initialSources: GbrainSourceRow[],
+  env?: NodeJS.ProcessEnv,
+): EnsureResult | null {
+  if (!isOverlappingPathError(errOut)) return null;
+  let latestSources = initialSources;
+  try {
+    latestSources = listSources(env);
+  } catch {}
+
+  const covering = findCoveringSource(latestSources, path, id);
+  if (covering?.id) {
+    const scope = samePath(covering.local_path, path) ? "exact" : "ancestor";
+    console.error(
+      `[gbrain-sources] overlapping_path on "${id}": reusing existing ${scope} covering source "${covering.id}" (${covering.local_path})`,
+    );
+    return {
+      changed: false,
+      state: { status: "match", registered_path: covering.local_path },
+      source_id: covering.id,
+      reused_covering_source: true,
+      covering_scope: scope,
+    };
+  }
+
+  const { priorImports } = parseOverlappingSourceIds(errOut);
+  for (const candidateId of priorImports) {
+    if (candidateId === id) continue;
+    const row = latestSources.find((s) => s.id === candidateId);
+    if (!row) continue;
+    if (row.local_path) {
+      if (coversPath(row.local_path, path)) {
+        const scope = samePath(row.local_path, path) ? "exact" : "ancestor";
+        console.error(
+          `[gbrain-sources] overlapping_path on "${id}": reusing existing ${scope} covering source "${candidateId}" (${row.local_path})`,
+        );
+        return {
+          changed: false,
+          state: { status: "match", registered_path: row.local_path },
+          source_id: candidateId,
+          reused_covering_source: true,
+          covering_scope: scope,
+        };
+      }
+      continue;
+    }
+
+    // Existing source (commonly "default" after `gbrain import`) holds
+    // imported pages from `path` with no `local_path` attached yet. Attach
+    // `path` non-destructively without --force and without --federated so
+    // pages are never duplicated and the source's existing federation setting
+    // is preserved unchanged.
+    const attachInv = gbrainInvocation(["sources", "add", candidateId, "--path", path]);
+    const attach = spawnSync(attachInv.cmd, attachInv.argv, {
+      encoding: "utf-8",
+      timeout: 30_000,
+      env,
+      cwd: gbrainChildCwd(undefined, env),
+      shell: attachInv.shell,
+    });
+    if (attach.status === 0) {
+      console.error(
+        `[gbrain-sources] overlapping_path on "${id}": path ${path} was already imported into "${candidateId}"; attached path and reusing "${candidateId}"`,
+      );
+      return {
+        changed: true,
+        state: { status: "match", registered_path: path },
+        source_id: candidateId,
+        reused_covering_source: true,
+        covering_scope: "exact",
+      };
+    }
+    const attachErr = [attach.stderr, attach.stdout].filter(Boolean).join("\n").trim() || `exit ${attach.status}`;
+    throw new Error(
+      `gbrain sources add ${id} failed (${errOut}) and attaching path to existing source "${candidateId}" failed: ${attachErr}`,
+    );
+  }
+  return null;
+}
+
+export function probeSource(id: string, env?: NodeJS.ProcessEnv): SourceState {
+  const sources = listSources(env);
   const match = sources.find((s) => s.id === id);
   if (!match) return { status: "absent" };
   return {
@@ -178,21 +354,40 @@ export async function ensureSourceRegistered(
   const env = options.env;
 
   return withErrorContext(`ensureSourceRegistered:${id}`, () => {
-    const probed = probeSource(id, env);
+    const sources = listSources(env);
+    const existing = sources.find((s) => s.id === id);
 
     // Disambiguate match-but-different-path (realpath-normalized: a symlink
     // alias of the same directory is a match, not drift).
-    let state: SourceState = probed;
-    if (probed.status === "match" && !samePath(probed.registered_path, path)) {
-      state = { status: "drift", registered_path: probed.registered_path };
-    }
+    let state: SourceState = !existing
+      ? { status: "absent" }
+      : samePath(existing.local_path, path)
+        ? { status: "match", registered_path: existing.local_path }
+        : { status: "drift", registered_path: existing.local_path };
 
     if (state.status === "match") {
-      return { changed: false, state };
+      return { changed: false, state, source_id: id };
     }
 
     if (state.status === "drift" && !reregister_on_drift) {
-      return { changed: false, state };
+      return { changed: false, state, source_id: id };
+    }
+
+    if (state.status === "absent") {
+      const covering = findCoveringSource(sources, path, id);
+      if (covering?.id) {
+        const scope = samePath(covering.local_path, path) ? "exact" : "ancestor";
+        console.error(
+          `[gbrain-sources] path ${path} is already covered by existing ${scope} source "${covering.id}" (${covering.local_path}); reusing "${covering.id}" instead of adding "${id}"`,
+        );
+        return {
+          changed: false,
+          state: { status: "match", registered_path: covering.local_path },
+          source_id: covering.id,
+          reused_covering_source: true,
+          covering_scope: scope,
+        };
+      }
     }
 
     // For drift, remove first.
@@ -254,12 +449,16 @@ export async function ensureSourceRegistered(
       shell: addInv.shell, // #1731: gbrain is a .cmd shim on Windows (+#2471 quoting)
     });
     if (add.status !== 0) {
+      const errOut = [add.stderr, add.stdout].filter(Boolean).join("\n").trim();
+      const recovered = recoverOverlappingSource(id, path, errOut, sources, env);
+      if (recovered) return recovered;
       throw new Error(`gbrain sources add ${id} failed: ${add.stderr || add.stdout || `exit ${add.status}`}`);
     }
 
     return {
       changed: true,
       state: { status: "match", registered_path: path },
+      source_id: id,
     };
   }, "gbrain-sources");
 }

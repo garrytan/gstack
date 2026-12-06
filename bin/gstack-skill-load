@@ -49,8 +49,33 @@ _is_sha256() {
   printf '%s\n' "$1" | grep -Eqx '[0-9a-f]{64}'
 }
 
+_pid_start_time() {
+  local _pid="$1" _st=""
+  case "$_pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+  if [ -r "/proc/${_pid}/stat" ]; then
+    _st=$(awk '{ if (sub(/^.*\) /, "")) print $20 }' "/proc/${_pid}/stat" 2>/dev/null)
+    case "$_st" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s' "$_st"
+    return 0
+  fi
+  _st=$(LC_ALL=C ps -o lstart= -p "$_pid" 2>/dev/null | head -1 | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')
+  [ -n "$_st" ] || return 1
+  printf '%s' "$_st"
+}
+
+_is_known_single_session_harness() {
+  local _comm=""
+  _comm=$(ps -o comm= -p "$1" 2>/dev/null | head -1) || return 1
+  _comm=${_comm##*/}; _comm=${_comm#-}
+  _comm=$(printf '%s' "$_comm" | tr '[:upper:]' '[:lower:]')
+  case "$_comm" in
+    claude|claude-code|codex|gemini|opencode|aider|goose|amp|droid|kiro|kiro-cli|cursor-agent) return 0 ;;
+  esac
+  return 1
+}
+
 _resolve_preamble_session_key() {
-  local raw="" prefix=""
+  local _parent_pid="${1:-$PPID}" raw="" prefix=""
   if [ -n "${GSTACK_SESSION_ID:-}" ]; then
     prefix="gstack"; raw="$GSTACK_SESSION_ID"
   elif [ -n "${CLAUDE_SESSION_ID:-}" ]; then
@@ -62,10 +87,45 @@ _resolve_preamble_session_key() {
   elif [ -n "${CODEX_THREAD_ID:-}" ]; then
     prefix="codex-thread"; raw="$CODEX_THREAD_ID"
   else
-    return 1
+    local _hpid="" _start_time=""
+    if [ -r "$_BIN/gstack-harness-pid.sh" ] && . "$_BIN/gstack-harness-pid.sh" 2>/dev/null; then
+      _hpid=$(gstack_harness_pid "$_parent_pid")
+    else
+      return 1
+    fi
+    case "$_hpid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    if gstack_shared_harness "$_hpid" 2>/dev/null || ! _is_known_single_session_harness "$_hpid"; then
+      return 1
+    fi
+    _start_time=$(_pid_start_time "$_hpid") || return 1
+    [ -n "$_start_time" ] || return 1
+    printf 'harness:%s:%s' "$_hpid" "$_start_time"
+    return 0
   fi
   [ -n "$(printf '%s' "$raw" | tr -d '[:space:]')" ] || return 1
   printf '%s:%s' "$prefix" "$raw"
+}
+
+_write_preamble_marker() {
+  local _marker="$1" _tmp="$2" _hash="$3"
+  {
+    if [ -f "$_marker" ] && [ ! -L "$_marker" ] && [ -r "$_marker" ]; then
+      cat "$_marker" 2>/dev/null
+    fi
+  } | awk -v target="$_hash" '
+    length($0) == 64 && $0 ~ /^[0-9a-f]+$/ {
+      if ($0 == target) next
+      if (!($0 in seen)) {
+        order[++n] = $0
+        seen[$0] = 1
+      }
+    }
+    END {
+      order[++n] = target
+      start = (n > 64) ? (n - 63) : 1
+      for (i = start; i <= n; i++) print order[i]
+    }
+  ' > "$_tmp" 2>/dev/null && [ -s "$_tmp" ]
 }
 
 _preamble_cache_dir() {
@@ -100,7 +160,7 @@ case "$MODE" in
     if [ -n "$_FILE" ] && [ -f "$_FILE" ] && [ -r "$_FILE" ] \
       && awk '!/^<!--/ { print; exit }' "$_FILE" 2>/dev/null | grep -Eqx '# gstack shared preamble [0-9a-f]{12}'; then
       if [ "$_NO_DEDUP" -eq 0 ]; then
-        _SESSION_KEY=$(_resolve_preamble_session_key) || _SESSION_KEY=""
+        _SESSION_KEY=$(_resolve_preamble_session_key "$PPID") || _SESSION_KEY=""
         if [ -n "$_SESSION_KEY" ]; then
           _CONTENT_HASH=$(_sha256_file "$_FILE")
           _SID_HASH=$(_sha256_str "$_SESSION_KEY")
@@ -117,12 +177,12 @@ case "$MODE" in
             fi
             if cat "$_FILE" 2>/dev/null; then
               mkdir -p -m 700 "$_CACHE_DIR" 2>/dev/null || true
-              if [ -d "$_CACHE_DIR" ] && [ -O "$_CACHE_DIR" ] && [ ! -L "$_CACHE_DIR" ] && [ ! -L "$_MARKER" ]; then
+              if [ -d "$_CACHE_DIR" ] && [ -O "$_CACHE_DIR" ] && [ ! -L "$_CACHE_DIR" ] && [ ! -L "$_MARKER" ] && { [ ! -e "$_MARKER" ] || [ -O "$_MARKER" ]; }; then
                 find "$_CACHE_DIR" -maxdepth 1 -name '*.sha256' -mmin +1440 -type f -exec rm -f {} + 2>/dev/null || true
                 _TMP_MARK=$(mktemp "$_CACHE_DIR/.seen.XXXXXX" 2>/dev/null || true)
                 if [ -n "$_TMP_MARK" ] && [ -f "$_TMP_MARK" ] && [ ! -L "$_TMP_MARK" ]; then
                   chmod 600 "$_TMP_MARK" 2>/dev/null || true
-                  printf '%s\n' "$_CONTENT_HASH" > "$_TMP_MARK" 2>/dev/null \
+                  _write_preamble_marker "$_MARKER" "$_TMP_MARK" "$_CONTENT_HASH" \
                     && mv -f "$_TMP_MARK" "$_MARKER" 2>/dev/null \
                     || rm -f "$_TMP_MARK" 2>/dev/null
                 fi

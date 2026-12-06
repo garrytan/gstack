@@ -1255,6 +1255,253 @@ esac
   });
 });
 
+describe("code stage overlapping_path reuse (gbrain v0.60.809.0+)", () => {
+  it.skipIf(process.platform === "win32")("reuses default cleanly without --force when gbrain reports Error [overlapping_path] for prior imports", () => {
+    const home = makeTestHome();
+    const gstackHome = join(home, ".gstack");
+    const repo = mkdtempSync(join(tmpdir(), "gstack-overlap-default-repo-"));
+    const bindir = mkdtempSync(join(tmpdir(), "gstack-overlap-default-bin-"));
+    const commandLog = join(home, "gbrain-commands.log");
+    const stateFile = join(home, "fake-sources.json");
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(join(home, ".gbrain"), { recursive: true });
+    writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ engine: "pglite", database_url: "pglite:///test" }));
+    writeFileSync(stateFile, JSON.stringify({ sources: [{ id: "default", local_path: null, page_count: 121 }] }));
+    spawnSync("git", ["init", "--quiet", "-b", "main"], { cwd: repo, timeout: 30_000 });
+    writeFileSync(join(bindir, "gbrain"), `#!${process.execPath}
+const fs = require("fs");
+const path = require("path");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.GSTACK_TEST_GBRAIN_LOG, args.join(" ") + "\\n");
+const stateFile = ${JSON.stringify(stateFile)};
+const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }
+if (args[0] === "sources" && args[1] === "list") { console.log(JSON.stringify(state)); process.exit(0); }
+if (args[0] === "sources" && args[1] === "add") {
+  const id = args[2];
+  const p = args[args.indexOf("--path") + 1];
+  if (id !== "default") {
+    process.stderr.write('Error [overlapping_path]: path "' + p + '" was already imported into source "default" (121 live page(s): docs/intro). Re-run with --force to allow overlapping sources, or remove the conflicting pages/source first.\\n');
+    process.exit(16);
+  }
+  const row = state.sources.find((s) => s.id === "default");
+  row.local_path = p;
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  process.exit(0);
+}
+if (args[0] === "sync" && args.includes("--strategy") && args.includes("code")) {
+  const src = args[args.indexOf("--source") + 1];
+  const row = state.sources.find((s) => s.id === src);
+  if (!row || !row.local_path) {
+    process.stderr.write('Source "' + src + '" has no local_path.\\n');
+    process.exit(1);
+  }
+  process.exit(0);
+}
+if (args[0] === "reindex-code") { process.exit(0); }
+if (args[0] === "sources" && args[1] === "attach") {
+  fs.writeFileSync(path.join(process.cwd(), ".gbrain-source"), args[2] + "\\n");
+  process.exit(0);
+}
+if (args[0] === "doctor") {
+  console.log(JSON.stringify({ checks: [{ name: "cycle_freshness", status: "ok" }] }));
+  process.exit(0);
+}
+process.stderr.write("unexpected: " + args.join(" ") + "\\n");
+process.exit(1);
+`);
+    chmodSync(join(bindir, "gbrain"), 0o755);
+    writeFileSync(join(bindir, "pgrep"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bindir, "pgrep"), 0o755);
+
+    try {
+      const env = {
+        ...process.env,
+        HOME: home,
+        GSTACK_HOME: gstackHome,
+        GBRAIN_HOME: "",
+        GSTACK_TEST_GBRAIN_LOG: commandLog,
+        PATH: `${bindir}:${process.env.PATH || ""}`,
+      };
+      const r = spawnSync("bun", [SCRIPT, "--full", "--code-only", "--no-dream"], {
+        encoding: "utf-8",
+        timeout: 60000,
+        cwd: repo,
+        env,
+      });
+      const commands = readFileSync(commandLog, "utf-8");
+      const syncState = JSON.parse(readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8"));
+      const code = syncState.last_stages.find((s: { name: string }) => s.name === "code");
+
+      expect(r.status).toBe(0);
+      expect(code.ok).toBe(true);
+      expect(code.detail.source_id).toBe("default");
+      expect(code.summary).toContain("synced default");
+      expect(code.summary).toContain("reused existing source default");
+      expect(commands).not.toContain("--force");
+      expect(commands).toContain("sources add default --path");
+      expect(commands).not.toMatch(/^sources add default .*--federated/m);
+      expect(commands).toContain("sync --strategy code --source default --no-pull --full --yes");
+      expect(commands).toContain("reindex-code --source default --yes");
+      expect(commands).toContain("sources attach default");
+      expect(readFileSync(join(repo, ".gbrain-source"), "utf-8").trim()).toBe("default");
+
+      // Second run uses the attached pin cleanly without re-adding.
+      writeFileSync(commandLog, "");
+      const r2 = spawnSync("bun", [SCRIPT, "--code-only"], {
+        encoding: "utf-8",
+        timeout: 60000,
+        cwd: repo,
+        env,
+      });
+      const commands2 = readFileSync(commandLog, "utf-8");
+      expect(r2.status).toBe(0);
+      expect(commands2).not.toContain("sources add");
+      expect(commands2).toContain("sync --strategy code --source default --no-pull");
+    } finally {
+      for (const d of [repo, bindir, home]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("reuses an existing ancestor source covering the repo without adding a duplicate or walking the wider parent tree", () => {
+    const home = makeTestHome();
+    const gstackHome = join(home, ".gstack");
+    const parent = mkdtempSync(join(tmpdir(), "gstack-overlap-ancestor-"));
+    const repo = join(parent, "svelte");
+    const bindir = mkdtempSync(join(tmpdir(), "gstack-overlap-ancestor-bin-"));
+    const commandLog = join(home, "gbrain-commands.log");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(join(home, ".gbrain"), { recursive: true });
+    writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ engine: "pglite", database_url: "pglite:///test" }));
+    spawnSync("git", ["init", "--quiet", "-b", "main"], { cwd: repo, timeout: 30_000 });
+    writeFileSync(join(bindir, "gbrain"), `#!${process.execPath}
+const fs = require("fs");
+const path = require("path");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.GSTACK_TEST_GBRAIN_LOG, args.join(" ") + "\\n");
+if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }
+if (args[0] === "sources" && args[1] === "list") {
+  console.log(JSON.stringify({ sources: [{ id: "workspace", local_path: ${JSON.stringify(parent)}, page_count: 55 }] }));
+  process.exit(0);
+}
+if (args[0] === "sync" || args[0] === "reindex-code") { process.exit(0); }
+if (args[0] === "sources" && args[1] === "attach") {
+  fs.writeFileSync(path.join(process.cwd(), ".gbrain-source"), args[2] + "\\n");
+  process.exit(0);
+}
+process.stderr.write("unexpected: " + args.join(" ") + "\\n");
+process.exit(1);
+`);
+    chmodSync(join(bindir, "gbrain"), 0o755);
+    writeFileSync(join(bindir, "pgrep"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bindir, "pgrep"), 0o755);
+
+    try {
+      const r = spawnSync("bun", [SCRIPT, "--full", "--code-only", "--no-dream"], {
+        encoding: "utf-8",
+        timeout: 60000,
+        cwd: repo,
+        env: {
+          ...process.env,
+          HOME: home,
+          GSTACK_HOME: gstackHome,
+          GBRAIN_HOME: "",
+          GSTACK_TEST_GBRAIN_LOG: commandLog,
+          PATH: `${bindir}:${process.env.PATH || ""}`,
+        },
+      });
+      const commands = readFileSync(commandLog, "utf-8");
+      const syncState = JSON.parse(readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8"));
+      const code = syncState.last_stages.find((s: { name: string }) => s.name === "code");
+
+      expect(r.status).toBe(0);
+      expect(code.ok).toBe(true);
+      expect(code.ran).toBe(false);
+      expect(code.detail.status).toBe("skipped");
+      expect(code.detail.source_id).toBeUndefined();
+      expect(code.detail.covering_source_id).toBe("workspace");
+      expect(code.summary).toContain("covered by ancestor source workspace");
+      expect(commands).not.toContain("sources add");
+      expect(commands).not.toContain("sources remove");
+      expect(commands).not.toContain("--force");
+      // Must NOT walk the wider parent directory outside this repo's checked policy or overwrite the parent's code_sources entry.
+      expect(commands).not.toContain("sync --strategy code");
+      expect(commands).not.toContain("sources attach");
+      expect(syncState.code_sources?.workspace).toBeUndefined();
+    } finally {
+      for (const d of [parent, bindir, home]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("does not remove a parent source matching legacyId or run dream on an unregistered child id when covered by an ancestor", () => {
+    const home = makeTestHome();
+    const gstackHome = join(home, ".gstack");
+    const parent = mkdtempSync(join(tmpdir(), "gstack-ancestor-legacy-"));
+    const repo = join(parent, "worktree-child");
+    const bindir = mkdtempSync(join(tmpdir(), "gstack-ancestor-legacy-bin-"));
+    const commandLog = join(home, "gbrain-commands.log");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(join(home, ".gbrain"), { recursive: true });
+    writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ engine: "pglite", database_url: "pglite:///test" }));
+    spawnSync("git", ["init", "--quiet", "-b", "main"], { cwd: repo, timeout: 30_000 });
+    writeFileSync(join(repo, ".gbrain-source"), "gstack-code-worktree-child\n");
+    writeFileSync(join(bindir, "gbrain"), `#!${process.execPath}
+const fs = require("fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.GSTACK_TEST_GBRAIN_LOG, args.join(" ") + "\\n");
+if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }
+if (args[0] === "sources" && args[1] === "list") {
+  console.log(JSON.stringify({ sources: [{ id: "gstack-code-worktree-child", local_path: ${JSON.stringify(parent)}, page_count: 88 }] }));
+  process.exit(0);
+}
+if (args[0] === "dream" && args.includes("--help")) {
+  console.log("Usage: gbrain dream --phase resolve_symbol_edges");
+  process.exit(0);
+}
+process.stderr.write("unexpected: " + args.join(" ") + "\\n");
+process.exit(1);
+`);
+    chmodSync(join(bindir, "gbrain"), 0o755);
+    writeFileSync(join(bindir, "pgrep"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bindir, "pgrep"), 0o755);
+
+    try {
+      const r = spawnSync("bun", [SCRIPT, "--full", "--code-only", "--dream"], {
+        encoding: "utf-8",
+        timeout: 60000,
+        cwd: repo,
+        env: {
+          ...process.env,
+          HOME: home,
+          GSTACK_HOME: gstackHome,
+          GBRAIN_HOME: "",
+          GSTACK_TEST_GBRAIN_LOG: commandLog,
+          PATH: `${bindir}:${process.env.PATH || ""}`,
+        },
+      });
+      const commands = readFileSync(commandLog, "utf-8");
+      const syncState = JSON.parse(readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8"));
+      const code = syncState.last_stages.find((s: { name: string }) => s.name === "code");
+      const dream = syncState.last_stages.find((s: { name: string }) => s.name === "dream");
+
+      expect(r.status).toBe(0);
+      expect(code.ran).toBe(false);
+      expect(code.ok).toBe(true);
+      expect(code.detail.status).toBe("skipped");
+      expect(code.detail.covering_source_id).toBe("gstack-code-worktree-child");
+      expect(dream.ran).toBe(false);
+      expect(dream.ok).toBe(true);
+      expect(dream.summary).toContain("covered by ancestor source gstack-code-worktree-child");
+      expect(commands).not.toContain("sources remove");
+      expect(commands).not.toMatch(/^dream --source /m);
+    } finally {
+      for (const d of [parent, bindir, home]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("stage verdicts (#4417, #4418)", () => {
   const noGbrain = { PATH: "/nonexistent" };
 
