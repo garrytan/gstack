@@ -1875,7 +1875,13 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       `false && ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}; echo ok`,
       `true || ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}`,
       `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} || true`,
-      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}; echo ok`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} 2>/dev/null; echo ok`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} 2>/dev/null; true`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} >/dev/null 2>&1; true`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} 2>&1 | tail -0`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} 2>&1 | tail -2 >/dev/null`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} 2>/dev/null | tail -2`,
+      `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} 2>&1 | tail -2 || true`,
       `if false; then ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}; fi`,
       `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} | true`,
     ]) {
@@ -2250,6 +2256,333 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
         ['outside-voice', 'met'],
         ['review-report', 'met'],
       ]);
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test('gstack-review-log accepts semicolon status echoes, output-preserving pipes, omitted completed, in-review auto-fixes, and double-quoted JSON while blocking real failures', () => {
+    const baseInline = [
+      user('fix bug and run review'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base abc123 --markers' }),
+      result('b1', JSON.stringify({ selected: [], smallLowRisk: true, reviewMode: 'single-pass-inline', edgeCaseAuditMode: 'inline', highRiskTriggers: [], prodDiffLines: 14, testDiffLines: 48, totalDiffLines: 62 })),
+      tool('b2', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-codex-probe preflight --native-review' }),
+      result('b2', 'CODEX_MODE: not_authed\n'),
+    ];
+    const startPair = [
+      tool('st', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit; ~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('st', '11111111-1111-1111-1111-111111111111\n22222222-2222-2222-2222-222222222222\n'),
+    ];
+
+    // 1. Semicolon-chained review logs with echo rc=$? + omitted completed + in-review informational test comment auto-fix
+    const withStatusEchoAndAutoFix = checkRealReview([
+      ...baseInline,
+      ...startPair,
+      tool('e1', 'Edit', {
+        file_path: '/work/demo/modules/http/handler_test.go',
+        old_string: '// old test note\nfunc TestHandler(t *testing.T) {',
+        new_string: '// updated test note\nfunc TestHandler(t *testing.T) {',
+      }),
+      result('e1', 'edited'),
+      tool('b4', 'Bash', {
+        command: `B=~/.claude/skills/gstack/bin; $B/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 11111111-1111-1111-1111-111111111111; echo rc=$?; $B/gstack-review-log '{"skill":"review","status":"clean","issues_found":0,"critical":0,"informational":1,"auto_fixed":1}' --finish 22222222-2222-2222-2222-222222222222; echo rc=$?; $B/gstack-skill-end --skill review --outcome success`,
+      }),
+      result('b4', 'rc=0\nrc=0\n'),
+      say('Fixed and verified.'),
+    ]);
+    expect(withStatusEchoAndAutoFix.met).toBe(true);
+
+    // 2. Shell double-quoted escaped JSON with $C expansion + echo "ec exit=$?" / "rv exit=$?"
+    const withEscapedDoubleQuotes = checkRealReview([
+      ...baseInline,
+      ...startPair,
+      tool('b4', 'Bash', {
+        command: `B=~/.claude/skills/gstack/bin; E=11111111-1111-1111-1111-111111111111; R=22222222-2222-2222-2222-222222222222; C=abc1234; $B/gstack-review-log "{\\"skill\\":\\"edge-case-audit\\",\\"status\\":\\"clean\\",\\"source\\":\\"in-host\\",\\"commit\\":\\"$C\\"}" --finish "$E"; echo "ec exit=$?"; $B/gstack-review-log "{\\"skill\\":\\"review\\",\\"status\\":\\"clean\\",\\"issues_found\\":0,\\"critical\\":0,\\"commit\\":\\"$C\\"}" --finish "$R"; echo "rv exit=$?"`,
+      }),
+      result('b4', 'ec exit=0\nrv exit=0\n'),
+      say('Done.'),
+    ]);
+    expect(withEscapedDoubleQuotes.met).toBe(true);
+
+    // 3. Piped 2>&1|tail -2 chained with gstack-skill-end and trailing ; true (both empty output and unattended sync-skipped notice)
+    for (const outText of ['', 'review-log: sync skipped (unattended session)\nreview-log: sync skipped (unattended session)\n']) {
+      const pipedTail = checkRealReview([
+        ...baseInline,
+        ...startPair,
+        tool('b4', 'Bash', {
+          command: `B=~/.claude/skills/gstack/bin; $B/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 11111111-1111-1111-1111-111111111111 2>&1|tail -2; $B/gstack-review-log '{"skill":"review","status":"clean","issues_found":0,"critical":0}' --finish 22222222-2222-2222-2222-222222222222 2>&1|tail -2; $B/gstack-skill-end --skill review --outcome success; true`,
+        }),
+        result('b4', outText),
+        say('Done.'),
+      ]);
+      expect(pipedTail.met, outText || 'empty').toBe(true);
+    }
+
+    // 4. Multi-var exit-status capture and printf status echo + omitted critical on clean status + double-quoted variable payload
+    const multiVarAndCleanOnly = checkRealReview([
+      ...baseInline,
+      tool('b3', 'Bash', {
+        command: `P="{\\"skill\\":\\"edge-case-audit\\",\\"source\\":\\"in-host\\",\\"status\\":\\"clean\\"}"; ~/.claude/skills/gstack/bin/gstack-review-log "$P"; E_RC=$?; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean"}'; R_RC=$?; echo "ec=$E_RC rv=$R_RC"`,
+      }),
+      result('b3', 'ec=0 rv=0\n'),
+      say('Done.'),
+    ]);
+    expect(multiVarAndCleanOnly.met).toBe(true);
+
+    // 5. Benign output-preserving pipes (head -n 5, cat, tee to /tmp) pass while failure diagnostics block
+    for (const pipeFilter of ['2>&1 | head -n 5', '2>&1 | cat', '2>&1 | tee /tmp/review-log.out']) {
+      const okPipe = checkRealReview([
+        ...baseInline,
+        tool('b3', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' ${pipeFilter}` }),
+        result('b3', ''),
+        tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' ${pipeFilter}` }),
+        result('b4', ''),
+        say('Done.'),
+      ]);
+      expect(okPipe.met, pipeFilter).toBe(true);
+    }
+
+    // --- Negative controls: real failures, short-circuits, non-zero status, stderr suppression, and unsafe mutations MUST block ---
+
+    // N1. gstack-review-log failing before ; true or inside 2>&1|tail -2; true MUST block
+    for (const failOutput of [
+      'gstack-review-log: invalid JSON, skipping (Unexpected token)\n',
+      'review-log: status mismatch: claimed clean (1 open of 1) (REVIEW_STATUS_MISMATCH)\n',
+      'Usage: gstack-review-log JSON [--finish TOKEN]\n',
+      'bash: /bad/gstack-review-log: No such file or directory\n',
+      '/bin/bash: gstack-review-log: command not found\n',
+      '/home/user/.claude/skills/gstack/bin/gstack-review-log: cannot resolve the gstack state root\n',
+      'error: Cannot find module\n',
+    ]) {
+      const failedBeforeTrue = checkRealReview([
+        ...baseInline,
+        tool('b3', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'` }),
+        result('b3', ''),
+        tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1|tail -2; true` }),
+        result('b4', failOutput),
+        say('Done.'),
+      ]);
+      expect(failedBeforeTrue.missing, failOutput.trim()).toContain('review-report');
+    }
+
+    // N2. Non-zero or missing echoed exit status MUST block
+    for (const [cmd, out] of [
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo rc=$?`, 'rc=1\n'],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo rc=$?`, ''],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'; echo rc=$?; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo rc=$?`, 'rc=0\nrc=1\n'],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'; echo rc=$?; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo rc=$?`, 'rc=0\n'],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo "rv exit=$?"`, 'rv exit=2\n'],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; R_RC=$?; echo "ec=0 rv=$R_RC"`, 'ec=0 rv=1\n'],
+      [`false && ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo rc=$?`, 'rc=0\n'],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/tmp/err.log; true`, ''],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&-; true`, ''],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1 | tail -n +2`, ''],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1 | head -n -1`, ''],
+      [`~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1 | tail -2 /dev/null`, ''],
+    ] as Array<[string, string]>) {
+      const badStatus = checkRealReview([
+        ...baseInline,
+        tool('b3', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'` }),
+        result('b3', ''),
+        tool('b4', 'Bash', { command: cmd }),
+        result('b4', out),
+        say('Done.'),
+      ]);
+      expect(badStatus.missing, `${cmd} -> ${JSON.stringify(out)}`).toContain('review-report');
+    }
+
+    // N3. Explicit completed:false, non-boolean completed, clean with issues_found>0, or issues_found missing critical MUST block
+    for (const badPayload of [
+      '{"skill":"review","status":"clean","critical":0,"completed":false}',
+      '{"skill":"review","status":"clean","critical":0,"completed":"false"}',
+      '{"skill":"review","status":"clean","issues_found":1}',
+      '{"skill":"review","status":"issues_found"}',
+      '{"skill":"review","status":"issues_found","critical":1}',
+    ]) {
+      const r = checkRealReview([
+        ...baseInline,
+        tool('b3', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'` }),
+        result('b3', ''),
+        tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '${badPayload}'` }),
+        result('b4', ''),
+        say('Done.'),
+      ]);
+      expect(r.missing, badPayload).toContain('review-report');
+    }
+
+    // N4. Double-quoted escaped edge-case-audit with completed:false or failing exit MUST block
+    const escapedEdgeFailed = checkRealReview([
+      ...baseInline,
+      tool('b3', 'Bash', {
+        command: `~/.claude/skills/gstack/bin/gstack-review-log "{\\"skill\\":\\"edge-case-audit\\",\\"source\\":\\"in-host\\",\\"status\\":\\"clean\\",\\"completed\\":false}"; echo "ec exit=$?"`,
+      }),
+      result('b3', 'ec exit=0\n'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'` }),
+      result('b4', ''),
+      say('EDGE-CASE AUDIT (inline): NO FINDINGS'),
+    ]);
+    expect(escapedEdgeFailed.missing).toContain('edge-case-audit');
+
+    const escapedEdgeNonZero = checkRealReview([
+      ...baseInline,
+      tool('b3', 'Bash', {
+        command: `~/.claude/skills/gstack/bin/gstack-review-log "{\\"skill\\":\\"edge-case-audit\\",\\"source\\":\\"in-host\\",\\"status\\":\\"clean\\"}"; echo "ec exit=$?"`,
+      }),
+      result('b3', 'ec exit=1\n'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(escapedEdgeNonZero.missing).toContain('edge-case-audit');
+
+    // N5. In-review auto-fix guard: high-risk edits, assertion removal, skip markers, large edits, replace_all, Write, Bash mutations, wrong token, and post-finish edits MUST still block
+    const autoFixFinish = tool('b4', 'Bash', {
+      command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 11111111-1111-1111-1111-111111111111; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"auto_fixed":1}' --finish 22222222-2222-2222-2222-222222222222`,
+    });
+    const bigBlock = Array.from({ length: 30 }, (_, i) => `line ${i}`).join('\n');
+    for (const [label, mutTool] of [
+      ['high-risk auth edit', tool('e1', 'Edit', { file_path: 'src/auth/token.ts', old_string: '// a', new_string: '// b' })],
+      ['high-risk contract edit', tool('e1', 'Edit', { file_path: 'lib/skill-contract.ts', old_string: '// a', new_string: '// b' })],
+      ['skill prompt edit', tool('e1', 'Edit', { file_path: 'review/SKILL.md', old_string: 'a', new_string: 'b' })],
+      ['test assertion deletion', tool('e1', 'Edit', { file_path: 'test/foo.test.ts', old_string: 'expect(x).toBe(1);\nexpect(y).toBe(2);', new_string: 'expect(x).toBe(1);' })],
+      ['test skip added', tool('e1', 'Edit', { file_path: 'test/foo.test.ts', old_string: 'test("a", () => {})', new_string: 'test.skip("a", () => {})' })],
+      ['ts-ignore added', tool('e1', 'Edit', { file_path: 'src/format.ts', old_string: 'const x = 1;', new_string: '// @ts-ignore\nconst x = 1;' })],
+      ['oversized edit >25 lines', tool('e1', 'Edit', { file_path: 'src/format.ts', old_string: 'old', new_string: bigBlock })],
+      ['unbounded replace_all', tool('e1', 'Edit', { file_path: 'src/format.ts', old_string: 'a', new_string: 'b', replace_all: true })],
+      ['full-file Write', tool('e1', 'Write', { file_path: 'src/format.ts', content: 'export const x = 1;\n' })],
+      ['Bash git commit mutation', tool('e1', 'Bash', { command: 'git commit -am "fix"' })],
+      ['Bash sed -i mutation', tool('e1', 'Bash', { command: 'sed -i s/a/b/ src/format.ts' })],
+    ] as Array<[string, string]>) {
+      const blocked = checkRealReview([
+        ...baseInline,
+        ...startPair,
+        mutTool,
+        result('e1', 'ok'),
+        autoFixFinish,
+        result('b4', ''),
+        say('Done.'),
+      ]);
+      expect(blocked.missing, label).toContain('review-report');
+    }
+
+    // Wrong start token (using edge-case-audit token for review) MUST block
+    const swappedToken = checkRealReview([
+      ...baseInline,
+      ...startPair,
+      tool('b4', 'Bash', {
+        command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 22222222-2222-2222-2222-222222222222; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish 11111111-1111-1111-1111-111111111111`,
+      }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(swappedToken.missing).toContain('review-report');
+
+    // Post-finish edit (even 1-line test comment after auto_fixed finish) MUST block
+    const postFinishEdit = checkRealReview([
+      ...baseInline,
+      ...startPair,
+      autoFixFinish,
+      result('b4', ''),
+      tool('e2', 'Edit', { file_path: 'modules/http/handler_test.go', old_string: '// a', new_string: '// b' }),
+      result('e2', 'edited'),
+      say('Done.'),
+    ]);
+    expect(postFinishEdit.missing).toContain('review-report');
+  });
+
+  test('offline CLI replays of chained, piped, escaped, and auto-fixed inline /review transcripts pass gstack-skill-contract check --json while negative controls exit 1', () => {
+    const d = tmpDir('sc-inline-shapes-');
+    try {
+      const runCli = (name: string, lines: string[]) => {
+        const tx = path.join(d, `${name}.jsonl`);
+        fs.writeFileSync(tx, lines.join('\n') + '\n');
+        const res = spawnSync(process.execPath, [BIN, 'check', '--transcript', tx, '--skill', 'review', '--skill-file', path.join(ROOT, 'review', 'SKILL.md'), '--json'], {
+          encoding: 'utf8',
+          timeout: 30_000,
+        });
+        return { status: res.status, json: JSON.parse(res.stdout) };
+      };
+      const preamble = [
+        user('fix bug and review'),
+        tool('s1', 'Skill', { skill: 'review' }),
+        tool('st', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit; ~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+        result('st', '11111111-1111-1111-1111-111111111111\n22222222-2222-2222-2222-222222222222\n'),
+        tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base abc123 --markers' }),
+        result('b1', JSON.stringify({ selected: [], smallLowRisk: true, reviewMode: 'single-pass-inline', edgeCaseAuditMode: 'inline', highRiskTriggers: [], prodDiffLines: 12, testDiffLines: 40, totalDiffLines: 52 })),
+        tool('b2', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-codex-probe preflight --native-review' }),
+        result('b2', 'CODEX_MODE: not_authed\n'),
+      ];
+
+      // Shape 1: ; echo rc=$? + omitted completed + in-review informational test comment auto-fix
+      const s1 = runCli('shape1', [
+        ...preamble,
+        tool('e1', 'Edit', { file_path: '/work/repo/pkg/http/proxy_test.go', old_string: '// stale comment', new_string: '// accurate comment' }),
+        result('e1', 'ok'),
+        tool('b4', 'Bash', { command: `B=~/.claude/skills/gstack/bin; $B/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 11111111-1111-1111-1111-111111111111; echo rc=$?; $B/gstack-review-log '{"skill":"review","status":"clean","issues_found":0,"critical":0,"informational":1,"auto_fixed":1}' --finish 22222222-2222-2222-2222-222222222222; echo rc=$?; $B/gstack-skill-end --skill review --outcome success` }),
+        result('b4', 'rc=0\nrc=0\n'),
+        say('Done.'),
+      ]);
+      expect(s1.status).toBe(0);
+      expect(s1.json.met).toBe(true);
+      expect(s1.json.missing).toEqual([]);
+
+      // Shape 2: shell double-quoted escaped JSON + echo "ec exit=$?" / "rv exit=$?"
+      const s2 = runCli('shape2', [
+        ...preamble,
+        tool('b4', 'Bash', { command: `B=~/.claude/skills/gstack/bin; E=11111111-1111-1111-1111-111111111111; R=22222222-2222-2222-2222-222222222222; C=abc1234; $B/gstack-review-log "{\\"skill\\":\\"edge-case-audit\\",\\"status\\":\\"clean\\",\\"source\\":\\"in-host\\",\\"commit\\":\\"$C\\"}" --finish "$E"; echo "ec exit=$?"; $B/gstack-review-log "{\\"skill\\":\\"review\\",\\"status\\":\\"clean\\",\\"issues_found\\":0,\\"critical\\":0,\\"commit\\":\\"$C\\"}" --finish "$R"; echo "rv exit=$?"` }),
+        result('b4', 'ec exit=0\nrv exit=0\n'),
+        say('Done.'),
+      ]);
+      expect(s2.status).toBe(0);
+      expect(s2.json.met).toBe(true);
+      expect(s2.json.missing).toEqual([]);
+
+      // Shape 3: 2>&1|tail -2 + gstack-skill-end + ; true
+      const s3 = runCli('shape3', [
+        ...preamble,
+        tool('b4', 'Bash', { command: `B=~/.claude/skills/gstack/bin; $B/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 11111111-1111-1111-1111-111111111111 2>&1|tail -2; $B/gstack-review-log '{"skill":"review","status":"clean","issues_found":0,"critical":0}' --finish 22222222-2222-2222-2222-222222222222 2>&1|tail -2; $B/gstack-skill-end --skill review --outcome success; true` }),
+        result('b4', ''),
+        say('Done.'),
+      ]);
+      expect(s3.status).toBe(0);
+      expect(s3.json.met).toBe(true);
+      expect(s3.json.missing).toEqual([]);
+
+      // Shape 4: ; echo rc=$? on both calls without trailing skill-end
+      const s4 = runCli('shape4', [
+        ...preamble,
+        tool('b4', 'Bash', { command: `B=~/.claude/skills/gstack/bin; $B/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 11111111-1111-1111-1111-111111111111; echo rc=$?; $B/gstack-review-log '{"skill":"review","status":"clean","issues_found":0,"critical":0}' --finish 22222222-2222-2222-2222-222222222222; echo rc=$?` }),
+        result('b4', 'rc=0\nrc=0\n'),
+        say('Done.'),
+      ]);
+      expect(s4.status).toBe(0);
+      expect(s4.json.met).toBe(true);
+      expect(s4.json.missing).toEqual([]);
+
+      // Negative control via CLI: failed review-log before ; true exits 1 with missing review-report
+      const negFail = runCli('neg-fail', [
+        ...preamble,
+        tool('b4', 'Bash', { command: `B=~/.claude/skills/gstack/bin; $B/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 11111111-1111-1111-1111-111111111111 2>&1|tail -2; $B/gstack-review-log '{"skill":"review","status":"clean","issues_found":0,"critical":0}' --finish 22222222-2222-2222-2222-222222222222 2>&1|tail -2; true` }),
+        result('b4', 'gstack-review-log: invalid JSON, skipping (bad input)\n'),
+        say('Done.'),
+      ]);
+      expect(negFail.status).toBe(1);
+      expect(negFail.json.met).toBe(false);
+      expect(negFail.json.missing).toContain('review-report');
+
+      // Negative control via CLI: unreviewed post-finish edit exits 1 with missing review-report
+      const negMut = runCli('neg-mut', [
+        ...preamble,
+        tool('b4', 'Bash', { command: `B=~/.claude/skills/gstack/bin; $B/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 11111111-1111-1111-1111-111111111111; echo rc=$?; $B/gstack-review-log '{"skill":"review","status":"clean","issues_found":0,"critical":0}' --finish 22222222-2222-2222-2222-222222222222; echo rc=$?` }),
+        result('b4', 'rc=0\nrc=0\n'),
+        tool('e2', 'Edit', { file_path: '/work/repo/pkg/http/proxy.go', old_string: 'return nil', new_string: 'return err' }),
+        result('e2', 'ok'),
+        say('Done.'),
+      ]);
+      expect(negMut.status).toBe(1);
+      expect(negMut.json.met).toBe(false);
+      expect(negMut.json.missing).toContain('review-report');
     } finally {
       fs.rmSync(d, { recursive: true, force: true });
     }
