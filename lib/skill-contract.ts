@@ -1087,12 +1087,11 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean, d
         if (size !== null && size < item.inline_under.under) {
           const selectInfo = parsePrecisionSelect(run);
           const changedPaths = bashChangedPaths(run);
-          const scope: Record<string, string | undefined> = {
-            SCOPE_AUTH: bashScopeValue(run, 'SCOPE_AUTH') ?? undefined,
-            SCOPE_MIGRATIONS: bashScopeValue(run, 'SCOPE_MIGRATIONS') ?? undefined,
-            SCOPE_API: bashScopeValue(run, 'SCOPE_API') ?? undefined,
-            SCOPE_STATE_MACHINE: bashScopeValue(run, 'SCOPE_STATE_MACHINE') ?? undefined,
-          };
+          const scope: Record<string, string | undefined> = Object.fromEntries(
+            ['SCOPE_AUTH', 'SCOPE_MIGRATIONS', 'SCOPE_API', 'SCOPE_STATE_MACHINE'].map(
+              k => [k, bashScopeValue(run, k) ?? undefined],
+            ),
+          );
           const hasRiskVerification = selectInfo !== null || (changedPaths !== null && changedPaths.length > 0);
           const selectAllowsInline = selectInfo === null || (selectInfo.smallLowRisk === true && selectInfo.edgeCaseAuditMode !== 'subagent');
           const risk = detectHighRiskTriggers({ changedPaths: changedPaths ?? [], diffLines: size, scope });
