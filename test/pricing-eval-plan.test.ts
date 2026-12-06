@@ -42,12 +42,20 @@ describe('lib/pricing', () => {
     for (const model of ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra']) expect(hasPricing(model)).toBe(true);
   });
 
-  test('claude-haiku-5-5, gpt-6-luna, gemini-4-argon and gemini-4-neon are priced', () => {
-    for (const model of ['claude-haiku-5-5', 'anthropic/claude-haiku-5-5', 'gpt-6-luna', 'openai/gpt-6-luna', 'gemini-4-argon', 'gemini-4-neon', 'google/gemini-4-neon']) expect(hasPricing(model)).toBe(true);
+  test('claude-haiku-5-5, gpt-6-luna, gemini-4-argon, gemini-4-neon, gemini-4-carbon and third-family calibration models are priced', () => {
+    for (const model of [
+      'claude-haiku-5-5', 'anthropic/claude-haiku-5-5', 'gpt-6-luna', 'openai/gpt-6-luna',
+      'gemini-4-argon', 'gemini-4-neon', 'google/gemini-4-neon', 'gemini-4-carbon', 'google/gemini-4-carbon',
+      'grok-4.7', 'xai/grok-4.7', 'deepseek-v4-pro', 'deepseek/deepseek-v4-pro', 'muse-spark-1.3', 'meta/muse-spark-1.3',
+    ]) expect(hasPricing(model), model).toBe(true);
     expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000 }, 'claude-haiku-5-5')).toBe(0.6);
     expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000 }, 'gemini-4-argon')).toBe(24);
     expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'gemini-4-neon')).toBe(18.15);
     expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'google/gemini-4-neon')).toBe(18.15);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'google/gemini-4-carbon')).toBe(24.2);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'xai/grok-4.7')).toBe(8.5);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'deepseek/deepseek-v4-pro')).toBe(5.324);
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cached: 1_000_000 }, 'meta/muse-spark-1.3')).toBe(5.65);
   });
 });
 
@@ -110,6 +118,27 @@ describe('arms', () => {
     ]);
     const none = resolveArms({ cwd: d, modelsCli: () => ({ code: 1, stdout: '' }) });
     expect(none.errors.map(e => e.code)).toEqual(['EVAL_ARMS_UNRESOLVED']);
+  });
+
+  test('default unconfigured eval-arms resolution selects Opus 5.5 and Gemini 4 Neon while preserving explicit OpenAI pins', () => {
+    const host = capyHost();
+    try {
+      const r = resolveArms({ cwd: host.base, env: host.env });
+      expect(r.errors).toEqual([]);
+      expect(r.source).toBe('policy:eval-arms');
+      expect(r.arms.map(a => [a.model, a.provider, a.priced])).toEqual([
+        ['claude-opus-5-5', 'anthropic', true],
+        ['gemini-4-neon', 'google', true],
+      ]);
+      const cfgDir = path.join(host.env.GSTACK_STATE_ROOT!); fs.mkdirSync(cfgDir, { recursive: true });
+      fs.writeFileSync(path.join(cfgDir, 'config.yaml'), 'model_smart_openai: gpt-6.2-sol\n');
+      const pinned = resolveArms({ cwd: host.base, env: host.env });
+      expect(pinned.errors).toEqual([]);
+      expect(pinned.arms.map(a => [a.model, a.provider])).toEqual([
+        ['claude-opus-5-5', 'anthropic'],
+        ['gpt-6.2-sol', 'openai'],
+      ]);
+    } finally { host.cleanup(); }
   });
 });
 
@@ -427,6 +456,32 @@ describe('price-gate: binding, pricing and the receipt (bin, simulated Capy host
       inputs: [{ path: 'rows.jsonl', sha256: rowsSha }], total_usd: 6.7, calls: 200, cap_usd: 20, unpriced_override: null,
     });
     expect(typeof receipt.gstack_revision).toBe('string');
+  });
+
+  test('Opus + Neon + Astra judge + recommended calibration labellers and panel models all pass price-gate', () => {
+    const { repo, head, rowsSha } = scratchRepo(host.env);
+    const gate = 'bun run eval:synopsis --questions 50 --arms opus,neon';
+    const rows = [
+      { purpose: 'answer', model: 'anthropic/claude-opus-5-5', calls: 100, in_tokens: 400_000, out_tokens: 200_000, max_out_tokens: 8_192, scope: 'full' as const },
+      { purpose: 'answer', model: 'google/gemini-4-neon', calls: 100, in_tokens: 400_000, out_tokens: 200_000, max_out_tokens: 8_192, scope: 'full' as const },
+      { purpose: 'judge', model: 'openai/gpt-6.2-astra', calls: 100, in_tokens: 300_000, out_tokens: 50_000, max_out_tokens: 2_048, scope: 'full' as const },
+      { purpose: 'calibrate', model: 'xai/grok-4.7', calls: 100, in_tokens: 100_000, out_tokens: 20_000, max_out_tokens: 2_048, scope: 'full' as const },
+      { purpose: 'calibrate', model: 'deepseek/deepseek-v4-pro', calls: 100, in_tokens: 100_000, out_tokens: 20_000, max_out_tokens: 2_048, scope: 'full' as const },
+      { purpose: 'calibrate', model: 'meta/muse-spark-1.3', calls: 100, in_tokens: 100_000, out_tokens: 20_000, max_out_tokens: 2_048, scope: 'full' as const },
+      { purpose: 'calibrate', model: 'google/gemini-4-carbon', calls: 100, in_tokens: 100_000, out_tokens: 20_000, max_out_tokens: 2_048, scope: 'full' as const },
+    ];
+    const file = writePlan(repo, { gate, head, inputs: [{ path: 'rows.jsonl', sha256: rowsSha }], preconditions: ['ANTHROPIC_API_KEY, GEMINI_API_KEY and OPENAI_API_KEY set at run time'], rows });
+    const out = path.join(host.base, 'receipts-neon');
+    const r = runGate(host, repo, ['--plan-file', file, '--gate', gate, '--cap-usd', '30', '--out', out]);
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('GATE_CALLS: purpose=answer model=anthropic/claude-opus-5-5 calls=100 usd=5.6 reservation_usd=0.17984 scope=full');
+    expect(r.out).toContain('GATE_CALLS: purpose=answer model=google/gemini-4-neon calls=100 usd=4.2 reservation_usd=0.13488 scope=full');
+    expect(r.out).toContain('GATE_CALLS: purpose=judge model=openai/gpt-6.2-astra calls=100 usd=4.4 reservation_usd=0.10592 scope=full');
+    expect(r.out).toContain('GATE_CALLS: purpose=calibrate model=xai/grok-4.7');
+    expect(r.out).toContain('GATE_CALLS: purpose=calibrate model=deepseek/deepseek-v4-pro');
+    expect(r.out).toContain('GATE_CALLS: purpose=calibrate model=meta/muse-spark-1.3');
+    expect(r.out).toContain('GATE_CALLS: purpose=calibrate model=google/gemini-4-carbon');
   });
 
   test('--gate-file prices the gate command the agent wrote to a file, byte for byte as --gate does; empty, missing or both refuse', () => {

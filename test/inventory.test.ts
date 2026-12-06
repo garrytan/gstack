@@ -19,7 +19,7 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const codes = (key: string, entry: unknown) => validateEntry(key, entry).map(p => p.code);
 const run = (args: string[]) => spawnSync(BIN, args, { cwd: ROOT, encoding: 'utf8', timeout: 120_000 });
 
-const VERDICT = { sources: ['gstack-evals run r9 results.json'], models: ['claude-opus-5-5', 'gpt-6.1-sol'], prompt: 'preset', scope: 'the full procedure, told', masked: true };
+const VERDICT = { sources: ['gstack-evals run r9 results.json'], models: ['claude-opus-5-5', 'gemini-4-neon'], prompt: 'preset', scope: 'the full procedure, told', masked: true };
 const NEW_UNTESTED = { status: 'untested', reason: 'catches missed migrations', plan: 'test/fixtures/skill-evals/demo/tasks.json', owner: 'GSTA-168', measure_by: '2026-12-01' };
 
 describe('the key list', () => {
@@ -101,8 +101,10 @@ describe('the per-status schema', () => {
     expect(codes('a', { status: 'helps', ...VERDICT, sources: [] })).toEqual(['LEDGER_SOURCES_MISSING']);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'gemini-4-neon'] })).toEqual([]);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['google/gemini-4-neon', 'particle-1'] })).toEqual([]);
-    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual([]);
-    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.1-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', ...VERDICT, models: ['gpt-6.1-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, models: ['gpt-6.2-sol'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, models: ['gpt-6.1-sol'] })).toEqual([]);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(validateEntry('a', { status: 'helps', ...VERDICT, models: ['claude-haiku-5-5'] })[0]!.message).toContain('claude-opus-5-5 or gemini-4-neon');
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-5', 'claude-sonnet-5-5'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);

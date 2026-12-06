@@ -87,6 +87,8 @@ export const PRICING: Record<string, ModelPricing> = {
   // Google
   // https://ai.google.dev/gemini-api/docs/pricing (fetched 2026-12-06; standard tier; thinking tokens bill as output)
   'gemini-4-neon':      { input_per_mtok: 3.00,  output_per_mtok: 15.00, cached_input_per_mtok: 0.15, as_of: '2026-12' },
+  // https://aistudio.google.com/docs/pricing (fetched 2026-12-06; paid standard tier; thinking tokens bill as output)
+  'gemini-4-carbon':    { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, as_of: '2026-12' },
   // https://ai.google.dev/gemini-api/docs/pricing (fetched 2026-10-31; the rates starting 2026-12-01, so estimates
   // never under-price; through 2026-11-30 the page lists $2.00 / $10.00 / $0.10 cached; thinking tokens bill as output)
   'gemini-4-argon':     { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, as_of: '2026-10' },
@@ -105,6 +107,12 @@ export const PRICING: Record<string, ModelPricing> = {
   'particle-1':         { input_per_mtok: 0.25,  output_per_mtok: 1.00,  cached_input_per_mtok: 0.03, as_of: '2026-10' },
   // https://openrouter.ai/deepseek/deepseek-v4.1-flash-1017 (fetched 2026-10-30; the route the model panel runs it on)
   'deepseek-v4.1-flash-1017': { input_per_mtok: 0.15, output_per_mtok: 0.60, cached_input_per_mtok: 0.003, as_of: '2026-10' },
+  // https://api-docs.deepseek.com/quick_start/pricing/ (fetched 2026-12-06; peak rates so estimates never under-price; off-peak is 50% lower)
+  'deepseek-v4-pro':    { input_per_mtok: 1.32,  output_per_mtok: 3.96,  cached_input_per_mtok: 0.044, as_of: '2026-12' },
+  // https://docs.grok.com/developers/models/grok-4.7 (fetched 2026-12-06; standard tier <= 200K context)
+  'grok-4.7':           { input_per_mtok: 2.00,  output_per_mtok: 6.00,  cached_input_per_mtok: 0.50, as_of: '2026-12' },
+  // https://dev.meta.ai/docs/pricing-rate-limits (fetched 2026-12-06; Standard mode)
+  'muse-spark-1.3':     { input_per_mtok: 1.25,  output_per_mtok: 4.25,  cached_input_per_mtok: 0.15, as_of: '2026-12' },
 };
 
 /**
