@@ -629,21 +629,28 @@ describe('gstack-port plan --verify', () => {
   });
 
   test('plan and check-slice count a slice to the same line', () => {
-    const { repo, state } = newRepo();
+    const { repo, state, tools } = newRepo();
     const block = (n: number) => Array.from({ length: n }, (_, i) => (i % 3 === 0 ? '}' : i % 3 === 1 ? '' : 'export function f' + i + '() {')).join('\n') + '\n';
+    fs.writeFileSync(path.join(tools, 'ok.mjs'), '');
     write(repo, 'src/big.ts', block(60));
     write(repo, 'test/big.test.ts', block(45));
-    writeConfig(repo, {});
+    writeConfig(repo, { commands: { verify_cmd: { argv: [BUN, path.join(tools, 'ok.mjs')] } } });
     commitAll(repo, 'base');
     git(repo, ['checkout', '-q', '-b', 'trunk']);
     write(repo, 'src/big.ts', block(9) + 'export const moved = 1;\n' + block(75));
     write(repo, 'test/big.test.ts', block(12) + 'export const t = 1;\n' + block(60));
+    write(repo, 'ci/pipeline.yml', 'steps:\n  - build\n  - test\n');
     commitAll(repo, 'trunk');
     git(repo, ['checkout', '-q', 'main']);
     const plan = runPort(repo, state, ['plan', '--trust', 'worktree', '--json']).json().result!;
     const check = runPort(repo, state, ['check-slice', '--trust', 'worktree', '--head', 'trunk', '--json']).json().result!;
     expect(plan.slices).toHaveLength(1);
     expect([plan.slices[0].source_lines, plan.slices[0].excluded_lines]).toEqual([check.source_lines, check.excluded_lines]);
+    const verified = runPort(repo, state, VERIFY_ARGS).json().result!;
+    expect(verified.plan_status).toBe('verified');
+    const sum = (key: string) => verified.slices.reduce((n: number, s: any) => n + s[key], 0);
+    expect([sum('source_lines'), sum('excluded_lines')]).toEqual([check.source_lines, check.excluded_lines]);
+    expect(sum('excluded_lines')).toBe(verified.total_excluded_lines);
   });
 
   test('diagnostic parsing finds tool paths and quoted module references', () => {

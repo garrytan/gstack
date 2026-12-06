@@ -80,7 +80,7 @@ export function pathLineInfo(post: PlanPostContext, lineMode: PlanResult['line_c
   const info = new Map<string, PathLineInfo>();
   for (const entry of post.diffEntries) {
     const c = classifyDiffEntry(entry, post.loaded.config.paths, lineMode);
-    info.set(entry.path, { counted: c.countedSource, lines: c.countedSource ? c.lines : 0, excluded: c.countedSource ? 0 : c.lines, strict: c.strict, strictReasons: c.strictReasons });
+    info.set(entry.path, { counted: c.countedSource, lines: c.countedSource ? c.lines : 0, excluded: !c.countedSource && c.excluded ? c.lines : 0, strict: c.strict, strictReasons: c.strictReasons });
   }
   return info;
 }
