@@ -162,4 +162,32 @@ describe('Core-10 Wave 2b body budget (autoplan & ship <=2,000 core tokens)', ()
     expect(row.sources.some((s: string) => s.includes('gstack-evals #273'))).toBe(true);
     expect(row.r48?.verdict).toBe('FIX-METHOD');
   });
+
+  test('autoplan Phase 1 CEO review requires answering the zero-LLM deterministic baseline question on Claude and Codex', () => {
+    const BASELINE_BULLET =
+      '- Zero-LLM baseline: answer "What does a deterministic (zero-LLM) baseline get, and what measured delta justifies LLM latency and tokens?"; a missing answer is a finding.';
+
+    const docs = [
+      { label: 'template', text: fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'ceo-phase.md.tmpl'), 'utf8') },
+      { label: 'claude', text: fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'ceo-phase.md'), 'utf8') },
+      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/sections/ceo-phase.md'), 'utf8') },
+    ];
+
+    for (const { label, text } of docs) {
+      const overrideStart = text.indexOf('**Override rules:**');
+      const checklistStart = text.indexOf('**Required execution checklist (CEO):**');
+      expect(overrideStart, `${label}: missing Override rules heading`).toBeGreaterThan(-1);
+      expect(checklistStart, `${label}: missing Required execution checklist heading`).toBeGreaterThan(overrideStart);
+
+      const overrideBlock = text.slice(overrideStart, checklistStart);
+      expect(overrideBlock, `${label}: missing zero-LLM baseline bullet`).toContain(BASELINE_BULLET);
+
+      const gstackPartsIdx = overrideBlock.indexOf('- List each part the plan adds to gstack');
+      const baselineIdx = overrideBlock.indexOf(BASELINE_BULLET);
+      const alternativesIdx = overrideBlock.indexOf('- Alternatives:');
+      expect(gstackPartsIdx, `${label}: missing gstack-parts bullet`).toBeGreaterThan(-1);
+      expect(baselineIdx, `${label}: zero-LLM bullet should follow gstack-parts bullet`).toBeGreaterThan(gstackPartsIdx);
+      expect(alternativesIdx, `${label}: zero-LLM bullet should precede Alternatives bullet`).toBeGreaterThan(baselineIdx);
+    }
+  });
 });
