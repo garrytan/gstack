@@ -9,7 +9,7 @@ import { compareJsonLexical, tokenizeJson, validateTolerances } from '../lib/por
 import { planVerifyProgress } from '../lib/port/report';
 import { parseDiagnosticPaths, referencedPaths } from '../lib/port/verify';
 import { stripBranchName } from '../lib/port/sync';
-import { markReadiness, rebuildPlanSlices, spillOverflow, type WorkSlice } from '../lib/port/verify-items';
+import { applyPlanHints, markReadiness, rebuildPlanSlices, spillOverflow, type WorkSlice } from '../lib/port/verify-items';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -1859,5 +1859,73 @@ describe('Step-11 regressions', () => {
     const rerun = runPort(repo, state, ['gaps', '--trust', 'worktree', '--allow-repo-commands', '--json']);
     expect(rerun.status).toBe(0);
     expect(rerun.json().result!.regressions).toEqual([]);
+  });
+
+  test('Pass-1 Astra fixes: overlapping co_land union, chained land_after, status verify config drift, and trailing-space JSON gap paths', () => {
+    // 1. Overlapping co_land groups [a,b] + [b,c] land all three in one slice at cap 3
+    const makeSlices = (): WorkSlice[] => ['src/a.ts', 'src/b.ts', 'src/c.ts'].map((p) => ({
+      origin: null,
+      strict: false,
+      items: [{ key: p, path: p, kind: 'file' as const, lines: 1, excluded: 0, strict: false, strictReasons: [], deferrals: 0 }],
+    }));
+    const coSlices = makeSlices();
+    applyPlanHints(coSlices, { co_land: [['src/a.ts', 'src/b.ts'], ['src/b.ts', 'src/c.ts']] }, 3);
+    const liveCo = coSlices.filter((s) => s.items.length > 0);
+    expect(liveCo.length).toBe(1);
+    expect(liveCo[0]!.items.map((it) => it.path).sort()).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+
+    // 2. Chained land_after rules hold in both declaration orders
+    for (const rules of [
+      [{ path: 'src/a.ts', after: 'src/b.ts' }, { path: 'src/b.ts', after: 'src/c.ts' }],
+      [{ path: 'src/b.ts', after: 'src/c.ts' }, { path: 'src/a.ts', after: 'src/b.ts' }],
+    ]) {
+      const chSlices = makeSlices();
+      applyPlanHints(chSlices, { land_after: rules }, 3);
+      const liveCh = chSlices.filter((s) => s.items.length > 0);
+      const at = (p: string) => liveCh.findIndex((s) => s.items.some((it) => it.path === p));
+      expect(at('src/a.ts')).toBeGreaterThanOrEqual(at('src/b.ts'));
+      expect(at('src/b.ts')).toBeGreaterThanOrEqual(at('src/c.ts'));
+    }
+
+    // 3. Changing verify_cmd on base invalidates status --plan readiness even when merge_base/trunk_sha stay identical
+    const { repo: rSt, state: sSt } = verifyRepo();
+    const planFile = path.join(rSt, '..', path.basename(rSt) + '-cfg-drift.json');
+    tempDirs.push(planFile);
+    expect(runPort(rSt, sSt, [...VERIFY_ARGS, '--write', planFile]).status).toBe(0);
+    const cfgPath = path.join(rSt, '.gstack/port.json');
+    const cfgObj = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    cfgObj.commands.verify_cmd = { argv: [BUN, '-e', 'process.exit(0)'] };
+    fs.writeFileSync(cfgPath, JSON.stringify(cfgObj, null, 2));
+    const drifted = runPort(rSt, sSt, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', planFile, '--json']).json().result!;
+    expect(drifted.plan_file.current).toBe(false);
+    expect(drifted.slice_progress.every((s: any) => s.ready_to_cut === false)).toBe(true);
+    expect(drifted.warnings.some((w: string) => w.includes('verification config'))).toBe(true);
+
+    // 4. JSON scanner preserves trailing-space path distinct from trimmed path
+    const { repo: rSp, state: sSp, tools: tSp } = newRepo();
+    fs.writeFileSync(path.join(tSp, 'scan.mjs'), [
+      'const fs = require("fs"); const path = require("path");',
+      'const target = process.argv[2];',
+      'for (const f of ["src/file.ts", "src/file.ts "]) {',
+      '  if (fs.existsSync(path.join(target, f)) && fs.readFileSync(path.join(target, f), "utf8").includes("legacy()")) {',
+      '    console.log(JSON.stringify({ path: f, symbol: "fn", member: "core", callee: "legacy", count: 1 }));',
+      '  }',
+      '}',
+    ].join('\n') + '\n');
+    write(rSp, 'src/file.ts', 'export const fn = () => legacy();\n');
+    writeConfig(rSp, {
+      commands: { gap_cmd: { argv: [BUN, path.join(tSp, 'scan.mjs'), '{target}'] } },
+      gaps: { baseline_file: '.gstack/gaps.tsv' },
+    });
+    commitAll(rSp, 'base');
+    expect(runPort(rSp, sSp, ['gaps', '--trust', 'worktree', '--init-baseline', '--allow-repo-commands', '--json']).status).toBe(0);
+    commitAll(rSp, 'commit baseline');
+    // Move the call to the distinct trailing-space file -> must fail as uncovered regression + stale original row
+    write(rSp, 'src/file.ts', 'export const fn = () => 1;\n');
+    write(rSp, 'src/file.ts ', 'export const fn = () => legacy();\n');
+    commitAll(rSp, 'move call to trailing-space path');
+    const movedGap = runPort(rSp, sSp, ['gaps', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+    expect(movedGap.status).toBe(1);
+    expect(movedGap.json().error?.code).toBe('PORT_GAP_REGRESSION');
   });
 });

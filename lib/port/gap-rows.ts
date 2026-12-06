@@ -30,8 +30,8 @@ function parseJsonLine(line: string, lineNo: number): GapRow {
   }
   const rec = obj as Record<string, unknown>;
   const citeInfo = parseCite(typeof rec.cite === 'string' ? rec.cite : typeof rec.location === 'string' ? rec.location : undefined);
-  const rowPath = typeof rec.path === 'string' && rec.path.trim()
-    ? rec.path.trim()
+  const rowPath = typeof rec.path === 'string' && rec.path.trim().length > 0
+    ? rec.path
     : citeInfo.path ?? '';
   if (!rowPath) {
     throw new PortError('PORT_ADAPTER_FAILED', `gap_cmd JSONL line ${lineNo} missing path or cite`);

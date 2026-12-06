@@ -190,9 +190,20 @@ function matchHint(item: VerifyItem, pattern: string): boolean {
 export function applyPlanHints(slices: WorkSlice[], hints: PortPlanHints | undefined, cap: number): string[] {
   const notes: string[] = [];
   if (!hints) return notes;
-  (hints.co_land ?? []).forEach((patterns, groupId) => {
-    const members = slices.flatMap((s) => s.items.filter((it) => patterns.some((p) => matchHint(it, p))));
-    if (members.length < 2) return;
+  const mergedGroups: VerifyItem[][] = [];
+  for (const patterns of hints.co_land ?? []) {
+    const members = [...new Set(slices.flatMap((s) => s.items.filter((it) => patterns.some((p) => matchHint(it, p)))))];
+    if (members.length < 2) continue;
+    const combined = new Set<VerifyItem>(members);
+    for (let k = mergedGroups.length - 1; k >= 0; k -= 1) {
+      if (members.some((it) => mergedGroups[k]!.includes(it))) {
+        for (const it of mergedGroups[k]!) combined.add(it);
+        mergedGroups.splice(k, 1);
+      }
+    }
+    mergedGroups.push([...combined]);
+  }
+  mergedGroups.forEach((members, groupId) => {
     const total = sliceLines(members);
     if (total > cap) {
       throw new PortError('PORT_SLICE_OVERSIZED', 'plan_hints.co_land group ' + groupId + ' needs ' + total + ' source lines in one slice, over cap ' + cap + '; hints never raise the cap, so split the group');
@@ -213,22 +224,31 @@ export function applyPlanHints(slices: WorkSlice[], hints: PortPlanHints | undef
     }
     if (movedCount > 0) notes.push('co_land group ' + groupId + ': moved ' + movedCount + ' item(s) into ' + (slices[last]!.origin?.id ?? 'slice ' + (last + 1)));
   });
-  for (const rule of hints.land_after ?? []) {
-    const anchors = slices.map((s, i) => (s.items.some((it) => matchHint(it, rule.after)) ? i : -1)).filter((i) => i >= 0);
-    if (anchors.length === 0) continue;
-    const anchor = Math.max(...anchors);
-    for (let i = 0; i < anchor; i += 1) {
-      const moving = bundleOf(slices[i]!, slices[i]!.items.filter((it) => matchHint(it, rule.path) && !matchHint(it, rule.after)));
-      if (moving.length === 0) continue;
-      slices[i]!.items = slices[i]!.items.filter((it) => !moving.includes(it));
-      const dragged = dragLaterParts(slices, moving, i + 1, anchor);
-      const target = slices[anchor]!;
-      if (target.strict === moving.some((it) => it.strict)) target.items.push(...moving, ...dragged);
-      else placeAtFront(slices, anchor + 1, [...moving, ...dragged]);
-      notes.push('land_after: moved ' + moving.length + ' item(s) matching ' + rule.path + ' to land with or after ' + rule.after);
+  const rules = hints.land_after ?? [];
+  for (let pass = 0; pass <= rules.length + 1; pass += 1) {
+    let movedAny = false;
+    for (const rule of rules) {
+      const anchors = slices.map((s, i) => (s.items.some((it) => matchHint(it, rule.after)) ? i : -1)).filter((i) => i >= 0);
+      if (anchors.length === 0) continue;
+      const anchor = Math.max(...anchors);
+      for (let i = 0; i < anchor; i += 1) {
+        const moving = bundleOf(slices[i]!, slices[i]!.items.filter((it) => matchHint(it, rule.path) && !matchHint(it, rule.after)));
+        if (moving.length === 0) continue;
+        slices[i]!.items = slices[i]!.items.filter((it) => !moving.includes(it));
+        const dragged = dragLaterParts(slices, moving, i + 1, anchor);
+        const target = slices[anchor]!;
+        if (target.strict === moving.some((it) => it.strict)) target.items.push(...moving, ...dragged);
+        else placeAtFront(slices, anchor + 1, [...moving, ...dragged]);
+        movedAny = true;
+        notes.push('land_after: moved ' + moving.length + ' item(s) matching ' + rule.path + ' to land with or after ' + rule.after);
+      }
+    }
+    spillOverflow(slices, 0, cap);
+    if (!movedAny) break;
+    if (pass === rules.length + 1) {
+      throw new PortError('PORT_CONFIG_INVALID', 'plan_hints.land_after rules form a cycle or cannot all be satisfied under cap ' + cap);
     }
   }
-  spillOverflow(slices, 0, cap);
   return notes;
 }
 

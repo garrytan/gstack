@@ -12,7 +12,7 @@ import {
   revParseOptional,
   runGit,
 } from './git';
-import { classifyDiffEntry, computeStaticPlannedSlices } from './plan';
+import { classifyDiffEntry, computeStaticPlannedSlices, computeVerifyConfigSha } from './plan';
 import { loadSavedPlan, savedPlanWarnings, STATIC_PLAN_NOTE, type SavedPlan } from './status-plan';
 import {
   PortError,
@@ -441,7 +441,7 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
   const baseTree = listTreeEntries(repoRoot, loaded.baseSha);
   const trunkTree = listTreeEntries(repoRoot, trunkSha);
   const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
-  const saved = opts.planPath ? loadSavedPlan(opts.planPath, { mergeBase, trunkSha, cap: loaded.limits.cap_source_lines }) : undefined;
+  const saved = opts.planPath ? loadSavedPlan(opts.planPath, { mergeBase, trunkSha, cap: loaded.limits.cap_source_lines, verifyConfigSha: computeVerifyConfigSha(loaded, loaded.limits.line_count_mode), lineMode: loaded.limits.line_count_mode }) : undefined;
   const slicePlan = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree, saved);
   const { gap, distinctSourceLines } = computeRemainingGap(repoRoot, loaded, diffEntries, baseTree, trunkTree, slicePlan.landedPartLinesByPath);
   const sliceProgress = slicePlan.progress;
