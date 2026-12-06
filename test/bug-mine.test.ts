@@ -1,0 +1,634 @@
+import { afterAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import {
+  classifyPath,
+  classifyRunFailure,
+  detectBugSignals,
+  detectPbt,
+  mineBugHistory,
+  parseCommandArgv,
+  verifyBugTest,
+} from '../lib/bug-mine';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const BIN = path.join(ROOT, 'bin', 'gstack-bug-mine');
+const createdDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  createdDirs.push(dir);
+  return dir;
+}
+
+function runCli(args: string[], cwd: string = ROOT, binPath: string = BIN) {
+  return spawnSync(process.execPath, [...bunIsolationArgs(), binPath, ...args], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 60_000,
+    windowsHide: true,
+  });
+}
+
+function gitIn(repo: string, args: string[], envExtra: Record<string, string> = {}): string {
+  const r = spawnSync('git', args, {
+    cwd: repo,
+    encoding: 'utf8',
+    timeout: 30_000,
+    windowsHide: true,
+    env: { ...process.env, ...envExtra },
+  });
+  if (r.status !== 0) {
+    throw new Error(`git ${args.join(' ')} failed (${r.status}): ${r.stderr}`);
+  }
+  return r.stdout.trim();
+}
+
+function initFixtureRepo(prefix: string): string {
+  const repo = makeTempDir(prefix);
+  gitIn(repo, ['init', '-q', '-b', 'main']);
+  gitIn(repo, ['config', 'user.name', 'Test Author']);
+  gitIn(repo, ['config', 'user.email', 'test-author@example.invalid']);
+  gitIn(repo, ['config', 'commit.gpgsign', 'false']);
+  return repo;
+}
+
+function commitFiles(
+  repo: string,
+  files: Record<string, string>,
+  message: string,
+  isoDate?: string,
+): string {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(repo, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  }
+  gitIn(repo, ['add', '-A']);
+  const envExtra: Record<string, string> = isoDate ? { GIT_AUTHOR_DATE: isoDate, GIT_COMMITTER_DATE: isoDate } : {};
+  gitIn(repo, ['commit', '-q', '-m', message], envExtra);
+  return gitIn(repo, ['rev-parse', 'HEAD']);
+}
+
+function worktreeCount(repo: string): number {
+  const out = gitIn(repo, ['worktree', 'list', '--porcelain']);
+  return out.split('\n').filter((l) => l.startsWith('worktree ')).length;
+}
+
+afterAll(() => {
+  for (const dir of createdDirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // best-effort cleanup
+    }
+  }
+});
+
+describe('bug-mine pure classification and parsing', () => {
+  test('classifyPath separates production, test, and noise files', () => {
+    expect(classifyPath('src/parser.ts')).toBe('production');
+    expect(classifyPath('lib/core/calc.py')).toBe('production');
+    expect(classifyPath('src/parser.test.ts')).toBe('test');
+    expect(classifyPath('test/helpers/util.ts')).toBe('test');
+    expect(classifyPath('pkg/calc_test.go')).toBe('test');
+    expect(classifyPath('tests/test_parser.py')).toBe('test');
+    expect(classifyPath('README.md')).toBe('noise');
+    expect(classifyPath('docs/guide.md')).toBe('noise');
+    expect(classifyPath('bun.lock')).toBe('noise');
+    expect(classifyPath('package-lock.json')).toBe('noise');
+    expect(classifyPath('.github/workflows/ci.yml')).toBe('noise');
+  });
+
+  test('detectBugSignals catches real bug fixes and filters non-bug conventional commits', () => {
+    expect(detectBugSignals('fix(parser): handle empty input', '')).toContain('conventional-fix');
+    expect(detectBugSignals('Revert "Add fast path"', 'This reverts commit abc1234')).toContain('revert');
+    expect(detectBugSignals('Prevent off-by-one overflow in ring buffer', '')).toContain('bug-keyword');
+    expect(detectBugSignals('Handle negative count', 'Fixes #128')).toContain('issue-fix-ref');
+    expect(detectBugSignals('feat: add dark mode (closes #55)', '')).toEqual([]);
+    expect(detectBugSignals('docs: clarify install steps', '')).toEqual([]);
+    expect(detectBugSignals('chore: update dependencies', '')).toEqual([]);
+    expect(detectBugSignals('v1.2.3', '')).toEqual([]);
+    expect(detectBugSignals('refactor: prevent regression in token split', '')).toContain('bug-keyword');
+  });
+
+  test('parseCommandArgv handles quotes/escapes and rejects shell injection metacharacters', () => {
+    expect(parseCommandArgv('bun test "test/my file.test.ts" --timeout 5000')).toEqual([
+      'bun',
+      'test',
+      'test/my file.test.ts',
+      '--timeout',
+      '5000',
+    ]);
+    expect(parseCommandArgv("python3 -m pytest 'tests/a b.py'")).toEqual([
+      'python3',
+      '-m',
+      'pytest',
+      'tests/a b.py',
+    ]);
+
+    for (const bad of [
+      'bun test; echo pwned',
+      'bun test && rm -rf /',
+      'bun test | cat',
+      'bun test $(whoami)',
+      'bun test "$(whoami)"',
+      'bun test `id`',
+      'bun test > out.txt',
+      'bun test\necho hi',
+      'bun test "unclosed',
+      '',
+    ]) {
+      expect(() => parseCommandArgv(bad)).toThrow();
+    }
+  });
+
+  test('classifyRunFailure distinguishes compile/import errors from genuine test failures', () => {
+    expect(
+      classifyRunFailure({
+        exitCode: 1,
+        timedOut: false,
+        spawnError: null,
+        stdout: '(fail) parser handles empty input\n 0 pass\n 1 fail\n',
+        stderr: 'TypeError: null is not an object',
+      }),
+    ).toBe('assertion_or_runtime');
+
+    expect(
+      classifyRunFailure({
+        exitCode: 1,
+        timedOut: false,
+        spawnError: null,
+        stdout: '',
+        stderr: "SyntaxError: Export named 'normalize' not found in module 'src/parser.ts'",
+      }),
+    ).toBe('compile_or_load_error');
+
+    expect(
+      classifyRunFailure({
+        exitCode: 1,
+        timedOut: false,
+        spawnError: null,
+        stdout: 'ERROR collecting tests/test_mod.py\nImportError: cannot import name foo',
+        stderr: '',
+      }),
+    ).toBe('compile_or_load_error');
+
+    expect(
+      classifyRunFailure({
+        exitCode: null,
+        timedOut: true,
+        spawnError: null,
+        stdout: '',
+        stderr: '',
+      }),
+    ).toBe('timeout');
+  });
+});
+
+describe('gstack-bug-mine mine', () => {
+  test('ranks recurring buggy files highest and excludes merges, docs, lockfiles, and test-only commits', () => {
+    const repo = initFixtureRepo('gstack-bm-mine-');
+
+    const baseSha = commitFiles(
+      repo,
+      { 'src/parser.ts': 'export const parse = (s: string) => s;\n', 'src/math.ts': 'export const add = (a: number, b: number) => a + b;\n' },
+      'feat: initial implementation',
+      '2026-01-01T10:00:00Z',
+    );
+
+    // Docs-only and lockfile-only fixes should be filtered out.
+    commitFiles(repo, { 'README.md': '# Fixed typo\n' }, 'fix: typo in README', '2026-01-02T10:00:00Z');
+    commitFiles(repo, { 'bun.lock': '{}\n' }, 'fix: regenerate lockfile', '2026-01-03T10:00:00Z');
+    commitFiles(repo, { 'test/only.test.ts': '// test\n' }, 'fix: flaky assertion in test', '2026-01-04T10:00:00Z');
+
+    // One bug fix in src/math.ts.
+    const mathFix = commitFiles(
+      repo,
+      { 'src/math.ts': 'export const add = (a: number, b: number) => Math.trunc(a + b);\n' },
+      'fix(math): truncate floating precision drift',
+      '2026-01-05T10:00:00Z',
+    );
+
+    // Three recurring bug fixes in src/parser.ts (plus one with a space in a second path).
+    const parserFix1 = commitFiles(
+      repo,
+      { 'src/parser.ts': 'export const parse = (s: string) => s.trim();\n', 'test/parser.test.ts': '// t1\n' },
+      'fix(parser): trim leading whitespace',
+      '2026-01-06T10:00:00Z',
+    );
+    const parserFix2 = commitFiles(
+      repo,
+      { 'src/parser.ts': 'export const parse = (s: string) => (s ?? "").trim();\n' },
+      'Handle null crash regression in parser (fixes #42)',
+      '2026-01-07T10:00:00Z',
+    );
+    const parserFix3 = commitFiles(
+      repo,
+      { 'src/parser.ts': 'export const parse = (s: string) => (s ?? "").trim().toLowerCase();\n', 'src/spaced file.ts': 'export const x = 1;\n' },
+      'fix: normalize case bug in parser',
+      '2026-01-08T10:00:00Z',
+    );
+
+    // Create a merge commit whose message starts with "fix:" to ensure --no-merges excludes it.
+    gitIn(repo, ['checkout', '-q', '-b', 'side', baseSha]);
+    commitFiles(repo, { 'src/side.ts': 'export const side = 1;\n' }, 'feat: side branch', '2026-01-09T10:00:00Z');
+    gitIn(repo, ['checkout', '-q', 'main']);
+    gitIn(repo, ['merge', '-q', '--no-ff', 'side', '-m', 'fix: merge side branch']);
+
+    const mined = mineBugHistory({ repo, limit: 10 });
+    expect(mined.matchedBugCommits).toBe(4);
+    expect(mined.candidates.map((c) => c.sha)).toContain(parserFix1);
+    expect(mined.candidates.map((c) => c.sha)).toContain(parserFix2);
+    expect(mined.candidates.map((c) => c.sha)).toContain(parserFix3);
+    expect(mined.candidates.map((c) => c.sha)).toContain(mathFix);
+
+    // Recurring hotspot src/parser.ts (3x) ranks above src/math.ts (1x).
+    expect(mined.hotspots[0]?.file).toBe('src/parser.ts');
+    expect(mined.hotspots[0]?.bugFixCount).toBe(3);
+    expect(mined.candidates[0]?.productionFiles).toContain('src/parser.ts');
+    expect(mined.candidates[mined.candidates.length - 1]?.sha).toBe(mathFix);
+
+    // Verify space-containing filename parsed cleanly.
+    const fix3 = mined.candidates.find((c) => c.sha === parserFix3);
+    expect(fix3?.productionFiles).toContain('src/spaced file.ts');
+
+    // Verify --path filter narrows results safely after --.
+    const mathOnly = mineBugHistory({ repo, paths: ['src/math.ts'] });
+    expect(mathOnly.candidates.map((c) => c.sha)).toEqual([mathFix]);
+
+    // Verify --since <ref> works.
+    const sinceMath = mineBugHistory({ repo, since: mathFix });
+    expect(sinceMath.window.sinceKind).toBe('ref');
+    expect(sinceMath.candidates.map((c) => c.sha)).not.toContain(mathFix);
+    expect(sinceMath.candidates.length).toBe(3);
+
+    // Verify CLI --json output matches structure.
+    const cli = runCli(['mine', '--repo', repo, '--limit', '2', '--json']);
+    expect(cli.status).toBe(0);
+    const parsed = JSON.parse(cli.stdout);
+    expect(parsed.candidates.length).toBe(2);
+    expect(parsed.hotspots[0].file).toBe('src/parser.ts');
+  });
+
+  test('handles empty git repositories with zero commits gracefully', () => {
+    const repo = initFixtureRepo('gstack-bm-empty-');
+    const cli = runCli(['mine', '--repo', repo, '--json']);
+    expect(cli.status).toBe(0);
+    const parsed = JSON.parse(cli.stdout);
+    expect(parsed.scannedCommits).toBe(0);
+    expect(parsed.candidates).toEqual([]);
+  });
+});
+
+describe('gstack-bug-mine detect-pbt', () => {
+  test('detects JS/TS fast-check + vitest and recommends install when missing', () => {
+    const jsWithPbt = makeTempDir('gstack-bm-pbt-js-');
+    fs.writeFileSync(
+      path.join(jsWithPbt, 'package.json'),
+      JSON.stringify({ devDependencies: { 'fast-check': '^3.22.0', vitest: '^2.0.0' } }),
+    );
+    fs.writeFileSync(path.join(jsWithPbt, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    const r1 = detectPbt(jsWithPbt);
+    expect(r1.ecosystems).toEqual(['javascript']);
+    expect(r1.installed.map((l) => l.name)).toContain('fast-check');
+    expect(r1.suggestedRunner).toBe('pnpm vitest run');
+    expect(r1.recommendations).toEqual([]);
+
+    const jsNoPbt = makeTempDir('gstack-bm-pbt-bun-');
+    fs.writeFileSync(path.join(jsNoPbt, 'package.json'), JSON.stringify({ name: 'demo' }));
+    fs.writeFileSync(path.join(jsNoPbt, 'bun.lock'), '{}\n');
+    const r2 = detectPbt(jsNoPbt);
+    expect(r2.installed).toEqual([]);
+    expect(r2.suggestedRunner).toBe('bun test');
+    expect(r2.recommendations[0]?.installCommand).toBe('bun add -d fast-check');
+  });
+
+  test('detects Python hypothesis, Rust proptest/quickcheck, Go rapid, and JVM jqwik', () => {
+    const pyDir = makeTempDir('gstack-bm-pbt-py-');
+    fs.writeFileSync(
+      path.join(pyDir, 'pyproject.toml'),
+      '[project.optional-dependencies]\ntest = ["pytest>=8.0", "hypothesis>=6.100"]\n',
+    );
+    const py = detectPbt(pyDir);
+    expect(py.installed.map((l) => l.name)).toContain('hypothesis');
+    expect(py.suggestedRunner).toBe('pytest');
+
+    const rsDir = makeTempDir('gstack-bm-pbt-rs-');
+    fs.writeFileSync(
+      path.join(rsDir, 'Cargo.toml'),
+      '[package]\nname = "demo"\n[dev-dependencies]\nproptest = "1.5"\nquickcheck = { version = "1.0" }\n',
+    );
+    const rs = detectPbt(rsDir);
+    expect(rs.installed.map((l) => l.name)).toEqual(['proptest', 'quickcheck']);
+    expect(rs.suggestedRunner).toBe('cargo test');
+
+    const goDir = makeTempDir('gstack-bm-pbt-go-');
+    fs.writeFileSync(
+      path.join(goDir, 'go.mod'),
+      'module example.com/demo\n\ngo 1.23\n\nrequire pgregory.net/rapid v1.1.0\n',
+    );
+    const go = detectPbt(goDir);
+    expect(go.installed.map((l) => l.name)).toEqual(['rapid', 'testing/quick']);
+    expect(go.suggestedRunner).toBe('go test ./...');
+
+    const jvmDir = makeTempDir('gstack-bm-pbt-jvm-');
+    fs.writeFileSync(
+      path.join(jvmDir, 'build.gradle.kts'),
+      'dependencies { testImplementation("net.jqwik:jqwik:1.9.0") }\n',
+    );
+    const jvm = detectPbt(jvmDir);
+    expect(jvm.installed.map((l) => l.name)).toContain('jqwik');
+  });
+});
+
+describe('gstack-bug-mine verify', () => {
+  test('VERIFIED when property test passes on HEAD and fails on reverted prod hunks (skipping test hunks)', () => {
+    const repo = initFixtureRepo('gstack-bm-verify-ok-');
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'fixture' }));
+    fs.writeFileSync(path.join(repo, 'bun.lock'), '{}\n');
+    // Seed a fake node_modules file to prove symlink cleanup never deletes repoRoot/node_modules.
+    const nmSentinel = path.join(repo, 'node_modules', 'sentinel.txt');
+    fs.mkdirSync(path.dirname(nmSentinel), { recursive: true });
+    fs.writeFileSync(nmSentinel, 'keep-me\n');
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n');
+
+    commitFiles(
+      repo,
+      {
+        'src/clamp.ts': 'export function clamp(n: number, min: number, max: number): number {\n  if (n < min) return min;\n  if (n > max) return min; // BUG: returns min instead of max\n  return n;\n}\n',
+        'test/clamp.test.ts':
+          'import { expect, test } from "bun:test";\nimport { clamp } from "../src/clamp";\ntest("in range", () => { expect(clamp(5, 0, 10)).toBe(5); });\n',
+      },
+      'feat: initial clamp implementation',
+    );
+
+    const bugFixSha = commitFiles(
+      repo,
+      {
+        'src/clamp.ts': 'export function clamp(n: number, min: number, max: number): number {\n  if (n < min) return min;\n  if (n > max) return max;\n  return n;\n}\n',
+        'test/clamp.test.ts':
+          'import { expect, test } from "bun:test";\nimport { clamp } from "../src/clamp";\ntest("clamp property bounds", () => {\n  for (let i = -20; i <= 40; i++) {\n    const r = clamp(i, 0, 10);\n    expect(r).toBeGreaterThanOrEqual(0);\n    expect(r).toBeLessThanOrEqual(10);\n    if (i > 10) expect(r).toBe(10);\n  }\n});\n',
+      },
+      'fix(clamp): return max when input exceeds upper bound',
+    );
+
+    const res = verifyBugTest({
+      repo,
+      commit: bugFixSha,
+      testFile: 'test/clamp.test.ts',
+    });
+
+    expect(res.verdict).toBe('VERIFIED');
+    expect(res.verified).toBe(true);
+    expect(res.productionFiles).toEqual(['src/clamp.ts']);
+    expect(res.skippedTestFiles).toEqual(['test/clamp.test.ts']);
+    expect(res.headRun?.passed).toBe(true);
+    expect(res.applyResult?.applied).toBe(true);
+    expect(res.revertedRun?.passed).toBe(false);
+    expect(res.revertedRun?.failureKind).toBe('assertion_or_runtime');
+    expect(res.worktreeCleaned).toBe(true);
+    expect(worktreeCount(repo)).toBe(1);
+    expect(fs.readFileSync(nmSentinel, 'utf8')).toBe('keep-me\n');
+
+    // Also test an UNTRACKED brand-new test file in the working tree via CLI --json.
+    const untrackedTest = path.join(repo, 'test', 'clamp-prop.test.ts');
+    fs.writeFileSync(
+      untrackedTest,
+      'import { expect, test } from "bun:test";\nimport { clamp } from "../src/clamp";\ntest("upper bound holds", () => { expect(clamp(99, 0, 10)).toBe(10); });\n',
+    );
+    const cli = runCli(['verify', '--repo', repo, '--commit', bugFixSha, '--test-file', 'test/clamp-prop.test.ts', '--json']);
+    expect(cli.status).toBe(0);
+    const parsed = JSON.parse(cli.stdout);
+    expect(parsed.verdict).toBe('VERIFIED');
+    expect(parsed.syncedTestFiles).toEqual(['test/clamp-prop.test.ts']);
+    expect(worktreeCount(repo)).toBe(1);
+    expect(fs.existsSync(untrackedTest)).toBe(true);
+  });
+
+  test('WEAK_TEST when vacuous test still passes after reverting the bug fix', () => {
+    const repo = initFixtureRepo('gstack-bm-verify-weak-');
+    commitFiles(
+      repo,
+      {
+        'src/discount.ts': 'export function applyDiscount(price: number, pct: number): number {\n  return price - pct; // BUG: subtracts pct instead of percentage\n}\n',
+      },
+      'feat: add discount',
+    );
+    const fixSha = commitFiles(
+      repo,
+      {
+        'src/discount.ts': 'export function applyDiscount(price: number, pct: number): number {\n  return price * (1 - pct / 100);\n}\n',
+        'test/weak.test.ts':
+          'import { expect, test } from "bun:test";\nimport { applyDiscount } from "../src/discount";\ntest("returns a number", () => {\n  expect(typeof applyDiscount(100, 10)).toBe("number");\n});\n',
+      },
+      'fix: compute percentage discount properly',
+    );
+
+    const cli = runCli([
+      'verify',
+      '--repo',
+      repo,
+      '--commit',
+      fixSha,
+      '--test-cmd',
+      'bun test test/weak.test.ts',
+      '--json',
+    ]);
+    expect(cli.status).toBe(1);
+    const parsed = JSON.parse(cli.stdout);
+    expect(parsed.verdict).toBe('WEAK_TEST');
+    expect(parsed.verified).toBe(false);
+    expect(parsed.headRun.passed).toBe(true);
+    expect(parsed.revertedRun.passed).toBe(true);
+    expect(parsed.worktreeCleaned).toBe(true);
+    expect(worktreeCount(repo)).toBe(1);
+  });
+
+  test('APPLY_CONFLICT when later refactors drift past the historical fix hunk', () => {
+    const repo = initFixtureRepo('gstack-bm-verify-conflict-');
+    commitFiles(repo, { 'src/calc.ts': 'export function calc(x: number): number {\n  return x - 1;\n}\n' }, 'feat: calc');
+    const oldFixSha = commitFiles(
+      repo,
+      { 'src/calc.ts': 'export function calc(x: number): number {\n  return x + 1;\n}\n' },
+      'fix: add instead of subtract',
+    );
+    // Heavily rewrite src/calc.ts on HEAD so oldFixSha cannot reverse-apply.
+    commitFiles(
+      repo,
+      {
+        'src/calc.ts': 'export const calc = (input: number): number => {\n  const normalized = Number(input);\n  return normalized + 1;\n};\n',
+        'test/calc.test.ts': 'import { expect, test } from "bun:test";\nimport { calc } from "../src/calc";\ntest("calc", () => { expect(calc(2)).toBe(3); });\n',
+      },
+      'refactor: rewrite calc',
+    );
+
+    const res = verifyBugTest({
+      repo,
+      commit: oldFixSha,
+      testArgv: ['bun', 'test', 'test/calc.test.ts'],
+    });
+    expect(res.verdict).toBe('APPLY_CONFLICT');
+    expect(res.applyResult?.conflict).toBe(true);
+    expect(res.revertedRun).toBeNull();
+    expect(res.worktreeCleaned).toBe(true);
+    expect(worktreeCount(repo)).toBe(1);
+  });
+
+  test('HEAD_FAILED, REVERT_BUILD_ERROR, TIMEOUT, and runtime null-deref VERIFIED are cleanly distinguished', () => {
+    const repo = initFixtureRepo('gstack-bm-verify-modes-');
+    commitFiles(
+      repo,
+      {
+        'src/nullbug.ts': 'export function firstChar(s: string | null): string {\n  return s!.slice(0, 1);\n}\n',
+        'src/loop.ts': 'export function step(n: number): number {\n  let x = n;\n  while (x > 0) { /* infinite loop bug */ }\n  return x;\n}\n',
+      },
+      'feat: initial modules',
+    );
+
+    const nullFix = commitFiles(
+      repo,
+      {
+        'src/nullbug.ts': 'export function firstChar(s: string | null): string {\n  return (s ?? "").slice(0, 1);\n}\n',
+        'test/nullbug.test.ts': 'import { expect, test } from "bun:test";\nimport { firstChar } from "../src/nullbug";\ntest("null input", () => { expect(firstChar(null)).toBe(""); });\n',
+        'test/broken-head.test.ts': 'import { expect, test } from "bun:test";\ntest("always fails", () => { expect(1).toBe(2); });\n',
+      },
+      'fix: guard null input in firstChar',
+    );
+
+    // Runtime TypeError crash bug inside production code MUST be VERIFIED.
+    const runtimeCatch = verifyBugTest({ repo, commit: nullFix, testFile: 'test/nullbug.test.ts' });
+    expect(runtimeCatch.verdict).toBe('VERIFIED');
+    expect(runtimeCatch.revertedRun?.failureKind).toBe('assertion_or_runtime');
+
+    // Failing test at HEAD MUST be HEAD_FAILED.
+    const headFail = verifyBugTest({ repo, commit: nullFix, testFile: 'test/broken-head.test.ts' });
+    expect(headFail.verdict).toBe('HEAD_FAILED');
+    expect(headFail.revertedRun).toBeNull();
+    expect(worktreeCount(repo)).toBe(1);
+
+    // Reverting a commit that introduced a new export produces REVERT_BUILD_ERROR (not VERIFIED).
+    const newExportFix = commitFiles(
+      repo,
+      {
+        'src/nullbug.ts': 'export function firstChar(s: string | null): string {\n  return (s ?? "").slice(0, 1);\n}\nexport function safeLen(s: string | null): number { return (s ?? "").length; }\n',
+        'test/new-export.test.ts': 'import { expect, test } from "bun:test";\nimport { safeLen } from "../src/nullbug";\ntest("safeLen", () => { expect(safeLen(null)).toBe(0); });\n',
+      },
+      'fix: add safeLen helper',
+    );
+    const buildErr = verifyBugTest({ repo, commit: newExportFix, testFile: 'test/new-export.test.ts' });
+    expect(buildErr.verdict).toBe('REVERT_BUILD_ERROR');
+    expect(buildErr.verified).toBe(false);
+    expect(buildErr.revertedRun?.failureKind).toBe('compile_or_load_error');
+    expect(worktreeCount(repo)).toBe(1);
+
+    // Infinite loop bug fix triggers TIMEOUT by default and VERIFIED with --timeout-is-failure.
+    const loopFix = commitFiles(
+      repo,
+      {
+        'src/loop.ts': 'export function step(n: number): number {\n  let x = n;\n  while (x > 0) { x -= 1; }\n  return x;\n}\n',
+        'test/loop.test.ts': 'import { expect, test } from "bun:test";\nimport { step } from "../src/loop";\ntest("terminates", () => { expect(step(3)).toBe(0); });\n',
+      },
+      'fix: decrement counter to prevent infinite loop',
+    );
+    const timeoutRes = verifyBugTest({ repo, commit: loopFix, testFile: 'test/loop.test.ts', timeoutSeconds: 1.5 });
+    expect(timeoutRes.verdict).toBe('TIMEOUT');
+    expect(worktreeCount(repo)).toBe(1);
+
+    const timeoutVerified = verifyBugTest({
+      repo,
+      commit: loopFix,
+      testFile: 'test/loop.test.ts',
+      timeoutSeconds: 1.5,
+      timeoutIsFailure: true,
+    });
+    expect(timeoutVerified.verdict).toBe('VERIFIED');
+    expect(worktreeCount(repo)).toBe(1);
+  });
+
+  test('rejects shell injection in --test-cmd and flag injection in --commit', () => {
+    const repo = initFixtureRepo('gstack-bm-verify-inject-');
+    const marker = path.join(repo, 'pwned.txt');
+    const sha = commitFiles(repo, { 'src/a.ts': 'export const a = 1;\n' }, 'feat: a');
+
+    const badCmd = runCli([
+      'verify',
+      '--repo',
+      repo,
+      '--commit',
+      sha,
+      '--test-cmd',
+      `bun test; touch ${marker}`,
+    ]);
+    expect(badCmd.status).toBe(2);
+    expect(badCmd.stderr).toContain('Shell metacharacter');
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const badRef = runCli(['verify', '--repo', repo, '--commit', '--all', '--test-cmd', 'bun test']);
+    expect(badRef.status).toBe(2);
+    expect(badRef.stderr).toContain('must not start with "-"');
+  });
+});
+
+describe('gstack-bug-mine --no-install isolated zero-dependency smoke test', () => {
+  test('runs mine, detect-pbt, and verify with zero node_modules and zero third-party packages', () => {
+    const isolated = makeTempDir('gstack-bm-noinstall-');
+    const isoBinDir = path.join(isolated, 'bin');
+    const isoLibDir = path.join(isolated, 'lib');
+    fs.mkdirSync(isoBinDir, { recursive: true });
+    fs.mkdirSync(isoLibDir, { recursive: true });
+
+    fs.copyFileSync(BIN, path.join(isoBinDir, 'gstack-bug-mine'));
+    for (const file of [
+      'bug-mine.ts',
+      'bug-mine-classify.ts',
+      'bug-mine-git.ts',
+      'bug-mine-pbt.ts',
+      'bug-mine-verify.ts',
+      'spawn-sync.ts',
+    ]) {
+      fs.copyFileSync(path.join(ROOT, 'lib', file), path.join(isoLibDir, file));
+    }
+
+    expect(fs.existsSync(path.join(isolated, 'node_modules'))).toBe(false);
+    expect(fs.existsSync(path.join(isolated, 'package.json'))).toBe(false);
+
+    const isoBin = path.join(isoBinDir, 'gstack-bug-mine');
+
+    const helpRun = runCli(['--help'], isolated, isoBin);
+    expect(helpRun.status).toBe(0);
+    expect(helpRun.stdout).toContain('gstack-bug-mine');
+
+    const fixtureRepo = initFixtureRepo('gstack-bm-noinstall-repo-');
+    fs.writeFileSync(path.join(fixtureRepo, 'package.json'), JSON.stringify({ devDependencies: { 'fast-check': '^3.0.0' } }));
+    fs.writeFileSync(path.join(fixtureRepo, 'bun.lock'), '{}\n');
+    commitFiles(fixtureRepo, { 'src/sum.ts': 'export const sum = (a: number, b: number) => a - b;\n' }, 'feat: sum');
+    const fixSha = commitFiles(
+      fixtureRepo,
+      {
+        'src/sum.ts': 'export const sum = (a: number, b: number) => a + b;\n',
+        'test/sum.test.ts': 'import { expect, test } from "bun:test";\nimport { sum } from "../src/sum";\ntest("commutative sum", () => { expect(sum(2, 3)).toBe(5); expect(sum(3, 2)).toBe(5); });\n',
+      },
+      'fix: add instead of subtract in sum',
+    );
+
+    const mineRun = runCli(['mine', '--repo', fixtureRepo, '--json'], isolated, isoBin);
+    expect(mineRun.status).toBe(0);
+    expect(JSON.parse(mineRun.stdout).candidates[0].sha).toBe(fixSha);
+
+    const pbtRun = runCli(['detect-pbt', '--repo', fixtureRepo, '--json'], isolated, isoBin);
+    expect(pbtRun.status).toBe(0);
+    expect(JSON.parse(pbtRun.stdout).installed[0].name).toBe('fast-check');
+
+    const verifyRun = runCli(
+      ['verify', '--repo', fixtureRepo, '--commit', fixSha, '--test-file', 'test/sum.test.ts', '--json'],
+      isolated,
+      isoBin,
+    );
+    expect(verifyRun.status).toBe(0);
+    expect(JSON.parse(verifyRun.stdout).verdict).toBe('VERIFIED');
+  });
+});
