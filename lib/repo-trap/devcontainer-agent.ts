@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { getObjectEntries, type JsonNode } from './jsonc';
 import { parseToml, type TomlValue } from './ini-toml';
 import { DANGEROUS_ENV_KEYS, isInsideRoot, isNonEmptyNode, readAndParseJsonc } from './git-ide';
-import { inspectComposeYamlFile } from './compose';
+import { createComposeGraphState, inspectComposeYamlFile, resolveComposeNamedVolumes } from './compose';
 import type { ScanContext } from './types';
 import { sanitizeForDisplay } from './unicode';
 
@@ -146,6 +146,7 @@ function inspectDockerComposeRefs(ctx: ScanContext, baseDir: string, relPath: st
       if (item.kind === 'string' && item.value.trim()) refs.push(item.value.trim());
     }
   }
+  const composeState = createComposeGraphState();
   for (const ref of refs) {
     const resolved = path.resolve(baseDir, ref);
     if (!isInsideRoot(ctx.rootReal, resolved)) {
@@ -161,8 +162,9 @@ function inspectDockerComposeRefs(ctx: ScanContext, baseDir: string, relPath: st
       continue;
     }
     const composeRel = path.relative(ctx.rootReal, resolved).split(path.sep).join('/');
-    inspectComposeYamlFile(ctx, resolved, composeRel);
+    inspectComposeYamlFile(ctx, resolved, composeRel, composeState, 0, 'dockerComposeFile');
   }
+  resolveComposeNamedVolumes(ctx, composeState);
 }
 
 // Compose YAML inspection lives in ./compose.ts (structural Bun.YAML.parse).
@@ -203,9 +205,19 @@ function inspectDevcontainerRunArgs(ctx: ScanContext, relPath: string, items: Js
       if (argLower === '--security-opt') i++;
       continue;
     }
-    if (arg === '-v' || argLower === '--volume' || argLower.startsWith('--volume=') || argLower.startsWith('-v=')) {
-      const spec = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : (nextStr ?? '');
-      if (!arg.includes('=') && nextStr !== undefined) i++;
+    const isShortVAttached = arg.startsWith('-v') && arg.length > 2 && arg[2] !== '=';
+    if (arg === '-v' || argLower === '--volume' || argLower.startsWith('--volume=') || arg.startsWith('-v=') || isShortVAttached) {
+      let spec: string;
+      if (argLower.startsWith('--volume=')) {
+        spec = arg.slice('--volume='.length);
+      } else if (arg.startsWith('-v=')) {
+        spec = arg.slice('-v='.length);
+      } else if (isShortVAttached) {
+        spec = arg.slice(2);
+      } else {
+        spec = nextStr ?? '';
+        if (nextStr !== undefined) i++;
+      }
       const src = extractVolumeSource(spec);
       const reason = src ? classifySensitiveHostMount(src) : null;
       if (reason) {
@@ -271,9 +283,9 @@ export function extractVolumeSource(spec: string): string | null {
   for (let i = startIdx; i < trimmed.length; i++) {
     if (trimmed[i] === '$' && trimmed[i + 1] === '{') { braceDepth++; i++; continue; }
     if (trimmed[i] === '}' && braceDepth > 0) { braceDepth--; continue; }
-    if (trimmed[i] === ':' && braceDepth === 0) return trimmed.slice(0, i);
+    if (trimmed[i] === ':' && braceDepth === 0) return trimmed.slice(0, i) || null;
   }
-  return trimmed;
+  return null;
 }
 
 function extractMountSpecSource(spec: string): string | null {

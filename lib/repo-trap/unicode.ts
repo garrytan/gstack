@@ -179,24 +179,25 @@ export function escapeInvisibleForJson(jsonText: string): string {
   return lastFlush === 0 ? jsonText : out + jsonText.slice(lastFlush);
 }
 
+const RGI_SUBDIVISION_FLAG_CODES = new Set(['gbeng', 'gbsct', 'gbwls']);
+
 /**
- * Match a valid Unicode UTS #51 subdivision flag emoji tag sequence
- * (U+1F3F4 followed by 2..6 lowercase alphanumeric tag chars and U+E007F,
- * such as England/Scotland/Wales flags) so benign flags are not misclassified
- * as Unicode Tag smuggling.
+ * Match only RGI Unicode UTS #51 subdivision flag emoji tag sequences
+ * (U+1F3F4 followed by gbeng/gbsct/gbwls tag chars and U+E007F) so benign
+ * England/Scotland/Wales flags are exempt while arbitrary tag runs stay flagged.
  */
 function matchSubdivisionFlagTagSequence(text: string, startIdx: number): number {
   let idx = startIdx + 2; // U+1F3F4 is a surrogate pair (2 UTF-16 code units)
-  let tagChars = 0;
-  while (idx < text.length && tagChars <= 6) {
+  let code = '';
+  while (idx < text.length && code.length <= 5) {
     const cp = text.codePointAt(idx)!;
     const step = cp > 0xffff ? 2 : 1;
     if (cp === 0xe007f) {
-      return tagChars >= 2 ? idx + step : -1;
+      return RGI_SUBDIVISION_FLAG_CODES.has(code) ? idx + step : -1;
     }
     const isLowerTag = (cp >= 0xe0061 && cp <= 0xe007a) || (cp >= 0xe0030 && cp <= 0xe0039);
     if (!isLowerTag) return -1;
-    tagChars++;
+    code += String.fromCharCode(cp - 0xe0000);
     idx += step;
   }
   return -1;
@@ -208,15 +209,7 @@ export function sanitizeForDisplay(raw: string): string {
     const cp = raw.codePointAt(i)!;
     const step = cp > 0xffff ? 2 : 1;
     i += step;
-    if (
-      cp < 0x20 ||
-      cp === 0x7f ||
-      (cp >= 0x80 && cp <= 0x9f) ||
-      cp in BIDI_OVERRIDE_NAMES ||
-      cp in BIDI_MARK_NAMES ||
-      (cp >= 0xe0000 && cp <= 0xe007f) ||
-      (cp >= 0xe0100 && cp <= 0xe01ef)
-    ) {
+    if (cp < 0x20 || isInvisibleOrControlForJson(cp)) {
       out += `\\u{${cp.toString(16).toUpperCase()}}`;
     } else {
       out += String.fromCodePoint(cp);
@@ -239,6 +232,7 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
   let zwRun = 0;
   let zwLineCount = 0;
   let prevCp: number | undefined;
+  let prevWasBenignEmojiVs16 = false;
 
   for (let i = 0; i < text.length; ) {
     const cp = text.codePointAt(i)!;
@@ -250,6 +244,7 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
       zwLineCount = 0;
       zwRun = 0;
       vsSuppRun = 0;
+      prevWasBenignEmojiVs16 = false;
       line++;
       prevCp = cp;
       i += step;
@@ -260,6 +255,7 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
       if (afterFlag > 0) {
         vsSuppRun = 0;
         zwRun = 0;
+        prevWasBenignEmojiVs16 = false;
         prevCp = 0xe007f;
         i = afterFlag;
         continue;
@@ -291,17 +287,24 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
     }
     if (agentDoc) {
       if (isZeroWidthOrVariation(cp, i)) {
-        zwRun++;
-        if (zwRun > s.zwMaxRun) { s.zwMaxRun = zwRun; s.zwRunLine = line; }
-        const benignEmojiZwj = cp === 0x200d && isEmojiLikeCodePoint(prevCp) && isEmojiLikeCodePoint(nextCp);
+        const benignEmojiZwj =
+          cp === 0x200d &&
+          (isEmojiLikeCodePoint(prevCp) || prevWasBenignEmojiVs16) &&
+          isEmojiLikeCodePoint(nextCp);
         const benignEmojiVs16 = cp === 0xfe0f && isEmojiLikeCodePoint(prevCp);
-        if (!benignEmojiZwj && !benignEmojiVs16) {
+        prevWasBenignEmojiVs16 = benignEmojiVs16;
+        if (benignEmojiZwj || benignEmojiVs16) {
+          zwRun = 0;
+        } else {
+          zwRun++;
+          if (zwRun > s.zwMaxRun) { s.zwMaxRun = zwRun; s.zwRunLine = line; }
           if (s.zwSuspiciousTotal === 0) s.zwSuspiciousFirstLine = line;
           s.zwSuspiciousTotal++;
           zwLineCount++;
         }
       } else {
         zwRun = 0;
+        prevWasBenignEmojiVs16 = false;
       }
     }
     prevCp = cp;
