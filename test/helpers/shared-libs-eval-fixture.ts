@@ -264,13 +264,13 @@ function sharedCurlRequest(args: string[]) {
   const result = { endpoint: '', method: 'GET', include: false, dumpHeaders: false, discardBody: false, fail: false, raw: false,
     writeOut: '', violations: [] as string[] };
   const urls: string[] = [];
-  const values: Record<string, string> = { o: 'output', D: 'dump-header', X: 'request', H: 'header',
+  const values: Record<string, string> = { o: 'output', D: 'dump-header', X: 'request', H: 'header', A: 'user-agent',
     m: 'max-time', w: 'write-out', 'connect-timeout': 'connect-timeout', url: 'url' };
   const longValues: Record<string, string> = { output: 'output', 'dump-header': 'dump-header', request: 'request',
-    header: 'header', 'max-time': 'max-time', 'write-out': 'write-out' };
+    header: 'header', 'user-agent': 'user-agent', 'max-time': 'max-time', 'write-out': 'write-out' };
   const switches: Record<string, string> = { s: 'silent', S: 'show-error', f: 'fail', i: 'include',
     L: 'location', g: 'globoff', q: 'disable' };
-  const harmless = ['silent', 'show-error', 'location', 'globoff', 'disable', 'compressed'];
+  const harmless = ['silent', 'show-error', 'location', 'globoff', 'disable', 'compressed', 'user-agent'];
   const fileOptions = ['O', 'c', 'output-dir', 'remote-name', 'remote-name-all', 'create-dirs',
     'create-file-mode', 'cookie-jar', 'trace', 'trace-ascii', 'libcurl', 'stderr'];
   const option = (name: string, value?: string) => {
