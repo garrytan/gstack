@@ -102,16 +102,51 @@ export function isPlainTextDocFile(relPath: string): boolean {
   return PLAIN_TEXT_DOC_EXTENSIONS.has(path.posix.extname(path.posix.basename(norm)));
 }
 
-function isEmojiLikeCodePoint(cp: number | undefined): boolean {
-  if (cp === undefined) return false;
-  return (
-    (cp >= 0x2600 && cp <= 0x27bf) ||
-    (cp >= 0x1f000 && cp <= 0x1faff) ||
-    (cp >= 0x2300 && cp <= 0x23ff) ||
-    cp === 0x203c || cp === 0x2049 || cp === 0x2122 || cp === 0x2139 ||
-    (cp >= 0x2194 && cp <= 0x21aa) || (cp >= 0x25aa && cp <= 0x25fe) ||
-    (cp >= 0x2934 && cp <= 0x2b55) || cp === 0x3030 || cp === 0x303d || cp === 0x3297 || cp === 0x3299
-  );
+const EXTENDED_PICTOGRAPHIC_RE = /^\p{Extended_Pictographic}$/u;
+
+function isExtendedPictographic(cp: number | undefined): boolean {
+  return cp !== undefined && cp >= 0xa9 && EXTENDED_PICTOGRAPHIC_RE.test(String.fromCodePoint(cp));
+}
+
+function isEmojiSkinToneModifier(cp: number | undefined): boolean {
+  return cp !== undefined && cp >= 0x1f3fb && cp <= 0x1f3ff;
+}
+
+/**
+ * Match a complete UTS #51 emoji presentation or ZWJ sequence starting at
+ * startIdx: Extended_Pictographic (skinTone | VS16)? (ZWJ Extended_Pictographic (skinTone | VS16)?)*
+ * Returns the end index only when at least one VS16 or ZWJ was consumed as part
+ * of a valid complete sequence; otherwise returns -1.
+ */
+function matchCompleteEmojiSequence(text: string, startIdx: number): number {
+  let idx = startIdx;
+  let consumedSpecial = false;
+  let segments = 0;
+  while (idx < text.length) {
+    const cp = text.codePointAt(idx)!;
+    if (!isExtendedPictographic(cp)) break;
+    idx += cp > 0xffff ? 2 : 1;
+    segments++;
+    if (idx < text.length) {
+      const mod = text.codePointAt(idx)!;
+      if (isEmojiSkinToneModifier(mod)) {
+        idx += 2;
+      } else if (mod === 0xfe0f) {
+        consumedSpecial = true;
+        idx += 1;
+      }
+    }
+    if (idx < text.length && text.codePointAt(idx) === 0x200d) {
+      const afterZwj = idx + 1;
+      if (afterZwj < text.length && isExtendedPictographic(text.codePointAt(afterZwj))) {
+        consumedSpecial = true;
+        idx = afterZwj;
+        continue;
+      }
+    }
+    break;
+  }
+  return consumedSpecial && segments > 0 ? idx : -1;
 }
 
 function isZeroWidthOrVariation(cp: number, offset: number): boolean {
@@ -179,24 +214,25 @@ export function escapeInvisibleForJson(jsonText: string): string {
   return lastFlush === 0 ? jsonText : out + jsonText.slice(lastFlush);
 }
 
+const RGI_SUBDIVISION_FLAG_CODES = new Set(['gbeng', 'gbsct', 'gbwls']);
+
 /**
- * Match a valid Unicode UTS #51 subdivision flag emoji tag sequence
- * (U+1F3F4 followed by 2..6 lowercase alphanumeric tag chars and U+E007F,
- * such as England/Scotland/Wales flags) so benign flags are not misclassified
- * as Unicode Tag smuggling.
+ * Match only RGI Unicode UTS #51 subdivision flag emoji tag sequences
+ * (U+1F3F4 followed by gbeng/gbsct/gbwls tag chars and U+E007F) so benign
+ * England/Scotland/Wales flags are exempt while arbitrary tag runs stay flagged.
  */
 function matchSubdivisionFlagTagSequence(text: string, startIdx: number): number {
   let idx = startIdx + 2; // U+1F3F4 is a surrogate pair (2 UTF-16 code units)
-  let tagChars = 0;
-  while (idx < text.length && tagChars <= 6) {
+  let code = '';
+  while (idx < text.length && code.length <= 5) {
     const cp = text.codePointAt(idx)!;
     const step = cp > 0xffff ? 2 : 1;
     if (cp === 0xe007f) {
-      return tagChars >= 2 ? idx + step : -1;
+      return RGI_SUBDIVISION_FLAG_CODES.has(code) ? idx + step : -1;
     }
     const isLowerTag = (cp >= 0xe0061 && cp <= 0xe007a) || (cp >= 0xe0030 && cp <= 0xe0039);
     if (!isLowerTag) return -1;
-    tagChars++;
+    code += String.fromCharCode(cp - 0xe0000);
     idx += step;
   }
   return -1;
@@ -208,15 +244,7 @@ export function sanitizeForDisplay(raw: string): string {
     const cp = raw.codePointAt(i)!;
     const step = cp > 0xffff ? 2 : 1;
     i += step;
-    if (
-      cp < 0x20 ||
-      cp === 0x7f ||
-      (cp >= 0x80 && cp <= 0x9f) ||
-      cp in BIDI_OVERRIDE_NAMES ||
-      cp in BIDI_MARK_NAMES ||
-      (cp >= 0xe0000 && cp <= 0xe007f) ||
-      (cp >= 0xe0100 && cp <= 0xe01ef)
-    ) {
+    if (cp < 0x20 || isInvisibleOrControlForJson(cp)) {
       out += `\\u{${cp.toString(16).toUpperCase()}}`;
     } else {
       out += String.fromCodePoint(cp);
@@ -238,12 +266,10 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
   let vsSuppRun = 0;
   let zwRun = 0;
   let zwLineCount = 0;
-  let prevCp: number | undefined;
 
   for (let i = 0; i < text.length; ) {
     const cp = text.codePointAt(i)!;
     const step = cp > 0xffff ? 2 : 1;
-    const nextCp = i + step < text.length ? text.codePointAt(i + step) : undefined;
 
     if (cp === 0x0a) {
       if (zwLineCount > s.zwMaxLineCount) { s.zwMaxLineCount = zwLineCount; s.zwMaxLineNum = line; }
@@ -251,7 +277,6 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
       zwRun = 0;
       vsSuppRun = 0;
       line++;
-      prevCp = cp;
       i += step;
       continue;
     }
@@ -260,8 +285,16 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
       if (afterFlag > 0) {
         vsSuppRun = 0;
         zwRun = 0;
-        prevCp = 0xe007f;
         i = afterFlag;
+        continue;
+      }
+    }
+    if (agentDoc && isExtendedPictographic(cp)) {
+      const afterEmoji = matchCompleteEmojiSequence(text, i);
+      if (afterEmoji > 0) {
+        vsSuppRun = 0;
+        zwRun = 0;
+        i = afterEmoji;
         continue;
       }
     }
@@ -293,18 +326,13 @@ function collectUnicodeStats(text: string, agentDoc: boolean, codeOrAgent: boole
       if (isZeroWidthOrVariation(cp, i)) {
         zwRun++;
         if (zwRun > s.zwMaxRun) { s.zwMaxRun = zwRun; s.zwRunLine = line; }
-        const benignEmojiZwj = cp === 0x200d && isEmojiLikeCodePoint(prevCp) && isEmojiLikeCodePoint(nextCp);
-        const benignEmojiVs16 = cp === 0xfe0f && isEmojiLikeCodePoint(prevCp);
-        if (!benignEmojiZwj && !benignEmojiVs16) {
-          if (s.zwSuspiciousTotal === 0) s.zwSuspiciousFirstLine = line;
-          s.zwSuspiciousTotal++;
-          zwLineCount++;
-        }
+        if (s.zwSuspiciousTotal === 0) s.zwSuspiciousFirstLine = line;
+        s.zwSuspiciousTotal++;
+        zwLineCount++;
       } else {
         zwRun = 0;
       }
     }
-    prevCp = cp;
     i += step;
   }
   if (zwLineCount > s.zwMaxLineCount) { s.zwMaxLineCount = zwLineCount; s.zwMaxLineNum = line; }

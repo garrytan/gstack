@@ -23,7 +23,7 @@ const COPIED = [
   'autoplan/SKILL.md', // its frontmatter registers the autoplan hook the hooks-row test breaks
   'bin/gstack-launch-probe.sh',
   'bin/gstack-doctor-check.sh', 'bin/gstack-doctor-components.sh', 'bin/gstack-runtime-pins.ts', 'lib/runtime-pins.ts',
-  'bin/gstack-repo-trap-scan.ts', 'lib/repo-trap-scan.ts', 'lib/repo-trap/types.ts', 'lib/repo-trap/jsonc.ts', 'lib/repo-trap/ini-toml.ts', 'lib/repo-trap/unicode.ts', 'lib/repo-trap/git-ide.ts', 'lib/repo-trap/devcontainer-agent.ts',
+  'bin/gstack-repo-trap-scan.ts', 'lib/repo-trap-scan.ts', 'lib/repo-trap/types.ts', 'lib/repo-trap/jsonc.ts', 'lib/repo-trap/ini-toml.ts', 'lib/repo-trap/unicode.ts', 'lib/repo-trap/git-ide.ts', 'lib/repo-trap/devcontainer-agent.ts', 'lib/repo-trap/compose.ts',
   'bin/gstack-windows-bash.ts', 'lib/script-invocation.ts', 'lib/spawn-sync.ts', 'lib/bun-isolation.ts', 'lib/result-codes.ts', 'lib/result-codes-release.ts', 'lib/result-codes-capy.ts', 'lib/result-codes-budget.ts', 'lib/result-codes-eval.ts', 'lib/result-codes-plan.ts', 'lib/result-codes-autoplan.ts', 'lib/result-codes-browse.ts', 'lib/result-codes-clean.ts', 'lib/result-codes-plain.ts', 'lib/result-codes-pregate.ts', 'lib/result-codes-e2e.ts', 'lib/result-codes-ci-audit.ts', 'lib/result-codes-port.ts', // the windows bash row
 ];
 const bases: string[] = [];

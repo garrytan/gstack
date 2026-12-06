@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { getObjectEntries, type JsonNode } from './jsonc';
 import { parseToml, type TomlValue } from './ini-toml';
 import { DANGEROUS_ENV_KEYS, isInsideRoot, isNonEmptyNode, readAndParseJsonc } from './git-ide';
-import { inspectComposeYamlFile } from './compose';
+import { createComposeGraphState, inspectComposeYamlFile, isRemoteComposeRef, resolveComposeNamedVolumes } from './compose';
 import type { ScanContext } from './types';
 import { sanitizeForDisplay } from './unicode';
 
@@ -146,7 +146,13 @@ function inspectDockerComposeRefs(ctx: ScanContext, baseDir: string, relPath: st
       if (item.kind === 'string' && item.value.trim()) refs.push(item.value.trim());
     }
   }
+  const composeState = createComposeGraphState();
+  let composeProjectDir: string | undefined;
   for (const ref of refs) {
+    if (isRemoteComposeRef(ref)) {
+      ctx.addWarning(`Remote Docker Compose reference in ${sanitizeForDisplay(relPath)} (dockerComposeFile) cannot be statically scanned; failing closed without fetching (URL redacted).`);
+      continue;
+    }
     const resolved = path.resolve(baseDir, ref);
     if (!isInsideRoot(ctx.rootReal, resolved)) {
       ctx.addFinding({
@@ -160,9 +166,11 @@ function inspectDockerComposeRefs(ctx: ScanContext, baseDir: string, relPath: st
       });
       continue;
     }
+    if (composeProjectDir === undefined) composeProjectDir = path.dirname(resolved);
     const composeRel = path.relative(ctx.rootReal, resolved).split(path.sep).join('/');
-    inspectComposeYamlFile(ctx, resolved, composeRel);
+    inspectComposeYamlFile(ctx, resolved, composeRel, composeState, 0, 'dockerComposeFile', composeProjectDir);
   }
+  resolveComposeNamedVolumes(ctx, composeState);
 }
 
 // Compose YAML inspection lives in ./compose.ts (structural Bun.YAML.parse).
@@ -203,9 +211,17 @@ function inspectDevcontainerRunArgs(ctx: ScanContext, relPath: string, items: Js
       if (argLower === '--security-opt') i++;
       continue;
     }
-    if (arg === '-v' || argLower === '--volume' || argLower.startsWith('--volume=') || argLower.startsWith('-v=')) {
-      const spec = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : (nextStr ?? '');
-      if (!arg.includes('=') && nextStr !== undefined) i++;
+    const shortVolMatch = /^-[ditP]*v(?:=(.+)|(.+))?$/.exec(arg);
+    if (shortVolMatch || argLower === '--volume' || argLower.startsWith('--volume=')) {
+      let spec: string;
+      if (argLower.startsWith('--volume=')) {
+        spec = arg.slice('--volume='.length);
+      } else if (shortVolMatch && (shortVolMatch[1] !== undefined || shortVolMatch[2] !== undefined)) {
+        spec = shortVolMatch[1] ?? shortVolMatch[2]!;
+      } else {
+        spec = nextStr ?? '';
+        if (nextStr !== undefined) i++;
+      }
       const src = extractVolumeSource(spec);
       const reason = src ? classifySensitiveHostMount(src) : null;
       if (reason) {
@@ -271,19 +287,46 @@ export function extractVolumeSource(spec: string): string | null {
   for (let i = startIdx; i < trimmed.length; i++) {
     if (trimmed[i] === '$' && trimmed[i + 1] === '{') { braceDepth++; i++; continue; }
     if (trimmed[i] === '}' && braceDepth > 0) { braceDepth--; continue; }
-    if (trimmed[i] === ':' && braceDepth === 0) return trimmed.slice(0, i);
+    if (trimmed[i] === ':' && braceDepth === 0) return trimmed.slice(0, i) || null;
   }
-  return trimmed;
+  return null;
 }
 
 function extractMountSpecSource(spec: string): string | null {
-  for (const part of spec.split(',')) {
+  let source: string | null = null;
+  let mountType = '';
+  let volumeDriver = '';
+  let volOptType = '';
+  let volOptO = '';
+  let volOptDevice: string | null = null;
+
+  for (const rawPart of spec.split(',')) {
+    const part = rawPart.trim().replace(/^["']|["']$/g, '');
     const eq = part.indexOf('=');
     if (eq < 0) continue;
     const k = part.slice(0, eq).trim().toLowerCase();
-    if (k === 'source' || k === 'src') return part.slice(eq + 1).trim();
+    const v = part.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+    if (k === 'source' || k === 'src') source = v;
+    else if (k === 'type') mountType = v.toLowerCase();
+    else if (k === 'volume-driver') volumeDriver = v.toLowerCase();
+    else if (k === 'volume-opt') {
+      const optEq = v.indexOf('=');
+      if (optEq > 0) {
+        const ok = v.slice(0, optEq).trim().toLowerCase();
+        const ov = v.slice(optEq + 1).trim();
+        if (ok === 'type') volOptType = ov.toLowerCase();
+        else if (ok === 'o') volOptO = volOptO ? `${volOptO},${ov.toLowerCase()}` : ov.toLowerCase();
+        else if (ok === 'device' && ov) volOptDevice = ov;
+      }
+    }
   }
-  return null;
+  if (volOptDevice && (!mountType || mountType === 'volume') && (!volumeDriver || volumeDriver === 'local')) {
+    const oTokens = volOptO ? volOptO.split(',').map(t => t.trim()).filter(Boolean) : [];
+    const hasBind = oTokens.includes('bind') || oTokens.includes('rbind');
+    const isRemote = !hasBind && (['nfs', 'nfs4', 'cifs', 'smb3', 'tmpfs', 'ramfs'].includes(volOptType) || oTokens.some(t => t.startsWith('addr=')));
+    if (!isRemote) return volOptDevice;
+  }
+  return source;
 }
 
 function normalizeMountSourcePath(raw: string): { path: string; unresolvedTraversal: boolean } {

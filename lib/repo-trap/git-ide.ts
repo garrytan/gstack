@@ -249,10 +249,12 @@ function safeGitKeyLabel(e: GitConfigEntry): string {
 function inspectGitConfigEntry(ctx: ScanContext, relPath: string, e: GitConfigEntry): void {
   const val = e.value.trim();
   const valLower = val.toLowerCase();
-  const keyLabel = safeGitKeyLabel(e);
-  const gitFix = `Remove or audit \`${keyLabel}\` in ${sanitizeForDisplay(relPath)} before running Git commands in this repository.`;
-  const add = (id: string, detail: string, severity: 'high' | 'medium' = 'high') =>
-    ctx.addFinding({ id, severity, category: 'git', path: relPath, line: e.line, detail, remediation: gitFix });
+  const add = (id: string, buildDetail: string | ((keyLabel: string) => string), severity: 'high' | 'medium' = 'high') => {
+    const keyLabel = safeGitKeyLabel(e);
+    const detail = typeof buildDetail === 'function' ? buildDetail(keyLabel) : buildDetail;
+    const remediation = `Remove or audit \`${keyLabel}\` in ${sanitizeForDisplay(relPath)} before running Git commands in this repository.`;
+    ctx.addFinding({ id, severity, category: 'git', path: relPath, line: e.line, detail, remediation });
+  };
 
   if (e.section === 'core' && e.subsection === null) {
     if (e.key === 'fsmonitor' && val && !GIT_FALSE_VALUES.has(valLower)) {
@@ -277,22 +279,22 @@ function inspectGitConfigEntry(ctx: ScanContext, relPath: string, e: GitConfigEn
     if (hit && val) { add(hit.id, `Git config sets \`core.${e.key}\`, which ${hit.risk}.`); return; }
   }
   if (e.section === 'sequence' && e.key === 'editor' && val) { add('git-config-editor', 'Git config sets `sequence.editor`, running an arbitrary command on interactive rebase.'); return; }
-  if (e.section === 'pager' && val && !GIT_FALSE_VALUES.has(valLower) && !GIT_TRUE_VALUES.has(valLower)) { add('git-config-pager', `Git config sets per-command pager \`${keyLabel}\`, executing an arbitrary command.`); return; }
-  if (e.section === 'gpg' && e.key === 'program' && val) { add('git-config-gpg-program', `Git config overrides GPG binary via \`${keyLabel}\`.`); return; }
-  if (e.section === 'remote' && (e.key === 'uploadpack' || e.key === 'receivepack') && val) { add('git-config-remote-pack', `Git config overrides remote pack command via \`${keyLabel}\`.`); return; }
-  if ((e.section === 'difftool' || e.section === 'mergetool') && e.key === 'cmd' && val) { add('git-config-tool-cmd', `Git config defines external tool command \`${keyLabel}\`.`); return; }
-  if (((e.section === 'browser' && e.key === 'cmd') || (e.section === 'web' && e.key === 'browser')) && val) { add('git-config-browser-cmd', `Git config defines browser command \`${keyLabel}\`.`); return; }
-  if (e.section === 'credential' && (e.key === 'helper' || e.key === 'askpass') && val) { add('git-config-credential-helper', `Git config sets \`${keyLabel}\`, which can execute code or exfiltrate Git credentials.`); return; }
-  if ((e.section === 'include' || e.section === 'includeif') && e.key === 'path' && val) { add('git-config-include', `Git config uses \`${keyLabel}\` to load additional config files that may contain execution traps.`); return; }
-  if (e.section === 'filter' && (e.key === 'clean' || e.key === 'smudge' || e.key === 'process') && val) { add('git-config-filter', `Git config defines filter driver \`${keyLabel}\`, executing automatically on checkout/stage.`); return; }
+  if (e.section === 'pager' && val && !GIT_FALSE_VALUES.has(valLower) && !GIT_TRUE_VALUES.has(valLower)) { add('git-config-pager', k => `Git config sets per-command pager \`${k}\`, executing an arbitrary command.`); return; }
+  if (e.section === 'gpg' && e.key === 'program' && val) { add('git-config-gpg-program', k => `Git config overrides GPG binary via \`${k}\`.`); return; }
+  if (e.section === 'remote' && (e.key === 'uploadpack' || e.key === 'receivepack') && val) { add('git-config-remote-pack', k => `Git config overrides remote pack command via \`${k}\`.`); return; }
+  if ((e.section === 'difftool' || e.section === 'mergetool') && e.key === 'cmd' && val) { add('git-config-tool-cmd', k => `Git config defines external tool command \`${k}\`.`); return; }
+  if (((e.section === 'browser' && e.key === 'cmd') || (e.section === 'web' && e.key === 'browser')) && val) { add('git-config-browser-cmd', k => `Git config defines browser command \`${k}\`.`); return; }
+  if (e.section === 'credential' && (e.key === 'helper' || e.key === 'askpass') && val) { add('git-config-credential-helper', k => `Git config sets \`${k}\`, which can execute code or exfiltrate Git credentials.`); return; }
+  if ((e.section === 'include' || e.section === 'includeif') && e.key === 'path' && val) { add('git-config-include', k => `Git config uses \`${k}\` to load additional config files that may contain execution traps.`); return; }
+  if (e.section === 'filter' && (e.key === 'clean' || e.key === 'smudge' || e.key === 'process') && val) { add('git-config-filter', k => `Git config defines filter driver \`${k}\`, executing automatically on checkout/stage.`); return; }
   if (e.section === 'diff' && e.subsection === null && e.key === 'external' && val) { add('git-config-diff-external', 'Git config sets `diff.external`, executing an arbitrary program during `git diff`.'); return; }
-  if (e.section === 'diff' && (e.key === 'textconv' || e.key === 'command') && val) { add('git-config-diff-driver', `Git config defines diff driver \`${keyLabel}\`, executing automatically on \`git diff\`.`); return; }
-  if (e.section === 'merge' && e.key === 'driver' && val) { add('git-config-merge-driver', `Git config defines merge driver \`${keyLabel}\`, executing automatically on merge.`); return; }
-  if (e.section === 'alias' && val.startsWith('!')) { add('git-config-shell-alias', `Git config defines shell alias \`${keyLabel}\` starting with \`!\`, executing an arbitrary shell command.`); return; }
-  if (e.section === 'submodule' && e.key === 'update' && val.startsWith('!')) { add('git-config-submodule-command', `Git config defines submodule shell update command \`${keyLabel}\`.`); return; }
-  if (e.section === 'url' && e.subsection && e.subsection.trim().toLowerCase().startsWith('ext::')) { add('git-config-ext-transport', `Git config defines an \`ext::\` URL rewrite subsection in \`${keyLabel}\`, which executes arbitrary local commands.`); return; }
-  if (e.section === 'protocol' && e.key === 'allow' && valLower === 'always') { add('git-config-protocol-allow', `Git config sets \`${keyLabel} = always\`, enabling unsafe remote transports such as \`ext::\`.`); return; }
-  if ((e.key === 'url' || e.key === 'pushurl' || e.key === 'insteadof' || e.key === 'pushinsteadof') && valLower.startsWith('ext::')) { add('git-config-ext-transport', `Git config uses \`ext::\` remote transport in \`${keyLabel}\`, which executes arbitrary local commands.`); }
+  if (e.section === 'diff' && (e.key === 'textconv' || e.key === 'command') && val) { add('git-config-diff-driver', k => `Git config defines diff driver \`${k}\`, executing automatically on \`git diff\`.`); return; }
+  if (e.section === 'merge' && e.key === 'driver' && val) { add('git-config-merge-driver', k => `Git config defines merge driver \`${k}\`, executing automatically on merge.`); return; }
+  if (e.section === 'alias' && val.startsWith('!')) { add('git-config-shell-alias', k => `Git config defines shell alias \`${k}\` starting with \`!\`, executing an arbitrary shell command.`); return; }
+  if (e.section === 'submodule' && e.key === 'update' && val.startsWith('!')) { add('git-config-submodule-command', k => `Git config defines submodule shell update command \`${k}\`.`); return; }
+  if (e.section === 'url' && e.subsection && e.subsection.trim().toLowerCase().startsWith('ext::')) { add('git-config-ext-transport', k => `Git config defines an \`ext::\` URL rewrite subsection in \`${k}\`, which executes arbitrary local commands.`); return; }
+  if (e.section === 'protocol' && e.key === 'allow' && valLower === 'always') { add('git-config-protocol-allow', k => `Git config sets \`${k} = always\`, enabling unsafe remote transports such as \`ext::\`.`); return; }
+  if ((e.key === 'url' || e.key === 'pushurl' || e.key === 'insteadof' || e.key === 'pushinsteadof') && valLower.startsWith('ext::')) { add('git-config-ext-transport', k => `Git config uses \`ext::\` remote transport in \`${k}\`, which executes arbitrary local commands.`); }
 }
 
 function checkGitHooksDir(ctx: ScanContext, hooksAbs: string, hooksRel: string): void {
@@ -360,7 +362,7 @@ export function checkGitAttributesFile(ctx: ScanContext, absPath: string, relPat
         }
       } else if (token.startsWith('diff=')) {
         const driver = token.slice('diff='.length).trim();
-        if (driver && !BUILTIN_GIT_DIFF_DRIVERS.has(driver.toLowerCase())) {
+        if (driver && driver !== 'lfs' && !BUILTIN_GIT_DIFF_DRIVERS.has(driver.toLowerCase())) {
           ctx.addFinding({
             id: 'gitattributes-custom-diff',
             severity: 'high',
@@ -373,7 +375,7 @@ export function checkGitAttributesFile(ctx: ScanContext, absPath: string, relPat
         }
       } else if (token.startsWith('merge=')) {
         const driver = token.slice('merge='.length).trim();
-        if (driver && !BUILTIN_GIT_MERGE_DRIVERS.has(driver.toLowerCase())) {
+        if (driver && driver !== 'lfs' && !BUILTIN_GIT_MERGE_DRIVERS.has(driver.toLowerCase())) {
           ctx.addFinding({
             id: 'gitattributes-custom-merge',
             severity: 'high',

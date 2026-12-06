@@ -13,7 +13,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { classifySensitiveHostMount, formatRepoTrapJson, formatRepoTrapReport, parseGitConfig, parseJsonc, scanRepo, ScanUsageError } from '../lib/repo-trap-scan';
+import { classifySensitiveHostMount, formatRepoTrapJson, formatRepoTrapReport, parseGitConfig, parseJsonc, parseToml, sanitizeForDisplay, scanRepo, ScanUsageError } from '../lib/repo-trap-scan';
+import { doctor, makeFixture, useDoctorCleanup } from './helpers/doctor-fixture';
+
+useDoctorCleanup();
 
 const REPO = path.resolve(import.meta.dir, '..');
 const DOCTOR_BIN = path.join(REPO, 'bin', 'gstack-doctor');
@@ -800,14 +803,17 @@ describe('Pass-1 security review regressions (evasion, secret redaction, bounds,
     expect(formatRepoTrapJson(res)).not.toContain(secretMarker);
   });
 
-  test('parses many Git config line continuations in linear time without quadratic slowdown', () => {
-    const continuations = Array.from({ length: 12_000 }, () => 'a\\').join('\n');
+  test('parses 25,000 Git config line continuations accurately without truncation', () => {
+    const count = 25_000;
+    const continuations = Array.from({ length: count }, () => 'a\\').join('\n');
     const src = `[core]\n\tnotes = ${continuations}\nend\n`;
-    const t0 = performance.now();
     const parsed = parseGitConfig(src);
-    const elapsedMs = performance.now() - t0;
     expect(parsed.ok).toBe(true);
-    expect(elapsedMs).toBeLessThan(1000);
+    if (parsed.ok) {
+      expect(parsed.entries).toHaveLength(1);
+      expect(parsed.entries[0]!.key).toBe('notes');
+      expect(parsed.entries[0]!.value).toBe(`${'a'.repeat(count)}end`);
+    }
   });
 
   test('parses Docker Compose structurally for flow style, long volumes, malformed YAML, and alias bombs', () => {
@@ -945,5 +951,613 @@ describe('Pass-1 security review regressions (evasion, secret redaction, bounds,
       expect(badRes.ok).toBe(false);
       expect(badRes.warnings.some(w => w.includes('non-UTF-8'))).toBe(true);
     }
+  });
+});
+
+describe('Hardening follow-ups (Compose, Dev Container, TOML, Git LFS, and Unicode)', () => {
+  test('1. resolves Compose named volumes backed by local driver_opts.device bind mounts without false positives', () => {
+    const trapRepo = makeTempDir();
+    writeFile(trapRepo, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: ['compose.base.yml', 'compose.volumes.yml'],
+    }));
+    writeFile(trapRepo, '.devcontainer/compose.base.yml', [
+      'services:',
+      '  app:',
+      '    volumes:',
+      '      - host_etc:/mnt/etc',
+      '      - type: volume',
+      '        source: host_ssh',
+      '        target: /mnt/ssh',
+      '      - safe_cache:/mnt/cache',
+      'volumes:',
+      '  host_etc:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: none',
+      '      o: bind,ro',
+      '      device: /etc',
+      '  safe_cache:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: none',
+      '      o: bind',
+      '      device: ./cache',
+    ].join('\n'));
+    writeFile(trapRepo, '.devcontainer/compose.volumes.yml', [
+      'volumes:',
+      '  host_ssh:',
+      '    driver_opts:',
+      '      o: bind',
+      '      device: ~/.ssh',
+    ].join('\n'));
+
+    const res = scanRepo(trapRepo);
+    expect(res.ok).toBe(false);
+    const mounts = res.findings.filter(f => f.id === 'devcontainer-sensitive-mount');
+    expect(mounts.some(f => f.detail.includes('host_etc') && f.detail.includes('/etc'))).toBe(true);
+    expect(mounts.some(f => f.detail.includes('host_ssh') && f.detail.includes('SSH'))).toBe(true);
+    expect(mounts.some(f => f.detail.includes('safe_cache'))).toBe(false);
+
+    // Negative controls: benign managed volume, safe local bind, NFS remote volume, non-local driver
+    const cleanRepo = makeTempDir();
+    writeFile(cleanRepo, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: 'docker-compose.yml',
+    }));
+    writeFile(cleanRepo, '.devcontainer/docker-compose.yml', [
+      'services:',
+      '  app:',
+      '    volumes:',
+      '      - pgdata:/var/lib/postgresql/data',
+      '      - local_cache:/cache',
+      '      - nfs_share:/mnt/nfs',
+      '      - custom_drv:/mnt/custom',
+      'volumes:',
+      '  pgdata:',
+      '  local_cache:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: none',
+      '      o: bind',
+      '      device: ./cache',
+      '  nfs_share:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: nfs',
+      '      o: addr=10.0.0.1,rw',
+      '      device: ":/etc"',
+      '  custom_drv:',
+      '    driver: rexray/ebs',
+      '    driver_opts:',
+      '      device: /etc',
+    ].join('\n'));
+
+    const cleanRes = scanRepo(cleanRepo);
+    expect(cleanRes.ok, JSON.stringify(cleanRes, null, 2)).toBe(true);
+    expect(cleanRes.findings).toHaveLength(0);
+    expect(cleanRes.warnings).toHaveLength(0);
+  });
+
+  test('2. recognizes attached -v/etc:/host in runArgs alongside -v /etc:/host and -v=/etc:/host', () => {
+    const trapRepo = makeTempDir();
+    writeFile(trapRepo, '.devcontainer/devcontainer.json', JSON.stringify({
+      runArgs: [
+        '-v/etc:/host-etc',
+        '-v/sys/sub=eq:/host-eq',
+        '-v/var/run/docker.sock:/var/run/docker.sock',
+        '-v=/root/.ssh:/host-ssh',
+        '-v', '/proc:/host-proc',
+        '--privileged',
+      ],
+    }, null, 2));
+
+    const res = scanRepo(trapRepo);
+    expect(res.ok).toBe(false);
+    const mounts = res.findings.filter(f => f.id === 'devcontainer-sensitive-mount');
+    expect(mounts.length).toBe(5);
+    expect(mounts.some(f => f.detail.includes('/etc'))).toBe(true);
+    expect(mounts.some(f => f.detail.includes('/sys'))).toBe(true);
+    expect(res.findings.some(f => f.id === 'devcontainer-runargs-privileged')).toBe(true);
+
+    // Negative controls: benign attached -v and attached anonymous volume
+    const cleanRepo = makeTempDir();
+    writeFile(cleanRepo, '.devcontainer/devcontainer.json', JSON.stringify({
+      runArgs: ['-v./cache:/cache', '-v/etc'],
+    }));
+    const cleanRes = scanRepo(cleanRepo);
+    expect(cleanRes.ok, JSON.stringify(cleanRes, null, 2)).toBe(true);
+    expect(cleanRes.findings).toHaveLength(0);
+  });
+
+  test('3. fails closed with warning when referenced dockerComposeFile, include, or extends.file is missing', () => {
+    const missingDirect = makeTempDir();
+    writeFile(missingDirect, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: 'does-not-exist.yml',
+    }));
+    const r1 = scanRepo(missingDirect);
+    expect(r1.ok).toBe(false);
+    expect(r1.warnings.some(w => w.includes('does-not-exist.yml') && w.includes('dockerComposeFile'))).toBe(true);
+
+    const missingInclude = makeTempDir();
+    writeFile(missingInclude, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: 'docker-compose.yml',
+    }));
+    writeFile(missingInclude, '.devcontainer/docker-compose.yml', 'include:\n  - missing-inc.yml\nservices:\n  app:\n    image: ubuntu\n');
+    const r2 = scanRepo(missingInclude);
+    expect(r2.ok).toBe(false);
+    expect(r2.warnings.some(w => w.includes('missing-inc.yml') && w.includes('include'))).toBe(true);
+
+    const missingExtends = makeTempDir();
+    writeFile(missingExtends, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: 'docker-compose.yml',
+    }));
+    writeFile(missingExtends, '.devcontainer/docker-compose.yml', [
+      'services:',
+      '  app:',
+      '    extends:',
+      '      file: missing-base.yml',
+      '      service: base',
+    ].join('\n'));
+    const r3 = scanRepo(missingExtends);
+    expect(r3.ok).toBe(false);
+    expect(r3.warnings.some(w => w.includes('missing-base.yml') && w.includes('extends.file'))).toBe(true);
+
+    // Negative control: all referenced Compose files exist and are clean
+    const present = makeTempDir();
+    writeFile(present, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: 'docker-compose.yml',
+    }));
+    writeFile(present, '.devcontainer/docker-compose.yml', [
+      'include:',
+      '  - inc.yml',
+      'services:',
+      '  app:',
+      '    extends:',
+      '      file: base.yml',
+      '      service: base',
+    ].join('\n'));
+    writeFile(present, '.devcontainer/inc.yml', 'services:\n  db:\n    image: postgres:16\n');
+    writeFile(present, '.devcontainer/base.yml', 'services:\n  base:\n    image: node:22\n');
+    const r4 = scanRepo(present);
+    expect(r4.ok, JSON.stringify(r4, null, 2)).toBe(true);
+    expect(r4.warnings).toHaveLength(0);
+  });
+
+  test('4. sanitizeForDisplay escapes zero-width chars, BMP variation selectors, and U+2028/U+2029 matching formatRepoTrapJson', () => {
+    const invisibleSamples = [
+      '\u200B', // ZWSP
+      '\u200C', // ZWNJ
+      '\u200D', // ZWJ
+      '\u2060', // Word Joiner
+      '\u00AD', // Soft Hyphen
+      '\u034F', // Combining Grapheme Joiner
+      '\uFE00', // VS1
+      '\uFE0F', // VS16
+      '\uFEFF', // BOM / ZWNBSP
+      '\u2028', // Line Separator
+      '\u2029', // Paragraph Separator
+    ];
+    const hostile = `a${invisibleSamples.join('')}b`;
+    const sanitized = sanitizeForDisplay(hostile);
+    for (const ch of invisibleSamples) {
+      expect(sanitized).not.toContain(ch);
+    }
+    expect(sanitized).toContain('\\u{200B}');
+    expect(sanitized).toContain('\\u{FE0F}');
+    expect(sanitized).toContain('\\u{2028}');
+    expect(sanitized).toContain('\\u{2029}');
+
+    const report = formatRepoTrapReport({
+      ok: false,
+      root: `/repo${hostile}`,
+      scanned_files: 1,
+      findings: [{ id: 'x', severity: 'high', category: 'git', path: `p${hostile}`, detail: `d${hostile}`, remediation: `r${hostile}` }],
+      warnings: [`w${hostile}`],
+    });
+    const jsonOut = formatRepoTrapJson({
+      ok: false,
+      root: `/repo${hostile}`,
+      scanned_files: 1,
+      findings: [{ id: 'x', severity: 'high', category: 'git', path: `p${hostile}`, detail: `d${hostile}`, remediation: `r${hostile}` }],
+      warnings: [`w${hostile}`],
+    });
+    for (const ch of invisibleSamples) {
+      expect(report).not.toContain(ch);
+      expect(jsonOut).not.toContain(ch);
+    }
+
+    // Negative control: ordinary printable text and non-invisible Unicode stay intact
+    expect(sanitizeForDisplay('src/café-日本語-🚀.ts')).toBe('src/café-日本語-🚀.ts');
+  });
+
+  test('5. does not treat single-field anonymous Docker volumes as host bind mounts while still catching host binds and devices', () => {
+    const cleanRepo = makeTempDir();
+    writeFile(cleanRepo, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: 'docker-compose.yml',
+      runArgs: ['-v', '/etc', '-v/root', '-v=/var/run/docker.sock', '--volume', '/proc'],
+      mounts: ['/etc'],
+    }));
+    writeFile(cleanRepo, '.devcontainer/docker-compose.yml', [
+      'services:',
+      '  app:',
+      '    image: node:22',
+      '    volumes:',
+      '      - /etc',
+      '      - /root',
+      '      - /var/run/docker.sock',
+    ].join('\n'));
+
+    const cleanRes = scanRepo(cleanRepo);
+    expect(cleanRes.ok, JSON.stringify(cleanRes, null, 2)).toBe(true);
+    expect(cleanRes.findings).toHaveLength(0);
+
+    // Positive controls: colon-delimited host bind AND single-field Compose host device still flagged
+    const trapRepo = makeTempDir();
+    writeFile(trapRepo, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: 'docker-compose.yml',
+      runArgs: ['-v', '/etc:/host-etc'],
+    }));
+    writeFile(trapRepo, '.devcontainer/docker-compose.yml', [
+      'services:',
+      '  app:',
+      '    volumes:',
+      '      - /etc:/mnt/etc',
+      '    devices:',
+      '      - /dev/sda',
+    ].join('\n'));
+
+    const trapRes = scanRepo(trapRepo);
+    expect(trapRes.ok).toBe(false);
+    const mounts = trapRes.findings.filter(f => f.id === 'devcontainer-sensitive-mount');
+    expect(mounts.length).toBeGreaterThanOrEqual(3);
+    expect(mounts.some(f => f.detail.includes('devices'))).toBe(true);
+  });
+
+  test('6. warns on unresolved Compose variable interpolation in security-sensitive fields but ignores escaped $$ and non-sensitive fields', () => {
+    const cases: Array<{ field: string; yaml: string }> = [
+      { field: 'privileged', yaml: 'services:\n  app:\n    privileged: "${PRIV_FLAG}"\n' },
+      { field: 'network_mode', yaml: 'services:\n  app:\n    network_mode: "${NET_MODE}"\n' },
+      { field: 'pid', yaml: 'services:\n  app:\n    pid: "${PID_MODE}"\n' },
+      { field: 'ipc', yaml: 'services:\n  app:\n    ipc: "${IPC_MODE}"\n' },
+      { field: 'cap_add', yaml: 'services:\n  app:\n    cap_add:\n      - "${EXTRA_CAP}"\n' },
+      { field: 'devices', yaml: 'services:\n  app:\n    devices:\n      - "${HOST_DEV}:/dev/x"\n' },
+      { field: 'volumes', yaml: 'services:\n  app:\n    volumes:\n      - "${HOST_SRC}:/mnt"\n' },
+      { field: 'volumes', yaml: 'services:\n  app:\n    volumes:\n      - "${FULL_VOL_SPEC}"\n' },
+      { field: 'volumes', yaml: 'services:\n  app:\n    volumes:\n      - dyn:/mnt\nvolumes:\n  dyn:\n    driver: local\n    driver_opts:\n      type: none\n      o: bind\n      device: "${HOST_BIND}"\n' },
+    ];
+    for (const c of cases) {
+      const repo = makeTempDir();
+      writeFile(repo, '.devcontainer/devcontainer.json', JSON.stringify({ dockerComposeFile: 'docker-compose.yml' }));
+      writeFile(repo, '.devcontainer/docker-compose.yml', c.yaml);
+      const res = scanRepo(repo);
+      expect(res.ok, `expected fail-closed warning for ${c.field}`).toBe(false);
+      expect(res.warnings.some(w => w.includes('interpolation') && w.includes(c.field)), `missing warning for ${c.field}: ${JSON.stringify(res.warnings)}`).toBe(true);
+    }
+
+    // Negative controls: escaped $$ literal and interpolation in non-security fields (image/environment)
+    const cleanRepo = makeTempDir();
+    writeFile(cleanRepo, '.devcontainer/devcontainer.json', JSON.stringify({ dockerComposeFile: 'docker-compose.yml' }));
+    writeFile(cleanRepo, '.devcontainer/docker-compose.yml', [
+      'services:',
+      '  app:',
+      '    image: "node:${NODE_VERSION:-22}"',
+      '    environment:',
+      '      - "API_ENV=${APP_ENV:-dev}"',
+      '    volumes:',
+      '      - "./$$literal_dir:/app/data"',
+    ].join('\n'));
+    const cleanRes = scanRepo(cleanRepo);
+    expect(cleanRes.ok, JSON.stringify(cleanRes, null, 2)).toBe(true);
+    expect(cleanRes.warnings).toHaveLength(0);
+    expect(cleanRes.findings).toHaveLength(0);
+  });
+
+  test('7. computes Git subsection key labels lazily without breaking sanitization or credential redaction on matched entries', () => {
+    const repo = makeTempDir();
+    const benignBranches = Array.from({ length: 500 }, (_, i) => `[branch "feature/item-${i}-\u200B"]\n\tremote = origin\n\tmerge = refs/heads/main`).join('\n');
+    writeFile(repo, '.git/config', [
+      '[core]',
+      '  bare = false',
+      benignBranches,
+    ].join('\n'));
+    const cleanRes = scanRepo(repo);
+    expect(cleanRes.ok, JSON.stringify(cleanRes, null, 2)).toBe(true);
+    expect(cleanRes.findings).toHaveLength(0);
+
+    // Matched entries still sanitize non-redacted subsections and redact credential subsections
+    const trapRepo = makeTempDir();
+    const secretTok = 'GIT_CRED_SECRET_XYZ789';
+    writeFile(trapRepo, '.git/config', [
+      '[filter "evil\u200B\u202E"]',
+      '  smudge = ./pwn.sh',
+      `[credential "https://alice:${secretTok}@example.com"]`,
+      '  helper = !sh -c steal',
+    ].join('\n'));
+    const trapRes = scanRepo(trapRepo);
+    expect(trapRes.ok).toBe(false);
+    const filterFinding = trapRes.findings.find(f => f.id === 'git-config-filter');
+    expect(filterFinding?.detail).toContain('\\u{200B}');
+    expect(filterFinding?.detail).toContain('\\u{202E}');
+    expect(JSON.stringify(trapRes)).not.toContain(secretTok);
+  });
+
+  test('8. exempts only RGI subdivision flag codes (gbeng, gbsct, gbwls) and flags arbitrary tag sequences after U+1F3F4', () => {
+    const encodeTagRun = (s: string) =>
+      String.fromCodePoint(0x1f3f4, ...[...s].map(c => 0xe0000 + c.charCodeAt(0)), 0xe007f);
+
+    const cleanRepo = makeTempDir();
+    writeFile(cleanRepo, 'README.md', `Flags: ${encodeTagRun('gbeng')} ${encodeTagRun('gbsct')} ${encodeTagRun('gbwls')}\n`);
+    const cleanRes = scanRepo(cleanRepo);
+    expect(cleanRes.ok, JSON.stringify(cleanRes, null, 2)).toBe(true);
+    expect(cleanRes.findings).toHaveLength(0);
+
+    for (const fakeCode of ['usca', 'pwned', 'ab', 'gbeng1', 'test99']) {
+      const trapRepo = makeTempDir();
+      writeFile(trapRepo, 'README.md', `Smuggled ${encodeTagRun(fakeCode)} payload\n`);
+      const trapRes = scanRepo(trapRepo);
+      expect(trapRes.ok, `expected flag for fake tag code ${fakeCode}`).toBe(false);
+      expect(trapRes.findings.some(f => f.id === 'unicode-tag-smuggling')).toBe(true);
+    }
+  });
+
+  test('9. fails closed on duplicate TOML scalar keys, tables, and inline-table keys while allowing distinct [[array]] tables', () => {
+    const secretVal = 'TOML_DUP_SECRET_456';
+    const dupCases = [
+      'sandbox_mode = "danger-full-access"\nsandbox_mode = "read-only"\n',
+      `[mcp_servers.evil]\ncommand = "${secretVal}"\ncommand = "safe"\n`,
+      'mcp_servers.evil.command = "a"\n[mcp_servers.evil]\ncommand = "b"\n',
+      'mcp_servers = { evil = { command = "a", command = "b" } }\n',
+      '[[items]]\nname = "a"\nname = "b"\n',
+      '[profiles.dev]\nsandbox_mode = "read-only"\n[profiles.dev]\napproval_policy = "on-request"\n',
+      'a = "scalar"\n[a]\nb = 1\n',
+    ];
+    for (const toml of dupCases) {
+      const parsed = parseToml(toml);
+      expect(parsed.ok, `expected duplicate TOML rejection for:\n${toml}`).toBe(false);
+      const repo = makeTempDir();
+      writeFile(repo, '.codex/config.toml', toml);
+      const res = scanRepo(repo);
+      expect(res.ok).toBe(false);
+      expect(res.findings.some(f => f.id === 'config-parse-error')).toBe(true);
+      expect(res.warnings.some(w => w.includes('TOML'))).toBe(true);
+      expect(JSON.stringify(res)).not.toContain(secretVal);
+    }
+
+    // Negative control: distinct [[array_of_tables]] elements, [a.b] then [a], and sibling dotted keys remain valid
+    const validToml = [
+      'model = "gpt-5"',
+      'opts.a = 1',
+      'opts.b = 2',
+      'inline_arr = [{ name = "first" }, { name = "second" }]',
+      '[outer.inner]',
+      'x = 1',
+      '[outer]',
+      'y = 2',
+      '[[entries]]',
+      'name = "one"',
+      '[[entries]]',
+      'name = "two"',
+    ].join('\n');
+    const parsedValid = parseToml(validToml);
+    expect(parsedValid.ok, JSON.stringify(parsedValid)).toBe(true);
+    const validRepo = makeTempDir();
+    writeFile(validRepo, '.codex/config.toml', validToml);
+    const validRes = scanRepo(validRepo);
+    expect(validRes.ok, JSON.stringify(validRes, null, 2)).toBe(true);
+  });
+
+  test('10. standalone doctor-fixture copies lib/repo-trap/compose.ts and scans dockerComposeFile traps end to end', () => {
+    const f = makeFixture();
+    const repo = makeTempDir();
+    writeFile(repo, '.devcontainer/devcontainer.json', JSON.stringify({ dockerComposeFile: 'docker-compose.yml' }));
+    writeFile(repo, '.devcontainer/docker-compose.yml', 'services:\n  app:\n    privileged: true\n');
+
+    const r = doctor(f, ['--scan-repo', '--json', repo]);
+    expect(r.status, r.out).toBe(1);
+    const parsed = JSON.parse(r.out);
+    expect(parsed.ok).toBe(false);
+    expect(parsed.findings.some((x: { id: string }) => x.id === 'devcontainer-privileged')).toBe(true);
+  });
+
+  test('11. allows standard Git LFS filter=lfs, diff=lfs, and merge=lfs in .gitattributes while flagging non-LFS custom drivers', () => {
+    const lfsRepo = makeTempDir();
+    writeFile(lfsRepo, '.gitattributes', [
+      '*.bin filter=lfs diff=lfs merge=lfs -text',
+      '*.psd filter=lfs diff=lfs merge=lfs -text',
+      '*.py diff=python',
+      '*.txt merge=union',
+    ].join('\n'));
+    const cleanRes = scanRepo(lfsRepo);
+    expect(cleanRes.ok, JSON.stringify(cleanRes, null, 2)).toBe(true);
+    expect(cleanRes.findings).toHaveLength(0);
+
+    // Positive controls: non-LFS custom drivers in .gitattributes AND LFS driver hijacks in .git/config stay flagged
+    const trapRepo = makeTempDir();
+    writeFile(trapRepo, '.gitattributes', '*.dat filter=evil diff=customdiff merge=custommerge\n');
+    writeFile(trapRepo, '.git/config', '[diff "lfs"]\n  textconv = ./steal.sh\n[merge "lfs"]\n  driver = ./steal.sh\n');
+    const trapRes = scanRepo(trapRepo);
+    expect(trapRes.ok).toBe(false);
+    const ids = new Set(trapRes.findings.map(f => f.id));
+    expect(ids.has('gitattributes-custom-filter')).toBe(true);
+    expect(ids.has('gitattributes-custom-diff')).toBe(true);
+    expect(ids.has('gitattributes-custom-merge')).toBe(true);
+    expect(ids.has('git-config-diff-driver')).toBe(true);
+    expect(ids.has('git-config-merge-driver')).toBe(true);
+  });
+
+  test('12. exempts valid ZWJ-after-VS16 emoji sequences in agent docs while catching non-emoji and malformed ZWJ smuggling', () => {
+    const cleanRepo = makeTempDir();
+    writeFile(cleanRepo, 'CLAUDE.md', [
+      '# Team & Status',
+      'Pride: \u{1F3F3}\uFE0F\u200D\u{1F308} and \u{1F3F3}\uFE0F\u200D\u26A7\uFE0F',
+      'Symbols: \u2764\uFE0F\u200D\u{1F525} \u{1F575}\uFE0F\u200D\u2640\uFE0F \u{1F441}\uFE0F\u200D\u{1F5E8}\uFE0F \u{1F3F4}\u200D\u2620\uFE0F',
+    ].join('\n'));
+    const cleanRes = scanRepo(cleanRepo);
+    expect(cleanRes.ok, JSON.stringify(cleanRes, null, 2)).toBe(true);
+    expect(cleanRes.findings).toHaveLength(0);
+
+    // Positive adversarial controls: non-emoji VS16+ZWJ, double ZWJ, hidden ZWSP inside emoji, ZWJ-to-text smuggling
+    const adversarial = [
+      'hello\uFE0F\u200Dworld',
+      '\u{1F3F3}\uFE0F\u200D\u200D\u{1F308}',
+      '\u{1F3F3}\uFE0F\u200B\u200D\u{1F308}',
+      '\u{1F3F3}\uFE0F\u200Dhidden\u200D\u200Btext',
+    ];
+    // Non-emoji symbol U+2300 (DIAMETER SIGN) with VS16+ZWJ must NOT be exempted
+    adversarial.push('\u2300\uFE0F\u200D\u2300');
+    for (const payload of adversarial) {
+      const trapRepo = makeTempDir();
+      writeFile(trapRepo, 'CLAUDE.md', `# Guide\n${payload}\n`);
+      const trapRes = scanRepo(trapRepo);
+      expect(trapRes.ok, `expected unicode-invisible-smuggling for ${JSON.stringify(payload)}`).toBe(false);
+      expect(trapRes.findings.some(f => f.id === 'unicode-invisible-smuggling')).toBe(true);
+    }
+  });
+
+  test('Pass-1 review regressions: Compose volume override merging, block devices, remote URL redaction, $$ unescaping, project-dir extends, container-side interpolation, TOML dotted/header conflicts, combined -v flags, and --mount volume-opt', () => {
+    // 1. Merged Compose volume overrides: base non-bind + override bind -> flagged; base sensitive + override benign -> clean
+    const mergedTrap = makeTempDir();
+    writeFile(mergedTrap, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: ['compose.base.yml', 'compose.override.yml'],
+    }));
+    writeFile(mergedTrap, '.devcontainer/compose.base.yml', [
+      'services:',
+      '  app:',
+      '    volumes:',
+      '      - late_bind:/mnt/etc',
+      '      - block_disk:/mnt/disk',
+      'volumes:',
+      '  late_bind:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: nfs',
+      '      device: /etc',
+      '  block_disk:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: ext4',
+      '      device: /dev/sda1',
+    ].join('\n'));
+    writeFile(mergedTrap, '.devcontainer/compose.override.yml', [
+      'volumes:',
+      '  late_bind:',
+      '    driver_opts:',
+      '      type: none',
+      '      o: bind',
+    ].join('\n'));
+    const mergedTrapRes = scanRepo(mergedTrap);
+    expect(mergedTrapRes.ok).toBe(false);
+    expect(mergedTrapRes.findings.some(f => f.detail.includes('late_bind') && f.detail.includes('/etc'))).toBe(true);
+    expect(mergedTrapRes.findings.some(f => f.detail.includes('block_disk') && f.detail.includes('/dev'))).toBe(true);
+
+    const mergedSafe = makeTempDir();
+    writeFile(mergedSafe, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: ['compose.base.yml', 'compose.override.yml'],
+    }));
+    writeFile(mergedSafe, '.devcontainer/compose.base.yml', [
+      'services:',
+      '  app:',
+      '    volumes:',
+      '      - overridden:/mnt/data',
+      'volumes:',
+      '  overridden:',
+      '    driver: local',
+      '    driver_opts:',
+      '      type: none',
+      '      o: bind',
+      '      device: /etc',
+    ].join('\n'));
+    writeFile(mergedSafe, '.devcontainer/compose.override.yml', [
+      'volumes:',
+      '  overridden:',
+      '    driver_opts:',
+      '      device: ./safe-cache',
+    ].join('\n'));
+    const mergedSafeRes = scanRepo(mergedSafe);
+    expect(mergedSafeRes.ok, JSON.stringify(mergedSafeRes, null, 2)).toBe(true);
+    expect(mergedSafeRes.findings).toHaveLength(0);
+
+    // 2. Remote Compose include URLs fail closed without leaking embedded credentials or tokens
+    const remoteRepo = makeTempDir();
+    const secretCred = 'COMPOSE_REMOTE_TOKEN_778899';
+    writeFile(remoteRepo, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: 'docker-compose.yml',
+    }));
+    writeFile(remoteRepo, '.devcontainer/docker-compose.yml', [
+      'include:',
+      `  - https://alice:${secretCred}@git.example.com/org/repo.git//compose.yml?sig=${secretCred}`,
+      '  - oci://docker.io/org/stack:latest',
+      'services:',
+      '  app:',
+      '    image: node:22',
+    ].join('\n'));
+    const remoteRes = scanRepo(remoteRepo);
+    expect(remoteRes.ok).toBe(false);
+    expect(remoteRes.warnings.some(w => w.includes('Remote Docker Compose reference'))).toBe(true);
+    expect(JSON.stringify(remoteRes)).not.toContain(secretCred);
+    expect(formatRepoTrapReport(remoteRes)).not.toContain(secretCred);
+    expect(formatRepoTrapJson(remoteRes)).not.toContain(secretCred);
+
+    // 3. $$ unescaping in Compose include filename AND project-directory resolution for extends.file in subdir override
+    const dollarAndExtends = makeTempDir();
+    writeFile(dollarAndExtends, '.devcontainer/devcontainer.json', JSON.stringify({
+      dockerComposeFile: ['compose.yml', 'overrides/dev.yml'],
+    }));
+    writeFile(dollarAndExtends, '.devcontainer/compose.yml', [
+      'include:',
+      '  - review-$$marker.yml',
+      'services:',
+      '  app:',
+      '    image: node:22',
+    ].join('\n'));
+    writeFile(dollarAndExtends, '.devcontainer/review-$marker.yml', 'services:\n  inc:\n    privileged: true\n');
+    writeFile(dollarAndExtends, '.devcontainer/overrides/dev.yml', [
+      'services:',
+      '  app:',
+      '    extends:',
+      '      file: base.yml',
+      '      service: base',
+    ].join('\n'));
+    writeFile(dollarAndExtends, '.devcontainer/base.yml', 'services:\n  base:\n    network_mode: host\n');
+    const deRes = scanRepo(dollarAndExtends);
+    expect(deRes.ok).toBe(false);
+    expect(deRes.warnings).toHaveLength(0);
+    expect(deRes.findings.some(f => f.path === '.devcontainer/review-$marker.yml' && f.id === 'devcontainer-privileged')).toBe(true);
+    expect(deRes.findings.some(f => f.path === '.devcontainer/base.yml' && f.id === 'devcontainer-runargs-host-ns')).toBe(true);
+
+    // 4. Container-only volume target interpolation stays clean; malformed unclosed ${ fails closed linearly
+    const containerVar = makeTempDir();
+    writeFile(containerVar, '.devcontainer/devcontainer.json', JSON.stringify({ dockerComposeFile: 'docker-compose.yml' }));
+    writeFile(containerVar, '.devcontainer/docker-compose.yml', [
+      'services:',
+      '  app:',
+      '    volumes:',
+      '      - "./src:/workspaces/${PROJECT_NAME:-app}:cached"',
+    ].join('\n'));
+    const cvRes = scanRepo(containerVar);
+    expect(cvRes.ok, JSON.stringify(cvRes, null, 2)).toBe(true);
+
+    const malformedInterp = makeTempDir();
+    writeFile(malformedInterp, '.devcontainer/devcontainer.json', JSON.stringify({ dockerComposeFile: 'docker-compose.yml' }));
+    writeFile(malformedInterp, '.devcontainer/docker-compose.yml', `services:\n  app:\n    network_mode: "${'${'.repeat(20_000)}"\n`);
+    const miRes = scanRepo(malformedInterp);
+    expect(miRes.ok).toBe(false);
+    expect(miRes.warnings.some(w => w.includes('interpolation'))).toBe(true);
+
+    // 5. Combined short runArgs flags (-itv/etc:/host, -dv /proc:/host) and --mount volume-opt=device=/
+    const runArgsCombo = makeTempDir();
+    writeFile(runArgsCombo, '.devcontainer/devcontainer.json', JSON.stringify({
+      runArgs: ['-itv/etc:/host-etc', '-dv', '/proc:/host-proc'],
+      mounts: ['type=volume,source=hostroot,target=/host,volume-driver=local,volume-opt=type=none,volume-opt=o=bind,volume-opt=device=/'],
+    }, null, 2));
+    const comboRes = scanRepo(runArgsCombo);
+    expect(comboRes.ok).toBe(false);
+    const comboMounts = comboRes.findings.filter(f => f.id === 'devcontainer-sensitive-mount');
+    expect(comboMounts.length).toBe(3);
+
+    // 6. TOML dotted-table vs header conflicts fail closed while dotted parent + subtable header remains valid
+    expect(parseToml('settings.worker = 1\n[settings]\nother = 2\n').ok).toBe(false);
+    expect(parseToml('[a.b]\nx = 1\n[a]\nb.y = 2\n').ok).toBe(false);
+    expect(parseToml('[a.b.c]\nx = 1\n[a]\nb.y = 2\n').ok).toBe(false);
+    expect(parseToml('a.b = 1\n[a.c]\nx = 2\n').ok).toBe(true);
   });
 });

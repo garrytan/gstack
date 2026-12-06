@@ -251,7 +251,9 @@ class TomlParser {
   parse(): TomlResult {
     const tables: TomlTableHeader[] = [];
     const entries: TomlEntry[] = [];
+    const rootScope: TomlScope = new Map();
     let currentTable: string[] = [];
+    let currentScope: TomlScope = rootScope;
     try {
       while (this.pos < this.src.length) {
         this.skipSpacesAndComments(true);
@@ -259,6 +261,7 @@ class TomlParser {
         if (this.src[this.pos] === '[') {
           const hdr = this.parseTableHeader();
           if (tables.length >= MAX_TOML_ENTRIES) this.fail('maximum TOML table count exceeded');
+          currentScope = enterTomlTableScope(rootScope, hdr.path, hdr.array, (msg) => this.fail(msg, hdr.line));
           tables.push(hdr);
           currentTable = hdr.path;
           this.expectLineEnd();
@@ -273,7 +276,9 @@ class TomlParser {
         this.pos++;
         this.skipHorizontal();
         const value = this.parseValue(0);
-        pushFlattenedEntries(entries, fullPath, value, entryLine, (msg) => this.fail(msg, entryLine));
+        const failAt = (msg: string): never => this.fail(msg, entryLine);
+        registerTomlEntry(currentScope, keyPath, value, failAt);
+        pushFlattenedEntries(entries, fullPath, value, entryLine, failAt);
         this.expectLineEnd();
       }
       return { ok: true, tables, entries };
@@ -550,6 +555,112 @@ class TomlParser {
     if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return { kind: 'string', value: raw };
     this.fail('invalid TOML value syntax');
   }
+}
+
+type TomlScope = Map<string, TomlNode>;
+
+type TomlTableOrigin = 'super' | 'dotted' | 'explicit';
+
+type TomlNode =
+  | { kind: 'scalar' }
+  | { kind: 'inline-table'; children: TomlScope }
+  | { kind: 'table'; origin: TomlTableOrigin; children: TomlScope }
+  | { kind: 'array-table'; elements: TomlScope[] };
+
+function enterTomlTableScope(
+  root: TomlScope,
+  segments: string[],
+  isArray: boolean,
+  fail: (msg: string) => never,
+): TomlScope {
+  let scope = root;
+  for (let i = 0; i < segments.length - 1; i++) {
+    const seg = segments[i]!;
+    const existing = scope.get(seg);
+    if (!existing) {
+      const next: TomlScope = new Map();
+      scope.set(seg, { kind: 'table', origin: 'super', children: next });
+      scope = next;
+    } else if (existing.kind === 'table') {
+      scope = existing.children;
+    } else if (existing.kind === 'array-table') {
+      scope = existing.elements[existing.elements.length - 1]!;
+    } else {
+      fail('conflicting TOML key definition');
+    }
+  }
+  const last = segments[segments.length - 1]!;
+  const existing = scope.get(last);
+  if (isArray) {
+    if (!existing) {
+      const elem: TomlScope = new Map();
+      scope.set(last, { kind: 'array-table', elements: [elem] });
+      return elem;
+    }
+    if (existing.kind === 'array-table') {
+      const elem: TomlScope = new Map();
+      existing.elements.push(elem);
+      return elem;
+    }
+    fail('conflicting TOML array-of-tables key');
+  }
+  if (!existing) {
+    const next: TomlScope = new Map();
+    scope.set(last, { kind: 'table', origin: 'explicit', children: next });
+    return next;
+  }
+  if (existing.kind === 'table') {
+    if (existing.origin === 'explicit') fail('duplicate TOML table header');
+    if (existing.origin === 'dotted') fail('conflicting TOML table redefinition');
+    existing.origin = 'explicit';
+    return existing.children;
+  }
+  fail('conflicting TOML key definition');
+}
+
+function buildTomlValueNode(value: TomlValue, fail: (msg: string) => never): TomlNode {
+  if (value.kind === 'table') {
+    const children: TomlScope = new Map();
+    for (const child of value.entries) {
+      registerTomlEntry(children, child.key, child.value, fail);
+    }
+    return { kind: 'inline-table', children };
+  }
+  if (value.kind === 'array') {
+    for (const item of value.items) {
+      if (item.kind === 'table' || item.kind === 'array') {
+        buildTomlValueNode(item, fail);
+      }
+    }
+  }
+  return { kind: 'scalar' };
+}
+
+function registerTomlEntry(
+  startScope: TomlScope,
+  keyPath: string[],
+  value: TomlValue,
+  fail: (msg: string) => never,
+): void {
+  let scope = startScope;
+  for (let i = 0; i < keyPath.length - 1; i++) {
+    const seg = keyPath[i]!;
+    const existing = scope.get(seg);
+    if (!existing) {
+      const next: TomlScope = new Map();
+      scope.set(seg, { kind: 'table', origin: 'dotted', children: next });
+      scope = next;
+    } else if (existing.kind === 'table' && existing.origin === 'dotted') {
+      scope = existing.children;
+    } else {
+      fail('duplicate or conflicting TOML key');
+    }
+  }
+  const last = keyPath[keyPath.length - 1]!;
+  if (scope.has(last)) {
+    fail('duplicate TOML key');
+  }
+  scope.set(last, buildTomlValueNode(value, fail));
 }
 
 function pushFlattenedEntries(
