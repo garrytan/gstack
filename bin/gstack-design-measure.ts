@@ -9,7 +9,7 @@
  * `crop`/`pick` — zero external browser finders or npx calls.
  *
  * Usage:
- *   gstack-design-measure.ts site  <url> <out-dir> [--json] [--no-dismiss-consent] [--no-mobile] [--no-hover] [--timeout <ms>]
+ *   gstack-design-measure.ts site  <url> <out-dir> [--engine auto|aside|browse] [--browse-bin <path>] [--json] [--no-dismiss-consent] [--no-mobile] [--no-hover] [--timeout <ms>]
  *   gstack-design-measure.ts image <file> <out-dir> [--colors <n>] [--json]
  *   gstack-design-measure.ts grid  <file> <out.png> [--step <px>] [--json]
  *   gstack-design-measure.ts crop  <file> <x,y,w,h> <out.png> [--zoom <n>] [--json]
@@ -24,7 +24,7 @@ const USAGE = [
   'gstack-design-measure — weighted site and image design measurement',
   '',
   'Usage:',
-  '  gstack-design-measure.ts site  <url> <out-dir> [--json] [--no-dismiss-consent] [--no-mobile] [--no-hover] [--timeout <ms>]',
+  '  gstack-design-measure.ts site  <url> <out-dir> [--engine auto|aside|browse] [--browse-bin <path>] [--json] [--no-dismiss-consent] [--no-mobile] [--no-hover] [--timeout <ms>]',
   '  gstack-design-measure.ts image <file> <out-dir> [--colors <n>] [--json]',
   '  gstack-design-measure.ts grid  <file> <out.png> [--step <px>] [--json]',
   '  gstack-design-measure.ts crop  <file> <x,y,w,h> <out.png> [--zoom <n>] [--json]',
@@ -37,7 +37,7 @@ interface ParsedArgs {
   flags: Record<string, string | boolean>;
 }
 
-const VALUE_FLAGS = new Set(['--colors', '--step', '--zoom', '--timeout', '--settle']);
+const VALUE_FLAGS = new Set(['--colors', '--step', '--zoom', '--timeout', '--settle', '--engine', '--browse-bin']);
 const BOOL_FLAGS = new Set(['--json', '--no-dismiss-consent', '--no-mobile', '--no-hover', '--help', '-h']);
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -74,12 +74,18 @@ async function runSite(positionals: string[], flags: Record<string, string | boo
   if (!url || !outDir || positionals.length !== 2) {
     throw new Error('Usage: gstack-design-measure.ts site <url> <out-dir>');
   }
+  const rawEngine = typeof flags['--engine'] === 'string' ? flags['--engine'] : undefined;
+  if (rawEngine !== undefined && rawEngine !== 'auto' && rawEngine !== 'aside' && rawEngine !== 'browse') {
+    throw new Error('--engine must be one of auto, aside, or browse (got "' + rawEngine + '").');
+  }
   const res = await measureSite(url, outDir, {
     dismissConsent: !flags['--no-dismiss-consent'],
     mobile: !flags['--no-mobile'],
     hover: !flags['--no-hover'],
     timeoutMs: parseNumberFlag(flags, '--timeout'),
     settleMs: parseNumberFlag(flags, '--settle'),
+    engine: rawEngine,
+    browseBin: typeof flags['--browse-bin'] === 'string' ? flags['--browse-bin'] : undefined,
   });
   if (flags['--json']) {
     console.log(JSON.stringify(res, null, 2));

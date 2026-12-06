@@ -9,6 +9,7 @@
  * licenses/MIT-ibelick.txt). Runs directly on sharp RGBA pixel buffers with a
  * built-in 5x7 bitmap font so image commands need no headless browser.
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -150,8 +151,8 @@ export function ensureSafeOutputDir(rawDir: string, privateMode = false): string
     if (typeof process.getuid === 'function') {
       const tmpRoots = [realpathOrNull(os.tmpdir()), realpathOrNull('/tmp')].filter((x): x is string => Boolean(x));
       const realDir = realpathOrNull(resolved) ?? resolved;
-      const inSharedTmp = tmpRoots.some((root) => realDir === root || realDir.startsWith(root + path.sep));
-      if (inSharedTmp && lst.uid !== process.getuid()) {
+      const underSharedTmp = tmpRoots.some((root) => realDir.startsWith(root + path.sep));
+      if (underSharedTmp && lst.uid !== process.getuid()) {
         throw new Error(`Output directory in shared temp is not owned by the current user: ${resolved}`);
       }
     }
@@ -168,7 +169,7 @@ export function ensureSafeOutputDir(rawDir: string, privateMode = false): string
   return resolved;
 }
 
-/** Refuse writing an output file onto the same path or realpath as the input image. */
+/** Refuse writing an output file onto the same path, realpath, or inode (hard link) as the input image. */
 export function assertDistinctPaths(inputPath: string, outPath: string): void {
   const inResolved = path.resolve(inputPath);
   const outResolved = path.resolve(outPath);
@@ -179,6 +180,36 @@ export function assertDistinctPaths(inputPath: string, outPath: string): void {
   const outReal = realpathOrNull(outResolved);
   if (inReal && outReal && inReal === outReal) {
     throw new Error('Output path resolves to the same file as the input image; choose a different output path.');
+  }
+  try {
+    const inSt = fs.statSync(inResolved);
+    const outSt = fs.lstatSync(outResolved);
+    if (!outSt.isSymbolicLink() && inSt.dev === outSt.dev && inSt.ino === outSt.ino && inSt.ino !== 0) {
+      throw new Error('Output path is hard-linked to the input image; choose a different output path.');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
+
+/** Atomically write a file via a unique sibling temp file + rename so symlinks and hard-linked targets are never overwritten in place. */
+export function writeAtomicFile(outPath: string, data: string | Buffer, mode?: number): void {
+  const resolved = path.resolve(outPath);
+  assertNotSymlink(resolved);
+  const tmpPath = path.join(path.dirname(resolved), `.gstack-dm-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
+  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode ?? 0o644);
+  let closed = false;
+  try {
+    if (mode !== undefined) { try { fs.fchmodSync(fd, mode); } catch {} }
+    fs.writeFileSync(fd, data);
+    fs.closeSync(fd);
+    closed = true;
+    assertNotSymlink(resolved);
+    fs.renameSync(tmpPath, resolved);
+  } catch (err) {
+    if (!closed) { try { fs.closeSync(fd); } catch {} }
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
   }
 }
 
@@ -230,18 +261,29 @@ export async function writeRgbaPng(img: RgbaImage, outPath: string): Promise<voi
   const resolved = validateOutputFilePath(outPath);
   ensureSafeOutputDir(path.dirname(resolved));
   assertNotSymlink(resolved);
-  await sharp(Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength), {
+  const buf = await sharp(Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength), {
     raw: { width: img.width, height: img.height, channels: 4 },
-  }).png().toFile(resolved);
+  }).png().toBuffer();
+  writeAtomicFile(resolved, buf);
 }
 
 function sampleOpaquePixels(img: RgbaImage): [number, number, number][] {
   const total = img.width * img.height;
   const stride = Math.max(1, Math.ceil(Math.sqrt(total / MAX_KMEANS_SAMPLES)));
+  const tilesX = Math.max(1, Math.ceil(img.width / stride));
   const samples: [number, number, number][] = [];
-  for (let y = 0; y < img.height; y += stride) {
-    for (let x = 0; x < img.width; x += stride) {
-      const i = (y * img.width + x) * 4;
+  for (let ty = 0, y = 0; y < img.height; ty++, y += stride) {
+    for (let tx = 0, x = 0; x < img.width; tx++, x += stride) {
+      let sx = x;
+      let sy = y;
+      if (stride > 1) {
+        const k = ty * tilesX + tx + 1;
+        const ox = Math.floor(((k * 0.7548776662466927) % 1) * stride);
+        const oy = Math.floor(((k * 0.5698402909980532) % 1) * stride);
+        sx = Math.min(img.width - 1, x + ox);
+        sy = Math.min(img.height - 1, y + oy);
+      }
+      const i = (sy * img.width + sx) * 4;
       if (img.data[i + 3] < 16) continue;
       samples.push([img.data[i], img.data[i + 1], img.data[i + 2]]);
     }
@@ -558,12 +600,13 @@ export async function measureImage(filePath: string, outDirRaw: string, maxColor
   const gridPath = path.join(outDir, 'grid.png');
   assertDistinctPaths(resolvedIn, gridPath);
   const palettePath = path.join(outDir, 'palette.json');
+  assertDistinctPaths(resolvedIn, palettePath);
   assertNotSymlink(palettePath);
   const img = await loadImagePixels(resolvedIn);
   const result = extractPaletteFromPixels(img, resolvedIn, maxColors);
   await renderGridImage(resolvedIn, gridPath);
   result.gridPath = gridPath;
-  fs.writeFileSync(palettePath, JSON.stringify(result, null, 2) + '\n', 'utf8');
+  writeAtomicFile(palettePath, JSON.stringify(result, null, 2) + '\n');
   return result;
 }
 
@@ -596,12 +639,11 @@ export async function sliceFullPagePng(
     const h = Math.min(sliceHeight, height - top);
     if (h <= 0) break;
     const outPath = path.join(outDir, `${prefix}-${i + 1}.png`);
-    assertNotSymlink(outPath);
-    await sharp(pngBuf, { limitInputPixels: MAX_INPUT_PIXELS })
+    const sliceBuf = await sharp(pngBuf, { limitInputPixels: MAX_INPUT_PIXELS })
       .extract({ left: 0, top, width, height: h })
       .png()
-      .toFile(outPath);
-    try { fs.chmodSync(outPath, 0o600); } catch {}
+      .toBuffer();
+    writeAtomicFile(outPath, sliceBuf, 0o600);
     files.push(outPath);
   }
   return { files, width, height };
@@ -626,11 +668,10 @@ export async function cropPngRegion(
   const height = bottom - top;
   if (width <= 0 || height <= 0) return null;
   ensureSafeOutputDir(path.dirname(outPath), true);
-  assertNotSymlink(outPath);
-  await sharp(pngBuf, { limitInputPixels: MAX_INPUT_PIXELS })
+  const cropBuf = await sharp(pngBuf, { limitInputPixels: MAX_INPUT_PIXELS })
     .extract({ left, top, width, height })
     .png()
-    .toFile(outPath);
-  try { fs.chmodSync(outPath, 0o600); } catch {}
+    .toBuffer();
+  writeAtomicFile(outPath, cropBuf, 0o600);
   return outPath;
 }

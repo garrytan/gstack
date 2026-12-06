@@ -88,6 +88,7 @@ export interface SiteDigest {
   type: WeightedEntry[];
   ink: WeightedEntry[];
   fill: WeightedEntry[];
+  distinctNonGrayColors: number;
   headings: HeadingSample[];
   smallTouchTargets: TouchTargetSample[];
   lines: WeightedEntry[];
@@ -317,6 +318,37 @@ function splitFirstTiming(raw: string): string {
   return (raw || '').split(/,(?![^(]*\))/)[0]?.trim() ?? '';
 }
 
+/** Count distinct non-gray #rrggbb colors across color keys (ignores alpha suffix; chroma > 12). */
+export function countDistinctNonGrayColors(keys: Iterable<string>): number {
+  const nonGray = new Set<string>();
+  for (const raw of keys) {
+    const m = /^#([0-9a-f]{6})/i.exec(raw.trim());
+    if (!m) continue;
+    const hex = m[1].toLowerCase();
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    if (Math.max(r, g, b) - Math.min(r, g, b) > 12) nonGray.add('#' + hex);
+  }
+  return nonGray.size;
+}
+
+/** Strip query/fragment secrets from any CSS url(...) tokens and sanitize the string. */
+export function redactCssUrls(raw: string, maxLen: number): string {
+  const scrubbed = raw.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (_m, _q, u: string) => {
+    const trimmed = u.trim();
+    if (/^data:/i.test(trimmed)) return 'url(data-uri)';
+    return 'url(' + trimmed.split(/[?#]/)[0] + ')';
+  });
+  return sanitizePageText(scrubbed, maxLen);
+}
+
+/** Strip query/fragment parameters from @font-face file tokens before persisting. */
+export function redactFontFace(raw: string): string {
+  const scrubbed = raw.replace(/\S+[?#]\S*/g, (tok) => tok.split(/[?#]/)[0]);
+  return redactCssUrls(scrubbed, 120);
+}
+
 /** Compute a complete deterministic SiteDigest from raw DOM & CSS measurements. */
 export function buildSiteDigest(raw: RawPageData): SiteDigest {
   const vw = Math.max(1, raw.viewport);
@@ -423,11 +455,12 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
       textChars,
     },
     fontsLoaded: [...new Set(raw.fontsLoaded.map((f) => sanitizePageText(f, 80)).filter(Boolean))].slice(0, 30),
-    fontFaces: [...new Set(raw.fontFaces.map((f) => sanitizePageText(f, 120)).filter(Boolean))].slice(0, 30),
+    fontFaces: [...new Set(raw.fontFaces.map((f) => redactFontFace(f)).filter(Boolean))].slice(0, 30),
     fontFamilies: topTally(fontFamilies, 12),
     type: topTally(type, 18),
     ink: topTally(ink, 10),
     fill: topTally(fill, 12),
+    distinctNonGrayColors: countDistinctNonGrayColors([...ink.keys(), ...fill.keys()]),
     headings,
     smallTouchTargets,
     lines: topTally(line, 8),
@@ -441,7 +474,7 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
     animations: topTally(anim, 8),
     keyframes,
     unusedKeyframes: [...unusedSet],
-    vars: raw.vars.slice(0, 120).map((v) => sanitizePageText(v, 160)),
+    vars: raw.vars.slice(0, 120).map((v) => redactCssUrls(v, 160)),
     blindSpotPct,
     blindSpotWarning: blindSpotPct >= BLIND_SPOT_THRESHOLD_PCT,
     media: raw.media,
@@ -534,17 +567,26 @@ export function sanitizeSiteDigest(raw: unknown): SiteDigest {
       textChars: clampNum(pageRec.textChars, 0, 100_000_000, 0),
     },
     fontsLoaded: sanitizeStringList(r.fontsLoaded, 30, 80),
-    fontFaces: sanitizeStringList(r.fontFaces, 30, 120),
+    fontFaces: sanitizeStringList(r.fontFaces, 30, 120).map((f) => redactFontFace(f)).filter(Boolean),
     fontFamilies: sanitizeWeightedList(r.fontFamilies, 12, 60, 48),
     type: sanitizeWeightedList(r.type, 18, 160, 48),
     ink: sanitizeWeightedList(r.ink, 10, 40, 20),
     fill: sanitizeWeightedList(r.fill, 12, 40, 20),
+    distinctNonGrayColors: clampNum(
+      r.distinctNonGrayColors,
+      0,
+      100_000,
+      countDistinctNonGrayColors([
+        ...sanitizeWeightedList(r.ink, 10, 40, 20).map((e) => e.value),
+        ...sanitizeWeightedList(r.fill, 12, 40, 20).map((e) => e.value),
+      ]),
+    ),
     headings,
     smallTouchTargets,
     lines: sanitizeWeightedList(r.lines, 8, 60, 24),
     radius: sanitizeWeightedList(r.radius, 10, 60, 24),
     shadow: sanitizeWeightedList(r.shadow, 8, 120, 24),
-    gradients: sanitizeWeightedList(r.gradients, 6, 160, 24),
+    gradients: sanitizeWeightedList(r.gradients, 6, 160, 24).map((g) => ({ ...g, value: redactCssUrls(g.value, 160) })),
     filters: sanitizeWeightedList(r.filters, 6, 120, 24),
     spacing: sanitizeWeightedList(r.spacing, 16, 30, 24),
     maxWidths: sanitizeWeightedList(r.maxWidths, 6, 40, 24),
@@ -552,7 +594,7 @@ export function sanitizeSiteDigest(raw: unknown): SiteDigest {
     animations: sanitizeWeightedList(r.animations, 8, 120, 24),
     keyframes: sanitizeStringList(r.keyframes, 20, 300),
     unusedKeyframes: sanitizeStringList(r.unusedKeyframes, 30, 80),
-    vars: sanitizeStringList(r.vars, 120, 160),
+    vars: sanitizeStringList(r.vars, 120, 160).map((v) => redactCssUrls(v, 160)).filter(Boolean),
     blindSpotPct,
     blindSpotWarning: blindSpotPct >= BLIND_SPOT_THRESHOLD_PCT,
     media: {
@@ -641,6 +683,7 @@ export function formatDigestMarkdown(d: SiteDigest): string {
     section('@font-face files', d.fontFaces, (v) => v),
     section('Font families (by characters)', d.fontFamilies, (r) => r.value + '  x' + r.weight + (r.sample ? '  "' + r.sample + '"' : '')),
     section('Type scale (family · size/line-height · weight · tracking · tag, by characters)', d.type, (r) => r.value + '  x' + r.weight + (r.sample ? '  "' + r.sample + '"' : '')),
+    'distinct non-gray colors: ' + d.distinctNonGrayColors + (d.distinctNonGrayColors > 12 ? ' (>12 non-gray colors)' : ''),
     section('Text colors (by characters)', d.ink, weighted),
     section('Background fills (by area)', d.fill, weighted),
     section('Headings (h1-h6)', d.headings, (h) => h.tag + ' ' + h.size + '/' + h.lineHeight + ' w' + h.weight + ' "' + h.text + '"'),

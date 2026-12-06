@@ -109,13 +109,14 @@ function digestSheetsAndReturnChunk(): string[] {
     '      for (const r of list || []) {',
     '        if (r.type === 5) {',
     "          const srcMatch = String(r.style.getPropertyValue('src') || '').match(/url\\(([^)]+)\\)/);",
-    "          const file = srcMatch ? srcMatch[1].replace(/[\"']/g, '').split('/').pop() : '';",
+    "          const rawSrc = srcMatch ? srcMatch[1].replace(/[\"']/g, '').trim() : '';",
+    "          const file = !rawSrc ? '' : /^data:/i.test(rawSrc) ? 'data-uri' : (() => { try { return new URL(rawSrc, location.href).pathname.split('/').pop() || ''; } catch { return rawSrc.split(/[?#]/)[0].split('/').pop() || ''; } })();",
     "          faces.add(clean(r.style.getPropertyValue('font-family') + ' ' + (r.style.getPropertyValue('font-weight') || '') + ' ' + file, 120));",
     '        } else if (r.type === 7) {',
     '          if (usedAnims.has(r.name)) { if (keyframes.length < 20) keyframes.push(clean(r.cssText, 300)); }',
     '          else if (unusedSet.size < 30) unusedSet.add(clean(r.name, 80));',
     '        } else if (r.selectorText && /^(:root|html|body)$/.test(String(r.selectorText).trim())) {',
-    "          for (const p of r.style) if (p.startsWith('--') && vars.length < 120) vars.push(clean(p + ': ' + r.style.getPropertyValue(p).trim(), 160));",
+    "          for (const p of r.style) if (p.startsWith('--') && vars.length < 120) { const val = r.style.getPropertyValue(p).trim().replace(/url\\(\\s*(['\"]?)([^)'\"]+)\\1\\s*\\)/gi, (_, _q, u) => /^data:/i.test(u.trim()) ? 'url(data-uri)' : 'url(' + u.trim().split(/[?#]/)[0] + ')'); vars.push(clean(p + ': ' + val, 160)); }",
     '        }',
     '        if (r.cssRules) walk(r.cssRules);',
     '      }',
@@ -156,6 +157,7 @@ function digestSheetsAndReturnChunk(): string[] {
     '    page: { background: bodyBg || htmlBg, textChars },',
     '    fontsLoaded: [...new Set(loaded.filter(Boolean))].slice(0, 30), fontFaces: [...faces].filter(Boolean).slice(0, 30),',
     '    fontFamilies: top(fams, 12), type: top(type, 18), ink: top(ink, 10), fill: top(fill, 12),',
+    "    distinctNonGrayColors: (() => { const s = new Set(); for (const k of [...ink.keys(), ...fill.keys()]) { const m = /^#([0-9a-f]{6})/i.exec(k); if (!m) continue; const h = m[1].toLowerCase(); const rr = parseInt(h.slice(0,2),16), gg = parseInt(h.slice(2,4),16), bb = parseInt(h.slice(4,6),16); if (Math.max(rr,gg,bb) - Math.min(rr,gg,bb) > 12) s.add('#' + h); } return s.size; })(),",
     '    headings, smallTouchTargets, lines: top(line, 8), radius: top(radius, 10), shadow: top(shadow, 8),',
     '    gradients: top(grads, 6), filters: top(filters, 6), spacing: top(space, 16), maxWidths: top(widths, 6),',
     '    transitions: top(trans, 10), animations: top(anim, 8), keyframes, unusedKeyframes: [...unusedSet], vars,',
@@ -179,17 +181,23 @@ export function buildDigestBrowserScript(): string {
 export function buildConsentDismissScript(): string {
   return [
     '(() => {',
-    '  const containerCue = /cookie|consent|gdpr|rgpd|privacy|datenschutz|confidentialit|onetrust|cookiebot|didomi|quantcast|cmp-banner/i;',
+    '  const attrCue = /cookie|consent|gdpr|rgpd|onetrust|cookiebot|didomi|quantcast|cmp-banner|privacy-banner|privacy-notice/i;',
+    '  const textCue = /cookie|consent|gdpr|rgpd|datenschutz|confidentialit|accept all|manage cookies|cookie preferences|privacy choices|privacy settings/i;',
     "  const banners = [...document.querySelectorAll('body *')].filter((el) => {",
     '    const cs = getComputedStyle(el);',
     "    if (cs.display === 'none' || cs.visibility === 'hidden') return false;",
     "    const role = el.getAttribute('role') || '';",
-    "    const overlay = cs.position === 'fixed' || cs.position === 'sticky' || role === 'dialog' || role === 'alertdialog';",
+    "    const isDialog = role === 'dialog' || role === 'alertdialog' || el.getAttribute('aria-modal') === 'true';",
+    "    const overlay = cs.position === 'fixed' || cs.position === 'sticky' || isDialog;",
     '    if (!overlay) return false;',
     '    const r = el.getBoundingClientRect();',
     '    if (r.width < 120 || r.height < 36 || r.height >= window.innerHeight * 0.85) return false;',
     "    const hint = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('data-testid') || '');",
-    "    return containerCue.test(hint) || containerCue.test((el.textContent || '').slice(0, 800));",
+    '    if (attrCue.test(hint)) return true;',
+    "    const tag = (el.tagName || '').toLowerCase();",
+    "    if (tag === 'header' || tag === 'nav' || tag === 'footer') return false;",
+    "    const isBottomBanner = cs.position === 'fixed' && r.top > 60;",
+    "    return (isDialog || isBottomBanner) && textCue.test((el.textContent || '').slice(0, 800));",
     '  });',
     "  for (const el of banners) el.style.setProperty('display', 'none', 'important');",
     "  return banners.length ? 'hid consent overlay' : '';",
@@ -201,7 +209,7 @@ export function buildConsentDismissScript(): string {
 export function buildSelectHoverTargetsScript(): string {
   return [
     '(() => {',
-    '  window.scrollTo(0, 0);',
+    "  window.scrollTo({ top: 0, left: 0, behavior: 'instant' });",
     '  const seen = new Set(), out = [];',
     '  const vw = window.innerWidth || 1440, vh = window.innerHeight || 900;',
     "  const vis = (el) => { const r = el.getBoundingClientRect(), cs = getComputedStyle(el); return r.width > 16 && r.height > 12 && r.width < 600 && r.left >= 0 && r.right <= vw && r.top >= 0 && r.bottom <= vh && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0; };",
@@ -253,4 +261,142 @@ export function buildReadHoverStateScript(index: number): string {
 /** Remove temporary data-gstack-measure-hover attributes from the DOM. */
 export function buildCleanupHoverTagsScript(): string {
   return "(() => { for (const el of document.querySelectorAll('[data-gstack-measure-hover]')) el.removeAttribute('data-gstack-measure-hover'); return 'ok'; })()";
+}
+
+export const MEASURE_SENTINEL = 'GSTACK_MEASURE_OK';
+export const DESKTOP_W = 1440;
+export const DESKTOP_H = 900;
+export const MOBILE_W = 390;
+export const MOBILE_H = 844;
+export const MAX_DESKTOP_SLICES = 8;
+export const MAX_MOBILE_SLICES = 2;
+
+export function clampSettleMs(raw: number | undefined, fallback: number): number {
+  const v = raw ?? fallback;
+  if (!Number.isFinite(v)) return fallback;
+  return Math.max(0, Math.min(3000, Math.round(v)));
+}
+
+/** Unwrap `(() => { ... })()` into a direct arrow function so Aside passes a real JS function (CSP-safe). */
+function asEvaluateFn(iife: string): string {
+  const trimmed = iife.trim();
+  if (trimmed.startsWith('(') && trimmed.endsWith(')()')) return trimmed.slice(1, -3);
+  return '() => (' + trimmed + ')';
+}
+
+function buildAsideHelpers(url: string): string[] {
+  const urlLit = JSON.stringify(url);
+  return [
+    'const sleep = (ms) => new Promise((r) => setTimeout(r, ms));',
+    'const emitArtifact = (name, raw) => { const b = Buffer.from(raw); console.log("MEASURE_ARTIFACT " + name + " " + b.length + " " + b.toString("base64")); };',
+    'const assertSameOrigin = (reqUrl, gotUrl) => {',
+    '  const a = new URL(reqUrl), b = new URL(gotUrl);',
+    "  const nh = (h) => h.toLowerCase().replace(/^www\\./, '');",
+    '  if (a.protocol !== b.protocol || a.port !== b.port || nh(a.hostname) !== nh(b.hostname)) {',
+    '    console.log("MEASURE_ORIGIN_REDIRECT " + Buffer.from(a.origin + " -> " + b.origin, "utf8").toString("base64"));',
+    '    throw new Error("Redirected across origins: " + a.origin + " -> " + b.origin);',
+    '  }',
+    '};',
+    'const captureSlices = async (pg, prefix, vpH, maxSlices) => {',
+    '  const rawH = await pg.evaluate((fallback) => Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0, window.innerHeight || fallback), vpH);',
+    '  const pageH = Math.max(vpH, Math.min(32000, Number(rawH) || vpH));',
+    '  const count = Math.min(maxSlices, Math.max(1, Math.ceil(pageH / vpH)));',
+    '  for (let i = 0; i < count; i++) {',
+    "    await pg.evaluate((y) => window.scrollTo({ top: y, left: 0, behavior: 'instant' }), i * vpH);",
+    '    assertSameOrigin(' + urlLit + ', pg.url());',
+    '    emitArtifact(prefix + "-" + (i + 1), await pg.screenshot({ type: "png" }));',
+    '  }',
+    "  await pg.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' })).catch(() => {});",
+    '};',
+  ];
+}
+
+export interface AsideMeasureScriptOptions {
+  dismissConsent?: boolean;
+  mobile?: boolean;
+  hover?: boolean;
+  settleMs?: number;
+}
+
+/** Build the single self-contained `aside repl` script for site measurement. */
+export function buildAsideMeasureScript(url: string, opts: AsideMeasureScriptOptions = {}): string {
+  const settle = clampSettleMs(opts.settleMs, 1200);
+  const dismiss = opts.dismissConsent !== false;
+  const doHover = opts.hover !== false;
+  const doMobile = opts.mobile !== false;
+  const urlLit = JSON.stringify(url);
+  const body: string[] = [
+    '  pg = await openTab("about:blank");',
+    '  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width: ' + DESKTOP_W + ', height: ' + DESKTOP_H + ', deviceScaleFactor: 1, mobile: false });',
+    '  await pg.goto(' + urlLit + ', { waitUntil: "load", timeout: 30000 });',
+    '  assertSameOrigin(' + urlLit + ', pg.url());',
+    '  await pg.evaluate(() => document.fonts ? document.fonts.ready.catch(() => {}) : null); await sleep(' + settle + ');',
+    '  assertSameOrigin(' + urlLit + ', pg.url());',
+  ];
+  if (dismiss) {
+    body.push('  { const c = await pg.evaluate(' + asEvaluateFn(buildConsentDismissScript()) + '); if (c) { console.log("MEASURE_CONSENT " + Buffer.from(String(c), "utf8").toString("base64")); await sleep(200); } }');
+    body.push('  assertSameOrigin(' + urlLit + ', pg.url());');
+  }
+  body.push('  await captureSlices(pg, "desktop", ' + DESKTOP_H + ', ' + MAX_DESKTOP_SLICES + ');');
+  if (doHover) {
+    body.push([
+      '  {',
+      '    assertSameOrigin(' + urlLit + ', pg.url());',
+      '    const rawTargets = await pg.evaluate(' + asEvaluateFn(buildSelectHoverTargetsScript()) + ');',
+      '    const targets = JSON.parse(rawTargets || "[]").slice(0, 4);',
+      '    const hoverMeta = [];',
+      '    const readStyle = (idx) => { const el = document.querySelector(\'[data-gstack-measure-hover="\' + idx + \'"]\'); if (!el) return "null"; const cs = getComputedStyle(el); return JSON.stringify({ color: cs.color || "", backgroundColor: cs.backgroundColor || "", borderColor: cs.borderTopColor || "", boxShadow: cs.boxShadow || "none", transform: cs.transform || "none", opacity: cs.opacity || "1", outlineColor: cs.outlineColor || "", textDecoration: cs.textDecorationLine || cs.textDecoration || "none" }); };',
+      '    for (let i = 0; i < targets.length; i++) {',
+      '      const t = targets[i]; const ord = i + 1;',
+      '      if (!t || !Number.isInteger(t.index) || t.index < 1 || t.index > 4 || !t.rect) continue;',
+      '      try {',
+      '        assertSameOrigin(' + urlLit + ', pg.url());',
+      '        const pad = 24; const cx = Math.max(0, t.rect.x - pad), cy = Math.max(0, t.rect.y - pad);',
+      '        const clip = { x: cx, y: cy, width: Math.max(1, Math.min(' + DESKTOP_W + ' - cx, t.rect.w + pad * 2)), height: Math.max(1, Math.min(' + DESKTOP_H + ' - cy, t.rect.h + pad * 2)) };',
+      '        await pg._sendToTarget("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 }); await sleep(250);',
+      '        const restStyles = JSON.parse(await pg.evaluate(readStyle, t.index));',
+      '        emitArtifact("hover-" + ord + "-rest", await pg.screenshot({ type: "png", clip }));',
+      '        await pg._sendToTarget("Input.dispatchMouseEvent", { type: "mouseMoved", x: t.rect.x + t.rect.w / 2, y: t.rect.y + t.rect.h / 2 }); await sleep(450);',
+      '        assertSameOrigin(' + urlLit + ', pg.url());',
+      '        const hoverStyles = JSON.parse(await pg.evaluate(readStyle, t.index));',
+      '        emitArtifact("hover-" + ord + "-hover", await pg.screenshot({ type: "png", clip }));',
+      '        hoverMeta.push({ ...t, index: ord, restStyles, hoverStyles });',
+      '      } catch (e) {',
+      '        if (String(e && e.message || e).includes("Redirected across origins")) throw e;',
+      '        console.log("MEASURE_HOVER_ERR " + Buffer.from("hover #" + ord + ": " + String(e && e.message || e), "utf8").toString("base64"));',
+      '      }',
+      '    }',
+      '    await pg._sendToTarget("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 }).catch(() => {});',
+      '    await pg.evaluate(' + asEvaluateFn(buildCleanupHoverTagsScript()) + ');',
+      '    console.log("MEASURE_HOVER_META " + Buffer.from(JSON.stringify(hoverMeta), "utf8").toString("base64"));',
+      '  }',
+    ].join('\n'));
+  }
+  body.push('  assertSameOrigin(' + urlLit + ', pg.url());');
+  body.push('  { const dj = await pg.evaluate(' + asEvaluateFn(buildDigestBrowserScript()) + '); console.log("MEASURE_DIGEST " + Buffer.from(String(dj), "utf8").toString("base64")); }');
+  if (doMobile) {
+    body.push('  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width: ' + MOBILE_W + ', height: ' + MOBILE_H + ', deviceScaleFactor: 2, mobile: true });');
+    body.push('  await pg.goto(' + urlLit + ', { waitUntil: "load", timeout: 30000 });');
+    body.push('  assertSameOrigin(' + urlLit + ', pg.url());');
+    body.push('  await pg.evaluate(() => document.fonts ? document.fonts.ready.catch(() => {}) : null); await sleep(' + Math.min(settle, 1000) + ');');
+    body.push('  assertSameOrigin(' + urlLit + ', pg.url());');
+    if (dismiss) {
+      body.push('  { const c = await pg.evaluate(' + asEvaluateFn(buildConsentDismissScript()) + '); if (c) await sleep(150); }');
+      body.push('  assertSameOrigin(' + urlLit + ', pg.url());');
+    }
+    body.push('  await captureSlices(pg, "phone", ' + MOBILE_H + ', ' + MAX_MOBILE_SLICES + ');');
+  }
+  body.push('  console.log(' + JSON.stringify(MEASURE_SENTINEL) + ');');
+  return [
+    ...buildAsideHelpers(url),
+    'let pg;',
+    'try {',
+    ...body,
+    '} finally {',
+    '  if (pg) {',
+    '    await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {}).catch(() => {});',
+    '    await closeTab(pg).catch(() => {});',
+    '  }',
+    '}',
+  ].join('\n');
 }

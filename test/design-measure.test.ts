@@ -21,6 +21,7 @@ import {
   computeUnionCoveragePct,
   cropImage,
   diffHoverStyles,
+  extractPaletteFromPixels,
   formatDigestMarkdown,
   formatPaletteText,
   isAuthorizedOrigin,
@@ -35,6 +36,7 @@ import {
   sanitizePageText,
   sanitizeSiteDigest,
   selectMeasureEngine,
+  sliceFullPagePng,
   validateOutputDir,
   validateSiteUrl,
   type HoverStyleSnapshot,
@@ -642,15 +644,18 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
       index: 1, tag: 'button', label: 'Start', transition: 'background-color 0.2s ease',
       rect: { x: 40, y: 40, w: 120, h: 40 }, restStyles: restSnap, hoverStyles: hoverSnap,
     }];
-    const tinyPng = fs.readFileSync(fixturePng).toString('base64');
+    const tinyBuf = fs.readFileSync(fixturePng);
+    const artLine = (name: string, buf: Buffer) => 'MEASURE_ARTIFACT ' + name + ' ' + buf.length + ' ' + buf.toString('base64');
     const fakeStdout = [
       'MEASURE_CONSENT ' + Buffer.from('Accept cookies', 'utf8').toString('base64'),
-      'MEASURE_ARTIFACT desktop ' + tallDesktopPng.toString('base64'),
-      'MEASURE_ARTIFACT hover-1-rest ' + tinyPng,
-      'MEASURE_ARTIFACT hover-1-hover ' + tinyPng,
+      artLine('desktop-1', viewportPng),
+      artLine('desktop-2', viewportPng),
+      artLine('hover-1-rest', tinyBuf),
+      artLine('hover-1-hover', tinyBuf),
       'MEASURE_HOVER_META ' + Buffer.from(JSON.stringify(hoverMeta), 'utf8').toString('base64'),
       'MEASURE_DIGEST ' + Buffer.from(JSON.stringify(sampleDigest), 'utf8').toString('base64'),
-      'MEASURE_ARTIFACT phone ' + mobilePng.toString('base64'),
+      artLine('phone-1', mobilePng),
+      artLine('phone-2', mobilePng),
       MEASURE_SENTINEL,
     ].join('\n');
 
@@ -867,6 +872,236 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
     const symOut = path.join(tmpRoot, 'sym-out');
     fs.symlinkSync(symTarget, symOut);
     expect(() => validateOutputDir(symOut)).toThrow('symbolic link');
+  });
+
+  test('Pass 2 regressions: /tmp writes, --engine binding, delayed redirect, font/CSS redaction, bounded Aside slices, hard-link/symlink guards, checkerboard, non-gray count, consent hider', async () => {
+    // 1. crop and grid write cleanly directly into os.tmpdir() (sticky root-owned /tmp)
+    const tmpCrop = path.join(os.tmpdir(), `gstack-dm-crop-${process.pid}-${Date.now()}.png`);
+    const tmpGrid = path.join(os.tmpdir(), `gstack-dm-grid-${process.pid}-${Date.now()}.png`);
+    try {
+      const cRes = await cropImage(fixturePng, '0,0,10,10', tmpCrop, 2);
+      expect(fs.existsSync(cRes.outPath)).toBe(true);
+      const gRes = await renderGridImage(fixturePng, tmpGrid, 20);
+      expect(fs.existsSync(gRes.outPath)).toBe(true);
+    } finally {
+      try { fs.unlinkSync(tmpCrop); } catch {}
+      try { fs.unlinkSync(tmpGrid); } catch {}
+    }
+
+    // 2. --engine browse never probes Aside even when Aside is READY; --engine aside never falls back to browse
+    let probed = false;
+    const browseChoice = selectMeasureEngine(
+      { probeAside: () => { probed = true; return { ok: true, version: '1.26' }; }, resolveBrowseBin: () => '/fake/browse', runBrowse: async () => ({ code: 0, stdout: '', stderr: '' }) },
+      {},
+      { engine: 'browse', browseBin: '/explicit/browse' },
+    );
+    expect(probed).toBe(false);
+    expect(browseChoice).toEqual({ engine: 'browse', bin: '/explicit/browse' });
+    const asideOnly = selectMeasureEngine(
+      { probeAside: () => ({ ok: false, reason: 'ASIDE_NOT_RUNNING', detail: 'closed' }), resolveBrowseBin: () => '/fake/browse' },
+      {},
+      { engine: 'aside' },
+    );
+    expect(asideOnly.engine).toBeNull();
+    if (asideOnly.engine === null) expect(asideOnly.error).toContain('--engine aside');
+
+    // 3. Delayed post-goto SSO redirect aborts and leaves zero files in outDir
+    let originCalls = 0;
+    const delayedOut = path.join(tmpRoot, 'delayed-redir-out');
+    const delayedRes = await measureSite('https://example.org', delayedOut, { settleMs: 0, hover: false, mobile: false }, {
+      probeAside: () => ({ ok: false, reason: 'NEEDS_ASIDE', detail: 'linux' }),
+      resolveBrowseBin: () => '/fake/browse',
+      runBrowse: async (_bin, args) => {
+        if (args[0] === 'newtab') return { code: 0, stdout: '{"tabId":21}\n', stderr: '' };
+        if (args[0] === 'js' && args[1] === 'location.href') {
+          originCalls += 1;
+          return { code: 0, stdout: originCalls <= 2 ? 'https://example.org/app\n' : 'https://sso.other.example/login\n', stderr: '' };
+        }
+        if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+        if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+        return { code: 0, stdout: 'ok', stderr: '' };
+      },
+    });
+    expect(delayedRes.ok).toBe(false);
+    expect(delayedRes.error).toContain('Redirected across origins');
+    expect(fs.existsSync(delayedOut)).toBe(false);
+
+    // 4. @font-face query string tokens and CSS var url(...) query strings are redacted
+    const redactedDigest = sanitizeSiteDigest({
+      title: 'Tokens',
+      url: 'https://example.org/p?a=1',
+      fontFaces: ['Inter 400 inter.woff2?token=secret123#v1'],
+      vars: ['--hero-bg: url(https://cdn.example.org/bg.png?sig=topsecret#hash)'],
+      fill: Array.from({ length: 12 }, (_, i) => ({ value: `#${((i + 1) * 19).toString(16).padStart(2, '0')}40a0`, weight: 100 - i })),
+      distinctNonGrayColors: 14,
+    });
+    expect(redactedDigest.fontFaces[0]).toBe('Inter 400 inter.woff2');
+    expect(redactedDigest.fontFaces[0]).not.toContain('secret123');
+    expect(redactedDigest.vars[0]).toBe('--hero-bg: url(https://cdn.example.org/bg.png)');
+    expect(redactedDigest.vars[0]).not.toContain('topsecret');
+    expect(redactedDigest.distinctNonGrayColors).toBe(14);
+    expect(formatDigestMarkdown(redactedDigest)).toContain('distinct non-gray colors: 14 (>12 non-gray colors)');
+
+    // 5. buildSiteDigest computes distinctNonGrayColors before slicing fill to 12
+    const manyColorEls = Array.from({ length: 14 }, (_, i) => ({
+      tag: 'div', visible: true, rect: { left: 0, top: i * 10, right: 100, bottom: i * 10 + 10, width: 100, height: 10 },
+      ownText: '', textContent: '', interactive: false,
+      style: {
+        fontFamily: 'Inter', fontSize: '16px', lineHeight: '24px', fontWeight: '400', letterSpacing: 'normal',
+        textTransform: 'none', fontStyle: 'normal', color: 'rgb(20, 20, 20)',
+        backgroundColor: `rgb(${(i * 17 + 40) % 255}, ${(i * 53 + 10) % 255}, ${(i * 97 + 80) % 255})`,
+        backgroundImage: 'none', borderTopWidth: '0px', borderTopStyle: 'none', borderTopColor: 'transparent',
+        borderRightWidth: '0px', borderRightStyle: 'none', borderRightColor: 'transparent',
+        borderBottomWidth: '0px', borderBottomStyle: 'none', borderBottomColor: 'transparent',
+        borderLeftWidth: '0px', borderLeftStyle: 'none', borderLeftColor: 'transparent',
+        borderTopLeftRadius: '0px', borderRadius: '0px', boxShadow: 'none', filter: 'none', backdropFilter: 'none',
+        paddingTop: '0px', paddingBottom: '0px', paddingLeft: '0px', paddingRight: '0px', rowGap: '0px', columnGap: '0px',
+        marginTop: '0px', marginBottom: '0px', maxWidth: 'none', transitionDuration: '0s', transitionProperty: 'all',
+        transitionTimingFunction: 'ease', animationName: 'none', animationDuration: '0s', animationTimingFunction: 'ease', animationIterationCount: '1',
+      },
+    }));
+    const manyDigest = buildSiteDigest({
+      title: 'Colors', url: 'https://example.org', viewport: 1440, viewportHeight: 900, scrollHeight: 900,
+      themeColor: null, colorScheme: 'light', bodyBackground: null, htmlBackground: null, elements: manyColorEls,
+      fontsLoaded: [], fontFaces: ['Inter 400 inter.woff2?sig=secret'], keyframes: [],
+      vars: ['--bg: url(https://cdn.example.org/x.jpg?key=secret)'], blindSpotRects: [],
+      media: { img: 0, svg: 0, video: 0, canvas: 0, iframe: 0 },
+    });
+    expect(manyDigest.fill).toHaveLength(12);
+    expect(manyDigest.distinctNonGrayColors).toBe(14);
+    expect(manyDigest.fontFaces[0]).toBe('Inter 400 inter.woff2');
+    expect(manyDigest.vars[0]).toBe('--bg: url(https://cdn.example.org/x.jpg)');
+
+    // 6. Aside script uses bounded viewport slices (no fullPage), clamps settle, re-applies consent on mobile, and rejects truncated or missing slices
+    const asideSrc = buildAsideMeasureScript('https://example.com/', { settleMs: 999999 });
+    expect(asideSrc).not.toContain('fullPage: true');
+    expect(asideSrc).toContain('captureSlices(pg, "desktop"');
+    expect(asideSrc).toContain('captureSlices(pg, "phone"');
+    expect(asideSrc).toContain('await sleep(3000)');
+    expect(asideSrc).toContain('MEASURE_HOVER_ERR');
+    const truncOut = 'MEASURE_ARTIFACT desktop-1 9999 ' + viewportPng.toString('base64') + '\n' + MEASURE_SENTINEL;
+    expect(parseAsideMeasureOutput(truncOut).ok).toBe(false);
+    expect(parseAsideMeasureOutput(truncOut).error).toContain('Truncated Aside artifact');
+    const noSliceOut = [
+      'MEASURE_DIGEST ' + Buffer.from(JSON.stringify({ title: 'No Slice', url: 'https://example.com/' }), 'utf8').toString('base64'),
+      'MEASURE_HOVER_ERR ' + Buffer.from('hover #1: CDP rejected', 'utf8').toString('base64'),
+      MEASURE_SENTINEL,
+    ].join('\n');
+    const noSliceRes = await measureSite('https://example.com', path.join(tmpRoot, 'no-slice-out'), { settleMs: 0, mobile: false }, {
+      probeAside: () => ({ ok: true, version: '1.26' }),
+      runAside: async () => ({ code: 0, stdout: noSliceOut, stderr: '' }),
+    });
+    expect(noSliceRes.ok).toBe(false);
+    expect(noSliceRes.error).toContain('missing required desktop screenshot');
+    expect(noSliceRes.warnings).toContain('hover #1: CDP rejected');
+
+    // 7. Aside cross-origin redirect (even non-zero exit) fails fast without falling back to browse
+    let browseCalled = false;
+    const asideRedir = await measureSite('https://example.com', path.join(tmpRoot, 'aside-redir-out'), { settleMs: 0 }, {
+      probeAside: () => ({ ok: true, version: '1.26' }),
+      resolveBrowseBin: () => '/fake/browse',
+      runAside: async () => ({
+        code: 1,
+        stdout: 'MEASURE_ORIGIN_REDIRECT ' + Buffer.from('https://example.com -> https://sso.evil.example', 'utf8').toString('base64') + '\n',
+        stderr: 'Error: Redirected across origins: https://example.com -> https://sso.evil.example\n',
+      }),
+      runBrowse: async () => { browseCalled = true; return { code: 0, stdout: '', stderr: '' }; },
+    });
+    expect(asideRedir.ok).toBe(false);
+    expect(asideRedir.error).toContain('Redirected across origins');
+    expect(browseCalled).toBe(false);
+
+    // 8. Hard-linked palette.json / grid.png cannot overwrite input image; symlinked slice refused; 0o600 mode applied
+    const hlDir = path.join(tmpRoot, 'hardlink-out');
+    fs.mkdirSync(hlDir, { recursive: true });
+    const hlIn = path.join(tmpRoot, 'hl-input.png');
+    fs.copyFileSync(fixturePng, hlIn);
+    const origBytes = fs.readFileSync(hlIn);
+    fs.linkSync(hlIn, path.join(hlDir, 'palette.json'));
+    await expect(measureImage(hlIn, hlDir)).rejects.toThrow('hard-linked');
+    expect(fs.readFileSync(hlIn).equals(origBytes)).toBe(true);
+
+    const symSliceDir = path.join(tmpRoot, 'sym-slice-out');
+    fs.mkdirSync(symSliceDir, { recursive: true });
+    const victim = path.join(tmpRoot, 'victim.txt');
+    fs.writeFileSync(victim, 'keep');
+    fs.symlinkSync(victim, path.join(symSliceDir, 'desktop-1.png'));
+    await expect(sliceFullPagePng(viewportPng, symSliceDir, 'desktop', 900, 4)).rejects.toThrow('symbolic link');
+    expect(fs.readFileSync(victim, 'utf8')).toBe('keep');
+
+    const modeDir = path.join(tmpRoot, 'mode-out');
+    const modeSlice = await sliceFullPagePng(viewportPng, modeDir, 'desktop', 900, 2);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(modeSlice.files[0]).mode & 0o777).toBe(0o600);
+    }
+
+    // 9. 400x400 1px black/white checkerboard samples both colors ~50/50
+    const cbW = 400, cbH = 400;
+    const cbData = new Uint8Array(cbW * cbH * 4);
+    for (let y = 0; y < cbH; y++) {
+      for (let x = 0; x < cbW; x++) {
+        const i = (y * cbW + x) * 4;
+        const v = (x + y) % 2 === 0 ? 255 : 0;
+        cbData[i] = v; cbData[i + 1] = v; cbData[i + 2] = v; cbData[i + 3] = 255;
+      }
+    }
+    const cbRes = extractPaletteFromPixels({ width: cbW, height: cbH, data: cbData }, 'checker.png', 4);
+    expect(cbRes.lightPct).toBeGreaterThanOrEqual(45);
+    expect(cbRes.lightPct).toBeLessThanOrEqual(55);
+    expect(cbRes.darkPct).toBeGreaterThanOrEqual(45);
+    expect(cbRes.darkPct).toBeLessThanOrEqual(55);
+    expect(cbRes.palette.map((p) => p.hex).sort()).toEqual(['#000000', '#ffffff']);
+
+    // 10. Consent hider leaves a sticky footer with a Privacy Policy link visible
+    const footerEl = {
+      tagName: 'FOOTER',
+      id: '',
+      className: 'site-footer',
+      textContent: 'About · Privacy Policy · Terms',
+      attrs: {} as Record<string, string>,
+      getAttribute(k: string) { return this.attrs[k] ?? null; },
+      getBoundingClientRect: () => ({ x: 0, y: 840, left: 0, top: 840, right: 1440, bottom: 900, width: 1440, height: 60 }),
+      hidden: false,
+      style: { setProperty(prop: string, val: string) { if (prop === 'display' && val === 'none') footerEl.hidden = true; } },
+    };
+    const consentSandbox = {
+      window: { innerHeight: 900 },
+      getComputedStyle: () => ({ display: 'flex', visibility: 'visible', position: 'sticky' }),
+      document: { querySelectorAll: () => [footerEl] },
+    };
+    expect(vm.runInNewContext(buildConsentDismissScript(), consentSandbox)).toBe('');
+    expect(footerEl.hidden).toBe(false);
+
+    // 11. Invalid --timeout <= 0 rejected cleanly
+    await expect(measureSite('https://example.org', path.join(tmpRoot, 'bad-to'), { timeoutMs: 0 }, {
+      probeAside: () => ({ ok: false, reason: 'NEEDS_ASIDE', detail: 'linux' }),
+      resolveBrowseBin: () => '/fake/browse',
+    })).rejects.toThrow('--timeout must be a positive');
+
+    // 12. Browse path uses instant scroll, reapplies consent on mobile, and unhovers before digest
+    const bCalls: string[][] = [];
+    const bOut = path.join(tmpRoot, 'browse-p2-out');
+    let consentEvals = 0;
+    const bRes = await measureSite('https://example.org', bOut, { settleMs: 0, engine: 'browse', browseBin: '/fake/browse' }, {
+      runBrowse: async (_bin, args) => {
+        bCalls.push(args);
+        if (args[0] === 'newtab') return { code: 0, stdout: '{"tabId":33}\n', stderr: '' };
+        if (args[0] === 'js' && args[1] === 'location.href') return { code: 0, stdout: 'https://example.org/\n', stderr: '' };
+        if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+        if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+        if (args[0] === 'eval' && args[1].endsWith('consent.js')) { consentEvals += 1; return { code: 0, stdout: 'hid consent overlay', stderr: '' }; }
+        if (args[0] === 'eval' && args[1].endsWith('select-hover.js')) return { code: 0, stdout: '[]', stderr: '' };
+        if (args[0] === 'eval' && args.includes('--out')) {
+          fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ title: 'OK', url: 'https://example.org/' }), 'utf8');
+          return { code: 0, stdout: 'ok', stderr: '' };
+        }
+        return { code: 0, stdout: 'ok', stderr: '' };
+      },
+    });
+    expect(bRes.ok).toBe(true);
+    expect(consentEvals).toBe(2);
+    expect(bCalls.some((c) => c[0] === 'js' && c[1].includes('behavior: "instant"'))).toBe(true);
+    expect(bCalls.some((c) => c[0] === 'hover' && c[1] === 'body')).toBe(true);
   });
 });
 

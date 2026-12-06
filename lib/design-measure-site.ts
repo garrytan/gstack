@@ -21,24 +21,22 @@ import {
   type HoverCapture, type HoverStyleSnapshot, type HoverTargetMeta, type SiteDigest,
 } from './design-measure-digest';
 import {
-  assertNotSymlink, cropPngRegion, ensureSafeOutputDir, MAX_INPUT_PIXELS,
-  sliceFullPagePng, validateSafePath,
+  cropPngRegion, ensureSafeOutputDir, MAX_INPUT_PIXELS,
+  validateSafePath, writeAtomicFile,
 } from './design-measure-image';
 import {
-  buildCleanupHoverTagsScript, buildConsentDismissScript, buildDigestBrowserScript,
-  buildReadHoverStateScript, buildSelectHoverTargetsScript,
+  buildAsideMeasureScript, buildCleanupHoverTagsScript, buildConsentDismissScript,
+  buildDigestBrowserScript, buildReadHoverStateScript, buildSelectHoverTargetsScript,
+  clampSettleMs, DESKTOP_H, DESKTOP_W, MAX_DESKTOP_SLICES, MAX_MOBILE_SLICES,
+  MEASURE_SENTINEL, MOBILE_H, MOBILE_W,
 } from './design-measure-scripts';
 
-export const MEASURE_SENTINEL = 'GSTACK_MEASURE_OK';
+export { buildAsideMeasureScript, MEASURE_SENTINEL };
 const DEFAULT_TIMEOUT_MS = 120_000;
 const ASIDE_SLACK_MS = 5_000;
 const CLEANUP_TIMEOUT_MS = 10_000;
-const DESKTOP_W = 1440;
-const DESKTOP_H = 900;
-const MOBILE_W = 390;
-const MOBILE_H = 844;
-const MAX_DESKTOP_SLICES = 8;
-const MAX_MOBILE_SLICES = 2;
+
+export type MeasureEnginePreference = 'auto' | 'aside' | 'browse';
 
 export interface MeasureSiteOptions {
   dismissConsent?: boolean;
@@ -46,6 +44,8 @@ export interface MeasureSiteOptions {
   hover?: boolean;
   timeoutMs?: number;
   settleMs?: number;
+  engine?: MeasureEnginePreference;
+  browseBin?: string;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -126,10 +126,15 @@ export function validateOutputDir(raw: string): string {
 }
 
 function writePrivateFile(filePath: string, data: string | Buffer): void {
-  assertNotSymlink(filePath);
-  if (typeof data === 'string') fs.writeFileSync(filePath, data, { encoding: 'utf8', mode: 0o600 });
-  else fs.writeFileSync(filePath, data, { mode: 0o600 });
-  try { fs.chmodSync(filePath, 0o600); } catch {}
+  writeAtomicFile(filePath, data, 0o600);
+}
+
+function validateTimeoutMs(raw: number | undefined): number {
+  if (raw === undefined) return DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(raw) || raw <= 0) {
+    throw new Error('--timeout must be a positive number of milliseconds.');
+  }
+  return Math.round(raw);
 }
 
 function isPublicOnly(env: NodeJS.ProcessEnv): boolean {
@@ -137,13 +142,43 @@ function isPublicOnly(env: NodeJS.ProcessEnv): boolean {
   return v !== '' && v !== '0' && v !== 'false' && v !== 'off';
 }
 
-/** Select gstack's browser engine: Aside when running (unless BROWSE_PUBLIC_ONLY), else bundled browse. */
+function resolveExplicitBrowseBin(rawBin: string, skipFsCheck: boolean): string | null {
+  const resolved = validateSafePath(rawBin, 'Browse binary');
+  if (skipFsCheck) return resolved;
+  try {
+    return fs.statSync(resolved).isFile() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Select gstack's browser engine honoring explicit --engine, BROWSE_PUBLIC_ONLY, and Aside-first defaults. */
 export function selectMeasureEngine(
-  deps: Pick<MeasureSiteDeps, 'probeAside' | 'resolveBrowseBin'> = {},
+  deps: Pick<MeasureSiteDeps, 'probeAside' | 'resolveBrowseBin' | 'runBrowse'> = {},
   env: NodeJS.ProcessEnv = process.env,
+  opts: Pick<MeasureSiteOptions, 'engine' | 'browseBin'> = {},
 ): EngineChoice {
-  const resolveBin = deps.resolveBrowseBin ?? (() => resolveBrowseBin(env));
+  const pref = opts.engine ?? 'auto';
+  const resolveBin = () =>
+    opts.browseBin
+      ? resolveExplicitBrowseBin(opts.browseBin, Boolean(deps.runBrowse))
+      : (deps.resolveBrowseBin ?? (() => resolveBrowseBin(env)))();
+
+  if (pref === 'browse') {
+    const bin = resolveBin();
+    if (bin) return { engine: 'browse', bin };
+    const probe: Extract<AsideProbe, { ok: false }> = {
+      ok: false, reason: 'NEEDS_ASIDE', detail: 'Headless browse engine requested (--engine browse), Aside skipped',
+    };
+    return { engine: null, probe, error: NO_BROWSER + ': ' + NO_BROWSER_HELP + ' (--engine browse requested, browse binary not found)' };
+  }
   if (isPublicOnly(env)) {
+    if (pref === 'aside') {
+      const probe: Extract<AsideProbe, { ok: false }> = {
+        ok: false, reason: 'NEEDS_ASIDE', detail: 'Aside refused because BROWSE_PUBLIC_ONLY is set',
+      };
+      return { engine: null, probe, error: NO_BROWSER + ': Aside disabled by BROWSE_PUBLIC_ONLY.' };
+    }
     const bin = resolveBin();
     if (bin) return { engine: 'browse', bin };
     const probe: Extract<AsideProbe, { ok: false }> = {
@@ -153,6 +188,9 @@ export function selectMeasureEngine(
   }
   const probe = (deps.probeAside ?? (() => probeAside()))();
   if (probe.ok) return { engine: 'aside', version: probe.version };
+  if (pref === 'aside') {
+    return { engine: null, probe, error: 'Aside engine requested (--engine aside) but unavailable (' + probe.reason + ': ' + probe.detail + ')' };
+  }
   const bin = resolveBin();
   if (bin) return { engine: 'browse', bin };
   return { engine: null, probe, error: NO_BROWSER + ': ' + NO_BROWSER_HELP + ' (' + probe.reason + ': ' + probe.detail + ')' };
@@ -183,98 +221,13 @@ async function runProcess(
   return { code, stdout, stderr, error: timedOut ? 'timed out after ' + timeoutMs + 'ms' : undefined };
 }
 
-/** Unwrap `(() => { ... })()` into a direct arrow function so Aside passes a real JS function (CSP-safe). */
-function asEvaluateFn(iife: string): string {
-  const trimmed = iife.trim();
-  if (trimmed.startsWith('(') && trimmed.endsWith(')()')) return trimmed.slice(1, -3);
-  return "() => (" + trimmed + ")";
-}
-
-/** Build the single self-contained `aside repl` script for site measurement. */
-export function buildAsideMeasureScript(url: string, opts: MeasureSiteOptions = {}): string {
-  const settle = opts.settleMs ?? 1200;
-  const dismiss = opts.dismissConsent !== false;
-  const doHover = opts.hover !== false;
-  const doMobile = opts.mobile !== false;
-  const originCheck = [
-    'const assertSameOrigin = (reqUrl, gotUrl) => {',
-    '  const a = new URL(reqUrl), b = new URL(gotUrl);',
-    "  const nh = (h) => h.toLowerCase().replace(/^www\\./, '');",
-    '  if (a.protocol !== b.protocol || a.port !== b.port || nh(a.hostname) !== nh(b.hostname)) {',
-    '    console.log("MEASURE_ORIGIN_REDIRECT " + Buffer.from(a.origin + " -> " + b.origin, "utf8").toString("base64"));',
-    '    throw new Error("Redirected across origins: " + a.origin + " -> " + b.origin);',
-    '  }',
-    '};',
-  ].join('\n');
-  const body: string[] = [
-    '  pg = await openTab("about:blank");',
-    '  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width: ' + DESKTOP_W + ', height: ' + DESKTOP_H + ', deviceScaleFactor: 1, mobile: false });',
-    '  await pg.goto(' + JSON.stringify(url) + ', { waitUntil: "load", timeout: 30000 });',
-    '  assertSameOrigin(' + JSON.stringify(url) + ', pg.url());',
-    '  await pg.evaluate(() => document.fonts ? document.fonts.ready.catch(() => {}) : null); await sleep(' + settle + ');',
-  ];
-  if (dismiss) {
-    body.push('  { const c = await pg.evaluate(' + asEvaluateFn(buildConsentDismissScript()) + '); if (c) { console.log("MEASURE_CONSENT " + Buffer.from(String(c), "utf8").toString("base64")); await sleep(200); } }');
-  }
-  body.push('  console.log("MEASURE_ARTIFACT desktop " + Buffer.from(await pg.screenshot({ type: "png", fullPage: true })).toString("base64"));');
-  if (doHover) {
-    body.push([
-      '  {',
-      '    const rawTargets = await pg.evaluate(' + asEvaluateFn(buildSelectHoverTargetsScript()) + ');',
-      '    const targets = JSON.parse(rawTargets || "[]").slice(0, 4);',
-      '    const hoverMeta = [];',
-      '    const readStyle = (idx) => { const el = document.querySelector(\'[data-gstack-measure-hover="\' + idx + \'"]\'); if (!el) return "null"; const cs = getComputedStyle(el); return JSON.stringify({ color: cs.color || "", backgroundColor: cs.backgroundColor || "", borderColor: cs.borderTopColor || "", boxShadow: cs.boxShadow || "none", transform: cs.transform || "none", opacity: cs.opacity || "1", outlineColor: cs.outlineColor || "", textDecoration: cs.textDecorationLine || cs.textDecoration || "none" }); };',
-      '    for (let i = 0; i < targets.length; i++) {',
-      '      const t = targets[i]; const ord = i + 1;',
-      '      if (!t || !Number.isInteger(t.index) || t.index < 1 || t.index > 4 || !t.rect) continue;',
-      '      try {',
-      '        const pad = 24; const cx = Math.max(0, t.rect.x - pad), cy = Math.max(0, t.rect.y - pad);',
-      '        const clip = { x: cx, y: cy, width: Math.max(1, Math.min(' + DESKTOP_W + ' - cx, t.rect.w + pad * 2)), height: Math.max(1, Math.min(' + DESKTOP_H + ' - cy, t.rect.h + pad * 2)) };',
-      '        await pg._sendToTarget("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 }); await sleep(250);',
-      '        const restStyles = JSON.parse(await pg.evaluate(readStyle, t.index));',
-      '        console.log("MEASURE_ARTIFACT hover-" + ord + "-rest " + Buffer.from(await pg.screenshot({ type: "png", clip })).toString("base64"));',
-      '        await pg._sendToTarget("Input.dispatchMouseEvent", { type: "mouseMoved", x: t.rect.x + t.rect.w / 2, y: t.rect.y + t.rect.h / 2 }); await sleep(450);',
-      '        const hoverStyles = JSON.parse(await pg.evaluate(readStyle, t.index));',
-      '        console.log("MEASURE_ARTIFACT hover-" + ord + "-hover " + Buffer.from(await pg.screenshot({ type: "png", clip })).toString("base64"));',
-      '        hoverMeta.push({ ...t, index: ord, restStyles, hoverStyles });',
-      '      } catch {}',
-      '    }',
-      '    await pg._sendToTarget("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });',
-      '    await pg.evaluate(' + asEvaluateFn(buildCleanupHoverTagsScript()) + ');',
-      '    console.log("MEASURE_HOVER_META " + Buffer.from(JSON.stringify(hoverMeta), "utf8").toString("base64"));',
-      '  }',
-    ].join('\n'));
-  }
-  body.push('  { const dj = await pg.evaluate(' + asEvaluateFn(buildDigestBrowserScript()) + '); console.log("MEASURE_DIGEST " + Buffer.from(String(dj), "utf8").toString("base64")); }');
-  if (doMobile) {
-    body.push('  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width: ' + MOBILE_W + ', height: ' + MOBILE_H + ', deviceScaleFactor: 2, mobile: true });');
-    body.push('  await pg.goto(' + JSON.stringify(url) + ', { waitUntil: "load", timeout: 30000 });');
-    body.push('  assertSameOrigin(' + JSON.stringify(url) + ', pg.url());');
-    body.push('  await pg.evaluate(() => document.fonts ? document.fonts.ready.catch(() => {}) : null); await sleep(' + Math.min(settle, 1000) + ');');
-    body.push('  console.log("MEASURE_ARTIFACT phone " + Buffer.from(await pg.screenshot({ type: "png", fullPage: true })).toString("base64"));');
-  }
-  body.push('  console.log(' + JSON.stringify(MEASURE_SENTINEL) + ');');
-  return [
-    'const sleep = (ms) => new Promise((r) => setTimeout(r, ms));',
-    originCheck,
-    'let pg;',
-    'try {',
-    ...body,
-    '} finally {',
-    '  if (pg) {',
-    '    await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {}).catch(() => {});',
-    '    await closeTab(pg).catch(() => {});',
-    '  }',
-    '}',
-  ].join('\n');
-}
-
 export interface ParsedAsideMeasure {
   ok: boolean;
   consentAction?: string;
   digest?: SiteDigest;
   artifacts: Map<string, Buffer>;
   hoverMeta: (HoverTargetMeta & { restStyles: HoverStyleSnapshot | null; hoverStyles: HoverStyleSnapshot | null })[];
+  hoverWarnings: string[];
   error?: string;
 }
 
@@ -294,9 +247,10 @@ function extractAsideDiagnostic(stdout: string, stderr: string): string {
   return 'Aside measurement script did not complete.';
 }
 
-/** Parse base64 artifacts, digest JSON, and hover metadata from an Aside script's output. */
+/** Parse length-checked base64 artifacts, digest JSON, and hover metadata from an Aside script's output. */
 export function parseAsideMeasureOutput(stdout: string, stderr = ''): ParsedAsideMeasure {
   const artifacts = new Map<string, Buffer>();
+  const hoverWarnings: string[] = [];
   let consentAction: string | undefined;
   let digest: SiteDigest | undefined;
   let hoverMeta: ParsedAsideMeasure['hoverMeta'] = [];
@@ -304,15 +258,26 @@ export function parseAsideMeasureOutput(stdout: string, stderr = ''): ParsedAsid
   const cleanStdout = stripAnsi(stdout);
   for (const line of cleanStdout.split('\n')) {
     if (line.trim() === MEASURE_SENTINEL) { sawSentinel = true; continue; }
-    const art = line.match(/^MEASURE_ARTIFACT ([a-z0-9-]+) ([A-Za-z0-9+/=]+)$/);
-    if (art) { artifacts.set(art[1], Buffer.from(art[2], 'base64')); continue; }
+    const art = line.match(/^MEASURE_ARTIFACT ([a-z0-9-]+) (\d+) ([A-Za-z0-9+/=]+)$/);
+    if (art) {
+      const expectedBytes = Number(art[2]);
+      const buf = Buffer.from(art[3], 'base64');
+      if (!Number.isSafeInteger(expectedBytes) || expectedBytes <= 0 || buf.length !== expectedBytes) {
+        return { ok: false, artifacts, hoverMeta, hoverWarnings, error: 'Truncated Aside artifact "' + art[1] + '" (expected ' + expectedBytes + ' bytes, got ' + buf.length + ').' };
+      }
+      artifacts.set(art[1], buf);
+      continue;
+    }
+    if (line.startsWith('MEASURE_ARTIFACT ')) {
+      return { ok: false, artifacts, hoverMeta, hoverWarnings, error: 'Malformed Aside artifact line.' };
+    }
     const dig = line.match(/^MEASURE_DIGEST ([A-Za-z0-9+/=]+)$/);
     if (dig) {
       try {
         const parsedObj = JSON.parse(Buffer.from(dig[1], 'base64').toString('utf8')) as unknown;
         digest = sanitizeSiteDigest(parsedObj);
       } catch (e) {
-        return { ok: false, artifacts, hoverMeta, error: 'Failed to parse digest JSON: ' + (e as Error).message };
+        return { ok: false, artifacts, hoverMeta, hoverWarnings, error: 'Failed to parse digest JSON: ' + (e as Error).message };
       }
       continue;
     }
@@ -323,19 +288,21 @@ export function parseAsideMeasureOutput(stdout: string, stderr = ''): ParsedAsid
         const safeTargets = sanitizeHoverTargets(rawArr);
         if (Array.isArray(rawArr)) {
           hoverMeta = safeTargets.map((t) => {
-            const match = rawArr.find((x) => x && typeof x === "object" && (x as Record<string, unknown>).index === t.index) as Record<string, unknown> | undefined;
+            const match = rawArr.find((x) => x && typeof x === 'object' && (x as Record<string, unknown>).index === t.index) as Record<string, unknown> | undefined;
             return { ...t, restStyles: sanitizeHoverStyles(match?.restStyles), hoverStyles: sanitizeHoverStyles(match?.hoverStyles) };
           });
         }
       } catch {}
       continue;
     }
+    const he = line.match(/^MEASURE_HOVER_ERR ([A-Za-z0-9+/=]+)$/);
+    if (he) { hoverWarnings.push(sanitizePageText(Buffer.from(he[1], 'base64').toString('utf8'), 180)); continue; }
     const cm = line.match(/^MEASURE_CONSENT ([A-Za-z0-9+/=]+)$/);
     if (cm) consentAction = sanitizePageText(Buffer.from(cm[1], 'base64').toString('utf8'), 80);
   }
-  if (!sawSentinel) return { ok: false, artifacts, hoverMeta, error: extractAsideDiagnostic(stdout, stderr) };
-  if (!digest) return { ok: false, artifacts, hoverMeta, error: 'Aside measurement produced no digest.' };
-  return { ok: true, consentAction, digest, artifacts, hoverMeta };
+  if (!sawSentinel) return { ok: false, artifacts, hoverMeta, hoverWarnings, error: extractAsideDiagnostic(stdout, stderr) };
+  if (!digest) return { ok: false, artifacts, hoverMeta, hoverWarnings, error: 'Aside measurement produced no digest.' };
+  return { ok: true, consentAction, digest, artifacts, hoverMeta, hoverWarnings };
 }
 
 async function cropViewportHover(buf: Buffer, outPath: string, rect: { x: number; y: number; w: number; h: number }): Promise<string | null> {
@@ -344,11 +311,13 @@ async function cropViewportHover(buf: Buffer, outPath: string, rect: { x: number
   return cropPngRegion(buf, outPath, rect, 24, pxScale);
 }
 
-async function sliceViewportPng(buf: Buffer, outDir: string, prefix: string, vpW: number, vpH: number, maxSlices: number): Promise<string[]> {
-  const meta = await sharp(buf, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
-  const pxScale = meta.width && vpW > 0 ? Math.max(1, Math.round(meta.width / vpW)) : 1;
-  const { files } = await sliceFullPagePng(buf, outDir, prefix, vpH * pxScale, maxSlices);
-  return files;
+function collectNumberedArtifacts(artifacts: Map<string, Buffer>, prefix: string, maxSlices: number): { index: number; buf: Buffer }[] {
+  const out: { index: number; buf: Buffer }[] = [];
+  for (let i = 1; i <= maxSlices; i++) {
+    const buf = artifacts.get(prefix + '-' + i);
+    if (buf && buf.length > 0) out.push({ index: i, buf });
+  }
+  return out;
 }
 
 function finalizeDigestOutputs(
@@ -373,7 +342,7 @@ export async function measureSiteWithAside(
   deps: MeasureSiteDeps = {},
 ): Promise<MeasureSiteResult> {
   const warnings: string[] = [];
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = validateTimeoutMs(opts.timeoutMs);
   const script = buildAsideMeasureScript(url, opts);
   const run = deps.runAside ?? ((src, ms) => runProcess('aside', ['repl', src], ms));
   const proc = await run(script, timeoutMs + ASIDE_SLACK_MS);
@@ -384,14 +353,41 @@ export async function measureSiteWithAside(
     };
   }
   const parsed = parseAsideMeasureOutput(proc.stdout, proc.stderr);
+  warnings.push(...parsed.hoverWarnings);
   if (!parsed.ok || !parsed.digest) {
     return { ok: false, engine: 'aside', outDir, desktopSlices: [], phoneSlices: [], hovers: [], warnings, error: parsed.error };
   }
+  if (!isAuthorizedOrigin(url, parsed.digest.url)) {
+    return {
+      ok: false, engine: 'aside', outDir, desktopSlices: [], phoneSlices: [], hovers: [], warnings,
+      error: 'Redirected across origins: ' + redactUrlForArtifact(url) + ' -> ' + redactUrlForArtifact(parsed.digest.url),
+    };
+  }
+  const desktopArts = collectNumberedArtifacts(parsed.artifacts, 'desktop', MAX_DESKTOP_SLICES);
+  if (desktopArts.length === 0) {
+    return {
+      ok: false, engine: 'aside', outDir, desktopSlices: [], phoneSlices: [], hovers: [], warnings,
+      error: 'Aside measurement missing required desktop screenshot artifact.',
+    };
+  }
+  const phoneArts = opts.mobile !== false ? collectNumberedArtifacts(parsed.artifacts, 'phone', MAX_MOBILE_SLICES) : [];
+  if (opts.mobile !== false && phoneArts.length === 0) {
+    return {
+      ok: false, engine: 'aside', outDir, desktopSlices: [], phoneSlices: [], hovers: [], warnings,
+      error: 'Aside measurement missing required phone screenshot artifact.',
+    };
+  }
   ensureSafeOutputDir(outDir, true);
-  const desktopBuf = parsed.artifacts.get('desktop');
-  const desktopSlices = desktopBuf ? await sliceViewportPng(desktopBuf, outDir, 'desktop', DESKTOP_W, DESKTOP_H, MAX_DESKTOP_SLICES) : [];
-  const phoneBuf = parsed.artifacts.get('phone');
-  const phoneSlices = phoneBuf ? await sliceViewportPng(phoneBuf, outDir, 'phone', MOBILE_W, MOBILE_H, MAX_MOBILE_SLICES) : [];
+  const desktopSlices = desktopArts.map((a) => {
+    const p = path.join(outDir, 'desktop-' + a.index + '.png');
+    writePrivateFile(p, a.buf);
+    return p;
+  });
+  const phoneSlices = phoneArts.map((a) => {
+    const p = path.join(outDir, 'phone-' + a.index + '.png');
+    writePrivateFile(p, a.buf);
+    return p;
+  });
 
   const hovers: HoverCapture[] = [];
   for (let i = 0; i < parsed.hoverMeta.length && i < 4; i++) {
@@ -422,42 +418,49 @@ export async function measureSiteWithAside(
   };
 }
 
+interface StagedFile {
+  name: string;
+  srcPath: string;
+}
+
 async function captureBrowseSlices(
   call: (args: string[]) => Promise<string>,
+  verifyOrigin: () => Promise<void>,
   tabArgs: string[],
   work: string,
-  outDir: string,
   prefix: string,
   vpH: number,
   maxSlices: number,
-): Promise<string[]> {
+): Promise<StagedFile[]> {
   const rawH = await call(['js', 'Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0, window.innerHeight || ' + vpH + ')', ...tabArgs]).catch(() => String(vpH));
   const pageH = Math.max(vpH, Math.min(32_000, parseInt(rawH, 10) || vpH));
   const count = Math.min(maxSlices, Math.max(1, Math.ceil(pageH / vpH)));
-  const files: string[] = [];
+  const staged: StagedFile[] = [];
   for (let i = 0; i < count; i++) {
-    await call(['js', 'window.scrollTo(0, ' + (i * vpH) + '); "ok"', ...tabArgs]);
-    const tmpPng = path.join(work, prefix + '-' + (i + 1) + '.png');
+    await call(['js', 'window.scrollTo({ top: ' + (i * vpH) + ', left: 0, behavior: "instant" }); "ok"', ...tabArgs]);
+    await verifyOrigin();
+    const name = prefix + '-' + (i + 1) + '.png';
+    const tmpPng = path.join(work, name);
     await call(['screenshot', tmpPng, '--viewport', ...tabArgs]);
-    if (fs.existsSync(tmpPng)) {
-      const dst = path.join(outDir, prefix + '-' + (i + 1) + '.png');
-      writePrivateFile(dst, fs.readFileSync(tmpPng));
-      files.push(dst);
-    }
+    await verifyOrigin();
+    if (fs.existsSync(tmpPng)) staged.push({ name, srcPath: tmpPng });
   }
-  await call(['js', 'window.scrollTo(0, 0); "ok"', ...tabArgs]).catch(() => {});
-  return files;
+  await call(['js', 'window.scrollTo({ top: 0, left: 0, behavior: "instant" }); "ok"', ...tabArgs]).catch(() => {});
+  return staged;
 }
 
 async function captureBrowseHovers(
   call: (args: string[]) => Promise<string>,
+  verifyOrigin: () => Promise<void>,
   boundedSleep: (ms: number) => Promise<void>,
   tabArgs: string[],
   work: string,
-  outDir: string,
   warnings: string[],
-): Promise<HoverCapture[]> {
+): Promise<{ hovers: HoverCapture[]; stagedHovers: StagedFile[] }> {
   const hovers: HoverCapture[] = [];
+  const stagedHovers: StagedFile[] = [];
+  const stageDir = path.join(work, 'staged-hovers');
+  ensureSafeOutputDir(stageDir, true);
   const selFile = path.join(work, 'select-hover.js');
   fs.writeFileSync(selFile, buildSelectHoverTargetsScript(), 'utf8');
   let targets: HoverTargetMeta[] = [];
@@ -466,31 +469,41 @@ async function captureBrowseHovers(
     const t = targets[i];
     const ord = i + 1;
     try {
+      await verifyOrigin();
       await call(['hover', 'body', ...tabArgs]).catch(() => {});
       await boundedSleep(150);
       const restStyles = sanitizeHoverStyles(JSON.parse(await call(['js', buildReadHoverStateScript(t.index), ...tabArgs])));
-      const restVp = path.join(work, 'hover-' + ord + '-rest.png');
+      const restVp = path.join(work, 'hover-' + ord + '-rest-vp.png');
       await call(['screenshot', restVp, '--viewport', ...tabArgs]);
-      const restPath = fs.existsSync(restVp) ? await cropViewportHover(fs.readFileSync(restVp), path.join(outDir, 'hover-' + ord + '-rest.png'), t.rect) : null;
+      const restName = 'hover-' + ord + '-rest.png';
+      const restStage = fs.existsSync(restVp) ? await cropViewportHover(fs.readFileSync(restVp), path.join(stageDir, restName), t.rect) : null;
+      if (restStage) stagedHovers.push({ name: restName, srcPath: restStage });
 
       await call(['hover', '[data-gstack-measure-hover="' + t.index + '"]', ...tabArgs]);
       await boundedSleep(350);
+      await verifyOrigin();
       const hoverStyles = sanitizeHoverStyles(JSON.parse(await call(['js', buildReadHoverStateScript(t.index), ...tabArgs])));
-      const hoverVp = path.join(work, 'hover-' + ord + '-hover.png');
+      const hoverVp = path.join(work, 'hover-' + ord + '-hover-vp.png');
       await call(['screenshot', hoverVp, '--viewport', ...tabArgs]);
-      const hoverPath = fs.existsSync(hoverVp) ? await cropViewportHover(fs.readFileSync(hoverVp), path.join(outDir, 'hover-' + ord + '-hover.png'), t.rect) : null;
+      const hoverName = 'hover-' + ord + '-hover.png';
+      const hoverStage = fs.existsSync(hoverVp) ? await cropViewportHover(fs.readFileSync(hoverVp), path.join(stageDir, hoverName), t.rect) : null;
+      if (hoverStage) stagedHovers.push({ name: hoverName, srcPath: hoverStage });
 
       hovers.push({
         index: ord, tag: t.tag, label: t.label, transition: t.transition,
-        restPath, hoverPath, restStyles, hoverStyles,
+        restPath: restStage ? restName : null,
+        hoverPath: hoverStage ? hoverName : null,
+        restStyles, hoverStyles,
         changes: diffHoverStyles(restStyles, hoverStyles),
       });
     } catch (err) {
+      if ((err as Error).message.includes('Redirected across origins')) throw err;
       warnings.push('hover target #' + ord + ' ("' + sanitizePageText(t.label, 30) + '") skipped: ' + (err as Error).message);
     }
   }
+  await call(['hover', 'body', ...tabArgs]).catch(() => {});
   await call(['js', buildCleanupHoverTagsScript(), ...tabArgs]).catch(() => {});
-  return hovers;
+  return { hovers, stagedHovers };
 }
 
 export async function measureSiteWithBrowse(
@@ -504,7 +517,7 @@ export async function measureSiteWithBrowse(
   const desktopSlices: string[] = [];
   const phoneSlices: string[] = [];
   let hovers: HoverCapture[] = [];
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = validateTimeoutMs(opts.timeoutMs);
   const deadline = Date.now() + timeoutMs;
   const browseEnv = { ...(opts.env ?? process.env), BROWSE_SESSION: '' };
   const execBrowse = deps.runBrowse ?? ((b, args, ms, env) => runProcess(b, args, ms, env));
@@ -544,38 +557,80 @@ export async function measureSiteWithBrowse(
     if (typeof tabId !== 'number') throw new Error('browse newtab --json returned no tabId');
     const T = ['--tab-id', String(tabId)];
 
-    await call(['viewport', DESKTOP_W + 'x' + DESKTOP_H, ...T]);
-    await call(['goto', url, ...T]);
-    await verifyOrigin(T);
-    await call(['js', 'document.fonts ? document.fonts.ready.then(() => "ok") : "ok"', ...T]).catch(() => {});
-    await boundedSleep(Math.min(opts.settleMs ?? 500, 3000));
-
-    if (opts.dismissConsent !== false) {
-      const consentFile = path.join(work, 'consent.js');
+    const checkOrigin = () => verifyOrigin(T);
+    const settleMs = clampSettleMs(opts.settleMs, 500);
+    const applyConsent = async (): Promise<string> => {
+      if (opts.dismissConsent === false) return '';
+      const consentFile = path.join(work!, 'consent.js');
       fs.writeFileSync(consentFile, buildConsentDismissScript(), 'utf8');
       const hit = sanitizePageText(await call(['eval', consentFile, ...T]).catch(() => ''), 80);
-      if (hit) { consentAction = hit; await boundedSleep(150); }
+      if (hit) await boundedSleep(150);
+      return hit;
+    };
+
+    await call(['viewport', DESKTOP_W + 'x' + DESKTOP_H, ...T]);
+    await call(['goto', url, ...T]);
+    await checkOrigin();
+    await call(['js', 'document.fonts ? document.fonts.ready.then(() => "ok") : "ok"', ...T]).catch(() => {});
+    await boundedSleep(settleMs);
+    await checkOrigin();
+    const consentHit = await applyConsent();
+    if (consentHit) consentAction = consentHit;
+    await checkOrigin();
+
+    const stagedDesktop = await captureBrowseSlices(call, checkOrigin, T, work, 'desktop', DESKTOP_H, MAX_DESKTOP_SLICES);
+    if (stagedDesktop.length === 0) throw new Error('browse capture produced no desktop screenshot.');
+    let stagedHovers: StagedFile[] = [];
+    if (opts.hover !== false) {
+      const hRes = await captureBrowseHovers(call, checkOrigin, boundedSleep, T, work, warnings);
+      hovers = hRes.hovers;
+      stagedHovers = hRes.stagedHovers;
     }
 
-    ensureSafeOutputDir(outDir, true);
-    desktopSlices.push(...(await captureBrowseSlices(call, T, work, outDir, 'desktop', DESKTOP_H, MAX_DESKTOP_SLICES)));
-    if (opts.hover !== false) hovers = await captureBrowseHovers(call, boundedSleep, T, work, outDir, warnings);
-
+    await checkOrigin();
     const digestScriptFile = path.join(work, 'digest.js');
     const digestOutFile = path.join(work, 'digest-raw.json');
     fs.writeFileSync(digestScriptFile, buildDigestBrowserScript(), 'utf8');
     await call(['eval', digestScriptFile, '--out', digestOutFile, '--raw', ...T]);
+    await checkOrigin();
     if (!fs.existsSync(digestOutFile)) throw new Error('browse digest evaluation produced no output');
     const digest = sanitizeSiteDigest(JSON.parse(fs.readFileSync(digestOutFile, 'utf8')) as unknown);
+    if (!isAuthorizedOrigin(url, digest.url)) {
+      throw new Error('Redirected across origins: ' + redactUrlForArtifact(url) + ' -> ' + redactUrlForArtifact(digest.url));
+    }
 
+    let stagedPhone: StagedFile[] = [];
     if (opts.mobile !== false) {
       await call(['viewport', MOBILE_W + 'x' + MOBILE_H, ...T]);
       await call(['goto', url, ...T]);
-      await verifyOrigin(T);
-      await boundedSleep(Math.min(opts.settleMs ?? 500, 1500));
-      phoneSlices.push(...(await captureBrowseSlices(call, T, work, outDir, 'phone', MOBILE_H, MAX_MOBILE_SLICES)));
+      await checkOrigin();
+      await boundedSleep(Math.min(settleMs, 1500));
+      await checkOrigin();
+      await applyConsent();
+      await checkOrigin();
+      stagedPhone = await captureBrowseSlices(call, checkOrigin, T, work, 'phone', MOBILE_H, MAX_MOBILE_SLICES);
+      if (stagedPhone.length === 0) throw new Error('browse capture produced no phone screenshot.');
     }
 
+    ensureSafeOutputDir(outDir, true);
+    for (const sf of stagedDesktop) {
+      const dst = path.join(outDir, sf.name);
+      writePrivateFile(dst, fs.readFileSync(sf.srcPath));
+      desktopSlices.push(dst);
+    }
+    for (const sf of stagedPhone) {
+      const dst = path.join(outDir, sf.name);
+      writePrivateFile(dst, fs.readFileSync(sf.srcPath));
+      phoneSlices.push(dst);
+    }
+    for (const sf of stagedHovers) {
+      writePrivateFile(path.join(outDir, sf.name), fs.readFileSync(sf.srcPath));
+    }
+    hovers = hovers.map((h) => ({
+      ...h,
+      restPath: h.restPath ? path.join(outDir, h.restPath) : null,
+      hoverPath: h.hoverPath ? path.join(outDir, h.hoverPath) : null,
+    }));
     const { digestJsonPath, digestMdPath, markdown } = finalizeDigestOutputs(outDir, digest, hovers);
     return {
       ok: true, engine: 'browse', outDir, digest, digestJsonPath, digestMdPath, markdown,
@@ -604,9 +659,10 @@ export async function measureSite(
 ): Promise<MeasureSiteResult> {
   const url = validateSiteUrl(rawUrl);
   const outDir = validateOutputDir(rawOutDir);
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = validateTimeoutMs(opts.timeoutMs);
   const deadline = Date.now() + timeoutMs;
-  const choice = selectMeasureEngine(deps, opts.env ?? process.env);
+  const pref = opts.engine ?? 'auto';
+  const choice = selectMeasureEngine(deps, opts.env ?? process.env, { engine: pref, browseBin: opts.browseBin });
   if (!choice.engine) {
     return {
       ok: false, outDir, desktopSlices: [], phoneSlices: [], hovers: [], warnings: [],
@@ -615,12 +671,17 @@ export async function measureSite(
   }
   if (choice.engine === 'aside') {
     const res = await measureSiteWithAside(url, outDir, { ...opts, timeoutMs }, deps);
-    if (!res.ok && /^aside repl failed: (?!timed out)|_sendToTarget|openTab is not defined/.test(res.error ?? '')) {
-      const fallbackBin = (deps.resolveBrowseBin ?? (() => resolveBrowseBin(opts.env ?? process.env)))();
+    const errText = res.error ?? '';
+    const isOriginRedirect = errText.includes('Redirected across origins');
+    const isAsideUnavailable = /^aside repl failed: (?!timed out)|_sendToTarget|openTab is not defined/.test(errText);
+    if (!res.ok && pref === 'auto' && !isOriginRedirect && isAsideUnavailable) {
+      const fallbackBin = opts.browseBin
+        ? resolveExplicitBrowseBin(opts.browseBin, Boolean(deps.runBrowse))
+        : (deps.resolveBrowseBin ?? (() => resolveBrowseBin(opts.env ?? process.env)))();
       const remaining = deadline - Date.now();
       if (fallbackBin && remaining > 0) {
         const fb = await measureSiteWithBrowse(url, outDir, fallbackBin, { ...opts, timeoutMs: remaining }, deps);
-        fb.warnings.unshift('Aside unavailable (' + res.error + '); fell back to gstack browse');
+        fb.warnings.unshift('Aside unavailable (' + errText + '); fell back to gstack browse');
         return fb;
       }
     }

@@ -146,10 +146,11 @@ console.log("GSTACK_STEP_OK");
 
 ## Phase 2: Design System Extraction
 
-Extract the rendered design system (not what a DESIGN.md says, what the browser actually paints) with \`gstack-design-measure.ts\`. It drives Aside when running and falls back to \`$B\`:
+Extract the rendered design system (not what a DESIGN.md says, what the browser actually paints) with \`gstack-design-measure.ts\`. Always bind it to the browser engine selected above (\`--engine aside\` when using Aside, or \`--engine browse --browse-bin "$B"\` when the user chose headless Chromium so Aside is never opened):
 
 \`\`\`bash
-bun --no-env-file --config=/dev/null run ${toShellPath(ctx.paths.binDir)}/gstack-design-measure.ts site "<url>" "$REPORT_DIR/measure/$RUN_ID"
+bun --no-env-file --config=/dev/null run ${toShellPath(ctx.paths.binDir)}/gstack-design-measure.ts site "<url>" "$REPORT_DIR/measure/$RUN_ID" --engine aside
+# Or when running headless ($B): pass --engine browse --browse-bin "$B"
 \`\`\`
 
 Writes \`digest.md\`, \`digest.json\`, desktop/phone slices, and rest-vs-hover pairs: character-weighted typography and ink, area-weighted fills, headings, \`<44px\` touch targets, used vs unused \`@keyframes\`, \`:root\` variables, and a \`>=15%\` canvas/video/iframe blind-spot warning (inspect blind spots with \`crop\` and \`pick\`).

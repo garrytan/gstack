@@ -428,10 +428,11 @@ Then Read the `SAVED=` file.
 
 If Aside is not `READY` but `$B` resolved, run `$B goto <url>`, `$B snapshot -i`, `$B screenshot <path>`; confirm URLs with AskUserQuestion first.
 
-For quantitative type, color, hover, and spacing measurements on any confirmed URL (uses Aside first, `$B` fallback; or `image <file> <out>` for a reference screenshot):
+For quantitative type, color, hover, and spacing measurements on any confirmed URL, bind the driver chosen above (`--engine aside` when Aside is `READY` and confirmed, or `--engine browse --browse-bin "$B"` when running headless; or `image <file> <out>` for a reference screenshot):
 
 ```bash
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site "https://example-site.com" "$(mktemp -d "${TMPDIR:-/tmp}/design-measure-XXXXXX")"
+bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site "https://example-site.com" "$(mktemp -d "${TMPDIR:-/tmp}/design-measure-XXXXXX")" --engine aside
+# Or when running headless ($B): pass --engine browse --browse-bin "$B"
 ```
 
 Assess fonts, palette, layout, density and aesthetic from site screenshots, snapshots, and measured digests.
