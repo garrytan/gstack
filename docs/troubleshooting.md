@@ -38,6 +38,42 @@ Claude Code, the largest session journal and recent
 no paid call: the Codex rows report the cached model check and its age, and
 `--live` runs that check once. Paste its output into bug reports.
 
+<a id="doctor-scan-repo"></a>
+### Scan an untrusted repository before opening it (`gstack-doctor --scan-repo`)
+
+Run `~/.claude/skills/gstack/bin/gstack-doctor --scan-repo [path] [--json]`
+before opening or running Git, an IDE, a Dev Container, or an agent inside an
+untrusted repository (omitting `path` scans the current directory). The scan is
+strictly static and read-only: it never runs `git`, shells, or files from the
+target repository, refuses symlinks that point outside the repository root, and
+fails closed if a config file is unreadable, oversized, or malformed.
+
+It checks five threat classes:
+
+- **Git config, hooks, and attributes** — `.git/config`, `.gitmodules`,
+  `.gitconfig`, `.git/hooks/*` (non-`.sample` files), `.gitattributes`, and
+  `.git` worktree/submodule `gitdir:` pointers for execution hooks, shell
+  aliases, credential helpers, custom filter/diff drivers, or out-of-root
+  redirects.
+- **IDE auto-run and executable overrides** — `.vscode/tasks.json` (JSONC and
+  Unicode-escape aware) for `runOptions.runOn: folderOpen` or custom shell
+  overrides, plus `.vscode/settings.json` and `*.code-workspace` for
+  workspace executable and terminal environment overrides.
+- **Dev Containers** — `.devcontainer.json` and `.devcontainer/**/devcontainer.json`
+  for host-side `initializeCommand`, `privileged` flags, unconfined
+  capabilities, and sensitive host mounts (`docker.sock`, `~/.ssh`, `~/.aws`,
+  `~/.gnupg`, `~/.kube`, bare `$HOME`, `/etc`, or `/`).
+- **Repo-local agent and MCP configs** — `.mcp.json`, `.cursor/mcp.json`,
+  `.vscode/mcp.json`, `.claude/settings*.json`, `.codex/config.toml`, and
+  `.codex/hooks.json` for local commands, lifecycle hooks, environment
+  overrides, or disabled sandboxes.
+- **Invisible Unicode and bidirectional spoofing** — Unicode Tags
+  (`U+E0000..U+E007F`), bidirectional overrides/isolates/marks (Trojan Source),
+  and zero-width or variation-selector smuggling clusters in agent instructions.
+
+Exit codes: `0` clean, `1` findings or fail-closed warnings, `2` usage error.
+Pass `--json` for machine-readable output (`{ ok, root, scanned_files, findings, warnings }`).
+
 ---
 
 ## Quick answers
