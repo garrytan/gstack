@@ -1928,4 +1928,145 @@ describe('Step-11 regressions', () => {
     expect(movedGap.status).toBe(1);
     expect(movedGap.json().error?.code).toBe('PORT_GAP_REGRESSION');
   });
+
+  test('Pass-2 regressions: parity envelope stdout/stderr, audit collection/all-skipped, verify root-level path, and gap NUL identity', () => {
+    // 1. Parity envelope (status.json) without stdout fails as PORT_PARITY_HARNESS_FAILED (never silent match)
+    const { repo: rPar, state: sPar, tools: tPar } = newRepo();
+    fs.writeFileSync(
+      path.join(tPar, 'no-stdout.mjs'),
+      [
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        'const [arm, id, dir] = process.argv.slice(2);',
+        "fs.writeFileSync(path.join(dir, 'product.log'), arm === 'reference' ? 'reference output\\n' : 'totally different port output\\n');",
+        "if (id === 'missing-stderr') fs.writeFileSync(path.join(dir, 'stdout'), 'same\\n');",
+        "fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ harness: 'ok', exit_code: 0 }));",
+      ].join('\n') + '\n',
+    );
+    write(rPar, 'parity-cases.json', JSON.stringify({ schema_version: 1, cases: [{ id: 'missing-stdout' }] }));
+    writeConfig(rPar, {
+      arms: { reference_arm: 'reference', port_arms: ['port'] },
+      parity: {
+        arm_cmd: { argv: [BUN, path.join(tPar, 'no-stdout.mjs'), '{arm}', '{case}', '{artifact_dir}'] },
+        cases_file: 'parity-cases.json',
+      },
+    });
+    commitAll(rPar, 'base');
+    const noStdoutRes = runPort(rPar, sPar, PARITY_ARGS);
+    expect(noStdoutRes.status).toBe(3);
+    expect(noStdoutRes.json().error?.code).toBe('PORT_PARITY_HARNESS_FAILED');
+    expect(noStdoutRes.json().error?.detail).toContain('without stdout artifact');
+
+    write(rPar, 'parity-cases.json', JSON.stringify({ schema_version: 1, cases: [{ id: 'missing-stderr', compare_stderr: true }] }));
+    commitAll(rPar, 'require stderr');
+    const noStderrRes = runPort(rPar, sPar, PARITY_ARGS);
+    expect(noStderrRes.status).toBe(3);
+    expect(noStderrRes.json().error?.code).toBe('PORT_PARITY_HARNESS_FAILED');
+    expect(noStderrRes.json().error?.detail).toContain('without stderr artifact');
+
+    // 2 & 3. Audit: pytest collection-time AssertionError with other items collected -> unbuildable (not caught);
+    // all-skipped mutant run (exit 0) -> unbuildable (not survived)
+    for (const mode of ['collect-assert', 'all-skipped'] as const) {
+      const { repo: rAud, state: sAud, tools: tAud } = newRepo();
+      write(rAud, 'src/mod.ts', 'export const calc = (n: number) => n + 1;\n');
+      write(rAud, 'test/mod.parity.test.ts', 'export const ok = true;\n');
+      fs.writeFileSync(
+        path.join(tAud, 'mut-runner.mjs'),
+        [
+          "import fs from 'node:fs';",
+          "const body = fs.readFileSync('src/mod.ts', 'utf8');",
+          "if (body.includes('n + 1')) {",
+          "  console.log('test/mod.parity.test.ts\\n=== 2 passed in 0.01s ===');",
+          '  process.exit(0);',
+          '}',
+          "if (process.argv[2] === 'collect-assert') {",
+          "  console.log('collected 2 items / 1 error\\nERROR collecting test/mod.parity.test.ts\\nAssertionError: import guard failed\\n=== 1 error in 0.01s ===');",
+          '  process.exit(2);',
+          '}',
+          "console.log('test/mod.parity.test.ts\\n=== 1 skipped in 0.01s ===');",
+          'process.exit(0);',
+        ].join('\n') + '\n',
+      );
+      write(rAud, '.gstack/mutants.json', JSON.stringify({ mutants: [{ id: 'm1', file: 'src/mod.ts', find: 'n + 1', replace: 'n + 2' }] }));
+      writeConfig(rAud, {
+        arms: { reference_arm: 'reference', port_arms: ['port'] },
+        paths: { port_paths: ['src/**'] },
+        ci_parity: { globs: ['test/**/*.parity.test.ts'] },
+        audit: { mutants_file: '.gstack/mutants.json' },
+        commands: {
+          parity_test_cmd: { argv: [BUN, path.join(tAud, 'mut-runner.mjs'), mode, '{files}'] },
+        },
+      });
+      commitAll(rAud, 'base');
+      const audRes = runPort(rAud, sAud, ['audit', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+      expect(audRes.status).toBe(4);
+      expect(audRes.json().result!.unbuildable).toBe(1);
+      expect(audRes.json().result!.caught).toBe(0);
+      expect(audRes.json().result!.survived).toBe(0);
+    }
+
+    // 4. verify_scope: port_paths does not ignore unchanged root-level source file when an out-of-scope file also errors
+    const { repo: rVer, state: sVer, tools: tVer } = newRepo();
+    write(rVer, 'index.ts', 'export const rootBroken = 1;\n');
+    write(rVer, 'tests/helper.ts', 'export const h = 1;\n');
+    write(rVer, 'src/a.ts', 'export const a = 1;\n');
+    fs.writeFileSync(
+      path.join(tVer, 'verify-root.mjs'),
+      [
+        "import fs from 'node:fs';",
+        "if (fs.existsSync('src/a.ts') && fs.readFileSync('src/a.ts', 'utf8').includes('a = 2')) {",
+        "  console.error('index.ts(1,14): error TS2322: bad root type');",
+        "  console.error('tests/helper.ts(1,14): error TS2322: out of scope');",
+        '  process.exit(1);',
+        '}',
+        'process.exit(0);',
+      ].join('\n') + '\n',
+    );
+    writeConfig(rVer, {
+      trunk_branch: 'trunk',
+      paths: { port_paths: ['index.ts', 'src/**'] },
+      commands: {
+        verify_cmd: { argv: [BUN, path.join(tVer, 'verify-root.mjs')] },
+        verify_scope: 'port_paths',
+      },
+    });
+    commitAll(rVer, 'base');
+    git(rVer, ['checkout', '-b', 'trunk']);
+    write(rVer, 'src/a.ts', 'export const a = 2;\n');
+    commitAll(rVer, 'trunk change');
+    git(rVer, ['checkout', 'main']);
+    const verRes = runPort(rVer, sVer, VERIFY_ARGS);
+    expect(verRes.status).toBe(1);
+    expect(verRes.json().result!.plan_status).toBe('partial');
+
+    // 5. Gaps identity() does not collide on embedded NUL in JSONL fields
+    const { repo: rNul, state: sNul, tools: tNul } = newRepo();
+    fs.writeFileSync(
+      path.join(tNul, 'nul-scan.mjs'),
+      [
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        'const target = process.argv[2];',
+        "const mode = fs.readFileSync(path.join(target, 'src/mode.txt'), 'utf8').trim();",
+        "if (mode === 'base') {",
+        "  console.log(JSON.stringify({ path: 'src/a.ts', symbol: 'fn\\u0000x', member: '', callee: 'c', count: 1 }));",
+        '} else {',
+        "  console.log(JSON.stringify({ path: 'src/a.ts', symbol: 'fn', member: 'x', callee: 'c', count: 1 }));",
+        '}',
+      ].join('\n') + '\n',
+    );
+    write(rNul, 'src/mode.txt', 'base\n');
+    writeConfig(rNul, {
+      commands: { gap_cmd: { argv: [BUN, path.join(tNul, 'nul-scan.mjs'), '{target}'] } },
+      gaps: { baseline_file: '.gstack/gaps.tsv' },
+    });
+    commitAll(rNul, 'base');
+    expect(runPort(rNul, sNul, ['gaps', '--trust', 'worktree', '--init-baseline', '--allow-repo-commands', '--json']).status).toBe(0);
+    commitAll(rNul, 'commit baseline');
+    write(rNul, 'src/mode.txt', 'head\n');
+    commitAll(rNul, 'head');
+    const nulGap = runPort(rNul, sNul, ['gaps', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+    expect(nulGap.status).toBe(1);
+    expect(nulGap.json().error?.code).toBe('PORT_GAP_REGRESSION');
+  });
 });

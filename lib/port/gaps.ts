@@ -77,7 +77,7 @@ function canon(row: GapRow): GapRow {
 }
 
 function identity(row: Pick<GapRow, 'path' | 'symbol' | 'member' | 'callee' | 'site_id'>): string {
-  return [row.path, row.symbol, row.member, row.callee, row.site_id ?? ''].join('\0');
+  return JSON.stringify([row.path, row.symbol, row.member, row.callee, row.site_id ?? '']);
 }
 
 const GAP_TARGET_BINDING_RE = /\{(?:target|head|trunk)\}/;

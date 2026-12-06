@@ -132,6 +132,17 @@ export function pathLineInfo(post: PlanPostContext, lineMode: PlanResult['line_c
   return info;
 }
 
+function isExistingWorktreeFile(worktreeDir: string, rel: string): boolean {
+  if (!rel || path.isAbsolute(rel) || rel.startsWith('node_modules/') || rel.includes('/node_modules/') || rel.split('/').includes('..')) {
+    return false;
+  }
+  try {
+    return fs.statSync(path.join(worktreeDir, rel)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** Finds repository paths named in tool output (`src/a.ts(3,1)`, `--> src/a.rs:3:1`, absolute stack frames). */
 export function parseDiagnosticPaths(output: string, worktreeDir: string, known: ReadonlySet<string>): Map<string, string[]> {
   const found = new Map<string, string[]>();
@@ -140,7 +151,7 @@ export function parseDiagnosticPaths(output: string, worktreeDir: string, known:
     const line = rawLine.length > 2000 ? rawLine.slice(0, 2000) : rawLine;
     for (const m of line.matchAll(PATH_RE)) {
       const candidate = m[0].replace(/^\.\//, '');
-      if (!known.has(candidate) && !(candidate.includes('/') && fs.existsSync(path.join(worktreeDir, candidate)))) continue;
+      if (!known.has(candidate) && !isExistingWorktreeFile(worktreeDir, candidate)) continue;
       const lines = found.get(candidate) ?? [];
       if (lines.length < 20) lines.push(line);
       found.set(candidate, lines);
@@ -271,7 +282,7 @@ function compilerErrorPaths(output: string, worktreeDir: string, known: Readonly
     if (!m) continue;
     const clean = m[1]!.replace(/^\.\//, '');
     if (clean.startsWith('node_modules/') || clean.includes('/node_modules/') || clean.split('/').includes('..')) continue;
-    if (!known.has(clean) && !(clean.includes('/') && fs.existsSync(path.join(worktreeDir, clean)))) continue;
+    if (!known.has(clean) && !isExistingWorktreeFile(worktreeDir, clean)) continue;
     out.add(clean);
   }
   return out;

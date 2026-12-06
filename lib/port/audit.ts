@@ -320,7 +320,8 @@ function classifyMutantParityResult(
     const hasFailureEvidence = summary.structured
       ? summary.executedCases > 0 && summary.failedCases > 0
       : !zeroTestsCollected &&
-        ((summary.executedCases > 0 && summary.failedCases > 0 && !pytestCollectionOnlyError) ||
+        !pytestCollectionOnlyError &&
+        ((summary.executedCases > 0 && summary.failedCases > 0) ||
           (!isCompileFailureOutput(combined) && !runnerInfraError && explicitFailureLine));
     if (!hasFailureEvidence) {
       return {
@@ -343,14 +344,22 @@ function classifyMutantParityResult(
       detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400),
     };
   }
-  if (summary.executedCases === 0) {
+  if (
+    summary.executedCases === 0 ||
+    summary.passedCases === 0 ||
+    summary.passedCases !== summary.executedCases ||
+    summary.failedCases > 0 ||
+    summary.skippedCases > 0
+  ) {
     return {
       id: mutant.id,
       file: safeFile,
       status: 'unbuildable',
       duration_ms: Date.now() - startedAt,
       exit_code: 0,
-      detail: clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400) || 'parity exited 0 with 0 executed test cases',
+      detail:
+        clipRedactedTail(pRes.stderrRedacted || pRes.stdoutRedacted, 400) ||
+        'parity exited 0 without full passing test coverage',
     };
   }
   return { id: mutant.id, file: safeFile, status: 'survived', duration_ms: Date.now() - startedAt, exit_code: 0 };

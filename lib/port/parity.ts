@@ -255,9 +255,18 @@ async function captureArm(ctx: {
       } else if (res.exitCode !== 0) {
         capture.harnessError = 'the harness exited ' + res.exitCode + ' after writing status.json';
       } else {
-        capture.exitCode = env.exit_code as number;
-        capture.stdout = readArtifact(artifactDir, 'stdout', ctx.maxOutputBytes) ?? res.stdoutRaw;
-        capture.stderr = readArtifact(artifactDir, 'stderr', ctx.maxOutputBytes) ?? res.stderrRaw;
+        const stdoutArtifact = readArtifact(artifactDir, 'stdout', ctx.maxOutputBytes);
+        const stderrArtifact = readArtifact(artifactDir, 'stderr', ctx.maxOutputBytes);
+        const needStderr = ctx.parityCase.compare_stderr || Boolean(ctx.loaded.config.parity?.refusal_pattern);
+        if (stdoutArtifact === null) {
+          capture.harnessError = 'status.json present without stdout artifact';
+        } else if (needStderr && stderrArtifact === null) {
+          capture.harnessError = 'status.json present without stderr artifact';
+        } else {
+          capture.exitCode = env.exit_code as number;
+          capture.stdout = stdoutArtifact;
+          capture.stderr = stderrArtifact ?? Buffer.alloc(0);
+        }
       }
     } else if (res.signalCode) {
       capture.harnessError = 'killed by ' + res.signalCode;

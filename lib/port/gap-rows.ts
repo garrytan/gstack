@@ -1,7 +1,7 @@
 import { PortError, type GapDiff, type GapRow } from './types';
 
 export function gapRowKey(row: Pick<GapRow, 'path' | 'symbol' | 'member' | 'callee' | 'site_id'> & { status?: GapRow['status'] }): string {
-  return [row.path, row.symbol, row.member, row.callee, row.site_id ?? '', row.status ?? 'refused'].join('\0');
+  return JSON.stringify([row.path, row.symbol, row.member, row.callee, row.site_id ?? '', row.status ?? 'refused']);
 }
 
 function normalizeStatus(raw: string | undefined): GapRow['status'] {
