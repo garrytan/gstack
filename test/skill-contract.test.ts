@@ -1497,6 +1497,18 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(echoedSelectSpoof.missing).toContain('edge-case-audit');
 
+    // Manual-mode select (--diff-lines / --paths without --diff-base) cannot qualify inline without independent shell markers
+    const manualSelectUnbacked = checkRealReview([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-lines 10 --paths src/utils/slug.ts' }),
+      result('b1', selectOut()),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe preflight' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(manualSelectUnbacked.missing).toContain('edge-case-audit');
+
     const invalidatedByUnavailable = checkRealReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
@@ -1565,6 +1577,14 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       ['gstack-codex-probe show-sandbox; [ "${CODEX_THREAD_ID:-1}" != "" ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
       ['gstack-codex-probe show-sandbox; [ -n "${CODEX_THREAD_ID:-1}" ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
       ['gstack-codex-probe show-sandbox; [ -n "${GSTACK_NO_VOICE:-1}" ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
+      ['gstack-codex-probe show-sandbox; [ -n "$GSTACK_NO_VOICE" ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
+      ['gstack-codex-probe show-sandbox; [ "$GSTACK_NO_VOICE" != "" ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
+      ['gstack-codex-probe show-sandbox; [ "$GSTACK_NO_VOICE" = "yes" ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
+      ['gstack-codex-probe show-sandbox; [ "$GSTACK_NO_VOICE" != "1" ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
+      ['! gstack-codex-probe check-auth; if [ $? -ne 0 ]; then echo "CODEX_MODE: not_authed"; fi', 'CODEX_MODE: not_authed'],
+      ['gstack-codex-probe show-sandbox; _CFG=$(gstack-config get --stored codex_reviews 2>/dev/null); case "$_CFG" in enabled) ;; *) echo "CODEX_MODE: disabled" ;; esac', 'CODEX_MODE: disabled'],
+      ['gstack-codex-probe show-sandbox; cat <<\x27EOF\x27 >/dev/null\nif ! gstack-codex-probe check-auth; then\nEOF\necho "CODEX_MODE: not_authed"', 'CODEX_MODE: not_authed'],
+      ['gstack-codex-probe show-sandbox; cat <<EOF\nCODEX_MODE: not_authed\nEOF', 'CODEX_MODE: not_authed'],
       ['gstack-codex-probe show-sandbox; [ "${GSTACK_ACTIVE_HOST:-codex}" = codex ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
     ];
     for (const [cmd, out] of semanticForgeries) {
@@ -1582,6 +1602,10 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       ['P=~/.claude/skills/gstack/bin/gstack-codex-probe; "$P" check-auth >/dev/null 2>&1; case $? in 0) echo "CODEX_MODE: ready" ;; *) echo "CODEX_MODE: not_authed" ;; esac', 'CODEX_MODE: not_authed'],
       ['P=~/.claude/skills/gstack/bin/gstack-codex-probe; "$P" check-auth >/dev/null 2>&1; rc=$?; case "${rc}" in 1) echo "CODEX_MODE: not_authed" ;; esac', 'CODEX_MODE: not_authed'],
       ['_CODEX_PROBE=~/.claude/skills/gstack/bin/gstack-codex-probe; _CFG=$(gstack-config get --stored codex_reviews 2>/dev/null); case "$_CFG" in disabled|unreadable) echo "CODEX_MODE: disabled" ;; esac', 'CODEX_MODE: disabled'],
+      ['_CODEX_PROBE=~/.claude/skills/gstack/bin/gstack-codex-probe; _CFG=$(gstack-config get --stored codex_reviews 2>/dev/null); case "$_CFG" in enabled|unset) ;; *) echo "CODEX_MODE: disabled" ;; esac', 'CODEX_MODE: disabled'],
+      ['_CODEX_PROBE=~/.claude/skills/gstack/bin/gstack-codex-probe; _CFG=$(gstack-config get codex_reviews 2>/dev/null); case "$_CFG" in enabled|"") ;; *) echo "CODEX_MODE: disabled" ;; esac', 'CODEX_MODE: disabled'],
+      ['_CODEX_PROBE=~/.claude/skills/gstack/bin/gstack-codex-probe; [ "${GSTACK_NO_VOICE:-}" = "1" ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
+      ['_CODEX_PROBE=~/.claude/skills/gstack/bin/gstack-codex-probe; [ "${GSTACK_NO_VOICE:-}" = "true" ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
     ];
     for (const [cmd, out] of validSemantic) {
       expect(runWithProbe(cmd, out).missing, cmd).not.toContain('outside-voice');
@@ -1937,6 +1961,171 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       result('b4', ''),
     ], 'build-check');
     expect(nonReview.missing).toContain('debug-report');
+
+    // Middle of && chain followed by ; echo ok is not guaranteed to run on exit 0
+    for (const cmd of [
+      `false && ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} && echo skipped; echo ok`,
+      `set -e; ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} && echo x; echo ok`,
+      `set -e; set +e; ~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}; echo ok`,
+      `cat <<'EOF' >/dev/null\n~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}\nEOF`,
+    ]) {
+      const notGuaranteed = checkRealReview([
+        ...baseInline,
+        tool('b4', 'Bash', { command: cmd }),
+        result('b4', 'ok'),
+        say('Done.'),
+      ]);
+      expect(notGuaranteed.missing, cmd).toContain('review-report');
+    }
+
+    // Canonical 3-line Step 3 block (--start review followed by git diff without set -e) activates start tracking
+    const canonicalStartWithoutFinish = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', {
+        command: 'DIFF_BASE=$(git merge-base origin/main HEAD)\n~/.claude/skills/gstack/bin/gstack-review-log --start review\ngit diff "$DIFF_BASE"',
+      }),
+      result('b3s', '4faf5f94-13c6-4aad-8252-392f6177bfd5\ndiff --git a/src/a.ts b/src/a.ts\n+const x = 1;'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(canonicalStartWithoutFinish.missing).toContain('review-report');
+
+    // Matching UUID from canonical 3-line start passes, while wrong/reused tokens and start-to-finish edits fail
+    const canonicalStartWithMatchingFinish = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', {
+        command: 'DIFF_BASE=$(git merge-base origin/main HEAD)\n~/.claude/skills/gstack/bin/gstack-review-log --start review\ngit diff "$DIFF_BASE"',
+      }),
+      result('b3s', '4faf5f94-13c6-4aad-8252-392f6177bfd5\ndiff --git a/src/a.ts b/src/a.ts\n+const x = 1;'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} --finish 4faf5f94-13c6-4aad-8252-392f6177bfd5` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(canonicalStartWithMatchingFinish.met).toBe(true);
+
+    const mismatchedFinishToken = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b3s', 'tok-12345'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} --finish tok-wrong` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(mismatchedFinishToken.missing).toContain('review-report');
+
+    const editBetweenStartAndFinish = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b3s', 'tok-12345'),
+      tool('e1', 'Edit', { file_path: 'src/utils/slug.ts' }),
+      result('e1', 'ok'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} --finish tok-12345` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(editBetweenStartAndFinish.missing).toContain('review-report');
+
+    // Subsequent --start review invalidates an earlier completed pass, and reusing the consumed token fails
+    const supersededBySecondStart = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b3s', 'tok-11111'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} --finish tok-11111` }),
+      result('b4', ''),
+      tool('b5s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b5s', 'tok-22222'),
+      say('Done.'),
+    ]);
+    expect(supersededBySecondStart.missing).toContain('review-report');
+
+    const reusedConsumedToken = checkRealReview([
+      ...baseInline,
+      tool('b3s', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log --start review' }),
+      result('b3s', 'tok-11111'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} --finish tok-11111` }),
+      result('b4', ''),
+      tool('b5s', 'Bash', { command: 'TOK=$(~/.claude/skills/gstack/bin/gstack-review-log --start review)' }),
+      result('b5s', ''),
+      tool('b6', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson} --finish tok-11111` }),
+      result('b6', ''),
+      say('Done.'),
+    ]);
+    expect(reusedConsumedToken.missing).toContain('review-report');
+
+    // Editing ~/.claude/skills/ or traversing out of ~/.gstack invalidates review-log (not exempt non-repo state)
+    for (const target of ['~/.claude/skills/gstack/review/SKILL.md', '~/.codex/skills/gstack/review/SKILL.md', '~/.gstack/../../src/app.ts']) {
+      const skillOrTraversalEdit = checkRealReview([
+        ...baseInline,
+        tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}` }),
+        result('b4', ''),
+        tool('e1', 'Edit', { file_path: target }),
+        result('e1', 'ok'),
+        say('Done.'),
+      ]);
+      expect(skillOrTraversalEdit.missing, target).toContain('review-report');
+    }
+
+    // Canonical if GATE_OUT=$(...gstack-gate-diff ...) wrapper, partial unread > 0, unrelated GATE_ERROR, and multi-hunk gate_id coverage
+    const canonicalGateWrapperClean = checkRealReview([
+      ...baseInline,
+      tool('gd', 'Bash', {
+        command: 'if GATE_OUT=$(~/.claude/skills/gstack/bin/gstack-gate-diff origin/main 2>&1); then printf "%s\n" "$GATE_OUT"; else GATE_EXIT=$?; echo "Gate integrity: UNAVAILABLE — exit $GATE_EXIT"; fi',
+      }),
+      result('gd', 'GATE_SUMMARY: listed=2 eligible=0 inspected=0 unread=0 tagged={} unmatched=0'),
+      tool('u1', 'Bash', { command: 'rg -n GATE_ERROR= docs/ || true' }),
+      result('u1', 'GATE_ERROR=no_base ref=main'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log ${reviewLogJson}` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(canonicalGateWrapperClean.met).toBe(true);
+
+    const canonicalGateWrapperPartial = checkRealReview([
+      ...baseInline,
+      tool('gd', 'Bash', {
+        command: 'if GATE_OUT=$(~/.claude/skills/gstack/bin/gstack-gate-diff origin/main 2>&1); then printf "%s\n" "$GATE_OUT"; fi',
+      }),
+      result('gd', 'GATE_SUMMARY: listed=40 eligible=30 inspected=20 unread=10 tagged={RH-1:20} unmatched=0'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"findings":[{"gate":"RH-1","gate_id":"g1","action":"kept"}],"completed":true,"converged":true}'` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(canonicalGateWrapperPartial.missing).toContain('review-report');
+
+    const incompleteGateDispositions = checkRealReview([
+      ...baseInline,
+      tool('gd', 'Bash', {
+        command: 'if GATE_OUT=$(~/.claude/skills/gstack/bin/gstack-gate-diff origin/main 2>&1); then printf "%s\n" "$GATE_OUT"; fi',
+      }),
+      result('gd', 'GATE_SUMMARY: listed=2 eligible=2 inspected=2 unread=0 tagged={RH-1:1,RH-2:1} unmatched=0\n[g1] RH-1 test/a.test.ts @@ -1,2 +1,1 @@\n[g2] RH-2 test/b.test.ts @@ -5,2 +5,1 @@'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"findings":[{"gate":"RH-1","gate_id":"g1","action":"kept"}],"completed":true,"converged":true}'` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(incompleteGateDispositions.missing).toContain('review-report');
+
+    const missingGateIdDisposition = checkRealReview([
+      ...baseInline,
+      tool('gd', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-gate-diff main' }),
+      result('gd', 'GATE_SUMMARY: listed=1 eligible=1 inspected=1 unread=0 tagged={RH-1:1} unmatched=0\n[g1] RH-1 test/a.test.ts @@ -1,2 +1,1 @@'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"findings":[{"gate":"RH-1","action":"kept"}],"completed":true,"converged":true}'` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(missingGateIdDisposition.missing).toContain('review-report');
+
+    const allGateIdsDispositioned = checkRealReview([
+      ...baseInline,
+      tool('gd', 'Bash', {
+        command: 'if GATE_OUT=$(~/.claude/skills/gstack/bin/gstack-gate-diff origin/main 2>&1); then printf "%s\n" "$GATE_OUT"; fi',
+      }),
+      result('gd', 'GATE_SUMMARY: listed=2 eligible=2 inspected=2 unread=0 tagged={RH-1:1,RH-2:1} unmatched=0\n[g1] RH-1 test/a.test.ts @@ -1,2 +1,1 @@\n[g2] RH-2 test/b.test.ts @@ -5,2 +5,1 @@'),
+      tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"findings":[{"gate":"RH-1","gate_id":"g1","action":"kept"},{"gate":"RH-2","gate_id":"g2","action":"restored"}],"completed":true,"converged":true}'` }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(allGateIdsDispositioned.met).toBe(true);
   });
 
   test('offline CLI replay of multi-skill single-pass-inline /review + /learn transcript passes gstack-skill-contract check --json', () => {
