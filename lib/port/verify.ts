@@ -192,7 +192,8 @@ async function check(ctx: Ctx, label: string, prevTree: string, items: readonly 
       const output = res.stdoutRaw.toString('utf8') + '\n' + res.stderrRaw.toString('utf8');
       if (stage === 'verify' && !failsInScope(ctx, output)) continue;
       const redactedTail = clipRedactedTail((res.stdoutRedacted + '\n' + res.stderrRedacted).trim(), 1500);
-      ctx.opts.log?.('verify: ' + label + ' run ' + ctx.summary.runs + ' ' + stage + '=fail exit=' + (res.exitCode ?? res.signalCode));
+      const named = [...parseDiagnosticPaths(output, ctx.wt, ctx.known).keys()];
+      ctx.opts.log?.('verify: ' + label + ' run ' + ctx.summary.runs + ' ' + stage + '=fail exit=' + (res.exitCode ?? res.signalCode) + ' names ' + named.length + ' file(s)' + (named.length > 0 ? ': ' + named.slice(0, 4).join(', ') : ''));
       return { ok: false, stage, output, redactedTail, tree };
     }
   } finally {
@@ -215,6 +216,7 @@ interface PullPlan {
   pulls: VerifyItem[];
   rescued: Set<string>;
   jumps: Map<string, number>;
+  pendingAt: Map<string, number>;
 }
 
 function planPulls(ctx: Ctx, index: number, ws: WorkSlice, diag: ReadonlyMap<string, string[]>, banned: ReadonlySet<VerifyItem>, allowPulls: boolean): PullPlan {
@@ -225,7 +227,7 @@ function planPulls(ctx: Ctx, index: number, ws: WorkSlice, diag: ReadonlyMap<str
       if (!prev || (it.kind === 'part' && prev.item.kind === 'part' && it.part!.part_index < prev.item.part!.part_index)) pending.set(it.path, { item: it, at: i });
     }
   }
-  const out: PullPlan = { pulls: [], rescued: new Set(), jumps: new Map() };
+  const out: PullPlan = { pulls: [], rescued: new Set(), jumps: new Map(), pendingAt: new Map([...pending].map(([p, v]) => [p, v.at])) };
   let room = ctx.cap - sliceLines(ws.items);
   const tryPull = (failing: string, target: { item: VerifyItem; at: number } | undefined): void => {
     if (!target) return;
@@ -248,6 +250,29 @@ function planPulls(ctx: Ctx, index: number, ws: WorkSlice, diag: ReadonlyMap<str
   return out;
 }
 
+/** Slice items imported by a failing file the slice does not carry: the change that broke it, sent to land with that file's own change. */
+function blameImports(ctx: Ctx, ws: WorkSlice, diag: ReadonlyMap<string, string[]>, plan: PullPlan): VerifyItem[] {
+  const own = [...new Set(ws.items.map((it) => it.path))];
+  const blamed: VerifyItem[] = [];
+  for (const failing of diag.keys()) {
+    if (own.includes(failing) || plan.rescued.has(failing) || failing.split('/').includes('..')) continue;
+    let lines: string[];
+    try {
+      const st = fs.lstatSync(path.join(ctx.wt, failing));
+      if (!st.isFile() || st.size > 2_000_000) continue;
+      lines = fs.readFileSync(path.join(ctx.wt, failing), 'utf8').split(/\r?\n/).map((l) => (l.length > 2000 ? l.slice(0, 2000) : l));
+    } catch {
+      continue;
+    }
+    const at = plan.pendingAt.get(failing);
+    for (const p of referencedPaths(failing, lines, own)) {
+      if (at !== undefined) plan.jumps.set(p, Math.max(plan.jumps.get(p) ?? 0, at));
+      for (const it of ws.items) if (it.path === p && !blamed.includes(it)) blamed.push(it);
+    }
+  }
+  return blamed;
+}
+
 async function bisectCulprit(ctx: Ctx, label: string, prevTree: string, ws: WorkSlice, knownPass: number): Promise<{ culprit: VerifyItem; knownPass: number }> {
   let lo = Math.min(knownPass, ws.items.length - 1);
   let hi = ws.items.length;
@@ -264,6 +289,7 @@ function deferItems(ctx: Ctx, index: number, ws: WorkSlice, seeds: readonly Veri
   const pendingExists = ctx.work.slice(index + 1).some((s) => s.items.length > 0);
   ws.items = ws.items.filter((it) => !moving.includes(it));
   ctx.summary.repairs.push({ slice: 'slice-' + String(index + 1).padStart(2, '0'), action, items: moving.map((it) => it.key).slice(0, 40), reason });
+  ctx.opts.log?.('verify: slice-' + String(index + 1).padStart(2, '0') + ' repair ' + action + ' ' + moving.length + ' item(s): ' + moving.slice(0, 3).map((it) => it.key).join(', '));
   if (!pendingExists) {
     const dead = moving.filter((it) => it.terminal);
     ctx.unrepaired.push(...dead);
@@ -301,6 +327,7 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
     const diag = parseDiagnosticPaths(out.output, ctx.wt, ctx.known);
     const pullPlan = planPulls(ctx, index, ws, diag, banned, pullRounds < MAX_PULL_ROUNDS);
     let drops = ws.items.filter((it) => diag.has(it.path) && !pullPlan.rescued.has(it.path));
+    for (const it of blameImports(ctx, ws, diag, pullPlan)) if (!drops.includes(it)) drops.push(it);
     let action: 'defer' | 'bisect_defer' = 'defer';
     if (pullPlan.pulls.length === 0 && drops.length === 0) {
       const found = await bisectCulprit(ctx, label, ctx.lastTree, ws, knownPass);
@@ -314,6 +341,7 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
       ws.items.push(...pullPlan.pulls);
       for (const it of pullPlan.pulls) pulled.add(it);
       ctx.summary.repairs.push({ slice: label, action: 'pull', items: pullPlan.pulls.map((it) => it.key).slice(0, 40), reason: out.stage + ' failed in ' + [...pullPlan.rescued].slice(0, 5).join(', ') });
+      ctx.opts.log?.('verify: ' + label + ' repair pull ' + pullPlan.pulls.length + ' item(s)');
     }
     if (drops.length > 0) {
       const firstDrop = Math.min(...drops.map((it) => ws.items.indexOf(it)));

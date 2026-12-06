@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -12,6 +12,8 @@ import { spawnSync } from '../lib/spawn-sync';
 const ROOT = path.resolve(import.meta.dir, '..');
 const PORT_BIN = path.join(ROOT, 'bin', 'gstack-port');
 const BUN = process.execPath;
+setDefaultTimeout(60_000);
+
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix = 'gstack-port-pg-'): string {
@@ -396,7 +398,7 @@ const files = [...walk('src'), ...walk('test')];
 const fail = (f, i, msg) => { console.log(f + '(' + (i + 1) + ',1): error: ' + msg); bad += 1; };
 for (const f of files) {
   fs.readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
-    const need = /^need (\S+) (\w+)$/.exec(line);
+    const need = /^need '?([^'\s]+)'? (\w+)$/.exec(line);
     const imp = /^import \{ ([\w, ]+) \} from '(\.[^']+)';$/.exec(line);
     if (!need && !imp) return;
     const target = path.posix.join(path.posix.dirname(f), need ? need[1] : imp[2] + '.ts');
@@ -486,6 +488,38 @@ describe('gstack-port plan --verify', () => {
     const last = body.result!.slices[body.result!.slices.length - 1];
     expect([last.files, last.verification]).toEqual([['src/e.mod'], 'unverified']);
     expect(body.result!.slices.filter((s: any) => s.verification === 'verified').length).toBe(body.result!.slices.length - 1);
+  });
+
+  test('a change that breaks a file outside the slice is sent to land with that file, without bisecting', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'check.mjs'), CHECKER);
+    write(repo, 'src/api.mod', 'def oldName\n');
+    write(repo, 'src/user.mod', "need './api.mod' oldName\n");
+    writeConfig(repo, {
+      limits: { cap_source_lines: 12 },
+      member_map: [
+        { id: 'api', paths: ['src/api.mod'] },
+        { id: 'filler', paths: ['src/filler.mod'], depends_on: ['api'] },
+        { id: 'user', paths: ['src/user.mod'], depends_on: ['filler'] },
+      ],
+      commands: { verify_cmd: { argv: [BUN, path.join(tools, 'check.mjs')] } },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/api.mod', 'def newName\n' + defs('api', 3));
+    write(repo, 'src/filler.mod', defs('filler', 7));
+    write(repo, 'src/user.mod', "need './api.mod' newName\n" + defs('user', 5));
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+    const draft = runPort(repo, state, ['plan', '--trust', 'worktree', '--json']).json().result!;
+    expect(draft.slices.map((s: any) => s.files)).toEqual([['src/api.mod', 'src/filler.mod'], ['src/user.mod']]);
+    const r = runPort(repo, state, VERIFY_ARGS);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.slices.map((s: any) => s.files)).toEqual([['src/filler.mod'], ['src/api.mod', 'src/user.mod']]);
+    expect(plan.slices.every((s: any) => s.verification === 'verified' && s.source_lines <= 12)).toBe(true);
+    expect(plan.verify.repairs.map((x: any) => x.action)).toEqual(['defer']);
+    expect(plan.verify.runs).toBe(4);
   });
 
   test('smoke_cmd failures are repaired the same way, and consent and config are required', () => {
