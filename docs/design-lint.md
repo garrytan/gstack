@@ -253,10 +253,16 @@ waiver can answer it.
 | `scale-zero-entrance` | ask | motion | an entrance that grows from scale(0) | start at scale(0.95) with opacity 0 |
 | `ungated-hover-motion` | ask | motion | hover motion with no (hover: hover) and (pointer: fine) gate, so a tap triggers it on touch screens | move the hover rule under @media (hover: hover) and (pointer: fine) |
 | `slow-ui-duration` | ask | motion | a control transition or animation longer than 300ms (dialogs, drawers, sheets and toasts excepted) | 150 to 250ms |
+| `static-will-change` | ask | motion | will-change declared unconditionally outside interaction or active-animation states, or on a broad selector | apply will-change only during active interaction or animation states, never statically or on broad selectors |
+| `continuous-blur-animation` | ask | motion | blur() or backdrop-filter animated continuously in an infinite animation | pre-render static blur and animate opacity or transform instead of blurring every frame |
 | `content-hidden-at-rest` | blocks | 62 | a reveal class hiding content until JavaScript runs | visible by default; hide only under a .js class, or animate from visible with @starting-style |
 | `emoji-decoration` | blocks | 30a | an emoji standing in for an icon | one icon library, custom SVG, or typography |
 | `two-icon-libraries` | ask | 30b | two icon libraries on one page | one library |
 | `unlabeled-decoration` | blocks | 33 | a decorative <svg>, <canvas> or CSS-art element with neither aria-hidden="true" nor a label | hide it or name it |
+| `unlabeled-icon-button` | blocks | a11y | an icon-only <button> with no text content, aria-label, aria-labelledby or title | add aria-label, aria-labelledby, title or visually hidden text to the button |
+| `positive-tabindex` | ask | a11y | a positive tabindex (> 0) breaking natural keyboard tab order | use tabindex="0" or "-1" and rely on DOM order instead |
+| `clickable-non-interactive` | ask | a11y | a clickable <div> or <span> without a semantic role and keyboard handler | use a native <button> or <a>, or add a semantic role, tabindex and keyboard handler |
+| `unlabeled-form-control` | ask | a11y | a form control (<input>, <select>, <textarea>) without an associated label or accessible name | associate a <label for="...">, wrap the control in <label>, or add aria-label or aria-labelledby |
 | `broken-image` | blocks | 76 | an <img> with no source or one that does not load | the real file |
 | `stock-photo-hotlink` | blocks | 76 | a stock-site photo hotlink | the user's image, or a library photograph credited on the page |
 | `text-occlusion` | blocks | 73 | text painted under another element (render) | give the text its own space, or its own surface above the cover |
@@ -302,9 +308,14 @@ waiver can answer it.
 | `missing-skip-link` | ask | craft | no skip link reaching <main> | add a "Skip to content" link first in <body> whose #id exists on <main> |
 | `missing-aria-current` | ask | craft | route navigation without aria-current | mark the current nav link aria-current="page" |
 | `empty-mount-node` | ask | craft | an empty mount node: the body has no text and a script renders it, so the lint read none of its content | lint the rendered page: save document.documentElement.outerHTML to a file and lint that |
+| `duplicate-meta-tag` | blocks | meta | duplicate <title>, meta description, canonical link or robots tag | keep one tag per metadata slot in <head> |
+| `relative-og-image` | blocks | meta | og:image or twitter:image uses a relative URL | use an absolute https:// URL so social unfurls resolve |
+| `og-canonical-mismatch` | ask | meta | og:url disagrees with link[rel="canonical"] | point og:url and link[rel="canonical"] at the same canonical URL |
+| `invalid-json-ld` | blocks | meta | unparsable JSON inside <script type="application/ld+json"> | fix the JSON syntax inside the application/ld+json script block |
 
 Source gates are Nutlope/hallmark `references/gates.md` at 7ec8682; `craft`
-marks the copy tier (Elaya-derived). Its content-realism ids (placeholder
+marks the copy tier (Elaya-derived), `meta` marks page-only HTML metadata checks,
+`a11y` marks static accessibility checks, and `motion` marks gstack motion rules. Its content-realism ids (placeholder
 people and brands, lorem, round numbers, `[Needs proof:` markers) sit at
 ask, so a real customer named Nexus or a supplied 50% figure is answered by a
 waiver that names the page; `empty-mount-node` says a client-rendered shell
@@ -562,8 +573,9 @@ matches (`__title`, `__headline`, `display`) is read as display type unless
 its name is also a label's or a control's, so a 12px uppercase tracked
 `.card__title` is caught by the markup half only when its text is typed in
 capitals. `em-dash-overuse` does not count an en dash between two digits (a
-range). The four `motion`-gate rules (`ease-in-ui`, `scale-zero-entrance`,
-`ungated-hover-motion`, `slow-ui-duration`) read plain CSS rules only, never
+range). The six `motion`-gate rules (`ease-in-ui`, `scale-zero-entrance`,
+`ungated-hover-motion`, `slow-ui-duration`, `static-will-change`,
+`continuous-blur-animation`) read plain CSS rules only, never
 Tailwind utilities, and skip rules inside a `prefers-reduced-motion: reduce`
 block (`ungated-hover-motion` excepted); `slow-ui-duration` also skips a page
 made with `/design-motion` (one carrying `data-motion-clip`). The checklist's

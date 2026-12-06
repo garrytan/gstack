@@ -9,7 +9,7 @@
 import { contrastRatio, oklchOf, parseColor, type Color } from '../color';
 import { mergedRules, type LintContext } from '../context';
 import { CONTRAST_SLACK, isTokenRule, resolveVars, pxOf, selectorNames, type MergedRule, type Tokens } from '../css';
-import { ancestorsOf, getAttr, hasAttr, innerOf, stripTags, textOf, treeOf } from '../html';
+import { ancestorsOf, getAttr, hasAttr, innerOf, stripTags, textOf, treeOf, type Doc, type Tag } from '../html';
 import { trunc, type Finding, type Reporter } from '../report';
 
 const EMOJI = /(?![©®™‼⁉←-⇿])\p{Extended_Pictographic}/u;
@@ -236,10 +236,224 @@ function checkImages(ctx: LintContext, r: Reporter): void {
   }
 }
 
+const ICON_CLASS = /\b(?:icon|ic|fa|fas|far|fab|fa-[\w-]+|bi|bi-[\w-]+|ph|ph-[\w-]+|lucide|material-icons|material-symbols|ti|ti-[\w-]+|ri-[\w-]+|heroicon|feather|svg-icon)\b/i;
+const ICON_COMP_NAME = /Icon$|^(?:Icon|Svg|Lucide|Fa[A-Z]|Bi[A-Z]|Hi[A-Z]|Md[A-Z]|Ri[A-Z]|Io[A-Z]|Ph[A-Z]|Tb[A-Z])/;
+const EXEMPT_INPUT_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
+const INTERACTIVE_ROLES = new Set([
+  'button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'tab',
+  'checkbox', 'combobox', 'gridcell', 'listbox', 'row', 'searchbox', 'slider', 'spinbutton', 'textbox', 'treeitem',
+]);
+const ROVING_ROLES = new Set(['tab', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'radio', 'treeitem', 'gridcell', 'row']);
+
+const isInInertContext = (doc: Doc, parent: Int32Array, idx: number): boolean => {
+  for (let p = parent[idx]; p >= 0; p = parent[p]) {
+    const name = doc.tags[p].name;
+    if (name === 'textarea' || (name === 'template' && doc.kind !== 'vue')) return true;
+  }
+  return false;
+};
+
+const hasDynamicBinding = (doc: Doc, t: Tag): boolean =>
+  doc.kind !== 'html' && /\{\s*\.\.\.|(?:^|\s)v-bind\s*=/i.test(doc.raw.slice(t.pos, t.end));
+
+const nonEmptyAttr = (attrs: string, name: string): boolean => {
+  const v = getAttr(attrs, name);
+  return v != null && v.trim().length > 0;
+};
+
+const hasNamedAttr = (doc: Doc, t: Tag, name: string): boolean =>
+  nonEmptyAttr(t.attrs, name)
+  || (doc.kind !== 'html' && new RegExp(`(?:^|\\s)(?::|v-bind:)${name}\\s*=`, 'i').test(doc.raw.slice(t.pos, t.end)));
+
+const controlIdOf = (doc: Doc, t: Tag): string | undefined =>
+  (getAttr(t.attrs, 'id') ?? (doc.kind !== 'html' ? (getAttr(t.attrs, ':id') ?? getAttr(t.attrs, 'v-bind:id')) : null))?.trim();
+
+const labelForOf = (doc: Doc, t: Tag): string | undefined =>
+  (getAttr(t.attrs, 'for') ?? getAttr(t.attrs, 'htmlFor')
+    ?? (doc.kind !== 'html' ? (getAttr(t.attrs, ':for') ?? getAttr(t.attrs, 'v-bind:for')) : null))?.trim();
+
+function collectLabeledIds(doc: Doc, parent: Int32Array): Set<string> {
+  const ids = new Set<string>();
+  for (let i = 0; i < doc.tags.length; i++) {
+    const t = doc.tags[i];
+    if (t.close || t.name !== 'label' || isInInertContext(doc, parent, i)) continue;
+    const target = labelForOf(doc, t);
+    if (target) ids.add(target);
+  }
+  return ids;
+}
+
+/** True when an ancestor <label> wraps idx without explicitly binding via `for` to a different control. */
+function hasWrappingLabel(doc: Doc, parent: Int32Array, idx: number, id: string | undefined): boolean {
+  for (let p = parent[idx]; p >= 0; p = parent[p]) {
+    const anc = doc.tags[p];
+    if (anc.name !== 'label') continue;
+    const target = labelForOf(doc, anc);
+    if (!target || (id && target === id)) return true;
+  }
+  return false;
+}
+
+function blankSlices(text: string, base: number, ranges: Array<[number, number]>): string {
+  if (!ranges.length) return text;
+  let out = '', from = 0;
+  for (const [a, b] of ranges) {
+    const start = Math.max(from, a - base);
+    const end = Math.min(text.length, b - base);
+    if (start > from) out += text.slice(from, start);
+    if (end > start) { out += ' '.repeat(end - start); from = end; }
+  }
+  return out + text.slice(from);
+}
+
+/** Binary search into doc.comps (document order) for non-closing components within [start, end). */
+function compsInRange(comps: Tag[], start: number, end: number): Tag[] {
+  let lo = 0, hi = comps.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (comps[mid].pos < start) lo = mid + 1; else hi = mid; }
+  const out: Tag[] = [];
+  for (let k = lo; k < comps.length && comps[k].pos < end; k++) if (!comps[k].close) out.push(comps[k]);
+  return out;
+}
+
+const isIconTag = (t: Tag): boolean =>
+  t.name === 'svg' || t.name === 'i' || t.name === 'img'
+  || (t.name === 'span' && (ICON_CLASS.test(getAttr(t.attrs, 'class') ?? '') || hasAttr(t.attrs, 'data-icon') || hasAttr(t.attrs, 'data-lucide')));
+
+const isHiddenElement = (t: Tag): boolean =>
+  (getAttr(t.attrs, 'aria-hidden') ?? '').trim().toLowerCase() === 'true' || hasAttr(t.attrs, 'hidden');
+
+const compProvidesName = (doc: Doc, c: Tag): boolean =>
+  !isHiddenElement(c) && (hasNamedAttr(doc, c, 'aria-label') || hasNamedAttr(doc, c, 'aria-labelledby')
+    || hasNamedAttr(doc, c, 'title') || hasNamedAttr(doc, c, 'label') || hasNamedAttr(doc, c, 'titleAccess'));
+
+// a11y: icon-only <button> without text, label, aria-label, aria-labelledby or title
+function checkUnlabeledIconButtons(ctx: LintContext, r: Reporter): void {
+  for (const doc of ctx.docs) {
+    const { parent, close } = treeOf(doc);
+    const labeledIds = collectLabeledIds(doc, parent);
+    for (let i = 0; i < doc.tags.length; i++) {
+      const t = doc.tags[i];
+      if (t.close || t.selfClosing || t.name !== 'button') continue;
+      if (isInInertContext(doc, parent, i) || hasDynamicBinding(doc, t) || isHiddenElement(t)) continue;
+      if (hasNamedAttr(doc, t, 'aria-label') || hasNamedAttr(doc, t, 'aria-labelledby') || hasNamedAttr(doc, t, 'title')) continue;
+      const id = controlIdOf(doc, t);
+      if ((id && labeledIds.has(id)) || hasWrappingLabel(doc, parent, i, id)) continue;
+      if (doc.kind !== 'html' && /(?:^|\s)(?:v-text|v-html)\s*=/i.test(doc.raw.slice(t.pos, t.end))) continue;
+      const endIdx = close[i];
+      if (endIdx < 0) continue;
+      const closeTag = doc.tags[endIdx];
+      const hiddenRanges: Array<[number, number]> = [];
+      let hasIcon = false;
+      let childLabeled = false;
+      for (let j = i + 1; j < endIdx; j++) {
+        const c = doc.tags[j];
+        if (c.close) continue;
+        if (isIconTag(c)) hasIcon = true;
+        if (isHiddenElement(c)) {
+          const cEnd = c.selfClosing ? c.end : (close[j] >= 0 ? doc.tags[close[j]].end : closeTag.pos);
+          hiddenRanges.push([c.pos, cEnd]);
+          if (!c.selfClosing && close[j] > j) {
+            for (let k = j + 1; k < close[j]; k++) if (!doc.tags[k].close && isIconTag(doc.tags[k])) hasIcon = true;
+            j = close[j];
+          }
+          continue;
+        }
+        if (hasNamedAttr(doc, c, 'aria-label') || hasNamedAttr(doc, c, 'aria-labelledby') || hasNamedAttr(doc, c, 'title')
+          || (c.name === 'img' && hasNamedAttr(doc, c, 'alt'))) childLabeled = true;
+      }
+      if (childLabeled) continue;
+      const visibleInner = blankSlices(doc.masked.slice(t.end, closeTag.pos), t.end, hiddenRanges);
+      if (stripTags(visibleInner, false).replace(/\s+/g, '').length > 0) continue;
+      if (doc.kind !== 'html') {
+        const visibleRaw = blankSlices(doc.raw.slice(t.end, closeTag.pos), t.end, hiddenRanges).replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '');
+        if (/\{/.test(stripTags(visibleRaw, false))) continue;
+        const innerComps = compsInRange(doc.comps, t.end, closeTag.pos);
+        if (innerComps.some((c) => compProvidesName(doc, c))) continue;
+        if (!hasIcon) hasIcon = innerComps.some((c) => ICON_COMP_NAME.test(c.name));
+      }
+      if (!hasIcon) continue;
+      r.report('unlabeled-icon-button', doc.file, t.line, 'icon-only <button> has no text, aria-label, aria-labelledby or title');
+    }
+  }
+}
+
+// a11y: positive tabindex (> 0) breaks natural keyboard tab order
+function checkPositiveTabindex(ctx: LintContext, r: Reporter): void {
+  for (const doc of ctx.docs) {
+    const { parent } = treeOf(doc);
+    const check = (t: Tag) => {
+      const raw = getAttr(t.attrs, 'tabindex');
+      if (raw == null || !/^\s*\+?(\d+)\s*$/.test(raw)) return;
+      const n = Number(raw.trim());
+      if (n > 0) r.report('positive-tabindex', doc.file, t.line, `tabindex="${n}" on <${t.name}> breaks natural keyboard tab order`);
+    };
+    for (let i = 0; i < doc.tags.length; i++) {
+      const t = doc.tags[i];
+      if (!t.close && !isInInertContext(doc, parent, i)) check(t);
+    }
+    for (const c of doc.comps) if (!c.close) check(c);
+  }
+}
+
+// a11y: <div> or <span> with click handler and no interactive role, keyboard reachability and keyboard handler
+function checkClickableNonInteractive(ctx: LintContext, r: Reporter): void {
+  for (const doc of ctx.docs) {
+    const { parent } = treeOf(doc);
+    for (let i = 0; i < doc.tags.length; i++) {
+      const t = doc.tags[i];
+      if (t.close || (t.name !== 'div' && t.name !== 'span')) continue;
+      if (isInInertContext(doc, parent, i) || hasDynamicBinding(doc, t)) continue;
+      const rawOpen = doc.kind !== 'html' ? doc.raw.slice(t.pos, t.end) : '';
+      const hasClick = hasAttr(t.attrs, 'onclick')
+        || (doc.kind !== 'html' && /(?:^|\s)(?:@click|v-on:click|on:click)(?:\.[a-z]+)*(?=\s*=)/i.test(rawOpen));
+      if (!hasClick) continue;
+      const role = (getAttr(t.attrs, 'role') ?? '').trim().toLowerCase();
+      if ((getAttr(t.attrs, 'aria-hidden') ?? '').trim().toLowerCase() === 'true' || role === 'presentation' || role === 'none') continue;
+      const hasRole = INTERACTIVE_ROLES.has(role) || (doc.kind !== 'html' && /(?:^|\s)(?::|v-bind:)role\s*=/i.test(rawOpen));
+      const hasKey = hasAttr(t.attrs, 'onkeydown') || hasAttr(t.attrs, 'onkeyup') || hasAttr(t.attrs, 'onkeypress')
+        || (doc.kind !== 'html' && /(?:^|\s)(?:@|v-on:|on:)key(?:down|up|press)(?:\.[a-z]+)*(?=\s*=)/i.test(rawOpen));
+      const tabVal = getAttr(t.attrs, 'tabindex')?.trim();
+      const hasDynamicTab = doc.kind !== 'html' && /(?:^|\s)(?::|v-bind:)tabindex\s*=/i.test(rawOpen);
+      const hasTab = hasDynamicTab || (tabVal != null && tabVal.length > 0 && (!/^-\d+$/.test(tabVal) || ROVING_ROLES.has(role)));
+      if (hasRole && hasKey && hasTab) continue;
+      const missing = [
+        !hasRole ? 'interactive role' : null,
+        !hasKey ? 'keyboard handler' : null,
+        !hasTab ? 'tabindex' : null,
+      ].filter(Boolean).join(', ');
+      r.report('clickable-non-interactive', doc.file, t.line, `<${t.name}> has a click handler without ${missing}`);
+    }
+  }
+}
+
+// a11y: <input>, <select> or <textarea> without associated <label>, aria-label or aria-labelledby
+function checkUnlabeledFormControls(ctx: LintContext, r: Reporter): void {
+  for (const doc of ctx.docs) {
+    const { parent } = treeOf(doc);
+    const labeledIds = collectLabeledIds(doc, parent);
+    for (let i = 0; i < doc.tags.length; i++) {
+      const t = doc.tags[i];
+      if (t.close || (t.name !== 'input' && t.name !== 'select' && t.name !== 'textarea')) continue;
+      if (isInInertContext(doc, parent, i) || hasDynamicBinding(doc, t) || isHiddenElement(t)) continue;
+      const type = t.name === 'input' ? (getAttr(t.attrs, 'type') ?? '').trim().toLowerCase() : '';
+      if (t.name === 'input' && EXEMPT_INPUT_TYPES.has(type)) continue;
+      if (hasNamedAttr(doc, t, 'aria-label') || hasNamedAttr(doc, t, 'aria-labelledby')) continue;
+      const id = controlIdOf(doc, t);
+      if (hasWrappingLabel(doc, parent, i, id) || (id && labeledIds.has(id))) continue;
+      const tagDesc = t.name === 'input' && type ? `<input type="${type}">` : `<${t.name}>`;
+      r.report('unlabeled-form-control', doc.file, t.line, `${tagDesc} has no associated <label>, aria-label or aria-labelledby`);
+    }
+  }
+}
+
 export function run(ctx: LintContext, r: Reporter): void {
   checkEmojiIcons(ctx, r);
   checkIconLibraries(ctx, r);
   checkUnlabeledDecoration(ctx, r);
+  checkUnlabeledIconButtons(ctx, r);
+  checkPositiveTabindex(ctx, r);
+  checkClickableNonInteractive(ctx, r);
+  checkUnlabeledFormControls(ctx, r);
   checkContrastPairs(ctx, r);
   checkSurfaceInk(ctx, r);
   checkWrappingLabels(ctx, r);
