@@ -4,19 +4,56 @@ import { assertOwnedPath } from '../safe-report-root';
 import { redactCompleteOutput } from './exec';
 import { PortError } from './types';
 
+export interface WorktreeIdentity {
+  realpath: string;
+  dev: number;
+  ino: number;
+}
+
+export function captureWorktreeIdentity(worktreeDir: string): WorktreeIdentity {
+  const realpath = fs.realpathSync(worktreeDir);
+  const st = fs.lstatSync(realpath);
+  if (!st.isDirectory()) {
+    throw new PortError('PORT_UNSAFE_PATH', `worktree root is not a directory: ${redactCompleteOutput(worktreeDir, false)}`);
+  }
+  return { realpath, dev: st.dev, ino: st.ino };
+}
+
 export function restoreMutantTargetSafe(opts: {
   worktreeDir: string;
+  expectedWorktree?: WorktreeIdentity;
   relFile: string;
   origBytes: Buffer;
   minMtimeMs: number;
   mutantId: string;
   safeFile: string;
 }): void {
-  const { worktreeDir, relFile, origBytes, minMtimeMs, mutantId, safeFile } = opts;
+  const { worktreeDir, expectedWorktree, relFile, origBytes, minMtimeMs, mutantId, safeFile } = opts;
   let safeTarget: string;
   try {
+    const wtStat = fs.lstatSync(worktreeDir);
+    if (wtStat.isSymbolicLink() || !wtStat.isDirectory()) {
+      throw new Error('worktree root is not a real directory');
+    }
     const realWt = fs.realpathSync(worktreeDir);
+    if (expectedWorktree) {
+      if (realWt !== expectedWorktree.realpath || wtStat.dev !== expectedWorktree.dev || wtStat.ino !== expectedWorktree.ino) {
+        throw new Error('worktree root identity changed since creation');
+      }
+    }
     safeTarget = assertOwnedPath(realWt, relFile);
+    const relParent = path.relative(realWt, path.dirname(safeTarget));
+    if (relParent && relParent !== '.') {
+      let cur = realWt;
+      for (const seg of relParent.split(path.sep)) {
+        cur = path.join(cur, seg);
+        if (!fs.existsSync(cur)) break;
+        const st = fs.lstatSync(cur);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+          throw new Error('ancestor directory is a symlink or non-directory');
+        }
+      }
+    }
     const parentDir = path.dirname(safeTarget);
     if (fs.existsSync(parentDir)) {
       const realParent = fs.realpathSync(parentDir);

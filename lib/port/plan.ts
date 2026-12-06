@@ -27,6 +27,7 @@ import {
 } from './plan-scc';
 import { attachTestsToPlannedSlices, type FloatingTestMeta } from './test-attach';
 import { enforceTestImportOrder } from './test-order';
+import { computeMissingParitySlices, validateResumeSlicesInventory } from './verify-items';
 import {
   PortError,
   type CommandSpec,
@@ -546,7 +547,7 @@ export interface RunPlanOpts {
   resumePlanPath?: string;
   postProcess?: (
     plan: PlanResult,
-    ctx: { repoRoot: string; loaded: LoadedPortConfig; mergeBase: string; trunkSha: string; diffEntries: readonly GitDiffEntry[]; cutMode: SliceSpec['cut_mode'] },
+    ctx: { repoRoot: string; loaded: LoadedPortConfig; mergeBase: string; trunkSha: string; diffEntries: readonly GitDiffEntry[]; cutMode: SliceSpec['cut_mode']; trunkTree: ReadonlyMap<string, TreeEntry> },
     writeCheckpoint: (plan: PlanResult) => void,
   ) => Promise<PlanResult>;
 }
@@ -573,11 +574,16 @@ function canonicalCommandSpec(spec: CommandSpec | undefined): Record<string, unk
 
 export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineCountMode): string {
   const cmds = loaded.config.commands;
+  const envPassthrough = [...(cmds?.env_passthrough ?? [])].sort();
+  const envPassthroughHashes = Object.fromEntries(
+    envPassthrough.map((name) => [name, process.env[name] === undefined ? null : crypto.createHash('sha256').update(process.env[name]!).digest('hex')]),
+  );
   const payload = {
     trust: loaded.trust,
     line_count_mode: lineMode,
     verify_scope: cmds?.verify_scope ?? 'all',
-    env_passthrough: [...(cmds?.env_passthrough ?? [])].sort(),
+    env_passthrough: envPassthrough,
+    env_passthrough_hashes: envPassthroughHashes,
     setup_cmd: canonicalCommandSpec(cmds?.setup_cmd),
     verify_cmd: canonicalCommandSpec(cmds?.verify_cmd),
     smoke_cmd: canonicalCommandSpec(cmds?.smoke_cmd),
@@ -597,7 +603,7 @@ export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineC
 
 function loadResumeSlices(
   resumePath: string,
-  expect: { mergeBase: string; trunkSha: string; cap: number; lineMode: LineCountMode; verifyConfigSha: string },
+  expect: { mergeBase: string; trunkSha: string; cap: number; lineMode: LineCountMode; verifyConfigSha: string; expectedSlices: readonly SliceSpec[]; trunkTree: ReadonlyMap<string, TreeEntry> },
 ): SliceSpec[] {
   let parsed: PlanResult;
   try {
@@ -612,6 +618,7 @@ function loadResumeSlices(
   if ((claimsVerified || parsed.verify !== undefined) && parsed.verify?.config_sha !== expect.verifyConfigSha) {
     throw new PortError('PORT_USAGE', '--verify-resume plan was made with a different verification config (verify_cmd, smoke_cmd, setup_cmd, or scope); run plan --verify without it');
   }
+  validateResumeSlicesInventory(parsed.slices, expect.expectedSlices, expect.trunkTree);
   return parsed.slices;
 }
 
@@ -686,14 +693,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   });
   enforceTestImportOrder({ repoRoot, slices, floatingTests: floatingMeta, diffEntries, trunkTree, removedNamesByFile: depRes.name?.removedNamesByFile, buildCut });
 
-  const requireParity = Boolean(loaded.config.ci_parity) && loaded.config.ci_parity?.require_per_slice !== false;
-  const sliceTouchesSource = (s: SliceSpec) =>
-    s.source_lines > 0 ||
-    s.members.some((m) => !m.startsWith('tests:')) &&
-      [...s.files, ...s.deleted_files].some((f) => isCountedSourcePath(f, loaded.config.paths));
-  const missingParitySlices = requireParity
-    ? slices.filter((s) => sliceTouchesSource(s) && s.parity_files.length === 0).map((s) => s.id)
-    : [];
+  let missingParitySlices = computeMissingParitySlices(slices, loaded, isCountedSourcePath);
 
   for (const s of slices) Object.assign(s, { verification: 'unverified', ready_to_cut: false });
   let result: PlanResult = {
@@ -726,15 +726,19 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
       cap,
       lineMode,
       verifyConfigSha: computeVerifyConfigSha(loaded, lineMode),
+      expectedSlices: result.slices,
+      trunkTree,
     });
   }
   if (staticOk && opts.postProcess) {
     try {
-      result = await opts.postProcess(result, { repoRoot, loaded, mergeBase, trunkSha, diffEntries, cutMode }, checkpoint);
+      result = await opts.postProcess(result, { repoRoot, loaded, mergeBase, trunkSha, diffEntries, cutMode, trunkTree }, checkpoint);
     } catch (err) {
       if (err instanceof PortError && err.gateResult && opts.writePath) checkpoint(err.gateResult as PlanResult);
       throw err;
     }
+    missingParitySlices = computeMissingParitySlices(result.slices, loaded, isCountedSourcePath);
+    result.missing_parity_slices = missingParitySlices;
   }
   checkpoint(result);
 

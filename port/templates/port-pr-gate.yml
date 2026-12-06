@@ -141,7 +141,8 @@ jobs:
                       GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "refs/pull/${pr_num}/head" "$q_base" >/dev/null 2>&1 || true
                       fetched_q=1
                     fi
-                    set -- "$@" --approved-label "${q_lbl}=${q_base}..${q_head}"
+                    q_mb="$(git merge-base "$q_base" "$q_head" 2>/dev/null || printf '%s' "$q_base")"
+                    set -- "$@" --approved-label "${q_lbl}=${q_mb}..${q_head}"
                   done <<< "$q_lines"
                 fi
                 continue

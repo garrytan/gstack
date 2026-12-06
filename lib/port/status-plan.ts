@@ -59,7 +59,7 @@ export function savedPlanWarnings(saved: SavedPlan | undefined, nextSlice: Statu
   if (!saved.info.current) {
     out.push('the plan given with --plan was made at merge base ' + saved.info.merge_base.slice(0, 12) + ' and trunk ' + saved.info.trunk_sha.slice(0, 12) + ', which have moved; its slices may miss later changes, so make the plan again');
   }
-  if (nextSlice && nextSlice.ready_to_cut !== true) {
+  if (nextSlice && nextSlice.verification !== 'verified') {
     out.push('the next slice to land (' + nextSlice.id + ') is unverified in the plan given with --plan (verified up to slice ' + saved.info.verified_slices + ' of ' + saved.info.total_slices + '); do not cut it until plan --verify passes it');
   }
   return out;

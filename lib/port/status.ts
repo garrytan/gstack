@@ -344,13 +344,14 @@ function computeSliceLandingProgress(
       }
     }
     const unlanded = [...unlandedSet].sort();
-    const ready = saved !== undefined && slice.verification === 'verified' && out.length < saved.info.verified_slices;
+    const verified = saved !== undefined && slice.verification === 'verified' && out.length < saved.info.verified_slices;
+    const ready = verified && saved.info.current;
     out.push({
       id: slice.id,
       paths_checked: checkedPaths.size,
       landed: unlanded.length === 0,
       unlanded_paths: unlanded,
-      ...(saved ? { verification: ready ? 'verified' as const : 'unverified' as const, ready_to_cut: ready } : {}),
+      ...(saved ? { verification: verified ? 'verified' as const : 'unverified' as const, ready_to_cut: ready } : {}),
     });
   }
   return { ok: true, progress: out, landedPartLinesByPath, warnings: outcome.warnings };

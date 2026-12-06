@@ -104,7 +104,7 @@ Commands:
   status [--base <ref>] [--trunk <ref>] [--now <ISO>] [--open-prs-file <path>] [--plan <plan.json>] [--strict-warnings]
   sync [--base <ref>] [--trunk <ref>] [--dry-run] [--allow-repo-commands] [--push] [--materialize-conflicts]
   audit [--head <ref>] [--allow-repo-commands] [--mutants-file <path>] [--mutant <id>] [--list] [--order forward|reverse] [--resume [<id>]] [--cleanup]
-  parity [--today <YYYY-MM-DD>] --allow-repo-commands
+  parity [--head <ref>] [--today <YYYY-MM-DD>] --allow-repo-commands
   gaps [--base <ref>] [--head <ref>] [--label <name>] [--approved-label <name>=<from>..<to>] [--from-file <rows>] [--init-baseline] --allow-repo-commands
 
 Global options:
@@ -453,7 +453,7 @@ async function dispatchLoadedCommand(
     });
   }
   if (command === 'parity') {
-    const res = await runParity({ repoRoot, loaded, allowRepoCommands: args.allowRepoCommands, today: args.today, maxOutputBytesOverride: args.maxOutputBytes });
+    const res = await runParity({ repoRoot, loaded, headRef: args.head, allowRepoCommands: args.allowRepoCommands, today: args.today, maxOutputBytesOverride: args.maxOutputBytes });
     return emitSuccess({
       args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
       warnings: [...loaded.warnings, ...res.unused_tolerances.map((t) => `parity tolerance "${t}" was not needed by any case`), ...res.expiring_tolerances.map((t) => `parity tolerance ${t} is close to expiry`)],

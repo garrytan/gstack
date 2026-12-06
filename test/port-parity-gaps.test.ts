@@ -8,7 +8,8 @@ import { parseBaselineRows } from '../lib/port/gaps';
 import { compareJsonLexical, tokenizeJson, validateTolerances } from '../lib/port/parity-json';
 import { planVerifyProgress } from '../lib/port/report';
 import { parseDiagnosticPaths, referencedPaths } from '../lib/port/verify';
-import { markReadiness } from '../lib/port/verify-items';
+import { stripBranchName } from '../lib/port/sync';
+import { markReadiness, rebuildPlanSlices, spillOverflow, type WorkSlice } from '../lib/port/verify-items';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -1460,6 +1461,356 @@ describe('port workflow templates', () => {
     expect(gate).toContain('toJSON(github.event.pull_request.labels.*.name)');
     expect(gate).not.toContain('join(github.event.pull_request.labels.*.name');
     expect(gate).toContain('github.event.merge_group.base_sha');
+    expect(gate).toContain('git merge-base "$q_base" "$q_head"');
     expect(read('port-pr-candidate.yml')).toContain('--head');
+  });
+});
+
+describe('Step-11 regressions', () => {
+  test('1 (Condition 2): status --plan marks every slice ready_to_cut=false when trunk or merge_base moves', () => {
+    const { repo, state } = verifyRepo();
+    const out = path.join(repo, '..', path.basename(repo) + '-stale-plan.json');
+    tempDirs.push(out);
+    expect(runPort(repo, state, [...VERIFY_ARGS, '--write', out]).status).toBe(0);
+    const fresh = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', out, '--json']).json().result!;
+    expect(fresh.plan_file.current).toBe(true);
+    expect(fresh.slice_progress.every((s: any) => s.verification === 'verified' && s.ready_to_cut === true)).toBe(true);
+    git(repo, ['checkout', '-q', 'trunk']);
+    write(repo, 'src/e.mod', 'def e_1\n');
+    commitAll(repo, 'move trunk forward');
+    git(repo, ['checkout', '-q', 'main']);
+    const stale = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', out, '--json']).json().result!;
+    expect(stale.plan_file.current).toBe(false);
+    expect(stale.slice_progress.every((s: any) => s.ready_to_cut === false)).toBe(true);
+    expect(stale.slice_progress.every((s: any) => s.verification === 'verified')).toBe(true);
+    expect(stale.warnings.some((w: string) => w.includes('which have moved'))).toBe(true);
+  });
+
+  test('2: parity --head executes arms at the requested commit instead of the current checkout', () => {
+    const { repo, state } = newRepo();
+    write(repo, 'arm.mjs', [
+      'const fs = require("fs");',
+      'const arm = process.argv[2];',
+      'const mode = fs.readFileSync("mode.txt", "utf8").trim();',
+      'console.log(arm === "port" && mode === "broken" ? "bad" : "ok");',
+    ].join('\n') + '\n');
+    write(repo, 'mode.txt', 'good\n');
+    write(repo, 'parity-cases.json', JSON.stringify({ schema_version: 1, cases: [{ id: 'basic' }] }));
+    writeConfig(repo, {
+      arms: { reference_arm: 'ref', port_arms: ['port'] },
+      parity: { arm_cmd: { argv: [BUN, 'arm.mjs', '{arm}', '{case}'] }, cases_file: 'parity-cases.json' },
+    });
+    const goodSha = commitAll(repo, 'good base');
+    git(repo, ['checkout', '-q', '-b', 'broken-pr']);
+    write(repo, 'mode.txt', 'broken\n');
+    const badSha = commitAll(repo, 'broken candidate');
+    git(repo, ['checkout', '-q', 'main']);
+    // Current checkout is good, but --head points to broken candidate -> must fail
+    const badRun = runPort(repo, state, ['parity', '--base', 'main', '--head', badSha, '--allow-repo-commands', '--json']);
+    expect(badRun.status).toBe(1);
+    expect(badRun.json().error?.code).toBe('PORT_PARITY_FAILED');
+    // Switch to broken checkout, but --head points to good commit -> must pass
+    git(repo, ['checkout', '-q', 'broken-pr']);
+    const goodRun = runPort(repo, state, ['parity', '--base', 'main', '--head', goodSha, '--allow-repo-commands', '--json']);
+    expect(goodRun.status).toBe(0);
+  });
+
+  test('3: stripBranchName preserves explicit refs/heads/ and refs/remotes/ branch names containing the remote name', () => {
+    expect(stripBranchName('refs/heads/upstream/port', 'upstream')).toBe('upstream/port');
+    expect(stripBranchName('refs/heads/origin/port', 'origin')).toBe('origin/port');
+    expect(stripBranchName('refs/remotes/upstream/upstream/port', 'upstream')).toBe('upstream/port');
+    expect(stripBranchName('upstream/port', 'upstream')).toBe('port');
+    expect(stripBranchName('refs/heads/main', 'origin')).toBe('main');
+  });
+
+  test('5: plan --verify preserves member_map.strict isolation when repairing slices', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'check.mjs'), CHECKER);
+    write(repo, 'src/base.mod', 'def base_0\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 12 },
+      member_map: [
+        { id: 'strict-mod', paths: ['src/sec/**'], strict: true },
+        { id: 'regular-mod', paths: ['src/app/**'] },
+      ],
+      commands: { verify_cmd: { argv: [BUN, path.join(tools, 'check.mjs')] } },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    // strict file depends on regular file, forcing strict file to defer past regular file
+    write(repo, 'src/sec/guard.mod', 'need ../app/core.mod core_1\ndef guard_1\n');
+    write(repo, 'src/app/core.mod', 'def core_1\n');
+    write(repo, 'src/app/extra.mod', 'def extra_1\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+    const r = runPort(repo, state, VERIFY_ARGS);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    const strictSlice = plan.slices.find((s: any) => s.files.includes('src/sec/guard.mod'));
+    expect(strictSlice).toBeDefined();
+    expect(strictSlice.strict).toBe(true);
+    expect(strictSlice.strict_reasons).toContain('member_strict');
+    expect(strictSlice.files).toEqual(['src/sec/guard.mod']);
+  });
+
+  test('6: plan --verify rebinds parity_files and recomputes missing_parity_slices on newly created/spilled slices', () => {
+    // 6a: spilled source file with member_map parity gets its parity_files populated on the new slice
+    const { repo: r1, state: s1, tools: t1 } = newRepo();
+    fs.writeFileSync(path.join(t1, 'check.mjs'), CHECKER);
+    write(r1, 'test/core.test.ts', 'export const ok = true;\n');
+    writeConfig(r1, {
+      limits: { cap_source_lines: 6 },
+      ci_parity: { globs: ['test/**/*.test.ts'], require_per_slice: true },
+      member_map: [
+        { id: 'core-a', paths: ['src/a.mod'], parity_files: ['test/core.test.ts'] },
+        { id: 'core-b', paths: ['src/b.mod'], parity_files: ['test/core.test.ts'] },
+      ],
+      commands: { verify_cmd: { argv: [BUN, path.join(t1, 'check.mjs')] } },
+    });
+    commitAll(r1, 'base');
+    git(r1, ['checkout', '-q', '-b', 'trunk']);
+    write(r1, 'src/a.mod', 'need ./b.mod b_1\ndef a_1\ndef a_2\ndef a_3\n');
+    write(r1, 'src/b.mod', 'def b_1\ndef b_2\ndef b_3\ndef b_4\n');
+    commitAll(r1, 'trunk');
+    git(r1, ['checkout', '-q', 'main']);
+    const okPlan = runPort(r1, s1, VERIFY_ARGS);
+    expect(okPlan.status).toBe(0);
+    expect(okPlan.json().result!.slices.length).toBeGreaterThanOrEqual(2);
+    expect(okPlan.json().result!.slices.every((sl: any) => sl.parity_files.includes('test/core.test.ts'))).toBe(true);
+    expect(okPlan.json().result!.missing_parity_slices).toEqual([]);
+
+    // 6b: orphan source file starts in a covered static slice (missing_parity_slices=[]), then verify defers it into an uncovered slice -> PORT_SLICE_MISSING_PARITY
+    const { repo: r2, state: s2, tools: t2 } = newRepo();
+    fs.writeFileSync(path.join(t2, 'check.mjs'), CHECKER);
+    write(r2, 'test/alpha.test.ts', "import '../src/alpha';\n");
+    writeConfig(r2, {
+      limits: { cap_source_lines: 6 },
+      ci_parity: { globs: ['test/**/*.test.ts'], require_per_slice: true },
+      member_map: [
+        { id: 'alpha', paths: ['src/alpha.mod'], parity_files: ['test/alpha.test.ts'] },
+        { id: 'orphan', paths: ['src/orphan.mod'] },
+        { id: 'zz_later', paths: ['src/zz_later.mod'], parity_files: ['test/alpha.test.ts'] },
+      ],
+      commands: { verify_cmd: { argv: [BUN, path.join(t2, 'check.mjs')] } },
+    });
+    commitAll(r2, 'base');
+    git(r2, ['checkout', '-q', '-b', 'trunk']);
+    write(r2, 'src/alpha.mod', 'def alpha_1\ndef alpha_2\ndef alpha_3\n');
+    write(r2, 'src/orphan.mod', 'need ./zz_later.mod later_1\ndef orphan_1\ndef orphan_2\n');
+    write(r2, 'src/zz_later.mod', 'def later_1\ndef later_2\ndef later_3\ndef later_4\n');
+    commitAll(r2, 'trunk');
+    git(r2, ['checkout', '-q', 'main']);
+    // Statically slice-01 holds alpha+orphan (5L <= 6L, covered by test/alpha.test.ts) and slice-02 holds later (4L, covered), so draft passes with 0 missing parity slices.
+    const draft2 = runPort(r2, s2, ['plan', '--trust', 'worktree', '--json']);
+    expect(draft2.status).toBe(0);
+    expect(draft2.json().result!.missing_parity_slices).toEqual([]);
+    // Verify defers orphan past later into a new slice-03 that has no parity coverage -> must fail PORT_SLICE_MISSING_PARITY.
+    const missing = runPort(r2, s2, VERIFY_ARGS);
+    expect(missing.status).toBe(1);
+    expect(missing.json().error?.code).toBe('PORT_SLICE_MISSING_PARITY');
+    expect(missing.json().result!.missing_parity_slices.length).toBeGreaterThan(0);
+  });
+
+  test('7 + env_passthrough: --verify-resume rejects dropped slices and changed env_passthrough values', () => {
+    const { repo, state } = verifyRepo({ commands: { env_passthrough: ['CHECK_MODE'] } });
+    const out = path.join(repo, '..', path.basename(repo) + '-resume-inv.json');
+    tempDirs.push(out);
+    const full = runPort(repo, state, [...VERIFY_ARGS, '--write', out], { CHECK_MODE: 'fast' });
+    expect(full.status).toBe(0);
+    const saved = JSON.parse(fs.readFileSync(out, 'utf8'));
+    expect(saved.slices.length).toBeGreaterThanOrEqual(2);
+
+    // Changing env_passthrough value invalidates resume checkpoint
+    const envChanged = runPort(repo, state, [...VERIFY_ARGS, '--verify-resume', out], { CHECK_MODE: 'strict' });
+    expect(envChanged.status).toBe(2);
+    expect(envChanged.json().error?.code).toBe('PORT_USAGE');
+
+    // Dropping the last slice from a verified checkpoint is rejected
+    const truncated = path.join(repo, '..', path.basename(repo) + '-resume-trunc.json');
+    tempDirs.push(truncated);
+    fs.writeFileSync(truncated, JSON.stringify({ ...saved, slices: saved.slices.slice(0, -1) }));
+    const dropRes = runPort(repo, state, [...VERIFY_ARGS, '--verify-resume', truncated], { CHECK_MODE: 'fast' });
+    expect(dropRes.status).toBe(2);
+    expect(dropRes.json().error?.code).toBe('PORT_USAGE');
+    expect(dropRes.json().error?.detail).toContain('migration inventory');
+
+    // Dropping a file from a slice while keeping the same slice count is also rejected
+    const droppedFile = path.join(repo, '..', path.basename(repo) + '-resume-dropfile.json');
+    tempDirs.push(droppedFile);
+    const mutatedSlices = saved.slices.map((s: any, idx: number) => idx === 0 ? { ...s, files: s.files.slice(1) } : s);
+    fs.writeFileSync(droppedFile, JSON.stringify({ ...saved, slices: mutatedSlices }));
+    const dropFileRes = runPort(repo, state, [...VERIFY_ARGS, '--verify-resume', droppedFile], { CHECK_MODE: 'fast' });
+    expect(dropFileRes.status).toBe(2);
+    expect(dropFileRes.json().error?.code).toBe('PORT_USAGE');
+  });
+
+  test('8: rebuildPlanSlices compares slice indices numerically so slice-100 retains slice-99 dependency', () => {
+    const slices: WorkSlice[] = Array.from({ length: 105 }, (_, i) => {
+      const id = 'slice-' + String(i + 1).padStart(2, '0');
+      const prevId = i > 0 ? 'slice-' + String(i).padStart(2, '0') : null;
+      return {
+        origin: {
+          index: i + 1,
+          id,
+          members: ['m-' + (i + 1)],
+          files: ['src/f' + (i + 1) + '.ts'],
+          deleted_files: [],
+          source_lines: 1,
+          excluded_lines: 0,
+          strict: false,
+          strict_reasons: [],
+          depends_on_slices: prevId ? [prevId] : [],
+          parity_files: [],
+          cut_mode: 'base_ancestor_of_trunk',
+          cut_commands: [],
+        },
+        strict: false,
+        items: [{ key: 'src/f' + (i + 1) + '.ts', path: 'src/f' + (i + 1) + '.ts', kind: 'file', lines: 1, excluded: 0, strict: false, strictReasons: [], deferrals: 0 }],
+      };
+    });
+    const rebuilt = rebuildPlanSlices(slices, { cutMode: 'base_ancestor_of_trunk', mergeBase: 'a'.repeat(40), trunkSha: 'b'.repeat(40), lineMode: 'changed' });
+    const slice100 = rebuilt.find((s) => s.id === 'slice-100')!;
+    const slice101 = rebuilt.find((s) => s.id === 'slice-101')!;
+    expect(slice100.depends_on_slices).toEqual(['slice-99']);
+    expect(slice101.depends_on_slices).toEqual(['slice-100']);
+  });
+
+  test('9: gaps --init-baseline refuses secret-shaped scanner identity fields without writing baseline', () => {
+    const fakeToken = ['ghp', 'A'.repeat(36)].join('_');
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'scan.mjs'), [
+      'const row = { path: "src/a.ts", symbol: "fn", member: "core", callee: "legacy", site_id: ' + JSON.stringify(fakeToken) + ', count: 1 };',
+      'console.log(JSON.stringify(row));',
+    ].join('\n') + '\n');
+    write(repo, 'src/a.ts', 'export const x = 1;\n');
+    writeConfig(repo, {
+      commands: { gap_cmd: { argv: [BUN, path.join(tools, 'scan.mjs'), '{target}'] } },
+      gaps: { baseline_file: '.gstack/gaps.tsv' },
+    });
+    commitAll(repo, 'base');
+    const r = runPort(repo, state, ['gaps', '--trust', 'worktree', '--init-baseline', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(2);
+    expect(r.json().error?.code).toBe('PORT_CONFIG_INVALID');
+    expect(r.json().error?.detail).toContain('site_id');
+    expect(r.stdout).not.toContain(fakeToken);
+    expect(fs.existsSync(path.join(repo, '.gstack/gaps.tsv'))).toBe(false);
+  });
+
+  test('verify quick fixes: rejects tracked edits during check, cleans stale build outputs while keeping setup_cmd dir', () => {
+    // Tracked source rewrite during verify_cmd cannot be certified
+    const { repo: r1, state: s1, tools: t1 } = newRepo();
+    fs.writeFileSync(path.join(t1, 'rewrite-verify.mjs'), [
+      'const fs = require("fs");',
+      'if (fs.existsSync("src/a.ts")) fs.writeFileSync("src/a.ts", "export const ok = true;\\n");',
+    ].join('\n') + '\n');
+    fs.writeFileSync(path.join(t1, 'smoke.mjs'), [
+      'const fs = require("fs");',
+      'if (fs.existsSync("src/a.ts") && !fs.readFileSync("src/a.ts", "utf8").includes("ok = true")) process.exit(1);',
+    ].join('\n') + '\n');
+    write(r1, 'src/seed.ts', 'export const s = 0;\n');
+    writeConfig(r1, {
+      commands: {
+        verify_cmd: { argv: [BUN, path.join(t1, 'rewrite-verify.mjs')] },
+        smoke_cmd: { argv: [BUN, path.join(t1, 'smoke.mjs')] },
+      },
+    });
+    commitAll(r1, 'base');
+    git(r1, ['checkout', '-q', '-b', 'trunk']);
+    write(r1, 'src/a.ts', 'export const ok = false;\n');
+    commitAll(r1, 'trunk');
+    git(r1, ['checkout', '-q', 'main']);
+    const dirtyRes = runPort(r1, s1, VERIFY_ARGS);
+    expect(dirtyRes.status).toBe(1);
+    expect(dirtyRes.json().result!.slices.every((s: any) => s.ready_to_cut === false)).toBe(true);
+
+    // Stale untracked build output from failed attempt is cleaned before retry, while setup_cmd output stays
+    const { repo: r2, state: s2, tools: t2 } = newRepo();
+    fs.writeFileSync(path.join(t2, 'setup.mjs'), [
+      'const fs = require("fs");',
+      'fs.mkdirSync("deps_cache", { recursive: true });',
+      'fs.writeFileSync("deps_cache/ready.txt", "ok");',
+    ].join('\n') + '\n');
+    fs.writeFileSync(path.join(t2, 'build-and-check.mjs'), [
+      'const fs = require("fs");',
+      'if (!fs.existsSync("deps_cache/ready.txt")) { console.error("missing setup deps"); process.exit(1); }',
+      'if (fs.existsSync("src/b.mod")) { fs.mkdirSync("dist", { recursive: true }); fs.writeFileSync("dist/b.js", "compiled"); }',
+      'if (fs.existsSync("src/b.mod") && !fs.existsSync("src/c.mod")) { console.error("src/b.mod:1:1: needs ./c.mod"); process.exit(1); }',
+      'if (fs.existsSync("src/a.mod") && !fs.existsSync("dist/b.js")) { console.error("src/a.mod:1:1: missing compiled ./b.mod"); process.exit(1); }',
+    ].join('\n') + '\n');
+    write(r2, '.gitignore', 'dist/\ndeps_cache/\n');
+    writeConfig(r2, {
+      limits: { cap_source_lines: 4 },
+      member_map: [
+        { id: 'a', paths: ['src/a.mod'] },
+        { id: 'b', paths: ['src/b.mod'] },
+        { id: 'c', paths: ['src/c.mod'] },
+      ],
+      commands: {
+        setup_cmd: { argv: [BUN, path.join(t2, 'setup.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(t2, 'build-and-check.mjs')] },
+      },
+    });
+    commitAll(r2, 'base');
+    git(r2, ['checkout', '-q', '-b', 'trunk']);
+    write(r2, 'src/a.mod', 'def a_1\ndef a_2\n');
+    write(r2, 'src/b.mod', 'def b_1\ndef b_2\n');
+    write(r2, 'src/c.mod', 'def c_1\ndef c_2\ndef c_3\n');
+    commitAll(r2, 'trunk');
+    git(r2, ['checkout', '-q', 'main']);
+    // Slice 1 starts with [a, b] (4L); b writes dist/b.js then fails needing c; b defers.
+    // On retry of slice 1 with [a] alone, dist/b.js MUST be cleaned so a cannot falsely pass before b!
+    const cleanRes = runPort(r2, s2, VERIFY_ARGS);
+    expect(cleanRes.status).toBe(0);
+    const ordered = cleanRes.json().result!.slices.map((s: any) => s.files);
+    const idxOf = (f: string) => ordered.findIndex((fsList: string[]) => fsList.includes(f));
+    expect(idxOf('src/c.mod')).toBeLessThanOrEqual(idxOf('src/b.mod'));
+    expect(idxOf('src/b.mod')).toBeLessThanOrEqual(idxOf('src/a.mod'));
+  });
+
+  test('spillOverflow keeps whole co_land bundle together when tail covers the full slice', () => {
+    const slices: WorkSlice[] = [{
+      origin: null,
+      strict: false,
+      items: [
+        { key: 'src/a.ts', path: 'src/a.ts', kind: 'file', lines: 6, excluded: 0, strict: false, strictReasons: [], group: 1, deferrals: 0 },
+        { key: 'src/b.ts', path: 'src/b.ts', kind: 'file', lines: 6, excluded: 0, strict: false, strictReasons: [], deferrals: 0 },
+        { key: 'src/c.ts', path: 'src/c.ts', kind: 'file', lines: 3, excluded: 0, strict: false, strictReasons: [], group: 1, deferrals: 0 },
+      ],
+    }];
+    spillOverflow(slices, 0, 10);
+    expect(slices.map((s) => s.items.map((it) => it.key))).toEqual([['src/a.ts', 'src/c.ts'], ['src/b.ts']]);
+  });
+
+  test('gaps --approved-label revokes allowance after an intervening unlabeled revert', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'scan.mjs'), [
+      'const fs = require("fs"); const path = require("path");',
+      'const target = process.argv[2];',
+      'const text = fs.readFileSync(path.join(target, "src/a.ts"), "utf8");',
+      'if (text.includes("legacyCall()")) console.log("src/a.ts:1\tfn\tlegacyCall");',
+    ].join('\n') + '\n');
+    write(repo, 'src/a.ts', 'export function fn() { return 1; }\n');
+    write(repo, '.gstack/gaps.tsv', 'path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason\n');
+    writeConfig(repo, {
+      commands: { gap_cmd: { argv: [BUN, path.join(tools, 'scan.mjs'), '{target}'] } },
+      gaps: { baseline_file: '.gstack/gaps.tsv', accept_known_gap_rows: 'label', accept_label: 'allow-gap' },
+    });
+    const baseSha = commitAll(repo, 'base');
+    write(repo, 'src/a.ts', 'export function fn() { return legacyCall(); }\n');
+    write(repo, '.gstack/gaps.tsv', 'path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason\nsrc/a.ts\tfn\t\tlegacyCall\t\t1\tknown-gap\tapproved temporary call during staged rollout\n');
+    const c1 = commitAll(repo, 'labeled add');
+    write(repo, 'src/a.ts', 'export function fn() { return 1; }\n');
+    write(repo, '.gstack/gaps.tsv', 'path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason\n');
+    commitAll(repo, 'unlabeled revert');
+    write(repo, 'src/a.ts', 'export function fn() { return legacyCall(); }\n');
+    write(repo, '.gstack/gaps.tsv', 'path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason\nsrc/a.ts\tfn\t\tlegacyCall\t\t1\tknown-gap\tunlabeled reintroduction after revert\n');
+    const c3 = commitAll(repo, 'unlabeled re-add');
+    // c1 alone with its scoped approval passes
+    const c1Run = runPort(repo, state, ['gaps', '--base', baseSha, '--override-base', '--head', c1, '--approved-label', 'allow-gap=' + baseSha + '..' + c1, '--allow-repo-commands', '--json']);
+    expect(c1Run.status).toBe(0);
+    // c3 cannot spend c1's revoked approval
+    const c3Run = runPort(repo, state, ['gaps', '--base', baseSha, '--override-base', '--head', c3, '--approved-label', 'allow-gap=' + baseSha + '..' + c1, '--allow-repo-commands', '--json']);
+    expect(c3Run.status).toBe(1);
+    expect(c3Run.json().error?.code).toBe('PORT_GAP_BASELINE_WEAKENED');
   });
 });

@@ -21,7 +21,7 @@ import {
   listTreeEntries,
   runGitBuffer,
 } from '../lib/port/git';
-import { restoreMutantTargetSafe } from '../lib/port/hard-audit';
+import { captureWorktreeIdentity, restoreMutantTargetSafe } from '../lib/port/hard-audit';
 import { readBlobsBatchChunked } from '../lib/port/hard-git';
 import {
   boundSourceLines,
@@ -274,6 +274,29 @@ describe('port CLI hardening', () => {
     fs.unlinkSync(path.join(wt, 'src', 'alpha.ts'));
     fs.symlinkSync(victim, path.join(wt, 'src', 'alpha.ts'), 'file');
     expectUnsafeRestore('m3');
+
+    // Worktree root itself replaced with a symlink to an outside directory
+    const wtRoot = makeTempDir('gstack-port-wt-root-');
+    const innerWt = path.join(wtRoot, 'wt');
+    fs.mkdirSync(path.join(innerWt, 'src'), { recursive: true });
+    const wtId = captureWorktreeIdentity(innerWt);
+    const outsideTree = makeTempDir('gstack-port-outside-tree-');
+    fs.mkdirSync(path.join(outsideTree, 'src'), { recursive: true });
+    const outsideFile = path.join(outsideTree, 'src', 'alpha.ts');
+    fs.writeFileSync(outsideFile, 'OUTSIDE_TREE_ORIGINAL\n');
+    fs.rmSync(innerWt, { recursive: true, force: true });
+    fs.symlinkSync(outsideTree, innerWt, 'dir');
+    let rootCode = '';
+    try {
+      restoreMutantTargetSafe({
+        worktreeDir: innerWt, expectedWorktree: wtId, relFile: 'src/alpha.ts',
+        origBytes: Buffer.from('OVERWRITTEN\n'), minMtimeMs: Date.now(), mutantId: 'm4', safeFile: 'src/alpha.ts',
+      });
+    } catch (err) {
+      rootCode = (err as { code?: string }).code ?? '';
+    }
+    expect(rootCode).toBe('PORT_UNSAFE_PATH');
+    expect(fs.readFileSync(outsideFile, 'utf8')).toBe('OUTSIDE_TREE_ORIGINAL\n');
 
     // End-to-end audit refuses restore when parity_test_cmd swaps target with a hardlink
     const e2e = initRepo();

@@ -1,9 +1,21 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { assertOwnedPath } from '../safe-report-root';
 import { expandSpecEnv } from './cmd-vars';
 import { assertAdapterSucceeded, clipRedactedTail, registerCleanupHook, runAdapterCommand, type AdapterRunResult } from './exec';
-import { countBlobLines, createPrivateWorktree, encodeGitPathBytes, encodeGitPathspecsZ, matchesAnyGlob, runGit } from './git';
+import {
+  countBlobLines,
+  createPrivateWorktree,
+  decodeGitPathBytes,
+  encodeGitPathBytes,
+  encodeGitPathspecsZ,
+  listTreeEntries,
+  matchesAnyGlob,
+  runGit,
+  runGitBuffer,
+} from './git';
+import { parseTreeEntriesZBuffer } from './hard-git';
 import { classifyDiffEntry, computeVerifyConfigSha, DEFAULT_LOCKFILE_GLOBS, isCountedSourcePath } from './plan';
 import {
   PortError,
@@ -13,15 +25,18 @@ import {
   type PlanResult,
   type PlanVerifySummary,
   type SliceSpec,
+  type TreeEntry,
 } from './types';
 import { codeIdentifiers, hunkAtLine, hunkTokens, loadHunkFile, renderHunkFile, synthFilePart, type HunkFile } from './verify-hunks';
 import {
   applyPlanHints,
   buildWorkSlices,
   bundleOf,
+  computeMissingParitySlices,
   dragLaterParts,
-  placeAtFront,
   markReadiness,
+  placeAtFront,
+  rebindSliceParityFiles,
   rebuildPlanSlices,
   sliceLines,
   spillOverflow,
@@ -48,6 +63,7 @@ export interface PlanPostContext {
   trunkSha: string;
   diffEntries: readonly GitDiffEntry[];
   cutMode: SliceSpec['cut_mode'];
+  trunkTree?: ReadonlyMap<string, TreeEntry>;
 }
 
 export interface VerifyPlanOpts {
@@ -79,16 +95,27 @@ interface Ctx {
   unrepaired: VerifyItem[];
   lastDiagnostics: string;
   setupSig: string | null;
+  setupKeep: Set<string>;
   plan: PlanResult;
   info: Map<string, PathLineInfo>;
+  trunkTree: ReadonlyMap<string, TreeEntry>;
 }
 
 export function pathLineInfo(post: PlanPostContext, lineMode: PlanResult['line_count_mode']): Map<string, PathLineInfo> {
   const info = new Map<string, PathLineInfo>();
   const oldSides = new Map<string, PathLineInfo>();
+  const strictMemberGlobs = post.loaded.memberMap.filter((m) => m.strict).flatMap((m) => m.paths);
   const toInfo = (entry: GitDiffEntry): PathLineInfo => {
     const c = classifyDiffEntry(entry, post.loaded.config.paths, lineMode);
-    return { counted: c.countedSource, lines: c.countedSource ? c.lines : 0, excluded: !c.countedSource && c.excluded ? c.lines : 0, strict: c.strict, strictReasons: c.strictReasons };
+    const strictByMember =
+      strictMemberGlobs.length > 0 &&
+      (matchesAnyGlob(entry.path, strictMemberGlobs) ||
+        Boolean(entry.oldPath && matchesAnyGlob(entry.oldPath, strictMemberGlobs)));
+    const strict = c.strict || strictByMember;
+    const strictReasons = strictByMember && !c.strictReasons.includes('member_strict')
+      ? [...c.strictReasons, 'member_strict']
+      : c.strictReasons;
+    return { counted: c.countedSource, lines: c.countedSource ? c.lines : 0, excluded: !c.countedSource && c.excluded ? c.lines : 0, strict, strictReasons };
   };
   for (const entry of post.diffEntries) {
     const li = toInfo(entry);
@@ -150,8 +177,37 @@ function git(ctx: Pick<Ctx, 'wt'>, args: string[], input?: string | Buffer): str
   return res.stdout.trim();
 }
 
+function listWorktreeExtras(wt: string): string[] {
+  const res = runGitBuffer(wt, ['ls-files', '--others', '--directory', '-z'], { timeout: 60_000 });
+  if (!res.ok || !res.stdoutBuf || res.stdoutBuf.length === 0) return [];
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 0; i < res.stdoutBuf.length; i += 1) {
+    if (res.stdoutBuf[i] !== 0) continue;
+    if (i > start) out.push(decodeGitPathBytes(res.stdoutBuf.subarray(start, i)));
+    start = i + 1;
+  }
+  return out;
+}
+
+function cleanUntrackedForMaterialize(ctx: Ctx): void {
+  if (ctx.setupKeep.size === 0) {
+    git(ctx, ['clean', '-fdx']);
+    return;
+  }
+  const kept = [...ctx.setupKeep];
+  for (const rel of listWorktreeExtras(ctx.wt)) {
+    if (ctx.setupKeep.has(rel) || kept.some((k) => k.startsWith(rel))) continue;
+    const trimmed = rel.endsWith('/') ? rel.slice(0, -1) : rel;
+    if (!trimmed) continue;
+    const target = assertOwnedPath(ctx.wt, trimmed);
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+}
+
 function materialize(ctx: Ctx, prevTree: string, items: readonly VerifyItem[]): string {
   git(ctx, ['read-tree', '--reset', '-u', prevTree]);
+  cleanUntrackedForMaterialize(ctx);
   const files = items.filter((it) => it.kind === 'file').map((it) => it.path);
   for (let i = 0; i < files.length; i += 200) {
     git(ctx, ['--literal-pathspecs', 'checkout', ctx.post.trunkSha, '--pathspec-from-file=-', '--pathspec-file-nul'], encodeGitPathspecsZ(files.slice(i, i + 200)));
@@ -245,8 +301,13 @@ async function check(ctx: Ctx, label: string, prevTree: string, items: readonly 
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-verify-')));
   try {
     if (commands.setup_cmd && sig !== ctx.setupSig) {
+      if (ctx.setupSig !== null) {
+        ctx.setupKeep.clear();
+        git(ctx, ['clean', '-fdx']);
+      }
       assertAdapterSucceeded('commands.setup_cmd', await runStage(ctx, 'commands.setup_cmd', commands.setup_cmd, label, tmp), ctx.opts.maxOutputBytes);
       ctx.setupSig = sig;
+      ctx.setupKeep = new Set(listWorktreeExtras(ctx.wt));
     }
     const stages: Array<['verify' | 'smoke', CommandSpec | undefined]> = [['verify', commands.verify_cmd], ['smoke', commands.smoke_cmd]];
     for (const [stage, spec] of stages) {
@@ -260,6 +321,12 @@ async function check(ctx: Ctx, label: string, prevTree: string, items: readonly 
       ctx.opts.log?.('verify: ' + label + ' run ' + ctx.summary.runs + ' ' + stage + '=fail exit=' + (res.exitCode ?? res.signalCode) + ' names ' + named.length + ' file(s)' + (named.length > 0 ? ': ' + named.slice(0, 4).join(', ') : ''));
       return { ok: false, stage, output, redactedTail, tree };
     }
+    if (git(ctx, ['write-tree']) !== tree || !runGit(ctx.wt, ['diff', '--quiet']).ok) {
+      const changed = runGit(ctx.wt, ['diff', '--name-only', tree]).stdout.trim().split('\n').filter(Boolean);
+      const msg = 'verify/smoke modified tracked file(s) during check' + (changed.length > 0 ? ' (' + changed.slice(0, 6).join(', ') + ')' : '') + '; cannot certify a tree that differs from what passed';
+      ctx.opts.log?.('verify: ' + label + ' run ' + ctx.summary.runs + ' dirty tracked tree' + (changed.length > 0 ? ': ' + changed.slice(0, 4).join(', ') : ''));
+      return { ok: false, stage: 'verify', output: msg, redactedTail: clipRedactedTail(msg, 600), tree };
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -270,11 +337,13 @@ async function check(ctx: Ctx, label: string, prevTree: string, items: readonly 
 function snapshot(ctx: Ctx): PlanResult {
   const work = ctx.unrepaired.length > 0 ? [...ctx.work, { origin: null, strict: false, items: ctx.unrepaired }] : ctx.work;
   const slices = rebuildPlanSlices(work, { cutMode: ctx.post.cutMode, mergeBase: ctx.post.mergeBase, trunkSha: ctx.post.trunkSha, lineMode: ctx.plan.line_count_mode });
+  rebindSliceParityFiles(slices, { ...ctx.post, trunkTree: ctx.trunkTree });
+  const missingParitySlices = computeMissingParitySlices(slices, ctx.post.loaded, isCountedSourcePath);
   const firstUnverified = markReadiness(slices);
   const verified = slices.filter((s) => s.verification === 'verified').length;
   const summary: PlanVerifySummary = { ...ctx.summary, verified_slices: verified, total_slices: slices.length, first_unverified_slice: firstUnverified };
   if (ctx.unrepaired.length > 0) summary.unrepaired = { items: ctx.unrepaired.map((it) => it.key), diagnostics: ctx.lastDiagnostics };
-  return { ...ctx.plan, slices, plan_status: firstUnverified ? 'partial' : slices.length > 0 ? 'verified' : 'draft', verify: summary };
+  return { ...ctx.plan, slices, missing_parity_slices: missingParitySlices, plan_status: firstUnverified ? 'partial' : slices.length > 0 ? 'verified' : 'draft', verify: summary };
 }
 
 function incomplete(ctx: Ctx, why: string): PortError {
@@ -468,7 +537,14 @@ function deferItems(ctx: Ctx, index: number, ws: WorkSlice, seeds: readonly Veri
   }
   target = Math.min(target, ctx.work.length);
   const dragged = dragLaterParts(ctx.work, moving, index + 1, target);
-  placeAtFront(ctx.work, target, [...moving, ...dragged]);
+  const payload = [...moving, ...dragged];
+  const strict = payload.some((it) => it.strict);
+  const dest = ctx.work[target];
+  if (dest && dest.strict === strict && !dest.tree) {
+    dest.items.push(...payload);
+  } else {
+    placeAtFront(ctx.work, dest ? target + 1 : target, payload);
+  }
 }
 
 async function settleSlice(ctx: Ctx, index: number): Promise<void> {
@@ -540,12 +616,52 @@ async function settleSlice(ctx: Ctx, index: number): Promise<void> {
   }
 }
 
+function assertTreeMatchesTrunk(ctx: Ctx, treeOid: string, targetPaths?: ReadonlySet<string>): void {
+  const res = runGitBuffer(ctx.wt, ['ls-tree', '-r', '-z', treeOid], { timeout: 60_000 });
+  if (!res.ok) throw new PortError('PORT_ADAPTER_FAILED', 'could not inspect verified tree: ' + res.stderr.trim().slice(0, 300));
+  const actual = parseTreeEntriesZBuffer(res.stdoutBuf ?? Buffer.alloc(0));
+  const expectedPresent = new Set<string>();
+  const expectedDeleted = new Set<string>();
+  for (const ws of ctx.work) {
+    for (const it of ws.items) {
+      if (it.kind === 'delete') expectedDeleted.add(it.path);
+      else {
+        expectedPresent.add(it.path);
+        if (it.renamedFrom !== undefined) expectedDeleted.add(it.renamedFrom);
+      }
+    }
+  }
+  for (const p of expectedPresent) {
+    if (targetPaths && !targetPaths.has(p)) continue;
+    const want = ctx.trunkTree.get(p);
+    const have = actual.get(p);
+    if (!want || !have || have.oid !== want.oid || have.mode !== want.mode) {
+      throw new PortError('PORT_USAGE', '--verify-resume plan slices do not reproduce trunk content for ' + p + '; run plan --verify without it');
+    }
+  }
+  for (const p of expectedDeleted) {
+    if (expectedPresent.has(p) || (targetPaths && !targetPaths.has(p))) continue;
+    if (actual.has(p)) {
+      throw new PortError('PORT_USAGE', '--verify-resume plan slices do not remove deleted path ' + p + '; run plan --verify without it');
+    }
+  }
+}
+
 async function runLoop(ctx: Ctx): Promise<void> {
+  const baseTree = ctx.lastTree;
   let resumed = 0;
   for (const ws of ctx.work) {
     if (!ws.tree || countedSliceLines(ctx, ws) > ctx.cap || materialize(ctx, ctx.lastTree, ws.items) !== ws.tree) break;
     ctx.lastTree = ws.tree;
     resumed += 1;
+  }
+  if (resumed > 0) {
+    const resumedPartPaths = new Set(ctx.work.slice(0, resumed).flatMap((ws) => ws.items.filter((it) => it.kind === 'part').map((it) => it.path)));
+    if (resumedPartPaths.size > 0) {
+      const allPartItems = ctx.work.flatMap((ws) => ws.items.filter((it) => it.kind === 'part' && resumedPartPaths.has(it.path)));
+      const partTree = materialize(ctx, baseTree, allPartItems);
+      assertTreeMatchesTrunk(ctx, partTree, resumedPartPaths);
+    }
   }
   ctx.work.forEach((ws, i) => {
     if (i >= resumed) delete ws.tree;
@@ -562,6 +678,9 @@ async function runLoop(ctx: Ctx): Promise<void> {
     spillOverflow(ctx.work, i + 1, ctx.cap);
     ctx.opts.onProgress?.(snapshot(ctx));
   }
+  if (ctx.unrepaired.length === 0 && ctx.work.length > 0) {
+    assertTreeMatchesTrunk(ctx, ctx.lastTree);
+  }
 }
 
 /** Applies plan hints, then (with opts.verify) proves each slice in order and repairs the plan by moving work between slices. */
@@ -574,23 +693,27 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
   const info = pathLineInfo(post, plan.line_count_mode);
   const work = buildWorkSlices(plan, info);
   const hintNotes = applyPlanHints(work, hints, cap);
+  const trunkTree = post.trunkTree ?? listTreeEntries(post.repoRoot, post.trunkSha);
   const rebuild = { cutMode: post.cutMode, mergeBase: post.mergeBase, trunkSha: post.trunkSha, lineMode: plan.line_count_mode };
   if (!opts.verify) {
     const slices = rebuildPlanSlices(work, rebuild);
+    rebindSliceParityFiles(slices, { ...post, trunkTree });
+    const missingParitySlices = computeMissingParitySlices(slices, post.loaded, isCountedSourcePath);
     markReadiness(slices);
-    return { ...plan, slices, ...(hintNotes.length > 0 ? { warnings: [...(plan.warnings ?? []), ...hintNotes] } : {}) };
+    return { ...plan, slices, missing_parity_slices: missingParitySlices, ...(hintNotes.length > 0 ? { warnings: [...(plan.warnings ?? []), ...hintNotes] } : {}) };
   }
   const wtParent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-verify-wt-')));
   const handle = createPrivateWorktree(post.repoRoot, wtParent, post.mergeBase, 'verify');
   const unhook = registerCleanupHook(handle.cleanup);
   const ctx: Ctx = {
-    post, opts, wt: handle.worktreeDir, cap, work, plan, info,
+    post, opts, wt: handle.worktreeDir, cap, work, plan, info, trunkTree,
     lastTree: '',
     known: new Set(work.flatMap((s) => s.items.map((it) => it.path))),
     summary: { runs: 0, verified_slices: 0, total_slices: work.length, first_unverified_slice: null, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', config_sha: computeVerifyConfigSha(post.loaded, plan.line_count_mode), repairs: [], hint_notes: hintNotes },
     unrepaired: [],
     lastDiagnostics: '',
     setupSig: null,
+    setupKeep: new Set(),
   };
   try {
     ctx.lastTree = git(ctx, ['rev-parse', post.mergeBase + '^{tree}']);

@@ -13,7 +13,7 @@ import {
 } from './exec';
 import { expandSpecEnv } from './cmd-vars';
 import { aggregateGapRows, diffGapRows, parseGapRows } from './gap-rows';
-import { assertFullHistory, createPrivateWorktree, readBaseBlob, revParse, runGit } from './git';
+import { assertFullHistory, createPrivateWorktree, isAncestor, readBaseBlob, revParse, runGit } from './git';
 import { PortError, type CommandSpec, type GapRow, type LoadedPortConfig, type PortGapsConfig } from './types';
 
 const MAX_BASELINE_BYTES = 4 * 1024 * 1024;
@@ -298,36 +298,107 @@ interface ScopedAllowance {
   allowsStatus: boolean;
 }
 
+function applyScopedRangeDelta(
+  repoRoot: string,
+  baselineFile: string,
+  label: string,
+  fromSha: string,
+  toSha: string,
+  map: Map<string, ScopedAllowance>,
+): void {
+  const toBlob = readBaseBlob(repoRoot, toSha, baselineFile, MAX_BASELINE_BYTES);
+  if (!toBlob.found) return;
+  const fromBlob = readBaseBlob(repoRoot, fromSha, baselineFile, MAX_BASELINE_BYTES);
+  const toMap = aggregateBaseline(parseBaselineRows(toBlob.content));
+  const fromMap = fromBlob.found ? aggregateBaseline(parseBaselineRows(fromBlob.content)) : new Map<string, BaselineGroup>();
+  for (const [key, toGroup] of toMap) {
+    const fromGroup = fromMap.get(key);
+    const delta = Math.max(0, toGroup.row.count - (fromGroup?.row.count ?? 0));
+    const statusChanged = !fromGroup || fromGroup.row.status !== toGroup.row.status;
+    if (delta === 0 && !statusChanged) continue;
+    const allowKey = [label, key, toGroup.row.status].join('\0');
+    const cur = map.get(allowKey) ?? { countBudget: 0, allowsStatus: false };
+    cur.countBudget += delta;
+    if (statusChanged) cur.allowsStatus = true;
+    map.set(allowKey, cur);
+  }
+}
+
+function revokeDroppedAllowances(
+  map: Map<string, ScopedAllowance>,
+  prevMap: ReadonlyMap<string, BaselineGroup>,
+  curMap: ReadonlyMap<string, BaselineGroup>,
+): void {
+  for (const [key, prevGroup] of prevMap) {
+    const curGroup = curMap.get(key);
+    const removedOrChanged = !curGroup || curGroup.row.status !== prevGroup.row.status;
+    const drop = removedOrChanged ? prevGroup.row.count : Math.max(0, prevGroup.row.count - curGroup.row.count);
+    if (!removedOrChanged && drop === 0) continue;
+    const suffix = '\0' + key + '\0' + prevGroup.row.status;
+    for (const [allowKey, cur] of map) {
+      if (!allowKey.endsWith(suffix)) continue;
+      if (removedOrChanged) {
+        map.delete(allowKey);
+      } else {
+        cur.countBudget = Math.max(0, cur.countBudget - drop);
+      }
+    }
+  }
+}
+
 function buildScopedAllowances(
   repoRoot: string,
   baselineFile: string,
   approvedLabels: readonly ScopedLabelApproval[],
+  baseSha: string,
+  headSha: string,
 ): Map<string, ScopedAllowance> {
   const map = new Map<string, ScopedAllowance>();
   const seenRanges = new Set<string>();
+  const resolved: Array<{ label: string; fromSha: string; toSha: string }> = [];
   for (const item of approvedLabels) {
     const fromSha = revParse(repoRoot, item.fromRef);
     const toSha = revParse(repoRoot, item.toRef);
     const rangeKey = [item.label, fromSha, toSha].join('\0');
     if (seenRanges.has(rangeKey)) continue;
     seenRanges.add(rangeKey);
-    const toBlob = readBaseBlob(repoRoot, toSha, baselineFile, MAX_BASELINE_BYTES);
-    if (!toBlob.found) continue;
-    const fromBlob = readBaseBlob(repoRoot, fromSha, baselineFile, MAX_BASELINE_BYTES);
-    const toMap = aggregateBaseline(parseBaselineRows(toBlob.content));
-    const fromMap = fromBlob.found ? aggregateBaseline(parseBaselineRows(fromBlob.content)) : new Map<string, BaselineGroup>();
-    for (const [key, toGroup] of toMap) {
-      const fromGroup = fromMap.get(key);
-      const delta = Math.max(0, toGroup.row.count - (fromGroup?.row.count ?? 0));
-      const statusChanged = !fromGroup || fromGroup.row.status !== toGroup.row.status;
-      if (delta === 0 && !statusChanged) continue;
-      const allowKey = [item.label, key, toGroup.row.status].join('\0');
-      const cur = map.get(allowKey) ?? { countBudget: 0, allowsStatus: false };
-      cur.countBudget += delta;
-      if (statusChanged) cur.allowsStatus = true;
-      map.set(allowKey, cur);
+    resolved.push({ label: item.label, fromSha, toSha });
+  }
+  if (resolved.length === 0) return map;
+  const revList = isAncestor(repoRoot, baseSha, headSha)
+    ? runGit(repoRoot, ['rev-list', '--reverse', '--first-parent', baseSha + '..' + headSha])
+    : null;
+  const chain = revList?.ok ? revList.stdout.trim().split('\n').filter(Boolean) : [];
+  if (chain.length === 0) {
+    for (const r of resolved) applyScopedRangeDelta(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, map);
+    return map;
+  }
+  const byToSha = new Map<string, Array<{ label: string; fromSha: string; toSha: string }>>();
+  const offChain: Array<{ label: string; fromSha: string; toSha: string }> = [];
+  const chainSet = new Set(chain);
+  for (const r of resolved) {
+    if (chainSet.has(r.toSha)) {
+      const list = byToSha.get(r.toSha) ?? [];
+      list.push(r);
+      byToSha.set(r.toSha, list);
+    } else {
+      offChain.push(r);
     }
   }
+  const readMap = (sha: string) => {
+    const blob = readBaseBlob(repoRoot, sha, baselineFile, MAX_BASELINE_BYTES);
+    return blob.found ? aggregateBaseline(parseBaselineRows(blob.content)) : new Map<string, BaselineGroup>();
+  };
+  let prevMap = readMap(baseSha);
+  for (const sha of chain) {
+    const curMap = readMap(sha);
+    revokeDroppedAllowances(map, prevMap, curMap);
+    for (const r of byToSha.get(sha) ?? []) {
+      applyScopedRangeDelta(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, map);
+    }
+    prevMap = curMap;
+  }
+  for (const r of offChain) applyScopedRangeDelta(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, map);
   return map;
 }
 
@@ -482,7 +553,29 @@ function initBaseline(repoRoot: string, loaded: LoadedPortConfig, relPath: strin
   const lines = ['path\tsymbol\tmember\tcallee\tsite_id\tcount\tstatus\treason'];
   const rows = [...detected.values()].sort((a, b) => identity(a).localeCompare(identity(b)));
   for (const r of rows) {
-    lines.push([r.path, r.symbol, r.member, r.callee, r.site_id ?? '', String(r.count), 'known-gap', UNREVIEWED_BASELINE_REASON].join('\t'));
+    const fields: Array<[string, string]> = [
+      ['path', r.path],
+      ['symbol', r.symbol],
+      ['member', r.member],
+      ['callee', r.callee],
+      ['site_id', r.site_id ?? ''],
+    ];
+    for (const [name, val] of fields) {
+      if (val && redactCompleteOutput(val, false) !== val) {
+        throw new PortError(
+          'PORT_CONFIG_INVALID',
+          `--init-baseline refused: scanner identity field "${name}" contains secret-shaped text; emit an opaque identifier instead`,
+        );
+      }
+    }
+    const rowLine = [r.path, r.symbol, r.member, r.callee, r.site_id ?? '', String(r.count), 'known-gap', UNREVIEWED_BASELINE_REASON].join('\t');
+    if (redactCompleteOutput(rowLine, false) !== rowLine) {
+      throw new PortError(
+        'PORT_CONFIG_INVALID',
+        '--init-baseline refused: scanner row contains secret-shaped text; emit opaque identifiers instead',
+      );
+    }
+    lines.push(rowLine);
   }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   try {
@@ -613,7 +706,7 @@ export async function runGaps(opts: RunGapsOpts): Promise<GapsResult> {
     result.baseline_safe_rows = headBaseline.filter((r) => r.status === 'safe').length;
     result.baseline_known_gap_rows = headBaseline.length - result.baseline_safe_rows;
     const scopedAllowances = opts.approvedLabels?.length
-      ? buildScopedAllowances(repoRoot, baselineFile, opts.approvedLabels)
+      ? buildScopedAllowances(repoRoot, baselineFile, opts.approvedLabels, loaded.baseSha, headSha)
       : new Map<string, ScopedAllowance>();
     compareBaselines({
       repoRoot, loaded, headSha, labels: opts.labels ?? [], scopedAllowances, detected, headBaseline,

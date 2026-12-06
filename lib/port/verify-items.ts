@@ -1,6 +1,18 @@
 import { buildCutRecipe } from './plan-scc';
-import { matchesAnyGlob } from './git';
-import { PortError, type LineCountMode, type PlanResult, type PortPlanHints, type SliceFilePart, type SliceSpec } from './types';
+import { listTreeEntries, matchesAnyGlob } from './git';
+import { associateTestsToTargets, type TestAttachmentTarget } from './test-attach';
+import {
+  PortError,
+  type GitDiffEntry,
+  type LineCountMode,
+  type LoadedPortConfig,
+  type PlanResult,
+  type PortPathsConfig,
+  type PortPlanHints,
+  type SliceFilePart,
+  type SliceSpec,
+  type TreeEntry,
+} from './types';
 import { synthFilePart, type HunkFile } from './verify-hunks';
 
 export interface VerifyItem {
@@ -139,8 +151,32 @@ export function spillOverflow(slices: WorkSlice[], from: number, cap: number): v
     }
     if (cut === slice.items.length) continue;
     const grouped = bundleOf(slice, slice.items.slice(cut));
-    const tail = slice.items.filter((it) => grouped.includes(it));
-    if (tail.length === slice.items.length) tail.shift();
+    let tail = slice.items.filter((it) => grouped.includes(it));
+    if (tail.length === slice.items.length) {
+      const keep = new Set<VerifyItem>([slice.items[0]!]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const it of slice.items) {
+          if (keep.has(it)) continue;
+          for (const k of keep) {
+            const sameGroup = it.group !== undefined && it.group === k.group;
+            const earlierPart = it.kind === 'part' && k.kind === 'part' && it.path === k.path && it.part!.part_index < k.part!.part_index;
+            if (sameGroup || earlierPart) {
+              keep.add(it);
+              grew = true;
+              break;
+            }
+          }
+        }
+      }
+      const keepList = slice.items.filter((it) => keep.has(it));
+      const keepLines = sliceLines(keepList);
+      if (keepLines > cap) {
+        throw new PortError('PORT_SLICE_OVERSIZED', 'co_land bundle of ' + keepLines + ' source lines exceeds cap ' + cap + ' (' + keepList[0]!.key + '); no repair or hint may raise the cap');
+      }
+      tail = slice.items.filter((it) => !keep.has(it));
+    }
     slice.items = slice.items.filter((it) => !tail.includes(it));
     placeAtFront(slices, i + 1, tail);
   }
@@ -228,9 +264,9 @@ export function rebuildPlanSlices(
 ): SliceSpec[] {
   const live = slices.filter((s) => s.items.length > 0);
   const idOf = (i: number) => 'slice-' + String(i + 1).padStart(2, '0');
-  const renamed = new Map<string, string>();
+  const renamed = new Map<string, { id: string; index: number }>();
   live.forEach((s, i) => {
-    if (s.origin && !renamed.has(s.origin.id)) renamed.set(s.origin.id, idOf(i));
+    if (s.origin && !renamed.has(s.origin.id)) renamed.set(s.origin.id, { id: idOf(i), index: i });
   });
   const allParts = synthHunkParts(live, ctx.lineMode);
   return live.map((s, i) => {
@@ -238,9 +274,12 @@ export function rebuildPlanSlices(
     const deleted = s.items.flatMap((it) => (it.kind === 'delete' ? [it.path] : it.renamedFrom !== undefined ? [it.renamedFrom] : [])).sort();
     const { parts, hunkLines } = allParts[i]!;
     const strictItems = s.items.filter((it) => it.strict);
-    const deps = (s.origin?.depends_on_slices ?? [])
-      .map((d) => renamed.get(d))
-      .filter((d): d is string => Boolean(d) && d! < idOf(i));
+    const depByIndex = new Map<number, string>();
+    for (const rawDep of s.origin?.depends_on_slices ?? []) {
+      const target = renamed.get(rawDep);
+      if (target && target.index < i) depByIndex.set(target.index, target.id);
+    }
+    const deps = [...depByIndex.entries()].sort(([a], [b]) => a - b).map(([, id]) => id);
     return {
       index: i + 1,
       id: idOf(i),
@@ -252,7 +291,7 @@ export function rebuildPlanSlices(
       excluded_lines: s.items.reduce((sum, it) => sum + it.excluded, 0),
       strict: strictItems.length > 0,
       strict_reasons: [...new Set(strictItems.flatMap((it) => it.strictReasons))].sort(),
-      depends_on_slices: [...new Set(deps)].sort(),
+      depends_on_slices: deps,
       parity_files: s.origin?.parity_files ?? [],
       cut_mode: ctx.cutMode,
       cut_commands: buildCutRecipe(ctx.cutMode, ctx.mergeBase, ctx.trunkSha, files, deleted, parts),
@@ -272,4 +311,172 @@ export function markReadiness(slices: SliceSpec[]): string | null {
     }
   });
   return first === -1 ? null : slices[first]!.id;
+}
+
+function sliceIndexFromId(id: string): number {
+  const m = /^slice-(\d+)$/.exec(id);
+  return m ? Number.parseInt(m[1]!, 10) : Number.MAX_SAFE_INTEGER;
+}
+
+export function rebindSliceParityFiles(
+  slices: SliceSpec[],
+  ctx: {
+    repoRoot: string;
+    loaded: LoadedPortConfig;
+    trunkSha: string;
+    diffEntries: readonly GitDiffEntry[];
+    trunkTree?: ReadonlyMap<string, TreeEntry>;
+  },
+): void {
+  const { repoRoot, loaded, trunkSha, diffEntries } = ctx;
+  const ciGlobs = loaded.config.ci_parity?.globs ?? [];
+  const testGlobs = loaded.config.paths.test_globs;
+  const hasMemberParity = loaded.memberMap.some((m) => (m.parity_files?.length ?? 0) > 0);
+  if (ciGlobs.length === 0 && !hasMemberParity) {
+    for (const s of slices) s.parity_files = [];
+    return;
+  }
+  const tree = ctx.trunkTree ?? listTreeEntries(repoRoot, trunkSha);
+  const allCiParityFiles = ciGlobs.length > 0
+    ? [...tree.keys()].filter((p) => matchesAnyGlob(p, ciGlobs)).sort()
+    : [];
+  const addedPaths = new Set(
+    diffEntries
+      .filter((d) => d.status === 'A' || (d.status.startsWith('R') && d.oldPath !== d.path))
+      .map((d) => d.path),
+  );
+  const landedAt = new Map<string, number>();
+  slices.forEach((s, i) => {
+    for (const f of s.files) if (!landedAt.has(f)) landedAt.set(f, i);
+    for (const fp of s.file_parts ?? []) if (!landedAt.has(fp.path)) landedAt.set(fp.path, i);
+  });
+
+  const targets: TestAttachmentTarget[] = slices.map((s) => {
+    const partPaths = (s.file_parts ?? []).map((p) => p.path);
+    const touched = [...new Set([...s.files, ...partPaths, ...s.deleted_files])];
+    const sourceFiles = touched.filter((f) => !matchesAnyGlob(f, testGlobs));
+    const explicit = new Set<string>();
+    const explicitCovered = new Set<string>();
+    for (const m of loaded.memberMap) {
+      if (!m.parity_files || m.parity_files.length === 0) continue;
+      const memberSources = sourceFiles.filter((f) => matchesAnyGlob(f, m.paths));
+      if (memberSources.length === 0) continue;
+      for (const pf of m.parity_files) {
+        if (tree.has(pf)) explicit.add(pf);
+      }
+      for (const sf of memberSources) explicitCovered.add(sf);
+    }
+    return {
+      id: s.id,
+      sourceFiles,
+      explicitParityFiles: [...explicit].sort(),
+      explicitCoveredSources: [...explicitCovered],
+      alreadyIncludedFiles: s.files,
+    };
+  });
+
+  const assoc = associateTestsToTargets({
+    repoRoot,
+    treeEntries: tree,
+    targets,
+    ciParityGlobs: ciGlobs,
+    candidateTestFiles: allCiParityFiles,
+  });
+
+  slices.forEach((s, i) => {
+    const associated = assoc.targetParityFiles.get(s.id) ?? [];
+    const raw = associated.length > 0 || targets[i]!.sourceFiles.length > 0
+      ? associated
+      : s.files.filter((f) => ciGlobs.length > 0 && matchesAnyGlob(f, ciGlobs));
+    const available = raw.filter((pf) => !addedPaths.has(pf) || (landedAt.get(pf) ?? Number.POSITIVE_INFINITY) <= i);
+    s.parity_files = [...new Set(available)].sort();
+    const deps = new Set(s.depends_on_slices);
+    for (const pf of s.parity_files) {
+      if (!addedPaths.has(pf)) continue;
+      const ownerIdx = landedAt.get(pf);
+      if (ownerIdx !== undefined && ownerIdx < i) deps.add(slices[ownerIdx]!.id);
+    }
+    s.depends_on_slices = [...deps].sort((a, b) => sliceIndexFromId(a) - sliceIndexFromId(b) || a.localeCompare(b));
+  });
+}
+
+export function computeMissingParitySlices(
+  slices: readonly SliceSpec[],
+  loaded: LoadedPortConfig,
+  isCountedSource: (p: string, cfg: PortPathsConfig) => boolean,
+): string[] {
+  const requireParity = Boolean(loaded.config.ci_parity) && loaded.config.ci_parity?.require_per_slice !== false;
+  if (!requireParity) return [];
+  return slices
+    .filter((s) => {
+      const touchesSource =
+        s.source_lines > 0 ||
+        (s.members.some((m) => !m.startsWith('tests:')) &&
+          [...s.files, ...s.deleted_files, ...(s.file_parts ?? []).map((fp) => fp.path)].some((f) =>
+            isCountedSource(f, loaded.config.paths),
+          ));
+      return touchesSource && s.parity_files.length === 0;
+    })
+    .map((s) => s.id);
+}
+
+export function validateResumeSlicesInventory(
+  resumed: readonly SliceSpec[],
+  expected: readonly SliceSpec[],
+  trunkTree: ReadonlyMap<string, TreeEntry>,
+): void {
+  const expectedPresent = new Set<string>();
+  const expectedDeleted = new Set<string>();
+  for (const s of expected) {
+    for (const f of s.files) expectedPresent.add(f);
+    for (const fp of s.file_parts ?? []) expectedPresent.add(fp.path);
+    for (const d of s.deleted_files) expectedDeleted.add(d);
+  }
+  const seenFiles = new Set<string>();
+  const seenDeletes = new Set<string>();
+  const partsByPath = new Map<string, Array<{ sliceIdx: number; part: SliceFilePart }>>();
+  resumed.forEach((s, sliceIdx) => {
+    if (!s || !Array.isArray(s.files) || !Array.isArray(s.deleted_files)) {
+      throw new PortError('PORT_USAGE', '--verify-resume plan contains a malformed slice entry; run plan --verify without it');
+    }
+    for (const f of s.files) {
+      if (typeof f !== 'string' || seenFiles.has(f)) {
+        throw new PortError('PORT_USAGE', '--verify-resume plan has duplicate or invalid file entry; run plan --verify without it');
+      }
+      seenFiles.add(f);
+    }
+    for (const d of s.deleted_files) {
+      if (typeof d !== 'string' || seenDeletes.has(d)) {
+        throw new PortError('PORT_USAGE', '--verify-resume plan has duplicate or invalid deleted file entry; run plan --verify without it');
+      }
+      seenDeletes.add(d);
+    }
+    for (const fp of s.file_parts ?? []) {
+      if (!fp || typeof fp.path !== 'string' || typeof fp.patch !== 'string' || !Number.isInteger(fp.part_index) || fp.part_index < 1) {
+        throw new PortError('PORT_USAGE', '--verify-resume plan contains a malformed file_parts entry; run plan --verify without it');
+      }
+      const arr = partsByPath.get(fp.path) ?? [];
+      arr.push({ sliceIdx, part: fp });
+      partsByPath.set(fp.path, arr);
+    }
+  });
+  for (const [p, entries] of partsByPath) {
+    if (seenFiles.has(p)) {
+      throw new PortError('PORT_USAGE', '--verify-resume plan lists ' + p + ' as both whole file and file_parts; run plan --verify without it');
+    }
+    entries.forEach((e, idx) => {
+      if (e.part.part_index !== idx + 1 || (e.part.total_parts !== undefined && e.part.total_parts !== entries.length)) {
+        throw new PortError('PORT_USAGE', '--verify-resume plan has incomplete or out-of-order file_parts for ' + p + '; run plan --verify without it');
+      }
+    });
+    const last = entries[entries.length - 1]!.part;
+    if (last.expected_blob_oid && last.expected_blob_oid !== trunkTree.get(p)?.oid) {
+      throw new PortError('PORT_USAGE', '--verify-resume plan file_parts for ' + p + ' do not match trunk; run plan --verify without it');
+    }
+  }
+  const resumedPresent = new Set<string>([...seenFiles, ...partsByPath.keys()]);
+  const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((x) => b.has(x));
+  if (!sameSet(resumedPresent, expectedPresent) || !sameSet(seenDeletes, expectedDeleted)) {
+    throw new PortError('PORT_USAGE', '--verify-resume plan does not cover the current migration inventory; run plan --verify without it');
+  }
 }

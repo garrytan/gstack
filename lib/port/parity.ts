@@ -8,8 +8,17 @@ import {
   SafeReportRootError,
 } from '../safe-report-root';
 import { expandSpecEnv } from './cmd-vars';
-import { redactCompleteOutput, REDACTED_WITHHELD, resolveMaxOutputBytes, runAdapterCommand } from './exec';
-import { readBaseBlob } from './git';
+import {
+  assertAdapterSucceeded,
+  assertRepoCommandsAllowed,
+  assertSafeCandidateCiEvent,
+  redactCompleteOutput,
+  REDACTED_WITHHELD,
+  registerCleanupHook,
+  resolveMaxOutputBytes,
+  runAdapterCommand,
+} from './exec';
+import { createPrivateWorktree, readBaseBlob, revParse } from './git';
 import { compareJsonLexical, isValidIsoDate, validateTolerances, type ParityTolerance } from './parity-json';
 import { PortError, type CommandSpec, type LoadedPortConfig } from './types';
 
@@ -54,6 +63,7 @@ export interface ParityResult {
 export interface RunParityOpts {
   repoRoot: string;
   loaded: LoadedPortConfig;
+  headRef?: string;
   allowRepoCommands?: boolean;
   today?: string;
   maxOutputBytesOverride?: number;
@@ -72,7 +82,7 @@ function casesInvalid(source: string, message: string): never {
   throw new PortError('PORT_CONFIG_INVALID', 'parity.cases_file ' + source + ': ' + message);
 }
 
-function readCasesText(repoRoot: string, loaded: LoadedPortConfig, relPath: string): { text: string; source: string } {
+function readCasesText(repoRoot: string, loaded: LoadedPortConfig, relPath: string, headSha: string | null): { text: string; source: string } {
   if (path.isAbsolute(relPath) || relPath.split(/[\\/]/).includes('..')) {
     throw new PortError('PORT_UNSAFE_PATH', 'parity.cases_file "' + relPath + '" escapes repository root');
   }
@@ -80,6 +90,11 @@ function readCasesText(repoRoot: string, loaded: LoadedPortConfig, relPath: stri
     const blob = readBaseBlob(repoRoot, loaded.baseSha, relPath, MAX_CASES_BYTES);
     if (!blob.found) casesInvalid(relPath, 'not found at ' + loaded.baseRef);
     return { text: (blob as { content: string }).content, source: 'base@' + loaded.baseSha.slice(0, 12) + ':' + relPath };
+  }
+  if (headSha) {
+    const blob = readBaseBlob(repoRoot, headSha, relPath, MAX_CASES_BYTES);
+    if (!blob.found) casesInvalid(relPath, 'not found at ' + headSha.slice(0, 12));
+    return { text: (blob as { content: string }).content, source: headSha.slice(0, 12) + ':' + relPath };
   }
   let target: string;
   try {
@@ -181,23 +196,32 @@ async function captureArm(ctx: {
   arm: string;
   parityCase: ParityCaseSpec;
   loaded: LoadedPortConfig;
-  repoRoot: string;
+  workDir: string;
+  headSha: string | null;
   allowRepoCommands: boolean;
   maxOutputBytes: number;
 }): Promise<ArmCapture> {
   const artifactDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-parity-')));
   fs.chmodSync(artifactDir, 0o700);
+  const vars = {
+    arm: ctx.arm,
+    case: ctx.parityCase.id,
+    args: ctx.parityCase.args,
+    artifact_dir: artifactDir,
+    worktree: ctx.workDir,
+    ...(ctx.headSha ? { head: ctx.headSha } : {}),
+  };
   try {
     const res = await runAdapterCommand({
       name: 'parity.arm_cmd[' + ctx.arm + ']',
       spec: ctx.spec,
-      cwd: ctx.repoRoot,
+      cwd: ctx.workDir,
       allowRepoCommands: ctx.allowRepoCommands,
       configProvenance: ctx.loaded.trust === 'base' ? 'base' : 'candidate',
-      vars: { arm: ctx.arm, case: ctx.parityCase.id, args: ctx.parityCase.args, artifact_dir: artifactDir },
+      vars,
       envPassthrough: ctx.loaded.config.commands?.env_passthrough,
       extraEnv: {
-        ...expandSpecEnv(ctx.spec, { arm: ctx.arm, case: ctx.parityCase.id, artifact_dir: artifactDir }),
+        ...expandSpecEnv(ctx.spec, { arm: ctx.arm, case: ctx.parityCase.id, artifact_dir: artifactDir, worktree: ctx.workDir, ...(ctx.headSha ? { head: ctx.headSha } : {}) }),
         GSTACK_PORT_ARM: ctx.arm,
         GSTACK_PORT_ARTIFACT_DIR: artifactDir,
       },
@@ -372,7 +396,9 @@ export async function runParity(opts: RunParityOpts): Promise<ParityResult> {
   if (!arms || arms.port_arms.length === 0) throw new PortError('PORT_CONFIG_INVALID', 'parity needs arms.reference_arm and at least one arms.port_arms entry');
   const today = resolveToday(opts.today);
   const tolerances = validateTolerances(parityCfg.tolerances, loaded.configSource);
-  const casesText = readCasesText(repoRoot, loaded, parityCfg.cases_file);
+  const effectiveHeadRef = opts.headRef ?? (loaded.effectiveCi ? 'HEAD' : undefined);
+  const headSha = effectiveHeadRef ? revParse(repoRoot, effectiveHeadRef) : null;
+  const casesText = readCasesText(repoRoot, loaded, parityCfg.cases_file, headSha);
   const cases = parseParityCases(casesText.text, casesText.source);
   const caseIds = new Set(cases.map((c) => c.id));
   for (const tol of tolerances) {
@@ -393,16 +419,48 @@ export async function runParity(opts: RunParityOpts): Promise<ParityResult> {
   const maxOutputBytes = resolveMaxOutputBytes(opts.maxOutputBytesOverride, loaded.config.commands?.max_output_bytes);
   const results: ParityCaseResult[] = [];
   const appliedAll = new Set<string>();
-  const armCtx = { spec: parityCfg.arm_cmd, loaded, repoRoot, allowRepoCommands: Boolean(opts.allowRepoCommands), maxOutputBytes };
-  for (const parityCase of cases) {
-    const ref = await captureArm({ ...armCtx, arm: arms.reference_arm, parityCase });
-    for (const arm of arms.port_arms) {
-      const port = await captureArm({ ...armCtx, arm, parityCase });
-      const verdict = judgeCase(parityCase, arm, ref, port, { lineEndings: parityCfg.line_endings ?? 'exact', refusal, tolerances: live });
-      if (verdict.detail) verdict.detail = redactCompleteOutput(verdict.detail, false);
-      for (const name of verdict.applied ?? []) appliedAll.add(name);
-      results.push(verdict);
+  const allowRepo = Boolean(opts.allowRepoCommands);
+  const provenance = loaded.trust === 'base' ? 'base' : 'candidate';
+  let wtParent: string | null = null;
+  let handle: ReturnType<typeof createPrivateWorktree> | null = null;
+  let unhook: (() => void) | null = null;
+  if (headSha) {
+    assertSafeCandidateCiEvent();
+    assertRepoCommandsAllowed('parity.arm_cmd', loaded.config.commands?.setup_cmd ?? loaded.config.commands?.build_cmd ?? parityCfg.arm_cmd, allowRepo, provenance);
+    wtParent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-parity-wt-')));
+    handle = createPrivateWorktree(repoRoot, wtParent, headSha, 'parity');
+    unhook = registerCleanupHook(handle.cleanup);
+  }
+  const workDir = handle ? handle.worktreeDir : repoRoot;
+  try {
+    if (handle) {
+      const envPass = loaded.config.commands?.env_passthrough;
+      const timeoutMs = loaded.config.commands?.timeout_ms;
+      const setupVars = { worktree: workDir, head: headSha!, base: loaded.baseSha };
+      for (const [cmdName, spec] of [['commands.setup_cmd', loaded.config.commands?.setup_cmd], ['commands.build_cmd', loaded.config.commands?.build_cmd]] as const) {
+        if (!spec) continue;
+        const r = await runAdapterCommand({
+          name: cmdName, spec, cwd: workDir, allowRepoCommands: allowRepo, configProvenance: provenance,
+          vars: setupVars, envPassthrough: envPass, extraEnv: expandSpecEnv(spec, setupVars), timeoutMs, maxOutputBytes,
+        });
+        assertAdapterSucceeded(cmdName, r, maxOutputBytes);
+      }
     }
+    const armCtx = { spec: parityCfg.arm_cmd, loaded, workDir, headSha, allowRepoCommands: allowRepo, maxOutputBytes };
+    for (const parityCase of cases) {
+      const ref = await captureArm({ ...armCtx, arm: arms.reference_arm, parityCase });
+      for (const arm of arms.port_arms) {
+        const port = await captureArm({ ...armCtx, arm, parityCase });
+        const verdict = judgeCase(parityCase, arm, ref, port, { lineEndings: parityCfg.line_endings ?? 'exact', refusal, tolerances: live });
+        if (verdict.detail) verdict.detail = redactCompleteOutput(verdict.detail, false);
+        for (const name of verdict.applied ?? []) appliedAll.add(name);
+        results.push(verdict);
+      }
+    }
+  } finally {
+    unhook?.();
+    handle?.cleanup();
+    if (wtParent) fs.rmSync(wtParent, { recursive: true, force: true });
   }
   const count = (s: ParityCaseResult['status']) => results.filter((r) => r.status === s).length;
   const result: ParityResult = {

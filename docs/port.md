@@ -128,10 +128,10 @@ Rules that never bend:
 - **`verified` means the commands passed.** Without `--verify` the plan is `draft` and every slice is `unverified`. With `verify_scope: "port_paths"` a failure counts only when a counted port source file is named; a non-zero exit that names no file at all always fails, so a checker that crashes or runs out of memory can never look like a pass.
 - **Strict slices stay strict.** A strict path (lockfile, shared path, migration, workflow) is never moved into a non-strict slice or the reverse.
 
-After a repair, `files`, `file_parts`, and `deleted_files` are the authority for what a slice holds; `members` still names the slice's original grouping. When base is not an ancestor of trunk, verification runs on the merge base plus slices, so run `sync` first. Carve pull requests from the written plan file, and pass the same file to `status --plan plan.json` so landing progress follows the repaired slices.
+After a repair, `files`, `file_parts`, and `deleted_files` are the authority for what a slice holds; `members` still names the slice's original grouping. When base is not an ancestor of trunk, verification runs on the merge base plus slices, so run `sync` first. Carve pull requests from the written plan file, and pass the same file to `status --plan plan.json` so landing progress follows the repaired slices (`ready_to_cut` stays `false` once `merge_base` or `trunk_sha` moves).
 
 ### `parity`
-Runs `parity.arm_cmd` once per case and arm (`{arm}`, `{case}`, `{args}`, `{artifact_dir}`; the arm is also in `GSTACK_PORT_ARM`) and compares the product output of each port arm with the reference arm. Cases live in `parity.cases_file`:
+Runs `parity.arm_cmd` once per case and arm (`{arm}`, `{case}`, `{args}`, `{artifact_dir}`; the arm is also in `GSTACK_PORT_ARM`) and compares the product output of each port arm with the reference arm. When `--head <ref>` is passed (or under `--ci`), the arms execute in an isolated detached worktree of that commit. Cases live in `parity.cases_file`:
 
 ```json
 { "schema_version": 1, "cases": [

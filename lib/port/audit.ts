@@ -34,7 +34,7 @@ import {
   revParseTree,
   runGit,
 } from './git';
-import { restoreMutantTargetSafe } from './hard-audit';
+import { captureWorktreeIdentity, restoreMutantTargetSafe, type WorktreeIdentity } from './hard-audit';
 import {
   PortError,
   type AuditResult,
@@ -359,6 +359,7 @@ function classifyMutantParityResult(
 async function evaluateSingleMutant(opts: {
   mutant: MutantSpec;
   worktreeDir: string;
+  expectedWorktree: WorktreeIdentity;
   loaded: LoadedPortConfig;
   parityFiles: string[];
   defaultArm: string;
@@ -366,7 +367,7 @@ async function evaluateSingleMutant(opts: {
   allowRepoCommands: boolean;
   maxOutputBytes: number;
 }): Promise<MutantVerdict> {
-  const { mutant, worktreeDir, loaded, parityFiles, defaultArm, cacheEnv, allowRepoCommands, maxOutputBytes } = opts;
+  const { mutant, worktreeDir, expectedWorktree, loaded, parityFiles, defaultArm, cacheEnv, allowRepoCommands, maxOutputBytes } = opts;
   const startedAt = Date.now();
   const safeFile = redactCompleteOutput(mutant.file, false);
   if (mutant.equivalent) {
@@ -460,6 +461,7 @@ async function evaluateSingleMutant(opts: {
   } finally {
     restoreMutantTargetSafe({
       worktreeDir,
+      expectedWorktree,
       relFile: mutant.file,
       origBytes,
       minMtimeMs: mutatedMtimeMs + 2000,
@@ -652,6 +654,7 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
   const preWt = usesMutantsCmd && Boolean(opts.allowRepoCommands)
     ? createPrivateWorktree(repoRoot, wtParent, headSha, 'audit', wtAttemptId)
     : null;
+  const preWtIdentity = preWt ? captureWorktreeIdentity(preWt.worktreeDir) : null;
   const unhookPre = preWt ? registerCleanupHook(preWt.cleanup) : null;
   const dropPreWt = () => { if (unhookPre) unhookPre(); preWt?.cleanup(); };
 
@@ -697,6 +700,7 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
   const arms = loaded.config.arms ? [...loaded.config.arms.port_arms] : ['default'];
   const preflightArms = [...new Set([...arms, ...selected.map((m) => m.arm).filter((a): a is string => Boolean(a))])];
   const wt = preWt ?? createPrivateWorktree(repoRoot, wtParent, headSha, 'audit', wtAttemptId);
+  const wtIdentity = preWtIdentity ?? captureWorktreeIdentity(wt.worktreeDir);
   const unhook = unhookPre ?? registerCleanupHook(wt.cleanup);
   const cacheEnv = buildCacheEnvVars(wt.runDir, loaded);
 
@@ -719,6 +723,7 @@ export async function runAudit(opts: RunAuditOpts): Promise<AuditResult> {
       const verdict = await evaluateSingleMutant({
         mutant,
         worktreeDir: wt.worktreeDir,
+        expectedWorktree: wtIdentity,
         loaded,
         parityFiles,
         defaultArm: arms[0]!,

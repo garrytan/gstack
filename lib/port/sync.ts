@@ -43,20 +43,23 @@ import {
 
 const LOCK_STALE_MS = 60 * 60 * 1000;
 
-function stripBranchName(ref: string, remote?: string, repoRoot?: string): string {
-  const stripped = ref
-    .replace(/^refs\/remotes\/[^/]+\//, '')
-    .replace(/^refs\/heads\//, '');
-  if (remote && stripped.startsWith(`${remote}/`)) {
-    return stripped.slice(remote.length + 1);
+export function stripBranchName(ref: string, remote?: string, repoRoot?: string): string {
+  if (ref.startsWith('refs/heads/')) {
+    return ref.slice('refs/heads/'.length);
   }
-  if (stripped.startsWith('origin/')) {
-    return stripped.slice('origin/'.length);
+  if (/^refs\/remotes\/[^/]+\//.test(ref)) {
+    return ref.replace(/^refs\/remotes\/[^/]+\//, '');
   }
-  if (repoRoot && stripped.includes('/') && revParseOptional(repoRoot, `refs/remotes/${stripped}`)) {
-    return stripped.slice(stripped.indexOf('/') + 1);
+  if (remote && ref.startsWith(`${remote}/`)) {
+    return ref.slice(remote.length + 1);
   }
-  return stripped;
+  if (ref.startsWith('origin/')) {
+    return ref.slice('origin/'.length);
+  }
+  if (repoRoot && ref.includes('/') && revParseOptional(repoRoot, `refs/remotes/${ref}`)) {
+    return ref.slice(ref.indexOf('/') + 1);
+  }
+  return ref;
 }
 
 function pidAlive(pid: number): boolean {
