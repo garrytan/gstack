@@ -1,0 +1,890 @@
+/**
+ * Unit and integration tests for bin/gstack-formal-verify and lib/formal-verify*.ts.
+ * Uses deterministic fake verifier scripts in private temp directories — no external
+ * TLC, Lean 4, Z3, or Kani installation is required.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import {
+  EXIT_CODES,
+  checkKaniStaticVacuity,
+  checkLeanStaticVacuity,
+  checkZ3StaticVacuity,
+  extractZ3AssumptionOnlySpec,
+  parseBounds,
+  parseCustomCommand,
+  verifyReceiptIntegrity,
+} from '../lib/formal-verify';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const CLI = path.join(ROOT, 'bin', 'gstack-formal-verify');
+
+let tmpRoot = '';
+let workspace = '';
+let stateRoot = '';
+let fakeHome = '';
+let emptyBin = '';
+let mocksDir = '';
+let outsideFile = '';
+
+function cleanEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    PATH: [emptyBin, path.dirname(process.execPath)].join(path.delimiter),
+    HOME: fakeHome,
+    USERPROFILE: fakeHome,
+    GSTACK_STATE_ROOT: stateRoot,
+    GSTACK_PROJECT_SLUG: 'formal-verify-test',
+    GSTACK_FORMAL_NO_SYSTEM_PATHS: '1',
+    TMPDIR: tmpRoot,
+    TEMP: tmpRoot,
+    TMP: tmpRoot,
+  };
+  if (process.platform === 'win32' && process.env.SystemRoot) {
+    env.SystemRoot = process.env.SystemRoot;
+    env.PATHEXT = process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD';
+  }
+  for (const [k, v] of Object.entries(extra)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
+  return env;
+}
+
+function runCli(args: string[], extraEnv: Record<string, string | undefined> = {}, cwd = workspace) {
+  return spawnSync(process.execPath, [...bunIsolationArgs(), CLI, ...args], {
+    cwd,
+    env: cleanEnv(extraEnv),
+    encoding: 'utf8',
+    timeout: 30_000,
+    maxBuffer: 8 * 1024 * 1024,
+  });
+}
+
+function cmdJsonForScript(scriptPath: string): string {
+  return JSON.stringify([process.execPath, ...bunIsolationArgs(), scriptPath]);
+}
+
+function writeMockJs(name: string, body: string): string {
+  const p = path.join(mocksDir, name);
+  fs.writeFileSync(p, body, 'utf8');
+  return p;
+}
+
+function writePosixShim(dir: string, name: string, body: string): string {
+  const p = path.join(dir, name);
+  fs.writeFileSync(p, `#!/bin/sh\n${body}\n`, { encoding: 'utf8', mode: 0o755 });
+  fs.chmodSync(p, 0o755);
+  return p;
+}
+
+beforeAll(() => {
+  tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-fv-test-')));
+  workspace = path.join(tmpRoot, 'ws');
+  stateRoot = path.join(tmpRoot, 'state');
+  fakeHome = path.join(tmpRoot, 'home');
+  emptyBin = path.join(tmpRoot, 'empty-bin');
+  mocksDir = path.join(tmpRoot, 'mocks');
+  for (const d of [workspace, stateRoot, fakeHome, emptyBin, mocksDir]) {
+    fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  }
+  outsideFile = path.join(tmpRoot, 'outside-secret.tla');
+  fs.writeFileSync(outsideFile, '---- MODULE Outside ----\n====\n', 'utf8');
+});
+
+afterAll(() => {
+  if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+describe('formal-verify static vacuity and helper units', () => {
+  test('Lean static vacuity ignores comments/strings and flags real sorry/admit/unallowlisted axiom', () => {
+    const clean = [
+      '-- sorry and axiom fake in line comment',
+      '/- nested /- sorry -/ axiom nested_fake : False -/',
+      'def msg := "sorry axiom quoted"',
+      'theorem add_zero (n : Nat) : n + 0 = n := rfl',
+    ].join('\n');
+    expect(checkLeanStaticVacuity(clean, new Set())).toEqual([]);
+
+    const withSorry = [
+      'theorem broken : 1 = 2 := by',
+      '  sorry',
+    ].join('\n');
+    const sorryHits = checkLeanStaticVacuity(withSorry, new Set());
+    expect(sorryHits.map((v) => v.code)).toEqual(['LEAN_SORRY']);
+    expect(sorryHits[0]?.line).toBe(2);
+
+    const withAxiom = [
+      'axiom trust_me : False',
+      'theorem anything : 1 = 2 := False.elim trust_me',
+    ].join('\n');
+    const axHits = checkLeanStaticVacuity(withAxiom, new Set());
+    expect(axHits.map((v) => v.code)).toEqual(['LEAN_UNALLOWLISTED_AXIOM']);
+    expect(axHits[0]?.detail).toBe('trust_me');
+    expect(checkLeanStaticVacuity(withAxiom, new Set(['trust_me']))).toEqual([]);
+  });
+
+  test('Z3 static vacuity and assumption-only extraction handle comments, assert false, push, and negated goals', () => {
+    const missingCheck = '(declare-const x Int)\n(assert (> x 0))\n';
+    expect(checkZ3StaticVacuity(missingCheck).map((v) => v.code)).toEqual(['Z3_MISSING_CHECK_SAT']);
+
+    const noAsserts = '(declare-const x Int)\n(check-sat)\n';
+    expect(checkZ3StaticVacuity(noAsserts).map((v) => v.code)).toEqual(['Z3_NO_ASSERTIONS']);
+
+    const assertFalse = '; (assert false) comment\n(assert   false)\n(check-sat)\n';
+    expect(checkZ3StaticVacuity(assertFalse).map((v) => v.code)).toEqual(['Z3_ASSERT_FALSE']);
+
+    const cleanSmt = [
+      '; (assert false) in comment is ignored',
+      '(declare-const x Int)',
+      '(assert (>= x 0))',
+      '(assert (not (>= (+ x 1) 1)))',
+      '(check-sat)',
+    ].join('\n');
+    expect(checkZ3StaticVacuity(cleanSmt)).toEqual([]);
+    const probe = extractZ3AssumptionOnlySpec(cleanSmt);
+    expect(probe).toContain('(assert (>= x 0))');
+    expect(probe).not.toContain('(not (>= (+ x 1) 1))');
+    expect(probe).toContain('(check-sat)');
+
+    const pushSmt = [
+      '(declare-const x Int)',
+      '(assert (> x 10))',
+      '(assert (< x 5))',
+      '(push 1)',
+      '(assert (not (= x 0)))',
+      '(check-sat)',
+    ].join('\n');
+    const pushProbe = extractZ3AssumptionOnlySpec(pushSmt);
+    expect(pushProbe).toContain('(assert (> x 10))');
+    expect(pushProbe).toContain('(assert (< x 5))');
+    expect(pushProbe).not.toContain('(push');
+    expect(pushProbe).not.toContain('(not (= x 0))');
+  });
+
+  test('Kani static vacuity flags assume(false) outside comments', () => {
+    expect(checkKaniStaticVacuity('// kani::assume(false)\nfn ok() { assert!(true); }')).toEqual([]);
+    const hits = checkKaniStaticVacuity('fn bad() {\n  kani::assume(false);\n}');
+    expect(hits.map((v) => v.code)).toEqual(['KANI_ASSUME_FALSE']);
+    expect(hits[0]?.line).toBe(2);
+  });
+
+  test('parseCustomCommand rejects shell metacharacters and parseBounds validates key=value', () => {
+    expect(() => parseCustomCommand('echo ok; touch /tmp/pwn')).toThrow(/shell metacharacters/i);
+    expect(() => parseCustomCommand('verifier | cat')).toThrow(/shell metacharacters/i);
+    expect(() => parseCustomCommand('$(whoami)')).toThrow(/shell metacharacters/i);
+    expect(parseCustomCommand('["/usr/bin/env","echo","{spec}"]', ['--flag'])).toEqual([
+      '/usr/bin/env',
+      'echo',
+      '{spec}',
+      '--flag',
+    ]);
+    expect(parseBounds('depth=50,workers=1')).toEqual({ depth: '50', workers: '1' });
+    expect(() => parseBounds('depth=50;rm')).toThrow(/unsafe/i);
+  });
+});
+
+describe('bin/gstack-formal-verify detect', () => {
+  test('reports all tools missing cleanly with exit 0 and fallback guidance', () => {
+    const r = runCli(['detect', '--json']);
+    expect(r.status).toBe(EXIT_CODES.OK);
+    const data = JSON.parse(r.stdout);
+    expect(data.kind).toBe('detect');
+    expect(data.available_tools).toEqual([]);
+    expect(data.missing_tools).toEqual(['tlc', 'lean', 'z3', 'kani']);
+    expect(data.fallback_guidance).toContain('property-based testing');
+    for (const tool of ['tlc', 'lean', 'z3', 'kani']) {
+      expect(data.tools[tool].available).toBe(false);
+      expect(data.tools[tool].install_hint.length).toBeGreaterThan(10);
+    }
+
+    const textRun = runCli(['detect']);
+    expect(textRun.status).toBe(EXIT_CODES.OK);
+    expect(textRun.stdout).toContain('FORMAL_VERIFY_DETECT: available=0 total=4 tools=none');
+  });
+
+  test.skipIf(process.platform === 'win32')('detects all 4 tools via fake executable shims and parses versions', () => {
+    const shimDir = path.join(tmpRoot, 'detect-shims');
+    fs.mkdirSync(shimDir, { recursive: true, mode: 0o700 });
+    writePosixShim(shimDir, 'tlc', 'echo "TLC2 Version 2.19 of 08 August 2024"');
+    writePosixShim(shimDir, 'lean', 'echo "Lean (version 4.14.0, x86_64-unknown-linux-gnu)"');
+    writePosixShim(shimDir, 'z3', 'echo "Z3 version 4.13.3 - 64 bit"');
+    writePosixShim(shimDir, 'cargo-kani', 'echo "kani 0.56.0"');
+
+    const r = runCli(['detect', '--json'], { PATH: shimDir });
+    expect(r.status).toBe(EXIT_CODES.OK);
+    const data = JSON.parse(r.stdout);
+    expect(data.available_tools).toEqual(['tlc', 'lean', 'z3', 'kani']);
+    expect(data.missing_tools).toEqual([]);
+    expect(data.fallback_guidance).toBeNull();
+    expect(data.tools.tlc.version).toContain('TLC2 Version 2.19');
+    expect(data.tools.lean.version).toContain('4.14.0');
+    expect(data.tools.z3.version).toContain('4.13.3');
+    expect(data.tools.kani.version).toContain('0.56.0');
+  });
+
+  test.skipIf(process.platform === 'win32')('detects TLC via java + tla2tools.jar override', () => {
+    const jarDir = path.join(tmpRoot, 'jar-detect');
+    fs.mkdirSync(jarDir, { recursive: true, mode: 0o700 });
+    const fakeJar = path.join(jarDir, 'tla2tools.jar');
+    fs.writeFileSync(fakeJar, 'PK-fake-jar', 'utf8');
+    const fakeJava = writePosixShim(jarDir, 'java', 'echo "TLC2 Version 2.18 (jar)"');
+
+    const r = runCli(['detect', '--json'], {
+      GSTACK_FORMAL_JAVA_BIN: fakeJava,
+      GSTACK_FORMAL_TLA2TOOLS_JAR: fakeJar,
+    });
+    expect(r.status).toBe(EXIT_CODES.OK);
+    const data = JSON.parse(r.stdout);
+    expect(data.tools.tlc.available).toBe(true);
+    expect(data.tools.tlc.auxiliary.jar).toBe(fakeJar);
+    expect(data.tools.tlc.version).toContain('2.18');
+  });
+});
+
+describe('bin/gstack-formal-verify run', () => {
+  test('PROVED, COUNTEREXAMPLE, TIMEOUT, TOOL_ERROR, and receipt SHA-256 + HMAC integrity via custom --cmd', () => {
+    const specGood = path.join(workspace, 'good.spec');
+    const specBad = path.join(workspace, 'bad.spec');
+    const specSlow = path.join(workspace, 'slow.spec');
+    const specErr = path.join(workspace, 'err.spec');
+    fs.writeFileSync(specGood, 'INVARIANT: balance >= 0\n', 'utf8');
+    fs.writeFileSync(specBad, 'COUNTEREXAMPLE: balance = -1\n', 'utf8');
+    fs.writeFileSync(specSlow, 'SLEEP: 10000\n', 'utf8');
+    fs.writeFileSync(specErr, 'ERROR: malformed syntax\n', 'utf8');
+
+    const mockAdapter = writeMockJs(
+      'custom-adapter.js',
+      `
+      const fs = require('node:fs');
+      const spec = process.argv[process.argv.length - 1];
+      const text = fs.readFileSync(spec, 'utf8');
+      if (text.includes('SLEEP:')) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);
+        process.exit(0);
+      }
+      if (text.includes('COUNTEREXAMPLE:')) {
+        console.log('Violation: state 2 has balance = -1');
+        process.exit(1);
+      }
+      if (text.includes('ERROR:')) {
+        console.error('Parse error at line 1');
+        process.exit(2);
+      }
+      console.log(JSON.stringify({ verdict: 'PROVED', tool_version: 'mock-solver 1.0.0' }));
+      process.exit(0);
+      `,
+    );
+
+    const outPath = path.join(workspace, 'receipt-good.json');
+    const rGood = runCli(
+      ['run', '--spec', 'good.spec', '--cmd', cmdJsonForScript(mockAdapter), '--out', outPath, '--json'],
+      { GSTACK_FORMAL_SIGNING_KEY: 'test-signing-key-value' },
+    );
+    expect(rGood.status).toBe(EXIT_CODES.OK);
+    const good = JSON.parse(rGood.stdout);
+    expect(good.verdict).toBe('PROVED');
+    expect(good.tool).toBe('cmd');
+    expect(good.tool_version).toBe('mock-solver 1.0.0');
+    expect(good.spec_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(good.receipt_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(good.hmac_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(fs.existsSync(outPath)).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(outPath).mode & 0o777).toBe(0o600);
+    }
+    const saved = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+    expect(verifyReceiptIntegrity(saved, 'test-signing-key-value')).toEqual({ valid: true });
+    expect(verifyReceiptIntegrity(saved, 'wrong-key').valid).toBe(false);
+    expect(verifyReceiptIntegrity({ ...saved, verdict: 'COUNTEREXAMPLE' }).valid).toBe(false);
+
+    const rBad = runCli(['run', '--spec', 'bad.spec', '--cmd', cmdJsonForScript(mockAdapter), '--no-receipt', '--json']);
+    expect(rBad.status).toBe(EXIT_CODES.FAILED);
+    const bad = JSON.parse(rBad.stdout);
+    expect(bad.verdict).toBe('COUNTEREXAMPLE');
+    expect(bad.counterexample.present).toBe(true);
+    expect(bad.counterexample.summary).toContain('balance = -1');
+
+    const rSlow = runCli([
+      'run',
+      '--spec',
+      'slow.spec',
+      '--timeout',
+      '1',
+      '--cmd',
+      cmdJsonForScript(mockAdapter),
+      '--no-receipt',
+      '--json',
+    ]);
+    expect(rSlow.status).toBe(EXIT_CODES.ERROR);
+    const slow = JSON.parse(rSlow.stdout);
+    expect(slow.verdict).toBe('TIMEOUT');
+
+    const rErr = runCli(['run', '--spec', 'err.spec', '--cmd', cmdJsonForScript(mockAdapter), '--no-receipt', '--json']);
+    expect(rErr.status).toBe(EXIT_CODES.ERROR);
+    const errRes = JSON.parse(rErr.stdout);
+    expect(errRes.verdict).toBe('TOOL_ERROR');
+  });
+
+  test('returns UNAVAILABLE (exit 4) with install hint when backend is missing', () => {
+    fs.writeFileSync(path.join(workspace, 'missing.tla'), '---- MODULE Missing ----\n====\n', 'utf8');
+    const r = runCli(['run', '--tool', 'auto', '--spec', 'missing.tla', '--json']);
+    expect(r.status).toBe(EXIT_CODES.UNAVAILABLE);
+    const data = JSON.parse(r.stdout);
+    expect(data.verdict).toBe('UNAVAILABLE');
+    expect(data.tool).toBe('tlc');
+    expect(data.install_hint).toContain('tla2tools.jar');
+    expect(data.receipt_path).toContain(path.join('projects', 'formal-verify-test', 'formal-receipts'));
+    expect(fs.existsSync(data.receipt_path)).toBe(true);
+  });
+
+  test('Lean sorry and unallowlisted axiom are rejected even when Lean exits 0', () => {
+    const leanSorry = path.join(workspace, 'WithSorry.lean');
+    const leanAxiom = path.join(workspace, 'WithAxiom.lean');
+    const leanClean = path.join(workspace, 'Clean.lean');
+    const leanWarning = path.join(workspace, 'ImportedSorry.lean');
+    fs.writeFileSync(leanSorry, 'theorem bad : 1 = 2 := by\n  sorry\n', 'utf8');
+    fs.writeFileSync(leanAxiom, 'axiom magic : False\ntheorem bad : 1 = 2 := False.elim magic\n', 'utf8');
+    fs.writeFileSync(leanClean, 'theorem ok : 1 + 1 = 2 := rfl\n', 'utf8');
+    fs.writeFileSync(leanWarning, 'theorem ok_import : True := trivial\n', 'utf8');
+
+    const mockLean = writeMockJs(
+      'fake-lean.js',
+      `
+      const fs = require('node:fs');
+      const spec = process.argv[process.argv.length - 1];
+      if (spec.endsWith('ImportedSorry.lean')) {
+        console.error("ImportedSorry.lean:1:8: warning: declaration uses 'sorry'");
+        process.exit(0);
+      }
+      const src = fs.readFileSync(spec, 'utf8');
+      if (src.includes('BROKEN_PROOF')) {
+        console.error("Broken.lean:2:2: error: unsolved goals\\n⊢ 1 = 2");
+        process.exit(1);
+      }
+      process.exit(0);
+      `,
+    );
+
+    const rSorry = runCli(['run', '--tool', 'lean', '--cmd', cmdJsonForScript(mockLean), '--spec', 'WithSorry.lean', '--no-receipt', '--json']);
+    expect(rSorry.status).toBe(EXIT_CODES.ERROR);
+    const dSorry = JSON.parse(rSorry.stdout);
+    expect(dSorry.verdict).toBe('TOOL_ERROR');
+    expect(dSorry.reason_code).toBe('VACUOUS_PROOF_REJECTED');
+    expect(dSorry.vacuity.passed).toBe(false);
+    expect(dSorry.vacuity.violations[0].code).toBe('LEAN_SORRY');
+
+    const rWarn = runCli(['run', '--tool', 'lean', '--cmd', cmdJsonForScript(mockLean), '--spec', 'ImportedSorry.lean', '--no-receipt', '--json']);
+    expect(rWarn.status).toBe(EXIT_CODES.ERROR);
+    const dWarn = JSON.parse(rWarn.stdout);
+    expect(dWarn.verdict).toBe('TOOL_ERROR');
+    expect(dWarn.vacuity.violations[0].code).toBe('LEAN_SORRY_WARNING');
+
+    const rAxDenied = runCli(['run', '--tool', 'lean', '--cmd', cmdJsonForScript(mockLean), '--spec', 'WithAxiom.lean', '--no-receipt', '--json']);
+    expect(rAxDenied.status).toBe(EXIT_CODES.ERROR);
+    expect(JSON.parse(rAxDenied.stdout).vacuity.violations[0].code).toBe('LEAN_UNALLOWLISTED_AXIOM');
+
+    const rAxAllowed = runCli([
+      'run',
+      '--tool',
+      'lean',
+      '--cmd',
+      cmdJsonForScript(mockLean),
+      '--spec',
+      'WithAxiom.lean',
+      '--allow-axiom',
+      'magic',
+      '--no-receipt',
+      '--json',
+    ]);
+    expect(rAxAllowed.status).toBe(EXIT_CODES.OK);
+    expect(JSON.parse(rAxAllowed.stdout).verdict).toBe('PROVED');
+
+    const rClean = runCli(['run', '--tool', 'lean', '--cmd', cmdJsonForScript(mockLean), '--spec', 'Clean.lean', '--no-receipt', '--json']);
+    expect(rClean.status).toBe(EXIT_CODES.OK);
+    expect(JSON.parse(rClean.stdout).verdict).toBe('PROVED');
+  });
+
+  test('TLC 0 distinct states is rejected; non-zero states passes; violation extracts bounded trace', () => {
+    fs.writeFileSync(path.join(workspace, 'Zero.tla'), '---- MODULE Zero ----\nInit == FALSE\n====\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'Good.tla'), '---- MODULE Good ----\nInit == x = 0\n====\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'Bad.tla'), '---- MODULE Bad ----\nInit == x = -1\n====\n', 'utf8');
+
+    const mockTlc = writeMockJs(
+      'fake-tlc.js',
+      `
+      const fs = require('node:fs');
+      const spec = process.argv[process.argv.length - 1];
+      const src = fs.readFileSync(spec, 'utf8');
+      if (src.includes('Init == FALSE')) {
+        console.log('Model checking completed. No error has been found.');
+        console.log('0 states generated, 0 distinct states found, 0 states left on queue.');
+        process.exit(0);
+      }
+      if (src.includes('x = -1')) {
+        console.log('Error: Invariant NonNegative is violated.');
+        console.log('Error: The behavior up to this point is:');
+        console.log('State 1: <Initial predicate>');
+        console.log('/\\ x = -1');
+        process.exit(12);
+      }
+      console.log('Model checking completed. No error has been found.');
+      console.log('1,250 states generated, 420 distinct states found, 0 states left on queue.');
+      console.log('The depth of the complete state graph search is 12.');
+      process.exit(0);
+      `,
+    );
+
+    const rZero = runCli(['run', '--tool', 'tlc', '--cmd', cmdJsonForScript(mockTlc), '--spec', 'Zero.tla', '--no-receipt', '--json']);
+    expect(rZero.status).toBe(EXIT_CODES.ERROR);
+    const dZero = JSON.parse(rZero.stdout);
+    expect(dZero.verdict).toBe('TOOL_ERROR');
+    expect(dZero.reason_code).toBe('VACUOUS_PROOF_REJECTED');
+    expect(dZero.vacuity.violations.some((v: { code: string }) => v.code === 'TLC_ZERO_DISTINCT_STATES')).toBe(true);
+
+    const rGood = runCli(['run', '--tool', 'tlc', '--cmd', cmdJsonForScript(mockTlc), '--spec', 'Good.tla', '--no-receipt', '--json']);
+    expect(rGood.status).toBe(EXIT_CODES.OK);
+    const dGood = JSON.parse(rGood.stdout);
+    expect(dGood.verdict).toBe('PROVED');
+    expect(dGood.stats).toEqual({ states_generated: 1250, distinct_states: 420, states_left: 0, depth: 12 });
+
+    const rBad = runCli(['run', '--tool', 'tlc', '--cmd', cmdJsonForScript(mockTlc), '--spec', 'Bad.tla', '--no-receipt', '--json']);
+    expect(rBad.status).toBe(EXIT_CODES.FAILED);
+    const dBad = JSON.parse(rBad.stdout);
+    expect(dBad.verdict).toBe('COUNTEREXAMPLE');
+    expect(dBad.counterexample.present).toBe(true);
+    expect(dBad.counterexample.summary).toContain('Invariant NonNegative is violated');
+    expect(dBad.counterexample.summary).toContain('State 1:');
+  });
+
+  test('Z3 detects contradictory assumptions via assumption-only probe and rejects (assert false)', () => {
+    fs.writeFileSync(
+      path.join(workspace, 'consistent.smt2'),
+      '(declare-const x Int)\n(assert (>= x 0))\n(assert (not (>= (+ x 1) 1)))\n(check-sat)\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(workspace, 'contradictory.smt2'),
+      '(declare-const x Int)\n(assert (> x 10))\n(assert (< x 5))\n(assert (not (= x 99)))\n(check-sat)\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(workspace, 'assert-false.smt2'), '(assert false)\n(check-sat)\n', 'utf8');
+    fs.writeFileSync(
+      path.join(workspace, 'sat-ce.smt2'),
+      '(declare-const x Int)\n(assert (not (> x 0)))\n(check-sat)\n(get-model)\n',
+      'utf8',
+    );
+
+    const mockZ3 = writeMockJs(
+      'fake-z3.js',
+      `
+      const fs = require('node:fs');
+      const spec = process.argv[process.argv.length - 1];
+      const src = fs.readFileSync(spec, 'utf8');
+      if (src.includes('(> x 10)') && src.includes('(< x 5)')) {
+        console.log('unsat');
+        process.exit(0);
+      }
+      if (src.includes('(assert false)')) {
+        console.log('unsat');
+        process.exit(0);
+      }
+      if (src.includes('(assert (>= x 0))') && !src.includes('(not (>= (+ x 1) 1))')) {
+        console.log('sat');
+        process.exit(0);
+      }
+      if (src.includes('(not (>= (+ x 1) 1))')) {
+        console.log('unsat');
+        process.exit(0);
+      }
+      console.log('sat\\n(model (define-fun x () Int 0))');
+      process.exit(0);
+      `,
+    );
+
+    const rOk = runCli(['run', '--tool', 'z3', '--cmd', cmdJsonForScript(mockZ3), '--spec', 'consistent.smt2', '--no-receipt', '--json']);
+    expect(rOk.status).toBe(EXIT_CODES.OK);
+    const dOk = JSON.parse(rOk.stdout);
+    expect(dOk.verdict).toBe('PROVED');
+    expect(dOk.vacuity.assumption_consistency).toBe('consistent');
+
+    const rContra = runCli(['run', '--tool', 'z3', '--cmd', cmdJsonForScript(mockZ3), '--spec', 'contradictory.smt2', '--no-receipt', '--json']);
+    expect(rContra.status).toBe(EXIT_CODES.ERROR);
+    const dContra = JSON.parse(rContra.stdout);
+    expect(dContra.verdict).toBe('TOOL_ERROR');
+    expect(dContra.reason_code).toBe('VACUOUS_PROOF_REJECTED');
+    expect(dContra.vacuity.assumption_consistency).toBe('contradictory');
+    expect(dContra.vacuity.violations.some((v: { code: string }) => v.code === 'Z3_CONTRADICTORY_ASSUMPTIONS')).toBe(true);
+
+    const rFalse = runCli(['run', '--tool', 'z3', '--cmd', cmdJsonForScript(mockZ3), '--spec', 'assert-false.smt2', '--no-receipt', '--json']);
+    expect(rFalse.status).toBe(EXIT_CODES.ERROR);
+    expect(JSON.parse(rFalse.stdout).vacuity.violations[0].code).toBe('Z3_ASSERT_FALSE');
+
+    const rSat = runCli(['run', '--tool', 'z3', '--cmd', cmdJsonForScript(mockZ3), '--spec', 'sat-ce.smt2', '--no-receipt', '--json']);
+    expect(rSat.status).toBe(EXIT_CODES.FAILED);
+    const dSat = JSON.parse(rSat.stdout);
+    expect(dSat.verdict).toBe('COUNTEREXAMPLE');
+    expect(dSat.counterexample.summary).toContain('define-fun x');
+  });
+
+  test('Kani classifies PROVED, COUNTEREXAMPLE, and rejects 0 checks / assume(false)', () => {
+    fs.writeFileSync(path.join(workspace, 'ok.rs'), 'fn check_ok() { assert!(1 + 1 == 2); }\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'fail.rs'), 'fn check_fail() { assert!(1 == 2); }\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'empty.rs'), 'fn no_harness() {}\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'assume_false.rs'), 'fn cheat() { kani::assume(false); assert!(false); }\n', 'utf8');
+
+    const mockKani = writeMockJs(
+      'fake-kani.js',
+      `
+      const fs = require('node:fs');
+      const spec = process.argv[process.argv.length - 1];
+      const src = fs.readFileSync(spec, 'utf8');
+      if (src.includes('check_fail')) {
+        console.log('Failed Checks: assertion failed: 1 == 2\\n** 1 of 1 failed\\nVERIFICATION:- FAILED');
+        process.exit(1);
+      }
+      if (src.includes('no_harness')) {
+        console.log('** 0 of 0 failed\\nVERIFICATION:- SUCCESSFUL');
+        process.exit(0);
+      }
+      console.log('** 0 of 2 failed\\nVERIFICATION:- SUCCESSFUL');
+      process.exit(0);
+      `,
+    );
+
+    expect(JSON.parse(runCli(['run', '--tool', 'kani', '--cmd', cmdJsonForScript(mockKani), '--spec', 'ok.rs', '--no-receipt', '--json']).stdout).verdict).toBe('PROVED');
+    expect(JSON.parse(runCli(['run', '--tool', 'kani', '--cmd', cmdJsonForScript(mockKani), '--spec', 'fail.rs', '--no-receipt', '--json']).stdout).verdict).toBe('COUNTEREXAMPLE');
+    const rEmpty = JSON.parse(runCli(['run', '--tool', 'kani', '--cmd', cmdJsonForScript(mockKani), '--spec', 'empty.rs', '--no-receipt', '--json']).stdout);
+    expect(rEmpty.verdict).toBe('TOOL_ERROR');
+    expect(rEmpty.vacuity.violations[0].code).toBe('KANI_ZERO_CHECKS');
+    const rCheat = JSON.parse(runCli(['run', '--tool', 'kani', '--cmd', cmdJsonForScript(mockKani), '--spec', 'assume_false.rs', '--no-receipt', '--json']).stdout);
+    expect(rCheat.verdict).toBe('TOOL_ERROR');
+    expect(rCheat.vacuity.violations[0].code).toBe('KANI_ASSUME_FALSE');
+  });
+});
+
+describe('bin/gstack-formal-verify vacuity-check', () => {
+  test('enforces NON_VACUOUS vs VACUOUS_PASS vs SPEC_FAILED vs MUTANT_INCONCLUSIVE', () => {
+    fs.writeFileSync(path.join(workspace, 'v-spec.lean'), 'theorem nonneg : 1 + 1 = 2 := rfl\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'v-mutant-killed.lean'), 'theorem nonneg_broken : 1 = 2 := by decide -- BROKEN\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'v-mutant-vacuous.lean'), 'theorem unrelated : True := trivial -- STILL_PASSES\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'v-mutant-syntax.lean'), 'SYNTAX_ERR\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'v-spec-sorry.lean'), 'theorem weak : 1 = 2 := by sorry\n', 'utf8');
+
+    const mockLean = writeMockJs(
+      'vacuity-lean.js',
+      `
+      const fs = require('node:fs');
+      const spec = process.argv[process.argv.length - 1];
+      const src = fs.readFileSync(spec, 'utf8');
+      if (src.includes('BROKEN')) {
+        console.error("v-mutant-killed.lean:1:33: error: tactic 'decide' evaluated that the proposition 1 = 2 is false");
+        process.exit(1);
+      }
+      if (src.includes('SYNTAX_ERR')) {
+        console.error("v-mutant-syntax.lean:1:1: error: unexpected token 'SYNTAX_ERR'");
+        process.exit(1);
+      }
+      process.exit(0);
+      `,
+    );
+
+    const outNonVac = path.join(workspace, 'vacuity-ok.json');
+    const rNonVac = runCli([
+      'vacuity-check',
+      '--tool',
+      'lean',
+      '--cmd',
+      cmdJsonForScript(mockLean),
+      '--spec',
+      'v-spec.lean',
+      '--mutant',
+      'v-mutant-killed.lean',
+      '--out',
+      outNonVac,
+      '--json',
+    ]);
+    expect(rNonVac.status).toBe(EXIT_CODES.OK);
+    const dNonVac = JSON.parse(rNonVac.stdout);
+    expect(dNonVac.verdict).toBe('NON_VACUOUS');
+    expect(dNonVac.spec_run.verdict).toBe('PROVED');
+    expect(dNonVac.mutant_run.verdict).toBe('COUNTEREXAMPLE');
+    expect(verifyReceiptIntegrity(JSON.parse(fs.readFileSync(outNonVac, 'utf8'))).valid).toBe(true);
+
+    const rVacPass = runCli([
+      'vacuity-check',
+      '--tool',
+      'lean',
+      '--cmd',
+      cmdJsonForScript(mockLean),
+      '--spec',
+      'v-spec.lean',
+      '--mutant',
+      'v-mutant-vacuous.lean',
+      '--no-receipt',
+      '--json',
+    ]);
+    expect(rVacPass.status).toBe(EXIT_CODES.FAILED);
+    const dVacPass = JSON.parse(rVacPass.stdout);
+    expect(dVacPass.verdict).toBe('VACUOUS_PASS');
+    expect(dVacPass.mutant_run.verdict).toBe('PROVED');
+
+    const rSyntax = runCli([
+      'vacuity-check',
+      '--tool',
+      'lean',
+      '--cmd',
+      cmdJsonForScript(mockLean),
+      '--spec',
+      'v-spec.lean',
+      '--mutant',
+      'v-mutant-syntax.lean',
+      '--no-receipt',
+      '--json',
+    ]);
+    expect(rSyntax.status).toBe(EXIT_CODES.ERROR);
+    expect(JSON.parse(rSyntax.stdout).verdict).toBe('MUTANT_INCONCLUSIVE');
+
+    const rSpecFail = runCli([
+      'mutant-check',
+      '--tool',
+      'lean',
+      '--cmd',
+      cmdJsonForScript(mockLean),
+      '--spec',
+      'v-spec-sorry.lean',
+      '--broken',
+      'v-mutant-killed.lean',
+      '--no-receipt',
+      '--json',
+    ]);
+    expect(rSpecFail.status).toBe(EXIT_CODES.FAILED);
+    expect(JSON.parse(rSpecFail.stdout).verdict).toBe('SPEC_FAILED');
+
+    const rIdentical = runCli([
+      'vacuity-check',
+      '--tool',
+      'lean',
+      '--cmd',
+      cmdJsonForScript(mockLean),
+      '--spec',
+      'v-spec.lean',
+      '--mutant',
+      'v-spec.lean',
+      '--no-receipt',
+    ]);
+    expect(rIdentical.status).toBe(EXIT_CODES.FAILED);
+    expect(rIdentical.stdout).toContain('byte-identical');
+    expect(rIdentical.stdout).toContain('FORMAL_VERIFY_VACUITY: verdict=VACUOUS_PASS');
+
+    const rUnavail = runCli([
+      'vacuity-check',
+      '--tool',
+      'tlc',
+      '--spec',
+      'Good.tla',
+      '--mutant',
+      'Bad.tla',
+      '--no-receipt',
+      '--json',
+    ]);
+    expect(rUnavail.status).toBe(EXIT_CODES.UNAVAILABLE);
+    expect(JSON.parse(rUnavail.stdout).verdict).toBe('UNAVAILABLE');
+  });
+
+  test.skipIf(process.platform === 'win32')('TLC env-override invocation auto-discovers sibling .cfg, applies --bounds, and pins config_sha256', () => {
+    const tlcDir = path.join(workspace, 'tlc-cfg-case');
+    fs.mkdirSync(tlcDir, { recursive: true });
+    fs.writeFileSync(path.join(tlcDir, 'Counter.tla'), '---- MODULE Counter ----\nInit == x = 0\n====\n', 'utf8');
+    fs.writeFileSync(path.join(tlcDir, 'Counter.cfg'), 'INIT Init\nINVARIANT NonNeg\n', 'utf8');
+
+    const shimDir = path.join(tmpRoot, 'tlc-cfg-shim');
+    fs.mkdirSync(shimDir, { recursive: true, mode: 0o700 });
+    const fakeTlc = writePosixShim(
+      shimDir,
+      'tlc',
+      [
+        'if [ "$1" = "-h" ]; then echo "TLC2 Version 2.19"; exit 0; fi',
+        'echo "ARGS=$*"',
+        'echo "Model checking completed. No error has been found."',
+        'echo "12 states generated, 6 distinct states found, 0 states left on queue."',
+        'exit 0',
+      ].join('\n'),
+    );
+
+    const r = runCli(
+      ['run', '--tool', 'auto', '--spec', 'tlc-cfg-case/Counter.tla', '--bounds', 'depth=25,workers=2', '--no-receipt', '--json'],
+      { GSTACK_FORMAL_TLC_BIN: fakeTlc },
+    );
+    expect(r.status).toBe(EXIT_CODES.OK);
+    const data = JSON.parse(r.stdout);
+    expect(data.verdict).toBe('PROVED');
+    expect(data.config_path).toBe('tlc-cfg-case/Counter.cfg');
+    expect(data.config_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(data.output_excerpt).toContain('-depth 25');
+    expect(data.output_excerpt).toContain('-workers 2');
+    expect(data.output_excerpt).toContain('-config ');
+    expect(data.output_excerpt).toContain('Counter.cfg');
+  });
+});
+
+describe('path confinement, argument validation, and zero-dep --no-install smoke', () => {
+  test('rejects path traversal, symlink escapes, shell metacharacters, and invalid timeouts', () => {
+    const rSpecTrav = runCli(['run', '--tool', 'tlc', '--spec', '../outside-secret.tla', '--no-receipt']);
+    expect(rSpecTrav.status).toBe(EXIT_CODES.USAGE);
+    expect(rSpecTrav.stderr).toContain('PATH_TRAVERSAL');
+
+    const rAbsEscape = runCli(['run', '--tool', 'tlc', '--spec', outsideFile, '--no-receipt']);
+    expect(rAbsEscape.status).toBe(EXIT_CODES.USAGE);
+    expect(rAbsEscape.stderr).toContain('PATH_TRAVERSAL');
+
+    const rMutantTrav = runCli([
+      'vacuity-check',
+      '--tool',
+      'tlc',
+      '--spec',
+      'Good.tla',
+      '--mutant',
+      '../outside-secret.tla',
+      '--no-receipt',
+    ]);
+    expect(rMutantTrav.status).toBe(EXIT_CODES.USAGE);
+    expect(rMutantTrav.stderr).toContain('PATH_TRAVERSAL');
+
+    const rOutTrav = runCli([
+      'run',
+      '--tool',
+      'tlc',
+      '--spec',
+      'Good.tla',
+      '--out',
+      '../escaped-receipt.json',
+    ]);
+    expect(rOutTrav.status).toBe(EXIT_CODES.USAGE);
+    expect(rOutTrav.stderr).toContain('OUT_PATH_TRAVERSAL');
+
+    const rShell = runCli([
+      'run',
+      '--spec',
+      'Good.tla',
+      '--cmd',
+      'echo ok; touch escaped.txt',
+      '--no-receipt',
+    ]);
+    expect(rShell.status).toBe(EXIT_CODES.USAGE);
+    expect(rShell.stderr).toContain('SHELL_META_IN_CMD');
+
+    const rTimeout = runCli(['run', '--spec', 'Good.tla', '--timeout', '0', '--no-receipt']);
+    expect(rTimeout.status).toBe(EXIT_CODES.USAGE);
+    expect(rTimeout.stderr).toContain('INVALID_TIMEOUT');
+
+    if (process.platform !== 'win32') {
+      const symSpec = path.join(workspace, 'escape-link.tla');
+      fs.symlinkSync(outsideFile, symSpec);
+      const rSym = runCli(['run', '--tool', 'tlc', '--spec', 'escape-link.tla', '--no-receipt']);
+      expect(rSym.status).toBe(EXIT_CODES.USAGE);
+      expect(rSym.stderr).toContain('SYMLINK_ESCAPE');
+
+      const symOut = path.join(workspace, 'out-link.json');
+      fs.symlinkSync(path.join(tmpRoot, 'target-out.json'), symOut);
+      const rSymOut = runCli(['run', '--tool', 'tlc', '--spec', 'Good.tla', '--out', 'out-link.json']);
+      expect(rSymOut.status).toBe(EXIT_CODES.USAGE);
+      expect(rSymOut.stderr).toContain('OUT_SYMLINK');
+    }
+  });
+
+  test('zero third-party imports and --no-install isolated smoke runs with no node_modules', () => {
+    const ownFiles = [
+      'bin/gstack-formal-verify',
+      'lib/formal-verify.ts',
+      'lib/formal-verify-types.ts',
+      'lib/formal-verify-paths.ts',
+      'lib/formal-verify-detect.ts',
+      'lib/formal-verify-vacuity.ts',
+      'lib/formal-verify-classify.ts',
+    ];
+    for (const rel of ownFiles) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      for (const m of src.matchAll(/(?:import|export)\s+(?:type\s+)?(?:[^'"]*?from\s+)?['"]([^'"]+)['"]/g)) {
+        const spec = m[1]!;
+        expect(
+          spec.startsWith('node:') || spec.startsWith('./') || spec.startsWith('../lib/'),
+          `${rel} imports disallowed package '${spec}'`,
+        ).toBe(true);
+      }
+    }
+
+    const isoDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-fv-noinstall-')));
+    try {
+      fs.mkdirSync(path.join(isoDir, 'bin'), { recursive: true });
+      fs.mkdirSync(path.join(isoDir, 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(isoDir, 'work'), { recursive: true });
+
+      const closure = [
+        ...ownFiles,
+        'lib/spawn-sync.ts',
+        'lib/state-root.ts',
+        'lib/bin-context.ts',
+        'lib/remote-identity.ts',
+      ];
+      for (const rel of closure) {
+        fs.copyFileSync(path.join(ROOT, rel), path.join(isoDir, rel));
+      }
+      expect(fs.existsSync(path.join(isoDir, 'node_modules'))).toBe(false);
+      expect(fs.existsSync(path.join(isoDir, 'package.json'))).toBe(false);
+
+      const isoCli = path.join(isoDir, 'bin', 'gstack-formal-verify');
+      const isoSpec = path.join(isoDir, 'work', 'inv.spec');
+      const isoMutant = path.join(isoDir, 'work', 'mut.spec');
+      const isoAdapter = path.join(isoDir, 'work', 'adapter.js');
+      fs.writeFileSync(isoSpec, 'PASS\n', 'utf8');
+      fs.writeFileSync(isoMutant, 'FAIL\n', 'utf8');
+      fs.writeFileSync(
+        isoAdapter,
+        "const fs = require('node:fs'); process.exit(fs.readFileSync(process.argv.at(-1), 'utf8').includes('FAIL') ? 1 : 0);\n",
+        'utf8',
+      );
+
+      const envIso = cleanEnv({ GSTACK_STATE_ROOT: path.join(isoDir, 'state') });
+      const d = spawnSync(process.execPath, [...bunIsolationArgs(), isoCli, 'detect', '--json'], {
+        cwd: path.join(isoDir, 'work'),
+        env: envIso,
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(d.status).toBe(0);
+      expect(JSON.parse(d.stdout).kind).toBe('detect');
+
+      const v = spawnSync(
+        process.execPath,
+        [
+          ...bunIsolationArgs(),
+          isoCli,
+          'vacuity-check',
+          '--spec',
+          'inv.spec',
+          '--mutant',
+          'mut.spec',
+          '--cmd',
+          cmdJsonForScript(isoAdapter),
+          '--json',
+        ],
+        {
+          cwd: path.join(isoDir, 'work'),
+          env: envIso,
+          encoding: 'utf8',
+          timeout: 30_000,
+        },
+      );
+      expect(v.status).toBe(0);
+      const parsed = JSON.parse(v.stdout);
+      expect(parsed.verdict).toBe('NON_VACUOUS');
+      expect(verifyReceiptIntegrity(parsed).valid).toBe(true);
+    } finally {
+      fs.rmSync(isoDir, { recursive: true, force: true });
+    }
+  });
+});

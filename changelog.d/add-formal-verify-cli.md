@@ -1,0 +1,1 @@
+Added `bin/gstack-formal-verify`, a zero-dependency CLI that detects installed formal verifiers (TLA+/TLC, Lean 4, Z3, Kani), runs bounded checks with SHA-256-verified JSON reports and vacuous-proof cheat detection, and enforces a must-fail-on-mutant `vacuity-check` gate.
