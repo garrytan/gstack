@@ -236,4 +236,73 @@ describe('test preload hermeticity', () => {
       expect(r.stderr).toContain(`test-setup: stripped inherited ${name}; tests must not reach a live gbrain`);
     }
   });
+
+  test.skipIf(process.platform === 'win32')('gstack_config_load_batch matches gstack_config_select on CRLF, duplicates, comments, metacharacters, and merged privacy keys', () => {
+    const comments = Array.from({ length: 260 }, (_, i) => `# comment line ${i}: telemetry: community`).join('\r\n');
+    // CRLF, duplicate keys (last-line-wins), prefix-similar keys, missing trailing newline, shell metachars
+    fs.writeFileSync(
+      path.join(resolved, 'config.yaml'),
+      [
+        comments,
+        'proactive: all',
+        'proactive: core',
+        'artifacts_sync_mode: artifacts-only',
+        'artifacts_sync_mode_prompted: true',
+        'telemetry: community',
+        'update_check: true',
+        'explain_level: $(echo pwn) *',
+        'operational_learnings: off # inline comment',
+      ].join('\r\n'),
+    );
+    // Legacy privacy keys are stricter (off / false) and must win the merge.
+    fs.writeFileSync(
+      path.join(legacy, 'config.yaml'),
+      '# telemetry: community\ntelemetry: anonymous\nupdate_check: false',
+    );
+    const helper = path.join(ROOT, 'bin', 'gstack-state-root.sh');
+    const keys = [
+      'proactive',
+      'artifacts_sync_mode',
+      'artifacts_sync_mode_prompted',
+      'telemetry',
+      'update_check',
+      'explain_level',
+      'operational_learnings',
+      'skill_prefix',
+    ];
+    const probe = [
+      `. "${helper}"`,
+      'gstack_config_load_batch',
+      ...keys.map(k => `printf 'BATCH %s=%s\n' "${k}" "\${_gstack_cfg_b_${k}}"`),
+      ...keys.map(k => `gstack_config_select "${k}"; printf 'SINGLE %s=%s\n' "${k}" "\$_gstack_cfg_value"`),
+    ].join('\n');
+    const r = spawnSync('bash', ['-c', probe], {
+      env: { ...env, GSTACK_HOME: resolved },
+      encoding: 'utf-8',
+      timeout: 30_000,
+    });
+    expect(r.status).toBe(0);
+    const batch: Record<string, string> = {};
+    const single: Record<string, string> = {};
+    for (const line of r.stdout.split('\n')) {
+      if (line.startsWith('BATCH ')) {
+        const rest = line.slice(6);
+        const eq = rest.indexOf('=');
+        batch[rest.slice(0, eq)] = rest.slice(eq + 1);
+      } else if (line.startsWith('SINGLE ')) {
+        const rest = line.slice(7);
+        const eq = rest.indexOf('=');
+        single[rest.slice(0, eq)] = rest.slice(eq + 1);
+      }
+    }
+    expect(batch).toEqual(single);
+    expect(batch.proactive).toBe('core');
+    expect(batch.artifacts_sync_mode).toBe('artifacts-only');
+    expect(batch.artifacts_sync_mode_prompted).toBe('true');
+    expect(batch.telemetry).toBe('anonymous');
+    expect(batch.update_check).toBe('false');
+    expect(batch.explain_level).toBe('$(echo pwn) *');
+    expect(batch.operational_learnings).toBe('off # inline comment');
+    expect(batch.skill_prefix).toBe('');
+  });
 });

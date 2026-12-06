@@ -1728,3 +1728,113 @@ describe('lifecycle --help', () => {
     }
   });
 });
+
+describe('fork-diet fast-path parity and execve budget', () => {
+  test.skipIf(process.platform === 'win32')('gstack-git-fast.sh matches subprocess fallback across STATUS keys and worktree/marker edge cases', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-fast-parity-'));
+    try {
+      const fakeBinNoFast = path.join(tmp, 'bin-nofast');
+      fs.mkdirSync(fakeBinNoFast, { recursive: true });
+      for (const name of [
+        'gstack-skill-start', 'gstack-state-root.sh', 'gstack-harness-pid.sh',
+        'gstack-update-check', 'gstack-repo-mode', 'gstack-slug',
+        'gstack-lease', 'gstack-lock.sh', 'gstack-install-verdict.sh',
+        'gstack-config', 'gstack-session-kind', 'gstack-remote-identity.sh',
+        'gstack-timeline-log', 'gstack-brain-enqueue',
+      ]) {
+        const src = path.join(ROOT, 'bin', name);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, path.join(fakeBinNoFast, name));
+          if (!name.endsWith('.sh')) fs.chmodSync(path.join(fakeBinNoFast, name), 0o755);
+        }
+      }
+      const ghFast = path.join(tmp, 'gh-fast');
+      const ghSlow = path.join(tmp, 'gh-slow');
+      for (const gh of [ghFast, ghSlow]) {
+        fs.mkdirSync(gh, { recursive: true });
+        fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\nproactive: off\nskill_prefix: true\nexplain_level: terse\n');
+        fs.writeFileSync(path.join(gh, '.activated'), '');
+      }
+      const norm = (s: string, gh: string) =>
+        s.replaceAll(gh, '<GH>')
+         .replaceAll(path.dirname(fakeBinNoFast), '<ROOT>')
+         .replaceAll(ROOT, '<ROOT>')
+         .replace(/SESSION_ID: [0-9]+-[0-9]+-[0-9a-f]+/g, 'SESSION_ID: <SID>')
+         .replace(/TEL_START: [0-9]+/g, 'TEL_START: <TS>')
+         .replace(/(GSTACK_INSTRUCTION_BEGIN: [a-zA-Z0-9._-]+) [0-9]+-[0-9]+-[0-9a-f]+/g, '$1 <SID>');
+      const baseEnv = {
+        PATH: process.env.PATH!,
+        HOME: tmp,
+        GSTACK_LEASE_DIR: path.join(tmp, 'leases'),
+      };
+      // Warm caches first then compare
+      for (let i = 0; i < 2; i++) {
+        const rFast = spawnSync(START, ['--skill', 'review', '--parent-pid', String(process.pid)], {
+          cwd: ROOT, env: { ...baseEnv, GSTACK_HOME: ghFast }, encoding: 'utf-8', timeout: 30_000,
+        });
+        const rSlow = spawnSync(path.join(fakeBinNoFast, 'gstack-skill-start'), ['--skill', 'review', '--parent-pid', String(process.pid)], {
+          cwd: ROOT, env: { ...baseEnv, GSTACK_HOME: ghSlow }, encoding: 'utf-8', timeout: 30_000,
+        });
+        expect(rFast.status).toBe(0);
+        expect(rSlow.status).toBe(0);
+        if (i === 1) {
+          expect(norm(rFast.stdout, ghFast)).toBe(norm(rSlow.stdout, ghSlow));
+        }
+      }
+
+      // Exercise gstack_fast_sessions stale pruning (>120m removed, fresh kept)
+      const sessDir = path.join(tmp, 'sessions');
+      fs.mkdirSync(sessDir, { recursive: true });
+      const staleFile = path.join(sessDir, '999991');
+      const freshFile = path.join(sessDir, '999992');
+      fs.writeFileSync(staleFile, '');
+      fs.writeFileSync(freshFile, '');
+      const oldSec = Math.floor(Date.now() / 1000) - 9000;
+      fs.utimesSync(staleFile, oldSec, oldSec);
+      const fastLib = path.join(ROOT, 'bin', 'gstack-git-fast.sh');
+      const sessRun = spawnSync('bash', ['-c', `. "${fastLib}"; gstack_fast_sessions "${sessDir}" "999993"; echo "$_gfs_count"`], {
+        encoding: 'utf-8', timeout: 15_000,
+      });
+      expect(sessRun.status).toBe(0);
+      expect(sessRun.stdout.trim()).toBe('2');
+      expect(fs.existsSync(staleFile)).toBe(false);
+      expect(fs.existsSync(freshFile)).toBe(true);
+      expect(fs.existsSync(path.join(sessDir, '999993'))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform !== 'linux')('warm gstack-skill-load start stays within the <=40 succeeded execve budget', () => {
+    const hasStrace = spawnSync('strace', ['--version'], { encoding: 'utf-8', timeout: 5_000 }).status === 0;
+    if (!hasStrace) return;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-execve-budget-'));
+    try {
+      const gh = path.join(tmp, 'gh');
+      fs.mkdirSync(gh, { recursive: true });
+      fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\n');
+      fs.writeFileSync(path.join(gh, '.activated'), '');
+      const env = {
+        PATH: process.env.PATH!,
+        HOME: tmp,
+        GSTACK_HOME: gh,
+        GSTACK_LEASE_DIR: path.join(tmp, 'leases'),
+      };
+      const loader = path.join(ROOT, 'bin', 'gstack-skill-load');
+      // Warmup run populates slug-cache and repo-mode.json
+      const warm = spawnSync(loader, ['start', '--skill', 'review'], { cwd: ROOT, env, encoding: 'utf-8', timeout: 30_000 });
+      expect(warm.status).toBe(0);
+      const traced = spawnSync('strace', ['-f', '-e', 'trace=execve', loader, 'start', '--skill', 'review'], {
+        cwd: ROOT, env, encoding: 'utf-8', timeout: 30_000,
+      });
+      // Skip cleanly if container ptrace is blocked
+      if (traced.status !== 0 && /Operation not permitted|ptrace/i.test(traced.stderr)) return;
+      expect(traced.status).toBe(0);
+      const okExecs = traced.stderr.split('\n').filter(l => l.includes('execve(') && l.endsWith(' = 0'));
+      expect(okExecs.length).toBeGreaterThan(0);
+      expect(okExecs.length).toBeLessThanOrEqual(40);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

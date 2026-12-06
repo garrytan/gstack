@@ -14,16 +14,30 @@ gstack_harness_pid() {
   _hp_pid="$1"
   _hp_hops=0
   while [ "$_hp_hops" -lt 8 ]; do
-    _hp_comm=$(ps -o comm= -p "$_hp_pid" 2>/dev/null | head -1) || _hp_comm=""
-    if [ -z "$_hp_comm" ] && [ -r "/proc/$_hp_pid/comm" ]; then
-      _hp_comm=$(head -1 "/proc/$_hp_pid/comm" 2>/dev/null) || _hp_comm=""
+    _hp_comm=""
+    if [ -r "/proc/$_hp_pid/comm" ]; then
+      IFS= read -r _hp_comm < "/proc/$_hp_pid/comm" 2>/dev/null || true
+    fi
+    if [ -z "$_hp_comm" ]; then
+      _hp_comm=$(ps -o comm= -p "$_hp_pid" 2>/dev/null) || _hp_comm=""
+      _hp_comm="${_hp_comm%%$'\n'*}"
+      _hp_comm="${_hp_comm#"${_hp_comm%%[![:space:]]*}"}"
     fi
     [ -n "$_hp_comm" ] || break
     _hp_comm=${_hp_comm##*/}; _hp_comm=${_hp_comm#-}
     case "$_hp_comm" in bash|sh|zsh|dash|ksh|mksh|ash|fish|busybox) ;; *) break ;; esac
-    _hp_up=$(ps -o ppid= -p "$_hp_pid" 2>/dev/null | tr -d ' ')
-    if [ -z "$_hp_up" ] && [ -r "/proc/$_hp_pid/stat" ]; then
-      _hp_up=$(awk '{ if (sub(/^.*\) /, "")) print $2 }' "/proc/$_hp_pid/stat" 2>/dev/null)
+    _hp_up=""
+    if [ -r "/proc/$_hp_pid/stat" ]; then
+      _hp_stat=""; IFS= read -r _hp_stat < "/proc/$_hp_pid/stat" 2>/dev/null || true
+      if [ -n "$_hp_stat" ]; then
+        _hp_stat="${_hp_stat##*) }"
+        set -- $_hp_stat
+        _hp_up="${2:-}"
+      fi
+    fi
+    if [ -z "$_hp_up" ]; then
+      _hp_up=$(ps -o ppid= -p "$_hp_pid" 2>/dev/null) || _hp_up=""
+      _hp_up="${_hp_up//[^0-9]/}"
     fi
     case "$_hp_up" in ''|*[!0-9]*|0|1) break ;; esac
     _hp_pid="$_hp_up"
