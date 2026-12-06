@@ -44,9 +44,9 @@ export interface BackingLookupOptions {
   readText: (relPosix: string) => string | null;
 }
 
-const MAX_BACKING_FILES = 2_500;
-const MAX_BACKING_BYTES = 40 * 1024 * 1024;
-const MAX_BACKING_FILE_BYTES = 256 * 1024;
+export const MAX_BACKING_FILES = 2_500;
+export const MAX_BACKING_BYTES = 40 * 1024 * 1024;
+export const MAX_BACKING_FILE_BYTES = 1024 * 1024;
 
 const ENFORCEMENT_CITE_VERB_RE =
   /\b(?:enforces?|enforced\s+by|rejects?|fails?\s+(?:ci|on)|checks?|checked\s+by|validates?|guards?|caps?|pins?|ratchets?|blocks?|catches?|tripwire|must\s+pass|prevents?|refuses?|scans?|monitors?)\b/i;
@@ -81,8 +81,9 @@ const TEST_SOURCE_AUDIT_RE =
 const STRICT_NEGATIVE_ASSERT_RE =
   /\b(?:not\.toContain|not\.toMatch|toEqual\s*\(\s*\[\s*\]|toHaveLength\s*\(\s*0\s*\)|rejects?\b|rejected\b|refuses?\b|refused\b|forbid(?:den|s)?\b|disallow(?:ed|s)?\b|permissionDecision|violations|offenders|tripwire|prohibited|ratchet|must\s+not|never\s+allow|blocked|denied|invalid)\b/i;
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+/** Escape all RegExp metacharacters including braces and forward slash. */
+export function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 }
 
 /** Strict boundary-aware token match (prevents "date" matching "validate" or "git add ." matching "git add .qa"). */
@@ -92,7 +93,11 @@ export function hasTokenBounded(haystack: string, token: string): boolean {
   const escaped = escapeRegex(low);
   const left = /^[a-z0-9_]/i.test(low) ? "(?:^|[^a-z0-9_-])" : '(?:^|[\\s\'"`(,;:|&])';
   const right = /[a-z0-9_.]/i.test(low[low.length - 1]!) ? "(?:$|[^a-z0-9_.-])" : '(?:$|[\\s\'"` ),;:|&])';
-  return new RegExp(`${left}${escaped}${right}`).test(haystack);
+  try {
+    return new RegExp(`${left}${escaped}${right}`).test(haystack);
+  } catch {
+    return haystack.includes(low);
+  }
 }
 
 function ensureCodeLines(entry: BackingEntry): { codeOnlyLower: string; codeLinesLower: string[] } {
@@ -107,7 +112,8 @@ function ensureCodeLines(entry: BackingEntry): { codeOnlyLower: string; codeLine
   return { codeOnlyLower: entry.codeOnlyLower, codeLinesLower: entry.codeLinesLower };
 }
 
-function classifyBackingPath(relPosix: string): { kind: BackingSourceKind; priority: number } | null {
+/** Classify whether a repo-relative path is a candidate backing-evidence file. */
+export function classifyBackingPath(relPosix: string): { kind: BackingSourceKind; priority: number } | null {
   const norm = relPosix.replace(/\\/g, "/").toLowerCase();
   const base = path.posix.basename(norm);
   if (
@@ -148,11 +154,23 @@ function classifyBackingPath(relPosix: string): { kind: BackingSourceKind; prior
   return null;
 }
 
+export interface BuildBackingIndexOptions {
+  maxFiles?: number;
+  maxTotalBytes?: number;
+  maxFileBytes?: number;
+  onWarning?: (msg: string) => void;
+  onTruncated?: (reason: string) => void;
+}
+
 /** Build a bounded, strictly read-only index of repository hooks, enforcement tests, CI, and configs. */
 export function buildBackingIndex(
   walkedFiles: string[],
-  readText: (relPosix: string) => string | null,
+  readText: (relPosix: string, maxFileBytes: number, remainingBytes: number) => string | null,
+  opts: BuildBackingIndexOptions = {},
 ): BackingIndex {
+  const maxFiles = opts.maxFiles ?? MAX_BACKING_FILES;
+  const maxTotalBytes = opts.maxTotalBytes ?? MAX_BACKING_BYTES;
+  const maxFileBytes = opts.maxFileBytes ?? MAX_BACKING_FILE_BYTES;
   const candidates: Array<{ path: string; kind: BackingSourceKind; priority: number }> = [];
   for (const rel of walkedFiles) {
     const cls = classifyBackingPath(rel);
@@ -168,11 +186,28 @@ export function buildBackingIndex(
   let totalBytes = 0;
 
   for (const item of candidates) {
-    if (entries.length >= MAX_BACKING_FILES || totalBytes >= MAX_BACKING_BYTES) break;
-    const text = readText(item.path);
+    if (entries.length >= maxFiles) {
+      const msg = `Backing index reached ${maxFiles} file cap (${candidates.length - entries.length} candidate files skipped).`;
+      opts.onWarning?.(msg);
+      opts.onTruncated?.(msg);
+      break;
+    }
+    const remaining = maxTotalBytes - totalBytes;
+    if (remaining <= 0) {
+      const msg = `Backing index reached ${maxTotalBytes} byte cap.`;
+      opts.onWarning?.(msg);
+      opts.onTruncated?.(msg);
+      break;
+    }
+    const text = readText(item.path, maxFileBytes, remaining);
     if (!text) continue;
     const bytes = Buffer.byteLength(text, "utf8");
-    if (bytes > MAX_BACKING_FILE_BYTES || totalBytes + bytes > MAX_BACKING_BYTES) continue;
+    if (bytes > maxFileBytes || totalBytes + bytes > maxTotalBytes) {
+      const msg = `Skipped backing file '${item.path}': exceeds backing read cap.`;
+      opts.onWarning?.(msg);
+      opts.onTruncated?.(msg);
+      continue;
+    }
     totalBytes += bytes;
 
     const lower = text.toLowerCase();

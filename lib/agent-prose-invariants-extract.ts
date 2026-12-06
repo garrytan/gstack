@@ -19,6 +19,7 @@ export interface TemplateAttribution {
   sourceFile: string;
   sourceLine?: number;
   sourceOrigin: "template" | "placeholder";
+  sourcePlaceholder?: string;
 }
 
 export function stripEmphasisOutsideCode(s: string): string {
@@ -217,6 +218,63 @@ export function splitClauses(sentence: string, clauseTriggerRe: RegExp): string[
   return clauses.length > 0 ? clauses : [cleaned];
 }
 
+function findUniquePlaceholderByAnchors(
+  tmplLines: string[],
+  docLines: string[],
+  docLine1Based: number | undefined,
+): { line: number; placeholder: string } | undefined {
+  const placeholders: Array<{ idx: number; name: string }> = [];
+  for (let i = 0; i < tmplLines.length; i++) {
+    const m = /\{\{([A-Z0-9_]+)\}\}/.exec(tmplLines[i]!);
+    if (m) placeholders.push({ idx: i, name: m[1]! });
+  }
+  if (placeholders.length === 0) return undefined;
+  if (placeholders.length === 1) {
+    return { line: placeholders[0]!.idx + 1, placeholder: placeholders[0]!.name };
+  }
+  if (docLine1Based === undefined || docLine1Based < 1) return undefined;
+
+  const hitIdx = docLine1Based - 1;
+  // Map literal template anchor lines (headings or unique >=18-char non-placeholder lines) to doc lines in order
+  const norm = (s: string) => s.trim();
+  const docIndexMap = new Map<string, number[]>();
+  for (let d = 0; d < docLines.length; d++) {
+    const k = norm(docLines[d]!);
+    if (!k) continue;
+    const arr = docIndexMap.get(k);
+    if (arr) arr.push(d);
+    else docIndexMap.set(k, [d]);
+  }
+
+  let prevTmplIdx = -1;
+  let nextTmplIdx = tmplLines.length;
+  let cursorDocIdx = 0;
+
+  for (let t = 0; t < tmplLines.length; t++) {
+    const raw = norm(tmplLines[t]!);
+    if (!raw || /\{\{[A-Z0-9_]+\}\}/.test(raw)) continue;
+    const isAnchor = /^#{1,6}\s+/.test(raw) || raw.length >= 18;
+    if (!isAnchor) continue;
+    const positions = docIndexMap.get(raw);
+    if (!positions) continue;
+    const matchedDoc = positions.find((p) => p >= cursorDocIdx);
+    if (matchedDoc === undefined) continue;
+    cursorDocIdx = matchedDoc + 1;
+    if (matchedDoc < hitIdx) {
+      prevTmplIdx = t;
+    } else if (matchedDoc > hitIdx) {
+      nextTmplIdx = t;
+      break;
+    }
+  }
+
+  const inSpan = placeholders.filter((p) => p.idx > prevTmplIdx && p.idx < nextTmplIdx);
+  if (inSpan.length === 1) {
+    return { line: inSpan[0]!.idx + 1, placeholder: inSpan[0]!.name };
+  }
+  return undefined;
+}
+
 /** Map a generated SKILL.md hit back to its .tmpl source file and 1-based source line. */
 export function resolveTemplateSource(
   docPath: string,
@@ -225,6 +283,7 @@ export function resolveTemplateSource(
   tokens: string[],
   pathExists: (relPosix: string) => boolean,
   readText: (relPosix: string) => string | null,
+  docLine?: number,
 ): TemplateAttribution | undefined {
   const dir = path.posix.dirname(docPath);
   const candidates: string[] = [];
@@ -267,14 +326,14 @@ export function resolveTemplateSource(
     }
   }
 
-  let firstPlaceholderLine: number | undefined;
-  for (let i = 0; i < tmplLines.length; i++) {
-    if (/\{\{[A-Z0-9_]+\}\}/.test(tmplLines[i]!)) {
-      if (firstPlaceholderLine === undefined) firstPlaceholderLine = i + 1;
-      if (/\{\{(?:PREAMBLE|ASIDE|BROWSE|BASE_BRANCH)/.test(tmplLines[i]!)) {
-        return { sourceFile: tmplPath, sourceLine: i + 1, sourceOrigin: "placeholder" };
-      }
-    }
+  const anchored = findUniquePlaceholderByAnchors(tmplLines, docText.split(/\r?\n/), docLine);
+  if (anchored) {
+    return {
+      sourceFile: tmplPath,
+      sourceLine: anchored.line,
+      sourceOrigin: "placeholder",
+      sourcePlaceholder: anchored.placeholder,
+    };
   }
-  return { sourceFile: tmplPath, sourceLine: firstPlaceholderLine, sourceOrigin: "placeholder" };
+  return { sourceFile: tmplPath, sourceOrigin: "placeholder" };
 }

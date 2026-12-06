@@ -6,6 +6,32 @@ import type { BloatFinding } from "./agent-prose-bill-checks";
 import { ALL_TIERS } from "./agent-prose-bill-diff";
 import type { ProseBillReport } from "./agent-prose-bill";
 
+export const PROSE_BILL_USAGE = [
+  "Usage: gstack-prose-bill [options] [repo-dir]",
+  "",
+  "Measure a repository's agent instruction prose footprint across load tiers",
+  "(always-on, scoped, on-demand, optional reference-doc), detect static bloat,",
+  "and enforce always-on token or byte budgets in CI.",
+  "",
+  "Options:",
+  "  --repo <dir>         Target repository directory (default: current working directory)",
+  "  --include-docs       Also bill docs/adr/**, docs/architecture/**, and root-linked specs as reference-doc",
+  "  --json               Output machine-readable JSON",
+  "  --markdown           Output Markdown summary tables",
+  "  --budget <tokens>    Exit 1 if always-on estimated tokens exceed <tokens> (or scan is truncated)",
+  "  --budget-bytes <n>   Exit 1 if always-on bytes exceed <n> (or scan is truncated)",
+  "  --diff <base-ref>    Compare live working tree against a tracked git ref (offline, read-only)",
+  "  --gate               Exit 1 if any unbacked prose-only invariant (W102) is found (or scan is truncated)",
+  "  --issue-drafts       Append ready-to-file Markdown issue drafts for unbacked prose-only invariants",
+  "  --no-invariants      Skip the advisory prose-only-invariant check pass",
+  "  -h, --help           Show this help text",
+  "",
+  "Exit codes:",
+  "  0  Report generated (and within budget / --gate when configured)",
+  "  1  Always-on prose exceeded budget, --gate found unbacked invariants, scan truncated under gate/budget, or --diff failed",
+  "  2  Usage error (invalid flag, non-integer budget, or missing/non-directory repo path)",
+].join("\n");
+
 function fmtSigned(n: number): string {
   return n > 0 ? `+${n}` : String(n);
 }

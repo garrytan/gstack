@@ -27,6 +27,7 @@ import {
 } from "./agent-prose-invariants-extract";
 import {
   buildBackingIndex,
+  escapeRegex,
   findBackingEvidence,
   type BackingEntry,
   type BackingIndex,
@@ -432,9 +433,13 @@ function classifyCandidate(
     };
   }
 
-  const nonDocRefPaths = pathTokens.filter(
-    (p) => !new RegExp(`\\((?:see\\s+)?\`?${p.replace(/[.*+?^$()|[\]\\]/g, "\\$&")}\`?\\)`, "i").test(clause),
-  );
+  const nonDocRefPaths = pathTokens.filter((p) => {
+    try {
+      return !new RegExp(`\\((?:see\\s+)?\`?${escapeRegex(p)}\`?\\)`, "i").test(clause);
+    } catch {
+      return true;
+    }
+  });
   if (
     nonDocRefPaths.length > 0 &&
     (FILE_ACTION_RE.test(activeScope) ||
@@ -592,11 +597,12 @@ export function detectProseOnlyInvariants(
         candidate.tokens,
         opts.pathExists,
         opts.readText,
+        candidate.line,
       );
       const excerpt = candidate.clause.length > 160 ? `${candidate.clause.slice(0, 157)}…` : candidate.clause;
 
-      if (tmpl?.sourceOrigin === "placeholder") {
-        const sharedKey = `${candidate.category}:${excerpt.toLowerCase()}`;
+      if (tmpl?.sourceOrigin === "placeholder" && tmpl.sourcePlaceholder) {
+        const sharedKey = `${candidate.category}:${tmpl.sourcePlaceholder}:${excerpt.toLowerCase()}`;
         const existing = placeholderDedup.get(sharedKey);
         if (existing) {
           existing.occurrences = (existing.occurrences ?? 1) + 1;
@@ -631,8 +637,8 @@ export function detectProseOnlyInvariants(
         suggestion: buildSuggestion(candidate, doc.path, candidate.line, tmpl),
       };
 
-      if (tmpl?.sourceOrigin === "placeholder") {
-        placeholderDedup.set(`${candidate.category}:${excerpt.toLowerCase()}`, finding);
+      if (tmpl?.sourceOrigin === "placeholder" && tmpl.sourcePlaceholder) {
+        placeholderDedup.set(`${candidate.category}:${tmpl.sourcePlaceholder}:${excerpt.toLowerCase()}`, finding);
       }
       findings.push(finding);
     }

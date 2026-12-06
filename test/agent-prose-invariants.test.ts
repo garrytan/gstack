@@ -408,6 +408,117 @@ describe("CLI advisory default, --gate, --no-invariants, --issue-drafts, securit
     expect(gated.stdout).toContain("## Unbacked Prose-Only Invariants — Issue Drafts (1)");
   });
 
+  test("brace-quantifier path tokens do not crash W102 or advisory scans", () => {
+    const repo = makeTempDir("gstack-w102-braces-");
+    writeFile(
+      repo,
+      "AGENTS.md",
+      [
+        "# Brace Paths",
+        "- Never hand-edit `src/a{3,1}.ts` directly.",
+        "- Never hand-edit `src/b{2}.ts` directly.",
+      ].join("\n") + "\n",
+    );
+    const report = buildProseBill({ repo });
+    const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(report.ok).toBe(true);
+    expect(inv.length).toBe(2);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("src/a{3,1}.ts"))).toBe(true);
+  });
+
+  test("--diff evaluates base prose against base git tree backing files, not working tree", () => {
+    const repo = makeTempDir("gstack-w102-diff-base-");
+    const runGit = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: repo, encoding: "utf8", timeout: 15_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+    };
+    runGit(["init", "-q", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    writeFile(repo, "AGENTS.md", "# Rules\n- Never pass `--secret-flag` in CI scripts.\n");
+    runGit(["add", "AGENTS.md"]);
+    runGit(["commit", "-q", "-m", "base unbacked"]);
+
+    // Add enforcement test on working tree without editing AGENTS.md -> findingsDelta must be -1
+    writeFile(
+      repo,
+      "test/secret-flag-ratchet.test.ts",
+      'import fs from "node:fs";\nconst src = fs.readFileSync("scripts/ci.sh", "utf8");\nexpect(src).not.toContain("--secret-flag");\n',
+    );
+    const improved = buildProseBill({ repo, diffRef: "HEAD" });
+    expect(improved.diff?.findingsDelta.base).toBe(1);
+    expect(improved.diff?.findingsDelta.head).toBe(0);
+    expect(improved.diff?.findingsDelta.delta).toBe(-1);
+
+    // Commit enforcement, then delete it on working tree -> findingsDelta must be +1
+    runGit(["add", "test/secret-flag-ratchet.test.ts"]);
+    runGit(["commit", "-q", "-m", "add backing test"]);
+    fs.unlinkSync(path.join(repo, "test", "secret-flag-ratchet.test.ts"));
+    const regressed = buildProseBill({ repo, diffRef: "HEAD" });
+    expect(regressed.diff?.findingsDelta.base).toBe(0);
+    expect(regressed.diff?.findingsDelta.head).toBe(1);
+    expect(regressed.diff?.findingsDelta.delta).toBe(1);
+  });
+
+  test("anchor-bounded placeholder attribution pinpoints the right placeholder and omits ambiguous lines", () => {
+    const repo = makeTempDir("gstack-w102-placeholder-anchor-");
+    writeFile(
+      repo,
+      "design/SKILL.md.tmpl",
+      [
+        "# Design Skill",
+        "## Setup Section",
+        "{{PREAMBLE}}",
+        "## Detector Section",
+        "{{DESIGN_DETECTOR}}",
+        "## Ambiguous Section",
+        "{{FIRST_EXTRA}}",
+        "{{SECOND_EXTRA}}",
+        "## Footer Section",
+      ].join("\n") + "\n",
+    );
+    writeFile(
+      repo,
+      "design/SKILL.md",
+      [
+        "<!-- AUTO-GENERATED from SKILL.md.tmpl -->",
+        "# Design Skill",
+        "## Setup Section",
+        "Setup notes here.",
+        "## Detector Section",
+        "Never pass `--sha256` yourself during detection.",
+        "## Ambiguous Section",
+        "Never run `fly deploy` from design reviews.",
+        "## Footer Section",
+      ].join("\n") + "\n",
+    );
+
+    const report = buildProseBill({ repo });
+    const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    const det = inv.find((f) => f.mechanicalTokens?.includes("--sha256"));
+    expect(det?.sourceFile).toBe("design/SKILL.md.tmpl");
+    expect(det?.sourceLine).toBe(5);
+    expect(det?.sourceOrigin).toBe("placeholder");
+
+    const ambig = inv.find((f) => f.mechanicalTokens?.includes("fly deploy"));
+    expect(ambig?.sourceFile).toBe("design/SKILL.md.tmpl");
+    expect(ambig?.sourceLine).toBeUndefined();
+    expect(ambig?.sourceOrigin).toBe("placeholder");
+  });
+
+  test("backing index read-cap truncation propagates warnings and fails --gate closed", () => {
+    const repo = makeTempDir("gstack-w102-backing-cap-");
+    writeFile(repo, "AGENTS.md", "# Clean\nWrite clear, concise code.\n");
+    writeFile(repo, "test/guard-a-ratchet.test.ts", "expect(true).toBe(true);\n" + "a".repeat(500));
+    writeFile(repo, "test/guard-b-ratchet.test.ts", "expect(true).toBe(true);\n" + "b".repeat(500));
+
+    const capped = buildProseBill({ repo, gate: true, maxBackingBytes: 300 });
+    expect(capped.truncated).toBe(true);
+    expect(capped.ok).toBe(false);
+    expect(capped.invariantGate?.passed).toBe(false);
+    expect(capped.warnings.some((w) => w.includes("byte cap"))).toBe(true);
+  });
+
   test("dogfood: maps 100% of generated SKILL.md W102 hits in garrytan/gstack back to .tmpl", () => {
     const report = buildProseBill({ repo: REPO_ROOT });
     const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");

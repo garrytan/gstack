@@ -58,9 +58,9 @@ import {
 import {
   buildBackingIndex,
   detectProseOnlyInvariants,
-  type BackingIndex,
 } from "./agent-prose-invariants";
 import {
+  PROSE_BILL_USAGE,
   renderInvariantIssueDrafts,
   renderProseBillMarkdown,
   renderProseBillText,
@@ -98,6 +98,8 @@ export interface ProseBillOptions {
   /** Optional cap overrides for tests exercising truncated scans. */
   maxWalkEntries?: number;
   maxBaseReadBytes?: number;
+  maxBackingBytes?: number;
+  maxBackingFiles?: number;
 }
 
 export interface BudgetCheckResult {
@@ -137,29 +139,7 @@ export interface ProseBillReport {
 const DEFAULT_MAX_WALK_ENTRIES = 50_000;
 const HAS_PROC_SELF_FD = process.platform === "linux" && fs.existsSync("/proc/self/fd");
 
-const USAGE = `Usage: gstack-prose-bill [options] [repo-dir]
-
-Measure a repository's agent instruction prose footprint across load tiers
-(always-on, scoped, on-demand, optional reference-doc), detect static bloat,
-and enforce always-on token or byte budgets in CI.
-
-Options:
-  --repo <dir>         Target repository directory (default: current working directory)
-  --include-docs       Also bill docs/adr/**, docs/architecture/**, and root-linked specs as reference-doc
-  --json               Output machine-readable JSON
-  --markdown           Output Markdown summary tables
-  --budget <tokens>    Exit 1 if always-on estimated tokens exceed <tokens> (or scan is truncated)
-  --budget-bytes <n>   Exit 1 if always-on bytes exceed <n> (or scan is truncated)
-  --diff <base-ref>    Compare live working tree against a tracked git ref (offline, read-only)
-  --gate               Exit 1 if any unbacked prose-only invariant (W102) is found (or scan is truncated)
-  --issue-drafts       Append ready-to-file Markdown issue drafts for unbacked prose-only invariants
-  --no-invariants      Skip the advisory prose-only-invariant check pass
-  -h, --help           Show this help text
-
-Exit codes:
-  0  Report generated (and within budget / --gate when configured)
-  1  Always-on prose exceeded budget, --gate found unbacked invariants, scan truncated under gate/budget, or --diff failed
-  2  Usage error (invalid flag, non-integer budget, or missing/non-directory repo path)`;
+const USAGE = PROSE_BILL_USAGE;
 
 /** True when candidate path is inside (or equal to) rootReal. */
 export function isInsideRoot(rootReal: string, candidate: string): boolean {
@@ -293,7 +273,10 @@ function readSafeUtf8(
   budget: { bytesRead: number },
   onWarning: (msg: string) => void,
   onTruncated: (reason: string) => void,
+  limits: { maxFileBytes?: number; maxTotalBytes?: number } = {},
 ): { text: string; bytes: number } | null {
+  const maxFile = limits.maxFileBytes ?? MAX_FILE_BYTES;
+  const maxTotal = limits.maxTotalBytes ?? MAX_TOTAL_BYTES;
   if (!isInsideRoot(rootReal, realPath)) return null;
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
   let fd = -1;
@@ -309,14 +292,14 @@ function readSafeUtf8(
         return null;
       }
     }
-    if (st.size > MAX_FILE_BYTES) {
-      const msg = `Skipped ${relPosix}: file exceeds ${MAX_FILE_BYTES} byte cap.`;
+    if (st.size > maxFile) {
+      const msg = `Skipped ${relPosix}: file exceeds ${maxFile} byte cap.`;
       onWarning(msg);
       onTruncated(msg);
       return null;
     }
-    if (budget.bytesRead + st.size > MAX_TOTAL_BYTES) {
-      const msg = `Skipped ${relPosix}: scan reached ${MAX_TOTAL_BYTES} byte cap.`;
+    if (budget.bytesRead + st.size > maxTotal) {
+      const msg = `Skipped ${relPosix}: scan reached ${maxTotal} byte cap.`;
       onWarning(msg);
       onTruncated(msg);
       return null;
@@ -390,9 +373,9 @@ function collectRootLinkedDocsFromFs(
   }
 }
 
-interface FsScanResult extends TreeScanData {
-  backingIndex?: BackingIndex;
-  readSafeRel: (relPosix: string) => string | null;
+interface BackingLimits {
+  maxBackingBytes?: number;
+  maxBackingFiles?: number;
 }
 
 function collectDocsFromFs(
@@ -400,7 +383,8 @@ function collectDocsFromFs(
   includeDocs: boolean,
   maxWalkEntries: number,
   checkInvariants: boolean,
-): FsScanResult {
+  backingLimits: BackingLimits = {},
+): TreeScanData {
   const docs: ScannedDoc[] = [];
   const escapeFindings: BloatFinding[] = [];
   const warnings: string[] = [];
@@ -536,7 +520,7 @@ function collectDocsFromFs(
 
   walk(rootReal, "", 0, new Set([rootReal]));
   if (includeDocs) collectRootLinkedDocsFromFs(rootReal, docs, seenPaths, budget, onEscape, onWarning, onTruncated);
-  return finalizeFsScan(rootReal, docs, walkedFiles, escapeFindings, warnings, truncatedReasons, checkInvariants);
+  return finalizeFsScan(rootReal, docs, walkedFiles, escapeFindings, warnings, truncatedReasons, checkInvariants, backingLimits);
 }
 
 function finalizeFsScan(
@@ -547,22 +531,48 @@ function finalizeFsScan(
   warnings: string[],
   truncatedReasons: string[],
   checkInvariants: boolean,
-): FsScanResult {
+  backingLimits: BackingLimits,
+): TreeScanData {
   const deduped = markSymlinkDeduplication(docs);
   const hasSuffix = (suffix: string) => walkedFiles.some((f) => f.endsWith(`/${suffix}`));
+  const auxBudget = { bytesRead: 0 };
   const readRootText = (relPosix: string): string | null => {
     const abs = path.resolve(rootReal, ...relPosix.split("/"));
     const inspected = inspectPathWithinRoot(rootReal, abs, relPosix, () => {}, () => {});
     if (inspected.kind !== "file") return null;
-    const read = readSafeUtf8(inspected.realPath, rootReal, relPosix, { bytesRead: 0 }, () => {}, () => {});
+    const read = readSafeUtf8(inspected.realPath, rootReal, relPosix, auxBudget, () => {}, () => {});
     return read ? read.text : null;
   };
   const pathExists = (rel: string) => pathExistsInsideRoot(rootReal, rel);
   const bloat = runStaticBloatChecks(deduped, pathExists, readRootText, hasSuffix);
-  let backingIndex: BackingIndex | undefined;
+  const backingTruncatedReasons: string[] = [];
   let invariants: BloatFinding[] = [];
   if (checkInvariants) {
-    backingIndex = buildBackingIndex(walkedFiles, readRootText);
+    const backingBudget = { bytesRead: 0 };
+    const readBackingText = (relPosix: string, maxFileBytes: number, remainingBytes: number): string | null => {
+      const abs = path.resolve(rootReal, ...relPosix.split("/"));
+      const inspected = inspectPathWithinRoot(rootReal, abs, relPosix, () => {}, (w) => {
+        warnings.push(w);
+        backingTruncatedReasons.push(w);
+      });
+      if (inspected.kind !== "file") return null;
+      const read = readSafeUtf8(
+        inspected.realPath,
+        rootReal,
+        relPosix,
+        backingBudget,
+        (w) => warnings.push(w),
+        (r) => backingTruncatedReasons.push(r),
+        { maxFileBytes, maxTotalBytes: backingBudget.bytesRead + remainingBytes },
+      );
+      return read ? read.text : null;
+    };
+    const backingIndex = buildBackingIndex(walkedFiles, readBackingText, {
+      ...(backingLimits.maxBackingBytes !== undefined ? { maxTotalBytes: backingLimits.maxBackingBytes } : {}),
+      ...(backingLimits.maxBackingFiles !== undefined ? { maxFiles: backingLimits.maxBackingFiles } : {}),
+      onWarning: (w) => warnings.push(w),
+      onTruncated: (r) => backingTruncatedReasons.push(r),
+    });
     invariants = detectProseOnlyInvariants(deduped, { backingIndex, pathExists, readText: readRootText });
   }
   return {
@@ -570,8 +580,7 @@ function finalizeFsScan(
     findings: sortFindings([...escapeFindings, ...bloat, ...invariants]),
     warnings,
     truncatedReasons,
-    backingIndex,
-    readSafeRel: readRootText,
+    backingTruncatedReasons,
   };
 }
 
@@ -635,7 +644,10 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
     throw new ProseBillUsageError("--gate and --no-invariants cannot be used together");
   }
   const maxWalkEntries = options.maxWalkEntries ?? DEFAULT_MAX_WALK_ENTRIES;
-  const scan = collectDocsFromFs(rootReal, includeDocs, maxWalkEntries, checkInvariants);
+  const scan = collectDocsFromFs(rootReal, includeDocs, maxWalkEntries, checkInvariants, {
+    maxBackingBytes: options.maxBackingBytes,
+    maxBackingFiles: options.maxBackingFiles,
+  });
   const summary = summarizeTree(scan.docs);
 
   let diff: ProseDiffSummary | undefined;
@@ -644,18 +656,13 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
       throw new ProseBillUsageError(`invalid --diff ref '${options.diffRef}'`);
     }
     try {
-      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs, options.maxBaseReadBytes);
-      if (checkInvariants && scan.backingIndex) {
-        const baseInv = detectProseOnlyInvariants(base.data.docs, {
-          backingIndex: scan.backingIndex,
-          pathExists: (rel) => pathExistsInsideRoot(rootReal, rel),
-          readText: scan.readSafeRel,
-        });
-        base.data.findings = sortFindings([...base.data.findings, ...baseInv]);
-      }
+      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs, options.maxBaseReadBytes, checkInvariants);
       diff = computeProseDiff(options.diffRef, base.baseSha, base.data, summary, scan.findings.length);
       for (const w of base.data.warnings) scan.warnings.push(`[diff base] ${w}`);
       for (const t of base.data.truncatedReasons) scan.truncatedReasons.push(`[diff base] ${t}`);
+      for (const t of base.data.backingTruncatedReasons ?? []) {
+        (scan.backingTruncatedReasons ??= []).push(`[diff base] ${t}`);
+      }
       for (const ignored of findGitignoredFiles(rootReal, summary.files)) {
         scan.warnings.push(
           `Billed head file '${ignored}' is gitignored and absent from tracked git ref '${options.diffRef}'.`,
@@ -665,14 +672,16 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
       throw new ProseBillError(err instanceof Error ? err.message : String(err));
     }
   }
+  const backingTrunc = scan.backingTruncatedReasons ?? [];
+  const allTrunc = [...scan.truncatedReasons, ...backingTrunc];
   const budget = evaluateBudget(summary.tiers["always-on"], scan.truncatedReasons, options.budgetTokens, options.budgetBytes);
-  const invariantGate = evaluateInvariantGate(scan.findings, scan.truncatedReasons, gate);
+  const invariantGate = evaluateInvariantGate(scan.findings, allTrunc, gate);
 
   return {
     schemaVersion: 1,
     repo: rootReal,
     includeDocs,
-    truncated: scan.truncatedReasons.length > 0,
+    truncated: allTrunc.length > 0,
     tokenDivisor: TOKEN_DIVISOR,
     tokenEstimateErrorPct: TOKEN_ESTIMATE_ERROR_PCT,
     reReadTurns: RE_READ_TURNS,

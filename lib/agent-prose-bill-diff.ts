@@ -22,6 +22,13 @@ import {
   type ProseTier,
   type ScannedDoc,
 } from "./agent-prose-bill-checks";
+import { detectProseOnlyInvariants } from "./agent-prose-invariants";
+import {
+  buildBackingIndex,
+  classifyBackingPath,
+  MAX_BACKING_BYTES,
+  MAX_BACKING_FILE_BYTES,
+} from "./agent-prose-invariants-backing";
 
 export interface ProseFileEntry {
   path: string;
@@ -86,6 +93,7 @@ export interface TreeScanData {
   findings: BloatFinding[];
   warnings: string[];
   truncatedReasons: string[];
+  backingTruncatedReasons?: string[];
 }
 
 interface GitTreeEntry {
@@ -587,12 +595,42 @@ function collectGitLinkedDocs(
   }
 }
 
+function collectGitBaseInvariants(
+  rootReal: string, deduped: ScannedDoc[], byPath: Map<string, GitTreeEntry>,
+  allPathSet: Set<string>, warnings: string[], backingTruncated: string[],
+): BloatFinding[] {
+  const backingPaths: string[] = [];
+  const oids: string[] = [];
+  for (const e of byPath.values()) {
+    if (e.mode === "120000") continue;
+    if (classifyBackingPath(e.path)) { backingPaths.push(e.path); oids.push(e.oid); }
+    else if (e.path.endsWith(".tmpl")) oids.push(e.oid);
+  }
+  const oversize = new Set<string>();
+  const budget: GitByteBudget = { bytesRead: 0, maxTotalBytes: MAX_BACKING_BYTES, capped: false };
+  const aux = batchReadGitBlobs(rootReal, oids, MAX_BACKING_FILE_BYTES, oversize, budget, warnings, backingTruncated);
+  const readBase = (rel: string): string | null => {
+    const e = byPath.get(rel);
+    if (!e || e.mode === "120000") return null;
+    if (oversize.has(e.oid)) {
+      const m = `Skipped base backing blob '${rel}': exceeds ${MAX_BACKING_FILE_BYTES} byte cap.`;
+      warnings.push(m); backingTruncated.push(m); return null;
+    }
+    return aux.get(e.oid)?.toString("utf8") ?? null;
+  };
+  const backingIndex = buildBackingIndex(backingPaths, readBase, {
+    onWarning: (w) => warnings.push(w), onTruncated: (r) => backingTruncated.push(r),
+  });
+  return detectProseOnlyInvariants(deduped, { backingIndex, pathExists: (rel) => allPathSet.has(rel), readText: readBase });
+}
+
 /** Read and classify agent instruction files at a git ref without touching the working tree. */
 export function collectDocsFromGitRef(
   rootReal: string,
   baseRef: string,
   includeDocs: boolean,
   maxBaseReadBytes: number = MAX_TOTAL_BYTES,
+  checkInvariants: boolean = false,
 ): { baseSha: string; data: TreeScanData } {
   const rev = runGit(rootReal, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`]);
   if (!rev.ok) {
@@ -679,9 +717,13 @@ export function collectDocsFromGitRef(
     return b ? b.toString("utf8") : null;
   };
   const bloat = runStaticBloatChecks(deduped, (rel) => allPathSet.has(rel), readText, hasSuffix);
+  const backingTruncatedReasons: string[] = [];
+  const invariants = checkInvariants
+    ? collectGitBaseInvariants(rootReal, deduped, byPath, allPathSet, warnings, backingTruncatedReasons)
+    : [];
   return {
     baseSha,
-    data: { docs: deduped, findings: sortFindings([...escapes, ...bloat]), warnings, truncatedReasons },
+    data: { docs: deduped, findings: sortFindings([...escapes, ...bloat, ...invariants]), warnings, truncatedReasons, backingTruncatedReasons },
   };
 }
 
