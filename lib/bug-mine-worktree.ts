@@ -38,6 +38,7 @@ export interface ScratchWorktreeHandle {
 }
 
 const CACHE_SKIP_ENTRIES = new Set(['.cache', '.vite', '.turbo', '.parcel-cache']);
+const MAX_SYMLINK_DEPTH = 40;
 const activeChildren = new Set<ChildProcess>();
 
 function isOutsideRel(rel: string): boolean {
@@ -47,6 +48,62 @@ function isOutsideRel(rel: string): boolean {
 function isInsideDir(parentReal: string, childReal: string): boolean {
   const rel = path.relative(parentReal, childReal);
   return rel !== '' && !isOutsideRel(rel);
+}
+
+export function realpathSyncSafe(targetPath: string): string {
+  if (process.platform === 'win32' || !targetPath || targetPath.includes('\0')) {
+    return fs.realpathSync(targetPath);
+  }
+  const startPath = targetPath.startsWith('/') ? targetPath : `${process.cwd()}/${targetPath}`;
+  if (!startPath.includes('\\')) {
+    return fs.realpathSync(targetPath);
+  }
+
+  let resolved = '/';
+  const queue = startPath.split('/').filter((segment) => segment.length > 0);
+  let mustBeDir = targetPath.endsWith('/');
+  let symlinksFollowed = 0;
+
+  while (queue.length > 0) {
+    const part = queue.shift()!;
+    if (part === '.') continue;
+    if (part === '..') {
+      const slash = resolved.lastIndexOf('/');
+      resolved = slash <= 0 ? '/' : resolved.slice(0, slash);
+      continue;
+    }
+    const next = resolved === '/' ? `/${part}` : `${resolved}/${part}`;
+    const st = fs.lstatSync(next);
+    if (st.isSymbolicLink()) {
+      symlinksFollowed += 1;
+      if (symlinksFollowed > MAX_SYMLINK_DEPTH) {
+        const err = new Error(
+          `ELOOP: too many symbolic links encountered, realpath '${targetPath}'`,
+        ) as NodeJS.ErrnoException;
+        err.code = 'ELOOP';
+        throw err;
+      }
+      const linkTarget = fs.readlinkSync(next);
+      if (linkTarget.endsWith('/') && queue.length === 0) mustBeDir = true;
+      const linkParts = linkTarget.split('/').filter((segment) => segment.length > 0);
+      if (linkTarget.startsWith('/')) resolved = '/';
+      queue.unshift(...linkParts);
+    } else {
+      if (queue.length > 0 && !st.isDirectory()) {
+        const err = new Error(`ENOTDIR: not a directory, realpath '${targetPath}'`) as NodeJS.ErrnoException;
+        err.code = 'ENOTDIR';
+        throw err;
+      }
+      resolved = next;
+    }
+  }
+
+  if (mustBeDir && resolved !== '/' && !fs.lstatSync(resolved).isDirectory()) {
+    const err = new Error(`ENOTDIR: not a directory, realpath '${targetPath}'`) as NodeJS.ErrnoException;
+    err.code = 'ENOTDIR';
+    throw err;
+  }
+  return resolved;
 }
 
 function safeSymlink(target: string, linkPath: string, isDir: boolean, symlinks: string[]): void {
@@ -78,7 +135,7 @@ function linkNodeModulesEntry(
 
   if (stat.isSymbolicLink()) {
     try {
-      const targetReal = fs.realpathSync(srcEntry);
+      const targetReal = realpathSyncSafe(srcEntry);
       if (isInsideDir(realRepoRoot, targetReal) && !isInsideDir(realSrcNm, targetReal)) {
         const relInsideRepo = path.relative(realRepoRoot, targetReal);
         const remapped = path.join(wtDir, relInsideRepo);
@@ -116,7 +173,7 @@ function linkNodeModulesDir(
   let realSrcNm: string;
   let entries: string[];
   try {
-    realSrcNm = fs.realpathSync(srcNm);
+    realSrcNm = realpathSyncSafe(srcNm);
     entries = fs.readdirSync(srcNm);
   } catch {
     return;
@@ -198,7 +255,7 @@ export function createScratchWorktree(repoRoot: string): ScratchWorktreeHandle {
   };
 
   try {
-    const realRepoRoot = fs.realpathSync(repoRoot);
+    const realRepoRoot = realpathSyncSafe(repoRoot);
     linkNodeModulesDir(
       path.join(repoRoot, 'node_modules'),
       path.join(wtDir, 'node_modules'),
@@ -236,7 +293,7 @@ export function cleanupScratchWorktree(handle: ScratchWorktreeHandle): boolean {
   let clean = true;
   let realTmpRoot: string | null = null;
   try {
-    realTmpRoot = fs.realpathSync(handle.tmpRoot);
+    realTmpRoot = realpathSyncSafe(handle.tmpRoot);
   } catch {
     realTmpRoot = null;
   }
@@ -248,7 +305,7 @@ export function cleanupScratchWorktree(handle: ScratchWorktreeHandle): boolean {
         if (!rel || isOutsideRel(rel)) continue;
         const normalizedLink = path.join(realTmpRoot, rel);
         if (!hasNoSymlinkAncestor(realTmpRoot, normalizedLink)) continue;
-        const parentReal = fs.realpathSync(path.dirname(normalizedLink));
+        const parentReal = realpathSyncSafe(path.dirname(normalizedLink));
         if (parentReal !== realTmpRoot && !isInsideDir(realTmpRoot, parentReal)) continue;
         if (fs.lstatSync(normalizedLink).isSymbolicLink()) fs.unlinkSync(normalizedLink);
       } catch {
@@ -307,7 +364,7 @@ function assertSafeWorktreeDestination(realWtRoot: string, relNative: string): s
           `Refusing to write candidate test through symlinked directory "${parts.slice(0, i + 1).join(path.sep)}" in scratch worktree`,
         );
       }
-      const realCur = fs.realpathSync(cur);
+      const realCur = realpathSyncSafe(cur);
       if (realCur !== realWtRoot && !isInsideDir(realWtRoot, realCur)) {
         throw new Error(`Candidate test destination escaped scratch worktree: ${relNative}`);
       }
@@ -320,7 +377,7 @@ function assertSafeWorktreeDestination(realWtRoot: string, relNative: string): s
   const dst = path.join(realWtRoot, ...parts);
   const dstDir = path.dirname(dst);
   fs.mkdirSync(dstDir, { recursive: true });
-  const realParent = fs.realpathSync(dstDir);
+  const realParent = realpathSyncSafe(dstDir);
   if (realParent !== realWtRoot && !isInsideDir(realWtRoot, realParent)) {
     throw new Error(`Candidate test destination escaped scratch worktree: ${relNative}`);
   }
@@ -368,8 +425,8 @@ export function syncCandidateTestsIntoWorktree(
   explicitTestFileRel: string | null,
   command: readonly string[],
 ): string[] {
-  const realRoot = fs.realpathSync(repoRoot);
-  const realWtRoot = fs.realpathSync(worktreeDir);
+  const realRoot = realpathSyncSafe(repoRoot);
+  const realWtRoot = realpathSyncSafe(worktreeDir);
   const toCheck = new Set<string>();
   if (explicitTestFileRel) toCheck.add(explicitTestFileRel);
 
@@ -384,7 +441,7 @@ export function syncCandidateTestsIntoWorktree(
         : null;
     if (!candidate) continue;
     try {
-      const real = fs.realpathSync(candidate);
+      const real = realpathSyncSafe(candidate);
       if (!fs.statSync(real).isFile()) continue;
       const rel = path.relative(realRoot, real);
       if (!rel || isOutsideRel(rel)) continue;

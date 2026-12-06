@@ -16,7 +16,7 @@ import {
   parseGitLogNumstatZ,
   verifyBugTest,
 } from '../lib/bug-mine';
-import { buildWorktreePythonPath } from '../lib/bug-mine-worktree';
+import { buildWorktreePythonPath, realpathSyncSafe } from '../lib/bug-mine-worktree';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-bug-mine');
@@ -924,6 +924,34 @@ describe('gstack-bug-mine verify', () => {
     expect(res.syncedTestFiles).toEqual([weirdName]);
     expect(fs.lstatSync(tmpLink).isSymbolicLink()).toBe(true);
     expect(fs.readFileSync(tmpTarget, 'utf8')).toBe('DO_NOT_UNLINK\n');
+
+    // Traversal-depth collision: 3 "..\" segments would reach guardDir/link.test.sh if backslashes were normalized.
+    const collisionName = `test/a\\..\\..\\..\\${path.basename(guardDir)}\\link.test.sh`;
+    const collisionPath = path.join(repo, collisionName);
+    fs.writeFileSync(collisionPath, '#!/bin/sh\ngrep -q FIXED src/calc.ts\n');
+    expect(realpathSyncSafe(collisionPath)).toBe(path.join(realpathSyncSafe(repo), collisionName));
+    const resCollision = await verifyBugTest({
+      repo,
+      commit: fixSha,
+      testFile: collisionName,
+      testArgv: ['sh', collisionPath],
+    });
+    expect(resCollision.verdict).toBe('VERIFIED');
+    expect(resCollision.syncedTestFiles).toEqual([collisionName]);
+    expect(fs.lstatSync(tmpLink).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(tmpTarget, 'utf8')).toBe('DO_NOT_UNLINK\n');
+
+    // Direct realpathSyncSafe checks for POSIX backslash symlinks, loops, and ENOTDIR.
+    const symToBslash = path.join(repo, 'test', 'sym\\bslash.sh');
+    fs.symlinkSync(path.basename(collisionPath), symToBslash);
+    expect(realpathSyncSafe(symToBslash)).toBe(path.join(realpathSyncSafe(repo), collisionName));
+    const loopA = path.join(guardDir, 'loop\\a');
+    const loopB = path.join(guardDir, 'loop\\b');
+    fs.symlinkSync('loop\\b', loopA);
+    fs.symlinkSync('loop\\a', loopB);
+    expect(() => realpathSyncSafe(loopA)).toThrow(/ELOOP/);
+    expect(() => realpathSyncSafe(`${collisionPath}/..`)).toThrow(/ENOTDIR/);
+    expect(() => realpathSyncSafe(`${collisionPath}/`)).toThrow(/ENOTDIR/);
 
     const rootDotDotName = '..\\..\\root-keep.test.sh';
     fs.writeFileSync(path.join(repo, rootDotDotName), '#!/bin/sh\ngrep -q FIXED src/calc.ts\n');

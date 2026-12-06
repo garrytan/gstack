@@ -14,6 +14,7 @@ import {
   createScratchWorktree,
   executeTestCommandAsync,
   killActiveTestProcesses,
+  realpathSyncSafe,
   resetWorktreeBetweenRuns,
   syncCandidateTestsIntoWorktree,
   type ScratchWorktreeHandle,
@@ -213,7 +214,7 @@ export function classifyRunFailure(run: {
 }
 
 function resolveRepoRelativeFile(repoRoot: string, targetDir: string, inputPath: string): string {
-  const realRoot = fs.realpathSync(repoRoot);
+  const realRoot = realpathSyncSafe(repoRoot);
   const candidates = [
     path.resolve(repoRoot, inputPath),
     path.resolve(targetDir, inputPath),
@@ -223,7 +224,7 @@ function resolveRepoRelativeFile(repoRoot: string, targetDir: string, inputPath:
   if (!candidate) {
     throw new Error(`Test file does not exist: ${inputPath}`);
   }
-  const realFile = fs.realpathSync(candidate);
+  const realFile = realpathSyncSafe(candidate);
   const rel = path.relative(realRoot, realFile);
   if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`Test file must live inside repository root (${repoRoot}): ${inputPath}`);
@@ -237,7 +238,7 @@ function resolveRepoRelativeFile(repoRoot: string, targetDir: string, inputPath:
 function rebaseAbsolutePathIfInsideRepo(realRoot: string, candidate: string): string | null {
   if (!path.isAbsolute(candidate) || !fs.existsSync(candidate)) return null;
   try {
-    const realArg = fs.realpathSync(candidate);
+    const realArg = realpathSyncSafe(candidate);
     const rel = path.relative(realRoot, realArg);
     if (rel === '') return '.';
     if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
@@ -251,7 +252,7 @@ function rebaseAbsolutePathIfInsideRepo(realRoot: string, candidate: string): st
 }
 
 function rebaseRepoAbsoluteArgs(repoRoot: string, argv: string[]): string[] {
-  const realRoot = fs.realpathSync(repoRoot);
+  const realRoot = realpathSyncSafe(repoRoot);
   return argv.map((arg, index) => {
     if (index === 0 || !arg) return arg;
     if (arg.startsWith('-')) {
