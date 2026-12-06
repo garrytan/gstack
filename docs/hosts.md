@@ -197,7 +197,11 @@ writes only `~/.gemini/antigravity-cli/skills/gstack*`: Gemini CLI's
 `~/.gemini/skills` and settings are never touched, and `--host auto` selects
 Antigravity only when `agy` is on `PATH` or `~/.gemini/antigravity-cli` exists,
 never for a Gemini-CLI-only `~/.gemini`. The Antigravity 2.0 app and IDE read
-`~/.gemini/config/skills`, which this host does not install.
+`~/.gemini/config/skills`, which this host does not install. Antigravity shares
+a 20,000-token customization budget across active skills, custom subagents,
+workflows, and MCP tools (evicting descriptions from largest to smallest when
+exceeded), so prefer the default Core-10 install plus targeted `--pack`
+additions over `--pack full`.
 
 Gemini CLI loads gstack skills itself when a task matches (`activate_skill`,
 after you approve); ask for `gstack-office-hours`, or list them with

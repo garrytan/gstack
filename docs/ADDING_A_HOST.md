@@ -218,7 +218,8 @@ Shipped as `experimental` (`hosts/agy.ts`, `./setup --host agy`, alias
 `agy` binary: with the longer name, the per-fence runtime prelude was 408 bytes
 against its 400-byte budget (the global root is long); `agy` renders at
 exactly 400, so the next byte added to that prelude must come with a budget
-change. Verified against Google's docs on 2026-10-08:
+change. Verified against Google's docs on 2026-10-08 (tool names and read limits
+re-verified 2026-12-07):
 
 | Fact | Value | Source |
 |---|---|---|
@@ -226,7 +227,7 @@ change. Verified against Google's docs on 2026-10-08:
 | Workspace skills | `.agents/skills/<skill>/SKILL.md` | same pages |
 | Frontmatter | `name` (optional, defaults to the directory), `description` (required) | [Agent skills](https://antigravity.google/docs/skills/) |
 | Description limit | 1024 characters (Agent Skills format) | [What are Agent Skills?](https://cloud.google.com/discover/ai-agent-skills) |
-| Tool names | `run_command`, `view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `grep_search`, `find_by_name`, `invoke_subagent`, `ask_question` | [Hooks: supported tools](https://antigravity.google/docs/hooks/) |
+| Tool names | `run_command`, `read_file`, `write_file`, `edit_file`, `invoke_subagent`, `ask_question` | [Hooks: supported tools](https://antigravity.google/docs/hooks/) |
 | Plan mode | `agy --mode=plan` / `/plan`, no exit-plan tool | [Execution modes](https://antigravity.google/docs/cli/modes/) |
 | Binary | `agy`, installed to `~/.local/bin/agy`; config in `~/.gemini/antigravity-cli/` | [Installation](https://antigravity.google/docs/cli/install/), [Settings](https://antigravity.google/docs/cli/settings/) |
 
@@ -236,10 +237,9 @@ runtime root `~/.gemini/antigravity-cli/skills/gstack` with `.source-path` for
 turns each name into a slash command, and has `/plan`, `/diff`, `/skills` and
 other built-ins), frontmatter limited to `name` and `description`, the Gemini
 model overlay, and a one-paragraph tool glossary ahead of the preamble's STATUS
-rules. The glossary also tells the agent to keep reading when `view_file`
-returns only part of a long SKILL.md: users report a first read that stops at
-800 lines ([forum](https://discuss.ai.google.dev/t/make-the-800-line-forced-first-read-in-view-file-configurable-or-opt-out/172257)),
-which Google's docs do not state, so the rendered text names no number.
+rules. The glossary also tells the agent to keep reading when `read_file`
+returns only part of a long SKILL.md: Antigravity's skills docs cap each read
+at 800 lines or 45 KiB ([Size limits and token budgets](https://antigravity.google/docs/skills#size-limits-and-token-budgets)).
 
 **Shared `~/.gemini`.** Antigravity CLI and Gemini CLI both live under
 `~/.gemini`. Gemini CLI reads `~/.gemini/skills` (and `~/.agents/skills`);
@@ -275,7 +275,7 @@ Disposition of the community attempts:
 Unverified without a real Antigravity CLI (why it is not `full`): that the
 CLI follows symlinked skill directories, that it does not import the runtime
 root's extra markdown files (`ETHOS.md`, `review/*.md`) as skills, the
-partial-read behavior of `view_file` on long skills, `ask_question` option
+partial-read behavior of `read_file` on long skills, `ask_question` option
 handling, and an upgrade from an existing install.
 
 ## Gemini CLI (#1247)
@@ -299,7 +299,7 @@ What the host does: skills in `~/.gemini/skills/gstack-*`, runtime root
 equal to the `gstack-<skill>` directory, frontmatter limited to `name` and
 `description` (1024-character limit), the Gemini model overlay, and a
 one-paragraph tool glossary ahead of the preamble's STATUS rules. The glossary
-also names Antigravity's `run_command`, `view_file` and `ask_question`,
+also names Antigravity's `run_command`, `read_file` and `ask_question`,
 because an Antigravity CLI that reads `~/.gemini/skills` sees these skills.
 The render directory is `.gemini-cli/` (gitignored), not `.gemini/`, so this
 repo's own trusted workspace never lists render output as skills. `--local`
