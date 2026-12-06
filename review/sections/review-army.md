@@ -17,15 +17,24 @@ STACK=""
 [ -f pubspec.yaml ] && STACK="${STACK}dart "
 echo "STACK: ${STACK:-unknown}"
 DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)
-if [ -n "$DIFF_BASE" ] && _DIFF_NAMES=$(git -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git diff "$DIFF_BASE" --numstat); then
-  _UNTRACKED=$(git -c core.quotePath=false ls-files --others --exclude-standard)
+if [ -n "$DIFF_BASE" ] && _TOP=$(git rev-parse --show-toplevel 2>/dev/null) && _DIFF_NAMES=$(git -C "$_TOP" -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git -C "$_TOP" diff "$DIFF_BASE" --numstat); then
+  _UNTRACKED=$(git -C "$_TOP" -c core.quotePath=false ls-files --others --exclude-standard)
   CHANGED_PATHS=$(printf '%s\n%s\n' "$_DIFF_NAMES" "$_UNTRACKED" | awk 'NF && !seen[$0]++' | paste -sd, -)
   _TRACKED_LINES=$(printf '%s\n' "$_DIFF_STAT" | awk '{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}')
-  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do if [ -L "$f" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$f" ]; then _L=$(awk 'END{print NR}' "$f" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git ls-files -z --others --exclude-standard)
+  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do _FP="$_TOP/$f"; if [ -L "$_FP" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$_FP" ]; then _L=$(awk 'END{print NR}' "$_FP" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git -C "$_TOP" ls-files -z --others --exclude-standard)
   DIFF_LINES=$((_TRACKED_LINES + _UNTRACKED_LINES))
   echo "DIFF_LINES: $DIFF_LINES"
   echo "CHANGED_PATHS: $CHANGED_PATHS"
-  [ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && ~/.claude/skills/gstack/bin/gstack-review-precision select --diff-lines "$DIFF_LINES" --paths "$CHANGED_PATHS" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}" || true
+  if [ -x ~/.claude/skills/gstack/bin/gstack-review-precision ] && _SEL=$(~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base "$DIFF_BASE" --scope "SCOPE_AUTH=${SCOPE_AUTH:-false}" --scope "SCOPE_BACKEND=${SCOPE_BACKEND:-false}" --scope "SCOPE_FRONTEND=${SCOPE_FRONTEND:-false}" --scope "SCOPE_MIGRATIONS=${SCOPE_MIGRATIONS:-false}" --scope "SCOPE_API=${SCOPE_API:-false}" --scope "SCOPE_STATE_MACHINE=${SCOPE_STATE_MACHINE:-unknown}"); then
+    _PROD_L=$(printf '%s' "$_SEL" | sed -n 's/.*"prodDiffLines":\([0-9][0-9]*\).*/\1/p')
+    _TEST_L=$(printf '%s' "$_SEL" | sed -n 's/.*"testDiffLines":\([0-9][0-9]*\).*/\1/p')
+    [ -n "$_PROD_L" ] && echo "PROD_DIFF_LINES: $_PROD_L"
+    [ -n "$_TEST_L" ] && echo "TEST_DIFF_LINES: $_TEST_L"
+    printf '%s\n' "$_SEL"
+  else
+    echo "PROD_DIFF_LINES: $DIFF_LINES"
+    echo "TEST_DIFF_LINES: 0"
+  fi
 else
   echo "DIFF_BASE: unavailable"
 fi
@@ -52,19 +61,19 @@ Right-size dispatch to concrete risk triggers on the changed files. Use the `gst
 
 **If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step 4.6 with the core findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and Step 4.8 (edge-case audit), then Step 5. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
 
-**Small low-risk diff (DIFF_LINES < 100, zero high-risk triggers — single-pass inline mode):** When `gstack-review-precision select` reports `smallLowRisk: true` (`reviewMode: "single-pass-inline"` — i.e., `DIFF_LINES < 100`, `SCOPE_AUTH=false`, `SCOPE_MIGRATIONS=false`, `SCOPE_API=false`, `SCOPE_STATE_MACHINE != true`, zero auth/security/secret/money/gate/migration/API/state-machine/concurrency/perf hot-path files, and no `--deep`, `--all-specialists`, or `--<specialist>` override), dispatch `0` specialists (`Dispatching 0 specialists: none.`) and run Step 4.8 edge-case audit inline in the main thread (0 subagent spawns).
+**Small low-risk diff (PROD_DIFF_LINES < 100 and DIFF_LINES < 500, zero high-risk triggers — single-pass inline mode):** When `gstack-review-precision select` reports `smallLowRisk: true` (`reviewMode: "single-pass-inline"` — i.e., non-test production diff `PROD_DIFF_LINES < 100` and total `DIFF_LINES < 500`, `SCOPE_AUTH=false`, `SCOPE_MIGRATIONS=false`, `SCOPE_API=false`, `SCOPE_STATE_MACHINE != true`, zero auth/security/secret/money/gate/migration/API/state-machine/concurrency/perf hot-path files, and no `--deep`, `--all-specialists`, or `--<specialist>` override), dispatch `0` specialists (`Dispatching 0 specialists: none.`) and run Step 4.8 edge-case audit inline in the main thread (0 subagent spawns).
 
 **Pure docs diff (DIFF_LINES <= 200):** Dispatch `0` specialists (`Dispatching 0 specialists: none.`). If `DIFF_LINES > 200`, dispatch `cross-cutting` only.
 
 **Focused diffs (50 <= DIFF_LINES <= 300, non-single-pass):** Dispatch ONLY specialists whose concrete risk triggers match the changed files (skip advisory-only specialists and unmatched domains). **Large diffs (DIFF_LINES > 300):** Dispatch every matched specialist below with no fan-out cap, plus `cross-cutting` per `DIFF_LINES > 200`.
 
-1. **Testing** — non-doc code diff `>= 100` lines (or `>= 50` lines when a high-risk trigger or `--deep` is active, or `--testing`). Read `~/.claude/skills/gstack/review/specialists/testing.md`
+1. **Testing** — non-doc code diff on non-single-pass diffs (`PROD_DIFF_LINES >= 100` or `DIFF_LINES >= 500`, or `>= 50` lines when a high-risk trigger or `--deep` is active, or `--testing`). Read `~/.claude/skills/gstack/review/specialists/testing.md`
 2. **Maintainability** — opt-in advisory only (`--maintainability` or `--all-specialists`; `blocking: no`). Read `~/.claude/skills/gstack/review/specialists/maintainability.md`
 3. **Security** — if SCOPE_AUTH=true or auth/token/session/secret/permission/shell/guard/policy/webhook paths changed (on `DIFF_LINES > 300`, also if SCOPE_BACKEND=true). Read `~/.claude/skills/gstack/review/specialists/security.md`
 4. **Performance** — only if query/cache/pool/worker/queue/stream/database/repository/store/loader/search/perf hot-path files changed (not generic SCOPE_BACKEND or SCOPE_FRONTEND). Read `~/.claude/skills/gstack/review/specialists/performance.md`
 5. **Data Migration** — if SCOPE_MIGRATIONS=true or migration/schema/SQL paths changed. Read `~/.claude/skills/gstack/review/specialists/data-migration.md`
 6. **API Contract** — if SCOPE_API=true or route/controller/handler/schema/OpenAPI/GraphQL/RPC paths changed. Read `~/.claude/skills/gstack/review/specialists/api-contract.md`
-7. **Design** — if SCOPE_FRONTEND=true or UI/component/CSS/HTML paths changed on non-single-pass diffs (`>= 100` lines, high-risk, or `--design`/`--deep`). Use the existing design review checklist at `~/.claude/skills/gstack/review/design-checklist.md` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
+7. **Design** — if SCOPE_FRONTEND=true or UI/component/CSS/HTML paths changed on non-single-pass diffs (`PROD_DIFF_LINES >= 100`, `DIFF_LINES >= 500`, high-risk, or `--design`/`--deep`). Use the existing design review checklist at `~/.claude/skills/gstack/review/design-checklist.md` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
 8. **Simplification** — advisory-only (`blocking: no`): only if non-doc code `DIFF_LINES > 300` (or `--simplification`). Read `~/.claude/skills/gstack/review/specialists/simplification.md`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
 9. **State Machines** — if `SCOPE_STATE_MACHINE=true` or state-machine/transition/workflow paths changed (on `DIFF_LINES > 300`, also if `SCOPE_STATE_MACHINE=unknown`; on `DIFF_LINES <= 300`, `unknown` alone does NOT dispatch State Machines unless `--state-machines` or `--all-specialists` is passed): read `~/.claude/skills/gstack/review/specialists/state-machines.md`, run `~/.claude/skills/gstack/bin/gstack-state-matrix outfile`, Read the file it prints, write the full output there, then run `~/.claude/skills/gstack/bin/gstack-state-matrix check <file>` on it.
 
@@ -80,7 +89,7 @@ For each conditional specialist that passed scope gating, read the `gstack-speci
 
 Print the selection:
 "Dispatching N specialists: [names]. Skipped: [names] (scope not detected). Gated: [names] (0 findings in N+ reviews)."
-Only names go on that line. When DIFF_LINES > 200, name `cross-cutting` there too (it counts in N) and dispatch it after the others return, as Cross-Cutting Defensive Review dispatch below says.
+Only names go on that line. When DIFF_LINES > 200 (and not in single-pass inline mode), name `cross-cutting` there too (it counts in N) and dispatch it after the others return, as Cross-Cutting Defensive Review dispatch below says.
 
 ---
 
@@ -251,7 +260,7 @@ Core shared-code savings never enter this footer; explain any overlap once in th
 #### 7. Save specialist activity
 
 Compile a `specialists` object for the review-log entry in Step 5.8.
-For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records. For single-pass-inline small low-risk diffs (< 100 lines), keep `specialists: {}`. Otherwise record each considered specialist (testing, maintainability, security, performance, data-migration, api-contract, design, simplification, state-machines, cross-cutting):
+For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records. For single-pass-inline small low-risk diffs (< 100 prod lines, < 500 total), keep `specialists: {}`. Otherwise record each considered specialist (testing, maintainability, security, performance, data-migration, api-contract, design, simplification, state-machines, cross-cutting):
 - If dispatched: `{"dispatched": true, "findings": N, "critical": N, "informational": N}`
 - If skipped by scope: `{"dispatched": false, "reason": "scope"}`
 - If skipped by gating: `{"dispatched": false, "reason": "gated"}`
@@ -275,7 +284,7 @@ completion. Advice never permits edits while readers are active or replaces a re
 
 ### Cross-Cutting Defensive Review dispatch (conditional)
 
-**Activation:** Only if DIFF_LINES > 200 OR any specialist produced a CRITICAL finding.
+**Activation:** Only if DIFF_LINES > 200 (and not in single-pass inline mode) OR any specialist produced a CRITICAL finding.
 
 If activated, dispatch one more subagent via the Agent tool (pass `run_in_background: false` when available — foreground; subagents default to background since Claude Code v2.1.198; A launch receipt means it went background: await its completion notice.)
 

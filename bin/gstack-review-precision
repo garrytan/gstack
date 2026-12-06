@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import {
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_HINT,
+  measureDiffLineSplit,
   REVIEW_BODY_BYTE_BUDGET,
   REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
   REVIEW_SKILL_TOKEN_BUDGET,
@@ -16,7 +17,7 @@ function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
   stream.write(
     'Usage:\n' +
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json]\n' +
-      '  gstack-review-precision select --diff-lines <n> --paths <p1,p2,...> [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--deep]\n' +
+      '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--deep]\n' +
       '  gstack-review-precision budget [--root <dir>]\n' +
       'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n',
   );
@@ -250,8 +251,21 @@ async function runGate(args: string[]): Promise<void> {
   }
 }
 
+function parseNonNegIntArg(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) usage();
+  const val = Number(trimmed);
+  if (!Number.isSafeInteger(val) || val < 0) usage();
+  return val;
+}
+
 function runSelect(args: string[]): void {
   let diffLines: number | null = null;
+  let prodDiffLines: number | undefined;
+  let testDiffLines: number | undefined;
+  let diffBase: string | null = null;
+  let repoRoot: string | null = null;
+  let hasPathsFlag = false;
   let changedPaths: string[] = [];
   const scope: Record<string, string> = {};
   const forceSpecialists: string[] = [];
@@ -261,18 +275,32 @@ function runSelect(args: string[]): void {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--diff-lines' && args[i + 1] !== undefined) {
-      const raw = args[++i]!;
-      if (!raw.trim()) usage();
-      diffLines = Number(raw);
-      if (!Number.isFinite(diffLines) || diffLines < 0) usage();
+      diffLines = parseNonNegIntArg(args[++i]!);
     } else if (arg.startsWith('--diff-lines=')) {
-      const raw = arg.slice('--diff-lines='.length);
-      if (!raw.trim()) usage();
-      diffLines = Number(raw);
-      if (!Number.isFinite(diffLines) || diffLines < 0) usage();
+      diffLines = parseNonNegIntArg(arg.slice('--diff-lines='.length));
+    } else if (arg === '--prod-diff-lines' && args[i + 1] !== undefined) {
+      prodDiffLines = parseNonNegIntArg(args[++i]!);
+    } else if (arg.startsWith('--prod-diff-lines=')) {
+      prodDiffLines = parseNonNegIntArg(arg.slice('--prod-diff-lines='.length));
+    } else if (arg === '--test-diff-lines' && args[i + 1] !== undefined) {
+      testDiffLines = parseNonNegIntArg(args[++i]!);
+    } else if (arg.startsWith('--test-diff-lines=')) {
+      testDiffLines = parseNonNegIntArg(arg.slice('--test-diff-lines='.length));
+    } else if (arg === '--diff-base' && args[i + 1] !== undefined) {
+      diffBase = args[++i]!.trim();
+      if (!diffBase) usage();
+    } else if (arg.startsWith('--diff-base=')) {
+      diffBase = arg.slice('--diff-base='.length).trim();
+      if (!diffBase) usage();
+    } else if (arg === '--repo' && args[i + 1] !== undefined) {
+      repoRoot = path.resolve(args[++i]!);
+    } else if (arg.startsWith('--repo=') && arg.length > '--repo='.length) {
+      repoRoot = path.resolve(arg.slice('--repo='.length));
     } else if (arg === '--paths' && args[i + 1] !== undefined) {
+      hasPathsFlag = true;
       changedPaths = args[++i]!.split(',').map((s) => s.trim()).filter(Boolean);
     } else if (arg.startsWith('--paths=')) {
+      hasPathsFlag = true;
       changedPaths = arg.slice('--paths='.length).split(',').map((s) => s.trim()).filter(Boolean);
     } else if (arg === '--scope' && args[i + 1]?.includes('=')) {
       const pair = args[++i]!;
@@ -296,10 +324,29 @@ function runSelect(args: string[]): void {
       usage();
     }
   }
-  if (diffLines === null) usage();
+  if (diffBase !== null) {
+    if (diffLines !== null || prodDiffLines !== undefined || testDiffLines !== undefined || hasPathsFlag) {
+      usage();
+    }
+    let split;
+    try {
+      split = measureDiffLineSplit(repoRoot ?? process.cwd(), diffBase);
+    } catch (err) {
+      process.stderr.write(`gstack-review-precision select error: ${(err as Error).message}\n`);
+      process.exit(2);
+    }
+    diffLines = split.totalDiffLines;
+    prodDiffLines = split.prodDiffLines;
+    testDiffLines = split.testDiffLines;
+    changedPaths = split.changedPaths;
+  } else {
+    if (repoRoot !== null || diffLines === null) usage();
+  }
   const res = selectDiffTriggeredSpecialists({
     changedPaths,
     diffLines,
+    prodDiffLines,
+    testDiffLines,
     scope,
     forceSpecialists,
     allSpecialists,

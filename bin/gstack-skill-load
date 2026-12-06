@@ -65,7 +65,11 @@ _pid_start_time() {
 
 _is_known_single_session_harness() {
   local _comm=""
-  _comm=$(ps -o comm= -p "$1" 2>/dev/null | head -1) || return 1
+  _comm=$(ps -o comm= -p "$1" 2>/dev/null | head -1) || _comm=""
+  if [ -z "$_comm" ] && [ -r "/proc/$1/comm" ]; then
+    _comm=$(head -1 "/proc/$1/comm" 2>/dev/null) || _comm=""
+  fi
+  [ -n "$_comm" ] || return 1
   _comm=${_comm##*/}; _comm=${_comm#-}
   _comm=$(printf '%s' "$_comm" | tr '[:upper:]' '[:lower:]')
   case "$_comm" in
@@ -128,15 +132,65 @@ _write_preamble_marker() {
   ' > "$_tmp" 2>/dev/null && [ -s "$_tmp" ]
 }
 
+_effective_uid() {
+  printf '%s' "${EUID:-$(id -u 2>/dev/null || echo 0)}"
+}
+
+_dir_perm_octal() {
+  local _dir="$1" _mode=""
+  _mode=$(stat -c '%a' "$_dir" 2>/dev/null || stat -f '%Lp' "$_dir" 2>/dev/null || true)
+  case "$_mode" in
+    [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7])
+      printf '%s' "$_mode"
+      return 0 ;;
+  esac
+  return 1
+}
+
+_is_usable_cache_dir() {
+  local _dir="$1" _strict="${2:-0}" _mode="" _bits=0
+  [ -n "$_dir" ] && [ -d "$_dir" ] && [ -O "$_dir" ] && [ ! -L "$_dir" ] \
+    && [ -r "$_dir" ] && [ -w "$_dir" ] && [ -x "$_dir" ] || return 1
+  _mode=$(_dir_perm_octal "$_dir") || return 1
+  _bits=$(( 8#$_mode ))
+  # Reject directories missing owner rwx (0700) or allowing group/world write (0022).
+  [ $(( _bits & 0700 )) -eq $(( 0700 )) ] || return 1
+  [ $(( _bits & 0022 )) -eq 0 ] || return 1
+  # Shared TMPDIR fallback must be strictly owner-only (no group/other bits at all).
+  if [ "$_strict" -eq 1 ]; then
+    [ $(( _bits & 0077 )) -eq 0 ] || return 1
+  fi
+  return 0
+}
+
+_ensure_usable_cache_dir() {
+  local _dir="$1" _strict="${2:-0}"
+  [ -n "$_dir" ] || return 1
+  [ ! -L "$_dir" ] || return 1
+  if [ ! -e "$_dir" ]; then
+    mkdir -p -m 700 "$_dir" 2>/dev/null || return 1
+  fi
+  _is_usable_cache_dir "$_dir" "$_strict"
+}
+
 _preamble_cache_dir() {
+  local _primary="" _fallback=""
   if [ -r "$_BIN/gstack-state-root.sh" ] && . "$_BIN/gstack-state-root.sh" 2>/dev/null; then
     gstack_state_root_select
     if [ -n "${_gstack_sr_root:-}" ]; then
-      printf '%s/preamble-seen' "$_gstack_sr_root"
-      return 0
+      _primary="${_gstack_sr_root}/preamble-seen"
+      if _ensure_usable_cache_dir "$_primary" 0; then
+        printf '%s' "$_primary"
+        return 0
+      fi
     fi
   fi
-  printf '%s/gstack-preamble-seen-%s' "${TMPDIR:-/tmp}" "${UID:-$(id -u 2>/dev/null || echo 0)}"
+  _fallback="${TMPDIR:-/tmp}/gstack-preamble-seen-$(_effective_uid)"
+  if _ensure_usable_cache_dir "$_fallback" 1; then
+    printf '%s' "$_fallback"
+    return 0
+  fi
+  return 1
 }
 
 case "$MODE" in
@@ -167,17 +221,17 @@ case "$MODE" in
           if _is_sha256 "$_CONTENT_HASH" && _is_sha256 "$_SID_HASH"; then
             _SHORT_HASH="${_CONTENT_HASH:0:12}"
             _SID_SHORT="${_SID_HASH:0:24}"
-            _CACHE_DIR=$(_preamble_cache_dir)
-            _MARKER="$_CACHE_DIR/${_SID_SHORT}.sha256"
-            if [ "$_FORCE" -eq 0 ] && [ -d "$_CACHE_DIR" ] && [ -O "$_CACHE_DIR" ] && [ ! -L "$_CACHE_DIR" ] \
-              && [ -f "$_MARKER" ] && [ ! -L "$_MARKER" ] \
-              && grep -qxF "$_CONTENT_HASH" "$_MARKER" 2>/dev/null; then
-              echo "<!-- preamble already loaded in this session (${_SHORT_HASH}); if not in your context, Read ${_FILE} -->"
-              exit 0
-            fi
-            if cat "$_FILE" 2>/dev/null; then
-              mkdir -p -m 700 "$_CACHE_DIR" 2>/dev/null || true
-              if [ -d "$_CACHE_DIR" ] && [ -O "$_CACHE_DIR" ] && [ ! -L "$_CACHE_DIR" ] && [ ! -L "$_MARKER" ] && { [ ! -e "$_MARKER" ] || [ -O "$_MARKER" ]; }; then
+            _CACHE_DIR=$(_preamble_cache_dir) || _CACHE_DIR=""
+            if [ -n "$_CACHE_DIR" ]; then
+              _MARKER="$_CACHE_DIR/${_SID_SHORT}.sha256"
+              if [ "$_FORCE" -eq 0 ] && _is_usable_cache_dir "$_CACHE_DIR" \
+                && [ -f "$_MARKER" ] && [ ! -L "$_MARKER" ] && [ -O "$_MARKER" ] \
+                && grep -qxF "$_CONTENT_HASH" "$_MARKER" 2>/dev/null; then
+                echo "<!-- preamble already loaded in this session (${_SHORT_HASH}); if not in your context, Read ${_FILE} -->"
+                exit 0
+              fi
+              if cat "$_FILE" 2>/dev/null; then
+                if _is_usable_cache_dir "$_CACHE_DIR" && [ ! -L "$_MARKER" ] && { [ ! -e "$_MARKER" ] || [ -O "$_MARKER" ]; }; then
                 find "$_CACHE_DIR" -maxdepth 1 -name '*.sha256' -mmin +1440 -type f -exec rm -f {} + 2>/dev/null || true
                 _TMP_MARK=$(mktemp "$_CACHE_DIR/.seen.XXXXXX" 2>/dev/null || true)
                 if [ -n "$_TMP_MARK" ] && [ -f "$_TMP_MARK" ] && [ ! -L "$_TMP_MARK" ]; then
@@ -186,8 +240,9 @@ case "$MODE" in
                     && mv -f "$_TMP_MARK" "$_MARKER" 2>/dev/null \
                     || rm -f "$_TMP_MARK" 2>/dev/null
                 fi
+                fi
+                exit 0
               fi
-              exit 0
             fi
           fi
         fi

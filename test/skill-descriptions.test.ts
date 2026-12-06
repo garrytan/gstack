@@ -228,8 +228,8 @@ describe('contract-done-means renderer', () => {
     expect(ids('claude')).toEqual(['specialists-dispatched', 'edge-case-audit', 'outside-voice', 'review-report']);
     expect(ids('codex')).toEqual(['edge-case-audit', 'review-report']);
     expect(ids('hermes')).toEqual(['review-report']);
-    expect(render('codex')).toContain('- ' + BT + 'edge-case-audit' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: edge-case-audit' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and ' + BT + 'DIFF_LINES: N' + BT + ' < 100).');
-    expect(render('claude')).toContain('- ' + BT + 'edge-case-audit' + BT + ': an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and ' + BT + 'DIFF_LINES: N' + BT + ' < 100).');
+    expect(render('codex')).toContain('- ' + BT + 'edge-case-audit' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: edge-case-audit' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500).');
+    expect(render('claude')).toContain('- ' + BT + 'edge-case-audit' + BT + ': an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500).');
     expect(renderDoneMeans({ version: 1, items: [] }, HOST_PATHS.claude.binDir)).toBe('');
   });
 

@@ -123,6 +123,37 @@ describe('gstack-models inspector', () => {
     expect(one.doc.selections[0].provider).toBe('openai');
   });
 
+  test('resolve eval-arms supports --provider google with honest non-catalog provenance and rejects unknown providers', () => {
+    const { env } = fixture();
+    const google = json(['resolve', '--role', 'eval-arms', '--provider', 'google'], env);
+    expect(google.code).toBe(0);
+    expect(google.doc.selections).toHaveLength(1);
+    expect(google.doc.selections[0]).toMatchObject({
+      role: 'eval-arms',
+      provider: 'google',
+      status: 'selected',
+      requestedModel: 'gemini-4-neon',
+      catalog: null,
+      source: { kind: 'eval-default', verifiedAt: '2026-12-06' },
+    });
+    expect(google.doc.catalog.entries.some((e: { provider: string }) => e.provider === 'google')).toBe(false);
+    const human = models(['resolve', '--role', 'eval-arms', '--provider', 'google'], env);
+    expect(human.code).toBe(0);
+    expect(human.stdout).toContain('google: gemini-4-neon');
+    const both = json(['resolve', '--role', 'eval-arms'], env);
+    expect(both.code).toBe(0);
+    expect(both.doc.selections.map((s: { provider: string; requestedModel: string; source: { kind: string } }) => [s.provider, s.requestedModel, s.source.kind])).toEqual([
+      ['anthropic', 'claude-opus-5-5', 'catalog'],
+      ['google', 'gemini-4-neon', 'eval-default'],
+    ]);
+    const badEval = json(['resolve', '--role', 'eval-arms', '--provider', 'xai'], env);
+    expect(badEval.code).toBe(2);
+    expect(badEval.doc.errors[0].problem).toContain("unknown provider 'xai': use anthropic, google or openai");
+    const badImpl = json(['resolve', '--role', 'implementation', '--provider', 'google'], env);
+    expect(badImpl.code).toBe(2);
+    expect(badImpl.doc.errors[0].problem).toContain("unknown provider 'google': use anthropic or openai");
+  });
+
   test('host mode is a valid delegated resolution with a null model', () => {
     const { env } = fixture('plan_review_tier: host\n');
     const { code, doc } = json(['resolve', '--role', 'plan-review', '--provider', 'anthropic'], env);
