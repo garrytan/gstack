@@ -1,0 +1,1 @@
+- Pre-merge test selection now follows Markdown links to removed tests. When a doc links to a deleted or renamed test (inline link, reference definition, or HTML `href`/`src`), the tests that read that doc run before merge so broken links fail early, while bare mentions, external URLs, and docs with no reading tests are ignored (#3538). Contributed by @RagavRida.

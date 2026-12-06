@@ -386,7 +386,12 @@ Two stages with separate clocks, both printed:
   the tests of each remaining non-Markdown file that mentions its name
   without the final extension anywhere (`alpha.test`, `test_alpha`:
   a path with or without the extension, or a dotted module), such as a curation list (`files naming it run: …`), and fails closed when
-  such a file has no test (`still named by …, which no test covers`). A removed
+  such a file has no test (`still named by …, which no test covers`). A
+  Markdown file counts only when a rendered link points to the test (`[alpha](../test/alpha.test.js)`,
+  a `[label]: …` definition, or an HTML `href`/`src`, ignoring code spans and fences), resolved against
+  its own directory (or the repository root for a leading `/`, stripping trailing `:line` ranges and
+  rejecting paths that escape the repository): the tests that read that doc, such as a link checker,
+  run too, while bare mentions, external URLs, and linking docs no test reads neither run nor refuse (#3538). A removed
   test that a remaining test already selects (through a `dependencies` entry, or a
   test that names its path) runs those files' tests too and fails closed the
   same way. A `dependencies` key in `.gstack/pregate.json`, or a listed test
