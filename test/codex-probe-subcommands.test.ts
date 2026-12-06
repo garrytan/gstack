@@ -17,7 +17,7 @@ const PROBE = path.join(ROOT, 'bin', 'gstack-codex-probe');
 const HAS_ZSH = Boolean(Bun.which('zsh'));
 const ZSH_REQUIRED = Boolean(process.env.CI) && process.platform !== 'win32';
 const SHELLS = ['bash', 'zsh'] as const;
-const SUBCOMMANDS = ['select-model', 'check-effort', 'check-auth', 'show-sandbox', 'check-sandbox', 'probe-model', 'check-version',
+const SUBCOMMANDS = ['select-model', 'check-effort', 'check-auth', 'show-sandbox', 'check-sandbox', 'probe-model', 'preflight', 'check-version',
   'show-first-use-notice', 'run-with-timeout', 'log-event', 'log-hang', 'help'];
 
 const STUB = `#!/usr/bin/env bash
@@ -101,6 +101,7 @@ describe('gstack-codex-probe subcommands', () => {
           'show-sandbox': probe(f, 'show-sandbox', {}, shell),
           'check-sandbox': probe(f, 'check-sandbox', {}, shell),
           'probe-model': probe(f, 'probe-model exec', {}, shell),
+          preflight: probe(f, 'preflight', {}, shell),
           'check-version': probe(f, 'check-version', {}, shell),
           'show-first-use-notice': probe(f, 'show-first-use-notice', {}, shell),
           'run-with-timeout': probe(f, 'run-with-timeout 5 echo ran', {}, shell),
@@ -120,6 +121,7 @@ describe('gstack-codex-probe subcommands', () => {
         expect(results['show-sandbox']!.stdout).toBe('CODEX_SANDBOX: read-only\n');
         expect(results['check-sandbox']!.stdout).toBe('');
         expect(results['probe-model']!.stdout).toBe('MODEL_OK\nCODEX_PROBE_STATE: ok\n');
+        expect(results.preflight!.stdout).toBe('MODEL_OK (cached)\nCODEX_MODE: ready\n');
         expect(results['check-version']!.stdout).toBe('');
         expect(results['show-first-use-notice']!.stdout).toBe('');
         expect(results['show-first-use-notice']!.stderr).toContain('NOTICE: gstack outside reviews send the review prompt and code to Codex');
@@ -310,6 +312,179 @@ describe('gstack-codex-probe subcommands', () => {
       } finally { fs.rmSync(f.home, { recursive: true, force: true }); }
     });
   }
+
+  test('preflight emits CODEX_MODE directly across disabled, under_codex, not_installed, not_authed, sandbox, model, quota, and ready states', () => {
+    const f = fixture('model = "gpt-test-model"\n', false);
+    try {
+      const bad = probe(f, 'preflight --bogus');
+      expect([bad.code, bad.stdout, bad.stderr.startsWith('Usage: gstack-codex-probe')]).toEqual([64, '', true]);
+
+      fs.writeFileSync(path.join(f.state, 'config.yaml'), 'codex_reviews: disabled\n');
+      const disabled = probe(f, 'preflight');
+      expect([disabled.code, disabled.stdout.trim()]).toEqual([0, 'CODEX_MODE: disabled']);
+      fs.rmSync(path.join(f.state, 'config.yaml'));
+
+      const underCodex = probe(f, 'preflight', { GSTACK_ACTIVE_HOST: 'codex' });
+      expect([underCodex.code, underCodex.stdout.trim()]).toEqual([0, 'CODEX_MODE: under_codex']);
+
+      const noCodex = probe(f, 'preflight', { PATH: '/usr/bin:/bin' });
+      if (!Bun.which('codex', { PATH: '/usr/bin:/bin' })) {
+        expect([noCodex.code, noCodex.stdout.trim()]).toEqual([0, 'CODEX_MODE: not_installed']);
+      }
+
+      const notAuthed = probe(f, 'preflight');
+      expect([notAuthed.code, notAuthed.stdout.trim()]).toEqual([0, 'CODEX_MODE: not_authed']);
+      expect(calls(f)).toEqual([]);
+
+      fs.writeFileSync(path.join(f.home, '.codex', 'auth.json'), '{}');
+
+      // Session opt-outs fail closed before any paid codex exec/review probe runs (even with auth.json)
+      const optOutEnvs: Array<Record<string, string>> = [
+        { GSTACK_NO_VOICE: '1' },
+        { GSTACK_NO_VOICE: ' true ' },
+        { GSTACK_NO_VOICE: '\nTRUE\n' },
+        { CODEX_MODE: 'disabled' },
+        { CODEX_MODE: ' DISABLED ' },
+        { CODEX_MODE: '\n disabled \t' },
+      ];
+      for (const env of optOutEnvs) {
+        const optedOut = probe(f, 'preflight', env);
+        expect([optedOut.code, optedOut.stdout.trim()]).toEqual([0, 'CODEX_MODE: disabled']);
+      }
+      expect(calls(f)).toEqual([]);
+
+      if (process.platform === 'linux') {
+        const noSandbox = probe(f, 'preflight', { STUB_SANDBOX: 'userns' });
+        expect(noSandbox.code).toBe(0);
+        expect(noSandbox.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: sandbox_unavailable');
+      }
+
+      const unusable = probe(f, 'preflight', { STUB_MODE: 'model400', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(unusable.code).toBe(0);
+      expect(unusable.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: model_unusable');
+
+      const broken = probe(f, 'preflight', { STUB_MODE: 'broken', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(broken.code).toBe(0);
+      expect(broken.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: broken_install');
+
+      const quota = probe(f, 'preflight', { STUB_MODE: 'quota', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(quota.code).toBe(0);
+      expect(quota.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: quota_exhausted');
+
+      const unverified = probe(f, 'preflight', { STUB_MODE: 'transient', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(unverified.code).toBe(0);
+      expect(unverified.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: unverified');
+
+      const rateLimited = probe(f, 'preflight', { STUB_MODE: 'ratelimit', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(rateLimited.code).toBe(0);
+      expect(rateLimited.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: unverified (rate_limited)');
+
+      const ready = probe(f, 'preflight', { STUB_MODE: 'ok', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(ready.code).toBe(0);
+      expect(ready.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: ready');
+
+      // Invalid or unreadable config.yaml fails closed to disabled without running codex
+      const callsBeforeCfg = calls(f).length;
+      fs.writeFileSync(path.join(f.state, 'config.yaml'), 'codex_reviews: bogus\n');
+      const invalidCfg = probe(f, 'preflight', { STUB_MODE: 'ok', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect([invalidCfg.code, invalidCfg.stdout.trim()]).toEqual([0, 'CODEX_MODE: disabled']);
+      fs.rmSync(path.join(f.state, 'config.yaml'));
+
+      fs.mkdirSync(path.join(f.state, 'config.yaml'));
+      const unreadableCfg = probe(f, 'preflight', { STUB_MODE: 'ok', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect([unreadableCfg.code, unreadableCfg.stdout.trim()]).toEqual([0, 'CODEX_MODE: disabled']);
+      fs.rmSync(path.join(f.state, 'config.yaml'), { recursive: true, force: true });
+      expect(calls(f).length).toBe(callsBeforeCfg);
+    } finally { fs.rmSync(f.home, { recursive: true, force: true }); }
+  });
+
+  test('preflight --native-review probes both exec and review models, short-circuits on exec failure, and preserves rate_limited', () => {
+    const f = fixture('model = "gpt-exec-model"\nreview_model = "gpt-review-model"\n', true);
+    try {
+      const ok = probe(f, 'preflight --native-review', { STUB_MODE: 'ok', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(ok.code).toBe(0);
+      expect(ok.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: ready');
+      expect(calls(f)).toHaveLength(2);
+      expect(calls(f)[0]).toContain('model="gpt-exec-model"');
+      expect(calls(f)[1]).toContain('model="gpt-review-model"');
+
+      // Exec failure short-circuits before probing the review model
+      fs.rmSync(f.argsLog, { force: true });
+      fs.rmSync(path.join(f.state, '.codex-model-probe'), { force: true });
+      const execFail = probe(f, 'preflight --native-review', { STUB_MODE: 'model400', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(execFail.code).toBe(0);
+      expect(execFail.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: model_unusable');
+      expect(calls(f)).toHaveLength(1);
+      expect(calls(f)[0]).toContain('model="gpt-exec-model"');
+
+      // Custom stub: exec succeeds (or rate-limits), review fails or succeeds
+      const customStub = `#!/usr/bin/env bash
+if [ "$1" = sandbox ]; then exit 0; fi
+case "$1" in --version) echo "codex-cli 0.160.1"; exit 0 ;; esac
+printf '%s\n' "$*" >> "$STUB_ARGS_LOG"
+case "$*" in
+  *gpt-review-model*)
+    if [ "\${STUB_REVIEW_MODE:-ok}" = model400 ]; then
+      echo 'ERROR: {"type":"error","status":400,"error":{"message":"not supported"}}' >&2; exit 1
+    fi
+    echo OK; exit 0 ;;
+  *)
+    if [ "\${STUB_EXEC_MODE:-ok}" = ratelimit ]; then
+      echo 'ERROR: {"type":"error","status":429,"error":{"type":"rate_limit_exceeded"}}' >&2; exit 1
+    fi
+    echo OK; exit 0 ;;
+esac
+`;
+      fs.writeFileSync(path.join(f.home, 'stub-bin', 'codex'), customStub, { mode: 0o755 });
+
+      fs.rmSync(f.argsLog, { force: true });
+      fs.rmSync(path.join(f.state, '.codex-model-probe'), { force: true });
+      const reviewFail = probe(f, 'preflight --native-review', { STUB_EXEC_MODE: 'ok', STUB_REVIEW_MODE: 'model400', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(reviewFail.code).toBe(0);
+      expect(reviewFail.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: model_unusable');
+      expect(calls(f)).toHaveLength(2);
+
+      fs.rmSync(f.argsLog, { force: true });
+      fs.rmSync(path.join(f.state, '.codex-model-probe'), { force: true });
+      const execRateLimit = probe(f, 'preflight --native-review', { STUB_EXEC_MODE: 'ratelimit', STUB_REVIEW_MODE: 'ok', GSTACK_CODEX_PROBE_RETRY: '1' });
+      expect(execRateLimit.code).toBe(0);
+      expect(execRateLimit.stdout.trim().split('\n').at(-1)).toBe('CODEX_MODE: unverified (rate_limited)');
+      expect(calls(f)).toHaveLength(2);
+    } finally { fs.rmSync(f.home, { recursive: true, force: true }); }
+  });
+
+  test('preflight fails closed without invoking codex when gstack-config fails, is missing, or prints empty/unrecognized output', () => {
+    const f = fixture('model = "gpt-test-model"\n', true);
+    try {
+      const tmpBin = path.join(f.home, 'isolated-bin');
+      fs.mkdirSync(tmpBin);
+      for (const file of ['gstack-codex-probe', 'gstack-lock.sh', 'gstack-state-root.sh']) {
+        fs.copyFileSync(path.join(ROOT, 'bin', file), path.join(tmpBin, file));
+      }
+      const isolatedProbe = path.join(tmpBin, 'gstack-codex-probe');
+      fs.chmodSync(isolatedProbe, 0o755);
+      const runIsolated = (args = 'preflight') => sh('bash', `'${isolatedProbe}' ${args}`, f.env);
+
+      // Missing gstack-config binary
+      const missing = runIsolated();
+      expect([missing.code, missing.stdout.trim()]).toEqual([0, 'CODEX_MODE: disabled']);
+      expect(calls(f)).toEqual([]);
+
+      const cfgPath = path.join(tmpBin, 'gstack-config');
+      const failureCases: Array<[string, string]> = [
+        ['non-zero exit with empty stdout', '#!/usr/bin/env bash\nexit 1\n'],
+        ['zero exit with empty stdout', '#!/usr/bin/env bash\nexit 0\n'],
+        ['zero exit with unrecognized value', '#!/usr/bin/env bash\nprintf "maybe"\nexit 0\n'],
+        ['non-zero exit even with enabled stdout', '#!/usr/bin/env bash\nprintf "enabled"\nexit 2\n'],
+      ];
+      for (const [label, script] of failureCases) {
+        fs.writeFileSync(cfgPath, script, { mode: 0o755 });
+        const r = runIsolated();
+        expect([label, r.code, r.stdout.trim()]).toEqual([label, 0, 'CODEX_MODE: disabled']);
+      }
+      expect(calls(f)).toEqual([]);
+    } finally { fs.rmSync(f.home, { recursive: true, force: true }); }
+  });
 });
 
 describe('generated skills run the probe as a command', () => {

@@ -9,3 +9,4 @@ export * from './design-measure-image';
 export * from './design-measure-digest';
 export * from './design-measure-scripts';
 export * from './design-measure-site';
+export * from './design-measure-check';

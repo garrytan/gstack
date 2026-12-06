@@ -9,9 +9,15 @@
  * still fails, and an unreadable deleted test fails closed.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import { extractMarkdownLinkTargets, hasSpecialLinkSite, resolveMarkdownTarget } from '../lib/pregate/markdown-links';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
+
+const ROOT = path.resolve(import.meta.dir, '..');
 
 const repos: FixtureRepo[] = [];
 const fixture = (opts?: Parameters<typeof makeFixtureRepo>[0]) => { const r = makeFixtureRepo(opts); repos.push(r); return r; };
@@ -366,6 +372,317 @@ describe('removed paths in lanes (#3529)', () => {
       expect(explain.out + explain.err).not.toContain('still points at it');
       expect(lanes(repo).removed.some(l => l.startsWith('removed (no lane owed): test/util.test.js'))).toBe(true);
     });
+
+    // Generic fixture link checker that parses targets dynamically from the doc without naming any test stem itself.
+    const linkCheckFor = (docPath: string) => [
+      "const test = require('node:test');",
+      "const assert = require('node:assert');",
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      `const doc = path.join(__dirname, '..', ${JSON.stringify(docPath)});`,
+      "const ENT = { amp: '&', period: '.', lpar: '(', rpar: ')', sol: '/' };",
+      String.raw`const decode = s => s.replace(/\\([()])/g, '$1').replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (m, h, d, n) => h ? String.fromCodePoint(parseInt(h, 16)) : d ? String.fromCodePoint(parseInt(d, 10)) : (ENT[n.toLowerCase()] || m));`,
+      "test('every doc link resolves', () => {",
+      "  const text = fs.readFileSync(doc, 'utf8');",
+      "  const raw = [];",
+      String.raw`  for (const m of text.matchAll(/\]\(\s*((?:\\.|[^)\s])+)/g)) raw.push(m[1]);`,
+      String.raw`  for (const m of text.matchAll(/^\[[^\]]+\]:[ \t]*(?:\r?\n[ \t]*)?([^\s]+)/gm)) raw.push(m[1]);`,
+      String.raw`  for (const m of text.matchAll(/href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))/gi)) raw.push(m[1] || m[2] || m[3]);`,
+      String.raw`  const targets = raw.map(t => decode(t).split(/[?#]/)[0].replace(/:\d+(?:-\d+)?$/, ''));`,
+      String.raw`  const broken = targets.filter(t => t && !/^(?:https?:|\/\/)/.test(t) && !fs.existsSync(t.startsWith('/') ? path.join(__dirname, '..', decodeURIComponent(t)) : path.join(path.dirname(doc), decodeURIComponent(t))));`,
+      "  assert.deepStrictEqual(broken, []);",
+      "});",
+      "",
+    ].join('\n');
+
+    const runNodeTest = (repo: FixtureRepo, relPath: string) =>
+      spawnSync('node', ['--test', path.join(repo.work, relPath)], { cwd: repo.work, encoding: 'utf8', timeout: 30_000 });
+
+    // Value: protects=a removed test a doc still links to runs the test that checks that doc's links, so the dead link fails
+    //   loudly instead of the removal passing with nothing run (#3538); fails_when=Markdown links stay invisible to the namer scan;
+    //   seam=markdownLinkers + namerCoverage
+    test.each([
+      ['an inline relative link', 'docs/guide.md', '[alpha](../test/util.test.js)'],
+      ['a multiline inline link with source line', 'docs/guide.md', '[alpha](\n  ../test/util.test.js:12-20\n  "Util tests"\n)'],
+      ['a reference definition', 'docs/guide.md', 'See [alpha].\n\n[alpha]: ../test/util.test.js'],
+      ['a reference definition directly after a Setext heading', 'docs/guide.md', 'Guide\n=====\n[alpha]: ../test/util.test.js\n\nSee [alpha].'],
+      ['a link following an unclosed fence inside a list item', 'docs/guide.md', '- ```md\n  [ignored](intro.md)\n\n[alpha](../test/util.test.js)'],
+      ['a root-relative link with an anchor', 'docs/guide.md', '[alpha](/test/util.test.js#L3)'],
+      ['a partially percent-encoded stem link', 'docs/guide.md', '[alpha](../test/util%2etest.js)'],
+      ['a multiline percent-encoded link after a same-line ordinary link', 'docs/guide.md', '[intro](intro.md), then [coverage](\n  ../test/util%2Etest.js)'],
+      ['an HTML numeric-entity stem href', 'docs/guide.md', '<a href="../test/&#117;til.test.js">alpha</a>'],
+      ['a leading-zero HTML5 numeric-entity stem href', 'docs/guide.md', '<a href="../test/&#000000117;til.test.js">alpha</a>'],
+      ['an HTML5 named-entity href (&period;)', 'docs/guide.md', '<a href="../test/util&period;test.js">alpha</a>'],
+      ['a case-insensitive .MD doc link', 'docs/GUIDE.MD', '[alpha](../test/util.test.js)'],
+      ['an unquoted or multiline HTML href in an MDX doc', 'docs/guide.mdx', '<a\n  href =\n  ../test/util.test.js>alpha</a>'],
+    ])('a removed test a tested doc reaches by %s runs the doc\'s link check, which fails loudly (#3538)', (_how, docPath, link) => {
+      const repo = fixture({ baseFiles: { 'docs/intro.md': '# Intro\n', [docPath]: `# Guide\n\n${link}\n`, 'test/links.test.js': linkCheckFor(docPath) } });
+      // Prove the generated link checker runs cleanly and passes while the target still exists.
+      const before = runNodeTest(repo, 'test/links.test.js');
+      expect(before.status, before.stdout + before.stderr).toBe(0);
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.ran).toContain('test/links.test.js');
+      expect(r.check.status).toBe('fail');
+      expect(r.removed[0]).toContain('files naming it run: test/links.test.js');
+    }, 20_000);
+
+    test('a renamed or mapped removed test a tested doc still links to runs the doc\'s link check (#3538)', () => {
+      const renamed = fixture({ baseFiles: { 'docs/guide.md': '[alpha](../test/util.test.js)\n', 'test/links.test.js': linkCheckFor('docs/guide.md') } });
+      move(renamed, 'test/util.test.js', 'test/util2.test.js');
+      const rr = lanes(renamed);
+      expect(rr.ran).toContain('test/links.test.js');
+      expect(rr.check.status).toBe('fail');
+      expect(rr.removed[0]).toContain('old name of test/util2.test.js; files naming it run: test/links.test.js');
+
+      const mapped = fixture({
+        pregate: withDeps({ 'test/util.test.js': ['test/retry.test.js'] }),
+        baseFiles: { 'test/retry.test.js': RETRY_TEST, 'docs/guide.md': '[alpha](../test/util.test.js)\n', 'test/links.test.js': linkCheckFor('docs/guide.md') },
+      });
+      commit(mapped, { 'test/util.test.js': null });
+      const mr = lanes(mapped);
+      expect(mr.ran).toContain('test/retry.test.js');
+      expect(mr.ran).toContain('test/links.test.js');
+      expect(mr.check.status).toBe('fail');
+    }, 20_000);
+
+    // Value: protects=an explicit [] dependency declaration on a removed test does not silently drop covered doc-link tests
+    //   when an untested non-Markdown file also names the test; fails_when=removedPath returns only { refused } without suite;
+    //   seam=removedPath + selectLanes declaredNone
+    test('an explicit [] declaration on a removed test still runs covered doc-link tests when an untested file also names it (#3538)', () => {
+      const repo = fixture({
+        pregate: withDeps({ 'test/util.test.js': [] }),
+        baseFiles: {
+          'scripts/untested-list.txt': 'test/util.test.js\n',
+          'docs/guide.md': '[alpha](../test/util.test.js)\n',
+          'test/links.test.js': linkCheckFor('docs/guide.md'),
+        },
+      });
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.ran).toContain('test/links.test.js');
+      expect(r.check.status).toBe('fail');
+    });
+
+    // Value: protects=a bare mention, external URL, different directory, path traversal escaping repo root, or link from a doc no
+    //   test reads neither runs nor refuses anything, so CHANGELOG-style mentions do not pull in unrelated suites (#3538);
+    //   fails_when=any Markdown mention counts as a namer or a linking doc without tests refuses; seam=markdownLinkers
+    test('a bare mention, external URL, repo-escaping traversal, or unchecked linking doc neither selects tests nor refuses (#3538)', () => {
+      const safeGuide = [
+        '# Guide',
+        '',
+        'Run `test/util.test.js` or `[example](../test/util.test.js)` or see [it](https://github.com/x/y/blob/main/test/util.test.js) and [proto](//example.com/test/util.test.js).',
+        '```md',
+        '[fenced](../test/util.test.js)',
+        '```',
+        '    [indented](../test/util.test.js)',
+        'Plain text mentioning href="../test/util.test.js" is not an HTML link.',
+        '<!-- <a href="../test/util.test.js">commented</a> -->',
+        '<script>const x = "<a href=\"../test/util.test.js\">s</a>";</script>',
+        '<span data-href="../test/util.test.js">ignored attr</span>',
+        'Escape attempts: [up](../../test/util.test.js) [root-up](/../test/util.test.js) [enc](/%2e%2e/test/util.test.js).',
+        '',
+      ].join('\n');
+      const passLinkCheck = "const test = require('node:test');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads guide', () => { fs.readFileSync(path.join(__dirname, '..', 'docs/guide.md'), 'utf8'); });\n";
+      const repo = fixture({ baseFiles: {
+        'docs/guide.md': safeGuide,
+        'docs/guide.markdown': 'Mention util.test in plain prose without linking.\n',
+        'test/links.test.js': passLinkCheck,
+        'notes/old.md': '[alpha](../test/util.test.js)\n',
+      } });
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.check.status).toBe('pass');
+      expect(r.ran).not.toContain('test/links.test.js');
+      expect(r.removed).toEqual(['removed (no lane owed): test/util.test.js — coverage removed: lib/util.js has no remaining test']);
+    });
+
+    // Value: protects=Markdown link extraction stays linear-time on adversarial unclosed delimiters, decodes HTML5 entities,
+    //   and rejects path traversal and scheme smuggling (#3538); fails_when=regex backtracking hangs or ../ escapes repo root;
+    //   seam=extractMarkdownLinkTargets + hasSpecialLinkSite + resolveMarkdownTarget
+    test('Markdown link extraction resists catastrophic backtracking, handles HTML5 entities, and rejects path traversal (#3538)', () => {
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/util.test.js')).toBe('test/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/e2e%20suite/util.test.js#L4')).toBe('test/e2e suite/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', '/test/util.test.js?raw=1#L3')).toBe('test/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/util.test.js:42')).toBe('test/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/util.test.js:10-20')).toBe('test/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/util%2etest.js')).toBe('test/util.test.js');
+      expect(resolveMarkdownTarget('docs/guide.md', ':42')).toBeNull();
+      expect(resolveMarkdownTarget('docs/guide.md', '../../test/util.test.js')).toBeNull();
+      expect(resolveMarkdownTarget('docs/guide.md', '/../test/util.test.js')).toBeNull();
+      expect(resolveMarkdownTarget('docs/guide.md', '/%2e%2e/test/util.test.js')).toBeNull();
+      expect(resolveMarkdownTarget('docs/guide.md', '%2Ftest/util.test.js')).toBeNull();
+      expect(resolveMarkdownTarget('docs/guide.md', '..%5ctest%5cutil.test.js')).toBeNull();
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/util.test.js%00')).toBeNull();
+      expect(resolveMarkdownTarget('docs/guide.md', 'https://example.com/test/util.test.js')).toBeNull();
+      expect(resolveMarkdownTarget('docs/guide.md', '//example.com/test/util.test.js')).toBeNull();
+      expect(resolveMarkdownTarget('docs/guide.md', '../test/util.test.js/')).toBeNull();
+
+      expect(extractMarkdownLinkTargets('[a](<../test/e2e suite/util.test.js> "title") [b](../app/(auth)/login.test.ts)').map(t => resolveMarkdownTarget('docs/guide.md', t))).toEqual([
+        'test/e2e suite/util.test.js',
+        'app/(auth)/login.test.ts',
+      ]);
+      expect(extractMarkdownLinkTargets('[ref]:\n  ../test/util.test.js\n<a\n  HREF =\n  "../test/a.test.js" data-href="../test/b.test.js">x</a><a href=../test/c.test.js>c</a>').sort()).toEqual([
+        '../test/a.test.js',
+        '../test/c.test.js',
+        '../test/util.test.js',
+      ]);
+      expect(extractMarkdownLinkTargets('`[code](../test/ignored.test.js)`\n```md\n[fence](../test/ignored2.test.js)\n```\n[`util`](\n  ../test/kept.test.js\n)')).toEqual([
+        '../test/kept.test.js',
+      ]);
+      // List-indented code fence, blockquote ref def, escaped parens, escaped backtick, list-item code spans, prose href, HTML comments
+      expect(extractMarkdownLinkTargets('- ```md\n  [ignored](../test/a.test.js)\n  ```\n\n[guide](../test/util.test.js)')).toEqual([
+        '../test/util.test.js',
+      ]);
+      expect(extractMarkdownLinkTargets('- ```md\n  [ignored](../test/a.test.js)\n\n[after](../test/after.test.js)')).toEqual(['../test/after.test.js']);
+      expect(extractMarkdownLinkTargets('Guide\n=====\n[run]: ../test/alpha.test.js\n\nSee [run].')).toEqual(['../test/alpha.test.js']);
+      expect(extractMarkdownLinkTargets('Guide\n=====\n[run]: ../test/alpha.test.js')).toEqual(['../test/alpha.test.js']);
+      expect(extractMarkdownLinkTargets('> [bq]: ../test/bq.test.js')).toEqual(['../test/bq.test.js']);
+      expect(extractMarkdownLinkTargets('[integration\n tests]: ../test/util.test.js')).toEqual(['../test/util.test.js']);
+      expect(extractMarkdownLinkTargets('> [integration\n>  tests]: ../test/util.test.js')).toEqual(['../test/util.test.js']);
+      expect(extractMarkdownLinkTargets('<a href="../test/&#000000117;til.test.js">d</a> <a href="../test/&#x00000075;til.test.js">h</a>')).toEqual(['../test/util.test.js']);
+      expect(hasSpecialLinkSite('<a href="../test/&#000000117;til.test.js">d</a>')).toBe(true);
+      expect(extractMarkdownLinkTargets('```html\n[<a href="../test/evil.test.js">]: not-a-ref\n```')).toEqual([]);
+      expect(extractMarkdownLinkTargets('[login](../app/\\(auth\\)/login.test.ts)')).toEqual(['../app/(auth)/login.test.ts']);
+      expect(extractMarkdownLinkTargets('Use \\` then [ok](../test/u.test.js) and `x`')).toEqual(['../test/u.test.js']);
+      expect(extractMarkdownLinkTargets('Use \\`` then [ok](../test/u.test.js) and `x`')).toEqual([]);
+      expect(extractMarkdownLinkTargets('- item `unclosed\n- [next](../test/n.test.js) and `y`')).toEqual(['../test/n.test.js']);
+      expect(extractMarkdownLinkTargets('plain href="../test/prose.test.js"\n<!-- <a href="../test/c.test.js">c</a> -->\n<script>const a = "<a href=\"../test/s.test.js\">";</script>')).toEqual([]);
+      // Unicode length-expanding character before HTML tag, full WHATWG HTML5 named & numeric entities (including non-ASCII &eacute;), inline <script>/<style> vs <script src>
+      expect(extractMarkdownLinkTargets('<div>İstanbul <a href="../test/uni.test.js">u</a></div>')).toEqual(['../test/uni.test.js']);
+      expect(extractMarkdownLinkTargets('<a href="../R&amp;D/util.test.js">r</a> <a href="../test/&#117;til.test.js">d</a> [m](../test/&#x75;til.test.js) <a href="../test/util&period;test.js">p</a> <a href="../test/a&constructor;b.test.js">proto</a>')).toEqual([
+        '../R&D/util.test.js',
+        '../test/util.test.js',
+        '../test/a&constructor;b.test.js',
+      ]);
+      expect([...new Set(extractMarkdownLinkTargets('<a href="../test/caf&eacute;.test.js">e</a> [m](../test/caf&eacute;.test.js)').map(t => resolveMarkdownTarget('docs/guide.md', t)))]).toEqual([
+        'test/café.test.js',
+      ]);
+      expect(extractMarkdownLinkTargets('Text <script>const x = <a href="../test/in.test.js">a</a>;</script> and <style>/* <a href="../test/st.test.js"> */</style> end')).toEqual([]);
+      expect(extractMarkdownLinkTargets('Text <script src="../test/src.test.js">const x = <a href="../test/in.test.js">a</a>;</script> end')).toEqual(['../test/src.test.js']);
+      // Non-greedy pre-filter: adjacent same-line ordinary link does not swallow a trailing multiline or balanced-paren encoded link
+      expect(hasSpecialLinkSite('[intro](intro.md), then [coverage](\n  ../test/util%2Etest.js)')).toBe(true);
+      expect(hasSpecialLinkSite('[intro](intro.md), then [login](../app/(auth)/login%2Etest.ts)')).toBe(true);
+      expect(hasSpecialLinkSite('100% coverage & zero \\n issues. See [intro](intro.md).')).toBe(false);
+
+      const payloads = [
+        ']('.repeat(4_000) + '../test/util.test.js',
+        '](a '.repeat(4_000) + ')',
+        '](a "'.repeat(4_000) + ')',
+        '](<'.repeat(4_000) + '>)',
+        '[a](b '.repeat(4_000) + ')',
+        '[a](<'.repeat(4_000) + '> !)',
+        '<a b="'.repeat(4_000) + '!>',
+        '<script\n'.repeat(4_000) + 'x',
+        '<style\n'.repeat(4_000) + 'x',
+        Array.from({ length: 4_000 }, (_, i) => `[a${i}]: x`).join('\n'),
+        '[\n'.repeat(4_000) + ']: x',
+        '&#' + '0'.repeat(10_000) + 'x',
+        'href="'.repeat(4_000) + '../test/util.test.js',
+        '[' + 'a'.repeat(8_000),
+        Array.from({ length: 200 }, (_, i) => '`'.repeat(i + 1) + 'a').join(''),
+      ];
+      const started = performance.now();
+      for (const p of payloads) {
+        extractMarkdownLinkTargets(p);
+        hasSpecialLinkSite(p);
+      }
+      expect(performance.now() - started).toBeLessThan(1000);
+      expect(extractMarkdownLinkTargets('](<broken [real](../test/util.test.js)')).toContain('../test/util.test.js');
+    });
+
+    // Value: protects=special-char targets (backslash-escaped stem, HTML-entity dir, &period; entity) are selected specifically via
+    //   markdownLinkers and NOT by the test file self-naming the target; fails_when=specialMarkdownDocs skips the doc or the negative
+    //   control without the link still selects test/links.test.js; seam=markdownLinkers + specialMarkdownDocs
+    test.each([
+      ['backslash-escaped stem punctuation', 'test/route(auth).test.js', '[login](../test/route\\(auth\\).test.js)'],
+      ['HTML-entity directory (&amp;)', 'R&D/util.test.js', '<a href="../R&amp;D/util.test.js">r</a>'],
+      ['HTML5 named entity (&period;)', 'test/util.test.js', '<a href="../test/util&period;test.js">p</a>'],
+    ])('a removed test reached only through %s runs the doc\'s non-self-naming link check, and removing the link deselects it (#3538)', (_how, deletedPath, link) => {
+      const checker = linkCheckFor('docs/guide.md');
+      const repo = fixture({ baseFiles: { [deletedPath]: RETRY_TEST, 'docs/guide.md': `# Guide\n\n${link}\n`, 'test/links.test.js': checker } });
+      const before = runNodeTest(repo, 'test/links.test.js');
+      expect(before.status, before.stdout + before.stderr).toBe(0);
+      commit(repo, { [deletedPath]: null });
+      const r = lanes(repo);
+      expect(r.ran).toContain('test/links.test.js');
+      expect(r.check.status).toBe('fail');
+
+      // Negative control: same checker, link removed from docs/guide.md -> test/links.test.js must NOT be selected.
+      const control = fixture({ baseFiles: { [deletedPath]: RETRY_TEST, 'docs/guide.md': '# Guide\n\nNo links here.\n', 'test/links.test.js': checker } });
+      commit(control, { [deletedPath]: null });
+      const cr = lanes(control);
+      expect(cr.check.status).toBe('pass');
+      expect(cr.ran).not.toContain('test/links.test.js');
+    }, 20_000);
+
+    // Value: protects=tracked in-repo Markdown symlinks select their link checker relative to the symlink's directory, while
+    //   a symlink escaping outside the repo is skipped and never reads external files (#3538); fails_when=lstatSync drops in-repo
+    //   Markdown aliases or realpathSync containment is bypassed; seam=markdownSymlinks + readInRepoMarkdown
+    test('in-repo Markdown symlink runs its link checker; out-of-repo Markdown symlink is ignored (#3538)', () => {
+      const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-md-'));
+      try {
+        const outsideDoc = path.join(outsideDir, 'secret.md');
+        fs.writeFileSync(outsideDoc, '[leak](../test/util.test.js)\n');
+        const repo = fixture({ baseFiles: {
+          'docs/canonical.md': '# Guide\n\n[alpha](../test/util.test.js)\n',
+          'test/links.test.js': linkCheckFor('docs/guide.md'),
+          'test/outside.test.js': "const test = require('node:test');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads outside alias', () => { fs.lstatSync(path.join(__dirname, '..', 'docs/outside.md')); });\n",
+        } });
+        linkOnMain(repo, { 'docs/guide.md': 'canonical.md', 'docs/outside.md': outsideDoc });
+        const before = runNodeTest(repo, 'test/links.test.js');
+        expect(before.status, before.stdout + before.stderr).toBe(0);
+        commit(repo, { 'test/util.test.js': null });
+        const r = lanes(repo);
+        expect(r.ran).toContain('test/links.test.js');
+        expect(r.ran).not.toContain('test/outside.test.js');
+        expect(r.check.status).toBe('fail');
+      } finally {
+        fs.rmSync(outsideDir, { recursive: true, force: true });
+      }
+    }, 20_000);
+
+    // Value: protects=large Markdown docs (>2 MiB like CHANGELOG.md) are parsed instead of falling back to matching every
+    //   removed test (#3538); fails_when=MARKDOWN_SCAN_CAP triggers parsed=null on >2 MiB docs and pulls in unrelated tests;
+    //   seam=specialMarkdownDocs + MARKDOWN_SCAN_CAP
+    test('a >2 MiB Markdown file without a link to the removed test does not trigger its reader (#3538)', () => {
+      const bigLog = '# Changelog\n\n' + '- 100% pass & zero \\n flakes across [other](other.md)\n'.repeat(42_000);
+      expect(Buffer.byteLength(bigLog)).toBeGreaterThan(2 * 1024 * 1024);
+      const passReader = "const test = require('node:test');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads changelog', () => { fs.readFileSync(path.join(__dirname, '..', 'CHANGELOG.md'), 'utf8'); });\n";
+      const repo = fixture({ baseFiles: { 'CHANGELOG.md': bigLog, 'test/changelog.test.js': passReader } });
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.check.status).toBe('pass');
+      expect(r.ran).not.toContain('test/changelog.test.js');
+    }, 20_000);
+
+    // Value: protects=copied non-Claude/Windows runtime roots (bin/, lib/, crew/lib/, scripts/ without node_modules) can start
+    //   gstack-ship-receipt, gstack-pregate, and scripts/test-impact.ts under --no-install; fails_when=any file in lib/pregate/*
+    //   or bin/* introduces a third-party npm import; seam=lib/pregate/markdown-links.ts + lib/pregate/lane-selection.ts
+    test('copied runtime root without node_modules launches ship-receipt, pregate, and test-impact under --no-install (#3538)', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-copied-runtime-root-'));
+      try {
+        fs.cpSync(path.join(ROOT, 'bin'), path.join(dir, 'bin'), { recursive: true });
+        fs.cpSync(path.join(ROOT, 'lib'), path.join(dir, 'lib'), { recursive: true });
+        fs.mkdirSync(path.join(dir, 'crew'), { recursive: true });
+        fs.cpSync(path.join(ROOT, 'crew', 'lib'), path.join(dir, 'crew', 'lib'), { recursive: true });
+        fs.cpSync(path.join(ROOT, 'scripts'), path.join(dir, 'scripts'), { recursive: true });
+        const env = { ...process.env, PATH: process.env.PATH ?? '/usr/bin:/bin' };
+        for (const [label, args, cwd] of [
+          ['gstack-ship-receipt --help', [path.join(dir, 'bin', 'gstack-ship-receipt'), '--help'], dir],
+          ['gstack-pregate --help', [path.join(dir, 'bin', 'gstack-pregate'), '--help'], dir],
+          ['scripts/test-impact.ts key --base HEAD --tree HEAD', [path.join(ROOT, 'scripts', 'test-impact.ts'), 'key', '--base', 'HEAD', '--tree', 'HEAD', 'test/pregate-removed-paths.test.ts'], ROOT],
+        ] as const) {
+          const res = spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', ...args], {
+            cwd, encoding: 'utf8', timeout: 60_000, env,
+          });
+          expect(res.status, `${label}: ${res.stdout}${res.stderr}`).toBe(0);
+          expect(res.stderr).not.toContain('Cannot find package');
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }, 30_000);
 
     test('a rename into a waived path does not waive the old name: package.json renamed to Markdown fails closed', () => {
       const repo = fixture();

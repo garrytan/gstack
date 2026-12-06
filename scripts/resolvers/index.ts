@@ -17,7 +17,7 @@
 import type { TemplateContext, ResolverFn } from './types';
 import { getHostConfig } from '../../hosts/index';
 import { MODEL_FAMILIES } from '../../lib/model-families';
-import { outsideVoiceFor, outsideVoiceGuard, outsideVoiceInvocation, outsideVoicePreflight, outsideVoiceProvenance, generateOutsideVoiceRouting } from './outside-voice';
+import { outsideVoiceFor, outsideVoiceGuard, outsideVoiceInvocation, outsideVoicePreflight, outsideVoiceProvenance, generateOutsideVoiceRouting, generateReviewInlineOutsidePreflight } from './outside-voice';
 
 // Domain modules
 import { generateSkillPreamble } from './preamble-hoist';
@@ -66,6 +66,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   CEO_MODE_HANDOFF_HOOK: generateCeoModeHandoffHook,
   OUTSIDE_SELF_GUARD: (ctx, args) => outsideVoiceGuard({ ...ctx, host: args?.[0] === 'claude-code' ? 'codex' : 'claude' }),
   OUTSIDE_VOICE_ROUTING: generateOutsideVoiceRouting,
+  REVIEW_INLINE_OUTSIDE_PREFLIGHT: generateReviewInlineOutsidePreflight,
   VOICE_TRIGGER_ROUTING: generateVoiceTriggerRouting,
   OUTSIDE_LABEL: (ctx) => outsideVoiceFor(ctx).label,
   NATIVE_LABEL: (ctx) => outsideVoiceFor(ctx).nativeLabel,

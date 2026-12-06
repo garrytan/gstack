@@ -2,6 +2,7 @@ import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+
 export const REVIEW_SKILL_TOKEN_BUDGET = 2_000;
 export const REVIEW_SKILL_BYTE_BUDGET = 8_000;
 export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 8_000;
@@ -843,9 +844,10 @@ export function verifyAndDeduplicateFindings(
 }
 
 const DOC_EXTENSION_PATH = /\.(?:md|mdx|txt|rst|adoc)$/i;
-const ROOT_DOC_BASENAME = /^(?:README|CHANGELOG|LICENSE|CONTRIBUTING|NOTICE|AUTHORS)(?:\.[^/]+)?$/i;
+const DOC_ASSET_EXT = /\.(?:png|jpe?g|gif|webp|svg|pdf)$/i;
+const ROOT_DOC_BASENAME = /^(?:README|CHANGELOG|LICENSE|CONTRIBUTING|NOTICE|AUTHORS)(?:\.(?:md|mdx|txt|rst|adoc))?$/i;
 const CODE_OR_FRONTEND_EXT = /\.(?:html?|css|scss|sass|less|[cm]?[jt]sx?|vue|svelte|sh|bash|zsh|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sql|json|ya?ml|toml|graphql|proto|wasm)$/i;
-const SKILL_OR_PROMPT_PATH = /(?:SKILL\.md(?:\.tmpl)?|\/sections\/|\/specialists\/|checklist\.md|\.tmpl$)/;
+const SKILL_OR_PROMPT_PATH = /(?:SKILL\.md(?:\.tmpl)?|(?:^|\/)(?:sections|specialists|references)\/|checklist\.md|gate-integrity\.md|greptile-triage\.md|TODOS-format\.md|(?:^|\/)(?:DRIVER|AGENTS|CLAUDE|CREW)\.md(?:\.tmpl)?$|\.tmpl$)/;
 const TEST_CODE_EXT =
   '(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|dart|php|cs|exs?|c|cc|cpp|h|hpp|sh|bash|zsh|vue|svelte|gd|scala|lua)';
 const TEST_FILENAME_CI = new RegExp(
@@ -898,7 +900,7 @@ function countFileLines(filePath: string, sizeHint?: number): number {
   }
 }
 
-export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLineSplit {
+function resolveGitDiffBase(repoRoot: string, diffBase: string): { topLevel: string; baseSha: string } {
   const rev = diffBase.trim();
   if (!rev || rev.startsWith('-')) {
     throw new Error(`Invalid diff base ref: ${JSON.stringify(diffBase)}`);
@@ -914,7 +916,166 @@ export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLi
   if (verified.error || verified.status !== 0 || !verified.stdout.trim()) {
     throw new Error(`Unresolvable diff base ref: ${rev}`);
   }
-  const baseSha = verified.stdout.trim();
+  return { topLevel, baseSha: verified.stdout.trim() };
+}
+
+const STATE_MACHINE_NON_CODE_PATH =
+  /(?:^|\/)(?:test|tests|spec|__tests__|fixtures?|docs?)\/|\.(?:test|spec)\.[a-z0-9]+$|_(?:test|spec)\.[a-z0-9]+$|\.(?:md|txt|json|ya?ml|lock)$/i;
+// Mirrors SUBJECT / ACTION / words in lib/state-matrix.ts without pulling review-brief -> scripts/ into lib/ hook bundles.
+const STATE_MACHINE_SUBJECT_WORDS = new Set([
+  'proposal', 'proposals', 'propose', 'proposed', 'hold', 'holds', 'held', 'approval', 'approvals', 'pending',
+]);
+const STATE_MACHINE_ACTION_WORDS = new Set([
+  'accept', 'accepted', 'accepts', 'approve', 'approved', 'approves', 'drop', 'dropped', 'drops',
+  'reject', 'rejected', 'rejects', 'deny', 'denied', 'dismiss', 'dismissed', 'withdraw', 'withdrawn', 'release', 'released',
+]);
+
+function isStateMachineCandidatePath(normPath: string): boolean {
+  return !isDocOnlyPath(normPath) && !isTestPath(normPath) && !STATE_MACHINE_NON_CODE_PATH.test(normPath);
+}
+
+function detectStateMachineLines(files: Map<string, Array<{ line: number; text: string }>>): boolean {
+  let hasSubject = false;
+  let hasAction = false;
+  for (const [file, lines] of files) {
+    if (!isStateMachineCandidatePath(file)) continue;
+    for (const l of lines) {
+      const words = l.text
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .split(/[^A-Za-z0-9]+/)
+        .filter(Boolean)
+        .map((w) => w.toLowerCase());
+      for (const w of words) {
+        if (STATE_MACHINE_SUBJECT_WORDS.has(w)) hasSubject = true;
+        if (STATE_MACHINE_ACTION_WORDS.has(w)) hasAction = true;
+        if (hasSubject && hasAction) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function changedDiffLines(diff: string): Map<string, Array<{ line: number; text: string }>> {
+  const out = new Map<string, Array<{ line: number; text: string }>>();
+  let oldFile = '';
+  let newFile = '';
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+  for (const raw of diff.split('\n')) {
+    if (raw.startsWith('diff --git ')) {
+      oldFile = '';
+      newFile = '';
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk) {
+      if (raw.startsWith('--- ')) {
+        oldFile = raw.slice(4).replace(/^a\//, '').replace(/\t.*$/, '');
+        if (oldFile === '/dev/null') oldFile = '';
+        continue;
+      }
+      if (raw.startsWith('+++ ')) {
+        newFile = raw.slice(4).replace(/^b\//, '').replace(/\t.*$/, '');
+        if (newFile === '/dev/null') newFile = '';
+        continue;
+      }
+      if (raw.startsWith('index ')) continue;
+    }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) continue;
+    const file = newFile || oldFile;
+    if (!file) continue;
+    if (raw.startsWith('+')) {
+      (out.get(file) ?? out.set(file, []).get(file)!).push({ line: newLine++, text: raw.slice(1) });
+    } else if (raw.startsWith('-')) {
+      (out.get(file) ?? out.set(file, []).get(file)!).push({ line: oldLine++, text: raw.slice(1) });
+    } else if (!raw.startsWith('\\')) {
+      oldLine += 1;
+      newLine += 1;
+    }
+  }
+  return out;
+}
+
+const MAX_TRACKED_DIFF_BYTES = 64 * 1024 * 1024;
+const TRACKED_PATH_BATCH_SIZE = 200;
+
+export function detectStateMachineInDiff(repoRoot: string, diffBase: string): 'true' | 'false' | 'unknown' {
+  const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
+  const listOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
+  const diffOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 120_000, maxBuffer: MAX_TRACKED_DIFF_BYTES };
+  const nameOnly = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', baseSha, '--'], listOpts);
+  if (nameOnly.error || nameOnly.status !== 0) {
+    throw new Error(`git diff --name-only failed for ${baseSha}`);
+  }
+  const candidateTracked = nameOnly.stdout
+    .split('\0')
+    .filter(Boolean)
+    .filter((rel) => isStateMachineCandidatePath(rel.replace(/^\.\//, '').replace(/\\/g, '/')));
+
+  const files = new Map<string, Array<{ line: number; text: string }>>();
+  let hasUnscannedCode = false;
+  for (let i = 0; i < candidateTracked.length; i += TRACKED_PATH_BATCH_SIZE) {
+    const batch = candidateTracked.slice(i, i + TRACKED_PATH_BATCH_SIZE);
+    const diff = spawnSync(
+      'git',
+      ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=0', '--no-color', baseSha, '--', ...batch],
+      diffOpts,
+    );
+    const errCode = (diff.error as NodeJS.ErrnoException | undefined)?.code;
+    if (errCode === 'ENOBUFS' || errCode === 'ETIMEDOUT') {
+      hasUnscannedCode = true;
+      break;
+    }
+    if (diff.error || diff.status !== 0) {
+      throw new Error(`git diff failed for ${baseSha}`);
+    }
+    for (const [file, lines] of changedDiffLines(diff.stdout)) {
+      const existing = files.get(file);
+      if (existing) existing.push(...lines);
+      else files.set(file, lines);
+    }
+    if (detectStateMachineLines(files)) return 'true';
+  }
+  const untracked = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard'], listOpts);
+  if (untracked.error || untracked.status !== 0) {
+    throw new Error('git ls-files --others failed');
+  }
+  for (const rel of untracked.stdout.split('\0')) {
+    if (!rel) continue;
+    const norm = rel.replace(/^\.\//, '').replace(/\\/g, '/');
+    const full = path.join(topLevel, rel);
+    try {
+      const st = fs.lstatSync(full);
+      if (!st.isFile()) continue;
+      if (st.size > MAX_UNTRACKED_COUNT_BYTES) {
+        if (isStateMachineCandidatePath(norm)) hasUnscannedCode = true;
+        continue;
+      }
+      const buf = fs.readFileSync(full);
+      if (buf.subarray(0, 1024).includes(0)) continue;
+      files.set(
+        norm,
+        buf.toString('utf8').split('\n').map((text, idx) => ({ line: idx + 1, text })),
+      );
+    } catch {
+      if (isStateMachineCandidatePath(norm)) hasUnscannedCode = true;
+    }
+  }
+  if (detectStateMachineLines(files)) return 'true';
+  return hasUnscannedCode ? 'unknown' : 'false';
+}
+
+export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLineSplit {
+  const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
+  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
   const numstat = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--numstat', '-z', baseSha, '--'], gitOpts);
   if (numstat.error || numstat.status !== 0) {
     throw new Error(`git diff --numstat failed for ${baseSha}`);
@@ -988,7 +1149,7 @@ export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLi
 }
 
 const AUTH_SECURITY_PATH =
-  /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook|(?:^|[/._-])secur|secur(?:e|ed|es|ing|ity))/i;
+  /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|role|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook|(?:^|[/._-])secur|secur(?:e|ed|es|ing|ity)|(?:(?:^|\/)Info\.plist|-Info\.plist|\.(?:entitlements|xcprivacy))$)/i;
 const MIGRATION_PATH =
   /(?:migrations?\/|schema\.(?:sql|prisma|rb|ts)|\.sql$|drizzle\/|alembic\/|knexfile|db\/migrate)/i;
 const API_CONTRACT_PATH =
@@ -1022,12 +1183,15 @@ function scopeTrue(scope: SpecialistSelectionInput['scope'], key: string): boole
   return val === true || val === 'true';
 }
 
-function isDocOnlyPath(p: string): boolean {
-  if (SKILL_OR_PROMPT_PATH.test(p) || CODE_OR_FRONTEND_EXT.test(p)) return false;
-  return DOC_EXTENSION_PATH.test(p) || ROOT_DOC_BASENAME.test(p) || /^docs\//i.test(p);
+const APPLE_SECURITY_CONFIG_PATH = /(?:(?:^|\/)Info\.plist|-Info\.plist|\.(?:plist|entitlements|xcprivacy))$/i;
+
+export function isDocOnlyPath(p: string): boolean {
+  const norm = p.replace(/^\.\//, '').replace(/\\/g, '/');
+  if (!norm || SKILL_OR_PROMPT_PATH.test(norm) || CODE_OR_FRONTEND_EXT.test(norm) || APPLE_SECURITY_CONFIG_PATH.test(norm)) return false;
+  return DOC_EXTENSION_PATH.test(norm) || ROOT_DOC_BASENAME.test(norm) || (/^docs\//i.test(norm) && DOC_ASSET_EXT.test(norm));
 }
 
-function isPureDocsDiff(paths: string[]): boolean {
+export function isPureDocsDiff(paths: string[]): boolean {
   return paths.length > 0 && paths.every(isDocOnlyPath);
 }
 

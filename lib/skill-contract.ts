@@ -866,10 +866,12 @@ function commandInvokesSegment(command: string, segRe: RegExp): boolean {
 
 interface ParsedPrecisionSelect {
   smallLowRisk: boolean;
+  repoBacked: boolean;
   edgeCaseAuditMode?: string;
   prodDiffLines?: number;
   testDiffLines?: number;
   totalDiffLines?: number;
+  highRiskTriggers?: string[];
 }
 
 function parsePrecisionSelect(run: TranscriptEvent[]): ParsedPrecisionSelect | null {
@@ -877,7 +879,10 @@ function parsePrecisionSelect(run: TranscriptEvent[]): ParsedPrecisionSelect | n
   for (const r of bashResults(run)) {
     const cleaned = stripDiffLines(r.text);
     if (DIFF_BASE_UNAVAILABLE_RE.test(cleaned)) last = null;
-    if (r.isError || !commandInvokesSegment(r.command, PRECISION_SELECT_SEG_RE)) continue;
+    if (r.isError) continue;
+    const selectSegs = commandSegments(r.command, PRECISION_SELECT_SEG_RE);
+    if (!selectSegs.length) continue;
+    const repoBacked = selectSegs.every(seg => /(?:^|\s)--diff-base(?:=\S+|\s+\S+)/.test(seg));
     const m = /\{\s*"(?:selected|smallLowRisk|reviewMode)"\s*:/.exec(cleaned);
     if (!m) continue;
     const raw = extractBalancedJsonObject(cleaned, m.index);
@@ -888,10 +893,14 @@ function parsePrecisionSelect(run: TranscriptEvent[]): ParsedPrecisionSelect | n
         const num = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : undefined);
         last = {
           smallLowRisk: parsed.smallLowRisk,
+          repoBacked,
           edgeCaseAuditMode: typeof parsed.edgeCaseAuditMode === 'string' ? parsed.edgeCaseAuditMode : undefined,
           prodDiffLines: num(parsed.prodDiffLines),
           testDiffLines: num(parsed.testDiffLines),
           totalDiffLines: num(parsed.totalDiffLines),
+          highRiskTriggers: Array.isArray(parsed.highRiskTriggers)
+            ? parsed.highRiskTriggers.filter((x): x is string => typeof x === 'string')
+            : undefined,
         };
       }
     } catch { /* ignore malformed output */ }
@@ -911,16 +920,18 @@ function evaluateSmallLowRiskInline(
   const changedPaths = bashChangedPaths(run);
 
   let effectiveTotal = rawTotal;
-  if (effectiveTotal !== null && selectInfo?.totalDiffLines !== undefined) {
-    effectiveTotal = Math.max(effectiveTotal, selectInfo.totalDiffLines);
+  if (selectInfo?.totalDiffLines !== undefined) {
+    if (effectiveTotal !== null) effectiveTotal = Math.max(effectiveTotal, selectInfo.totalDiffLines);
+    else if (selectInfo.repoBacked) effectiveTotal = selectInfo.totalDiffLines;
   }
 
   let effectiveProd = rawProd;
+  if (selectInfo?.prodDiffLines !== undefined) {
+    if (effectiveProd !== null) effectiveProd = Math.max(effectiveProd, selectInfo.prodDiffLines);
+    else if (selectInfo.repoBacked) effectiveProd = selectInfo.prodDiffLines;
+  }
   if (effectiveProd === null && spec.total_marker && effectiveTotal !== null && effectiveTotal < spec.under) {
     effectiveProd = effectiveTotal;
-  }
-  if (effectiveProd !== null && selectInfo?.prodDiffLines !== undefined) {
-    effectiveProd = Math.max(effectiveProd, selectInfo.prodDiffLines);
   }
 
   if (effectiveProd === null || effectiveTotal === null) {
@@ -943,8 +954,12 @@ function evaluateSmallLowRiskInline(
       k => [k, bashScopeValue(run, k) ?? undefined],
     ),
   );
-  const hasRiskVerification = selectInfo !== null || (changedPaths !== null && changedPaths.length > 0);
-  const selectAllowsInline = selectInfo === null || (selectInfo.smallLowRisk === true && selectInfo.edgeCaseAuditMode !== 'subagent');
+  const hasRiskVerification = Boolean(selectInfo?.repoBacked) || (changedPaths !== null && changedPaths.length > 0);
+  const selectAllowsInline = selectInfo === null || (
+    selectInfo.smallLowRisk === true &&
+    selectInfo.edgeCaseAuditMode === 'inline' &&
+    (selectInfo.highRiskTriggers === undefined || selectInfo.highRiskTriggers.length === 0)
+  );
   const risk = detectHighRiskTriggers({
     changedPaths: changedPaths ?? [],
     diffLines: effectiveTotal,
@@ -1022,6 +1037,1258 @@ function promptRequestsDeepReview(events: TranscriptEvent[], load: SkillLoad): b
   return false;
 }
 
+function stripShellComments(command: string): string {
+  let out = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let atTokenStart = true;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaped) { out += ch; escaped = false; atTokenStart = false; continue; }
+    if (quote === "'") { out += ch; if (ch === "'") quote = null; atTokenStart = false; continue; }
+    if (quote === '"') { out += ch; if (ch === '\\') escaped = true; else if (ch === '"') quote = null; atTokenStart = false; continue; }
+    if (ch === '\\') { out += ch; escaped = true; atTokenStart = false; continue; }
+    if (ch === "'" || ch === '"') { out += ch; quote = ch; atTokenStart = false; continue; }
+    if (ch === '#' && atTokenStart) {
+      while (i < command.length && command[i] !== '\n') i++;
+      if (i < command.length && command[i] === '\n') out += '\n';
+      atTokenStart = true;
+      continue;
+    }
+    out += ch;
+    atTokenStart = /[\s;|&()\n]/.test(ch);
+  }
+  return out;
+}
+
+interface ShellHeredocSpan {
+  headerPos: number;
+  body: string;
+}
+
+function stripShellHeredocs(stripped: string): { code: string; heredocs: ShellHeredocSpan[] } {
+  const lines = stripped.split('\n');
+  const codeLines: string[] = [];
+  const heredocs: ShellHeredocSpan[] = [];
+  const pending: Array<{ delim: string; stripTabs: boolean; headerPos: number; bodyLines: string[] }> = [];
+  let offset = 0;
+  for (const line of lines) {
+    const lineStart = offset;
+    offset += line.length + 1;
+    if (pending.length > 0) {
+      const cur = pending[0]!;
+      const candidate = cur.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (candidate === cur.delim) {
+        heredocs.push({ headerPos: cur.headerPos, body: cur.bodyLines.join('\n') });
+        pending.shift();
+      } else {
+        cur.bodyLines.push(line);
+      }
+      codeLines.push('');
+      continue;
+    }
+    codeLines.push(line);
+    let quote: "'" | '"' | null = null;
+    let escaped = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (escaped) { escaped = false; continue; }
+      if (quote === "'") { if (ch === "'") quote = null; continue; }
+      if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === "'" || ch === '"') { quote = ch; continue; }
+      if (ch === '<' && line[i + 1] === '<') {
+        if (line[i + 2] === '<') { i += 2; continue; }
+        let j = i + 2;
+        let stripTabs = false;
+        if (line[j] === '-') { stripTabs = true; j++; }
+        while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j++;
+        let delim = '';
+        let dq: "'" | '"' | null = null;
+        while (j < line.length) {
+          const c = line[j]!;
+          if (dq) { if (c === dq) dq = null; else delim += c; j++; continue; }
+          if (c === '\\' && j + 1 < line.length) { delim += line[j + 1]!; j += 2; continue; }
+          if (c === "'" || c === '"') { dq = c; j++; continue; }
+          if (/[\s;|&()<>]/.test(c)) break;
+          delim += c;
+          j++;
+        }
+        if (delim) pending.push({ delim, stripTabs, headerPos: lineStart, bodyLines: [] });
+        i = j - 1;
+      }
+    }
+  }
+  for (const cur of pending) heredocs.push({ headerPos: cur.headerPos, body: cur.bodyLines.join('\n') });
+  return { code: codeLines.join('\n'), heredocs };
+}
+
+function splitShellSegments(command: string): string[] {
+  const segs: string[] = [];
+  let cur = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaped) { cur += ch; escaped = false; continue; }
+    if (quote === "'") { cur += ch; if (ch === "'") quote = null; continue; }
+    if (quote === '"') { cur += ch; if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { cur += ch; escaped = true; continue; }
+    if (ch === "'" || ch === '"') { cur += ch; quote = ch; continue; }
+    if (ch === ';' || ch === '\n') { segs.push(cur); cur = ''; continue; }
+    if ((ch === '&' && command[i + 1] === '&') || (ch === '|' && command[i + 1] === '|')) { segs.push(cur); cur = ''; i++; continue; }
+    if (ch === '|') { segs.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur) segs.push(cur);
+  return segs;
+}
+
+function extractProbeVarNames(stripped: string): Set<string> {
+  const vars = new Set<string>();
+  const re = /(?:^|[\s;(&|\n])(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|([^\s;|&)\n]*))/g;
+  for (const m of stripped.matchAll(re)) {
+    const name = m[1];
+    const val = (m[2] ?? m[3] ?? m[4] ?? '').trim();
+    if (!name) continue;
+    if (/(?:^|\/)gstack-codex-probe$/.test(val)) vars.add(name);
+    else vars.delete(name);
+  }
+  return vars;
+}
+
+function segmentInvokesCommand(seg: string, cmdTokenRe: RegExp, argRe?: RegExp): boolean {
+  let s = seg.trim();
+  while (s.startsWith('{') || s.startsWith('(')) s = s.slice(1).trimStart();
+  if (s.startsWith('!')) s = s.slice(1).trimStart();
+  while (/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]*)\s+/.test(s)) {
+    s = s.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]*)\s+/, '');
+  }
+  const m = /^(?:"([^"]+)"|'([^']+)'|([^\s;|&()]+))([\s\S]*)$/.exec(s);
+  if (!m) return false;
+  const cmdTok = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+  const rest = (m[4] ?? '').trim();
+  if (!cmdTokenRe.test(cmdTok)) return false;
+  return argRe ? argRe.test(rest) : true;
+}
+
+function probeCmdTokenRe(probeVars: Set<string>): RegExp {
+  const parts = ['(?:^|/)gstack-codex-probe$'];
+  for (const v of probeVars) {
+    const ev = escapeRe(v);
+    parts.push('^\\$(?:\\{' + ev + '\\}|' + ev + ')$');
+  }
+  return new RegExp(parts.join('|'));
+}
+
+// Disjoint redirect alternatives prevent catastrophic backtracking on repeated redirects:
+// digit-prefixed redirects require leading whitespace; non-digit operators start with <, >, or &.
+const CHECK_AUTH_SUBCMD_RE = /^check-auth(?:(?:[ \t]+\d+(?:>>?|<>|<&|>&|<)|[ \t]*(?:>>?|<>|<&|>&|<|&>>?))[ \t]*(?:'[^']*'|"[^"]*"|[^\s;|&()<>'"]+))*[ \t]*$/;
+
+interface ShellSegmentWithOp {
+  text: string;
+  start: number;
+  end: number;
+  prevOp: 'start' | ';' | '\n' | '&&' | '||' | '|';
+  nextPipe: boolean;
+}
+
+function splitShellSegmentsWithOps(stripped: string): ShellSegmentWithOp[] {
+  const out: ShellSegmentWithOp[] = [];
+  let segStart = 0;
+  let prevOp: ShellSegmentWithOp['prevOp'] = 'start';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  const push = (end: number, nextPipe: boolean) => {
+    const raw = stripped.slice(segStart, end);
+    const lead = raw.length - raw.trimStart().length;
+    const trimmed = raw.trim();
+    if (trimmed) out.push({ text: trimmed, start: segStart + lead, end: segStart + lead + trimmed.length, prevOp, nextPipe });
+  };
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === ';' || ch === '\n') { push(i, false); segStart = i + 1; prevOp = ch; continue; }
+    if (ch === '&' && stripped[i + 1] === '&') { push(i, false); segStart = i + 2; prevOp = '&&'; i++; continue; }
+    if (ch === '|' && stripped[i + 1] === '|') { push(i, false); segStart = i + 2; prevOp = '||'; i++; continue; }
+    if (ch === '|') { push(i, true); segStart = i + 1; prevOp = '|'; continue; }
+  }
+  push(stripped.length, false);
+  return out;
+}
+
+function stripLeadingShellKeyword(seg: string): string {
+  let s = seg.trim();
+  while (/^(?:then|do|else)(?:\s+|$)/.test(s)) s = s.replace(/^(?:then|do|else)\s*/, '');
+  return s;
+}
+
+function extractSingleCmdSub(rhs: string): string | null {
+  const s = rhs.trim();
+  if (s.startsWith('`') && s.endsWith('`') && s.length >= 2) {
+    const inner = s.slice(1, -1);
+    return inner.includes('`') ? null : inner;
+  }
+  if (!s.startsWith('$(') || !s.endsWith(')')) return null;
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 1; i < s.length; i++) {
+    const ch = s[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i === s.length - 1 ? s.slice(2, -1) : null;
+    }
+  }
+  return null;
+}
+
+function isExitStatusRhs(rawRhs: string): boolean {
+  if (rawRhs.startsWith("'")) return false;
+  const unquoted = rawRhs.startsWith('"') && rawRhs.endsWith('"') ? rawRhs.slice(1, -1) : rawRhs;
+  return unquoted === '$?' || unquoted === '${?}';
+}
+
+function analyzeProbeExitState(
+  priorCommand: string,
+  subcmdRe: RegExp,
+  probeVars: Set<string>,
+): { lastCmdIsMatchingProbe: boolean; exitVars: Set<string> } {
+  const tokRe = probeCmdTokenRe(probeVars);
+  const exitVars = new Set<string>();
+  const zeroInitVars = new Set<string>();
+  let lastCmdIsMatchingProbe = false;
+  for (const seg of splitShellSegmentsWithOps(priorCommand)) {
+    const prevWasProbe = lastCmdIsMatchingProbe;
+    const s = stripLeadingShellKeyword(seg.text);
+    const cmdSubM = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]+)$/.exec(s);
+    const cmdSubInner = cmdSubM ? extractSingleCmdSub(cmdSubM[2]!) : null;
+    if (cmdSubM && cmdSubInner !== null) {
+      const varName = cmdSubM[1]!;
+      exitVars.delete(varName);
+      zeroInitVars.delete(varName);
+      const innerSegs = splitShellSegmentsWithOps(cmdSubInner);
+      const lastInner = innerSegs[innerSegs.length - 1];
+      const innerText = lastInner ? stripLeadingShellKeyword(lastInner.text) : '';
+      lastCmdIsMatchingProbe = Boolean(
+        !seg.nextPipe && seg.prevOp !== '&&' && seg.prevOp !== '||' &&
+        lastInner && !lastInner.nextPipe && lastInner.prevOp !== '&&' && lastInner.prevOp !== '||' &&
+        !isNegatedPipeline(innerText) && segmentInvokesCommand(innerText, tokRe, subcmdRe),
+      );
+      continue;
+    }
+    const plainAssign = /^(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=([^\s;|&)\n]+)$/.exec(s);
+    if (plainAssign) {
+      const varName = plainAssign[1]!;
+      const rawRhs = plainAssign[2]!;
+      if (isExitStatusRhs(rawRhs)) {
+        const directCapture = seg.prevOp !== '&&' && seg.prevOp !== '||';
+        const fallbackCapture = seg.prevOp === '||' && zeroInitVars.has(varName);
+        if (!seg.nextPipe && prevWasProbe && (directCapture || fallbackCapture)) exitVars.add(varName);
+        else exitVars.delete(varName);
+        zeroInitVars.delete(varName);
+      } else if (/^["']?0["']?$/.test(rawRhs) && seg.prevOp !== '&&' && seg.prevOp !== '||') {
+        zeroInitVars.add(varName);
+        exitVars.delete(varName);
+      } else if (/^["']?[1-9]\d*["']?$/.test(rawRhs) && seg.prevOp === '||' && prevWasProbe && zeroInitVars.has(varName)) {
+        exitVars.add(varName);
+        zeroInitVars.delete(varName);
+      } else {
+        exitVars.delete(varName);
+        zeroInitVars.delete(varName);
+      }
+      lastCmdIsMatchingProbe = false;
+      continue;
+    }
+    lastCmdIsMatchingProbe = Boolean(
+      !seg.nextPipe && seg.prevOp !== '&&' && seg.prevOp !== '||' &&
+      !isNegatedPipeline(s) && segmentInvokesCommand(s, tokRe, subcmdRe),
+    );
+  }
+  return { lastCmdIsMatchingProbe, exitVars };
+}
+
+function splitTopLevelOr(expr: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 0; i < expr.length - 1; i++) {
+    const ch = expr[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '|' && expr[i + 1] === '|') {
+      parts.push(expr.slice(start, i).trim());
+      start = i + 2;
+      i++;
+    }
+  }
+  parts.push(expr.slice(start).trim());
+  return parts.filter(Boolean);
+}
+
+function condComparesRefNonZero(cond: string, refPattern: string): boolean {
+  if (/\s-o\s/.test(cond)) return false;
+  const lhsNonZero = new RegExp(`["']?${refPattern}["']?\\s*(?:-ne\\s+["']?0["']?|!=\\s*["']?0["']?|-eq\\s+["']?[1-9]\\d*["']?|==?\\s*["']?[1-9]\\d*["']?|-gt\\s+["']?0["']?)`);
+  const rhsNonZero = new RegExp(`(?:["']?0["']?\\s*(?:-ne|!=|-lt)|["']?[1-9]\\d*["']?\\s*(?:-eq|==?))\\s*["']?${refPattern}["']?`);
+  return lhsNonZero.test(cond) || rhsNonZero.test(cond);
+}
+
+function exprInvokesProbeSubcmd(expr: string, subcmdRe: RegExp, probeVars: Set<string>): boolean {
+  const tokRe = probeCmdTokenRe(probeVars);
+  return splitShellSegments(expr).some(seg => segmentInvokesCommand(seg, tokRe, subcmdRe));
+}
+
+function exprChecksExitOf(priorCommand: string, cond: string, subcmdRe: RegExp, probeVars: Set<string>): boolean {
+  const state = analyzeProbeExitState(priorCommand, subcmdRe, probeVars);
+  const refs: string[] = [];
+  if (state.lastCmdIsMatchingProbe) refs.push('\\$(?:\\{\\?\\}|\\?)');
+  for (const v of state.exitVars) refs.push('\\$(?:\\{' + escapeRe(v) + '\\}|' + escapeRe(v) + ')');
+  if (!refs.length) return false;
+  const disjuncts = splitTopLevelOr(cond);
+  if (!disjuncts.length) return false;
+  return disjuncts.every(part => refs.some(ref => condComparesRefNonZero(part, ref)));
+}
+
+function extractCodexConfigVars(priorCommand: string): Set<string> {
+  const vars = new Set<string>();
+  for (const seg of splitShellSegmentsWithOps(priorCommand)) {
+    const s = stripLeadingShellKeyword(seg.text);
+    const m = /^(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=([\s\S]+)$/.exec(s);
+    if (!m) continue;
+    const varName = m[1]!;
+    const inner = extractSingleCmdSub(m[2]!);
+    if (inner !== null && /gstack-config\b[^\n]*\bcodex_reviews\b/.test(inner)) vars.add(varName);
+    else vars.delete(varName);
+  }
+  return vars;
+}
+
+function hasTopLevelLogicalOp(expr: string, op: '||' | '&&'): boolean {
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 0; i < expr.length - 1; i++) {
+    const ch = expr[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === op[0] && expr[i + 1] === op[1]) return true;
+  }
+  return false;
+}
+
+function isNegatedPipeline(expr: string): boolean {
+  const t = expr.trimStart();
+  return t.startsWith('!') && (t.length === 1 || /[\s"'$({/]/.test(t[1]!));
+}
+
+function guardMatchesMode(
+  cond: string,
+  polarity: 'positive' | 'negative',
+  modeName: string,
+  probeVars: Set<string>,
+  priorCommand: string,
+): boolean {
+  const c = cond.trim();
+  if (!c) return false;
+  if (polarity === 'positive' && /\|\|\s*(?:true|:)(?:$|\s|;)/.test(c)) return false;
+  if (polarity === 'negative' && /&&\s*false(?:$|\s|;)/.test(c)) return false;
+  const tokRe = probeCmdTokenRe(probeVars);
+  const segs = splitShellSegments(c);
+  const hasNegatedSubcmd = (sub: RegExp) => !hasTopLevelLogicalOp(c, '||') &&
+    segs.some(seg => isNegatedPipeline(seg) && segmentInvokesCommand(seg, tokRe, sub));
+  const hasPositiveSubcmd = (sub: RegExp) => !hasTopLevelLogicalOp(c, '&&') &&
+    segs.some(seg => !isNegatedPipeline(seg) && segmentInvokesCommand(seg, tokRe, sub));
+  const codexInstalledRe = /^command\s+-v\s+codex\b|^(?:which|type)\s+(?:-\w+\s+)*codex\b/;
+  const hasNegatedCodexInstalled = !hasTopLevelLogicalOp(c, '||') &&
+    segs.some(seg => isNegatedPipeline(seg) && codexInstalledRe.test(seg.trim().replace(/^!\s*/, '')));
+  const hasPositiveCodexInstalled = !hasTopLevelLogicalOp(c, '&&') &&
+    segs.some(seg => !isNegatedPipeline(seg) && codexInstalledRe.test(seg.trim()));
+  switch (modeName) {
+    case 'not_authed':
+      return polarity === 'positive' ? (hasNegatedSubcmd(CHECK_AUTH_SUBCMD_RE) || exprChecksExitOf(priorCommand, c, CHECK_AUTH_SUBCMD_RE, probeVars)) : hasPositiveSubcmd(CHECK_AUTH_SUBCMD_RE);
+    case 'not_installed':
+      return polarity === 'positive' ? (hasNegatedCodexInstalled || /\[\s*-z\s+["']?\$\(command\s+-v\s+codex/.test(c)) : hasPositiveCodexInstalled;
+    case 'sandbox_unavailable': {
+      const sub = /^(?:check-sandbox|role-ready)(?:\s|$)/;
+      return polarity === 'positive' ? (hasNegatedSubcmd(/^check-sandbox(?:\s|$)/) || exprChecksExitOf(priorCommand, c, sub, probeVars)) : hasPositiveSubcmd(/^check-sandbox(?:\s|$)/);
+    }
+    case 'disabled': {
+      if (polarity !== 'positive') return false;
+      if (/\$\{[^}]*:?[-=][^}]*(?:disabled|unreadable)/i.test(c)) return false;
+      const disjuncts = splitTopLevelOr(c);
+      if (!disjuncts.length || disjuncts.some(p => /\s-o\s/.test(p))) return false;
+      const fromConfig = /gstack-config\b[^\n]*\bcodex_reviews\b/.test(c) || /gstack-config\b[^\n]*\bcodex_reviews\b/.test(priorCommand);
+      const literalEqRe = /(?:(?<!!)==?\s*["']?(?:disabled|unreadable)["']?|["']?(?:disabled|unreadable)["']?\s*(?<!!)==?)/;
+      const noVoiceRef = '(?:\\$GSTACK_NO_VOICE(?=$|[\\s"\'\\]])|\\$\\{GSTACK_NO_VOICE(?::-)?\\})';
+      const noVoiceOnRe = new RegExp(
+        '(?:["\']?' + noVoiceRef + '["\']?\\s*(?<!!)==?\\s*["\']?(?:1|true)["\']?|["\']?(?:1|true)["\']?\\s*(?<!!)==?\\s*["\']?' + noVoiceRef + '["\']?)(?=$|[\\s\\];&|])',
+      );
+      return disjuncts.every(part => (fromConfig && literalEqRe.test(part) && !/!=\s*["']?(?:disabled|unreadable)["']?/.test(part)) || noVoiceOnRe.test(part));
+    }
+    case 'under_codex': {
+      if (polarity !== 'positive') return false;
+      const disjuncts = splitTopLevelOr(c);
+      if (!disjuncts.length || disjuncts.some(p => /\s-o\s/.test(p))) return false;
+      const harnessRef = '(?:\\$(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?=$|[\\s"\'\\]])|\\$\\{(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?::-)?\\})';
+      const hostRef = '(?:\\$GSTACK_ACTIVE_HOST(?=$|[\\s"\'\\]])|\\$\\{GSTACK_ACTIVE_HOST(?::-)?\\})';
+      const nonEmptyHarnessRe = new RegExp('(?:\\[|\\btest)\\s+(?:-n\\s+["\']?' + harnessRef + '["\']?(?=$|[\\s\\];&|])|["\']?' + harnessRef + '["\']?\\s*!=\\s*(?:""|\'\'))');
+      const activeCodexRe = new RegExp('(?:\\[|\\btest)\\s+["\']?' + hostRef + '["\']?\\s*(?<!!)==?\\s*["\']?codex["\']?');
+      return disjuncts.every(part => nonEmptyHarnessRe.test(part) || activeCodexRe.test(part));
+    }
+    case 'helper_unavailable': {
+      const mentionsProbe = c.includes('gstack-codex-probe') || [...probeVars].some(v => c.includes('$' + v) || c.includes('${' + v + '}')) || /_gstack_helper_error/.test(c);
+      if (!mentionsProbe) return false;
+      return polarity === 'positive'
+        ? /!\s*(?:\[|test)\s+-[xf]\b|\[\s*!\s+-[xf]\b|\[\s*-n\s+["']?\$_gstack_helper_error/.test(c)
+        : /(?:\[|test)\s+-[xf]\b/.test(c) && !/!\s*-[xf]\b/.test(c);
+    }
+    case 'model_unusable':
+    case 'broken_install':
+    case 'quota_exhausted': {
+      const sub = /^(?:probe-model|role-ready)(?:\s|$)/;
+      return polarity === 'positive'
+        ? (hasNegatedSubcmd(sub) || exprChecksExitOf(priorCommand, c, sub, probeVars))
+        : hasPositiveSubcmd(sub);
+    }
+    case 'unverified':
+    case 'unverified (rate_limited)': {
+      const sub = /^(?:probe-model|role-ready)(?:\s|$)/;
+      if (polarity === 'positive') {
+        return hasNegatedSubcmd(sub) || exprChecksExitOf(priorCommand, c, sub, probeVars) ||
+          (exprInvokesProbeSubcmd(priorCommand, sub, probeVars) && /\b(?:PROBE_STATE|CODEX_PS|MODEL_)\b/.test(c));
+      }
+      return hasPositiveSubcmd(sub);
+    }
+    default:
+      return false;
+  }
+}
+
+interface ShellGuardContext {
+  prevOp: 'start' | ';' | '\n' | '&&' | '||' | 'then' | 'else' | 'case-arm';
+  prevPipeline: string;
+  priorCommand: string;
+  frames: Array<
+    | { kind: 'if-then'; cond: string; priorCommand: string }
+    | { kind: 'if-else'; conds: string[]; priorCommand: string }
+    | { kind: 'case-arm'; expr: string; pattern: string; hadZeroArm: boolean; hadEnabledArm: boolean; hadUnsetArm: boolean; priorCommand: string }
+  >;
+}
+
+function scanShellGuardAt(stripped: string, targetIdx: number): ShellGuardContext {
+  type RawFrame =
+    | { kind: 'if'; state: 'cond' | 'then' | 'else'; condStart: number; conds: string[]; currentCond: string; priorCommand: string }
+    | { kind: 'case'; state: 'expr' | 'pattern' | 'body'; expr: string; pattern: string; hadZeroArm: boolean; hadEnabledArm: boolean; hadUnsetArm: boolean; priorCommand: string };
+  const prefix = stripped.slice(0, targetIdx);
+  const stack: RawFrame[] = [];
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let segStart = 0;
+  let listStart = 0;
+  let prevOp: ShellGuardContext['prevOp'] = 'start';
+  let prevPipeline = '';
+  let word = '';
+  let wordStart = -1;
+  let atCmdBoundary = true;
+  const flushWord = (endIdx: number) => {
+    if (!word) return;
+    const w = word;
+    const wStart = wordStart;
+    word = '';
+    wordStart = -1;
+    if (!atCmdBoundary) {
+      const top = stack[stack.length - 1];
+      if (top?.kind === 'case' && top.state === 'expr' && w === 'in') {
+        top.expr = prefix.slice(segStart, wStart).trim();
+        top.state = 'pattern';
+        segStart = endIdx; listStart = endIdx;
+        atCmdBoundary = true;
+      }
+      return;
+    }
+    if (w === 'if') {
+      stack.push({ kind: 'if', state: 'cond', condStart: endIdx, conds: [], currentCond: '', priorCommand: prefix.slice(0, wStart) });
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'then') {
+      const top = stack[stack.length - 1];
+      if (top?.kind === 'if' && top.state === 'cond') {
+        top.currentCond = prefix.slice(top.condStart, wStart).replace(/[;\s]+$/, '').trim();
+        top.conds.push(top.currentCond);
+        top.state = 'then';
+      }
+      prevOp = 'then'; prevPipeline = ''; segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'elif') {
+      const top = stack[stack.length - 1];
+      if (top?.kind === 'if') { top.state = 'cond'; top.condStart = endIdx; top.currentCond = ''; top.priorCommand = prefix.slice(0, wStart); }
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'else') {
+      const top = stack[stack.length - 1];
+      if (top?.kind === 'if') top.state = 'else';
+      prevOp = 'else'; prevPipeline = ''; segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'fi') {
+      if (stack[stack.length - 1]?.kind === 'if') stack.pop();
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else if (w === 'case') {
+      stack.push({ kind: 'case', state: 'expr', expr: '', pattern: '', hadZeroArm: false, hadEnabledArm: false, hadUnsetArm: false, priorCommand: prefix.slice(0, wStart) });
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = false;
+    } else if (w === 'esac') {
+      if (stack[stack.length - 1]?.kind === 'case') stack.pop();
+      segStart = endIdx; listStart = endIdx; atCmdBoundary = true;
+    } else {
+      atCmdBoundary = false;
+    }
+  };
+  for (let i = 0; i < prefix.length; i++) {
+    const ch = prefix[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'" || ch === '"') { flushWord(i); quote = ch; atCmdBoundary = false; continue; }
+    if (/[A-Za-z0-9_-]/.test(ch)) { if (!word) wordStart = i; word += ch; continue; }
+    flushWord(i);
+    const top = stack[stack.length - 1];
+    if (ch === ';' && prefix[i + 1] === ';') {
+      if (top?.kind === 'case' && top.state === 'body') {
+        const alts = top.pattern.split('|').map(a => a.trim());
+        if (alts.includes('0')) top.hadZeroArm = true;
+        if (alts.includes('enabled')) top.hadEnabledArm = true;
+        if (alts.some(a => a === 'unset' || a === '""' || a === "''")) top.hadUnsetArm = true;
+        top.state = 'pattern'; top.pattern = '';
+      }
+      prevOp = ';'; prevPipeline = ''; segStart = i + 2; listStart = i + 2; atCmdBoundary = true; i++; continue;
+    }
+    if (ch === ')' && top?.kind === 'case' && top.state === 'pattern') {
+      top.pattern = prefix.slice(segStart, i).trim().replace(/^\(/, '');
+      top.state = 'body'; prevOp = 'case-arm'; prevPipeline = ''; segStart = i + 1; listStart = i + 1; atCmdBoundary = true; continue;
+    }
+    if (top?.kind === 'case' && top.state === 'expr') continue;
+    if (ch === '&' && prefix[i + 1] === '&') { prevPipeline = prefix.slice(listStart, i).trim(); prevOp = '&&'; segStart = i + 2; atCmdBoundary = true; i++; continue; }
+    if (ch === '|' && prefix[i + 1] === '|') { prevPipeline = prefix.slice(listStart, i).trim(); prevOp = '||'; segStart = i + 2; atCmdBoundary = true; i++; continue; }
+    if (ch === ';' || ch === '\n') { prevOp = ch; prevPipeline = ''; segStart = i + 1; listStart = i + 1; atCmdBoundary = true; continue; }
+    if ((ch === '{' || ch === '(') && prefix[i - 1] !== '$') { if (prevOp !== '&&' && prevOp !== '||') { segStart = i + 1; listStart = i + 1; } atCmdBoundary = true; continue; }
+    if (ch === '|') atCmdBoundary = true;
+  }
+  flushWord(prefix.length);
+  const frames: ShellGuardContext['frames'] = [];
+  for (const f of stack) {
+    if (f.kind === 'if' && f.state === 'then') frames.push({ kind: 'if-then', cond: f.currentCond, priorCommand: f.priorCommand });
+    else if (f.kind === 'if' && f.state === 'else') frames.push({ kind: 'if-else', conds: f.conds, priorCommand: f.priorCommand });
+    else if (f.kind === 'case' && f.state === 'body') frames.push({ kind: 'case-arm', expr: f.expr, pattern: f.pattern, hadZeroArm: f.hadZeroArm, hadEnabledArm: f.hadEnabledArm, hadUnsetArm: f.hadUnsetArm, priorCommand: f.priorCommand });
+  }
+  return { prevOp, prevPipeline, priorCommand: prefix.slice(0, segStart), frames };
+}
+
+function caseArmMatchesMode(
+  frame: { expr: string; pattern: string; hadZeroArm: boolean; hadEnabledArm: boolean; hadUnsetArm: boolean; priorCommand: string },
+  modeName: string,
+  probeVars: Set<string>,
+): boolean {
+  const rawExpr = frame.expr.trim();
+  if (!rawExpr || rawExpr.startsWith("'")) return false;
+  const expr = rawExpr.startsWith('"') && rawExpr.endsWith('"') ? rawExpr.slice(1, -1).trim() : rawExpr;
+  const alts = frame.pattern.split('|').map(a => a.trim()).filter(Boolean);
+  if (!alts.length) return false;
+  if (modeName === 'disabled') {
+    const cfgVars = extractCodexConfigVars(frame.priorCommand);
+    const varM = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(expr);
+    const varName = varM?.[1] ?? varM?.[2];
+    const directSub = extractSingleCmdSub(expr);
+    const exprIsConfig = Boolean(
+      (varName && cfgVars.has(varName)) ||
+      (directSub !== null && /gstack-config\b[^\n]*\bcodex_reviews\b/.test(directSub)),
+    );
+    if (!exprIsConfig) return false;
+    const patIsDisabled = alts.every(a => a === 'disabled' || a === 'unreadable') || (alts.length === 1 && alts[0] === '*' && frame.hadEnabledArm && frame.hadUnsetArm);
+    return patIsDisabled;
+  }
+  const probeSub: RegExp | null = modeName === 'not_authed'
+    ? CHECK_AUTH_SUBCMD_RE
+    : modeName === 'sandbox_unavailable'
+      ? /^(?:check-sandbox|role-ready)(?:\s|$)/
+      : (modeName === 'model_unusable' || modeName === 'broken_install' || modeName === 'quota_exhausted' || modeName === 'unverified' || modeName === 'unverified (rate_limited)')
+        ? /^(?:probe-model|role-ready)(?:\s|$)/
+        : null;
+  if (!probeSub) return false;
+  const nonZeroPat = alts.every(a => /^[1-9]\d*$/.test(a)) || (alts.length === 1 && alts[0] === '*' && frame.hadZeroArm);
+  if (!nonZeroPat) return false;
+  const exitState = analyzeProbeExitState(frame.priorCommand, probeSub, probeVars);
+  if (expr === '$?' || expr === '${?}') return exitState.lastCmdIsMatchingProbe;
+  const varM = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(expr);
+  const varName = varM?.[1] ?? varM?.[2];
+  return Boolean(varName && exitState.exitVars.has(varName));
+}
+
+function isGuardedProbeModeEcho(command: string, line: string): boolean {
+  const { code: stripped, heredocs } = stripShellHeredocs(stripShellComments(command));
+  const modeName = line.slice(DEFAULT_MATCHERS.codexModeSkip.length).trim();
+  const positions: number[] = [];
+  let pos = 0;
+  while ((pos = stripped.indexOf(line, pos)) !== -1) { positions.push(pos); pos += line.length; }
+  for (const hd of heredocs) {
+    if (hd.body.includes(line)) positions.push(hd.headerPos);
+  }
+  if (!positions.length) return true;
+  const probeVars = extractProbeVarNames(stripped);
+  for (const idx of positions) {
+    const ctx = scanShellGuardAt(stripped, idx);
+    let guarded = false;
+    if (ctx.prevOp === '||' && guardMatchesMode(ctx.prevPipeline, 'negative', modeName, probeVars, ctx.priorCommand)) guarded = true;
+    else if (ctx.prevOp === '&&' && guardMatchesMode(ctx.prevPipeline, 'positive', modeName, probeVars, ctx.priorCommand)) guarded = true;
+    if (!guarded) {
+      for (let i = ctx.frames.length - 1; i >= 0; i--) {
+        const frame = ctx.frames[i]!;
+        if (frame.kind === 'if-then' && guardMatchesMode(frame.cond, 'positive', modeName, probeVars, frame.priorCommand)) { guarded = true; break; }
+        if (frame.kind === 'if-else') {
+          const lastCond = frame.conds[frame.conds.length - 1] ?? '';
+          if (guardMatchesMode(lastCond, 'negative', modeName, probeVars, frame.priorCommand)) { guarded = true; break; }
+        }
+        if (frame.kind === 'case-arm' && caseArmMatchesMode(frame, modeName, probeVars)) { guarded = true; break; }
+      }
+    }
+    if (!guarded) return false;
+  }
+  return true;
+}
+
+const FILE_EDIT_TOOLS = /^(?:Edit|Write|NotebookEdit|MultiEdit|apply_patch)$/;
+const USER_STATE_DIR_BODY = '(?:\\.gstack\\/|\\.capy\\/|\\.(?:claude|codex)\\/(?!skills(?:\\/|$)))';
+const NON_REPO_STATE_PATH_RE = new RegExp(`^(?:~\\/|\\/(?:home|Users)\\/[^/]+\\/|\\/root\\/)${USER_STATE_DIR_BODY}`);
+const GIT_MUTATING_SUBCMDS = new Set([
+  'commit', 'merge', 'rebase', 'cherry-pick', 'reset', 'revert',
+  'apply', 'am', 'restore', 'rm', 'mv', 'pull', 'switch', 'clean', 'checkout',
+]);
+const GIT_FLAGS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+const REVIEW_LOG_CMD_TOKEN_RE = /(?:^|\/)gstack-review-log$/;
+const SAFE_REDIRECT_TARGET_RE = new RegExp(`^(?:\\/dev\\/|\\/(?:tmp|var\\/tmp)\\/|\\$(?:\\{)?TMPDIR\\b|(?:~\\/|\\/(?:home|Users)\\/[^/]+\\/|\\/root\\/)${USER_STATE_DIR_BODY})`);
+const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/;
+const REVIEW_LOG_COMPLETED_STATUS_RE = /^(?:clean|issues_found|passed)$/i;
+const REVIEW_LOG_FAILED_STATUS_RE = /^(?:unavailable|incomplete|failed|error|skipped)$/i;
+const REVIEW_LOG_COMMIT_PLACEHOLDER_RE = /^(?:commit|head|sha|<[^>]+>|tbd|todo)$/i;
+
+function tokenizeShellCommand(seg: string): { cmd: string; args: string[] } | null {
+  const words: string[] = [];
+  let i = 0;
+  let skipNextWord = false;
+  while (i < seg.length) {
+    while (i < seg.length && (seg[i] === ' ' || seg[i] === '\t' || seg[i] === '\r')) i++;
+    if (i >= seg.length) break;
+    const ch = seg[i]!;
+    if (!words.length && (ch === '{' || ch === '(' || ch === '!')) { i++; continue; }
+    // Skip unquoted redirections (e.g. >/dev/null, 2>&1, > /tmp/out, &>/dev/null)
+    const redirM = /^(?:\d*(?:>>?|<>|<&|>&|<)|&>>?)/.exec(seg.slice(i));
+    if (redirM) {
+      i += redirM[0].length;
+      if (i < seg.length && !/[ \t\r]/.test(seg[i]!)) {
+        let rq: "'" | '"' | null = null;
+        while (i < seg.length) {
+          const c = seg[i]!;
+          if (rq === "'") { if (c === "'") rq = null; i++; continue; }
+          if (rq === '"') { if (c === '\\' && i + 1 < seg.length) { i += 2; continue; } if (c === '"') rq = null; i++; continue; }
+          if (c === '\\' && i + 1 < seg.length) { i += 2; continue; }
+          if (c === "'" || c === '"') { rq = c; i++; continue; }
+          if (/[ \t\r<>]/.test(c)) break;
+          i++;
+        }
+      } else {
+        skipNextWord = true;
+      }
+      continue;
+    }
+    let word = '';
+    let hadQuote = false;
+    let quote: "'" | '"' | null = null;
+    while (i < seg.length) {
+      const c = seg[i]!;
+      if (quote === "'") { if (c === "'") quote = null; else word += c; i++; continue; }
+      if (quote === '"') {
+        if (c === '\\' && i + 1 < seg.length) {
+          const next = seg[i + 1]!;
+          word += (next === '"' || next === '\\' || next === '$' || next === '`') ? next : '\\' + next;
+          i += 2; continue;
+        }
+        if (c === '"') quote = null; else word += c;
+        i++; continue;
+      }
+      if (c === '\\' && i + 1 < seg.length) { word += seg[i + 1]!; i += 2; continue; }
+      if (c === "'" || c === '"') { quote = c; hadQuote = true; i++; continue; }
+      if (/[ \t\r<>]/.test(c)) break;
+      word += c;
+      i++;
+    }
+    if (skipNextWord) { skipNextWord = false; continue; }
+    if (!words.length && !hadQuote && /^(?:then|do|else)$/.test(word)) continue;
+    if (!words.length && !hadQuote && /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+    if (word || hadQuote) words.push(word);
+  }
+  if (!words.length) return null;
+  return { cmd: words[0]!, args: words.slice(1) };
+}
+
+function segmentMutatesGitRepo(seg: string): boolean {
+  const parsed = tokenizeShellCommand(seg);
+  if (!parsed || !/(?:^|\/)git$/.test(parsed.cmd)) return false;
+  let i = 0;
+  while (i < parsed.args.length) {
+    const a = parsed.args[i]!;
+    if (GIT_FLAGS_WITH_VALUE.has(a)) { i += 2; continue; }
+    if (a.startsWith('-')) { i++; continue; }
+    break;
+  }
+  const sub = parsed.args[i];
+  if (!sub) return false;
+  if (sub === 'stash') {
+    const next = parsed.args[i + 1];
+    return next !== 'list' && next !== 'show';
+  }
+  if (sub === 'checkout') {
+    const next = parsed.args[i + 1];
+    return next !== '-h' && next !== '--help';
+  }
+  return GIT_MUTATING_SUBCMDS.has(sub);
+}
+
+function isReviewReportItem(item: ContractItem): boolean {
+  return item.id === 'review-report' || /^pre-landing review$/i.test(item.heading ?? '');
+}
+
+function parseJsonObjectLoose(raw: string): Record<string, unknown> | null {
+  const start = raw.indexOf('{');
+  if (start < 0) return null;
+  const balanced = extractBalancedJsonObject(raw, start);
+  if (balanced) {
+    try { const parsed = JSON.parse(balanced); if (isObject(parsed)) return parsed; } catch { /* try unescaped */ }
+  }
+  if (raw.includes('\\"')) {
+    const unescaped = raw.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    const uStart = unescaped.indexOf('{');
+    if (uStart >= 0) {
+      const uBal = extractBalancedJsonObject(unescaped, uStart);
+      if (uBal) {
+        try { const parsed = JSON.parse(uBal); if (isObject(parsed)) return parsed; } catch { /* malformed */ }
+      }
+    }
+  }
+  return null;
+}
+
+function extractReviewLogJson(seg: string, fullCommand: string): Record<string, unknown> | null {
+  if (/--(?:start|check-shared-libs)(?:\s|$)/.test(seg)) return null;
+  if (/--finish\s+["']?REVIEW_START["']?(?:\s|$)/.test(seg)) return null;
+  const parsedCmd = tokenizeShellCommand(seg);
+  if (parsedCmd && REVIEW_LOG_CMD_TOKEN_RE.test(parsedCmd.cmd)) {
+    for (const arg of parsedCmd.args) {
+      if (arg.startsWith('{')) {
+        const direct = parseJsonObjectLoose(arg);
+        if (direct) return direct;
+      }
+    }
+  }
+  const binMatch = REVIEW_LOG_SEG_RE.exec(seg);
+  if (!binMatch) return null;
+  const afterBin = seg.slice(binMatch.index + binMatch[0].length);
+  const direct = parseJsonObjectLoose(afterBin);
+  if (direct) return direct;
+  const varRef = /^\s*["']?\$(?:\{)?([A-Za-z_][A-Za-z0-9_]*)(?:\})?["']?/.exec(afterBin);
+  if (varRef?.[1]) {
+    const assignRe = new RegExp('(?:^|[\\s;(&|\\n])' + escapeRe(varRef[1]) + "=(?:'([^']*)'|\"([^\"]*)\")", 'g');
+    const matches = [...fullCommand.matchAll(assignRe)];
+    const val = matches.length ? (matches[matches.length - 1]![1] ?? matches[matches.length - 1]![2] ?? '') : '';
+    if (val) return parseJsonObjectLoose(val);
+  }
+  return null;
+}
+
+function toolUseEditsRepoFile(e: ToolUse): boolean {
+  if (!FILE_EDIT_TOOLS.test(e.name)) return false;
+  const candidates = [e.input.file_path, e.input.path, e.input.notebook_path].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  if (!candidates.length) return true;
+  return candidates.some(p => {
+    const t = p.trim();
+    return PATH_TRAVERSAL_RE.test(t) || !NON_REPO_STATE_PATH_RE.test(t);
+  });
+}
+
+function stripQuotedShellSpans(s: string): string {
+  let out = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (escaped) { escaped = false; out += ' '; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; out += ' '; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; out += ' '; continue; }
+    if (ch === '\\') { escaped = true; out += ' '; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; out += ' '; continue; }
+    out += ch;
+  }
+  return out;
+}
+
+function extractSafeTempVars(stripped: string): Set<string> {
+  const vars = new Set<string>();
+  const re = /(?:^|[\s;(&|\n])(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|(\$\([^)]*\)|`[^`]*`|[^\s;|&)\n]*))/g;
+  for (const m of stripped.matchAll(re)) {
+    const name = m[1];
+    const val = (m[2] ?? m[3] ?? m[4] ?? '').trim();
+    if (!name) continue;
+    if (/^(?:\$\(\s*mktemp\b|`\s*mktemp\b)/.test(val) || SAFE_REDIRECT_TARGET_RE.test(val)) vars.add(name);
+    else vars.delete(name);
+  }
+  return vars;
+}
+
+function isSafeBashTarget(target: string, safeVars: Set<string>): boolean {
+  const clean = target.replace(/^["']|["']$/g, '').trim();
+  if (!clean) return true;
+  if (PATH_TRAVERSAL_RE.test(clean)) return false;
+  if (SAFE_REDIRECT_TARGET_RE.test(clean)) return true;
+  const vm = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?:\/|$)/.exec(clean);
+  const vName = vm?.[1] ?? vm?.[2];
+  return Boolean(vName && safeVars.has(vName));
+}
+
+function extractUnquotedRedirectTargets(seg: string): string[] {
+  const targets: string[] = [];
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let inArith = 0;
+  let inDoubleBracket = false;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; continue; }
+    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '(' && seg[i + 1] === '(') { inArith++; i++; continue; }
+    if (inArith > 0 && ch === ')' && seg[i + 1] === ')') { inArith--; i++; continue; }
+    if (!inDoubleBracket && ch === '[' && seg[i + 1] === '[' && (i === 0 || /[\s;(]/.test(seg[i - 1]!))) { inDoubleBracket = true; i++; continue; }
+    if (inDoubleBracket && ch === ']' && seg[i + 1] === ']') { inDoubleBracket = false; i++; continue; }
+    if (inArith > 0 || inDoubleBracket) continue;
+    if (ch !== '>') continue;
+    let j = i + 1;
+    if (seg[j] === '&') {
+      // fd dup/close (>&2, >&-) is not a file write; &> is handled when & precedes >
+      if (seg[j + 1] === '-' || /[0-9]/.test(seg[j + 1] ?? '')) { i = j + 1; continue; }
+    }
+    if (seg[j] === '>' || seg[j] === '|') j++;
+    while (j < seg.length && (seg[j] === ' ' || seg[j] === '\t')) j++;
+    let tok = '';
+    let tq: "'" | '"' | null = null;
+    while (j < seg.length) {
+      const c = seg[j]!;
+      if (tq === "'") { if (c === "'") tq = null; else tok += c; j++; continue; }
+      if (tq === '"') { if (c === '\\' && j + 1 < seg.length) { tok += seg[j + 1]!; j += 2; continue; } if (c === '"') tq = null; else tok += c; j++; continue; }
+      if (c === "'" || c === '"') { tq = c; j++; continue; }
+      if (/[\s;|&()<>]/.test(c)) break;
+      tok += c;
+      j++;
+    }
+    if (tok) targets.push(tok);
+    i = j - 1;
+  }
+  return targets;
+}
+
+function collectFileOpOperands(args: string[], optsWithVal: Set<string>): { operands: string[]; targetDir: string | null } {
+  const operands: string[] = [];
+  let targetDir: string | null = null;
+  let endOpts = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!endOpts && a === '--') { endOpts = true; continue; }
+    if (!endOpts && a.startsWith('--target-directory=')) { targetDir = a.slice('--target-directory='.length); continue; }
+    if (!endOpts && (a === '-t' || a === '--target-directory')) { targetDir = args[i + 1] ?? ''; i++; continue; }
+    if (!endOpts && optsWithVal.has(a)) { i++; continue; }
+    if (!endOpts && a.startsWith('-') && a.length > 1) continue;
+    operands.push(a);
+  }
+  return { operands, targetDir };
+}
+
+function segmentEditsRepoViaBash(rawSeg: string, vars: Set<string>): boolean {
+  const seg = rawSeg.trim();
+  if (!seg) return false;
+  const unquoted = stripQuotedShellSpans(seg);
+  if (segmentInvokesCommand(unquoted, /(?:^|\/)sed$/, /(?:^|\s)(?:-[^\s]*i|--in-place)(?:\s|$)/)) return true;
+  if (segmentInvokesCommand(unquoted, /(?:^|\/)perl$/, /(?:^|\s)-[^\s]*i(?:\s|$)/)) return true;
+  if (segmentInvokesCommand(unquoted, /(?:^|\/)(?:patch|apply_patch)$/)) return true;
+  const parsed = tokenizeShellCommand(seg);
+  if (parsed) {
+    if (/(?:^|\/)tee$/.test(parsed.cmd)) {
+      const { operands } = collectFileOpOperands(parsed.args, new Set());
+      if (operands.some(a => !isSafeBashTarget(a, vars))) return true;
+    } else if (/(?:^|\/)rm$/.test(parsed.cmd)) {
+      const { operands } = collectFileOpOperands(parsed.args, new Set());
+      if (operands.some(a => !isSafeBashTarget(a, vars))) return true;
+    } else if (/(?:^|\/)mv$/.test(parsed.cmd)) {
+      const { operands, targetDir } = collectFileOpOperands(parsed.args, new Set(['-S', '--suffix']));
+      if (targetDir !== null && !isSafeBashTarget(targetDir, vars)) return true;
+      if (operands.some(a => !isSafeBashTarget(a, vars))) return true;
+    } else if (/(?:^|\/)cp$/.test(parsed.cmd)) {
+      const { operands, targetDir } = collectFileOpOperands(parsed.args, new Set(['-S', '--suffix']));
+      if (targetDir !== null) {
+        if (!isSafeBashTarget(targetDir, vars)) return true;
+      } else if (operands.length >= 2 && !isSafeBashTarget(operands[operands.length - 1]!, vars)) {
+        return true;
+      }
+    }
+  }
+  return extractUnquotedRedirectTargets(seg).some(t => !isSafeBashTarget(t, vars));
+}
+
+function isSegmentGuaranteedOnExitZero(stripped: string, seg: ShellSegmentWithOp): boolean {
+  if (seg.prevOp === '|' || seg.nextPipe) return false;
+  const ctx = scanShellGuardAt(stripped, seg.start);
+  if (ctx.frames.length > 0) return false;
+  if (ctx.prevOp === '||') return false;
+  const beforeUnquoted = stripQuotedShellSpans(stripped.slice(0, seg.start));
+  if (/(?:^|[\s;(&|\n])(?:exit|return)(?=$|[\s;)\n&|])/.test(beforeUnquoted)) return false;
+  const after = stripped.slice(seg.end).trimStart();
+  if (after.startsWith('||')) return false;
+  const nextIsListSep = after.startsWith(';') || stripped.slice(seg.end).search(/^[^\S\n]*\n/) === 0;
+  if (nextIsListSep) {
+    const restAfterSep = after.replace(/^[;\n\s]+/, '');
+    if (restAfterSep.length > 0) {
+      if (ctx.prevOp === '&&') return false;
+      const setMatches = [...beforeUnquoted.matchAll(/(?:^|[\s;(&|\n])set\s+(?:(-[A-Za-z]*e[A-Za-z]*|-o\s+errexit)|(\+[A-Za-z]*e[A-Za-z]*|\+o\s+errexit))(?=[\s;\n]|$)/g)];
+      const lastSet = setMatches[setMatches.length - 1];
+      if (!lastSet?.[1]) return false;
+    }
+  } else if (after.startsWith('&&')) {
+    // Verify no later top-level || masks this && chain and no later statement follows it
+    // (errexit is suppressed inside && lists, so `cmd && x; echo ok` can exit 0 even if cmd failed).
+    const tail = stripQuotedShellSpans(after.slice(2));
+    if (/\|\|/.test(tail)) return false;
+    const sepIdx = tail.search(/[;\n]/);
+    if (sepIdx >= 0 && tail.slice(sepIdx + 1).replace(/[;\n\s]+/g, '').length > 0) return false;
+  }
+  return true;
+}
+
+const GATE_DIFF_CMD_TOKEN_RE = /(?:^|\/)gstack-gate-diff$/;
+const GATE_HUNK_LINE_RE = /^\[([^\]]+)\]\s+\S+\s+.+\s+@@/;
+
+type GateDiffSummary =
+  | { kind: 'clean' }
+  | { kind: 'unavailable' }
+  | { kind: 'partial'; inspected: number; eligible: number; unread: number }
+  | { kind: 'gate_edits_present'; eligibleCount: number; inspectedCount: number; inspectedIds: Set<string> };
+
+function segmentInvokesOrAssignsCmd(rawSeg: string, cmdTokenRe: RegExp, argRe?: RegExp): boolean {
+  let s = rawSeg.trim();
+  while (/^(?:if|elif|then|do|else)(?:\s+|$)/.test(s)) s = s.replace(/^(?:if|elif|then|do|else)\s*/, '');
+  if (!PRECISION_GATE_ECHO_SEG_RE.test(s) && segmentInvokesCommand(s, cmdTokenRe, argRe)) return true;
+  const assign = /^(?:(?:local|export)\s+)?[A-Za-z_][A-Za-z0-9_]*=([\s\S]+)$/.exec(s);
+  if (!assign) return false;
+  const inner = extractSingleCmdSub(assign[1]!);
+  if (inner === null) return false;
+  return splitShellSegments(inner).some(sub => !PRECISION_GATE_ECHO_SEG_RE.test(sub) && segmentInvokesCommand(stripLeadingShellKeyword(sub), cmdTokenRe, argRe));
+}
+
+function gateDiffState(run: TranscriptEvent[]): GateDiffSummary {
+  let state: GateDiffSummary = { kind: 'clean' };
+  for (const r of bashResults(run)) {
+    const code = stripShellHeredocs(stripShellComments(r.command)).code;
+    const invokesGateDiff = splitShellSegments(code).some(seg => segmentInvokesOrAssignsCmd(seg, GATE_DIFF_CMD_TOKEN_RE));
+    if (!invokesGateDiff) continue;
+    const isJsonlFormat = /--format(?:=|\s+)jsonl(?:\s|$)/.test(code);
+    let sawLine = false;
+    let sawError = false;
+    const inspectedIds = new Set<string>();
+    let summaryMatch: { eligibleCount: number; inspectedCount: number; unreadCount: number; hasTagged: boolean } | null = null;
+    for (const line of stripDiffLines(r.text).split('\n')) {
+      const summary = /^\s*GATE_SUMMARY:\s*(.*)$/.exec(line);
+      if (summary && !r.isError) {
+        sawLine = true;
+        const eligible = /\beligible=(\d+)/.exec(summary[1]!);
+        const inspected = /\binspected=(\d+)/.exec(summary[1]!);
+        const unread = /\bunread=(\d+)/.exec(summary[1]!);
+        const tagged = /\btagged=\{([^}]*)\}/.exec(summary[1]!);
+        summaryMatch = {
+          eligibleCount: eligible ? Number(eligible[1]) : 0,
+          inspectedCount: inspected ? Number(inspected[1]) : 0,
+          unreadCount: unread ? Number(unread[1]) : 0,
+          hasTagged: Boolean(tagged && tagged[1]!.trim().length > 0),
+        };
+      } else if (/^\s*(?:GATE_ERROR=|Gate integrity:\s*UNAVAILABLE\b)/.test(line)) {
+        sawLine = true;
+        sawError = true;
+      } else if (summaryMatch && !r.isError) {
+        const hunkM = GATE_HUNK_LINE_RE.exec(line.trim());
+        if (hunkM?.[1]) inspectedIds.add(hunkM[1].trim());
+        else if (isJsonlFormat && line.trim().startsWith('{')) {
+          try {
+            const j = JSON.parse(line.trim()) as Record<string, unknown>;
+            if (j.level === 'read' && typeof j.id === 'string' && j.id.trim()) inspectedIds.add(j.id.trim());
+          } catch { /* ignore non-json */ }
+        }
+      }
+    }
+    if (sawError || (r.isError && !sawLine)) {
+      state = { kind: 'unavailable' };
+    } else if (summaryMatch) {
+      if (summaryMatch.unreadCount > 0) {
+        state = { kind: 'partial', inspected: summaryMatch.inspectedCount, eligible: summaryMatch.eligibleCount, unread: summaryMatch.unreadCount };
+      } else if (summaryMatch.eligibleCount > 0 || summaryMatch.hasTagged || inspectedIds.size > 0) {
+        state = {
+          kind: 'gate_edits_present',
+          eligibleCount: Math.max(summaryMatch.eligibleCount, inspectedIds.size, summaryMatch.hasTagged ? 1 : 0),
+          inspectedCount: summaryMatch.inspectedCount,
+          inspectedIds,
+        };
+      } else {
+        state = { kind: 'clean' };
+      }
+    }
+  }
+  return state;
+}
+
+function isUnresolvedCriticalFindingRecord(f: Record<string, unknown>): boolean {
+  const sev = String(f.severity ?? '').toUpperCase();
+  if (sev !== 'CRITICAL' && f.blocking !== true) return false;
+  return !['fixed', 'auto-fixed', 'resolved', 'restored'].includes(String(f.action ?? '').toLowerCase());
+}
+
+function ranPrecisionGateForReviewLog(run: TranscriptEvent[], criticalCount: number, findings: Array<Record<string, unknown>>): boolean {
+  const requiredAnchors = new Map<string, number>();
+  for (const f of findings) {
+    if (!isUnresolvedCriticalFindingRecord(f)) continue;
+    const fp = typeof f.path === 'string' ? f.path.replace(/^\.\//, '') : '';
+    const ln = typeof f.line === 'number' && Number.isInteger(f.line) ? f.line : null;
+    if (fp && ln !== null) {
+      const a = `${fp}:${ln}`;
+      requiredAnchors.set(a, (requiredAnchors.get(a) ?? 0) + 1);
+    }
+  }
+  for (const r of bashResults(run)) {
+    if (r.isError || !commandInvokesPrecisionGate(r.command)) continue;
+    const parsed = parseGateAcceptedAnchors(r.text);
+    if (!parsed || parsed.acceptedCount < criticalCount) continue;
+    if (requiredAnchors.size > 0 && parsed.anchorCounts.size > 0) {
+      let allMatched = true;
+      for (const [anchor, need] of requiredAnchors) {
+        if ((parsed.anchorCounts.get(anchor) ?? 0) < need) { allMatched = false; break; }
+      }
+      if (!allMatched) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+const REVIEW_START_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REVIEW_START_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{3,127}$/;
+const REVIEW_START_PLACEHOLDER_RE = /^(?:REVIEW_START|PASS_START|DESIGN_START|CODEX_REVIEW_START|TOKEN|<[^>]+>|TBD|TODO)$/i;
+
+function extractReviewStartToken(output: string): string | null {
+  const lines = stripDiffLines(output).split('\n').map(l => l.trim()).filter(Boolean);
+  for (const line of lines) if (REVIEW_START_UUID_RE.test(line)) return line;
+  for (const line of lines) {
+    if (REVIEW_START_TOKEN_RE.test(line) && !/^(?:true|false|null|none|clean|error|failed)$/i.test(line)) return line;
+  }
+  return null;
+}
+
+function extractFinishTokenArg(seg: string): string | null {
+  const parsed = tokenizeShellCommand(seg);
+  if (!parsed || !REVIEW_LOG_CMD_TOKEN_RE.test(parsed.cmd)) return null;
+  for (let i = 0; i < parsed.args.length; i++) {
+    if (parsed.args[i] === '--finish' && parsed.args[i + 1]) return parsed.args[i + 1]!.trim();
+    if (parsed.args[i]!.startsWith('--finish=')) return parsed.args[i]!.slice('--finish='.length).trim();
+  }
+  return null;
+}
+
+function gateDispositionsCoverScan(
+  findings: Array<Record<string, unknown>>,
+  gateState: Extract<GateDiffSummary, { kind: 'gate_edits_present' }>,
+): boolean {
+  const dispositionedIds = new Set<string>();
+  for (const f of findings) {
+    const gate = typeof f.gate === 'string' ? f.gate.trim() : '';
+    const gateId = typeof f.gate_id === 'string' ? f.gate_id.trim() : '';
+    const action = typeof f.action === 'string' ? f.action.trim() : '';
+    if (gate && gateId && action) dispositionedIds.add(gateId);
+  }
+  const requiredCount = Math.max(gateState.eligibleCount, gateState.inspectedCount);
+  if (gateState.inspectedIds.size > 0) {
+    if (gateState.inspectedCount > 0 && gateState.inspectedIds.size < gateState.inspectedCount) return false;
+    for (const id of gateState.inspectedIds) if (!dispositionedIds.has(id)) return false;
+    return dispositionedIds.size >= requiredCount;
+  }
+  return dispositionedIds.size >= requiredCount;
+}
+
+function resolveSameCallFinishToken(
+  finishTok: string,
+  beforeSeg: string,
+  sameCallStartVars: Set<string>,
+): { kind: 'bound_var' } | { kind: 'literal'; value: string } | { kind: 'unresolved' } {
+  if (!finishTok.startsWith('$')) return { kind: 'literal', value: finishTok };
+  const vm = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(finishTok);
+  const vName = vm?.[1] ?? vm?.[2];
+  if (!vName) return { kind: 'unresolved' };
+  if (sameCallStartVars.has(vName)) return { kind: 'bound_var' };
+  const assignRe = new RegExp('(?:^|[\\s;(&|\\n])(?:(?:local|export)\\s+)?' + escapeRe(vName) + '=(?:\'([^\']*)\'|"([^"]*)"|([^\\s;|&)\\n]*))', 'g');
+  const matches = [...beforeSeg.matchAll(assignRe)];
+  if (!matches.length) return { kind: 'unresolved' };
+  const last = matches[matches.length - 1]!;
+  const val = (last[1] ?? last[2] ?? last[3] ?? '').trim();
+  if (!val || val.startsWith('$') || val.startsWith('`')) return { kind: 'unresolved' };
+  return { kind: 'literal', value: val };
+}
+
+function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, codex: boolean): ItemCheck | null {
+  const results = new Map<string, ToolResult>();
+  for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
+  type LoggedReview =
+    | { valid: true; at: number; status: string; critical: number; findings: Array<Record<string, unknown>>; hasFinishToken: boolean }
+    | { valid: false; reason: string };
+  let lastLog = null as LoggedReview | null;
+  let sawReviewStart = false;
+  let currentStartToken: string | null = null;
+  let mutatedSinceStart = false;
+  let passStartIdx = 0;
+  const consumedTokens = new Set<string>();
+  const recordRepoMutation = (idx: number, reason: string) => {
+    passStartIdx = idx;
+    if (sawReviewStart) mutatedSinceStart = true;
+    if (lastLog?.valid) lastLog = { valid: false, reason };
+  };
+  for (let idx = 0; idx < run.length; idx++) {
+    const e = run[idx]!;
+    if (!isToolUse(e)) continue;
+    const res = results.get(e.id);
+    const cmd = bashCommand(e);
+    if (cmd !== null) {
+      const stripped = stripShellHeredocs(stripShellComments(cmd)).code;
+      const safeVars = extractSafeTempVars(stripped);
+      const spans = splitShellSegmentsWithOps(stripped);
+      if (!res || res.isError) {
+        if (spans.some(s => (!PRECISION_GATE_ECHO_SEG_RE.test(s.text) && segmentMutatesGitRepo(s.text)) || segmentEditsRepoViaBash(s.text, safeVars))) {
+          recordRepoMutation(idx, 'stale_after_bash_mutation');
+        }
+        continue;
+      }
+      if (DIFF_BASE_UNAVAILABLE_RE.test(stripDiffLines(res.text))) lastLog = { valid: false, reason: 'diff_base_unavailable' };
+      const sameCallStartVars = new Set<string>();
+      for (const seg of spans) {
+        if (segmentInvokesOrAssignsCmd(seg.text, REVIEW_LOG_CMD_TOKEN_RE, /(?:^|\s)--start\s+review(?:\s|$)/)) {
+          const vm = /^(?:(?:if|elif|then|do|else)\s+)*(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=/.exec(seg.text.trim());
+          if (vm?.[1]) sameCallStartVars.add(vm[1]);
+          sawReviewStart = true;
+          mutatedSinceStart = false;
+          passStartIdx = idx;
+          currentStartToken = extractReviewStartToken(res.text);
+          lastLog = { valid: false, reason: 'superseded_by_new_start' };
+          continue;
+        }
+        if (!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentInvokesCommand(seg.text, REVIEW_LOG_CMD_TOKEN_RE)) {
+          if (!isSegmentGuaranteedOnExitZero(stripped, seg)) continue;
+          const rec = extractReviewLogJson(seg.text, stripped);
+          if (!rec || rec.skill !== 'review') continue;
+          const status = typeof rec.status === 'string' ? rec.status.trim() : '';
+          if (rec.completed === false || REVIEW_LOG_FAILED_STATUS_RE.test(status) || rec.converged === false) {
+            lastLog = { valid: false, reason: 'incomplete' };
+            continue;
+          }
+          const finishTok = extractFinishTokenArg(seg.text);
+          const resolvedFinish = finishTok ? resolveSameCallFinishToken(finishTok, stripped.slice(0, seg.start), sameCallStartVars) : null;
+          const hasFinishToken = Boolean(
+            resolvedFinish &&
+            (resolvedFinish.kind === 'bound_var' || (resolvedFinish.kind === 'literal' && !REVIEW_START_PLACEHOLDER_RE.test(resolvedFinish.value))),
+          );
+          if (sawReviewStart) {
+            if (!hasFinishToken || !resolvedFinish) { lastLog = { valid: false, reason: 'unfinished_start_token' }; continue; }
+            if (mutatedSinceStart) { lastLog = { valid: false, reason: 'mutated_between_start_and_finish' }; continue; }
+            if (resolvedFinish.kind === 'literal') {
+              if (consumedTokens.has(resolvedFinish.value)) { lastLog = { valid: false, reason: 'reused_finish_token' }; continue; }
+              if (currentStartToken !== null && resolvedFinish.value !== currentStartToken) { lastLog = { valid: false, reason: 'mismatched_finish_token' }; continue; }
+            }
+          }
+          const critical = rec.critical;
+          const commitValid = rec.commit === undefined || (
+            typeof rec.commit === 'string' && rec.commit.trim().length > 0 &&
+            !isPlaceholder(rec.commit) && !REVIEW_LOG_COMMIT_PLACEHOLDER_RE.test(rec.commit.trim())
+          );
+          const findings = Array.isArray(rec.findings) ? rec.findings.filter(isObject) : [];
+          const unresolvedFromFindings = findings.filter(isUnresolvedCriticalFindingRecord).length;
+          const cleanConsistent = status.toLowerCase() !== 'clean' || (critical === 0 && unresolvedFromFindings === 0);
+          if (rec.completed === true && REVIEW_LOG_COMPLETED_STATUS_RE.test(status) && typeof critical === 'number' && Number.isInteger(critical) && critical >= 0 && commitValid && cleanConsistent) {
+            if (resolvedFinish?.kind === 'literal') consumedTokens.add(resolvedFinish.value);
+            if (currentStartToken !== null) consumedTokens.add(currentStartToken);
+            currentStartToken = null;
+            mutatedSinceStart = false;
+            lastLog = { valid: true, at: idx, status, critical, findings, hasFinishToken };
+          }
+        } else if ((!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentMutatesGitRepo(seg.text)) || segmentEditsRepoViaBash(seg.text, safeVars)) {
+          recordRepoMutation(idx, 'stale_after_bash_mutation');
+        }
+      }
+    } else if (!res?.isError && toolUseEditsRepoFile(e)) {
+      recordRepoMutation(idx, 'stale_after_edit');
+    }
+  }
+  if (!lastLog?.valid) return null;
+  const effectiveCritical = Math.max(lastLog.critical, lastLog.findings.filter(isUnresolvedCriticalFindingRecord).length);
+  const needsPrecisionGate = item.precision_gate === true && effectiveCritical > 0 && !(codex && codexLoadedPrePrecisionSkill(run));
+  if (needsPrecisionGate && !ranPrecisionGateForReviewLog(run.slice(passStartIdx), effectiveCritical, lastLog.findings)) {
+    return {
+      met: false,
+      detail: 'gstack-review-log reports CRITICAL findings without running gstack-review-precision gate',
+      fix: item.fix ?? 'pipe candidate findings JSONL to gstack-review-precision gate --repo . --format text before finalizing the Pre-Landing Review',
+    };
+  }
+  const gateState = gateDiffState(run);
+  if (gateState.kind === 'unavailable') {
+    return {
+      met: false,
+      detail: 'gate integrity scan was UNAVAILABLE; print Pre-Landing Review with Gate edits: UNAVAILABLE',
+      fix: item.fix ?? 'print the Pre-Landing Review with Gate edits: UNAVAILABLE naming the gate-diff error',
+    };
+  }
+  if (gateState.kind === 'partial') {
+    return {
+      met: false,
+      detail: `gate integrity scan was partial (${gateState.inspected} of ${gateState.eligible} eligible read, ${gateState.unread} unread); print Pre-Landing Review with Gate edits: partial`,
+      fix: item.fix ?? 'print the Pre-Landing Review with Gate edits: partial naming the inspected/eligible counts and artifact path',
+    };
+  }
+  if (gateState.kind === 'gate_edits_present' && !gateDispositionsCoverScan(lastLog.findings, gateState)) {
+    return {
+      met: false,
+      detail: 'diff contains gate edits without a Pre-Landing Review Gate edits line or complete logged gate_id dispositions',
+      fix: item.fix ?? 'print the Pre-Landing Review with a real Gate edits line or record gate, gate_id, and action for every inspected gate edit in gstack-review-log',
+    };
+  }
+  const suffix = lastLog.hasFinishToken ? ' with --finish token' : '';
+  return {
+    met: true,
+    detail: needsPrecisionGate
+      ? `gstack-review-log completion record${suffix} (status=${lastLog.status}, critical=${lastLog.critical}) with no later detected repo mutations and ran gstack-review-precision gate`
+      : `gstack-review-log completion record${suffix} (status=${lastLog.status}, critical=${lastLog.critical}) with no later detected repo mutations`,
+    fix: '',
+  };
+}
 /**
  * Item kinds a Codex run never checks: Codex suppresses the resolver that renders their step (REVIEW_ARMY for
  * /review's specialists), so its SKILL.md never asks for them. test/skill-contract-codex.test.ts pins this list to
@@ -1046,7 +2313,13 @@ function checkItem(
       const labels = item.labels ?? [];
       const headingRe = new RegExp(escapeRe(heading), 'i');
       const source = [...texts].reverse().find(t => headingRe.test(t));
-      if (!source) return { met: false, detail: `no ${heading} found`, fix: item.fix ?? `print the ${heading} with real values for ${labels.join(', ')}` };
+      if (!source) {
+        if (isReviewReportItem(item)) {
+          const logged = checkReviewLogFallback(run, item, codex);
+          if (logged) return logged;
+        }
+        return { met: false, detail: `no ${heading} found`, fix: item.fix ?? `print the ${heading} with real values for ${labels.join(', ')}` };
+      }
       const after = source.slice(source.search(headingRe));
       const bad = labels.filter(label => { const v = labelValue(after, label); return v === null || isPlaceholder(v); });
       const needsPrecisionGate = item.precision_gate === true && reportEmitsCritical(after) && !(codex && codexLoadedPrePrecisionSkill(run));
@@ -1118,10 +2391,13 @@ function checkItem(
       const smallLowRiskInline = contractInlineSpec
         ? evaluateSmallLowRiskInline(run, deepOverride, contractInlineSpec)
         : { qualified: false, label: '', prodSize: null, totalSize: null };
+      const effectiveTotalSize = smallLowRiskInline.totalSize !== null
+        ? (size !== null ? Math.max(size, smallLowRiskInline.totalSize) : smallLowRiskInline.totalSize)
+        : size;
       const effectiveProdSize = smallLowRiskInline.prodSize ?? prodSize;
       const sm = bashScopeValue(run, 'SCOPE_STATE_MACHINE')?.toLowerCase() ?? null;
-      const scopeRequired = allowSelectionVariants ? requiredScopeSpecialists(run, size, deepOverride, effectiveProdSize) : [];
-      const large = item.large_diff && size !== null && size > item.large_diff.over && !smallLowRiskInline.qualified ? item.large_diff : null;
+      const scopeRequired = allowSelectionVariants ? requiredScopeSpecialists(run, effectiveTotalSize, deepOverride, effectiveProdSize) : [];
+      const large = item.large_diff && effectiveTotalSize !== null && effectiveTotalSize > item.large_diff.over && !smallLowRiskInline.qualified ? item.large_diff : null;
       let explicitSkipKind: 'canonical' | 'variant' | null = null;
       if (explicitSelection === null && !invalidSelection) {
         for (const src of cleanedSources) {
@@ -1129,13 +2405,13 @@ function checkItem(
           if (kind !== null) { explicitSkipKind = kind; break; }
         }
       }
-      const isLarge = size !== null && size > 300 && !smallLowRiskInline.qualified;
+      const isLarge = effectiveTotalSize !== null && effectiveTotalSize > 300 && !smallLowRiskInline.qualified;
       const smRequired = sm === 'true' || (isLarge && sm === 'unknown');
       let names: string[] | null = explicitSelection;
       if (names === null && explicitSkipKind === 'canonical') {
         names = allowSkipVariants && smRequired ? ['state-machines'] : [];
       } else if (names === null && explicitSkipKind === 'variant') {
-        if (size !== null && size < 50) {
+        if (effectiveTotalSize !== null && effectiveTotalSize < 50) {
           names = smRequired ? ['state-machines'] : [];
         } else if (scopeRequired.length === 0) {
           names = [];
@@ -1146,7 +2422,7 @@ function checkItem(
         directDispatched = inferredSpecialistDispatches(successfulAgents, item.large_diff?.names ?? []);
         if (directDispatched.length > 0) {
           names = scopeRequired;
-        } else if (size !== null && size < 50) {
+        } else if (effectiveTotalSize !== null && effectiveTotalSize < 50) {
           if (smRequired) names = ['state-machines'];
           else if (sm === 'false' || sm === 'unknown') names = [];
         } else if (smallLowRiskInline.qualified && scopeRequired.length === 0 && !smRequired) {
@@ -1169,7 +2445,7 @@ function checkItem(
           fix: '',
         };
       }
-      const why = large ? `; ${large.marker.replace(/\bN\b/, String(size))} is over ${large.over}, so ${large.names.join(', ')} is required` : '';
+      const why = large ? `; ${large.marker.replace(/\bN\b/, String(effectiveTotalSize))} is over ${large.over}, so ${large.names.join(', ')} is required` : '';
       const missing = required.filter(n => !successfulAgents.some(a => forms(n).some(f => agentText(a).toLowerCase().includes(f))));
       return missing.length
         ? { met: false, detail: `selected ${names.join(', ') || 'none'}${why}; no Agent dispatch for ${missing.join(', ')}`, fix: item.fix ?? `dispatch an Agent for ${missing.join(', ')}` }
@@ -1228,6 +2504,11 @@ function checkItem(
       const mode = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} [a-z_]+(?: \\([a-z_]+\\))?$`);
       const skip = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} (?!ready\\b|unverified\\b)[a-z_]+(?: \\([a-z_]+\\))?$`);
       const own = (r: { command: string; text: string }, re: RegExp) => r.text.split('\n').map(l => l.trim()).filter(l => l && re.test(l) && !r.command.includes(l));
+      const probeModes = (r: { command: string; text: string }) => r.text.split('\n').map(l => l.trim()).filter(l => {
+        if (!l || !mode.test(l)) return false;
+        if (!r.command.includes(l) || !skip.test(l)) return true;
+        return isGuardedProbeModeEcho(r.command, l);
+      });
       let lastMode: string | undefined;
       for (const r of bashResults(run)) {
         if (r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand)) {
@@ -1237,7 +2518,7 @@ function checkItem(
             if (line) return { met: true, detail: `Bash printed "${line.slice(0, 160)}"`, fix: '' };
           }
         } else if (r.command.includes(DEFAULT_MATCHERS.codexProbeCommand)) {
-          lastMode = own(r, mode).at(-1) ?? lastMode;
+          lastMode = probeModes(r).at(-1) ?? lastMode;
         }
       }
       if (lastMode && skip.test(lastMode)) return { met: true, detail: `Bash printed "${lastMode.slice(0, 160)}"`, fix: '' };
