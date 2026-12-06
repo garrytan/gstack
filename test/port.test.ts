@@ -73,10 +73,10 @@ function commitAll(repo: string, msg: string, dateIso?: string): string {
   return git(repo, ['rev-parse', 'HEAD']);
 }
 
-function runPort(
-  args: string[],
-  opts: { cwd: string; stateRoot: string; env?: Record<string, string | undefined>; timeout?: number },
-): { status: number | null; stdout: string; stderr: string } {
+function buildPortEnv(
+  stateRoot: string,
+  extraEnv?: Record<string, string | undefined>,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.CI;
   delete env.GITHUB_ACTIONS;
@@ -84,18 +84,26 @@ function runPort(
   delete env.GITHUB_EVENT_NAME;
   delete env.GSTACK_PORT_CI_EVENT;
   delete env.GSTACK_PORT_FORCE_LEGACY_BINARY;
-  env.GSTACK_STATE_ROOT = opts.stateRoot;
-  env.GSTACK_HOME = opts.stateRoot;
+  env.GSTACK_STATE_ROOT = stateRoot;
+  env.GSTACK_HOME = stateRoot;
   env.GIT_AUTHOR_NAME = 'Port Test';
   env.GIT_AUTHOR_EMAIL = 'port-test@example.com';
   env.GIT_COMMITTER_NAME = 'Port Test';
   env.GIT_COMMITTER_EMAIL = 'port-test@example.com';
-  if (opts.env) {
-    for (const [k, v] of Object.entries(opts.env)) {
+  if (extraEnv) {
+    for (const [k, v] of Object.entries(extraEnv)) {
       if (v === undefined) delete env[k];
       else env[k] = v;
     }
   }
+  return env;
+}
+
+function runPort(
+  args: string[],
+  opts: { cwd: string; stateRoot: string; env?: Record<string, string | undefined>; timeout?: number },
+): { status: number | null; stdout: string; stderr: string } {
+  const env = buildPortEnv(opts.stateRoot, opts.env);
   const r = spawnSync(process.execPath, [...bunIsolationArgs(), PORT_BIN, ...args], {
     cwd: opts.cwd,
     encoding: 'utf8',
@@ -867,11 +875,25 @@ await child.exited;
         cwd: repo,
         stdout: 'pipe',
         stderr: 'pipe',
-        env: { ...process.env, GSTACK_STATE_ROOT: stateRoot, PID_FILE: pidFile },
+        env: buildPortEnv(stateRoot, { PID_FILE: pidFile }),
       });
+      const stdoutPromise = new Response(proc.stdout).text().catch(() => '');
+      const stderrPromise = new Response(proc.stderr).text().catch(() => '');
       const deadline = Date.now() + 10_000;
-      while (!fs.existsSync(pidFile) && Date.now() < deadline) {
+      while (!fs.existsSync(pidFile) && proc.exitCode === null && Date.now() < deadline) {
         await Bun.sleep(50);
+      }
+      if (!fs.existsSync(pidFile)) {
+        if (proc.exitCode === null) proc.kill('SIGINT');
+        const exitCode = await Promise.race([proc.exited, Bun.sleep(2_000).then(() => null)]);
+        if (exitCode === null) proc.kill('SIGKILL');
+        const [stdoutText, stderrText] = await Promise.race([
+          Promise.all([stdoutPromise, stderrPromise]),
+          Bun.sleep(1_000).then(() => ['<stream timed out>', '<stream timed out>'] as const),
+        ]);
+        throw new Error(
+          `grandchild pidFile was not created (exit=${exitCode ?? 'still-running'}):\nstdout: ${stdoutText.trim()}\nstderr: ${stderrText.trim()}`,
+        );
       }
       expect(fs.existsSync(pidFile)).toBe(true);
       const gcPid = Number.parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
