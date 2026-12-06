@@ -54,6 +54,8 @@ export interface ManifestScripts {
   makeTargets: Set<string>;
 }
 
+const MAX_DUPLICATE_FINDINGS = 50;
+
 const ROOT_ALWAYS_ON_BASENAMES = new Set([
   "agents.md",
   "claude.md",
@@ -111,22 +113,50 @@ export function countLines(text: string): number {
   return text.endsWith("\n") ? parts.length - 1 : parts.length;
 }
 
-/** Parse leading YAML frontmatter key/value pairs without third-party YAML deps. */
+function stripYamlInlineComment(rawVal: string): string {
+  let quote: string | null = null;
+  for (let i = 0; i < rawVal.length; i++) {
+    const ch = rawVal[i]!;
+    if (quote) {
+      if (ch === "\\" && quote === '"') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === "#" && (i === 0 || /\s/.test(rawVal[i - 1]!))) {
+      return rawVal.slice(0, i).trim();
+    }
+  }
+  return rawVal.trim();
+}
+
+/** Parse top-level leading YAML frontmatter key/value pairs without third-party YAML deps. */
 export function parseFrontmatter(text: string): Record<string, string | boolean> {
   const out: Record<string, string | boolean> = {};
   const m = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
   if (!m) return out;
-  for (const rawLine of m[1]!.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const colon = line.indexOf(":");
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim().toLowerCase();
-    const rawVal = line.slice(colon + 1).trim();
-    const unquoted = rawVal.replace(/^(['"])(.*)\1$/, "$2").trim();
+  const lines = m[1]!.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i]!;
+    const keyMatch = /^([A-Za-z0-9_-]+)[ \t]*:(.*)$/.exec(rawLine);
+    if (!keyMatch) continue;
+    const key = keyMatch[1]!.toLowerCase();
+    const cleaned = stripYamlInlineComment(keyMatch[2] ?? "");
+    const unquoted = cleaned.replace(/^(['"])(.*)\1$/, "$2").trim();
     if (unquoted === "true") out[key] = true;
     else if (unquoted === "false") out[key] = false;
-    else out[key] = unquoted;
+    else if (unquoted.length > 0) out[key] = unquoted;
+    else {
+      // Multi-line YAML sequence/block following an empty key value (e.g. paths:\n  - "test/**")
+      let hasBlockVal = false;
+      for (let j = i + 1; j < lines.length; j++) {
+        const next = lines[j]!;
+        if (/^\s*(?:#.*)?$/.test(next)) continue;
+        if (/^[ \t]+/.test(next)) { hasBlockVal = true; break; }
+        break;
+      }
+      if (hasBlockVal) out[key] = "[block]";
+    }
   }
   return out;
 }
@@ -136,6 +166,7 @@ export function isBillableAgentPath(relPosix: string): boolean {
   const norm = relPosix.replace(/\\/g, "/").toLowerCase();
   const base = path.posix.basename(norm);
   if (base.endsWith(".tmpl")) return false;
+  if (base === "copilot-instructions.md") return norm === ".github/copilot-instructions.md";
   if (base === "claude.local.md") return true;
   if (isAgentInstructionFile(norm)) return true;
   const ext = path.posix.extname(base);
@@ -192,8 +223,10 @@ export function classifyAgentFile(
     return { tier: "scoped", reason: "copilot-scoped-instruction" };
   }
   if (norm.startsWith(".claude/rules/")) {
-    if (fm.alwaysapply === true) return { tier: "always-on", reason: "always-apply-frontmatter" };
-    return { tier: "scoped", reason: "claude-rule" };
+    if (fm.paths !== undefined || fm.globs !== undefined || fm.alwaysapply === false) {
+      return { tier: "scoped", reason: "claude-path-scoped-rule" };
+    }
+    return { tier: "always-on", reason: "claude-unconditional-rule" };
   }
   if (norm.startsWith(".windsurf/rules/") || norm.startsWith(".clinerules/")) {
     return { tier: "scoped", reason: "host-rule" };
@@ -284,24 +317,26 @@ function meaningfulLines(text: string): { norm: string; line: number }[] {
   return out;
 }
 
-/** Detect high-overlap duplicate host instruction files and large repeated multi-line blocks. */
+/** Detect high-overlap duplicate host instruction files and large repeated multi-line blocks (bounded). */
 export function detectDuplicateHostProse(docs: ScannedDoc[]): BloatFinding[] {
   const findings: BloatFinding[] = [];
-  const candidates = docs.filter((d) => d.tier === "always-on" || d.tier === "scoped");
+  const candidates = docs.filter((d) => !d.deduplicated && (d.tier === "always-on" || d.tier === "scoped"));
   const parsed = candidates.map((doc) => {
     const lines = meaningfulLines(doc.text);
     return { doc, lines, set: new Set(lines.map((l) => l.norm)) };
   });
   const flaggedPairs = new Set<string>();
+  const matchedDupes = new Set<string>();
+  let hostFindings = 0;
 
-  for (let i = 0; i < parsed.length; i++) {
-    for (let j = i + 1; j < parsed.length; j++) {
-      const a = parsed[i]!;
+  for (let i = 0; i < parsed.length && hostFindings < MAX_DUPLICATE_FINDINGS; i++) {
+    const a = parsed[i]!;
+    if (matchedDupes.has(a.doc.path) || a.set.size < 5) continue;
+    for (let j = i + 1; j < parsed.length && hostFindings < MAX_DUPLICATE_FINDINGS; j++) {
       const b = parsed[j]!;
-      if (a.doc.realPath === b.doc.realPath) continue;
+      if (matchedDupes.has(b.doc.path) || a.doc.realPath === b.doc.realPath || b.set.size < 5) continue;
       const sameDir = path.posix.dirname(a.doc.path) === path.posix.dirname(b.doc.path);
       if (!sameDir && !(a.doc.tier === "always-on" && b.doc.tier === "always-on")) continue;
-      if (a.set.size < 5 || b.set.size < 5) continue;
       let shared = 0;
       for (const line of a.set) if (b.set.has(line)) shared++;
       const union = a.set.size + b.set.size - shared;
@@ -310,6 +345,8 @@ export function detectDuplicateHostProse(docs: ScannedDoc[]): BloatFinding[] {
         const pct = Math.round(jaccard * 100);
         const wastedTokens = Math.min(a.doc.tokens, b.doc.tokens);
         flaggedPairs.add([a.doc.path, b.doc.path].sort().join("\0"));
+        matchedDupes.add(b.doc.path);
+        hostFindings++;
         findings.push({
           code: "DUPLICATE_HOST_PROSE",
           severity: "warning",
@@ -326,9 +363,12 @@ export function detectDuplicateHostProse(docs: ScannedDoc[]): BloatFinding[] {
 
   const BLOCK_LEN = 5;
   const blockIndex = new Map<string, { file: string; realPath: string; line: number }>();
-  const reportedBlocks = new Set<string>();
+  const reportedFiles = new Set<string>();
+  let blockFindings = 0;
 
   for (const item of parsed) {
+    if (blockFindings >= MAX_DUPLICATE_FINDINGS) break;
+    if (matchedDupes.has(item.doc.path)) continue;
     for (let k = 0; k + BLOCK_LEN <= item.lines.length; k++) {
       const slice = item.lines.slice(k, k + BLOCK_LEN);
       const key = slice.map((s) => s.norm).join("\n");
@@ -340,8 +380,9 @@ export function detectDuplicateHostProse(docs: ScannedDoc[]): BloatFinding[] {
       }
       if (first.realPath === item.doc.realPath) continue;
       const pairKey = [first.file, item.doc.path].sort().join("\0");
-      if (flaggedPairs.has(pairKey) || reportedBlocks.has(pairKey)) continue;
-      reportedBlocks.add(pairKey);
+      if (flaggedPairs.has(pairKey) || reportedFiles.has(item.doc.path)) continue;
+      reportedFiles.add(item.doc.path);
+      blockFindings++;
       const wastedTokens = estimateTokens(Buffer.byteLength(key, "utf8"));
       findings.push({
         code: "DUPLICATE_BLOCK",
@@ -353,6 +394,7 @@ export function detectDuplicateHostProse(docs: ScannedDoc[]): BloatFinding[] {
         message: `${item.doc.path}:${slice[0]!.line} repeats a ${BLOCK_LEN}+ line prose block from ${first.file}:${first.line}.`,
         suggestion: "Move the shared rule into one source file and link to it instead of duplicating it across files.",
       });
+      break;
     }
   }
   return findings;
@@ -412,7 +454,7 @@ export function detectTreeDumps(docs: ScannedDoc[]): BloatFinding[] {
   return findings;
 }
 
-function cleanCandidateRepoPath(raw: string): string | null {
+function cleanCandidateRepoPath(raw: string, allowBareFile: boolean): string | null {
   let s = raw.trim().replace(/^['"<(]+|[.,;:!?)>'"]+$/g, "");
   if (!s) return null;
   if (
@@ -422,14 +464,16 @@ function cleanCandidateRepoPath(raw: string): string | null {
     s.startsWith("~") ||
     s.startsWith("$") ||
     s.startsWith("@") ||
-    s.startsWith("-")
+    s.startsWith("-") ||
+    s.startsWith("#")
   ) {
     return null;
   }
   s = s.split("#", 1)[0]!.split("?", 1)[0]!;
   s = s.replace(/:\d+(?::\d+)?$/, "");
   s = s.replace(/^\.\//, "");
-  if (!s || !s.includes("/") || s.includes("\\")) return null;
+  if (!s || s.includes("\\")) return null;
+  if (!allowBareFile && !s.includes("/")) return null;
   if (/[\s<>{}*?[\]|"'`…()]/.test(s) || s.includes("...")) return null;
   if (PLACEHOLDER_PATH_RE.test(s)) return null;
   const ext = path.posix.extname(s).toLowerCase();
@@ -458,9 +502,26 @@ export function detectStaleRepoPaths(
       for (const m of line.matchAll(mdLinkRe)) candidates.push({ raw: m[1]!, isLink: true });
 
       for (const { raw, isLink } of candidates) {
-        const cleaned = cleanCandidateRepoPath(raw);
+        const cleaned = cleanCandidateRepoPath(raw, isLink);
         if (!cleaned) continue;
         const resolvedFromDoc = path.posix.normalize(docDir === "." ? cleaned : path.posix.join(docDir, cleaned));
+
+        if (isLink) {
+          if (resolvedFromDoc === ".." || resolvedFromDoc.startsWith("../") || seen.has(resolvedFromDoc)) continue;
+          if (!pathExists(resolvedFromDoc)) {
+            seen.add(resolvedFromDoc);
+            findings.push({
+              code: "STALE_REPO_PATH",
+              severity: "warning",
+              file: doc.path,
+              line: lineNum,
+              stalePath: cleaned,
+              message: `${doc.path}:${lineNum} references missing path '${cleaned}'.`,
+              suggestion: `Update or remove the broken reference to '${cleaned}'.`,
+            });
+          }
+          continue;
+        }
 
         if (cleaned.startsWith("../")) {
           if (resolvedFromDoc === ".." || resolvedFromDoc.startsWith("../") || seen.has(resolvedFromDoc)) continue;
@@ -484,7 +545,7 @@ export function detectStaleRepoPaths(
         const exists =
           pathExists(normalizedRoot) ||
           (docDir !== "." && !resolvedFromDoc.startsWith("../") && pathExists(resolvedFromDoc)) ||
-          (!isLink && Boolean(hasRepoSuffix?.(normalizedRoot)));
+          Boolean(hasRepoSuffix?.(normalizedRoot));
         if (!exists) {
           seen.add(normalizedRoot);
           findings.push({

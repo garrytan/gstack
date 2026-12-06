@@ -24,9 +24,9 @@ gstack-prose-bill [options] [repo-dir]
 | `--include-docs` | Also bill `docs/adr/**`, `docs/architecture/**`, and Markdown/text specs linked from root always-on instructions under the `reference-doc` tier. Off by default. |
 | `--json` | Emit machine-readable JSON (`schemaVersion: 1`). |
 | `--markdown` | Emit Markdown summary tables for PR comments or docs. |
-| `--budget <tokens>` | Exit `1` if `always-on` estimated tokens exceed `<tokens>`. |
-| `--budget-bytes <n>` | Exit `1` if `always-on` bytes exceed `<n>`. |
-| `--diff <base-ref>` | Compare the live working tree against a tracked git commit, branch, or tag (read-only; never modifies the working tree; warns when gitignored local files such as `CLAUDE.local.md` are billed). |
+| `--budget <tokens>` | Exit `1` if `always-on` estimated tokens exceed `<tokens>` or if the scan was truncated/unreadable. |
+| `--budget-bytes <n>` | Exit `1` if `always-on` bytes exceed `<n>` or if the scan was truncated/unreadable. |
+| `--diff <base-ref>` | Compare the live working tree against a tracked git commit, branch, or tag (offline via `GIT_NO_LAZY_FETCH=1`, read-only; warns when gitignored local files such as `CLAUDE.local.md` are billed). |
 | `-h, --help` | Show usage text and exit `0`. |
 
 ### Exit codes
@@ -42,8 +42,8 @@ are never conflated with always-on prompt overhead:
 
 | Tier | Matched files | Ablation safety |
 |---|---|---|
-| `always-on` | Root `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `CODEX.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `.claude/CLAUDE.md`, `.cursor/rules/*` with `alwaysApply: true`, and global `.github/instructions/*` (`applyTo: "**"`). | Gated by `--budget` and `--budget-bytes`. |
-| `scoped` | `.cursor/rules/*`, `.claude/rules/*`, `.github/instructions/*`, `.windsurf/rules/*`, `.clinerules/*`, and nested subdirectory `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `CODEX.md`. | Loaded only when matching paths or subdirectories are in scope. |
+| `always-on` | Root `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `CODEX.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `.claude/CLAUDE.md`, unconditional `.claude/rules/*` (no `paths:`/`globs:`), `.cursor/rules/*` with `alwaysApply: true`, and global `.github/instructions/*` (`applyTo: "**"`). | Gated by `--budget` and `--budget-bytes` (fails closed on truncated scans). |
+| `scoped` | `.cursor/rules/*` (without `alwaysApply: true`), path-scoped `.claude/rules/*` (with `paths:`/`globs:`), `.github/instructions/*`, `.windsurf/rules/*`, `.clinerules/*`, and nested subdirectory `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `CODEX.md`. | Loaded only when matching paths or subdirectories are in scope. |
 | `on-demand` | `SKILL.md`, `skills/**`, `.agents/skills/**`, `.claude/skills/**`, `.codex/skills/**`, `.cursor/skills/**`, `.claude/commands/**`, and `.claude/agents/**`. | Marked `exemptFromSingleTaskAblation: true` so single-task checks do not misclassify dormant skills as dead prose. |
 | `reference-doc` | Opt-in via `--include-docs`: `docs/adr/**`, `docs/adrs/**`, `docs/architecture/**`, plus repo-relative Markdown/text files linked or `@file`-included from root `always-on` files. | Separate from `always-on` budget. |
 
@@ -90,4 +90,4 @@ bun --no-env-file --config=/dev/null bin/gstack-prose-bill --include-docs --diff
 
 - Strictly read-only: never writes files inside the target repository.
 - Zero third-party npm dependencies: uses Node/Bun builtins and local repo helpers only, so copied runtime roots without `node_modules` run standalone.
-- Symlink and path-traversal containment: inspects path components, refuses symlinks or `../` links resolving outside the repository's real root, skips FIFOs/sockets/device nodes without blocking, and bounds walk depth, entry count, and read bytes.
+- Symlink and path-traversal containment: inspects path components, refuses symlinks or `../` links resolving outside the repository's real root, verifies opened file descriptors on Linux via `/proc/self/fd`, skips FIFOs/sockets/device nodes without blocking, and bounds walk depth, entry count, symlink expansion, and read bytes (failing `--budget` closed on any truncation).

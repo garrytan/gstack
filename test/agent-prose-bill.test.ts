@@ -81,14 +81,19 @@ describe("tier classification and billing metrics", () => {
     writeFile(
       repo,
       ".cursor/rules/always.mdc",
-      "---\nalwaysApply: true\ndescription: Global style\n---\nNever disable strict mode.\n",
+      "---\nalwaysApply: true # inline comment\ndescription: Global style\n---\nNever disable strict mode.\n",
     );
     writeFile(
       repo,
       ".cursor/rules/react.mdc",
       "---\nglobs: src/**/*.tsx\nalwaysApply: false\n---\nPrefer function components.\n",
     );
-    writeFile(repo, ".claude/rules/testing.md", "Keep tests deterministic.\n");
+    writeFile(
+      repo,
+      ".claude/rules/testing.md",
+      "---\npaths:\n  - \"test/**\"\n---\nKeep tests deterministic.\n",
+    );
+    writeFile(repo, ".claude/rules/global.md", "Always sanitize error logs.\n");
     writeFile(repo, "packages/api/AGENTS.md", "Validate every HTTP payload.\n");
     writeFile(repo, "skills/deploy/SKILL.md", "# Deploy skill\nRun smoke checks.\n");
     writeFile(repo, "skills/deploy/SKILL.md.tmpl", "# Template should not be double-billed\n");
@@ -97,6 +102,8 @@ describe("tier classification and billing metrics", () => {
     writeFile(repo, ".codex/skills/sync/SKILL.md", "# Sync skill\n");
     writeFile(repo, "node_modules/some-pkg/CLAUDE.md", "# Must be ignored\n");
     writeFile(repo, "test/fixtures/sample/AGENTS.md", "# Must be ignored\n");
+    writeFile(repo, "packages/app/test/fixtures/AGENTS.md", "# Nested fixture must be ignored\n");
+    writeFile(repo, "notes/copilot-instructions.md", "# Non-.github copilot file must be ignored\n");
 
     const report = buildProseBill({ repo });
     const byPath = new Map(report.files.map((f) => [f.path, f]));
@@ -107,6 +114,7 @@ describe("tier classification and billing metrics", () => {
     expect(byPath.get(".cursorrules")?.tier).toBe("always-on");
     expect(byPath.get(".github/copilot-instructions.md")?.tier).toBe("always-on");
     expect(byPath.get(".cursor/rules/always.mdc")?.tier).toBe("always-on");
+    expect(byPath.get(".claude/rules/global.md")?.tier).toBe("always-on");
     expect(byPath.get(".cursor/rules/react.mdc")?.tier).toBe("scoped");
     expect(byPath.get(".claude/rules/testing.md")?.tier).toBe("scoped");
     expect(byPath.get("packages/api/AGENTS.md")?.tier).toBe("scoped");
@@ -115,10 +123,12 @@ describe("tier classification and billing metrics", () => {
     expect(byPath.get(".claude/skills/release/SKILL.md")?.tier).toBe("on-demand");
     expect(byPath.get(".codex/skills/sync/SKILL.md")?.tier).toBe("on-demand");
 
-    // Templates, node_modules, and test/fixtures must be excluded
+    // Templates, node_modules, nested fixtures, and non-.github copilot files must be excluded
     expect(byPath.has("skills/deploy/SKILL.md.tmpl")).toBe(false);
     expect(byPath.has("node_modules/some-pkg/CLAUDE.md")).toBe(false);
     expect(byPath.has("test/fixtures/sample/AGENTS.md")).toBe(false);
+    expect(byPath.has("packages/app/test/fixtures/AGENTS.md")).toBe(false);
+    expect(byPath.has("notes/copilot-instructions.md")).toBe(false);
 
     // On-demand skills are explicitly marked exempt from single-task ablation
     expect(byPath.get("skills/deploy/SKILL.md")?.exemptFromSingleTaskAblation).toBe(true);
@@ -134,11 +144,11 @@ describe("tier classification and billing metrics", () => {
     expect(agents.reRead10).toBe(agents.tokens * 10);
     expect(agents.reRead25).toBe(agents.tokens * 25);
 
-    expect(report.tiers["always-on"].files).toBe(6);
+    expect(report.tiers["always-on"].files).toBe(7);
     expect(report.tiers.scoped.files).toBe(3);
     expect(report.tiers["on-demand"].files).toBe(4);
     expect(report.tiers["reference-doc"].files).toBe(0);
-    expect(report.totals.files).toBe(13);
+    expect(report.totals.files).toBe(14);
     expect(report.totals.tokens).toBe(
       report.tiers["always-on"].tokens + report.tiers.scoped.tokens + report.tiers["on-demand"].tokens,
     );
@@ -480,7 +490,7 @@ describe("budget ratchet and git --diff", () => {
       "agent-rules/global.mdc",
       "---\nalwaysApply: true\n---\n" + "Always enforce strict types across modules.\n".repeat(4),
     );
-    writeFile(repo, "agent-rules/scoped.mdc", "---\nglobs: src/**/*.ts\n---\nKeep handlers pure.\n");
+    writeFile(repo, "agent-rules/scoped.mdc", "---\npaths:\n  - \"src/**/*.ts\"\n---\nKeep handlers pure.\n");
     fs.mkdirSync(path.join(repo, ".claude"), { recursive: true });
     fs.symlinkSync("../agent-rules", path.join(repo, ".claude", "rules"));
     gitCmd(repo, ["add", "."]);
@@ -566,5 +576,77 @@ describe("CLI formats, usage errors, dogfood, and --no-install isolated smoke", 
     expect(parsed.tiers["always-on"].files).toBe(1);
     expect(parsed.tiers.scoped.files).toBe(1);
     expect(parsed.tiers["on-demand"].files).toBe(1);
+  });
+});
+
+describe("Step 11 security, truncation, and parity regressions", () => {
+  test("--budget fails closed on truncated walk and over-2MB always-on file, and visits root files first", () => {
+    const repo = makeTempDir("gstack-prose-trunc-");
+    for (let i = 0; i < 40; i++) writeFile(repo, `apps/file-${i}.txt`, "x\n");
+    writeFile(repo, "CLAUDE.md", "Root instructions always visited before subdirectories.\n");
+
+    const trunc = buildProseBill({ repo, budgetTokens: 10_000, maxWalkEntries: 10 });
+    expect(trunc.files.some((f) => f.path === "CLAUDE.md")).toBe(true);
+    expect(trunc.truncated).toBe(true);
+    expect(trunc.ok).toBe(false);
+    expect(trunc.budget?.passed).toBe(false);
+    expect(trunc.budget?.violations.some((v) => v.includes("scan incomplete"))).toBe(true);
+    expect(renderProseBillText(trunc)).toContain("Warnings (");
+    expect(renderProseBillMarkdown(trunc)).toContain("### Warnings (");
+
+    const hugeRepo = makeTempDir("gstack-prose-huge-");
+    writeFile(hugeRepo, "AGENTS.md", "a".repeat(2 * 1024 * 1024 + 64));
+    const huge = buildProseBill({ repo: hugeRepo, budgetBytes: 0 });
+    expect(huge.truncated).toBe(true);
+    expect(huge.ok).toBe(false);
+    expect(huge.budget?.passed).toBe(false);
+  });
+
+  test("symlink chain matches between live FS and git --diff", () => {
+    if (IS_WIN) return;
+    const repo = makeTempDir("gstack-prose-chain-");
+    initGitFixture(repo);
+    writeFile(repo, "docs/shared-agents.md", "# Shared\nKeep commits focused.\n");
+    fs.symlinkSync("docs/shared-agents.md", path.join(repo, "AGENTS.md"));
+    fs.symlinkSync("AGENTS.md", path.join(repo, "CLAUDE.md"));
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "symlink chain"]);
+
+    const report = buildProseBill({ repo, diffRef: "HEAD" });
+    expect(report.files.some((f) => f.path === "CLAUDE.md")).toBe(true);
+    expect(report.files.some((f) => f.path === "AGENTS.md")).toBe(true);
+    expect(report.diff!.totals.deltaBytes).toBe(0);
+    expect(report.diff!.files).toEqual([]);
+  });
+
+  test("nested Markdown links resolve relative to their document directory and flag bare missing files", () => {
+    const repo = makeTempDir("gstack-prose-nested-links-");
+    writeFile(repo, "docs/setup.md", "# Root setup\n");
+    writeFile(
+      repo,
+      "packages/api/AGENTS.md",
+      "# API\nSee [gone](gone.md) and [wrong](docs/setup.md) and [good](../../docs/setup.md).\n",
+    );
+
+    const report = buildProseBill({ repo });
+    const stale = report.findings.filter((f) => f.code === "STALE_REPO_PATH").map((f) => f.stalePath);
+    expect(stale).toEqual(["docs/setup.md", "gone.md"]);
+  });
+
+  test("--diff warns about gitignored CLAUDE.local.md even when a symlinked rules directory exists", () => {
+    if (IS_WIN) return;
+    const repo = makeTempDir("gstack-prose-gitignore-sym-");
+    initGitFixture(repo);
+    writeFile(repo, ".gitignore", "CLAUDE.local.md\n");
+    writeFile(repo, "AGENTS.md", "# Root\n");
+    writeFile(repo, "agent-rules/a.mdc", "---\nalwaysApply: true\n---\nRule.\n");
+    fs.mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    fs.symlinkSync("../agent-rules", path.join(repo, ".claude", "rules"));
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "initial"]);
+
+    writeFile(repo, "CLAUDE.local.md", "# Local notes\n");
+    const report = buildProseBill({ repo, diffRef: "HEAD" });
+    expect(report.warnings.some((w) => w.includes("CLAUDE.local.md") && w.includes("gitignored"))).toBe(true);
   });
 });

@@ -7,10 +7,12 @@
  *
  * Security & runtime invariants:
  * - Zero third-party npm dependencies (Node/Bun builtins + repo helpers only).
- * - Strictly read-only: never writes to the target repository.
+ * - Strictly read-only and offline: never writes to the target repository.
  * - Symlink and path-traversal containment: refuses to read any file or
- *   linked document resolving outside the target repository's real root.
+ *   linked document resolving outside the target repository's real root, and
+ *   verifies opened file descriptor containment on Linux (/proc/self/fd).
  * - Rejects special files (FIFOs, sockets, device nodes) before and after open.
+ * - Fail-closed CI budgets: truncated or unreadable scans fail --budget checks.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -42,6 +44,7 @@ import {
   makeEscapeFinding,
   markSymlinkDeduplication,
   MAX_FILE_BYTES,
+  MAX_SYMLINK_DIRS,
   summarizeTree,
   type ProseDiffFileRow,
   type ProseDiffSummary,
@@ -74,6 +77,8 @@ export interface ProseBillOptions {
   budgetTokens?: number;
   budgetBytes?: number;
   diffRef?: string;
+  /** Optional cap override for tests exercising truncated scans. */
+  maxWalkEntries?: number;
 }
 
 export interface BudgetCheckResult {
@@ -89,6 +94,7 @@ export interface ProseBillReport {
   schemaVersion: 1;
   repo: string;
   includeDocs: boolean;
+  truncated: boolean;
   tokenDivisor: number;
   tokenEstimateErrorPct: number;
   reReadTurns: readonly [number, number];
@@ -102,10 +108,10 @@ export interface ProseBillReport {
   ok: boolean;
 }
 
-const MAX_WALK_ENTRIES = 50_000;
+const DEFAULT_MAX_WALK_ENTRIES = 50_000;
 const MAX_DIR_DEPTH = 16;
 const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
-const MAX_SYMLINK_DIR_VISITS = 64;
+const HAS_PROC_SELF_FD = process.platform === "linux" && fs.existsSync("/proc/self/fd");
 
 const USAGE = `Usage: gstack-prose-bill [options] [repo-dir]
 
@@ -118,14 +124,14 @@ Options:
   --include-docs       Also bill docs/adr/**, docs/architecture/**, and root-linked specs as reference-doc
   --json               Output machine-readable JSON
   --markdown           Output Markdown summary tables
-  --budget <tokens>    Exit 1 if always-on estimated tokens exceed <tokens>
-  --budget-bytes <n>   Exit 1 if always-on bytes exceed <n>
-  --diff <base-ref>    Compare current tree against a git ref (commit, branch, tag)
+  --budget <tokens>    Exit 1 if always-on estimated tokens exceed <tokens> (or scan is truncated)
+  --budget-bytes <n>   Exit 1 if always-on bytes exceed <n> (or scan is truncated)
+  --diff <base-ref>    Compare live working tree against a tracked git ref (offline, read-only)
   -h, --help           Show this help text
 
 Exit codes:
   0  Report generated (and within budget if --budget / --budget-bytes was set)
-  1  Always-on prose exceeded budget, or git --diff ref could not be resolved
+  1  Always-on prose exceeded budget, scan truncated under budget, or --diff git ref failed
   2  Usage error (invalid flag, non-integer budget, or missing/non-directory repo path)`;
 
 /** True when candidate path is inside (or equal to) rootReal. */
@@ -172,6 +178,7 @@ type InspectResult =
   | { kind: "file"; realPath: string; symlinkTarget?: string }
   | { kind: "dir"; realPath: string; isSymlink: boolean }
   | { kind: "escaped"; target: string }
+  | { kind: "special"; fileType: string }
   | { kind: "skip" };
 
 function inspectPathWithinRoot(
@@ -203,7 +210,7 @@ function inspectPathWithinRoot(
     const special = specialFileKind(lst);
     if (special) {
       onWarning(`Skipped ${special} at ${curRel}.`);
-      return { kind: "skip" };
+      return { kind: "special", fileType: special };
     }
     if (lst.isSymbolicLink()) {
       sawSymlink = true;
@@ -234,7 +241,7 @@ function inspectPathWithinRoot(
       const targetSpecial = specialFileKind(targetStat);
       if (targetSpecial) {
         onWarning(`Skipped symlink to ${targetSpecial} at ${curRel}.`);
-        return { kind: "skip" };
+        return { kind: "special", fileType: targetSpecial };
       }
       cur = resolved;
       lastStat = targetStat;
@@ -258,6 +265,7 @@ function readSafeUtf8(
   relPosix: string,
   budget: { bytesRead: number },
   onWarning: (msg: string) => void,
+  onTruncated: (reason: string) => void,
 ): { text: string; bytes: number } | null {
   if (!isInsideRoot(rootReal, realPath)) return null;
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
@@ -266,12 +274,24 @@ function readSafeUtf8(
     fd = fs.openSync(realPath, flags);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return null;
+    if (HAS_PROC_SELF_FD) {
+      const fdReal = fs.realpathSync(`/proc/self/fd/${fd}`);
+      if (!isInsideRoot(rootReal, fdReal)) {
+        onWarning(`Blocked fd containment mismatch at ${relPosix}.`);
+        onTruncated(`fd containment mismatch at ${relPosix}`);
+        return null;
+      }
+    }
     if (st.size > MAX_FILE_BYTES) {
-      onWarning(`Skipped ${relPosix}: file exceeds ${MAX_FILE_BYTES} byte cap.`);
+      const msg = `Skipped ${relPosix}: file exceeds ${MAX_FILE_BYTES} byte cap.`;
+      onWarning(msg);
+      onTruncated(msg);
       return null;
     }
     if (budget.bytesRead + st.size > MAX_TOTAL_BYTES) {
-      onWarning(`Skipped ${relPosix}: scan reached ${MAX_TOTAL_BYTES} byte cap.`);
+      const msg = `Skipped ${relPosix}: scan reached ${MAX_TOTAL_BYTES} byte cap.`;
+      onWarning(msg);
+      onTruncated(msg);
       return null;
     }
     const buf = Buffer.allocUnsafe(st.size);
@@ -285,7 +305,9 @@ function readSafeUtf8(
     budget.bytesRead += slice.length;
     return { text: slice.toString("utf8"), bytes: slice.length };
   } catch (err) {
-    onWarning(`Could not read ${relPosix}: ${err instanceof Error ? err.message : String(err)}`);
+    const msg = `Could not read ${relPosix}: ${err instanceof Error ? err.message : String(err)}`;
+    onWarning(msg);
+    onTruncated(msg);
     return null;
   } finally {
     if (fd >= 0) {
@@ -309,6 +331,7 @@ function collectRootLinkedDocsFromFs(
   budget: { bytesRead: number },
   onEscape: (rel: string, target: string) => void,
   onWarning: (msg: string) => void,
+  onTruncated: (reason: string) => void,
 ): void {
   for (const rootDoc of docs.filter((d) => d.tier === "always-on")) {
     const baseDir = path.dirname(path.join(rootReal, ...rootDoc.path.split("/")));
@@ -322,7 +345,7 @@ function collectRootLinkedDocsFromFs(
       if (!relPosix || seenPaths.has(relPosix) || isIgnoredRelPath(relPosix)) continue;
       const inspected = inspectPathWithinRoot(rootReal, absLinked, relPosix, onEscape, onWarning);
       if (inspected.kind !== "file") continue;
-      const read = readSafeUtf8(inspected.realPath, rootReal, relPosix, budget, onWarning);
+      const read = readSafeUtf8(inspected.realPath, rootReal, relPosix, budget, onWarning, onTruncated);
       if (!read) continue;
       seenPaths.add(relPosix);
       docs.push({
@@ -340,16 +363,18 @@ function collectRootLinkedDocsFromFs(
   }
 }
 
-function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData {
+function collectDocsFromFs(rootReal: string, includeDocs: boolean, maxWalkEntries: number): TreeScanData {
   const docs: ScannedDoc[] = [];
   const escapeFindings: BloatFinding[] = [];
   const warnings: string[] = [];
+  const truncatedReasons: string[] = [];
   const seenPaths = new Set<string>();
   const seenEscapes = new Set<string>();
   const walkedFiles: string[] = [];
   const budget = { entries: 0, bytesRead: 0, symlinkDirs: 0 };
 
   const onWarning = (msg: string) => { warnings.push(msg); };
+  const onTruncated = (reason: string) => { truncatedReasons.push(reason); };
   const onEscape = (rel: string, target: string) => {
     if (seenEscapes.has(rel)) return;
     seenEscapes.add(rel);
@@ -362,9 +387,10 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
     const isAgent = isBillableAgentPath(relPosix);
     const refReason = includeDocs ? isReferenceDocPath(relPosix) : null;
     if (!isAgent && !refReason) return;
-    const read = readSafeUtf8(realPath, rootReal, relPosix, budget, onWarning);
+    const read = readSafeUtf8(realPath, rootReal, relPosix, budget, onWarning, onTruncated);
     if (!read) return;
     const classified = isAgent ? classifyAgentFile(relPosix, read.text) : null;
+    if (!classified && !refReason) return;
     seenPaths.add(relPosix);
     docs.push({
       path: relPosix,
@@ -383,13 +409,25 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
     if (depth > MAX_DIR_DEPTH) return;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      entries = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => {
+        // Visit files before directories so root always-on files are never starved by deep subtrees
+        const aDir = a.isDirectory() ? 1 : 0;
+        const bDir = b.isDirectory() ? 1 : 0;
+        return aDir - bDir || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+      });
     } catch {
+      const msg = `Skipped unreadable directory ${relPrefix || "."}.`;
+      onWarning(msg);
+      onTruncated(msg);
       return;
     }
     for (const entry of entries) {
-      if (++budget.entries > MAX_WALK_ENTRIES) {
-        if (budget.entries === MAX_WALK_ENTRIES + 1) warnings.push(`Walk reached ${MAX_WALK_ENTRIES} entry cap.`);
+      if (++budget.entries > maxWalkEntries) {
+        if (budget.entries === maxWalkEntries + 1) {
+          const msg = `Walk reached ${maxWalkEntries} entry cap.`;
+          onWarning(msg);
+          onTruncated(msg);
+        }
         return;
       }
       const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
@@ -401,7 +439,9 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
         try {
           realDir = fs.realpathSync(absPath);
         } catch {
-          onWarning(`Skipped unreadable directory ${relPosix}.`);
+          const msg = `Skipped unreadable directory ${relPosix}.`;
+          onWarning(msg);
+          onTruncated(msg);
           continue;
         }
         if (!ancestors.has(realDir)) {
@@ -416,9 +456,11 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
         if (inspected.kind === "dir") {
           const targetRel = toPosix(path.relative(rootReal, inspected.realPath));
           if (isIgnoredRelPath(targetRel) || ancestors.has(inspected.realPath)) continue;
-          if (++budget.symlinkDirs > MAX_SYMLINK_DIR_VISITS) {
-            if (budget.symlinkDirs === MAX_SYMLINK_DIR_VISITS + 1) {
-              warnings.push(`Walk reached ${MAX_SYMLINK_DIR_VISITS} symlinked-directory cap.`);
+          if (++budget.symlinkDirs > MAX_SYMLINK_DIRS) {
+            if (budget.symlinkDirs === MAX_SYMLINK_DIRS + 1) {
+              const msg = `Walk reached ${MAX_SYMLINK_DIRS} symlinked-directory cap.`;
+              onWarning(msg);
+              onTruncated(msg);
             }
             continue;
           }
@@ -441,33 +483,40 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean): TreeScanData
         continue;
       }
       if (isBillableAgentPath(relPosix) || (includeDocs && isReferenceDocPath(relPosix))) {
-        inspectPathWithinRoot(rootReal, absPath, relPosix, onEscape, onWarning);
+        const inspected = inspectPathWithinRoot(rootReal, absPath, relPosix, onEscape, onWarning);
+        if (inspected.kind === "special") onTruncated(`skipped ${inspected.fileType} at ${relPosix}`);
       }
     }
   };
 
   walk(rootReal, "", 0, new Set([rootReal]));
-  if (includeDocs) collectRootLinkedDocsFromFs(rootReal, docs, seenPaths, budget, onEscape, onWarning);
+  if (includeDocs) collectRootLinkedDocsFromFs(rootReal, docs, seenPaths, budget, onEscape, onWarning, onTruncated);
   const deduped = markSymlinkDeduplication(docs);
   const hasSuffix = (suffix: string) => walkedFiles.some((f) => f.endsWith(`/${suffix}`));
   const readRootText = (relPosix: string): string | null => {
     const abs = path.resolve(rootReal, ...relPosix.split("/"));
     const inspected = inspectPathWithinRoot(rootReal, abs, relPosix, () => {}, () => {});
     if (inspected.kind !== "file") return null;
-    const read = readSafeUtf8(inspected.realPath, rootReal, relPosix, { bytesRead: 0 }, () => {});
+    const read = readSafeUtf8(inspected.realPath, rootReal, relPosix, { bytesRead: 0 }, () => {}, () => {});
     return read ? read.text : null;
   };
   const bloat = runStaticBloatChecks(deduped, (rel) => pathExistsInsideRoot(rootReal, rel), readRootText, hasSuffix);
-  return { docs: deduped, findings: sortFindings([...escapeFindings, ...bloat]), warnings };
+  return { docs: deduped, findings: sortFindings([...escapeFindings, ...bloat]), warnings, truncatedReasons };
 }
 
 function evaluateBudget(
   alwaysOn: TierSummary,
+  truncatedReasons: string[],
   budgetTokens?: number,
   budgetBytes?: number,
 ): BudgetCheckResult | undefined {
   if (budgetTokens === undefined && budgetBytes === undefined) return undefined;
   const violations: string[] = [];
+  if (truncatedReasons.length > 0) {
+    violations.push(
+      `scan incomplete (always-on total may be understated): ${truncatedReasons.slice(0, 3).join("; ")}`,
+    );
+  }
   if (budgetTokens !== undefined && alwaysOn.tokens > budgetTokens) {
     violations.push(
       `always-on estimated tokens (${alwaysOn.tokens}) exceed budget (${budgetTokens}) by +${alwaysOn.tokens - budgetTokens}`,
@@ -492,9 +541,10 @@ function evaluateBudget(
 export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport {
   const rootReal = resolveTargetRoot(options.repo ?? process.cwd());
   const includeDocs = Boolean(options.includeDocs);
-  const scan = collectDocsFromFs(rootReal, includeDocs);
+  const maxWalkEntries = options.maxWalkEntries ?? DEFAULT_MAX_WALK_ENTRIES;
+  const scan = collectDocsFromFs(rootReal, includeDocs, maxWalkEntries);
   const summary = summarizeTree(scan.docs);
-  const budget = evaluateBudget(summary.tiers["always-on"], options.budgetTokens, options.budgetBytes);
+  const budget = evaluateBudget(summary.tiers["always-on"], scan.truncatedReasons, options.budgetTokens, options.budgetBytes);
 
   let diff: ProseDiffSummary | undefined;
   if (options.diffRef !== undefined) {
@@ -504,7 +554,8 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
     try {
       const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs);
       diff = computeProseDiff(options.diffRef, base.baseSha, base.data, summary, scan.findings.length);
-      for (const ignored of findGitignoredFiles(rootReal, summary.files.map((f) => f.path))) {
+      for (const w of base.data.warnings) scan.warnings.push(`[diff base] ${w}`);
+      for (const ignored of findGitignoredFiles(rootReal, summary.files)) {
         scan.warnings.push(
           `Billed head file '${ignored}' is gitignored and absent from tracked git ref '${options.diffRef}'.`,
         );
@@ -518,6 +569,7 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
     schemaVersion: 1,
     repo: rootReal,
     includeDocs,
+    truncated: scan.truncatedReasons.length > 0,
     tokenDivisor: TOKEN_DIVISOR,
     tokenEstimateErrorPct: TOKEN_ESTIMATE_ERROR_PCT,
     reReadTurns: RE_READ_TURNS,
@@ -586,6 +638,11 @@ export function renderProseBillText(report: ProseBillReport): string {
     lines.push("", "Static bloat findings: none");
   }
 
+  if (report.warnings.length > 0) {
+    lines.push("", `Warnings (${report.warnings.length}):`);
+    for (const w of report.warnings) lines.push(`  - ${w}`);
+  }
+
   if (report.diff) {
     lines.push("", `Diff vs ${report.diff.baseRef} (${report.diff.baseSha.slice(0, 8)}):`);
     for (const tier of ALL_TIERS) {
@@ -632,6 +689,10 @@ export function renderProseBillMarkdown(report: ProseBillReport): string {
     for (const f of report.findings) {
       lines.push(`- **\`${f.code}\`**: ${f.message} *Fix:* ${f.suggestion}`);
     }
+  }
+  if (report.warnings.length > 0) {
+    lines.push("", `### Warnings (${report.warnings.length})`, "");
+    for (const w of report.warnings) lines.push(`- ${w}`);
   }
   if (report.diff) {
     lines.push("", `### Diff vs \`${report.diff.baseRef}\` (\`${report.diff.baseSha.slice(0, 8)}\`)`, "");
