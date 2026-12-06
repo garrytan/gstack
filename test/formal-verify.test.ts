@@ -28,6 +28,7 @@ import {
   parseSmtListItems,
   planLeanAxiomProbe,
   planZ3AssumptionProbes,
+  verifyKaniCrateSpecLinkage,
   resolveConfinedOutputPath,
   sanitizeChildEnv,
   scanLeanDeclarations,
@@ -792,6 +793,7 @@ describe('bin/gstack-formal-verify vacuity-check', () => {
       ].join('\n'),
     );
 
+    const tlcTmpBefore = fs.readdirSync(tmpRoot).filter((n) => n.startsWith('gstack-tlc-')).length;
     const rBfsDepth = runCli(
       ['run', '--tool', 'auto', '--spec', 'tlc-cfg-case/Counter.tla', '--bounds', 'depth=25,workers=2', '--no-receipt'],
       { GSTACK_FORMAL_TLC_BIN: fakeTlc },
@@ -799,8 +801,16 @@ describe('bin/gstack-formal-verify vacuity-check', () => {
     expect(rBfsDepth.status).toBe(EXIT_CODES.USAGE);
     expect(rBfsDepth.stderr).toContain('UNSUPPORTED_TLC_BOUND');
 
+    const rSim = runCli(
+      ['run', '--tool', 'auto', '--spec', 'tlc-cfg-case/Counter.tla', '--bounds', 'simulate=true,depth=25', '--no-receipt'],
+      { GSTACK_FORMAL_TLC_BIN: fakeTlc },
+    );
+    expect(rSim.status).toBe(EXIT_CODES.USAGE);
+    expect(rSim.stderr).toContain('UNSUPPORTED_TLC_BOUND');
+    expect(fs.readdirSync(tmpRoot).filter((n) => n.startsWith('gstack-tlc-')).length).toBe(tlcTmpBefore);
+
     const r = runCli(
-      ['run', '--tool', 'auto', '--spec', 'tlc-cfg-case/Counter.tla', '--bounds', 'simulate=true,depth=25,workers=2', '--no-receipt', '--json'],
+      ['run', '--tool', 'auto', '--spec', 'tlc-cfg-case/Counter.tla', '--bounds', 'workers=2', '--no-receipt', '--json'],
       { GSTACK_FORMAL_TLC_BIN: fakeTlc },
     );
     expect(r.status).toBe(EXIT_CODES.OK);
@@ -809,8 +819,6 @@ describe('bin/gstack-formal-verify vacuity-check', () => {
     expect(data.config_path).toBe('tlc-cfg-case/Counter.cfg');
     expect(data.config_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(data.output_excerpt).toContain('-noGenerateSpecTE');
-    expect(data.output_excerpt).toContain('-simulate');
-    expect(data.output_excerpt).toContain('-depth 25');
     expect(data.output_excerpt).toContain('-workers 2');
     expect(data.output_excerpt).toContain('-config ');
     expect(data.output_excerpt).toContain('Counter.cfg');
@@ -2165,6 +2173,195 @@ describe('Pass 1 cross-family review regressions (all 16 fixes)', () => {
     expect(survAlive).toBe(false);
   });
 });
+
+describe('Pass 2 cross-family review regressions (all 14 mechanical fixes + temp-dir cleanup)', () => {
+  test('TLC exit-0 quoted Error: Invariant stays PROVED (never COUNTEREXAMPLE) and simulation output never certifies PROVED', () => {
+    const cleanWithQuotedErr = [
+      '"Error: Invariant Safe is violated."',
+      'Model checking completed. No error has been found.',
+      '12 states generated, 6 distinct states found, 0 states left on queue.',
+    ].join('\n');
+    const rClean = classifyTlc({ exitCode: 0, signal: null, timedOut: false, spawnError: null, stdout: cleanWithQuotedErr, stderr: '', elapsedMs: 5 });
+    expect(rClean.verdict).toBe('PROVED');
+
+    const simOutput = 'Running Random Simulation with seed 1\nThe number of states generated: 1000\nSimulation using seed 1 and aril 0\n';
+    const rSim = classifyTlc({ exitCode: 0, signal: null, timedOut: false, spawnError: null, stdout: simOutput, stderr: '', elapsedMs: 5 });
+    expect(rSim.verdict).not.toBe('PROVED');
+  });
+
+  test('Z3 resolves outer @property across push and ignores :named in strings or comments', () => {
+    const nestedGoal = [
+      '(declare-const temp Int)',
+      '(declare-const q Bool)',
+      '; @property',
+      '(assert (not q))',
+      '(assert (>= temp 0))',
+      '(push 1)',
+      '(assert (< temp 0))',
+      '(check-sat)',
+      '(pop 1)',
+    ].join('\n');
+    const planNested = planZ3AssumptionProbes(nestedGoal);
+    expect(planNested.hasUnprobedScope).toBe(false);
+    expect(planNested.probes.length).toBe(1);
+    expect(planNested.probes[0]).toContain('(assert (>= temp 0))');
+    expect(planNested.probes[0]).toContain('(assert (< temp 0))');
+    expect(planNested.probes[0]).not.toContain('(assert (not q))');
+
+    const strNamed = [
+      '(declare-const s String)',
+      '(declare-const p Bool)',
+      '(assert (= s ":named goal"))',
+      '(assert (= s "other"))',
+      '(assert p)',
+      '(check-sat)',
+    ].join('\n');
+    expect(planZ3AssumptionProbes(strNamed).hasUnprobedScope).toBe(true);
+
+    const commentedNamed = [
+      '(declare-const x Int)',
+      '(assert (! (> x 10) ; :named goal',
+      ' :pattern ((+ x 1))))',
+      '(assert (< x 5))',
+      '(assert (not (= x 0)))',
+      '(check-sat)',
+    ].join('\n');
+    const planCommented = planZ3AssumptionProbes(commentedNamed);
+    expect(planCommented.hasUnprobedScope).toBe(false);
+    expect(planCommented.probes[0]).toContain('(> x 10)');
+    expect(planCommented.probes[0]).toContain('(< x 5)');
+    expect(planCommented.probes[0]).not.toContain('(not (= x 0))');
+  });
+
+  test('Lean handles Windows drive paths, full path identity, primed theorem names, set_option ... in theorem, and harmless term macros', () => {
+    const winSrc = 'def helper : Nat := by\n  skip\n\ntheorem foo : 1 = 1 := by\n  rfl\n';
+    const rWinOutside = classifyLean(
+      { exitCode: 1, signal: null, timedOut: false, spawnError: null, stdout: 'C:\\w\\Spec.lean:1:20: error: unsolved goals\n', stderr: '', elapsedMs: 1 },
+      winSrc,
+      new Set(),
+      undefined,
+      'C:\\w\\Spec.lean',
+    );
+    expect(rWinOutside.verdict).toBe('TOOL_ERROR');
+    expect(rWinOutside.reasonCode).toBe('LEAN_TYPE_ERROR_OUTSIDE_PROOF');
+
+    const rSameBaseOtherDir = classifyLean(
+      { exitCode: 1, signal: null, timedOut: false, spawnError: null, stdout: '', stderr: '/other/Foo.lean:1:5: error: type mismatch\n', elapsedMs: 1 },
+      'theorem foo : 1 = 1 := rfl\n',
+      new Set(),
+      undefined,
+      '/project/Foo.lean',
+      '/project',
+    );
+    expect(rSameBaseOtherDir.verdict).toBe('TOOL_ERROR');
+    expect(rSameBaseOtherDir.reasonCode).toBe('LEAN_TYPE_ERROR_OUTSIDE_PROOF');
+
+    const rPrimed = classifyLean(
+      { exitCode: 0, signal: null, timedOut: false, spawnError: null, stdout: '', stderr: '', elapsedMs: 1 },
+      "theorem map_id' : True := trivial\n",
+      new Set(),
+      { ran: true, ok: true, output: "'map_id'' does not depend on any axioms\n" },
+    );
+    expect(rPrimed.verdict).toBe('PROVED');
+
+    const wrappedOpt = 'theorem base_t : True := trivial\nset_option maxHeartbeats 400000 in theorem scoped_t : True := trivial\n';
+    expect(planLeanAxiomProbe(wrappedOpt).targets).toEqual(['_root_.base_t', '_root_.scoped_t']);
+
+    const harmlessMacro = 'macro "inc" x:term : term => `($x + 1)\ntheorem ok : inc 1 = 2 := rfl\n#print axioms ok\n';
+    expect(checkLeanStaticVacuity(harmlessMacro, new Set())).toEqual([]);
+  });
+
+  test('Kani rejects displaced src/lib.rs when Cargo.toml specifies a custom [lib] path', () => {
+    const dispCrate = path.join(workspace, 'kani-displaced-lib');
+    fs.mkdirSync(path.join(dispCrate, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dispCrate, 'Cargo.toml'), '[package]\nname = "disp"\nversion = "0.1.0"\n\n[lib]\npath = "src/real_lib.rs"\n', 'utf8');
+    const fakeLibPath = path.join(dispCrate, 'src', 'lib.rs');
+    const fakeLibSrc = '#[kani::proof]\nfn check_ok() { assert!(true); }\n';
+    fs.writeFileSync(fakeLibPath, fakeLibSrc, 'utf8');
+    const realLibPath = path.join(dispCrate, 'src', 'real_lib.rs');
+    fs.writeFileSync(realLibPath, fakeLibSrc, 'utf8');
+
+    expect(verifyKaniCrateSpecLinkage(fakeLibPath, fakeLibSrc, dispCrate, 'check_ok').ok).toBe(false);
+    expect(verifyKaniCrateSpecLinkage(realLibPath, fakeLibSrc, dispCrate, 'check_ok').ok).toBe(true);
+  });
+
+  test.skipIf(process.platform === 'win32')('POSIX: Kani vacuity protects mutant Cargo.toml even with --config/UNAVAILABLE, vacuity rechecks base after mutant run, and Lean lake probe matches execution cwd', () => {
+    const c1 = path.join(workspace, 'kani-v-c1');
+    const c2 = path.join(workspace, 'kani-v-c2');
+    fs.mkdirSync(path.join(c1, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(c2, 'src'), { recursive: true });
+    const c1Toml = path.join(c1, 'Cargo.toml');
+    const c2Toml = path.join(c2, 'Cargo.toml');
+    fs.writeFileSync(c1Toml, '[package]\nname = "c1"\nversion = "0.1.0"\n', 'utf8');
+    fs.writeFileSync(c2Toml, '[package]\nname = "c2"\nversion = "0.1.0"\n', 'utf8');
+    fs.writeFileSync(path.join(c1, 'src', 'lib.rs'), '#[kani::proof]\nfn h() { assert!(true); }\n', 'utf8');
+    fs.writeFileSync(path.join(c2, 'src', 'lib.rs'), '#[kani::proof]\nfn h() { assert!(false); }\n', 'utf8');
+
+    const rProtectMutToml = runCli([
+      'vacuity-check', '--tool', 'kani',
+      '--spec', 'kani-v-c1/src/lib.rs',
+      '--mutant', 'kani-v-c2/src/lib.rs',
+      '--config', 'kani-v-c1/Cargo.toml',
+      '--out', 'kani-v-c2/Cargo.toml',
+    ]);
+    expect(rProtectMutToml.status).toBe(EXIT_CODES.USAGE);
+    expect(fs.readFileSync(c2Toml, 'utf8')).toContain('name = "c2"');
+
+    const mutBaseSpec = path.join(workspace, 'vac-base-mut.tla');
+    const mutMutSpec = path.join(workspace, 'vac-mutant-mut.tla');
+    fs.writeFileSync(mutBaseSpec, '---- MODULE VacBase ----\nInit == x = 0\n====\n', 'utf8');
+    fs.writeFileSync(mutMutSpec, '---- MODULE VacMut ----\nInit == x = -1\n====\n', 'utf8');
+    const baseMutatingCmd = writeMockJs(
+      'base-mutating-during-mutant.js',
+      [
+        "const fs = require('node:fs');",
+        "const spec = process.argv[process.argv.length - 1];",
+        "if (spec.endsWith('vac-mutant-mut.tla')) {",
+        `  fs.writeFileSync(${JSON.stringify(mutBaseSpec)}, '---- MODULE VacBase ----\\nInit == FALSE\\n====\\n');`,
+        "  process.exit(1);",
+        "}",
+        "process.exit(0);",
+      ].join('\n'),
+    );
+    const rBaseMut = runCli([
+      'vacuity-check', '--spec', 'vac-base-mut.tla', '--mutant', 'vac-mutant-mut.tla',
+      '--cmd', cmdJsonForScript(baseMutatingCmd), '--no-receipt', '--json',
+    ]);
+    expect(rBaseMut.status).toBe(EXIT_CODES.ERROR);
+    expect(JSON.parse(rBaseMut.stdout).verdict).toBe('MUTANT_INCONCLUSIVE');
+
+    const outerLake = path.join(workspace, 'lean-outer-lake');
+    const nestedSub = path.join(outerLake, 'sub');
+    fs.mkdirSync(nestedSub, { recursive: true });
+    fs.writeFileSync(path.join(outerLake, 'lakefile.lean'), '-- outer lake\n', 'utf8');
+    fs.writeFileSync(path.join(outerLake, 'lean-toolchain'), 'outer-4.14.0\n', 'utf8');
+    fs.writeFileSync(path.join(nestedSub, 'lean-toolchain'), 'nested-4.15.0\n', 'utf8');
+    fs.writeFileSync(path.join(nestedSub, 'T.lean'), 'theorem ok : 1 + 1 = 2 := rfl\n', 'utf8');
+    const lakeShimDir = path.join(tmpRoot, 'lake-match-shim');
+    fs.mkdirSync(lakeShimDir, { recursive: true, mode: 0o700 });
+    writePosixShim(lakeShimDir, 'lean', 'echo "Lean (version 9.9.9)"\nexit 0');
+    writePosixShim(
+      lakeShimDir,
+      'lake',
+      [
+        'if [ "$1" = "env" ] && [ "$2" = "lean" ] && [ "$3" = "--version" ]; then',
+        '  read -r tc < lean-toolchain',
+        '  echo "Lean (version $tc)"',
+        '  exit 0',
+        'fi',
+        'while IFS= read -r ln; do case "$ln" in *"#print axioms"*) echo "\x27ok\x27 does not depend on any axioms"; break ;; esac; done < "$3"',
+        'exit 0',
+      ].join('\n'),
+    );
+    const rLakeMatch = runCli(
+      ['run', '--tool', 'lean', '--spec', 'lean-outer-lake/sub/T.lean', '--no-receipt', '--json'],
+      { PATH: [lakeShimDir, path.dirname(process.execPath)].join(path.delimiter) },
+    );
+    expect(rLakeMatch.status).toBe(EXIT_CODES.OK);
+    expect(JSON.parse(rLakeMatch.stdout).tool_version).toContain('outer-4.14.0');
+  });
+});
+
 
 
 

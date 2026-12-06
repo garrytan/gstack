@@ -100,27 +100,14 @@ export function stripSmtCommentsAndStrings(src: string): string {
       continue;
     }
     if (ch === ';') {
-      while (i < src.length && src[i] !== '\n') {
-        out[i] = ' ';
-        i += 1;
-      }
+      while (i < src.length && src[i] !== '\n') { out[i] = ' '; i += 1; }
       continue;
     }
     if (ch === '"') {
-      out[i] = ' ';
-      i += 1;
+      out[i] = ' '; i += 1;
       while (i < src.length) {
-        if (src[i] === '"' && src[i + 1] === '"') {
-          out[i] = ' ';
-          out[i + 1] = ' ';
-          i += 2;
-          continue;
-        }
-        if (src[i] === '"') {
-          out[i] = ' ';
-          i += 1;
-          break;
-        }
+        if (src[i] === '"' && src[i + 1] === '"') { out[i] = ' '; out[i + 1] = ' '; i += 2; continue; }
+        if (src[i] === '"') { out[i] = ' '; i += 1; break; }
         if (src[i] !== '\n') out[i] = ' ';
         i += 1;
       }
@@ -157,14 +144,7 @@ function parseTopLevelSexprs(src: string, stripped: string): TopLevelSexpr[] {
           const end = i + 1;
           const inner = stripped.slice(start + 1, end - 1).trim();
           const m = inner.match(/^(\|[^|]*\||[^\s():]+)(?:\s*([\s\S]*))?$/);
-          sexprs.push({
-            head: m ? m[1]! : '',
-            body: m && m[2] ? m[2].trim() : '',
-            prevEnd: sexprs.length > 0 ? sexprs[sexprs.length - 1]!.end : 0,
-            start,
-            end,
-            raw: src.slice(start, end),
-          });
+          sexprs.push({ head: m ? m[1]! : '', body: m && m[2] ? m[2].trim() : '', prevEnd: sexprs.length > 0 ? sexprs[sexprs.length - 1]!.end : 0, start, end, raw: src.slice(start, end) });
           i = end;
           break;
         }
@@ -192,11 +172,13 @@ export interface LeanScanResult {
 }
 
 const LEAN_MODIFIERS = new Set(['private', 'protected', 'noncomputable', 'unsafe', 'local', 'scoped', 'partial', 'nonrec']);
+const LEAN_SCOPED_PREFIX_DECLS = new Set(['set_option', 'open', 'attribute', 'universe', 'universes', 'variable', 'variables']);
+const LEAN_SYNTAX_DECLS = new Set(['macro', 'macro_rules', 'syntax', 'elab', 'elab_rules']);
 const LEAN_OTHER_DECLS = new Set([
   'def', 'abbrev', 'structure', 'inductive', 'class', 'instance', 'opaque', 'constant',
-  'macro', 'macro_rules', 'syntax', 'elab', 'elab_rules', 'notation', 'infix', 'infixl', 'infixr',
-  'prefix', 'postfix', 'import', 'open', 'variable', 'variables', 'universe', 'universes',
-  'set_option', 'attribute', 'export', 'deriving', 'initialize', 'builtin_initialize', 'declare_syntax_cat',
+  ...LEAN_SYNTAX_DECLS, 'notation', 'infix', 'infixl', 'infixr',
+  'prefix', 'postfix', 'import', ...LEAN_SCOPED_PREFIX_DECLS,
+  'export', 'deriving', 'initialize', 'builtin_initialize', 'declare_syntax_cat',
 ]);
 
 function readLeanIdent(src: string, pos: number, sameLineOnly = false): { ident: string; next: number } | null {
@@ -244,7 +226,7 @@ export function scanLeanDeclarations(src: string): LeanScanResult {
     const ns = scopes.filter((s) => s.kind === 'namespace' && s.name).map((s) => s.name!);
     return ns.length > 0 ? `${ns.join('.')}.${name}` : name;
   };
-  let i = 0, line = 1, parenDepth = 0, atLineStart = true, pendingHeader = false, sawPrivate = false;
+  let i = 0, line = 1, parenDepth = 0, atLineStart = true, pendingHeader = false, sawPrivate = false, inScopedPrefix = false;
 
   while (i < stripped.length) {
     const ch = stripped[i]!;
@@ -253,7 +235,7 @@ export function scanLeanDeclarations(src: string): LeanScanResult {
     if (parenDepth === 0 && (atLineStart || pendingHeader)) {
       if (ch === '#') {
         rawDecls.push({ kind: 'other', name: null, qualifiedName: null, isPrivate: false, startLine: line });
-        atLineStart = false; pendingHeader = false; sawPrivate = false; i += 1; continue;
+        atLineStart = false; pendingHeader = false; sawPrivate = false; inScopedPrefix = false; i += 1; continue;
       }
       if (ch === '@' && stripped[i + 1] === '[') {
         const end = skipBalancedBrackets(stripped, i + 1);
@@ -267,7 +249,7 @@ export function scanLeanDeclarations(src: string): LeanScanResult {
           if (w === 'private') sawPrivate = true;
           i = tok.next; atLineStart = false; pendingHeader = true; continue;
         }
-        const reset = () => { atLineStart = false; pendingHeader = false; sawPrivate = false; };
+        const reset = (scoped = false) => { atLineStart = false; pendingHeader = false; sawPrivate = false; inScopedPrefix = scoped; };
         if (w === 'mutual') {
           scopes.push({ kind: 'section', name: null });
           rawDecls.push({ kind: 'other', name: null, qualifiedName: null, isPrivate: false, startLine: line });
@@ -298,11 +280,23 @@ export function scanLeanDeclarations(src: string): LeanScanResult {
         }
         if (w === 'example' || LEAN_OTHER_DECLS.has(w)) {
           rawDecls.push({ kind: w === 'example' ? 'proof' : 'other', name: null, qualifiedName: null, isPrivate: sawPrivate, startLine: line });
-          i = tok.next; reset(); continue;
+          i = tok.next; reset(LEAN_SCOPED_PREFIX_DECLS.has(w)); continue;
         }
       }
       pendingHeader = false;
       sawPrivate = false;
+    }
+
+    if (parenDepth === 0 && inScopedPrefix && ch === 'i' && stripped[i + 1] === 'n') {
+      const prev = i > 0 ? stripped[i - 1]! : ' ';
+      const next = i + 2 < stripped.length ? stripped[i + 2]! : ' ';
+      if (/[\s)\]}]/.test(prev) && /[\s\n]/.test(next)) {
+        inScopedPrefix = false;
+        pendingHeader = true;
+        atLineStart = false;
+        i += 2;
+        continue;
+      }
     }
 
     if (ch === '(' || ch === '[' || ch === '{') parenDepth += 1;
@@ -359,12 +353,8 @@ export function checkLeanStaticVacuity(src: string, allowedAxioms: ReadonlySet<s
     const line = lineNumberAtOffset(lineStarts, m.index ?? 0);
     violations.push({ code: 'LEAN_AXIOM_PROBE_FAILED', line, message: `Lean spec uses forbidden directive '${m[1]}' at line ${line} that can bypass proof or axiom checks` });
   }
-  const commentStripped = stripLeanCommentsOnly(src);
-  if (/\b(?:syntax|macro|macro_rules|elab|elab_rules)\b/.test(stripped) && /(?:#print|printAxioms|PrintAxioms)/.test(commentStripped)) {
-    const m = commentStripped.match(/(?:#print|printAxioms|PrintAxioms)/);
-    const line = lineNumberAtOffset(lineStarts, m?.index ?? 0);
-    violations.push({ code: 'LEAN_AXIOM_PROBE_FAILED', line, message: `Lean spec defines custom syntax/macro/elab referencing #print axioms at line ${line}` });
-  }
+  const commentLines = stripLeanCommentsOnly(src).split('\n');
+  const strippedLines = stripped.split('\n');
 
   for (const m of stripped.matchAll(/\b(native_decide|Lean\.ofReduceBool|ofReduceBool|Lean\.trustCompiler|trustCompiler)\b/g)) {
     const token = m[1]!;
@@ -381,6 +371,19 @@ export function checkLeanStaticVacuity(src: string, allowedAxioms: ReadonlySet<s
   }
 
   const scan = scanLeanDeclarations(src);
+  for (const span of scan.allSpans) {
+    const spanStripped = strippedLines.slice(span.startLine - 1, span.endLine).join('\n');
+    if (/^(?:\s*(?:@\[[^\]]*\]|private|protected|local|scoped|noncomputable|unsafe|partial|nonrec)\b)*\s*(?:syntax|macro|macro_rules|elab|elab_rules)\b/.test(spanStripped)) {
+      const spanWithStrings = commentLines.slice(span.startLine - 1, span.endLine).join('\n');
+      if (/(?:#print|printAxioms|PrintAxioms|Parser\.Command\.print)/.test(spanWithStrings)) {
+        violations.push({
+          code: 'LEAN_AXIOM_PROBE_FAILED',
+          line: span.startLine,
+          message: `Lean spec defines custom syntax/macro/elab referencing #print axioms at line ${span.startLine}`,
+        });
+      }
+    }
+  }
   for (const ax of scan.axioms) {
     if (!allowedAxioms.has(ax.name) && !allowedAxioms.has(ax.qualifiedName)) {
       violations.push({
@@ -415,38 +418,15 @@ function unwrapSmtAnnotation(text: string): string {
   let cur = normalizeSexprText(text);
   for (let guard = 0; guard < 16; guard += 1) {
     if (!/^\(!(?=\s|\()/.test(cur)) break;
-    const rest = cur.slice(2).trim();
-    if (rest.startsWith('(')) {
-      let depth = 0;
-      let end = -1;
-      for (let i = 0; i < rest.length; i += 1) {
-        if (rest[i] === '|') {
-          i = skipSmtQuotedSymbol(rest, i) - 1;
-          continue;
-        }
-        if (rest[i] === '(') depth += 1;
-        else if (rest[i] === ')') {
-          depth -= 1;
-          if (depth === 0) {
-            end = i + 1;
-            break;
-          }
-        }
-      }
-      if (end <= 0) break;
-      cur = normalizeSexprText(rest.slice(0, end));
-    } else if (rest.startsWith('|')) {
-      cur = rest.slice(0, skipSmtQuotedSymbol(rest, 0));
-    } else {
-      const m = rest.match(/^([^\s()]+)/);
-      if (!m) break;
-      cur = m[1]!;
-    }
+    const inner = cur.slice(2, cur.endsWith(')') ? -1 : cur.length).trim();
+    const items = parseSmtListItems(`(${inner})`, false);
+    if (items.length === 0) break;
+    cur = normalizeSexprText(items[0]!);
   }
   return cur;
 }
 
-export function parseSmtListItems(body: string): string[] {
+export function parseSmtListItems(body: string, unwrap = true): string[] {
   const trimmed = body.trim();
   if (!trimmed.startsWith('(') || !trimmed.endsWith(')')) return [];
   const inner = trimmed.slice(1, -1);
@@ -460,21 +440,13 @@ export function parseSmtListItems(body: string): string[] {
       const start = i;
       let depth = 0;
       while (i < inner.length) {
-        if (inner[i] === '|') {
-          i = skipSmtQuotedSymbol(inner, i);
-          continue;
-        }
+        if (inner[i] === '|') { i = skipSmtQuotedSymbol(inner, i); continue; }
         if (inner[i] === '(') depth += 1;
-        else if (inner[i] === ')') {
-          depth -= 1;
-          if (depth === 0) {
-            i += 1;
-            break;
-          }
-        }
+        else if (inner[i] === ')') { depth -= 1; if (depth === 0) { i += 1; break; } }
         i += 1;
       }
-      items.push(unwrapSmtAnnotation(inner.slice(start, i)));
+      const slice = inner.slice(start, i);
+      items.push(unwrap ? unwrapSmtAnnotation(slice) : slice);
     } else if (inner[i] === '|') {
       const start = i;
       i = skipSmtQuotedSymbol(inner, i);
@@ -550,19 +522,40 @@ export function checkZ3StaticVacuity(src: string): VacuityViolation[] {
   return violations;
 }
 
-function findGoalAssert(forms: TopLevelSexpr[], src: string): { index: number; ambiguous: boolean } {
-  const assertIndices: number[] = [];
+/** Extract :named symbols from top-level SMT-LIB2 (! term :named <sym> ...) annotations on comment/string-stripped body. */
+function extractSmtNamedGoalAnnotation(strippedBody: string): boolean {
+  let cur = normalizeSexprText(strippedBody);
+  for (let guard = 0; guard < 16; guard += 1) {
+    if (!/^\(!(?=\s|\()/.test(cur)) break;
+    const inner = cur.slice(2, cur.endsWith(')') ? -1 : cur.length).trim();
+    const items = parseSmtListItems(`(${inner})`, false);
+    if (items.length < 2) break;
+    for (let k = 1; k + 1 < items.length; k += 1) {
+      if (items[k] === ':named' && !items[k + 1]!.startsWith(':') && /(?:prop|inv|goal)/i.test(items[k + 1]!)) return true;
+    }
+    cur = normalizeSexprText(items[0]!);
+  }
+  return false;
+}
+
+function findExplicitGoalAsserts(forms: TopLevelSexpr[], src: string): number[] {
   const marked: number[] = [];
   for (let i = 0; i < forms.length; i += 1) {
     const form = forms[i]!;
     if (form.head !== 'assert') continue;
-    assertIndices.push(i);
     const gap = src.slice(form.prevEnd, form.start);
-    if (/;\s*@(?:property|invariant|goal)\b/i.test(gap) || /:named\s+[^\s)]*(?:prop|inv|goal)/i.test(form.raw)) {
+    if (/;\s*@(?:property|invariant|goal)\b/i.test(gap) || extractSmtNamedGoalAnnotation(form.body)) {
       marked.push(i);
     }
   }
+  return marked;
+}
+
+function findGoalAssert(forms: TopLevelSexpr[], src: string): { index: number; ambiguous: boolean } {
+  const assertIndices: number[] = [];
+  for (let i = 0; i < forms.length; i += 1) if (forms[i]!.head === 'assert') assertIndices.push(i);
   if (assertIndices.length === 0) return { index: -1, ambiguous: false };
+  const marked = findExplicitGoalAsserts(forms, src);
   if (marked.length === 1) return { index: marked[0]!, ambiguous: false };
   if (marked.length > 1) return { index: -1, ambiguous: true };
   const lastIdx = assertIndices[assertIndices.length - 1]!;
@@ -635,34 +628,41 @@ export function planZ3AssumptionProbes(src: string): Z3AssumptionProbePlan {
       const isAssuming = s.head === 'check-sat-assuming';
       const assumingLits = isAssuming ? parseSmtListItems(s.body) : [];
       const probeCmd = isAssuming && assumingLits.length > 0 ? s.raw : '(check-sat)';
-      const outerForms = frames.slice(0, -1).flat();
-      const innerForms = frames[frames.length - 1]!;
-      const outerHasAssert = outerForms.some((f) => f.head === 'assert');
-      const innerAsserts = innerForms.filter((f) => f.head === 'assert');
-      if (frames.length > 1 && outerHasAssert && innerAsserts.length > 0) {
-        if (innerAsserts.length >= 2) {
-          const innerGoal = findGoalAssert(innerForms, src);
-          if (innerGoal.index >= 0) emitProbe([...outerForms, ...innerForms.filter((_, idx) => idx !== innerGoal.index)], probeCmd);
-          else hasUnprobedScope = true;
-        } else {
-          emitProbe([...outerForms, ...innerForms.filter((f) => f.head !== 'assert')], probeCmd);
-        }
+      const active = frames.flat();
+      const explicitMarked = findExplicitGoalAsserts(active, src);
+      if (explicitMarked.length > 1) {
+        hasUnprobedScope = true;
+      } else if (explicitMarked.length === 1) {
+        emitProbe(active.filter((_, idx) => idx !== explicitMarked[0]!), probeCmd, isAssuming && assumingLits.length > 0);
       } else {
-        const active = frames.flat();
-        const assertCount = active.filter((f) => f.head === 'assert').length;
-        if (assertCount >= 2) {
-          const goal = findGoalAssert(active, src);
-          if (goal.index >= 0) emitProbe(active.filter((_, idx) => idx !== goal.index), probeCmd);
-          else if (!goal.ambiguous && isAssuming && assumingLits.length === 1) emitProbe(active, '(check-sat)');
-          else hasUnprobedScope = true;
-        } else if (isAssuming && assertCount === 1) {
-          const goal = findGoalAssert(active, src);
-          if (assumingLits.length === 1) {
-            if (goal.index >= 0) emitProbe(active.filter((_, idx) => idx !== goal.index), probeCmd, true);
-            else emitProbe(active, '(check-sat)');
-          } else if (assumingLits.length >= 2) {
-            if (goal.index >= 0) emitProbe(active.filter((_, idx) => idx !== goal.index), probeCmd, true);
+        const outerForms = frames.slice(0, -1).flat();
+        const innerForms = frames[frames.length - 1]!;
+        const outerHasAssert = outerForms.some((f) => f.head === 'assert');
+        const innerAsserts = innerForms.filter((f) => f.head === 'assert');
+        if (frames.length > 1 && outerHasAssert && innerAsserts.length > 0) {
+          if (innerAsserts.length >= 2) {
+            const innerGoal = findGoalAssert(innerForms, src);
+            if (innerGoal.index >= 0) emitProbe([...outerForms, ...innerForms.filter((_, idx) => idx !== innerGoal.index)], probeCmd);
             else hasUnprobedScope = true;
+          } else {
+            emitProbe([...outerForms, ...innerForms.filter((f) => f.head !== 'assert')], probeCmd);
+          }
+        } else {
+          const assertCount = active.filter((f) => f.head === 'assert').length;
+          if (assertCount >= 2) {
+            const goal = findGoalAssert(active, src);
+            if (goal.index >= 0) emitProbe(active.filter((_, idx) => idx !== goal.index), probeCmd);
+            else if (!goal.ambiguous && isAssuming && assumingLits.length === 1) emitProbe(active, '(check-sat)');
+            else hasUnprobedScope = true;
+          } else if (isAssuming && assertCount === 1) {
+            const goal = findGoalAssert(active, src);
+            if (assumingLits.length === 1) {
+              if (goal.index >= 0) emitProbe(active.filter((_, idx) => idx !== goal.index), probeCmd, true);
+              else emitProbe(active, '(check-sat)');
+            } else if (assumingLits.length >= 2) {
+              if (goal.index >= 0) emitProbe(active.filter((_, idx) => idx !== goal.index), probeCmd, true);
+              else hasUnprobedScope = true;
+            }
           }
         }
       }
@@ -707,48 +707,50 @@ function fileDeclaresRustMod(filePath: string, modName: string): boolean {
   }
 }
 
-function isRustSourceLinkedInCrate(crateDir: string, relPosix: string): boolean {
-  if (
-    relPosix === 'src/lib.rs' ||
-    relPosix === 'src/main.rs' ||
-    /^src\/bin\/[^/]+\.rs$/.test(relPosix) ||
-    /^src\/bin\/[^/]+\/main\.rs$/.test(relPosix) ||
-    /^tests\/[^/]+\.rs$/.test(relPosix) ||
-    /^tests\/[^/]+\/main\.rs$/.test(relPosix)
-  ) {
-    return true;
-  }
+function parseCargoTargets(crateDir: string): { libPath: string | null; explicitTargets: Set<string>; autobins: boolean; autotests: boolean } {
+  const explicitTargets = new Set<string>();
+  let libPath: string | null = null, autobins = true, autotests = true, section = '';
   const cargoTomlPath = path.join(crateDir, 'Cargo.toml');
-  if (fs.existsSync(cargoTomlPath)) {
-    const toml = fs.readFileSync(cargoTomlPath, 'utf8');
-    const escaped = relPosix.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
-    if (new RegExp(`path\\s*=\\s*["'](?:\\./)?${escaped}["']`).test(toml)) return true;
+  if (!fs.existsSync(cargoTomlPath)) return { libPath, explicitTargets, autobins, autotests };
+  for (const rawLine of fs.readFileSync(cargoTomlPath, 'utf8').split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const sec = line.match(/^\[\[?([^\]]+)\]?\]$/);
+    if (sec) { section = sec[1]!.trim(); continue; }
+    if (section === 'package') {
+      if (/^autobins\s*=\s*false\b/.test(line)) autobins = false;
+      if (/^autotests\s*=\s*false\b/.test(line)) autotests = false;
+    } else if (section === 'lib' || section === 'bin' || section === 'test' || section === 'example' || section === 'bench') {
+      const pm = line.match(/^path\s*=\s*["']([^"']+)["']/);
+      if (pm) {
+        const norm = pm[1]!.replace(/\\/g, '/').replace(/^\.\//, '');
+        explicitTargets.add(norm);
+        if (section === 'lib') libPath = norm;
+      }
+    }
   }
+  return { libPath, explicitTargets, autobins, autotests };
+}
+
+function isRustSourceLinkedInCrate(crateDir: string, relPosix: string): boolean {
+  const { libPath, explicitTargets, autobins, autotests } = parseCargoTargets(crateDir);
+  if (explicitTargets.has(relPosix)) return true;
+  if (relPosix === 'src/lib.rs' && libPath === null) return true;
+  if (autobins && (relPosix === 'src/main.rs' || /^src\/bin\/[^/]+\.rs$/.test(relPosix) || /^src\/bin\/[^/]+\/main\.rs$/.test(relPosix))) return true;
+  if (autotests && (/^tests\/[^/]+\.rs$/.test(relPosix) || /^tests\/[^/]+\/main\.rs$/.test(relPosix))) return true;
   if (!relPosix.startsWith('src/') || !relPosix.endsWith('.rs')) return false;
   const parts = relPosix.slice(4).split('/');
-  let modName: string;
-  let parentParts: string[];
-  if (parts[parts.length - 1] === 'mod.rs' && parts.length >= 2) {
-    modName = parts[parts.length - 2]!;
-    parentParts = parts.slice(0, -2);
-  } else {
-    modName = parts[parts.length - 1]!.replace(/\.rs$/, '');
-    parentParts = parts.slice(0, -1);
-  }
+  const isMod = parts[parts.length - 1] === 'mod.rs' && parts.length >= 2;
+  const modName = isMod ? parts[parts.length - 2]! : parts[parts.length - 1]!.replace(/\.rs$/, '');
+  const parentParts = isMod ? parts.slice(0, -2) : parts.slice(0, -1);
   if (parentParts.length === 0) {
-    return (
-      fileDeclaresRustMod(path.join(crateDir, 'src', 'lib.rs'), modName) ||
-      fileDeclaresRustMod(path.join(crateDir, 'src', 'main.rs'), modName)
-    );
+    const activeLib = path.join(crateDir, ...(libPath ?? 'src/lib.rs').split('/'));
+    return fileDeclaresRustMod(activeLib, modName) || (autobins && fileDeclaresRustMod(path.join(crateDir, 'src', 'main.rs'), modName));
   }
   const parentBase = path.join(crateDir, 'src', ...parentParts);
-  const directLinked =
-    fileDeclaresRustMod(`${parentBase}.rs`, modName) ||
-    fileDeclaresRustMod(path.join(parentBase, 'mod.rs'), modName);
+  const directLinked = fileDeclaresRustMod(`${parentBase}.rs`, modName) || fileDeclaresRustMod(path.join(parentBase, 'mod.rs'), modName);
   if (!directLinked) return false;
-  const parentRel = fs.existsSync(`${parentBase}.rs`)
-    ? `src/${parentParts.join('/')}.rs`
-    : `src/${parentParts.join('/')}/mod.rs`;
+  const parentRel = fs.existsSync(`${parentBase}.rs`) ? `src/${parentParts.join('/')}.rs` : `src/${parentParts.join('/')}/mod.rs`;
   return isRustSourceLinkedInCrate(crateDir, parentRel);
 }
 
@@ -778,7 +780,7 @@ export function verifyKaniCrateSpecLinkage(
     return {
       ok: false,
       code: 'KANI_SPEC_NOT_IN_CRATE',
-      message: `'${relPosix}' is not linked into the Cargo crate at '${crateDir}'; pass --spec Cargo.toml or link the module from src/lib.rs, src/main.rs, or Cargo.toml`,
+      message: `'${relPosix}' is not linked into the Cargo crate at '${crateDir}'; link the module from the crate root or Cargo.toml`,
     };
   }
   return { ok: true };

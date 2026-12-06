@@ -60,6 +60,7 @@ export interface ToolDetectionEntry {
   install_hint: string;
   env_override: string;
   error?: string | null;
+  probeTimedOut?: boolean;
 }
 
 export interface DetectResult {

@@ -3,6 +3,7 @@
  * for TLC, Lean 4, Z3, Kani, and custom adapters.
  * Zero external dependencies (Node/Bun builtins only).
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   MAX_EXCERPT_CHARS,
@@ -128,7 +129,8 @@ export function classifyTlc(exec: ExecOutcome): ClassificationResult {
 
   const stats = parseTlcSummaryStats(combined);
   const hasViolationMsg = /Error:\s*(?:Invariant|Temporal properties|Deadlock|Action property|Behavior up to this point|Property|The first argument of Assert evaluated to FALSE)/i.test(combined);
-  if (/Error:\s*Assumption\b[^\r\n]*\bis false/i.test(combined) || (exec.exitCode === 10 && !hasViolationMsg)) {
+  const isViolationExit = exec.exitCode !== null && [11, 12, 13, 14].includes(exec.exitCode);
+  if (exec.exitCode !== 0 && ((exec.exitCode === 10 && !hasViolationMsg) || (/Error:\s*Assumption\b[^\r\n]*\bis false/i.test(combined) && !isViolationExit))) {
     return {
       verdict: 'TOOL_ERROR',
       reasonCode: 'TLC_ASSUMPTION_FAILED',
@@ -139,7 +141,7 @@ export function classifyTlc(exec: ExecOutcome): ClassificationResult {
     };
   }
 
-  const isCounterexample = hasViolationMsg || (exec.exitCode !== null && [11, 12, 13, 14].includes(exec.exitCode));
+  const isCounterexample = isViolationExit || (exec.exitCode !== 0 && hasViolationMsg);
   if (isCounterexample) {
     const errIdx = combined.search(/Error:\s*(?:Invariant|Temporal properties|Deadlock|Action property|Behavior up to this point|Property|The first argument of Assert evaluated to FALSE)|^State 1:/im);
     return {
@@ -222,11 +224,33 @@ export interface LeanAxiomProbeResult {
 
 function missingLeanAxiomReports(output: string, targets: readonly string[]): string[] {
   const reported = new Set<string>();
-  for (const m of output.matchAll(/^\s*(?:[^\r\n:]+:\d+:\d+:\s*info:\s*)?(?:'([^']+)'|(\S+))\s+(?:depends on axioms:\s*\[[^\]]*\]|does not depend on any axioms\b)/gim)) {
+  for (const m of output.matchAll(/^\s*(?:(?:[A-Za-z]:[\\/])?[^\r\n:]+:\d+:\d+:\s*info:\s*)?(?:'(.+?)'|(\S+))\s+(?:depends on axioms:\s*\[[^\]]*\]|does not depend on any axioms\b)/gim)) {
     const name = (m[1] ?? m[2] ?? '').replace(/^_root_\./, '');
     if (name) reported.add(name);
   }
   return targets.filter((t) => !reported.has(t.replace(/^_root_\./, '')));
+}
+
+function isSameLeanDiagnosticPath(diagFile: string, specPath: string, specCwd?: string): boolean {
+  const isWin = /^[A-Za-z]:[\\/]/.test(diagFile) || /^[A-Za-z]:[\\/]/.test(specPath) || diagFile.includes('\\') || specPath.includes('\\');
+  const pMod = isWin ? path.win32 : path.posix;
+  const diagHasSep = diagFile.includes('/') || diagFile.includes('\\');
+  const specHasSep = specPath.includes('/') || specPath.includes('\\');
+  if (!diagHasSep && !specHasSep) {
+    return isWin ? diagFile.toLowerCase() === specPath.toLowerCase() : diagFile === specPath;
+  }
+  const baseDir = specCwd ?? (specHasSep ? pMod.dirname(specPath) : '.');
+  const resolvedDiag = pMod.isAbsolute(diagFile) ? pMod.normalize(diagFile) : pMod.resolve(baseDir, diagFile);
+  const resolvedSpec = pMod.isAbsolute(specPath) ? pMod.normalize(specPath) : pMod.resolve(baseDir, specPath);
+  if (!isWin) {
+    try {
+      if (fs.existsSync(resolvedDiag) && fs.existsSync(resolvedSpec)) {
+        return fs.realpathSync(resolvedDiag) === fs.realpathSync(resolvedSpec);
+      }
+    } catch { /* fall through */ }
+    return resolvedDiag === resolvedSpec;
+  }
+  return resolvedDiag.toLowerCase() === resolvedSpec.toLowerCase();
 }
 
 export function classifyLean(
@@ -235,6 +259,7 @@ export function classifyLean(
   allowedAxioms: ReadonlySet<string>,
   axiomProbe?: LeanAxiomProbeResult,
   specPath?: string,
+  specCwd?: string,
 ): ClassificationResult {
   const combined = combineOutput(exec);
   const excerpt = boundText(combined).text;
@@ -289,13 +314,12 @@ export function classifyLean(
     /(?:type mismatch|application type mismatch|could not synthesize|failed to synthesize)/i.test(combined);
 
   const scan = scanLeanDeclarations(specSrc);
-  const specBase = specPath ? path.basename(specPath) : null;
   const errorLines: number[] = [];
   let hasForeignFileError = false;
-  for (const m of combined.matchAll(/^([^\r\n:]+):(\d+):\d+:\s*error:/gim)) {
-    const fileBase = path.basename(m[1]!.trim());
+  for (const m of combined.matchAll(/^((?:[A-Za-z]:[\\/])?[^\r\n:]+):(\d+):\d+:\s*error:/gim)) {
+    const diagFile = m[1]!.trim();
     const ln = Number(m[2]);
-    if (specBase && fileBase !== specBase) {
+    if (specPath && !isSameLeanDiagnosticPath(diagFile, specPath, specCwd)) {
       hasForeignFileError = true;
     } else if (Number.isFinite(ln)) {
       errorLines.push(ln);
@@ -656,12 +680,12 @@ export function classifyOutcome(
   tool: FormalToolName,
   exec: ExecOutcome,
   specSrc: string,
-  opts: { allowedAxioms: ReadonlySet<string>; z3AssumptionProbe?: Z3AssumptionProbe; leanAxiomProbe?: LeanAxiomProbeResult; specPath?: string },
+  opts: { allowedAxioms: ReadonlySet<string>; z3AssumptionProbe?: Z3AssumptionProbe; leanAxiomProbe?: LeanAxiomProbeResult; specPath?: string; specCwd?: string },
 ): ClassificationResult {
   const incomplete = incompleteExecResult(exec, boundText(combineOutput(exec)).text, tool === 'z3' ? 'skipped' : undefined);
   if (incomplete) return incomplete;
   if (tool === 'tlc') return classifyTlc(exec);
-  if (tool === 'lean') return classifyLean(exec, specSrc, opts.allowedAxioms, opts.leanAxiomProbe, opts.specPath);
+  if (tool === 'lean') return classifyLean(exec, specSrc, opts.allowedAxioms, opts.leanAxiomProbe, opts.specPath, opts.specCwd);
   if (tool === 'z3') return classifyZ3(exec, specSrc, opts.z3AssumptionProbe);
   if (tool === 'kani') return classifyKani(exec, specSrc);
   return classifyCustom(exec);

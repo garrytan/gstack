@@ -25,6 +25,7 @@ export interface DetectOptions {
   platform?: NodeJS.Platform;
   probeTimeoutMs?: number;
   cwd?: string;
+  leanLakeDir?: string | null;
 }
 
 function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {
@@ -103,7 +104,7 @@ function probeVersion(
   timeoutMs: number,
   pattern?: RegExp,
   cwd: string = os.tmpdir(),
-): { ok: boolean; version: string | null; error: string | null } {
+): { ok: boolean; version: string | null; error: string | null; timedOut?: boolean } {
   const r = spawnSync(exe, args, {
     cwd,
     env: sanitizeChildEnv(env),
@@ -113,7 +114,7 @@ function probeVersion(
   });
   const combined = `${r.stdout || ''}\n${r.stderr || ''}`.trim();
   if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
-    return { ok: false, version: null, error: `version probe timed out after ${timeoutMs}ms` };
+    return { ok: false, version: null, error: `version probe timed out after ${timeoutMs}ms`, timedOut: true };
   }
   if (r.error) {
     return { ok: false, version: null, error: r.error.message };
@@ -200,13 +201,14 @@ function detectTlc(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, timeoutMs:
   };
 }
 
-function detectLean(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, timeoutMs: number, cwd?: string): ToolDetectionEntry {
+function detectLean(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, timeoutMs: number, cwd?: string, leanLakeDir?: string | null): ToolDetectionEntry {
   const meta = TOOL_INSTALL_HINTS.lean;
   const home = userHome(env, platform);
   const extraDirs = home ? [path.join(home, '.elan', 'bin')] : [];
   const leanBin = resolveBinary(['lean'], 'GSTACK_FORMAL_LEAN_BIN', extraDirs, env, platform);
   const lakeBin = resolveBinary(['lake'], 'GSTACK_FORMAL_LAKE_BIN', extraDirs, env, platform);
-  if (!leanBin.found) {
+  const useLake = Boolean(leanLakeDir && lakeBin.found && !env.GSTACK_FORMAL_LEAN_BIN);
+  if (!leanBin.found && !useLake) {
     return {
       tool: 'lean',
       available: false,
@@ -218,16 +220,20 @@ function detectLean(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, timeoutMs
       error: leanBin.error,
     };
   }
-  const p = probeVersion(leanBin.found, ['--version'], env, timeoutMs, /Lean\s+\(version\s+[^\r\n]+|Lean\s+[0-9][^\r\n]*/i, cwd ?? os.tmpdir());
+  const probeExe = useLake ? lakeBin.found! : leanBin.found!;
+  const probeArgs = useLake ? ['env', 'lean', '--version'] : ['--version'];
+  const probeCwd = useLake ? leanLakeDir! : (cwd ?? os.tmpdir());
+  const p = probeVersion(probeExe, probeArgs, env, timeoutMs, /Lean\s+\(version\s+[^\r\n]+|Lean\s+[0-9][^\r\n]*/i, probeCwd);
   return {
     tool: 'lean',
     available: p.ok,
     version: p.ok ? p.version : null,
-    executable: p.ok ? leanBin.found : null,
+    executable: p.ok ? (leanBin.found ?? lakeBin.found) : null,
     auxiliary: { lake: lakeBin.found },
     install_hint: meta.hint,
     env_override: meta.envOverride,
     error: p.ok ? null : (p.error ?? 'Lean version probe failed'),
+    probeTimedOut: p.timedOut,
   };
 }
 
@@ -293,7 +299,7 @@ export function detectTool(tool: DetectableToolName, opts: DetectOptions = {}): 
   const platform = opts.platform ?? process.platform;
   const timeoutMs = opts.probeTimeoutMs ?? DETECT_PROBE_TIMEOUT_MS;
   if (tool === 'tlc') return detectTlc(env, platform, timeoutMs);
-  if (tool === 'lean') return detectLean(env, platform, timeoutMs, opts.cwd);
+  if (tool === 'lean') return detectLean(env, platform, timeoutMs, opts.cwd, opts.leanLakeDir);
   if (tool === 'z3') return detectZ3(env, platform, timeoutMs);
   return detectKani(env, platform, timeoutMs);
 }
@@ -341,15 +347,16 @@ export function formatDetectText(result: DetectResult): string {
 }
 
 const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
-const activeChildPids = new Set<number>();
+const activeChildren = new Map<number, () => boolean>();
 let signalHandlersInstalled = false;
 
-export function killProcessTree(pid: number | undefined, signal: NodeJS.Signals): void {
+export function killProcessTree(pid: number | undefined, signal: NodeJS.Signals, groupOnly = false): void {
   if (!pid || pid <= 0) return;
   try {
     if (process.platform !== 'win32') process.kill(-pid, signal);
     else process.kill(pid, signal);
   } catch {
+    if (groupOnly || process.platform === 'win32') return;
     try {
       process.kill(pid, signal);
     } catch {
@@ -373,14 +380,14 @@ function ensureSignalCleanupInstalled(): void {
   signalHandlersInstalled = true;
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     process.on(sig, () => {
-      for (const pid of activeChildPids) killProcessTree(pid, 'SIGKILL');
-      activeChildPids.clear();
+      for (const [pid, exited] of activeChildren) killProcessTree(pid, 'SIGKILL', exited());
+      activeChildren.clear();
       process.exit(sig === 'SIGINT' ? 130 : sig === 'SIGHUP' ? 129 : 143);
     });
   }
 }
 
-/** Spawn a verifier without a shell, enforcing a strict timeout, capture cap, and process-group cleanup. */
+/** Spawn a verifier without a shell, enforcing a strict monotonic timeout, capture cap, and process-group cleanup. */
 export function execBounded(
   exe: string,
   args: string[],
@@ -390,10 +397,11 @@ export function execBounded(
 ): Promise<ExecOutcome> {
   ensureSignalCleanupInstalled();
   return new Promise((resolve) => {
-    const start = Date.now();
+    const start = performance.now();
     const detached = process.platform !== 'win32';
     const child = spawn(exe, args, { cwd, env: sanitizeChildEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached });
-    if (child.pid) activeChildPids.add(child.pid);
+    let leaderExited = false;
+    if (child.pid) activeChildren.set(child.pid, () => leaderExited);
 
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -403,8 +411,8 @@ export function execBounded(
     let exitDrainTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finalize = (exitCode: number | null, signal: NodeJS.Signals | null) => {
-      if (child.pid) activeChildPids.delete(child.pid);
-      const elapsedMs = Date.now() - start;
+      if (child.pid) activeChildren.delete(child.pid);
+      const elapsedMs = Math.max(0, Math.round(performance.now() - start));
       const errMsg = overflow ? `${exe}: output exceeded ${MAX_CAPTURE_BYTES} bytes (SPAWN_OUTPUT_INCOMPLETE)` : spawnError;
       const incomplete = overflow || Boolean(errMsg?.includes('SPAWN_OUTPUT_INCOMPLETE'));
       resolve({
@@ -425,15 +433,15 @@ export function execBounded(
       if (hardKillTimer) clearTimeout(hardKillTimer);
       if (exitDrainTimer) clearTimeout(exitDrainTimer);
       if (timedOut || overflow) {
-        killProcessTree(child.pid, 'SIGKILL');
+        killProcessTree(child.pid, 'SIGKILL', leaderExited);
         finalize(exitCode, signal);
         return;
       }
       if (detached && child.pid) {
-        killProcessTree(child.pid, 'SIGTERM');
+        killProcessTree(child.pid, 'SIGTERM', true);
         if (isProcessGroupAlive(child.pid)) {
           setTimeout(() => {
-            killProcessTree(child.pid, 'SIGKILL');
+            killProcessTree(child.pid, 'SIGKILL', true);
             finalize(exitCode, signal);
           }, 150);
           return;
@@ -450,9 +458,9 @@ export function execBounded(
 
     const stopTree = () => {
       if (hardKillTimer) return;
-      killProcessTree(child.pid, 'SIGTERM');
+      killProcessTree(child.pid, 'SIGTERM', leaderExited);
       hardKillTimer = setTimeout(() => {
-        killProcessTree(child.pid, 'SIGKILL');
+        killProcessTree(child.pid, 'SIGKILL', leaderExited);
         forceClosePipes();
         finish(null, 'SIGKILL');
       }, 150);
@@ -477,15 +485,17 @@ export function execBounded(
     child.stderr?.on('data', capture(errChunks, true));
 
     child.on('error', (err: Error) => {
+      leaderExited = true;
       spawnError = err.message;
       finish(null, null);
     });
 
     child.on('exit', () => {
+      leaderExited = true;
       if (settled || exitDrainTimer) return;
       exitDrainTimer = setTimeout(() => {
-        killProcessTree(child.pid, 'SIGTERM');
-        killProcessTree(child.pid, 'SIGKILL');
+        killProcessTree(child.pid, 'SIGTERM', true);
+        killProcessTree(child.pid, 'SIGKILL', true);
         forceClosePipes();
         if (!timedOut && !overflow && !spawnError) {
           spawnError = `${exe}: descendant process kept stdio pipes open after exit (SPAWN_OUTPUT_INCOMPLETE)`;
@@ -494,6 +504,9 @@ export function execBounded(
       }, 250);
     });
 
-    child.on('close', (code, signal) => finish(code, signal));
+    child.on('close', (code, signal) => {
+      leaderExited = true;
+      finish(code, signal);
+    });
   });
 }

@@ -182,26 +182,25 @@ function buildBackendInvocation(
   const cleanEnv = sanitizeChildEnv(env);
   const cleanupDirs: string[] = [];
   if (tool === 'tlc') {
+    if (boundsMap.simulate !== undefined) {
+      throw new FormalVerifyUsageError(
+        'UNSUPPORTED_TLC_BOUND',
+        'TLC random simulation (-simulate) samples traces and cannot establish a PROVED verdict; omit simulate and bound the state space in your TLA+ spec or .cfg',
+      );
+    }
+    if (boundsMap.depth !== undefined) {
+      throw new FormalVerifyUsageError(
+        'UNSUPPORTED_TLC_BOUND',
+        'TLC -depth applies only to random simulation (-simulate), not exhaustive BFS model checking; bound state space in your TLA+ spec or .cfg (workers=<n> is supported)',
+      );
+    }
     const metaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-tlc-'));
     if (process.platform !== 'win32') fs.chmodSync(metaDir, 0o700);
     cleanupDirs.push(metaDir);
-    if (boundsMap.simulate && boundsMap.simulate !== 'true' && boundsMap.simulate !== 'false') {
-      throw new FormalVerifyUsageError('UNSUPPORTED_TLC_BOUND', 'TLC --bounds simulate must be true or false');
-    }
-    if (boundsMap.depth && boundsMap.simulate !== 'true') {
-      throw new FormalVerifyUsageError(
-        'UNSUPPORTED_TLC_BOUND',
-        'TLC -depth applies only to random simulation (-simulate), not BFS model checking; pass simulate=true,depth=<n> or workers=<n>',
-      );
-    }
     const tlcArgs: string[] = [];
     const jar = detected.auxiliary?.jar;
     if (jar) tlcArgs.push('-cp', jar, 'tlc2.TLC');
     tlcArgs.push('-metadir', metaDir, '-noGenerateSpecTE', '-workers', boundsMap.workers || '1');
-    if (boundsMap.simulate === 'true') {
-      tlcArgs.push('-simulate');
-      if (boundsMap.depth) tlcArgs.push('-depth', boundsMap.depth);
-    }
     if (configAbsPath) tlcArgs.push('-config', configAbsPath);
     tlcArgs.push(specAbsPath);
     return {
@@ -269,7 +268,7 @@ async function runZ3AssumptionProbe(
   if (process.platform !== 'win32') fs.chmodSync(tmpDir, 0o700);
   try {
     for (let i = 0; i < plan.probes.length; i += 1) {
-      const remainingMs = deadlineMs - Date.now();
+      const remainingMs = deadlineMs - performance.now();
       if (remainingMs <= 0) return { ran: true, status: 'inconclusive' };
       const probeFile = path.join(tmpDir, `assumptions-${i}.smt2`);
       fs.writeFileSync(probeFile, plan.probes[i]!, { encoding: 'utf8', mode: 0o600 });
@@ -310,7 +309,7 @@ async function runLeanAxiomProbe(
       error: 'Lean spec has proof obligation(s) without #print axioms coverage (anonymous example or namespaced private theorem)',
     };
   }
-  const remainingMs = deadlineMs - Date.now();
+  const remainingMs = deadlineMs - performance.now();
   if (remainingMs <= 0) {
     return { ran: true, ok: false, output: '', error: 'Lean axiom dependency probe exceeded shared --timeout budget' };
   }
@@ -368,6 +367,21 @@ function persistReceiptIfRequested(
   const allowedRoots = outFlag ? [workspaceRoot, stateRoot] : [stateRoot];
   writePrivateJsonAtomic(target, receipt, allowedRoots);
   return target;
+}
+
+function collectImplicitForbiddenConfigs(fileAbsPath: string, workspaceRoot: string): string[] {
+  const out: string[] = [];
+  if (path.basename(fileAbsPath) !== 'Cargo.toml') {
+    const crateDir = findAncestorFile(path.dirname(fileAbsPath), workspaceRoot, ['Cargo.toml']);
+    if (crateDir) {
+      try { out.push(resolveConfinedInputPath(path.join(crateDir, 'Cargo.toml'), workspaceRoot, { label: 'Cargo.toml' }).absPath); } catch { /* ignore */ }
+    }
+  }
+  const siblingCfg = fileAbsPath.replace(/\.tla$/i, '.cfg');
+  if (siblingCfg !== fileAbsPath && fs.existsSync(siblingCfg)) {
+    try { out.push(resolveConfinedInputPath(siblingCfg, workspaceRoot, { label: 'TLC config' }).absPath); } catch { /* ignore */ }
+  }
+  return out;
 }
 
 function resolveImplicitConfig(
@@ -431,13 +445,20 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
   const tool = resolveTool(options.tool, spec.relPath, Boolean(options.cmd));
   const { config: configConfined, extraForbidden } = resolveImplicitConfig(spec.absPath, options.config, tool, workspaceRoot, Boolean(options.cmd));
   const configSha = configConfined ? sha256File(configConfined.absPath) : null;
-  const forbiddenOutputs = [spec.absPath, ...(configConfined ? [configConfined.absPath] : []), ...extraForbidden];
+  const forbiddenOutputs = [
+    spec.absPath,
+    ...(configConfined ? [configConfined.absPath] : []),
+    ...extraForbidden,
+    ...collectImplicitForbiddenConfigs(spec.absPath, workspaceRoot),
+  ];
 
   const stateRoot = resolveStateRoot(env, platform);
   if (options.out && !options.noReceipt) {
     resolveConfinedOutputPath(options.out, workspaceRoot, stateRoot, forbiddenOutputs);
   }
 
+  const runStart = performance.now();
+  const deadlineMs = runStart + timeoutSec * 1000;
   let inv: BackendCommand;
   if (options.cmd) {
     inv = buildCustomInvocation(options.cmd, options.cmdArgs ?? [], spec.absPath, workspaceRoot, env, timeoutSec, options.bounds, configConfined?.absPath);
@@ -445,11 +466,14 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
     if (tool === 'cmd') {
       throw new FormalVerifyUsageError('MISSING_CMD', '--tool cmd requires --cmd <argv>');
     }
-    const leanCwd = tool === 'lean'
-      ? (findAncestorFile(path.dirname(spec.absPath), workspaceRoot, ['lakefile.lean', 'lakefile.toml', 'lean-toolchain']) ?? path.dirname(spec.absPath))
-      : undefined;
-    const detected = detectTool(tool, { env, platform, cwd: leanCwd });
+    const leanLakeDir = tool === 'lean'
+      ? findAncestorFile(path.dirname(spec.absPath), workspaceRoot, ['lakefile.lean', 'lakefile.toml'])
+      : null;
+    const leanCwd = tool === 'lean' ? (leanLakeDir ?? path.dirname(spec.absPath)) : undefined;
+    const probeTimeoutMs = Math.min(timeoutSec * 1000, 30_000);
+    const detected = detectTool(tool, { env, platform, cwd: leanCwd, leanLakeDir, probeTimeoutMs });
     if (!detected.available || !detected.executable) {
+      const timedOutProbe = Boolean(detected.probeTimedOut);
       const hint = TOOL_INSTALL_HINTS[tool].hint;
       const receipt = signReceipt(
         {
@@ -466,32 +490,33 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
           allow_axioms: allowAxiomsList,
           bounds: options.bounds ?? null,
           timeout_sec: timeoutSec,
-          elapsed_ms: 0,
+          elapsed_ms: Math.max(0, Math.round(performance.now() - runStart)),
           exit_code: null,
-          verdict: 'UNAVAILABLE' as const,
-          reason_code: 'TOOL_UNAVAILABLE',
+          verdict: timedOutProbe ? ('TIMEOUT' as const) : ('UNAVAILABLE' as const),
+          reason_code: timedOutProbe ? 'TIMEOUT' : 'TOOL_UNAVAILABLE',
           vacuity: { passed: false, violations: [] },
           stats: null,
           counterexample: { present: false, summary: null, truncated: false },
           output_excerpt: detected.error ?? `${tool} is not installed`,
-          install_hint: hint,
+          ...(timedOutProbe ? {} : { install_hint: hint }),
         },
         env,
       );
       const receiptPath = persistReceiptIfRequested(receipt, workspaceRoot, 'run', tool, options.out, options.noReceipt, env, platform, forbiddenOutputs);
-      return { receipt, receiptPath, exitCode: EXIT_CODES.UNAVAILABLE };
+      return { receipt, receiptPath, exitCode: timedOutProbe ? EXIT_CODES.ERROR : EXIT_CODES.UNAVAILABLE };
     }
     inv = buildBackendInvocation(tool, detected, spec.absPath, specBytes, specSrc, configConfined?.absPath ?? null, workspaceRoot, timeoutSec, boundsMap, env);
   }
 
   try {
-    const runStart = Date.now();
-    const deadlineMs = runStart + timeoutSec * 1000;
     const preZ3Violations = tool === 'z3' ? checkZ3StaticVacuity(specSrc) : [];
     const mutatedBefore = !inputsUnchanged(spec.absPath, specSha, configConfined?.absPath ?? null, configSha);
+    const remainingBeforeMain = deadlineMs - performance.now();
     const exec = mutatedBefore || preZ3Violations.length > 0
       ? { exitCode: null, signal: null, timedOut: false, spawnError: mutatedBefore ? 'input spec or config changed before solver start (INPUT_MUTATED_DURING_RUN)' : null, stdout: '', stderr: '', elapsedMs: 0 }
-      : await execBounded(inv.exe, inv.args, inv.cwd, inv.env, Math.max(1, deadlineMs - Date.now()));
+      : remainingBeforeMain <= 0
+        ? { exitCode: null, signal: null, timedOut: true, spawnError: null, stdout: '', stderr: '', elapsedMs: 0 }
+        : await execBounded(inv.exe, inv.args, inv.cwd, inv.env, Math.max(1, remainingBeforeMain));
     const mutatedAfterMain = !mutatedBefore && !inputsUnchanged(spec.absPath, specSha, configConfined?.absPath ?? null, configSha);
 
     const allowedAxioms = new Set(allowAxiomsList);
@@ -514,7 +539,7 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
       ? { verdict: 'TOOL_ERROR' as const, reasonCode: 'INPUT_MUTATED_DURING_RUN', vacuity: { passed: false, violations: [] }, stats: null, counterexample: { present: false, summary: null, truncated: false }, outputExcerpt: 'input spec or config changed during verification; refusing to bind receipt to stale hash' }
       : preZ3Violations.length > 0
         ? { verdict: 'TOOL_ERROR' as const, reasonCode: 'VACUOUS_PROOF_REJECTED', vacuity: { passed: false, violations: preZ3Violations, assumption_consistency: 'skipped' as const }, stats: null, counterexample: { present: false, summary: null, truncated: false }, outputExcerpt: preZ3Violations.map((v) => v.message).join('\n') }
-        : classifyOutcome(tool, exec, specSrc, { allowedAxioms, z3AssumptionProbe: z3Probe, leanAxiomProbe, specPath: spec.absPath });
+        : classifyOutcome(tool, exec, specSrc, { allowedAxioms, z3AssumptionProbe: z3Probe, leanAxiomProbe, specPath: spec.absPath, specCwd: inv.cwd });
     const receipt: FormalVerifyReceipt = signReceipt(
       {
         schema_version: 1 as const,
@@ -530,7 +555,7 @@ export async function runVerification(options: RunOptions): Promise<RunResult> {
         allow_axioms: allowAxiomsList,
         bounds: options.bounds ?? null,
         timeout_sec: timeoutSec,
-        elapsed_ms: Date.now() - runStart,
+        elapsed_ms: Math.max(0, Math.round(performance.now() - runStart)),
         exit_code: exec.exitCode,
         verdict: classified.verdict,
         reason_code: classified.reasonCode,
@@ -568,6 +593,8 @@ export async function runVacuityCheck(options: VacuityCheckOptions): Promise<Vac
     ...(mutantSiblingConfig ? [mutantSiblingConfig.absPath] : []),
     ...specCfgRes.extraForbidden,
     ...mutantCfgRes.extraForbidden,
+    ...collectImplicitForbiddenConfigs(specConfined.absPath, workspaceRoot),
+    ...collectImplicitForbiddenConfigs(mutantConfined.absPath, workspaceRoot),
   ];
 
   const stateRoot = resolveStateRoot(env, platform);
@@ -603,6 +630,12 @@ export async function runVacuityCheck(options: VacuityCheckOptions): Promise<Vac
   }
 
   const mutantResult = await runVerification({ ...baseRunOpts, tool: specResult.receipt.tool, spec: mutantConfined.absPath });
+  const baseMutatedAfterMutant = !inputsUnchanged(
+    specConfined.absPath,
+    specResult.receipt.spec_sha256,
+    specConfig?.absPath ?? null,
+    specResult.receipt.config_sha256 ?? null,
+  );
   const identicalBytes = specResult.receipt.spec_sha256 === mutantResult.receipt.spec_sha256;
   const checkConfigFixed = specResult.receipt.tool === 'tlc' || Boolean(options.config);
   const configMismatch = checkConfigFixed && (specResult.receipt.config_sha256 ?? null) !== (mutantResult.receipt.config_sha256 ?? null);
@@ -611,7 +644,11 @@ export async function runVacuityCheck(options: VacuityCheckOptions): Promise<Vac
   let reason: string;
   let exitCode: number;
 
-  if (mutantResult.receipt.verdict === 'PROVED') {
+  if (baseMutatedAfterMutant) {
+    verdict = 'MUTANT_INCONCLUSIVE';
+    reason = 'base spec or config changed during mutant verification; refusing to bind paired receipt (INPUT_MUTATED_DURING_RUN)';
+    exitCode = EXIT_CODES.ERROR;
+  } else if (mutantResult.receipt.verdict === 'PROVED') {
     verdict = 'VACUOUS_PASS';
     reason = identicalBytes
       ? 'mutant passed verification (mutant file is byte-identical to spec)'
