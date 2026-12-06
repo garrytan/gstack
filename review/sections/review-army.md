@@ -17,11 +17,11 @@ STACK=""
 [ -f pubspec.yaml ] && STACK="${STACK}dart "
 echo "STACK: ${STACK:-unknown}"
 DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD 2>/dev/null || true)
-if [ -n "$DIFF_BASE" ] && _DIFF_NAMES=$(git diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git diff "$DIFF_BASE" --numstat); then
-  _UNTRACKED=$(git ls-files --others --exclude-standard)
+if [ -n "$DIFF_BASE" ] && _DIFF_NAMES=$(git -c core.quotePath=false diff "$DIFF_BASE" --name-only) && _DIFF_STAT=$(git diff "$DIFF_BASE" --numstat); then
+  _UNTRACKED=$(git -c core.quotePath=false ls-files --others --exclude-standard)
   CHANGED_PATHS=$(printf '%s\n%s\n' "$_DIFF_NAMES" "$_UNTRACKED" | awk 'NF && !seen[$0]++' | paste -sd, -)
   _TRACKED_LINES=$(printf '%s\n' "$_DIFF_STAT" | awk '{if ($1=="-"||$2=="-") n+=1; else n+=$1+$2} END {print n+0}')
-  _UNTRACKED_LINES=$(printf '%s\n' "$_UNTRACKED" | while IFS= read -r f; do [ -f "$f" ] && awk 'END{print NR}' "$f" || true; done | awk '{n+=$1} END {print n+0}')
+  _UNTRACKED_LINES=0; while IFS= read -r -d "" f; do if [ -L "$f" ]; then _UNTRACKED_LINES=$((_UNTRACKED_LINES + 1)); elif [ -f "$f" ]; then _L=$(awk 'END{print NR}' "$f" 2>/dev/null || echo 0); _UNTRACKED_LINES=$((_UNTRACKED_LINES + _L)); fi; done < <(git ls-files -z --others --exclude-standard)
   DIFF_LINES=$((_TRACKED_LINES + _UNTRACKED_LINES))
   echo "DIFF_LINES: $DIFF_LINES"
   echo "CHANGED_PATHS: $CHANGED_PATHS"

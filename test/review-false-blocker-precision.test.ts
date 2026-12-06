@@ -960,13 +960,23 @@ describe('diff-triggered focused specialist selection', () => {
     expect(billingSmall.selected.map((s) => s.name)).toEqual(['testing']);
     expect(billingSmall.edgeCaseAuditMode).toBe('subagent');
 
-    const lockfileSmall = selectDiffTriggeredSpecialists({
-      changedPaths: ['package-lock.json', 'src/utils/slug.ts'],
-      diffLines: 60,
-    });
-    expect(lockfileSmall.smallLowRisk).toBe(true);
-    expect(lockfileSmall.selected).toEqual([]);
-    expect(lockfileSmall.edgeCaseAuditMode).toBe('inline');
+    for (const nonRiskPath of [
+      'package-lock.json',
+      'Pipfile.lock',
+      'pubspec.lock',
+      'deno.lock',
+      'mix.lock',
+      'packages.lock.json',
+      'src/ui/lock-icon.tsx',
+    ]) {
+      const lockfileSmall = selectDiffTriggeredSpecialists({
+        changedPaths: [nonRiskPath, 'src/utils/slug.ts'],
+        diffLines: 60,
+      });
+      expect(lockfileSmall.smallLowRisk, nonRiskPath).toBe(true);
+      expect(lockfileSmall.selected, nonRiskPath).toEqual([]);
+      expect(lockfileSmall.edgeCaseAuditMode, nonRiskPath).toBe('inline');
+    }
 
     const lockModuleSmall = selectDiffTriggeredSpecialists({
       changedPaths: ['src/lock.ts'],

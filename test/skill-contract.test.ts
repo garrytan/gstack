@@ -1223,7 +1223,8 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(incompleteHeader.missing).toContain('edge-case-audit');
 
-    // 9. Negated override phrase ("no need for a full review") still allows inline single-pass mode
+    // 9. Negated override phrase ("no need for a full review") still allows inline single-pass mode,
+    //    while a double negative ("never skip a full review") still enforces deep review
     const negatedOverride = checkRealReview([
       user('quick check on my diff, no need for a full review'),
       tool('s1', 'Skill', { skill: 'review' }),
@@ -1234,5 +1235,84 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
     ]);
     expect(negatedOverride.met).toBe(true);
+
+    const doubleNegative = checkRealReview([
+      user('never skip a full review on this PR'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(doubleNegative.missing).toContain('edge-case-audit');
+
+    // 10. Two gstack-review-log calls in one Bash command (native completed + outside unavailable) still credit the native pass
+    const twoLogsOneCmd = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-log \'{"skill":"edge-case-audit","status":"clean","source":"in-host","completed":true}\' && ~/.claude/skills/gstack/bin/gstack-review-log \'{"skill":"edge-case-audit","status":"unavailable","source":"codex","completed":false}\'' }),
+      result('b2', 'logged'),
+      tool('b3', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b3', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(twoLogsOneCmd.met).toBe(true);
+
+    // 11. Finding prose mentioning "error" is accepted, while "Audit failed; no findings available." is rejected
+    const findingWithErrorWord = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline):\n- [INFORMATIONAL] format.ts:42 drops queued writes on error.\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(findingWithErrorWord.met).toBe(true);
+
+    const failedWithNoFindingsWord = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): Started\nAudit failed; no findings available.\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(failedWithNoFindingsWord.missing).toContain('edge-case-audit');
+
+    // 12. Later DIFF_BASE: unavailable invalidates earlier Step 4.5 small-diff classification
+    const invalidatedLater = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_AUTH=false\nDIFF_LINES: 35\nCHANGED_PATHS: src/format.ts'),
+      tool('b1b', 'Bash', { command: 'git merge-base main HEAD' }),
+      result('b1b', 'DIFF_BASE: unavailable'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(invalidatedLater.missing).toContain('edge-case-audit');
+
+    // 13. Small frontend diff touching a high-risk gate path requires design under direct-dispatch
+    const smallFrontendHighRisk = checkRealReview([
+      user('check my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
+      result('b1', 'SCOPE_FRONTEND=true\nSCOPE_STATE_MACHINE=false\nDIFF_LINES: 60\nCHANGED_PATHS: lib/ship-receipt.ts,src/App.tsx'),
+      tool('a1', 'Agent', { description: 'Testing specialist', prompt: 'Read review/specialists/testing.md' }),
+      result('a1', 'NO FINDINGS'),
+      tool('a2', 'Agent', { description: 'Edge-case audit', prompt: 'Review as a defensive-security and chaos engineer.' }),
+      result('a2', 'NO FINDINGS'),
+      tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
+      result('b2', 'CODEX_MODE: disabled'),
+      say('Pre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ]);
+    expect(smallFrontendHighRisk.missing).toContain('specialists-dispatched');
+    expect(smallFrontendHighRisk.items.find(i => i.id === 'specialists-dispatched')?.detail).toContain('design');
   });
 });

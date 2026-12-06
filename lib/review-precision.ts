@@ -845,9 +845,9 @@ const PERFORMANCE_PATH =
 const STATE_MACHINE_PATH =
   /(?:state[-_]?machine|fsm|reducer|transition|workflow|lifecycle|pipeline|status[-_]?enum)/i;
 const LOCKFILE_PATH =
-  /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|uv\.lock|composer\.lock|Podfile\.lock|flake\.lock)$/i;
+  /(?:^|\/)(?:package-lock\.json|packages\.lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|Pipfile\.lock|poetry\.lock|uv\.lock|composer\.lock|Podfile\.lock|pubspec\.lock|deno\.lock|mix\.lock|flake\.lock|go\.sum)$/i;
 const MONEY_GATE_CONCURRENCY_PATH =
-  /(?:^|\/|[-_.])(?:billing|payment|payments|invoice|invoices|charge|charges|refund|refunds|ledger|money|pricing|stripe|checkout|spend|budget|quota|(?:pre)?gate|gates|ship-(?:queue|merge|receipt|run|mechanical|policy|release)|review-(?:precision|verdict|depth|plan|risk|ledger)|ci-carry|tree-receipt|skill-contract|careful|(?:un)?freeze|consent|mutex|semaphore|rwlock|deadlock|concurren\w*|atomic|wal|transaction|transactions|occ|lock(?:s|ing|er)?)(?:[._/-]|$)|(?:^|\/)(?:setup|install\.sh)$/i;
+  /(?:^|\/|[-_.])(?:billing|payment|payments|invoice|invoices|charge|charges|refund|refunds|ledger|money|pricing|stripe|checkout|spend|budget|quota|(?:pre)?gate|gates|ship-(?:queue|merge|receipt|run|mechanical|policy|release)|review-(?:precision|verdict|depth|plan|risk|ledger)|ci-carry|tree-receipt|skill-contract|careful|(?:un)?freeze|consent|mutex|semaphore|rwlock|deadlock|concurren\w*|atomic|wal|transaction|transactions|occ)(?:[._/-]|$)|(?:^|\/|[-_])lock(?:s|ing|er)?(?:\.(?:[cm]?[jt]s|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sh)|$|[/_-](?!icon|svg|img|image|badge|glyph|ui))|(?:^|\/)(?:setup|install\.sh)$/i;
 
 const CHECKLIST_PATHS: Record<FocusedSpecialist, string> = {
   security: 'review/specialists/security.md',

@@ -801,34 +801,50 @@ function bashCount(run: TranscriptEvent[], marker: string): number | null {
   return counts.length ? Math.max(...counts) : null;
 }
 
-/** Like bashCount, but strips git diff hunks first so quoted diff context lines cannot spoof a small diff size. */
+const DIFF_BASE_UNAVAILABLE_RE = /^\s*DIFF_BASE:\s*unavailable\b/im;
+
+/** Like bashCount, but strips git diff hunks first and resets on DIFF_BASE: unavailable so stale or spoofed sizes never qualify. */
 function bashCountNonDiff(run: TranscriptEvent[], marker: string): number | null {
   const re = new RegExp(`^\\s*(?:${markerPattern(marker).source})`, 'i');
-  const counts = bashResults(run).flatMap(r => stripDiffLines(r.text).split('\n').map(l => re.exec(l)?.groups?.count).filter((c): c is string => !!c).map(Number));
-  return counts.length ? Math.max(...counts) : null;
+  let maxCount: number | null = null;
+  for (const r of bashResults(run)) {
+    const cleaned = stripDiffLines(r.text);
+    for (const line of cleaned.split('\n')) {
+      if (DIFF_BASE_UNAVAILABLE_RE.test(line)) { maxCount = null; continue; }
+      const c = re.exec(line)?.groups?.count;
+      if (c) maxCount = maxCount === null ? Number(c) : Math.max(maxCount, Number(c));
+    }
+  }
+  return maxCount;
 }
 
 const PRECISION_SELECT_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-precision["']?\s+select(?:\s|$)/;
 const REVIEW_LOG_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-log["']?(?:\s|$)/;
 const INLINE_EDGE_CASE_HEADER_RE = /^[ \t>*#_-]*(?:\*\*|__)?edge-case\s+audit\s*\(\s*inline\b[^)\n]*\)(?:\*\*|__)?[ \t]*:?[ \t]*(.*)$/im;
-const INLINE_EDGE_CASE_INCOMPLETE_RE = /\b(?:unable|incomplete|unavailable|skipped|failed|error|not\s+run|did\s+not\s+run|timed?\s+out|aborted|missing\s+coverage)\b/i;
+const INLINE_EDGE_CASE_INCOMPLETE_RE = /\b(?:unable\s+to\s+complete|could\s+not\s+complete|cannot\s+complete|audit\s+(?:failed|skipped|incomplete|unavailable|aborted|not\s+run|did\s+not\s+run|timed?\s+out)|incomplete|unavailable|not\s+run|did\s+not\s+run|timed?\s+out|aborted|missing\s+coverage)\b|^\s*(?:skipped|failed|error|unable)\b/im;
 const INLINE_EDGE_CASE_OUTCOME_RE = /\b(?:no\s+findings|no\s+issues|0\s+findings|clean|fixable|investigate|severity\s*:|blocks\s*:|recommendation\s*:|critical|informational)\b|:\d+\b/i;
 const DEEP_REVIEW_FLAG_RE = /(?:^|[\s"'`(])--(?:deep|all-specialists|security|testing|performance|data-migration|api-contract|design|simplification|maintainability|state-machines|cross-cutting|red-team)(?=$|[\s"'`),.;])/i;
 const DEEP_REVIEW_PHRASE_RE = /\b(?:full\s+review|structured\s+review|p1\s+gate)\b/gi;
+const DOUBLE_NEGATION_PREFIX_RE = /\b(?:never|don'?t|do\s+not|not|no)\s+(?:skip(?:ping)?|avoid(?:ing)?|omit(?:ting)?|drop(?:ping)?)(?:\s+(?:a|an|the))?\s*$/i;
 const NEGATED_OVERRIDE_PREFIX_RE = /\b(?:no(?:\s+need\s+(?:for|to))?|not|don'?t|do\s+not|without|skip(?:ping)?|avoid(?:ing)?|never)(?:\s+(?:a|an|the|run|running|do|doing|need|want))?\s*$/i;
 
+function commandSegments(command: string, segRe: RegExp): string[] {
+  return command.split(/\|\||&&|[|;\n]/).filter(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && segRe.test(seg));
+}
+
 function commandInvokesSegment(command: string, segRe: RegExp): boolean {
-  const segments = command.split(/\|\||&&|[|;\n]/);
-  return segments.some(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && segRe.test(seg));
+  return commandSegments(command, segRe).length > 0;
 }
 
 function parsePrecisionSelect(run: TranscriptEvent[]): { smallLowRisk: boolean; edgeCaseAuditMode?: string } | null {
   let last: { smallLowRisk: boolean; edgeCaseAuditMode?: string } | null = null;
   for (const r of bashResults(run)) {
+    const cleaned = stripDiffLines(r.text);
+    if (DIFF_BASE_UNAVAILABLE_RE.test(cleaned)) last = null;
     if (r.isError || !commandInvokesSegment(r.command, PRECISION_SELECT_SEG_RE)) continue;
-    const m = /\{\s*"(?:selected|smallLowRisk|reviewMode)"\s*:/.exec(r.text);
+    const m = /\{\s*"(?:selected|smallLowRisk|reviewMode)"\s*:/.exec(cleaned);
     if (!m) continue;
-    const raw = extractBalancedJsonObject(r.text, m.index);
+    const raw = extractBalancedJsonObject(cleaned, m.index);
     if (!raw) continue;
     try {
       const parsed = JSON.parse(raw) as { smallLowRisk?: unknown; edgeCaseAuditMode?: unknown };
@@ -847,6 +863,7 @@ function bashChangedPaths(run: TranscriptEvent[]): string[] | null {
   let last: string[] | null = null;
   for (const r of bashResults(run)) {
     for (const line of stripDiffLines(r.text).split('\n')) {
+      if (DIFF_BASE_UNAVAILABLE_RE.test(line)) { last = null; continue; }
       const m = /^\s*CHANGED_PATHS:\s*(.*)$/i.exec(line);
       if (m) last = m[1].split(',').map(s => s.trim()).filter(Boolean);
     }
@@ -857,13 +874,14 @@ function bashChangedPaths(run: TranscriptEvent[]): string[] | null {
 function inlineEdgeCaseAuditRan(run: TranscriptEvent[], texts: string[]): boolean {
   let lastLogState: 'completed' | 'failed' | null = null;
   for (const r of bashResults(run)) {
-    if (r.isError || !commandInvokesSegment(r.command, REVIEW_LOG_SEG_RE)) continue;
-    const cmd = r.command;
-    if (!/"skill"\s*:\s*"edge-case-audit"/.test(cmd) || !/"source"\s*:\s*"in-host"/.test(cmd)) continue;
-    if (/"completed"\s*:\s*false\b/.test(cmd) || /"status"\s*:\s*"(?:unavailable|incomplete|failed|error|skipped)"/i.test(cmd)) {
-      lastLogState = 'failed';
-    } else if (/"completed"\s*:\s*true\b/.test(cmd) || /"status"\s*:\s*"(?:clean|issues_found|passed)"/i.test(cmd)) {
-      lastLogState = 'completed';
+    if (r.isError) continue;
+    for (const seg of commandSegments(r.command, REVIEW_LOG_SEG_RE)) {
+      if (!/"skill"\s*:\s*"edge-case-audit"/.test(seg) || !/"source"\s*:\s*"in-host"/.test(seg)) continue;
+      if (/"completed"\s*:\s*false\b/.test(seg) || /"status"\s*:\s*"(?:unavailable|incomplete|failed|error|skipped)"/i.test(seg)) {
+        lastLogState = 'failed';
+      } else if (/"completed"\s*:\s*true\b/.test(seg) || /"status"\s*:\s*"(?:clean|issues_found|passed)"/i.test(seg)) {
+        lastLogState = 'completed';
+      }
     }
   }
   if (lastLogState === 'failed') return false;
@@ -877,7 +895,7 @@ function inlineEdgeCaseAuditRan(run: TranscriptEvent[], texts: string[]): boolea
     const nextHeading = rest.search(/^\s*(?:#{1,6}\s+|Pre-Landing Review\b)/m);
     const section = (sameLine + '\n' + (nextHeading >= 0 ? rest.slice(0, nextHeading) : rest)).trim();
     if (!section) return false;
-    if (INLINE_EDGE_CASE_INCOMPLETE_RE.test(sameLine) || INLINE_EDGE_CASE_INCOMPLETE_RE.test(section.split('\n')[0] ?? '')) return false;
+    if (INLINE_EDGE_CASE_INCOMPLETE_RE.test(section)) return false;
     return INLINE_EDGE_CASE_OUTCOME_RE.test(section);
   });
 }
@@ -887,7 +905,7 @@ function textRequestsDeepReview(text: string): boolean {
   for (const m of text.matchAll(DEEP_REVIEW_PHRASE_RE)) {
     const idx = m.index ?? 0;
     const prefix = text.slice(Math.max(0, idx - 40), idx);
-    if (!NEGATED_OVERRIDE_PREFIX_RE.test(prefix)) return true;
+    if (DOUBLE_NEGATION_PREFIX_RE.test(prefix) || !NEGATED_OVERRIDE_PREFIX_RE.test(prefix)) return true;
   }
   return false;
 }
@@ -1075,7 +1093,7 @@ function checkItem(item: ContractItem, run: TranscriptEvent[], codex: boolean, d
             SCOPE_API: bashScopeValue(run, 'SCOPE_API') ?? undefined,
             SCOPE_STATE_MACHINE: bashScopeValue(run, 'SCOPE_STATE_MACHINE') ?? undefined,
           };
-          const hasRiskVerification = selectInfo !== null || (changedPaths !== null && (size === 0 || changedPaths.length > 0));
+          const hasRiskVerification = selectInfo !== null || (changedPaths !== null && changedPaths.length > 0);
           const selectAllowsInline = selectInfo === null || (selectInfo.smallLowRisk === true && selectInfo.edgeCaseAuditMode !== 'subagent');
           const risk = detectHighRiskTriggers({ changedPaths: changedPaths ?? [], diffLines: size, scope });
           if (hasRiskVerification && selectAllowsInline && risk.highRiskTriggers.length === 0) {
