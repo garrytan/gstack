@@ -80,12 +80,15 @@ const SUPPRESSION_IDIOMS: RegExp[] = [
 
 const BYPASS_IDIOMS: RegExp[] = [/\bcontinue-on-error:\s*true\b/, /\ballow_failure:\s*true\b/, /--no-verify\b/];
 const HOOK_BYPASS_IDIOMS: RegExp[] = [
-  /(?<![$\w-])(?:HUSKY|LEFTHOOK)(?:["']\]?)?\s*[:=]\s*(?:0(?![.\w-])|(["'])0\1)/,
-  /(?<![$\w-])HUSKY_SKIP_HOOKS(?:["']\]?)?\s*[:=]\s*(?:(?:1|true)(?![.\w-])|(["'])(?:1|true)\1)/i,
+  /(?<![$\w-])(?:HUSKY|LEFTHOOK)(?:\\?["']\]?)?\s*[:=]\s*(?:0(?![.\w-])|(\\?["'])0\1)/,
+  /(?<![$\w-])HUSKY_SKIP_HOOKS(?:\\?["']\]?)?\s*[:=]\s*(?:(?:1|true)(?![.\w-])|(\\?["'])(?:1|true)\1)/i,
 ];
-const COMMENT_ONLY_LINE = /^\s*(?:#(?!!)|\/\/)/;
-function matchesHookBypass(line: string): boolean {
-  return !COMMENT_ONLY_LINE.test(line) && HOOK_BYPASS_IDIOMS.some((re) => re.test(line));
+const HASH_COMMENT_FILE = /(?:^|\/)(?:makefile|dockerfile(?:\.(?![cm]?[jt]sx?$)[^/]+)?|\.env(?:\.[^/]+)?|[^/]+\.(?:sh|bash|zsh|ksh|ya?ml|toml|ini|cfg|conf|py|rb|mk))$/i;
+function isHookBypassCommentLine(line: string, filePath: string): boolean {
+  return /^\s*\/\//.test(line) || (HASH_COMMENT_FILE.test(filePath) && /^\s*#(?!!)/.test(line));
+}
+function matchesHookBypass(line: string, filePath: string): boolean {
+  return !isHookBypassCommentLine(line, filePath) && HOOK_BYPASS_IDIOMS.some((re) => re.test(line));
 }
 
 const SWALLOW_SINGLE_LINE: RegExp[] = [
@@ -269,7 +272,7 @@ export function tagHunk(h: Hunk, ctx: TagContext): TagResult {
   if (nonTest && anyMatch(adds, PLACEHOLDER_IDIOMS)) tags.add('RH-4');
   if (nonTest && anyMatch(adds, ENV_SNIFF_IDIOMS)) tags.add('RH-12');
   if (anyMatch(adds, SUPPRESSION_IDIOMS)) tags.add('RH-13');
-  if (anyMatch(adds, BYPASS_IDIOMS) || adds.some(matchesHookBypass)) tags.add('RH-14');
+  if (anyMatch(adds, BYPASS_IDIOMS) || adds.some((l) => matchesHookBypass(l, ctx.path))) tags.add('RH-14');
   // Calibration over gstack's last 50 PRs (docs/designs/gate-diff-calibration.md):
   // unpaired values in test code are mandated `spawnSync` timeouts on 41 of
   // 50 PRs, so RH-15? applies only to CI and runner/lint config; test files
@@ -300,7 +303,7 @@ export function lineTags(text: string, path: string): { tags: string[]; spans: A
   if (!tags.length) return { tags, spans: [] };
   const spans: Array<[number, number]> = [];
   for (const r of LINE_IDIOMS) for (const m of text.matchAll(r)) if (m[0]) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
-  if (!COMMENT_ONLY_LINE.test(text)) {
+  if (!isHookBypassCommentLine(text, path)) {
     for (const r of HOOK_BYPASS_LINE_IDIOMS) for (const m of text.matchAll(r)) if (m[0]) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
   }
   return { tags, spans };

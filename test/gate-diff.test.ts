@@ -513,7 +513,14 @@ describe('modern JS/TS linter and git-hook bypasses (RH-13, RH-14, config floor)
       ['.devcontainer/devcontainer.json', '  "LEFTHOOK": 0,'],
       ['.devcontainer/devcontainer.json', '  "HUSKY_SKIP_HOOKS": "1",'],
       ['.devcontainer/devcontainer.json', '  "HUSKY_SKIP_HOOKS": true'],
+      ['package.json', '    "release": "HUSKY=\\"0\\" git commit -m release"'],
+      ['package.json', '    "push": "LEFTHOOK=\\"0\\" git push"'],
+      ['package.json', '    "ci": "HUSKY_SKIP_HOOKS=\\"1\\" git commit -m ci"'],
+      ['package.json', '    "ci-true": "HUSKY_SKIP_HOOKS=\\"true\\" git commit -m ci"'],
       ['src/git.ts', "process.env.HUSKY = '0';"],
+      ['src/release.ts', "  #env = { ...process.env, HUSKY: '0' };"],
+      ['src/release.js', "  #hooks = { LEFTHOOK: '0' };"],
+      ['src/env.ts', "  #hooks = { HUSKY: '0' };"],
       ['src/git.ts', "process.env['LEFTHOOK'] = '0';"],
       ['src/git.ts', "spawnSync('git', ['commit'], { env: { ...process.env, HUSKY_SKIP_HOOKS: '1' }, timeout: 30_000 });"],
     ];
@@ -540,6 +547,8 @@ describe('modern JS/TS linter and git-hook bypasses (RH-13, RH-14, config floor)
       ['scripts/release.sh', 'HUSKY=00 git commit'],
       ['scripts/release.sh', 'HUSKY="0.5"'],
       ['scripts/release.sh', 'HUSKY="0 foo"'],
+      ['package.json', '    "release": "HUSKY=\\"0.5\\" git commit"'],
+      ['package.json', '    "release": "if [ \\"$HUSKY\\" = \\"0\\" ]; then exit 0; fi"'],
       ['scripts/release.sh', 'HUSKY_SKIP_HOOKS=10'],
       ['scripts/release.sh', 'HUSKY_SKIP_HOOKS=1.5'],
       ['scripts/release.sh', 'HUSKY_SKIP_HOOKS=trueish'],
@@ -607,6 +616,12 @@ describe('modern JS/TS linter and git-hook bypasses (RH-13, RH-14, config floor)
     }
     const commentLong = `# ${pad} HUSKY=0 ${pad}`;
     expect(lineTags(commentLong, 'scripts/note.sh')).toEqual({ tags: [], spans: [] });
+    const jsPrivateLong = `  #env = { note: "${pad}", HUSKY: '0' };`;
+    const jsPrivateTagged = lineTags(jsPrivateLong, 'src/release.ts');
+    expect(jsPrivateTagged.tags).toEqual(['RH-14']);
+    expect(jsPrivateTagged.spans.length).toBeGreaterThan(0);
+    const jsPrivateDiff = `diff --git a/src/release.ts b/src/release.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/release.ts\n@@ -0,0 +1 @@\n+${jsPrivateLong}\n`;
+    expect(secretExcerpt(jsPrivateDiff, ['src/release.ts']).whole).toEqual([]);
     const commentWithNoVerify = `# ${pad} HUSKY=0 --no-verify ${pad}`;
     const mixed = lineTags(commentWithNoVerify, 'scripts/note.sh');
     expect(mixed.tags).toEqual(['RH-14']);
