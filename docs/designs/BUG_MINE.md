@@ -56,12 +56,12 @@ gstack-bug-mine verify --commit <sha> [--repo <dir>] -- <executable> [args...]
 
 Execution lifecycle:
 1. Validates `--commit` (must resolve to a single-parent, non-merge commit) and splits its changed files into production vs test/noise files (the explicitly named `--test-file` is always excluded from reversion).
-2. Generates a production-only patch using `git diff --binary --no-ext-diff --no-textconv <parent> <commit> -- <prod-files>`.
-3. Creates a detached scratch `git worktree` at `HEAD` under `os.tmpdir()` with repository hooks disabled (`-c core.hooksPath=<empty-dir>`). If the candidate test file is untracked or modified in the user's working tree, it is copied into the scratch worktree without mutating the user's checkout. If `node_modules` exists in the repository root, it is symlinked into the scratch worktree and unlinked before worktree removal.
-4. Runs the test command at clean `HEAD` with a bounded timeout (default `60s`). If `HEAD` fails, stops immediately with `HEAD_FAILED`.
+2. Generates a lossless raw-byte production-only patch using `git diff --binary --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ <parent> <commit> -- :(literal)<prod-files>` with `color.diff=false` and `diff.noprefix=false` pinned.
+3. Creates a detached scratch `git worktree` at `HEAD` under `os.tmpdir()` with repository hooks disabled (`-c core.hooksPath=<empty-dir>`) and repository-local `GIT_DIR`/`GIT_WORK_TREE` environment overrides cleared. If the candidate test file is untracked or modified in the user's working tree, it is copied into the scratch worktree (verifying no destination symlink traversal and rebasing repo-local absolute paths). If `node_modules` exists, a scratch `node_modules` directory links third-party entries while skipping cache directories (`.cache`, `.vite`) and remapping workspace package symlinks into the scratch worktree.
+4. Runs the test command inside its own process group at clean `HEAD` with a bounded timeout (default `60s`), isolated per-run `XDG_CACHE_HOME`/`TMPDIR`, and `PYTHONDONTWRITEBYTECODE=1`. If `HEAD` fails, stops immediately with `HEAD_FAILED`.
 5. Checks reverse-application with `git apply --reverse --check --whitespace=nowarn`. If modern code has drifted too far to revert cleanly, reports `APPLY_CONFLICT` cleanly instead of forcing a broken state.
-6. Reverse-applies only the production-file hunks (`git apply --reverse`) and re-runs the test command.
-7. Removes symlinks, removes the scratch worktree (`git worktree remove --force`), prunes stale worktree metadata, and deletes the temporary directory in a `finally` block.
+6. Reverse-applies only the production-file hunks (`git apply --reverse`) and re-runs the test command in a fresh cache directory, killing the full process group on timeout or buffer overflow (`>16 MiB`).
+7. Unlinks scratch `node_modules` entries and removes only this invocation's owned worktree registration and temp directory in `finally` (never calling repo-wide `git worktree prune`).
 
 #### Verdicts & Exit Codes
 
@@ -91,4 +91,5 @@ Execution lifecycle:
 - `lib/bug-mine-classify.ts` — Pure file categorization, bug-fix signal matching, and locality/recurrence ranking.
 - `lib/bug-mine-git.ts` — Safe git subprocess helpers and NUL-delimited `git log --numstat -z` history mining.
 - `lib/bug-mine-pbt.ts` — Static manifest inspection for PBT libraries and test runners.
-- `lib/bug-mine-verify.ts` — Safe argv tokenizer, failure classifier, and isolated scratch-worktree revert verifier.
+- `lib/bug-mine-verify.ts` — Safe argv tokenizer, failure classifier, and revert-mutation verification orchestration.
+- `lib/bug-mine-worktree.ts` — Isolated scratch git worktree lifecycle, workspace-aware `node_modules` linking, symlink-safe test sync, and process-group execution.

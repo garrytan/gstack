@@ -9,8 +9,11 @@ import {
   classifyRunFailure,
   detectBugSignals,
   detectPbt,
+  inferTestRunnerForFile,
+  isValidSinceDate,
   mineBugHistory,
   parseCommandArgv,
+  parseGitLogNumstatZ,
   verifyBugTest,
 } from '../lib/bug-mine';
 
@@ -24,12 +27,13 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-function runCli(args: string[], cwd: string = ROOT, binPath: string = BIN) {
+function runCli(args: string[], cwd: string = ROOT, binPath: string = BIN, envExtra: Record<string, string> = {}) {
   return spawnSync(process.execPath, [...bunIsolationArgs(), binPath, ...args], {
     cwd,
     encoding: 'utf8',
     timeout: 60_000,
     windowsHide: true,
+    env: { ...process.env, ...envExtra },
   });
 }
 
@@ -146,7 +150,7 @@ describe('bug-mine pure classification and parsing', () => {
     }
   });
 
-  test('classifyRunFailure distinguishes compile/import errors from genuine test failures', () => {
+  test('classifyRunFailure distinguishes compile/import errors, signal kills, ENOBUFS, and genuine test failures', () => {
     expect(
       classifyRunFailure({
         exitCode: 1,
@@ -167,6 +171,28 @@ describe('bug-mine pure classification and parsing', () => {
       }),
     ).toBe('compile_or_load_error');
 
+    // Node TAP file-level `not ok 1` paired with SyntaxError is a load error, not a test catch.
+    expect(
+      classifyRunFailure({
+        exitCode: 1,
+        timedOut: false,
+        spawnError: null,
+        stdout: "TAP version 13\nnot ok 1 - test/foo.test.mjs\n  error: SyntaxError: The requested module does not provide an export named 'x'\n",
+        stderr: '',
+      }),
+    ).toBe('compile_or_load_error');
+
+    // Jest CJS missing export TypeError or Test suite failed to run -> compile_or_load_error.
+    expect(
+      classifyRunFailure({
+        exitCode: 1,
+        timedOut: false,
+        spawnError: null,
+        stdout: '',
+        stderr: 'FAIL test/a.test.ts\n  Test suite failed to run\n  TypeError: (0, _parser.helper) is not a function',
+      }),
+    ).toBe('compile_or_load_error');
+
     expect(
       classifyRunFailure({
         exitCode: 1,
@@ -177,6 +203,30 @@ describe('bug-mine pure classification and parsing', () => {
       }),
     ).toBe('compile_or_load_error');
 
+    // External signal kill (exitCode null, e.g. OOM SIGKILL) -> runner_error, never VERIFIED.
+    expect(
+      classifyRunFailure({
+        exitCode: null,
+        signal: 'SIGKILL',
+        timedOut: false,
+        spawnError: null,
+        stdout: '',
+        stderr: '',
+      }),
+    ).toBe('runner_error');
+
+    // Buffer overflow spawnError takes precedence over timeout.
+    expect(
+      classifyRunFailure({
+        exitCode: null,
+        signal: 'SIGKILL',
+        timedOut: false,
+        spawnError: 'ENOBUFS: test output exceeded 16777216 bytes (SPAWN_OUTPUT_INCOMPLETE)',
+        stdout: '',
+        stderr: '',
+      }),
+    ).toBe('runner_error');
+
     expect(
       classifyRunFailure({
         exitCode: null,
@@ -186,6 +236,24 @@ describe('bug-mine pure classification and parsing', () => {
         stderr: '',
       }),
     ).toBe('timeout');
+  });
+
+  test('parseGitLogNumstatZ accepts both 40-char SHA-1 and 64-char SHA-256 object IDs', () => {
+    const sha256 = 'a'.repeat(64);
+    const sample = `\x1e${sha256}\x1f2026-06-01T00:00:00Z\x1ffix: sha256 repo\x1fbody\x1d\0\n3\t1\tsrc/app.ts\0`;
+    const parsed = parseGitLogNumstatZ(sample);
+    expect(parsed.length).toBe(1);
+    expect(parsed[0]?.sha).toBe(sha256);
+    expect(parsed[0]?.files[0]?.path).toBe('src/app.ts');
+  });
+
+  test('isValidSinceDate accepts dates and relative windows while rejecting ref typos', () => {
+    expect(isValidSinceDate('2026-01-01')).toBe(true);
+    expect(isValidSinceDate('90 days ago')).toBe(true);
+    expect(isValidSinceDate('yesterday')).toBe(true);
+    expect(isValidSinceDate('2 weeks ago')).toBe(true);
+    expect(isValidSinceDate('mian')).toBe(false);
+    expect(isValidSinceDate('nonexistent-tag-xyz')).toBe(false);
   });
 });
 
@@ -200,12 +268,10 @@ describe('gstack-bug-mine mine', () => {
       '2026-01-01T10:00:00Z',
     );
 
-    // Docs-only and lockfile-only fixes should be filtered out.
     commitFiles(repo, { 'README.md': '# Fixed typo\n' }, 'fix: typo in README', '2026-01-02T10:00:00Z');
     commitFiles(repo, { 'bun.lock': '{}\n' }, 'fix: regenerate lockfile', '2026-01-03T10:00:00Z');
     commitFiles(repo, { 'test/only.test.ts': '// test\n' }, 'fix: flaky assertion in test', '2026-01-04T10:00:00Z');
 
-    // One bug fix in src/math.ts.
     const mathFix = commitFiles(
       repo,
       { 'src/math.ts': 'export const add = (a: number, b: number) => Math.trunc(a + b);\n' },
@@ -213,7 +279,6 @@ describe('gstack-bug-mine mine', () => {
       '2026-01-05T10:00:00Z',
     );
 
-    // Three recurring bug fixes in src/parser.ts (plus one with a space in a second path).
     const parserFix1 = commitFiles(
       repo,
       { 'src/parser.ts': 'export const parse = (s: string) => s.trim();\n', 'test/parser.test.ts': '// t1\n' },
@@ -233,7 +298,6 @@ describe('gstack-bug-mine mine', () => {
       '2026-01-08T10:00:00Z',
     );
 
-    // Create a merge commit whose message starts with "fix:" to ensure --no-merges excludes it.
     gitIn(repo, ['checkout', '-q', '-b', 'side', baseSha]);
     commitFiles(repo, { 'src/side.ts': 'export const side = 1;\n' }, 'feat: side branch', '2026-01-09T10:00:00Z');
     gitIn(repo, ['checkout', '-q', 'main']);
@@ -246,28 +310,31 @@ describe('gstack-bug-mine mine', () => {
     expect(mined.candidates.map((c) => c.sha)).toContain(parserFix3);
     expect(mined.candidates.map((c) => c.sha)).toContain(mathFix);
 
-    // Recurring hotspot src/parser.ts (3x) ranks above src/math.ts (1x).
     expect(mined.hotspots[0]?.file).toBe('src/parser.ts');
     expect(mined.hotspots[0]?.bugFixCount).toBe(3);
     expect(mined.candidates[0]?.productionFiles).toContain('src/parser.ts');
     expect(mined.candidates[mined.candidates.length - 1]?.sha).toBe(mathFix);
 
-    // Verify space-containing filename parsed cleanly.
     const fix3 = mined.candidates.find((c) => c.sha === parserFix3);
     expect(fix3?.productionFiles).toContain('src/spaced file.ts');
 
-    // Verify --path filter narrows results safely after --.
     const mathOnly = mineBugHistory({ repo, paths: ['src/math.ts'] });
     expect(mathOnly.candidates.map((c) => c.sha)).toEqual([mathFix]);
 
-    // Verify --since <ref> works.
     const sinceMath = mineBugHistory({ repo, since: mathFix });
     expect(sinceMath.window.sinceKind).toBe('ref');
     expect(sinceMath.candidates.map((c) => c.sha)).not.toContain(mathFix);
     expect(sinceMath.candidates.length).toBe(3);
 
-    // Verify CLI --json output matches structure.
-    const cli = runCli(['mine', '--repo', repo, '--limit', '2', '--json']);
+    // Unrecognized --since typo fails loudly rather than silently evaluating to "now".
+    expect(() => mineBugHistory({ repo, since: 'definitely-not-a-ref' })).toThrow();
+
+    // GIT_DIR env override must not hijack --repo targeting.
+    const otherRepo = initFixtureRepo('gstack-bm-other-');
+    commitFiles(otherRepo, { 'src/other.ts': 'export const o = 1;\n' }, 'fix: other repo bug');
+    const cli = runCli(['mine', '--repo', repo, '--limit', '2', '--json'], ROOT, BIN, {
+      GIT_DIR: path.join(otherRepo, '.git'),
+    });
     expect(cli.status).toBe(0);
     const parsed = JSON.parse(cli.stdout);
     expect(parsed.candidates.length).toBe(2);
@@ -284,7 +351,7 @@ describe('gstack-bug-mine mine', () => {
   });
 });
 
-describe('gstack-bug-mine detect-pbt', () => {
+describe('gstack-bug-mine detect-pbt and runner inference', () => {
   test('detects JS/TS fast-check + vitest and recommends install when missing', () => {
     const jsWithPbt = makeTempDir('gstack-bm-pbt-js-');
     fs.writeFileSync(
@@ -298,6 +365,9 @@ describe('gstack-bug-mine detect-pbt', () => {
     expect(r1.suggestedRunner).toBe('pnpm vitest run');
     expect(r1.recommendations).toEqual([]);
 
+    // Refuses to auto-fetch vitest via npx/pnpm when node_modules/.bin/vitest is absent.
+    expect(() => inferTestRunnerForFile(jsWithPbt, 'test/a.test.ts')).toThrow(/not installed locally/);
+
     const jsNoPbt = makeTempDir('gstack-bm-pbt-bun-');
     fs.writeFileSync(path.join(jsNoPbt, 'package.json'), JSON.stringify({ name: 'demo' }));
     fs.writeFileSync(path.join(jsNoPbt, 'bun.lock'), '{}\n');
@@ -305,9 +375,21 @@ describe('gstack-bug-mine detect-pbt', () => {
     expect(r2.installed).toEqual([]);
     expect(r2.suggestedRunner).toBe('bun test');
     expect(r2.recommendations[0]?.installCommand).toBe('bun add -d fast-check');
+    const bunCmd = inferTestRunnerForFile(jsNoPbt, 'test/a.test.ts');
+    expect(bunCmd).toContain('--no-env-file');
+    expect(bunCmd[bunCmd.length - 1]).toBe('./test/a.test.ts');
   });
 
-  test('detects Python hypothesis, Rust proptest/quickcheck, Go rapid, and JVM jqwik', () => {
+  test('detects Python, Rust, Go, JVM manifests and ignores Python comments', () => {
+    const pyCommentDir = makeTempDir('gstack-bm-pbt-py-comment-');
+    fs.writeFileSync(
+      path.join(pyCommentDir, 'requirements.txt'),
+      '# TODO: add hypothesis and pytest later\nrequests==2.32.0\n',
+    );
+    const pyComment = detectPbt(pyCommentDir);
+    expect(pyComment.installed).toEqual([]);
+    expect(pyComment.suggestedRunner).toBe('python3 -m unittest');
+
     const pyDir = makeTempDir('gstack-bm-pbt-py-');
     fs.writeFileSync(
       path.join(pyDir, 'pyproject.toml'),
@@ -325,15 +407,28 @@ describe('gstack-bug-mine detect-pbt', () => {
     const rs = detectPbt(rsDir);
     expect(rs.installed.map((l) => l.name)).toEqual(['proptest', 'quickcheck']);
     expect(rs.suggestedRunner).toBe('cargo test');
+    expect(inferTestRunnerForFile(rsDir, 'tests/prop_parser.rs')).toEqual(['cargo', 'test', '--test', 'prop_parser']);
+    expect(() => inferTestRunnerForFile(rsDir, 'src/parser.rs')).toThrow(/Cannot narrow Rust tests/);
 
     const goDir = makeTempDir('gstack-bm-pbt-go-');
     fs.writeFileSync(
       path.join(goDir, 'go.mod'),
       'module example.com/demo\n\ngo 1.23\n\nrequire pgregory.net/rapid v1.1.0\n',
     );
+    fs.mkdirSync(path.join(goDir, 'pkg'), { recursive: true });
+    fs.writeFileSync(
+      path.join(goDir, 'pkg', 'prop_test.go'),
+      'package pkg\nimport "testing"\nfunc TestPropA(t *testing.T) {}\nfunc TestPropB(t *testing.T) {}\n',
+    );
     const go = detectPbt(goDir);
     expect(go.installed.map((l) => l.name)).toEqual(['rapid', 'testing/quick']);
-    expect(go.suggestedRunner).toBe('go test ./...');
+    expect(inferTestRunnerForFile(goDir, 'pkg/prop_test.go')).toEqual([
+      'go',
+      'test',
+      './pkg',
+      '-run',
+      '^(TestPropA|TestPropB)$',
+    ]);
 
     const jvmDir = makeTempDir('gstack-bm-pbt-jvm-');
     fs.writeFileSync(
@@ -342,16 +437,16 @@ describe('gstack-bug-mine detect-pbt', () => {
     );
     const jvm = detectPbt(jvmDir);
     expect(jvm.installed.map((l) => l.name)).toContain('jqwik');
+    expect(() => inferTestRunnerForFile(jvmDir, 'src/test/java/AppTest.java')).toThrow(/Cannot infer/);
   });
 });
 
 describe('gstack-bug-mine verify', () => {
-  test('VERIFIED when property test passes on HEAD and fails on reverted prod hunks (skipping test hunks)', () => {
+  test('VERIFIED when property test passes on HEAD and fails on reverted prod hunks (skipping test hunks)', async () => {
     const repo = initFixtureRepo('gstack-bm-verify-ok-');
     fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'fixture' }));
     fs.writeFileSync(path.join(repo, 'bun.lock'), '{}\n');
-    // Seed a fake node_modules file to prove symlink cleanup never deletes repoRoot/node_modules.
-    const nmSentinel = path.join(repo, 'node_modules', 'sentinel.txt');
+    const nmSentinel = path.join(repo, 'node_modules', 'dummy-pkg', 'sentinel.txt');
     fs.mkdirSync(path.dirname(nmSentinel), { recursive: true });
     fs.writeFileSync(nmSentinel, 'keep-me\n');
     fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n');
@@ -376,7 +471,11 @@ describe('gstack-bug-mine verify', () => {
       'fix(clamp): return max when input exceeds upper bound',
     );
 
-    const res = verifyBugTest({
+    // Enable hostile git config options (diff.noprefix + color.diff=always) to prove patch generation is immune.
+    gitIn(repo, ['config', 'diff.noprefix', 'true']);
+    gitIn(repo, ['config', 'color.diff', 'always']);
+
+    const res = await verifyBugTest({
       repo,
       commit: bugFixSha,
       testFile: 'test/clamp.test.ts',
@@ -394,7 +493,16 @@ describe('gstack-bug-mine verify', () => {
     expect(worktreeCount(repo)).toBe(1);
     expect(fs.readFileSync(nmSentinel, 'utf8')).toBe('keep-me\n');
 
-    // Also test an UNTRACKED brand-new test file in the working tree via CLI --json.
+    // Absolute repo-local path in --test-cmd is rebased to the scratch worktree copy.
+    const absRes = await verifyBugTest({
+      repo,
+      commit: bugFixSha,
+      testArgv: ['bun', ...bunIsolationArgs(), 'test', path.join(repo, 'test', 'clamp.test.ts')],
+    });
+    expect(absRes.verdict).toBe('VERIFIED');
+    expect(absRes.command[absRes.command.length - 1]).toBe('./test/clamp.test.ts');
+
+    // Untracked brand-new test file in working tree via CLI --json.
     const untrackedTest = path.join(repo, 'test', 'clamp-prop.test.ts');
     fs.writeFileSync(
       untrackedTest,
@@ -409,7 +517,7 @@ describe('gstack-bug-mine verify', () => {
     expect(fs.existsSync(untrackedTest)).toBe(true);
   });
 
-  test('WEAK_TEST when vacuous test still passes after reverting the bug fix', () => {
+  test('WEAK_TEST when vacuous test still passes after reverting the bug fix', async () => {
     const repo = initFixtureRepo('gstack-bm-verify-weak-');
     commitFiles(
       repo,
@@ -448,7 +556,7 @@ describe('gstack-bug-mine verify', () => {
     expect(worktreeCount(repo)).toBe(1);
   });
 
-  test('APPLY_CONFLICT when later refactors drift past the historical fix hunk', () => {
+  test('APPLY_CONFLICT when later refactors drift past the historical fix hunk', async () => {
     const repo = initFixtureRepo('gstack-bm-verify-conflict-');
     commitFiles(repo, { 'src/calc.ts': 'export function calc(x: number): number {\n  return x - 1;\n}\n' }, 'feat: calc');
     const oldFixSha = commitFiles(
@@ -456,7 +564,6 @@ describe('gstack-bug-mine verify', () => {
       { 'src/calc.ts': 'export function calc(x: number): number {\n  return x + 1;\n}\n' },
       'fix: add instead of subtract',
     );
-    // Heavily rewrite src/calc.ts on HEAD so oldFixSha cannot reverse-apply.
     commitFiles(
       repo,
       {
@@ -466,10 +573,10 @@ describe('gstack-bug-mine verify', () => {
       'refactor: rewrite calc',
     );
 
-    const res = verifyBugTest({
+    const res = await verifyBugTest({
       repo,
       commit: oldFixSha,
-      testArgv: ['bun', 'test', 'test/calc.test.ts'],
+      testArgv: ['bun', ...bunIsolationArgs(), 'test', 'test/calc.test.ts'],
     });
     expect(res.verdict).toBe('APPLY_CONFLICT');
     expect(res.applyResult?.conflict).toBe(true);
@@ -478,7 +585,7 @@ describe('gstack-bug-mine verify', () => {
     expect(worktreeCount(repo)).toBe(1);
   });
 
-  test('HEAD_FAILED, REVERT_BUILD_ERROR, TIMEOUT, and runtime null-deref VERIFIED are cleanly distinguished', () => {
+  test('HEAD_FAILED, REVERT_BUILD_ERROR, TIMEOUT, and runtime null-deref VERIFIED are cleanly distinguished', async () => {
     const repo = initFixtureRepo('gstack-bm-verify-modes-');
     commitFiles(
       repo,
@@ -499,18 +606,15 @@ describe('gstack-bug-mine verify', () => {
       'fix: guard null input in firstChar',
     );
 
-    // Runtime TypeError crash bug inside production code MUST be VERIFIED.
-    const runtimeCatch = verifyBugTest({ repo, commit: nullFix, testFile: 'test/nullbug.test.ts' });
+    const runtimeCatch = await verifyBugTest({ repo, commit: nullFix, testFile: 'test/nullbug.test.ts' });
     expect(runtimeCatch.verdict).toBe('VERIFIED');
     expect(runtimeCatch.revertedRun?.failureKind).toBe('assertion_or_runtime');
 
-    // Failing test at HEAD MUST be HEAD_FAILED.
-    const headFail = verifyBugTest({ repo, commit: nullFix, testFile: 'test/broken-head.test.ts' });
+    const headFail = await verifyBugTest({ repo, commit: nullFix, testFile: 'test/broken-head.test.ts' });
     expect(headFail.verdict).toBe('HEAD_FAILED');
     expect(headFail.revertedRun).toBeNull();
     expect(worktreeCount(repo)).toBe(1);
 
-    // Reverting a commit that introduced a new export produces REVERT_BUILD_ERROR (not VERIFIED).
     const newExportFix = commitFiles(
       repo,
       {
@@ -519,13 +623,12 @@ describe('gstack-bug-mine verify', () => {
       },
       'fix: add safeLen helper',
     );
-    const buildErr = verifyBugTest({ repo, commit: newExportFix, testFile: 'test/new-export.test.ts' });
+    const buildErr = await verifyBugTest({ repo, commit: newExportFix, testFile: 'test/new-export.test.ts' });
     expect(buildErr.verdict).toBe('REVERT_BUILD_ERROR');
     expect(buildErr.verified).toBe(false);
     expect(buildErr.revertedRun?.failureKind).toBe('compile_or_load_error');
     expect(worktreeCount(repo)).toBe(1);
 
-    // Infinite loop bug fix triggers TIMEOUT by default and VERIFIED with --timeout-is-failure.
     const loopFix = commitFiles(
       repo,
       {
@@ -534,11 +637,11 @@ describe('gstack-bug-mine verify', () => {
       },
       'fix: decrement counter to prevent infinite loop',
     );
-    const timeoutRes = verifyBugTest({ repo, commit: loopFix, testFile: 'test/loop.test.ts', timeoutSeconds: 1.5 });
+    const timeoutRes = await verifyBugTest({ repo, commit: loopFix, testFile: 'test/loop.test.ts', timeoutSeconds: 1.5 });
     expect(timeoutRes.verdict).toBe('TIMEOUT');
     expect(worktreeCount(repo)).toBe(1);
 
-    const timeoutVerified = verifyBugTest({
+    const timeoutVerified = await verifyBugTest({
       repo,
       commit: loopFix,
       testFile: 'test/loop.test.ts',
@@ -546,6 +649,98 @@ describe('gstack-bug-mine verify', () => {
       timeoutIsFailure: true,
     });
     expect(timeoutVerified.verdict).toBe('VERIFIED');
+    expect(worktreeCount(repo)).toBe(1);
+  });
+
+  test('preserves unrelated missing worktrees, isolates literal bracket paths, and blocks symlink destination overwrites', async () => {
+    const repo = initFixtureRepo('gstack-bm-verify-hardening-');
+    commitFiles(
+      repo,
+      {
+        'app/[id].ts': 'export const fmt = (id: string) => id;\n',
+        'app/i.ts': 'export const iVal = 1;\n',
+      },
+      'feat: initial app routes',
+    );
+
+    const fixSha = commitFiles(
+      repo,
+      {
+        'app/[id].ts': 'export const fmt = (id: string) => id.trim();\n',
+        'app/i.ts': 'export const iVal = 2;\n',
+        'test/bracket.test.ts':
+          'import { expect, test } from "bun:test";\nimport { fmt } from "../app/[id]";\nimport { iVal } from "../app/i";\ntest("literal bracket path only", () => { expect(fmt(" x ")).toBe("x"); expect(iVal).toBe(2); });\n',
+      },
+      'fix: trim id route param',
+    );
+
+    // Create an unrelated second worktree whose folder is temporarily moved away.
+    const sideDir = path.join(makeTempDir('gstack-bm-side-parent-'), 'side-wt');
+    const movedDir = `${sideDir}-moved`;
+    gitIn(repo, ['worktree', 'add', '-q', '-b', 'side-branch', sideDir]);
+    fs.renameSync(sideDir, movedDir);
+
+    const res = await verifyBugTest({ repo, commit: fixSha, testFile: 'test/bracket.test.ts' });
+    expect(res.verdict).toBe('VERIFIED');
+    expect(res.worktreeCleaned).toBe(true);
+
+    // Unrelated worktree registration MUST still exist (never pruned by verify!).
+    const wtList = gitIn(repo, ['worktree', 'list', '--porcelain']);
+    expect(wtList).toContain('side-branch');
+    fs.renameSync(movedDir, sideDir);
+    gitIn(repo, ['worktree', 'remove', '--force', sideDir]);
+
+    // Tracked symlink replaced by regular test file in working tree must NOT overwrite external target.
+    if (process.platform !== 'win32') {
+      const outsideTarget = path.join(makeTempDir('gstack-bm-outside-'), 'secret.txt');
+      fs.writeFileSync(outsideTarget, 'ORIGINAL_EXTERNAL_DATA\n');
+      const linkPath = path.join(repo, 'test', 'linked.test.ts');
+      fs.symlinkSync(outsideTarget, linkPath);
+      gitIn(repo, ['add', 'test/linked.test.ts']);
+      gitIn(repo, ['commit', '-q', '-m', 'chore: add tracked symlink']);
+
+      // Replace symlink in working tree with a real candidate test file.
+      fs.unlinkSync(linkPath);
+      fs.writeFileSync(
+        linkPath,
+        'import { expect, test } from "bun:test";\nimport { fmt } from "../app/[id]";\ntest("fmt", () => { expect(fmt(" a ")).toBe("a"); });\n',
+      );
+      const symRes = await verifyBugTest({ repo, commit: fixSha, testFile: 'test/linked.test.ts' });
+      expect(symRes.verdict).toBe('VERIFIED');
+      expect(fs.readFileSync(outsideTarget, 'utf8')).toBe('ORIGINAL_EXTERNAL_DATA\n');
+    }
+  });
+
+  test('remaps workspace node_modules symlinks into scratch worktree and keeps cache writes out of repoRoot', async () => {
+    if (process.platform === 'win32') return;
+    const repo = initFixtureRepo('gstack-bm-verify-ws-');
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n');
+    commitFiles(
+      repo,
+      {
+        'packages/core/index.ts': 'export const twice = (n: number) => n + 1; // BUG\n',
+      },
+      'feat: core package',
+    );
+    const fixSha = commitFiles(
+      repo,
+      {
+        'packages/core/index.ts': 'export const twice = (n: number) => n * 2;\n',
+        'test/ws.test.ts':
+          'import { expect, test } from "bun:test";\nimport * as fs from "node:fs";\nimport * as path from "node:path";\nimport { twice } from "@demo/core";\ntest("workspace package uses reverted worktree", () => {\n  fs.mkdirSync(path.join(process.cwd(), "node_modules", ".cache"), { recursive: true });\n  fs.writeFileSync(path.join(process.cwd(), "node_modules", ".cache", "probe.txt"), "cache");\n  expect(twice(5)).toBe(10);\n});\n',
+      },
+      'fix: double input in @demo/core',
+    );
+
+    // Simulate a workspace symlink node_modules/@demo/core -> ../../packages/core.
+    const scopeDir = path.join(repo, 'node_modules', '@demo');
+    fs.mkdirSync(scopeDir, { recursive: true });
+    fs.symlinkSync(path.join(repo, 'packages', 'core'), path.join(scopeDir, 'core'), 'dir');
+
+    const res = await verifyBugTest({ repo, commit: fixSha, testFile: 'test/ws.test.ts' });
+    expect(res.verdict).toBe('VERIFIED');
+    // Cache write must NOT leak into repoRoot/node_modules/.cache!
+    expect(fs.existsSync(path.join(repo, 'node_modules', '.cache', 'probe.txt'))).toBe(false);
     expect(worktreeCount(repo)).toBe(1);
   });
 
@@ -588,6 +783,8 @@ describe('gstack-bug-mine --no-install isolated zero-dependency smoke test', () 
       'bug-mine-git.ts',
       'bug-mine-pbt.ts',
       'bug-mine-verify.ts',
+      'bug-mine-worktree.ts',
+      'bun-isolation.ts',
       'spawn-sync.ts',
     ]) {
       fs.copyFileSync(path.join(ROOT, 'lib', file), path.join(isoLibDir, file));

@@ -4,6 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { bunIsolationArgs } from './bun-isolation';
 
 export type Ecosystem =
   | 'javascript'
@@ -54,6 +55,27 @@ function readTextIfExists(filePath: string): string | null {
   } catch {
     return null;
   }
+}
+
+function stripHashComments(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      let inSingle = false;
+      let inDouble = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i]!;
+        if (ch === '\\' && inDouble) {
+          i += 1;
+          continue;
+        }
+        if (ch === "'" && !inDouble) inSingle = !inSingle;
+        else if (ch === '"' && !inSingle) inDouble = !inDouble;
+        else if (ch === '#' && !inSingle && !inDouble) return line.slice(0, i);
+      }
+      return line;
+    })
+    .join('\n');
 }
 
 function detectJs(
@@ -134,6 +156,23 @@ function detectJs(
   }
 }
 
+function matchPythonRequirement(uncommented: string, pkgName: string): string | null | undefined {
+  const escaped = pkgName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const reqLineRe = new RegExp(`^\\s*${escaped}(?:\\[[^\\]]+\\])?\\s*([<>=!~^][^\\s;#,]*)?\\s*$`, 'im');
+  const mLine = reqLineRe.exec(uncommented);
+  if (mLine) return mLine[1]?.trim() ?? null;
+
+  const tomlQuotedRe = new RegExp(`["']${escaped}(?:\\[[^\\]]+\\])?(?:\\s*([<>=!~^][^"';]+))?["']`, 'i');
+  const mQuoted = tomlQuotedRe.exec(uncommented);
+  if (mQuoted) return mQuoted[1]?.trim() ?? null;
+
+  const tomlKeyRe = new RegExp(`^\\s*${escaped}\\s*=\\s*(?:"([^"]+)"|\\{[^}]*version\\s*=\\s*"([^"]+)"|\\{)`, 'im');
+  const mKey = tomlKeyRe.exec(uncommented);
+  if (mKey) return (mKey[1] ?? mKey[2] ?? null);
+
+  return undefined;
+}
+
 function detectPython(
   root: string,
   ecosystems: Set<Ecosystem>,
@@ -151,7 +190,7 @@ function detectPython(
   const texts: Array<{ file: string; content: string }> = [];
   for (const f of candidates) {
     const text = readTextIfExists(path.join(root, f));
-    if (text !== null) texts.push({ file: f, content: text });
+    if (text !== null) texts.push({ file: f, content: stripHashComments(text) });
   }
   if (texts.length === 0) return;
 
@@ -161,20 +200,25 @@ function detectPython(
 
   for (const { file, content } of texts) {
     if (!foundHypothesis) {
-      const m = /(?:^|["'\s,[(])hypothesis(?:\s*([<>=!~^]+[\w.*,-]+))?/im.exec(content);
-      if (m) {
+      const ver = matchPythonRequirement(content, 'hypothesis');
+      if (ver !== undefined) {
         foundHypothesis = true;
         installed.push({
           name: 'hypothesis',
           package: 'hypothesis',
           ecosystem: 'python',
           manifest: file,
-          versionSpec: m[1]?.trim() ?? null,
+          versionSpec: ver,
           builtin: false,
         });
       }
     }
-    if (/\bpytest\b/i.test(content)) hasPytest = true;
+    if (
+      matchPythonRequirement(content, 'pytest') !== undefined ||
+      /^\[tool\.pytest(?:\.ini_options)?\]/m.test(content)
+    ) {
+      hasPytest = true;
+    }
   }
 
   if (hasPytest) {
@@ -200,10 +244,11 @@ function detectRust(
   if (text === null) return;
 
   ecosystems.add('rust');
+  const clean = stripHashComments(text);
   const crates = ['proptest', 'quickcheck', 'bolero', 'arbtest'];
   for (const crate of crates) {
     const re = new RegExp(`^\\s*${crate}\\s*=\\s*(?:"([^"]+)"|\\{[^}]*version\\s*=\\s*"([^"]+)"|\\{)`, 'm');
-    const m = re.exec(text);
+    const m = re.exec(clean);
     if (m) {
       installed.push({
         name: crate,
@@ -293,8 +338,9 @@ function detectOtherEcosystems(
   const mixText = readTextIfExists(path.join(root, 'mix.exs'));
   if (mixText !== null) {
     ecosystems.add('elixir');
+    const cleanMix = stripHashComments(mixText);
     for (const lib of ['stream_data', 'propcheck']) {
-      if (new RegExp(`:?${lib}\\b`).test(mixText)) {
+      if (new RegExp(`:?${lib}\\b`).test(cleanMix)) {
         installed.push({ name: lib, package: lib, ecosystem: 'elixir', manifest: 'mix.exs', versionSpec: null, builtin: false });
       }
     }
@@ -304,12 +350,13 @@ function detectOtherEcosystems(
   const gemfile = readTextIfExists(path.join(root, 'Gemfile'));
   if (gemfile !== null) {
     ecosystems.add('ruby');
+    const cleanGem = stripHashComments(gemfile);
     for (const lib of ['rantly', 'prop_check']) {
-      if (new RegExp(`["']${lib}["']`).test(gemfile)) {
+      if (new RegExp(`["']${lib}["']`).test(cleanGem)) {
         installed.push({ name: lib, package: lib, ecosystem: 'ruby', manifest: 'Gemfile', versionSpec: null, builtin: false });
       }
     }
-    const isRspec = /["']rspec/i.test(gemfile);
+    const isRspec = /["']rspec/i.test(cleanGem);
     const argv = isRspec ? ['bundle', 'exec', 'rspec'] : ['bundle', 'exec', 'rake', 'test'];
     runners.push({ ecosystem: 'ruby', runner: isRspec ? 'rspec' : 'rake test', command: argv.join(' '), argv, source: 'Gemfile' });
   }
@@ -412,8 +459,26 @@ export function detectPbt(repoRoot: string): DetectPbtResult {
   };
 }
 
+function localNodeBin(repoRoot: string, name: string): string | null {
+  const rel = process.platform === 'win32'
+    ? path.posix.join('node_modules/.bin', `${name}.cmd`)
+    : path.posix.join('node_modules/.bin', name);
+  return fs.existsSync(path.join(repoRoot, rel)) ? `./${rel}` : null;
+}
+
+function extractGoTestFunctions(filePath: string): string[] {
+  const src = readTextIfExists(filePath);
+  if (src === null) return [];
+  const names: string[] = [];
+  const re = /^func\s+(Test[A-Z0-9_][A-Za-z0-9_]*)\s*\(/gm;
+  for (const m of src.matchAll(re)) {
+    if (m[1]) names.push(m[1]);
+  }
+  return [...new Set(names)];
+}
+
 export function inferTestRunnerForFile(repoRoot: string, relFilePath: string): string[] {
-  const norm = relFilePath.replace(/\\/g, '/');
+  const norm = relFilePath.replace(/\\/g, '/').replace(/^\.\//, '');
   const ext = path.posix.extname(norm).toLowerCase();
   const detected = detectPbt(repoRoot);
 
@@ -421,27 +486,53 @@ export function inferTestRunnerForFile(repoRoot: string, relFilePath: string): s
     const py = detected.runners.find((r) => r.ecosystem === 'python');
     return py && py.runner === 'pytest' ? ['pytest', norm] : ['python3', '-m', 'unittest', norm];
   }
+
   if (ext === '.go') {
     const dir = path.posix.dirname(norm);
-    return ['go', 'test', dir === '.' ? './' : `./${dir}`];
-  }
-  if (ext === '.rs') {
-    return ['cargo', 'test'];
-  }
-  if (['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'].includes(ext)) {
-    const js = detected.runners.find((r) => r.ecosystem === 'javascript');
-    if (js && js.runner === 'vitest') return [...js.argv, norm];
-    if (js && js.runner === 'jest') return [...js.argv, norm];
-    if (js && js.runner === 'mocha') return [...js.argv, norm];
-    if (js && js.runner === 'bun test') return ['bun', 'test', norm];
-    if (js && js.runner === 'node --test') return ['node', '--test', norm];
-    return ext.endsWith('ts') || ext.endsWith('tsx') ? ['bun', 'test', norm] : ['node', '--test', norm];
+    const pkgTarget = dir === '.' ? './' : `./${dir}`;
+    const names = extractGoTestFunctions(path.join(repoRoot, norm));
+    if (names.length === 0) {
+      throw new Error(
+        `Cannot narrow Go tests for "${norm}" (no top-level Test* functions found). Pass an explicit --test-cmd such as "go test ${pkgTarget} -run ^TestMyProperty$".`,
+      );
+    }
+    return ['go', 'test', pkgTarget, '-run', `^(${names.join('|')})$`];
   }
 
-  if (detected.runners.length > 0) {
-    return [...detected.runners[0]!.argv, norm];
+  if (ext === '.rs') {
+    const m = /^tests\/([^/]+)\.rs$/.exec(norm);
+    if (!m) {
+      throw new Error(
+        `Cannot narrow Rust tests for "${norm}" without running the entire Cargo suite. Place integration tests under tests/<name>.rs or pass an explicit --test-cmd such as "cargo test <test_name>".`,
+      );
+    }
+    return ['cargo', 'test', '--test', m[1]!];
   }
+
+  if (['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'].includes(ext)) {
+    const js = detected.runners.find((r) => r.ecosystem === 'javascript');
+    const anchored = `./${norm}`;
+    if (js && (js.runner === 'vitest' || js.runner === 'jest' || js.runner === 'mocha')) {
+      const bin = localNodeBin(repoRoot, js.runner);
+      if (!bin) {
+        throw new Error(
+          `Detected ${js.runner} in package.json, but ${path.posix.join('node_modules/.bin', js.runner)} is not installed locally. Install dependencies or pass --test-cmd explicitly.`,
+        );
+      }
+      return js.runner === 'vitest' ? [bin, 'run', anchored] : [bin, anchored];
+    }
+    if (js && js.runner === 'bun test') {
+      return ['bun', ...bunIsolationArgs(), 'test', anchored];
+    }
+    if (js && js.runner === 'node --test') {
+      return ['node', '--test', anchored];
+    }
+    return ext.endsWith('ts') || ext.endsWith('tsx')
+      ? ['bun', ...bunIsolationArgs(), 'test', anchored]
+      : ['node', '--test', anchored];
+  }
+
   throw new Error(
-    `Cannot infer a test runner for "${norm}". Pass --test-cmd "<runner> ${norm}" or -- <argv...>.`,
+    `Cannot infer an isolated single-file test runner for "${norm}". Pass --test-cmd "<runner> ${norm}" or -- <argv...>.`,
   );
 }

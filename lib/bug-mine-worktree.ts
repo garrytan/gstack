@@ -1,0 +1,413 @@
+/**
+ * Isolated scratch git worktree lifecycle and process-group command execution
+ * for gstack-bug-mine verify.
+ */
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { classifyPath, normalizePosixPath } from './bug-mine-classify';
+import { buildCleanGitEnv, runGit } from './bug-mine-git';
+
+export const TEST_MAX_BUFFER = 16 * 1024 * 1024;
+const OUTPUT_PREVIEW_LIMIT = 8_000;
+
+export interface RawCommandExecution {
+  exitCode: number | null;
+  signal: string | null;
+  durationMs: number;
+  timedOut: boolean;
+  spawnError: string | null;
+  stdout: string;
+  stderr: string;
+}
+
+export interface ScratchWorktreeHandle {
+  repoRoot: string;
+  tmpRoot: string;
+  wtDir: string;
+  wtGitDir: string | null;
+  commonGitDir: string | null;
+  headCacheDir: string;
+  revertedCacheDir: string;
+  symlinks: string[];
+}
+
+const CACHE_SKIP_ENTRIES = new Set(['.cache', '.vite', '.turbo', '.parcel-cache']);
+
+function isInsideDir(parentReal: string, childReal: string): boolean {
+  const rel = path.relative(parentReal, childReal);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function linkNodeModulesEntry(
+  srcEntry: string,
+  dstEntry: string,
+  realRepoRoot: string,
+  realSrcNm: string,
+  wtDir: string,
+  symlinks: string[],
+): void {
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(srcEntry);
+  } catch {
+    return;
+  }
+
+  if (stat.isSymbolicLink()) {
+    try {
+      const targetReal = fs.realpathSync(srcEntry);
+      if (isInsideDir(realRepoRoot, targetReal) && !isInsideDir(realSrcNm, targetReal)) {
+        // Workspace package pointing back into repoRoot: remap into scratch worktree!
+        const relInsideRepo = path.relative(realRepoRoot, targetReal);
+        const remapped = path.join(wtDir, relInsideRepo);
+        if (fs.existsSync(remapped)) {
+          fs.symlinkSync(remapped, dstEntry, linkType);
+          symlinks.push(dstEntry);
+        }
+        return;
+      }
+    } catch {
+      return;
+    }
+  }
+
+  const isDir = stat.isDirectory() || (stat.isSymbolicLink() && (() => {
+    try { return fs.statSync(srcEntry).isDirectory(); } catch { return false; }
+  })());
+  fs.symlinkSync(srcEntry, dstEntry, isDir ? linkType : 'file');
+  symlinks.push(dstEntry);
+}
+
+function linkWorktreeNodeModules(repoRoot: string, wtDir: string, symlinks: string[]): void {
+  const srcNm = path.join(repoRoot, 'node_modules');
+  const dstNm = path.join(wtDir, 'node_modules');
+  if (!fs.existsSync(srcNm) || fs.existsSync(dstNm)) return;
+
+  const realRepoRoot = fs.realpathSync(repoRoot);
+  const realSrcNm = fs.realpathSync(srcNm);
+  fs.mkdirSync(dstNm, { recursive: true });
+
+  for (const entry of fs.readdirSync(srcNm)) {
+    if (CACHE_SKIP_ENTRIES.has(entry)) continue;
+    const srcEntry = path.join(srcNm, entry);
+    const dstEntry = path.join(dstNm, entry);
+
+    if (entry.startsWith('@')) {
+      try {
+        if (fs.lstatSync(srcEntry).isDirectory()) {
+          fs.mkdirSync(dstEntry, { recursive: true });
+          for (const scoped of fs.readdirSync(srcEntry)) {
+            linkNodeModulesEntry(
+              path.join(srcEntry, scoped),
+              path.join(dstEntry, scoped),
+              realRepoRoot,
+              realSrcNm,
+              wtDir,
+              symlinks,
+            );
+          }
+          continue;
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    linkNodeModulesEntry(srcEntry, dstEntry, realRepoRoot, realSrcNm, wtDir, symlinks);
+  }
+}
+
+export function createScratchWorktree(repoRoot: string): ScratchWorktreeHandle {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-bm-'));
+  const hooksDir = path.join(tmpRoot, 'hooks');
+  const wtDir = path.join(tmpRoot, 'wt');
+  const headCacheDir = path.join(tmpRoot, 'cache-head');
+  const revertedCacheDir = path.join(tmpRoot, 'cache-rev');
+  fs.mkdirSync(hooksDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(headCacheDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(revertedCacheDir, { recursive: true, mode: 0o700 });
+
+  const symlinks: string[] = [];
+  const commonRun = runGit(repoRoot, ['rev-parse', '--git-common-dir']);
+  const commonGitDir = commonRun.ok && commonRun.stdout.trim()
+    ? path.resolve(repoRoot, commonRun.stdout.trim())
+    : null;
+
+  const addWt = runGit(repoRoot, ['-c', `core.hooksPath=${hooksDir}`, 'worktree', 'add', '--detach', wtDir, 'HEAD']);
+  if (!addWt.ok) {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    throw new Error(`Failed to create scratch worktree: ${addWt.stderr.trim()}`);
+  }
+
+  const wtGitRun = runGit(wtDir, ['rev-parse', '--git-dir']);
+  const wtGitDir = wtGitRun.ok && wtGitRun.stdout.trim()
+    ? path.resolve(wtDir, wtGitRun.stdout.trim())
+    : null;
+
+  linkWorktreeNodeModules(repoRoot, wtDir, symlinks);
+
+  return {
+    repoRoot,
+    tmpRoot,
+    wtDir,
+    wtGitDir,
+    commonGitDir,
+    headCacheDir,
+    revertedCacheDir,
+    symlinks,
+  };
+}
+
+export function cleanupScratchWorktree(handle: ScratchWorktreeHandle): boolean {
+  let clean = true;
+  for (const link of handle.symlinks) {
+    try {
+      if (fs.lstatSync(link).isSymbolicLink()) fs.unlinkSync(link);
+    } catch {
+      // already removed or missing
+    }
+  }
+
+  const rm = runGit(handle.repoRoot, ['worktree', 'remove', '--force', handle.wtDir], { timeoutMs: 30_000 });
+  if (!rm.ok && handle.wtGitDir && handle.commonGitDir) {
+    // Only remove this invocation's own worktree registration; NEVER call repo-wide `git worktree prune`.
+    const worktreesRoot = path.resolve(handle.commonGitDir, 'worktrees');
+    const resolvedWtGit = path.resolve(handle.wtGitDir);
+    if (isInsideDir(worktreesRoot, resolvedWtGit) && fs.existsSync(resolvedWtGit)) {
+      try {
+        fs.rmSync(resolvedWtGit, { recursive: true, force: true });
+      } catch {
+        clean = false;
+      }
+    }
+  }
+
+  try {
+    fs.rmSync(handle.tmpRoot, { recursive: true, force: true });
+  } catch {
+    clean = false;
+  }
+
+  const wtAdminGone = !handle.wtGitDir || !fs.existsSync(handle.wtGitDir);
+  return clean && wtAdminGone && !fs.existsSync(handle.tmpRoot);
+}
+
+function assertSafeWorktreeDestination(realWtRoot: string, relPosix: string): string {
+  const parts = relPosix.split('/').filter(Boolean);
+  let cur = realWtRoot;
+  for (let i = 0; i < parts.length - 1; i++) {
+    cur = path.join(cur, parts[i]!);
+    if (fs.existsSync(cur)) {
+      if (fs.lstatSync(cur).isSymbolicLink()) {
+        throw new Error(`Refusing to write candidate test through symlinked directory "${parts.slice(0, i + 1).join('/')}" in scratch worktree`);
+      }
+    }
+  }
+  const dst = path.join(cur, parts[parts.length - 1]!);
+  if (fs.existsSync(dst) && fs.lstatSync(dst).isSymbolicLink()) {
+    fs.unlinkSync(dst);
+  }
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  const realParent = fs.realpathSync(path.dirname(dst));
+  if (realParent !== realWtRoot && !isInsideDir(realWtRoot, realParent)) {
+    throw new Error(`Candidate test destination escaped scratch worktree: ${relPosix}`);
+  }
+  return dst;
+}
+
+export function syncCandidateTestsIntoWorktree(
+  repoRoot: string,
+  worktreeDir: string,
+  explicitTestFileRel: string | null,
+  command: readonly string[],
+): string[] {
+  const realRoot = fs.realpathSync(repoRoot);
+  const realWtRoot = fs.realpathSync(worktreeDir);
+  const toCheck = new Set<string>();
+  if (explicitTestFileRel) toCheck.add(explicitTestFileRel);
+
+  for (const arg of command.slice(1)) {
+    if (!arg || arg.startsWith('-')) continue;
+    const candidate = path.resolve(repoRoot, arg);
+    if (!fs.existsSync(candidate)) continue;
+    try {
+      const real = fs.realpathSync(candidate);
+      if (!fs.statSync(real).isFile()) continue;
+      const rel = path.relative(realRoot, real);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      const norm = normalizePosixPath(rel);
+      if (classifyPath(norm) === 'test') toCheck.add(norm);
+    } catch {
+      continue;
+    }
+  }
+
+  const synced: string[] = [];
+  for (const rel of toCheck) {
+    const src = path.join(realRoot, rel);
+    const dst = assertSafeWorktreeDestination(realWtRoot, rel);
+    const srcBuf = fs.readFileSync(src);
+    let same = false;
+    try {
+      const st = fs.lstatSync(dst);
+      same = st.isFile() && !st.isSymbolicLink() && Buffer.compare(fs.readFileSync(dst), srcBuf) === 0;
+    } catch {
+      same = false;
+    }
+    if (!same) {
+      fs.writeFileSync(dst, srcBuf);
+      synced.push(rel);
+    }
+  }
+  return synced;
+}
+
+export function clearPythonBytecodeCaches(wtDir: string): void {
+  const walk = (dir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name === '.git' || e.name === 'node_modules') continue;
+      if (e.isSymbolicLink()) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (e.name === '__pycache__') {
+          try { fs.rmSync(full, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          walk(full);
+        }
+      }
+    }
+  };
+  walk(wtDir);
+}
+
+function truncatePreview(text: string): string {
+  if (text.length <= OUTPUT_PREVIEW_LIMIT) return text;
+  const half = Math.floor(OUTPUT_PREVIEW_LIMIT / 2) - 32;
+  return `${text.slice(0, half)}\n... [${text.length - half * 2} chars truncated] ...\n${text.slice(-half)}`;
+}
+
+function resolveExecutable(cmd: string): string {
+  if (
+    cmd === 'bun' &&
+    typeof Bun !== 'undefined' &&
+    !Bun.which('bun') &&
+    path.basename(process.execPath).toLowerCase().startsWith('bun')
+  ) {
+    return process.execPath;
+  }
+  return cmd;
+}
+
+function killProcessTree(pid: number | undefined, child: ReturnType<typeof spawn>): void {
+  if (pid && process.platform !== 'win32') {
+    try {
+      process.kill(-pid, 'SIGKILL');
+      return;
+    } catch {
+      // fall through to direct child kill
+    }
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // already exited
+  }
+}
+
+export async function executeTestCommandAsync(
+  cwd: string,
+  argv: readonly string[],
+  timeoutMs: number,
+  runCacheDir: string,
+): Promise<RawCommandExecution> {
+  const start = Date.now();
+  const executable = resolveExecutable(argv[0]!);
+  const args = argv.slice(1);
+  const env: NodeJS.ProcessEnv = {
+    ...buildCleanGitEnv(),
+    PYTHONDONTWRITEBYTECODE: '1',
+    XDG_CACHE_HOME: runCacheDir,
+    TMPDIR: runCacheDir,
+  };
+
+  return await new Promise<RawCommandExecution>((resolve) => {
+    const child = spawn(executable, args, {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let totalBytes = 0;
+    let timedOut = false;
+    let overflowed = false;
+    let spawnError: string | null = null;
+    let settled = false;
+    let forceFinishTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (exitCode: number | null, signal: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (forceFinishTimer) clearTimeout(forceFinishTimer);
+      resolve({
+        exitCode: overflowed ? null : exitCode,
+        signal,
+        durationMs: Date.now() - start,
+        timedOut,
+        spawnError: overflowed
+          ? `ENOBUFS: test output exceeded ${TEST_MAX_BUFFER} bytes (SPAWN_OUTPUT_INCOMPLETE)`
+          : spawnError,
+        stdout: truncatePreview(Buffer.concat(outChunks).toString('utf8')),
+        stderr: truncatePreview(Buffer.concat(errChunks).toString('utf8')),
+      });
+    };
+
+    const scheduleKill = () => {
+      killProcessTree(child.pid, child);
+      forceFinishTimer = setTimeout(() => finish(null, 'SIGKILL'), 2_000);
+    };
+
+    const onChunk = (target: Buffer[], chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > TEST_MAX_BUFFER) {
+        if (!overflowed) {
+          overflowed = true;
+          scheduleKill();
+        }
+        return;
+      }
+      target.push(chunk);
+    };
+
+    child.stdout?.on('data', (c: Buffer) => onChunk(outChunks, c));
+    child.stderr?.on('data', (c: Buffer) => onChunk(errChunks, c));
+
+    const timer = setTimeout(() => {
+      if (settled || overflowed) return;
+      timedOut = true;
+      scheduleKill();
+    }, timeoutMs);
+
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      spawnError = `${err.code ?? 'ERROR'}: ${err.message}`;
+      finish(null, null);
+    });
+
+    child.on('close', (code, sig) => {
+      finish(code, sig);
+    });
+  });
+}

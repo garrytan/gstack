@@ -22,6 +22,7 @@ export * from './bug-mine-classify';
 export * from './bug-mine-git';
 export * from './bug-mine-pbt';
 export * from './bug-mine-verify';
+export * from './bug-mine-worktree';
 
 export interface IoStreams {
   out: (text: string) => void;
@@ -292,7 +293,7 @@ function handleDetectPbt(args: string[], io: IoStreams): number {
   return 0;
 }
 
-function handleVerify(args: string[], io: IoStreams): number {
+async function handleVerify(args: string[], io: IoStreams): Promise<number> {
   let repo = process.cwd();
   let commit: string | undefined;
   let testCmd: string | undefined;
@@ -346,7 +347,7 @@ function handleVerify(args: string[], io: IoStreams): number {
     throw new Error('Pass either --test-cmd or -- <argv...>, not both');
   }
 
-  const result = verifyBugTest({
+  const result = await verifyBugTest({
     repo,
     commit,
     testCmd,
@@ -360,7 +361,7 @@ function handleVerify(args: string[], io: IoStreams): number {
   return result.verified ? 0 : 1;
 }
 
-export function bugMineMain(argv: string[], io: IoStreams = DEFAULT_IO): number {
+export async function bugMineMain(argv: string[], io: IoStreams = DEFAULT_IO): Promise<number> {
   const [sub, ...rest] = argv;
   if (!sub || sub === '--help' || sub === '-h') {
     io.out(HELP_TEXT);
@@ -370,7 +371,7 @@ export function bugMineMain(argv: string[], io: IoStreams = DEFAULT_IO): number 
   try {
     if (sub === 'mine' || sub === 'list') return handleMine(rest, io);
     if (sub === 'detect-pbt' || sub === 'detect') return handleDetectPbt(rest, io);
-    if (sub === 'verify') return handleVerify(rest, io);
+    if (sub === 'verify') return await handleVerify(rest, io);
     io.err(`gstack-bug-mine: unknown subcommand "${sub}"\n\n${HELP_TEXT}`);
     return 2;
   } catch (err) {

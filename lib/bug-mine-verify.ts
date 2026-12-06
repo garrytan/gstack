@@ -5,16 +5,20 @@
  * inside a detached scratch git worktree (never mutating the user's checkout).
  */
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
-import { spawnSync } from './spawn-sync';
 import { classifyPath, normalizePosixPath } from './bug-mine-classify';
-import { assertSafeGitRef, resolveRepoRoot, runGit } from './bug-mine-git';
+import { assertSafeGitRef, resolveRepoRoot, runGit, runGitBuffer } from './bug-mine-git';
 import { inferTestRunnerForFile } from './bug-mine-pbt';
+import {
+  cleanupScratchWorktree,
+  clearPythonBytecodeCaches,
+  createScratchWorktree,
+  executeTestCommandAsync,
+  syncCandidateTestsIntoWorktree,
+  type ScratchWorktreeHandle,
+} from './bug-mine-worktree';
 
 export const DEFAULT_VERIFY_TIMEOUT_MS = 60_000;
-const OUTPUT_PREVIEW_LIMIT = 8_000;
-const TEST_MAX_BUFFER = 16 * 1024 * 1024;
 
 export type VerifyVerdict =
   | 'VERIFIED'
@@ -155,11 +159,11 @@ const TEST_EXECUTION_FAILURE_PATTERNS = [
   /\bAssertionError\b/,
   /^\s*---\s+FAIL:/m,
   /\btest result:\s+FAILED\./,
-  /\bnot ok\s+\d+\b/,
 ];
 
 const COMPILE_OR_LOAD_ERROR_PATTERNS = [
   /# Unhandled error between tests/,
+  /\bTest suite failed to run\b/i,
   /\bSyntaxError:/,
   /\bIndentationError:/,
   /\bImportError:/,
@@ -168,6 +172,7 @@ const COMPILE_OR_LOAD_ERROR_PATTERNS = [
   /\bResolveMessage:/,
   /\bExport named ['"][^'"]+['"] not found\b/i,
   /\bdoes not provide an export named\b/i,
+  /\bTypeError:\s*\(0,\s*_[\w$]+\.[\w$]+\)\s+is not a function\b/,
   /\bTS\d{4}:/,
   /\berror\[E\d{4}\]:/,
   /\bcould not compile\b/i,
@@ -179,14 +184,16 @@ const COMPILE_OR_LOAD_ERROR_PATTERNS = [
 
 export function classifyRunFailure(run: {
   exitCode: number | null;
+  signal?: string | null;
   timedOut: boolean;
   spawnError: string | null;
   stdout: string;
   stderr: string;
 }): FailureKind | null {
-  if (run.timedOut) return 'timeout';
   if (run.spawnError) return 'runner_error';
+  if (run.timedOut) return 'timeout';
   if (run.exitCode === 0) return null;
+  if (run.exitCode === null) return 'runner_error';
 
   const combined = `${run.stdout}\n${run.stderr}`;
   const hasCompileOrLoad = COMPILE_OR_LOAD_ERROR_PATTERNS.some((re) => re.test(combined));
@@ -196,72 +203,6 @@ export function classifyRunFailure(run: {
     return 'compile_or_load_error';
   }
   return 'assertion_or_runtime';
-}
-
-function truncatePreview(text: string): string {
-  if (text.length <= OUTPUT_PREVIEW_LIMIT) return text;
-  const half = Math.floor(OUTPUT_PREVIEW_LIMIT / 2) - 32;
-  return `${text.slice(0, half)}\n... [${text.length - half * 2} chars truncated] ...\n${text.slice(-half)}`;
-}
-
-function buildCleanTestEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (k === 'GIT_DIR' || k === 'GIT_WORK_TREE' || k === 'GIT_INDEX_FILE' || k === 'GIT_COMMON_DIR') {
-      continue;
-    }
-    env[k] = v;
-  }
-  return env;
-}
-
-function resolveExecutable(cmd: string): string {
-  if (
-    cmd === 'bun' &&
-    typeof Bun !== 'undefined' &&
-    !Bun.which('bun') &&
-    path.basename(process.execPath).toLowerCase().startsWith('bun')
-  ) {
-    return process.execPath;
-  }
-  return cmd;
-}
-
-function executeTestCommand(cwd: string, argv: readonly string[], timeoutMs: number): CommandRunResult {
-  const start = Date.now();
-  const executable = resolveExecutable(argv[0]!);
-  const args = argv.slice(1);
-
-  const r = spawnSync(executable, args, {
-    cwd,
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: TEST_MAX_BUFFER,
-    env: buildCleanTestEnv(),
-    windowsHide: true,
-  });
-
-  const durationMs = Date.now() - start;
-  const errObj = r.error as NodeJS.ErrnoException | undefined;
-  const errCode = errObj?.code;
-  const timedOut = errCode === 'ETIMEDOUT' || r.signal === 'SIGTERM';
-  const spawnError = !timedOut && errObj ? `${errCode ?? 'ERROR'}: ${errObj.message}` : null;
-  const stdout = r.stdout ?? '';
-  const stderr = r.stderr ?? '';
-  const exitCode = r.status;
-  const failureKind = classifyRunFailure({ exitCode, timedOut, spawnError, stdout, stderr });
-
-  return {
-    passed: failureKind === null,
-    exitCode,
-    signal: r.signal ?? null,
-    durationMs,
-    timedOut,
-    spawnError,
-    failureKind,
-    stdout: truncatePreview(stdout),
-    stderr: truncatePreview(stderr),
-  };
 }
 
 function resolveRepoRelativeFile(repoRoot: string, targetDir: string, inputPath: string): string {
@@ -284,6 +225,24 @@ function resolveRepoRelativeFile(repoRoot: string, targetDir: string, inputPath:
     throw new Error(`Test file is not a regular file: ${inputPath}`);
   }
   return normalizePosixPath(rel);
+}
+
+function rebaseRepoAbsoluteArgs(repoRoot: string, argv: string[]): string[] {
+  const realRoot = fs.realpathSync(repoRoot);
+  return argv.map((arg, index) => {
+    if (index === 0 || !arg || arg.startsWith('-') || !path.isAbsolute(arg)) return arg;
+    try {
+      if (!fs.existsSync(arg)) return arg;
+      const realArg = fs.realpathSync(arg);
+      const rel = path.relative(realRoot, realArg);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        return `./${normalizePosixPath(rel)}`;
+      }
+    } catch {
+      return arg;
+    }
+    return arg;
+  });
 }
 
 interface CommitChanges {
@@ -390,50 +349,6 @@ function inspectCommit(
   };
 }
 
-function syncCandidateTestsIntoWorktree(
-  repoRoot: string,
-  worktreeDir: string,
-  explicitTestFileRel: string | null,
-  command: readonly string[],
-): string[] {
-  const realRoot = fs.realpathSync(repoRoot);
-  const toCheck = new Set<string>();
-  if (explicitTestFileRel) toCheck.add(explicitTestFileRel);
-
-  for (const arg of command.slice(1)) {
-    if (!arg || arg.startsWith('-')) continue;
-    const candidate = path.resolve(repoRoot, arg);
-    if (!fs.existsSync(candidate)) continue;
-    try {
-      const real = fs.realpathSync(candidate);
-      if (!fs.statSync(real).isFile()) continue;
-      const rel = path.relative(realRoot, real);
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
-      const norm = normalizePosixPath(rel);
-      if (classifyPath(norm) === 'test') toCheck.add(norm);
-    } catch {
-      continue;
-    }
-  }
-
-  const synced: string[] = [];
-  for (const rel of toCheck) {
-    const src = path.join(realRoot, rel);
-    const dst = path.join(worktreeDir, rel);
-    const srcBuf = fs.readFileSync(src);
-    const same =
-      fs.existsSync(dst) &&
-      fs.statSync(dst).isFile() &&
-      Buffer.compare(fs.readFileSync(dst), srcBuf) === 0;
-    if (!same) {
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.writeFileSync(dst, srcBuf);
-      synced.push(rel);
-    }
-  }
-  return synced;
-}
-
 function resolveVerifyCommand(
   repoRoot: string,
   options: VerifyOptions,
@@ -442,45 +357,26 @@ function resolveVerifyCommand(
     ? resolveRepoRelativeFile(repoRoot, options.repo, options.testFile)
     : null;
 
+  let rawCommand: string[];
   if (options.testArgv && options.testArgv.length > 0) {
-    return { command: [...options.testArgv], explicitTestFileRel };
-  }
-  if (options.testCmd !== undefined) {
+    rawCommand = [...options.testArgv];
+  } else if (options.testCmd !== undefined) {
     const parsed = parseCommandArgv(options.testCmd);
     if (explicitTestFileRel && !parsed.some((a) => normalizePosixPath(a) === explicitTestFileRel)) {
-      return { command: [...parsed, explicitTestFileRel], explicitTestFileRel };
+      rawCommand = [...parsed, `./${explicitTestFileRel}`];
+    } else {
+      rawCommand = parsed;
     }
-    return { command: parsed, explicitTestFileRel };
+  } else if (explicitTestFileRel) {
+    rawCommand = inferTestRunnerForFile(repoRoot, explicitTestFileRel);
+  } else {
+    throw new Error('Provide --test-cmd "<cmd>", --test-file <path>, or -- <argv...>');
   }
-  if (explicitTestFileRel) {
-    return {
-      command: inferTestRunnerForFile(repoRoot, explicitTestFileRel),
-      explicitTestFileRel,
-    };
-  }
-  throw new Error('Provide --test-cmd "<cmd>", --test-file <path>, or -- <argv...>');
-}
 
-function cleanupWorktree(repoRoot: string, tmpRoot: string, wtDir: string, symlinks: string[]): boolean {
-  let clean = true;
-  for (const link of symlinks) {
-    try {
-      if (fs.lstatSync(link).isSymbolicLink()) fs.unlinkSync(link);
-    } catch {
-      clean = false;
-    }
-  }
-  const rm = runGit(repoRoot, ['worktree', 'remove', '--force', wtDir], { timeoutMs: 30_000 });
-  if (!rm.ok) {
-    runGit(repoRoot, ['worktree', 'prune'], { timeoutMs: 15_000 });
-  }
-  try {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  } catch {
-    clean = false;
-  }
-  runGit(repoRoot, ['worktree', 'prune'], { timeoutMs: 15_000 });
-  return clean && !fs.existsSync(tmpRoot);
+  return {
+    command: rebaseRepoAbsoluteArgs(repoRoot, rawCommand),
+    explicitTestFileRel,
+  };
 }
 
 function evaluateRevertedRun(
@@ -510,7 +406,7 @@ function evaluateRevertedRun(
   if (revertedRun.failureKind === 'runner_error') {
     return {
       verdict: 'RUNNER_ERROR',
-      reason: `Failed to run test command on reverted state: ${revertedRun.spawnError ?? 'unknown error'}`,
+      reason: `Failed to run test command on reverted state: ${revertedRun.spawnError ?? `killed by signal ${revertedRun.signal ?? 'unknown'}`}`,
     };
   }
   if (revertedRun.failureKind === 'compile_or_load_error') {
@@ -525,22 +421,33 @@ function evaluateRevertedRun(
   };
 }
 
-function runVerificationInWorktree(params: {
-  wtDir: string;
+async function runCommandClassified(
+  cwd: string,
+  argv: readonly string[],
+  timeoutMs: number,
+  cacheDir: string,
+): Promise<CommandRunResult> {
+  const raw = await executeTestCommandAsync(cwd, argv, timeoutMs, cacheDir);
+  const failureKind = classifyRunFailure(raw);
+  return { ...raw, passed: failureKind === null, failureKind };
+}
+
+async function runVerificationInWorktree(params: {
+  handle: ScratchWorktreeHandle;
   shortSha: string;
   command: readonly string[];
-  patch: string;
+  patchBuf: Buffer;
   timeoutMs: number;
   timeoutIsFailure: boolean;
-}): {
+}): Promise<{
   verdict: VerifyVerdict;
   reason: string;
   headRun: CommandRunResult;
   applyResult: ApplyResult | null;
   revertedRun: CommandRunResult | null;
-} {
-  const { wtDir, shortSha, command, patch, timeoutMs, timeoutIsFailure } = params;
-  const headRun = executeTestCommand(wtDir, command, timeoutMs);
+}> {
+  const { handle, shortSha, command, patchBuf, timeoutMs, timeoutIsFailure } = params;
+  const headRun = await runCommandClassified(handle.wtDir, command, timeoutMs, handle.headCacheDir);
 
   if (!headRun.passed) {
     if (headRun.failureKind === 'timeout') {
@@ -555,7 +462,7 @@ function runVerificationInWorktree(params: {
     if (headRun.failureKind === 'runner_error') {
       return {
         verdict: 'RUNNER_ERROR',
-        reason: `Failed to run test command on HEAD: ${headRun.spawnError ?? 'unknown error'}`,
+        reason: `Failed to run test command on HEAD: ${headRun.spawnError ?? `killed by signal ${headRun.signal ?? 'unknown'}`}`,
         headRun,
         applyResult: null,
         revertedRun: null,
@@ -570,8 +477,10 @@ function runVerificationInWorktree(params: {
     };
   }
 
-  const checkApply = runGit(wtDir, ['apply', '--reverse', '--check', '--whitespace=nowarn'], {
-    input: patch,
+  clearPythonBytecodeCaches(handle.wtDir);
+
+  const checkApply = runGitBuffer(handle.wtDir, ['apply', '--reverse', '--check', '--whitespace=nowarn'], {
+    input: patchBuf,
   });
   if (!checkApply.ok) {
     return {
@@ -583,7 +492,9 @@ function runVerificationInWorktree(params: {
     };
   }
 
-  const doApply = runGit(wtDir, ['apply', '--reverse', '--whitespace=nowarn'], { input: patch });
+  const doApply = runGitBuffer(handle.wtDir, ['apply', '--reverse', '--whitespace=nowarn'], {
+    input: patchBuf,
+  });
   if (!doApply.ok) {
     return {
       verdict: 'APPLY_CONFLICT',
@@ -595,12 +506,12 @@ function runVerificationInWorktree(params: {
   }
 
   const applyResult: ApplyResult = { applied: true, conflict: false, error: null };
-  const revertedRun = executeTestCommand(wtDir, command, timeoutMs);
+  const revertedRun = await runCommandClassified(handle.wtDir, command, timeoutMs, handle.revertedCacheDir);
   const evaluated = evaluateRevertedRun(shortSha, revertedRun, timeoutMs, timeoutIsFailure);
   return { ...evaluated, headRun, applyResult, revertedRun };
 }
 
-export function verifyBugTest(options: VerifyOptions): VerifyResult {
+export async function verifyBugTest(options: VerifyOptions): Promise<VerifyResult> {
   const repoRoot = resolveRepoRoot(options.repo);
   const timeoutMs =
     options.timeoutSeconds !== undefined
@@ -656,20 +567,23 @@ export function verifyBugTest(options: VerifyOptions): VerifyResult {
     };
   }
 
-  const patchRun = runGit(repoRoot, [
+  const literalSpecs = info.prodPatchPaths.map((p) => `:(literal)${p}`);
+  const patchRun = runGitBuffer(repoRoot, [
     'diff',
     '--binary',
     '--no-ext-diff',
     '--no-textconv',
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
     info.parentSha,
     info.sha,
     '--',
-    ...info.prodPatchPaths,
+    ...literalSpecs,
   ]);
   if (!patchRun.ok) {
     throw new Error(`Failed to generate production diff for ${baseResult.shortSha}: ${patchRun.stderr.trim()}`);
   }
-  if (!patchRun.stdout.trim()) {
+  if (patchRun.stdout.length === 0) {
     return {
       ...baseResult,
       verdict: 'NO_PROD_CHANGES',
@@ -683,40 +597,38 @@ export function verifyBugTest(options: VerifyOptions): VerifyResult {
     };
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-bm-'));
-  const hooksDir = path.join(tmpRoot, 'hooks');
-  const wtDir = path.join(tmpRoot, 'wt');
-  fs.mkdirSync(hooksDir, { recursive: true, mode: 0o700 });
-  const symlinks: string[] = [];
+  const handle = createScratchWorktree(repoRoot);
+  let cleaned = false;
+  const ensureClean = () => {
+    if (cleaned) return true;
+    cleaned = true;
+    return cleanupScratchWorktree(handle);
+  };
+  const onSignal = (sig: NodeJS.Signals) => {
+    ensureClean();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
 
   let syncedTestFiles: string[] = [];
-  let outcome: ReturnType<typeof runVerificationInWorktree>;
+  let outcome: Awaited<ReturnType<typeof runVerificationInWorktree>>;
   let worktreeCleaned = false;
 
   try {
-    const addWt = runGit(repoRoot, ['-c', `core.hooksPath=${hooksDir}`, 'worktree', 'add', '--detach', wtDir, 'HEAD']);
-    if (!addWt.ok) {
-      throw new Error(`Failed to create scratch worktree: ${addWt.stderr.trim()}`);
-    }
-
-    const srcNm = path.join(repoRoot, 'node_modules');
-    const dstNm = path.join(wtDir, 'node_modules');
-    if (fs.existsSync(srcNm) && !fs.existsSync(dstNm)) {
-      fs.symlinkSync(srcNm, dstNm, process.platform === 'win32' ? 'junction' : 'dir');
-      symlinks.push(dstNm);
-    }
-
-    syncedTestFiles = syncCandidateTestsIntoWorktree(repoRoot, wtDir, explicitTestFileRel, command);
-    outcome = runVerificationInWorktree({
-      wtDir,
+    syncedTestFiles = syncCandidateTestsIntoWorktree(repoRoot, handle.wtDir, explicitTestFileRel, command);
+    outcome = await runVerificationInWorktree({
+      handle,
       shortSha: baseResult.shortSha,
       command,
-      patch: patchRun.stdout,
+      patchBuf: patchRun.stdout,
       timeoutMs,
       timeoutIsFailure: Boolean(options.timeoutIsFailure),
     });
   } finally {
-    worktreeCleaned = cleanupWorktree(repoRoot, tmpRoot, wtDir, symlinks);
+    process.removeListener('SIGINT', onSignal);
+    process.removeListener('SIGTERM', onSignal);
+    worktreeCleaned = ensureClean();
   }
 
   return {

@@ -115,7 +115,7 @@ const NON_FIX_CONVENTIONAL_RE =
   /^(?:feat|docs|chore|style|ci|build|perf|test|refactor|wip)(?:\([^)]+\))?!?:\s/i;
 const CONVENTIONAL_FIX_RE = /^fix(?:\([^)]+\))?!?:\s/i;
 const REVERT_SUBJECT_RE = /^revert\b/i;
-const REVERT_BODY_RE = /\bthis reverts commit [0-9a-f]{7,40}\b/i;
+const REVERT_BODY_RE = /\bthis reverts commit [0-9a-f]{7,64}\b/i;
 const RELEASE_BUMP_RE = /^(?:v?\d+\.\d+\.\d+\b|bump version\b|release\s+v?\d+\.\d+)/i;
 
 const EXPLICIT_BUG_WORD_RE =
@@ -127,6 +127,20 @@ const ISSUE_CLOSE_REF_RE = /\b(?:close[sd]?|resolve[sd]?)\s+#\d+\b/i;
 
 export function normalizePosixPath(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function compareIsoDatesDesc(a: string, b: string): number {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return tb - ta;
+  return b.localeCompare(a);
+}
+
+function isNewerDate(candidate: string, current: string): boolean {
+  const tc = Date.parse(candidate);
+  const tcur = Date.parse(current);
+  if (!Number.isNaN(tc) && !Number.isNaN(tcur)) return tc > tcur;
+  return candidate > current;
 }
 
 export function classifyPath(filePath: string): FileCategory {
@@ -290,7 +304,7 @@ function qualifyCommits(
     for (const f of productionFiles) {
       const entry = fileCommits.get(f) ?? { count: 0, latestDate: commit.date, commits: [] };
       entry.count += 1;
-      if (commit.date > entry.latestDate) entry.latestDate = commit.date;
+      if (isNewerDate(commit.date, entry.latestDate)) entry.latestDate = commit.date;
       entry.commits.push(commit.sha.slice(0, 10));
       fileCommits.set(f, entry);
       seenModules.add(parentModule(f));
@@ -357,7 +371,8 @@ export function rankBugCommits(commits: readonly RawCommit[], options: RankOptio
     if (b.recurrence.maxFileBugFixes !== a.recurrence.maxFileBugFixes) {
       return b.recurrence.maxFileBugFixes - a.recurrence.maxFileBugFixes;
     }
-    if (b.date !== a.date) return b.date.localeCompare(a.date);
+    const dateCmp = compareIsoDatesDesc(a.date, b.date);
+    if (dateCmp !== 0) return dateCmp;
     return a.sha.localeCompare(b.sha);
   });
 
@@ -370,7 +385,8 @@ export function rankBugCommits(commits: readonly RawCommit[], options: RankOptio
     }))
     .sort((a, b) => {
       if (b.bugFixCount !== a.bugFixCount) return b.bugFixCount - a.bugFixCount;
-      if (b.latestDate !== a.latestDate) return b.latestDate.localeCompare(a.latestDate);
+      const dateCmp = compareIsoDatesDesc(a.latestDate, b.latestDate);
+      if (dateCmp !== 0) return dateCmp;
       return a.file.localeCompare(b.file);
     });
 

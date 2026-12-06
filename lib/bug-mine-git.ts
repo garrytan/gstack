@@ -18,10 +18,45 @@ export const DEFAULT_GIT_MAX_BUFFER = 32 * 1024 * 1024;
 export const DEFAULT_MINE_MAX_COMMITS = 1000;
 export const DEFAULT_MINE_LIMIT = 25;
 
+const GIT_ENV_OVERRIDES = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+]);
+
+export function buildCleanGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (GIT_ENV_OVERRIDES.has(k)) continue;
+    env[k] = v;
+  }
+  return env;
+}
+
+const BASE_GIT_CONFIG_FLAGS = [
+  '-c',
+  'color.ui=false',
+  '-c',
+  'color.diff=false',
+  '-c',
+  'diff.noprefix=false',
+];
+
 export interface GitRunResult {
   ok: boolean;
   status: number | null;
   stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+export interface GitBufferResult {
+  ok: boolean;
+  status: number | null;
+  stdout: Buffer;
   stderr: string;
   timedOut: boolean;
 }
@@ -32,21 +67,51 @@ export function runGit(
   options: { timeoutMs?: number; input?: string; maxBuffer?: number } = {},
 ): GitRunResult {
   const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
-  const r = spawnSync('git', ['-c', 'color.ui=false', ...args], {
+  const r = spawnSync('git', [...BASE_GIT_CONFIG_FLAGS, ...args], {
     cwd,
     encoding: 'utf8',
     timeout: timeoutMs,
     maxBuffer: options.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER,
     input: options.input,
+    env: buildCleanGitEnv(),
     windowsHide: true,
   });
   const errCode = (r.error as NodeJS.ErrnoException | undefined)?.code;
-  const timedOut = errCode === 'ETIMEDOUT' || r.signal === 'SIGTERM';
+  const timedOut = errCode === 'ETIMEDOUT';
   return {
     ok: r.status === 0 && !r.error,
     status: r.status,
     stdout: r.stdout ?? '',
     stderr: r.stderr ?? (r.error ? r.error.message : ''),
+    timedOut,
+  };
+}
+
+export function runGitBuffer(
+  cwd: string,
+  args: string[],
+  options: { timeoutMs?: number; input?: Buffer; maxBuffer?: number } = {},
+): GitBufferResult {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+  const r = spawnSync('git', [...BASE_GIT_CONFIG_FLAGS, ...args], {
+    cwd,
+    timeout: timeoutMs,
+    maxBuffer: options.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER,
+    input: options.input,
+    env: buildCleanGitEnv(),
+    windowsHide: true,
+  });
+  const errCode = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  const timedOut = errCode === 'ETIMEDOUT';
+  const stdout = Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(r.stdout ?? '');
+  const stderr = Buffer.isBuffer(r.stderr)
+    ? r.stderr.toString('utf8')
+    : (r.stderr ?? (r.error ? r.error.message : ''));
+  return {
+    ok: r.status === 0 && !r.error,
+    status: r.status,
+    stdout,
+    stderr,
     timedOut,
   };
 }
@@ -77,6 +142,19 @@ export function assertSafeGitRef(ref: string, label: string): string {
   return trimmed;
 }
 
+const RELATIVE_DATE_RE =
+  /^(?:yesterday|today|now|last\s+(?:day|week|month|year)|\d+\s+(?:second|minute|hour|day|week|month|year)s?(?:\s+ago)?|@\d+)$/i;
+const ISO_OR_NUMERIC_DATE_RE =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+export function isValidSinceDate(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  if (RELATIVE_DATE_RE.test(s) || ISO_OR_NUMERIC_DATE_RE.test(s)) return true;
+  if (/\d/.test(s) && !Number.isNaN(Date.parse(s))) return true;
+  return false;
+}
+
 export function parseGitLogNumstatZ(output: string): RawCommit[] {
   const commits: RawCommit[] = [];
   const records = output.split('\x1e');
@@ -92,7 +170,7 @@ export function parseGitLogNumstatZ(output: string): RawCommit[] {
     if (fields.length < 4) continue;
 
     const sha = fields[0]!.trim();
-    if (!/^[0-9a-f]{40}$/i.test(sha)) continue;
+    if (!/^[0-9a-f]{40,64}$/i.test(sha)) continue;
 
     const date = fields[1]!.trim();
     const subject = fields[2]!;
@@ -190,9 +268,13 @@ export function mineBugHistory(options: MineOptions): MineResult {
     if (refCheck.ok && refCheck.stdout.trim()) {
       sinceKind = 'ref';
       gitArgs.push(`${refCheck.stdout.trim()}..HEAD`);
-    } else {
+    } else if (isValidSinceDate(rawSince)) {
       sinceKind = 'date';
       gitArgs.push(`--since=${rawSince}`);
+    } else {
+      throw new Error(
+        `--since "${rawSince}" is neither a valid git commit/ref nor a recognized date expression (e.g. "2026-01-01", "90 days ago", or a tag/SHA)`,
+      );
     }
   }
 
