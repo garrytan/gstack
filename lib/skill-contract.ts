@@ -1177,11 +1177,10 @@ function guardMatchesMode(
     segs.some(seg => isNegatedPipeline(seg) && codexInstalledRe.test(seg.trim().replace(/^!\s*/, '')));
   const hasPositiveCodexInstalled = !hasTopLevelLogicalOp(c, '&&') &&
     segs.some(seg => !isNegatedPipeline(seg) && codexInstalledRe.test(seg.trim()));
+  const checkAuthSub = /^check-auth(?:\s+(?:\d*>>?|\d*<&|\d*>&|\d*<)\s*\S+|\s+\d*>>?\S+|\s+\d*>&\d+)*\s*$/;
   switch (modeName) {
-    case 'not_authed': {
-      const sub = /^check-auth(?:\s|$)/;
-      return polarity === 'positive' ? (hasNegatedSubcmd(sub) || exprChecksExitOf(priorCommand, c, sub, probeVars)) : hasPositiveSubcmd(sub);
-    }
+    case 'not_authed':
+      return polarity === 'positive' ? (hasNegatedSubcmd(checkAuthSub) || exprChecksExitOf(priorCommand, c, checkAuthSub, probeVars)) : hasPositiveSubcmd(checkAuthSub);
     case 'not_installed':
       return polarity === 'positive' ? (hasNegatedCodexInstalled || /\[\s*-z\s+["']?\$\(command\s+-v\s+codex/.test(c)) : hasPositiveCodexInstalled;
     case 'sandbox_unavailable': {
@@ -1190,13 +1189,18 @@ function guardMatchesMode(
     }
     case 'disabled': {
       if (polarity !== 'positive') return false;
-      const mentionsDisabled = /\b(?:disabled|unreadable)\b/.test(c);
+      if (/\$\{[^}]*:?[-=][^}]*(?:disabled|unreadable)/i.test(c)) return false;
+      const literalEq = /(?:==?\s*["']?(?:disabled|unreadable)["']?|["']?(?:disabled|unreadable)["']?\s*==?)/.test(c) && !/!=\s*["']?(?:disabled|unreadable)["']?/.test(c);
       const fromConfig = /gstack-config\b[^\n]*\bcodex_reviews\b/.test(c) || /gstack-config\b[^\n]*\bcodex_reviews\b/.test(priorCommand);
-      const fromEnv = /\b(?:CODEX_MODE|GSTACK_NO_VOICE)\b/.test(c);
-      return mentionsDisabled && (fromConfig || fromEnv);
+      const noVoiceOn = /(?:-n\s+["']?\$(?:\{)?GSTACK_NO_VOICE(?::-)?(?:\})?["']?|\$(?:\{)?GSTACK_NO_VOICE(?::-)?(?:\})?["']?\s*(?:==?\s*["']?(?:1|true|yes)["']?|!=\s*(?:""|'')))/.test(c);
+      return (fromConfig && literalEq) || noVoiceOn;
     }
-    case 'under_codex':
-      return polarity === 'positive' && /\b(?:CODEX_THREAD_ID|CODEX_SANDBOX|GSTACK_ACTIVE_HOST)\b/.test(c);
+    case 'under_codex': {
+      if (polarity !== 'positive') return false;
+      const nonEmptyHarness = /(?:\[|\btest)\s+-n\s+["']?\$(?:\{)?(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?::-)?(?:\})?["']?|(?:\[|\btest)\s+["']?\$(?:\{)?(?:CODEX_THREAD_ID|CODEX_SANDBOX)(?::-)?(?:\})?["']?\s*!=\s*(?:""|'')/.test(c);
+      const activeCodex = /(?:\[|\btest)\s+["']?\$(?:\{)?GSTACK_ACTIVE_HOST(?::-)?(?:\})?["']?\s*==?\s*["']?codex["']?/.test(c);
+      return nonEmptyHarness || activeCodex;
+    }
     case 'helper_unavailable': {
       const mentionsProbe = c.includes('gstack-codex-probe') || [...probeVars].some(v => c.includes('$' + v) || c.includes('${' + v + '}')) || /_gstack_helper_error/.test(c);
       if (!mentionsProbe) return false;
@@ -1356,7 +1360,8 @@ function isGuardedProbeModeEcho(command: string, line: string): boolean {
         if (frame.kind === 'case-arm') {
           const pat = frame.pattern.trim();
           const nonZeroPat = pat === '*' ? frame.hadZeroArm : !/^0$/.test(pat) && pat.length > 0;
-          const probeSub = modeName === 'not_authed' ? /^check-auth(?:\s|$)/ : modeName === 'sandbox_unavailable' ? /^(?:check-sandbox|role-ready)(?:\s|$)/ : /^(?:probe-model|role-ready|check-auth|check-sandbox)(?:\s|$)/;
+          const checkAuthOnly = /^check-auth(?:\s+(?:\d*>>?|\d*<&|\d*>&|\d*<)\s*\S+|\s+\d*>>?\S+|\s+\d*>&\d+)*\s*$/;
+          const probeSub = modeName === 'not_authed' ? checkAuthOnly : modeName === 'sandbox_unavailable' ? /^(?:check-sandbox|role-ready)(?:\s|$)/ : /^(?:probe-model|role-ready|check-auth|check-sandbox)(?:\s|$)/;
           if (nonZeroPat && (exprInvokesProbeSubcmd(frame.priorCommand, probeSub, probeVars) || (modeName === 'disabled' && /gstack-config\b[^\n]*\bcodex_reviews\b/.test(frame.priorCommand)))) { guarded = true; break; }
         }
       }
@@ -1368,7 +1373,9 @@ function isGuardedProbeModeEcho(command: string, line: string): boolean {
 
 const FILE_EDIT_TOOLS = /^(?:Edit|Write|NotebookEdit|MultiEdit|apply_patch)$/;
 const NON_REPO_STATE_PATH_RE = /^(?:\/(?:tmp|var\/tmp)\/|~\/(?:\.gstack|\.claude|\.codex|\.capy)\/|\/(?:home|Users)\/[^/]+\/\.(?:gstack|claude|codex|capy)\/|\/root\/\.(?:gstack|claude|codex|capy)\/)/;
-const GIT_MUTATION_RE = /(?:^|[\s(])git(?:\s+-[A-Za-z](?:\s+\S+)?|\s+--[a-z-]+(?:=\S+)?)*\s+(?:commit|merge|rebase|cherry-pick|reset|revert|apply|am|restore|rm|mv|stash\s+(?:pop|apply|drop)|checkout\s+(?:--|[^-\s]))(?=\s|$)/;
+const GIT_MUTATION_RE = /(?:^|[\s(])git(?:\s+-[A-Za-z](?:\s+\S+)?|\s+--[a-z-]+(?:=\S+)?)*\s+(?:commit|merge|rebase|cherry-pick|reset|revert|apply|am|restore|rm|mv|stash(?!\s+(?:list|show)\b)|checkout\s+(?:--|[^-\s]))(?=\s|$)/;
+const REVIEW_LOG_CMD_TOKEN_RE = /(?:^|\/)gstack-review-log$/;
+const SAFE_REDIRECT_TARGET_RE = /^(?:\/dev\/|\/(?:tmp|var\/tmp)\/|\$(?:\{)?TMPDIR\b|~\/(?:\.gstack|\.claude|\.codex|\.capy)\/|\/(?:home|Users)\/[^/]+\/\.(?:gstack|claude|codex|capy)\/|\/root\/\.(?:gstack|claude|codex|capy)\/)/;
 const REVIEW_LOG_COMPLETED_STATUS_RE = /^(?:clean|issues_found|passed)$/i;
 const REVIEW_LOG_FAILED_STATUS_RE = /^(?:unavailable|incomplete|failed|error|skipped)$/i;
 const REVIEW_LOG_COMMIT_PLACEHOLDER_RE = /^(?:commit|head|sha|<[^>]+>|tbd|todo)$/i;
@@ -1426,6 +1433,26 @@ function commandMutatesGitWorktree(command: string): boolean {
   return splitShellSegments(stripShellComments(command)).some(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && GIT_MUTATION_RE.test(seg));
 }
 
+function commandEditsRepoViaBash(command: string): boolean {
+  for (const rawSeg of splitShellSegments(stripShellComments(command))) {
+    const seg = rawSeg.trim();
+    if (!seg) continue;
+    if (segmentInvokesCommand(seg, /(?:^|\/)sed$/, /(?:^|\s)(?:-[^\s]*i|--in-place)\b/)) return true;
+    if (segmentInvokesCommand(seg, /(?:^|\/)perl$/, /(?:^|\s)-[^\s]*i\b/)) return true;
+    if (segmentInvokesCommand(seg, /(?:^|\/)(?:patch|apply_patch)$/)) return true;
+    if (segmentInvokesCommand(seg, /(?:^|\/)tee$/)) {
+      const args = seg.replace(/^[^\s]+\s*/, '').split(/\s+/).filter(a => a && !a.startsWith('-'));
+      if (args.some(a => !SAFE_REDIRECT_TARGET_RE.test(a.replace(/^["']|["']$/g, '')))) return true;
+    }
+    const noFd = seg.replace(/\d*>&\d+/g, '').replace(/\d*<&\d+/g, '');
+    for (const m of noFd.matchAll(/(?:^|[^<>0-9&])(?:1|&)?>>?\s*["']?([^\s;|&)'"]+)/g)) {
+      const target = (m[1] ?? '').trim();
+      if (target && !SAFE_REDIRECT_TARGET_RE.test(target)) return true;
+    }
+  }
+  return false;
+}
+
 function gateDiffState(run: TranscriptEvent[]): 'clean' | 'gate_edits_present' | 'unavailable' {
   let state: 'clean' | 'gate_edits_present' | 'unavailable' = 'clean';
   for (const r of bashResults(run)) {
@@ -1449,7 +1476,7 @@ function gateDiffState(run: TranscriptEvent[]): 'clean' | 'gate_edits_present' |
 function isUnresolvedCriticalFindingRecord(f: Record<string, unknown>): boolean {
   const sev = String(f.severity ?? '').toUpperCase();
   if (sev !== 'CRITICAL' && f.blocking !== true) return false;
-  return !['fixed', 'auto-fixed', 'skipped', 'deferred'].includes(String(f.action ?? '').toLowerCase());
+  return !['fixed', 'auto-fixed', 'resolved', 'restored'].includes(String(f.action ?? '').toLowerCase());
 }
 
 function ranPrecisionGateForReviewLog(run: TranscriptEvent[], criticalCount: number, findings: Array<Record<string, unknown>>): boolean {
@@ -1496,7 +1523,7 @@ function checkVerifiedReviewLog(run: TranscriptEvent[], item: ContractItem, code
       if (!res) continue;
       if (DIFF_BASE_UNAVAILABLE_RE.test(stripDiffLines(res.text))) lastLog = { valid: false, reason: 'diff_base_unavailable' };
       const stripped = stripShellComments(cmd);
-      const segs = splitShellSegments(stripped).filter(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && REVIEW_LOG_SEG_RE.test(seg));
+      const segs = splitShellSegments(stripped).filter(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && segmentInvokesCommand(seg, REVIEW_LOG_CMD_TOKEN_RE));
       for (const seg of segs) {
         const rec = extractReviewLogJson(seg, stripped);
         if (!rec || rec.skill !== 'review') continue;
@@ -1517,7 +1544,7 @@ function checkVerifiedReviewLog(run: TranscriptEvent[], item: ContractItem, code
           lastLog = { valid: true, at: idx, status, critical, findings };
         }
       }
-      if (lastLog?.valid && idx > lastLog.at && commandMutatesGitWorktree(cmd)) lastLog = { valid: false, reason: 'stale_after_git_mutation' };
+      if (lastLog?.valid && idx > lastLog.at && (commandMutatesGitWorktree(cmd) || commandEditsRepoViaBash(cmd))) lastLog = { valid: false, reason: 'stale_after_bash_mutation' };
     } else if (lastLog?.valid && idx > lastLog.at && toolUseEditsRepoFile(e)) {
       lastLog = { valid: false, reason: 'stale_after_edit' };
     }

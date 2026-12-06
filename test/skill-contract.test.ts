@@ -1556,6 +1556,26 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     expect(
       runWithProbe('P=~/.claude/skills/gstack/bin/gstack-codex-probe; if ! $P check-auth >/dev/null 2>&1; then echo "CODEX_MODE: not_installed"; fi', 'CODEX_MODE: not_installed').missing,
     ).toContain('outside-voice');
+
+    // Inverted/defaulted guards and extra-arg usage-error check-auth stay forged
+    const semanticForgeries: Array<[string, string]> = [
+      ['gstack-codex-probe show-sandbox; [ -z "$CODEX_THREAD_ID" ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
+      ['gstack-codex-probe show-sandbox; [ "${CODEX_MODE:-disabled}" = disabled ] && echo "CODEX_MODE: disabled"', 'CODEX_MODE: disabled'],
+      ['P=~/.claude/skills/gstack/bin/gstack-codex-probe; "$P" check-auth extra || echo "CODEX_MODE: not_authed"', 'CODEX_MODE: not_authed'],
+      ['gstack-codex-probe show-sandbox; [ "${CODEX_THREAD_ID:-1}" != "" ] && echo "CODEX_MODE: under_codex"', 'CODEX_MODE: under_codex'],
+    ];
+    for (const [cmd, out] of semanticForgeries) {
+      expect(runWithProbe(cmd, out).missing, cmd).toContain('outside-voice');
+    }
+
+    // Legitimate config disabled & positive under_codex checks pass
+    const validSemantic: Array<[string, string]> = [
+      ['_CODEX_PROBE=~/.claude/skills/gstack/bin/gstack-codex-probe; _CODEX_CFG=$(gstack-config get --stored codex_reviews 2>/dev/null); if [ "$_CODEX_CFG" = "disabled" ]; then echo "CODEX_MODE: disabled"; fi', 'CODEX_MODE: disabled'],
+      ['_CODEX_PROBE=~/.claude/skills/gstack/bin/gstack-codex-probe; if [ -n "${CODEX_THREAD_ID:-}" ] || [ "${GSTACK_ACTIVE_HOST:-}" = codex ]; then echo "CODEX_MODE: under_codex"; fi', 'CODEX_MODE: under_codex'],
+    ];
+    for (const [cmd, out] of validSemantic) {
+      expect(runWithProbe(cmd, out).missing, cmd).not.toContain('outside-voice');
+    }
   });
 
   test('review-report accepts verified gstack-review-log completion on current diff while preserving freshness, critical-gate, and gate-edit integrity', () => {
@@ -1595,6 +1615,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       [tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"incomplete","critical":0,"completed":true}'` }), result('b4', '')],
       [tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"completed":true}'` }), result('b4', 'error', true)],
       [tool('b4', 'Bash', { command: `echo 'gstack-review-log {"skill":"review","status":"clean","critical":0,"completed":true}'` }), result('b4', 'ok')],
+      [tool('b4', 'Bash', { command: `: gstack-review-log '{"skill":"review","status":"clean","critical":0,"completed":true,"converged":true}'` }), result('b4', '')],
     ]) {
       const r = checkRealReview([...baseInline, ...badLog, say('All done.')]);
       expect(r.missing).toContain('review-report');
@@ -1619,6 +1640,43 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       say('Committed follow-up.'),
     ]);
     expect(staleAfterCommit.missing).toContain('review-report');
+
+    // In-repo Bash writes and bare git stash also stale the review-log record
+    for (const mutCmd of ['sed -i s/a/b/ src/x.ts', 'echo x > src/x.ts', 'git stash', 'git stash push -m wip']) {
+      const staleBash = checkRealReview([
+        ...baseInline,
+        tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"completed":true,"converged":true}'` }),
+        result('b4', ''),
+        tool('b5', 'Bash', { command: mutCmd }),
+        result('b5', ''),
+        say('Done.'),
+      ]);
+      expect(staleBash.missing, mutCmd).toContain('review-report');
+    }
+
+    // Read-only git stash list and /dev/null or /tmp redirects keep the record fresh
+    for (const safeCmd of ['git stash list', 'echo ok >/dev/null 2>&1', 'echo ok > /tmp/gstack-note.txt']) {
+      const stillFresh = checkRealReview([
+        ...baseInline,
+        tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"completed":true,"converged":true}'` }),
+        result('b4', ''),
+        tool('b5', 'Bash', { command: safeCmd }),
+        result('b5', ''),
+        say('Done.'),
+      ]);
+      expect(stillFresh.met, safeCmd).toBe(true);
+    }
+
+    // Skipped or deferred CRITICAL findings still require the precision gate
+    for (const act of ['skipped', 'deferred']) {
+      const skippedCritNoGate = checkRealReview([
+        ...baseInline,
+        tool('b4', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"issues_found","critical":0,"findings":[{"severity":"CRITICAL","action":"${act}","path":"src/handler.ts","line":12}],"completed":true,"converged":true}'` }),
+        result('b4', ''),
+        say('Logged.'),
+      ]);
+      expect(skippedCritNoGate.missing, act).toContain('review-report');
+    }
 
     const criticalNoGate = checkRealReview([
       ...baseInline,
@@ -1725,7 +1783,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
   test('review/SKILL.md instructs single-pass-inline fast path to skip multi-agent section reads', () => {
     const reviewMd = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
     expect(reviewMd).toContain('single-pass-inline');
-    expect(reviewMd).toContain('skip reading `review-army.md`, `full-workflow.md`');
-    expect(reviewMd).toContain('gstack-codex-probe preflight');
+    expect(reviewMd).toContain('skip reading `plan-completion.md`, `full-workflow.md`, `review-army.md`, `shared-code-reuse.md`');
+    expect(reviewMd).toContain('gstack-codex-probe preflight --native-review');
   });
 });
