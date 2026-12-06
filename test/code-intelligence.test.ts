@@ -229,17 +229,24 @@ process.exit(1);
 `,
       { mode: 0o755 },
     );
+    const prevGstackHome = process.env.GSTACK_HOME;
+    process.env.GSTACK_HOME = binDir;
     try {
       await expect(
         new GbrainProvider().registerSource(
           { id: "gstack-code-consented-repo-1234", path: child },
-          { consented: true, env: { ...process.env, PATH: `${binDir}:${process.env.PATH || ""}`, GSTACK_HOME: binDir } },
+          {
+            consented: true,
+            env: { ...process.env, PATH: `${binDir}:${process.env.PATH || ""}`, HOME: binDir, GSTACK_HOME: binDir, GSTACK_STATE_ROOT: binDir },
+          },
         ),
       ).rejects.toMatchObject({
         code: "PROVIDER_ERROR",
         message: expect.stringContaining('covering ancestor source "workspace"'),
       });
     } finally {
+      if (prevGstackHome === undefined) delete process.env.GSTACK_HOME;
+      else process.env.GSTACK_HOME = prevGstackHome;
       fs.rmSync(binDir, { recursive: true, force: true });
       fs.rmSync(parent, { recursive: true, force: true });
     }
