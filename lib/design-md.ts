@@ -86,6 +86,8 @@ export interface DesignMdDoc {
   /** parsed YAML (null when absent or unparsable) */
   frontmatter: Record<string, unknown> | null;
   frontmatterError?: string;
+  /** true when the file opens with a YAML fence (`---`) that has no closing `---` */
+  unterminatedFrontmatter?: boolean;
   marker: FormatChoice | null;
   /** text between the front matter (or file start) and the first `##` heading, trimmed */
   preamble: string;
@@ -97,7 +99,7 @@ export interface DesignMdDoc {
 function canonicalFor(heading: string): CanonicalSection | undefined {
   const key = heading.trim().toLowerCase();
   const direct = CANONICAL_SECTIONS.find(c => c.toLowerCase() === key);
-  return direct ?? SECTION_ALIASES[key];
+  return direct ?? (Object.hasOwn(SECTION_ALIASES, key) ? SECTION_ALIASES[key] : undefined);
 }
 
 function parseYaml(text: string): { value: Record<string, unknown> | null; error?: string } {
@@ -121,6 +123,7 @@ export function parseDesignMd(text: string): DesignMdDoc {
   let frontmatterText: string | null = null;
   let frontmatter: Record<string, unknown> | null = null;
   let frontmatterError: string | undefined;
+  let unterminatedFrontmatter = false;
 
   const legacyMarker = rest.match(LEGACY_MARKER_RE);
   if (legacyMarker) {
@@ -138,6 +141,21 @@ export function parseDesignMd(text: string): DesignMdDoc {
       frontmatter = parsed.value;
       frontmatterError = parsed.error;
       rest = rest.slice(4 + close.index + close[0].length + 1);
+    } else {
+      for (const l of rest.slice(4).split('\n')) {
+        const t = l.trim();
+        if (!t) continue;
+        if (/^##+\s/.test(t)) break;
+        if (t.startsWith('#')) {
+          if (YAML_MARKER_RE.test(t)) { unterminatedFrontmatter = true; break; }
+          continue;
+        }
+        if (/^[a-zA-Z0-9_"'-][^:\n]*:(?:\s|$)/.test(t)) {
+          unterminatedFrontmatter = true;
+          break;
+        }
+        break;
+      }
     }
   }
 
@@ -149,7 +167,15 @@ export function parseDesignMd(text: string): DesignMdDoc {
     const body = lines.slice(h.index + 1, heads[k + 1]?.index ?? lines.length).join('\n').replace(/\s+$/, '');
     return { heading: h.heading, ...(canonical ? { canonical } : {}), body };
   });
-  return { frontmatterText, frontmatter, frontmatterError, marker, preamble: preambleLines.join('\n').trim(), sections };
+  return {
+    frontmatterText,
+    frontmatter,
+    frontmatterError,
+    ...(unterminatedFrontmatter ? { unterminatedFrontmatter: true } : {}),
+    marker,
+    preamble: preambleLines.join('\n').trim(),
+    sections,
+  };
 }
 
 /**

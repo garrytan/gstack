@@ -71,8 +71,15 @@ function load(file: string): { text: string; doc: DesignMdDoc } | null {
   return res.kind === 'ok' ? { text: res.text, doc: res.doc } : null;
 }
 
-function sameResolvedPath(a: string, b: string): boolean {
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+function isSameFile(a: string, b: string): boolean {
+  if (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b) return true;
+  try {
+    const sa = fs.statSync(a, { bigint: true });
+    const sb = fs.statSync(b, { bigint: true });
+    return sa.dev === sb.dev && sa.ino === sb.ino && sa.ino !== 0n;
+  } catch {
+    return false;
+  }
 }
 
 interface ParsedCliArgs {
@@ -179,9 +186,26 @@ function runExport(args: string[]): number {
   const file = resolveFile(parsed.positional[0]);
   const outArg = parsed.values.get('--out');
   const outPath = outArg ? resolveFile(outArg) : null;
-  if (outPath && sameResolvedPath(file, outPath)) {
+  if (outPath && isSameFile(file, outPath)) {
     process.stderr.write(`ERROR: --out resolves to the input file (${file}); refusing to overwrite source DESIGN.md\n`);
     return 2;
+  }
+  let existingMode: number | undefined;
+  if (outPath) {
+    try {
+      const st = fs.statSync(outPath);
+      if (st.isDirectory()) {
+        process.stderr.write(`ERROR: --out path is a directory (${outPath}); pass a file path\n`);
+        return 2;
+      }
+      existingMode = st.mode & 0o7777;
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      if (e?.code !== 'ENOENT') {
+        process.stderr.write(`ERROR: cannot access --out path (${outPath}): ${e?.message ?? String(err)}\n`);
+        return 1;
+      }
+    }
   }
 
   const outcome = loadOutcome(file);
@@ -199,8 +223,14 @@ function runExport(args: string[]): number {
   for (const w of result.warnings) process.stderr.write(`WARN: ${w}\n`);
 
   if (outPath) {
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    atomicWriteSync(outPath, result.output);
+    try {
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      atomicWriteSync(outPath, result.output, existingMode !== undefined ? { mode: existingMode } : {});
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      process.stderr.write(`ERROR: cannot write ${outPath}: ${e?.message ?? String(err)}\n`);
+      return 1;
+    }
     process.stdout.write(`WROTE: ${outPath} (${format}, ${result.exportedCount} token${result.exportedCount === 1 ? '' : 's'})\n`);
   } else {
     process.stdout.write(result.output);

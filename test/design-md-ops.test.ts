@@ -888,3 +888,283 @@ describe('bin/gstack-design-md.ts CLI: lint, export, diff', () => {
     });
   });
 });
+
+describe('pass-2 review edge-case regressions', () => {
+  test('prototype keys (## Constructor, top-level constructor/toString) never crash or emit Object.prototype hints', () => {
+    const md = [
+      '---',
+      'name: Proto Safe',
+      'colors:',
+      '  primary: "#111111"',
+      'constructor:',
+      '  x: 1',
+      'toString:',
+      '  y: 2',
+      '---',
+      '',
+      '## Constructor',
+      '',
+      'Component constructor guidance.',
+      '',
+      '## Overview',
+      '',
+      'Clean.',
+      '',
+    ].join('\n');
+    const doc = parseDesignMd(md);
+    const lint = lintDesignMd(doc);
+    expect(lint.valid).toBe(true);
+    for (const w of lint.warnings) {
+      expect(w.hint ?? '').not.toContain('function');
+    }
+    const exp = exportDesignMd(doc, 'css-tailwind');
+    expect(exp.ok).toBe(true);
+    const diff = diffDesignMd(doc, doc);
+    expect(diff.errors).toEqual([]);
+    expect(diff.hasChanges).toBe(false);
+  });
+
+  test('CSS sanitizer catches unquoted backslash-quote escapes and trailing backslashes while allowing escaped pairs', () => {
+    const breakout = '---\nname: X\ncolors:\n  evil: \'a\\"; } html { display: none } /* "\'\n---\n## Overview\nX\n';
+    const lint1 = lintDesignMd(parseDesignMd(breakout));
+    expect(lint1.valid).toBe(false);
+    expect(lint1.errors.some(e => e.code === 'invalid-token-value')).toBe(true);
+
+    const trailing = '---\nname: X\ncolors:\n  bad: "foo\\\\"\n---\n## Overview\nX\n';
+    // YAML double-quoted "foo\\" decodes to foo (single trailing backslash)
+    const lint2 = lintDesignMd(parseDesignMd(trailing));
+    expect(lint2.valid).toBe(false);
+    expect(lint2.errors.some(e => e.message.includes('backslash'))).toBe(true);
+
+    const pairOk = '---\nname: X\ncolors:\n  ok: "foo\\\\\\\\"\n---\n## Overview\nX\n';
+    // YAML decodes to foo\ (escaped pair)
+    expect(lintDesignMd(parseDesignMd(pairOk)).valid).toBe(true);
+  });
+
+  test('YAML duplicate-key scanner detects flow mappings, numeric coercions, and indent-0 seqs without block/quote false positives', () => {
+    const flowDup = '---\nname: X\ncolors: { accent: "#abc", accent: "#def" }\n---\n## Overview\nX\n';
+    const r1 = lintDesignMd(parseDesignMd(flowDup));
+    expect(r1.valid).toBe(false);
+    expect(r1.errors.some(e => e.code === 'duplicate-yaml-key' && e.path === 'colors.accent')).toBe(true);
+
+    const multilineFlow = '---\nname: X\ncolors: {\n  a: "#111",\n  a: "#222"\n}\n---\n## Overview\nX\n';
+    expect(lintDesignMd(parseDesignMd(multilineFlow)).errors.some(e => e.code === 'duplicate-yaml-key')).toBe(true);
+
+    const numCoerce = '---\nname: X\ncolors:\n  050: "#fff"\n  50: "#000"\n---\n## Overview\nX\n';
+    expect(lintDesignMd(parseDesignMd(numCoerce)).errors.some(e => e.code === 'duplicate-yaml-key')).toBe(true);
+
+    const indent0Seq = '---\nname: First\nitems:\n- a\nname: Second\ncolors:\n  bg: "#fff"\n---\n## Overview\nX\n';
+    expect(lintDesignMd(parseDesignMd(indent0Seq)).errors.some(e => e.code === 'duplicate-yaml-key' && e.path === 'name')).toBe(true);
+
+    // Valid YAML shapes that must NOT false-positive
+    const validShapes = [
+      '---',
+      'name: Valid Shapes',
+      'description: |2-',
+      '  Primary: one',
+      '  Primary: two',
+      'author: !!str |',
+      '  Key: a',
+      '  Key: b',
+      'license: "line one',
+      '  Dup: a',
+      '  Dup: b"',
+      'notes:',
+      '- |',
+      '  Item: 1',
+      '  Item: 2',
+      '- text: |',
+      '    Nested: 1',
+      '    Nested: 2',
+      'colors:',
+      '  bg: "#ffffff"',
+      '---',
+      '## Overview',
+      'Ok.',
+      '',
+    ].join('\n');
+    const ok = lintDesignMd(parseDesignMd(validShapes));
+    expect(ok.errors.filter(e => e.code === 'duplicate-yaml-key')).toEqual([]);
+    expect(ok.valid).toBe(true);
+  });
+
+  test('unitless non-zero dimensions rejected for quoted strings, typography fontSize/letterSpacing, and resolved refs', () => {
+    const md = [
+      '---',
+      'name: Unitless',
+      'spacing:',
+      '  quoted: "4"',
+      '  via-ref: "{typography.body.lineHeight}"',
+      '  zero-ok: "0"',
+      'typography:',
+      '  body:',
+      '    fontSize: 16',
+      '    letterSpacing: "2"',
+      '    lineHeight: 1.5',
+      '---',
+      '## Overview',
+      'X',
+    ].join('\n');
+    const lint = lintDesignMd(parseDesignMd(md));
+    expect(lint.valid).toBe(false);
+    const paths = lint.errors.filter(e => e.code === 'unitless-dimension').map(e => e.path);
+    expect(paths).toContain('spacing.quoted');
+    expect(paths).toContain('spacing.via-ref');
+    expect(paths).toContain('typography.body.fontSize');
+    expect(paths).toContain('typography.body.letterSpacing');
+    expect(paths).not.toContain('spacing.zero-ok');
+  });
+
+  test('DTCG validates alias target presence and $type, supports forward aliases, and normalizes HSL/OKLCH hues to [0, 360)', () => {
+    const extTarget = '---\nname: X\ncolors:\n  brand: "{components.card.background}"\ncomponents:\n  card:\n    background: "#abcdef"\n---\n## Overview\nX\n';
+    const r1 = exportDesignMd(parseDesignMd(extTarget), 'dtcg');
+    expect(r1.ok).toBe(false);
+    expect(r1.errors[0]?.code).toBe('unsupported-dtcg-value');
+
+    const wrongType = '---\nname: X\ncolors:\n  accent: "{spacing.md}"\nspacing:\n  md: 8px\n---\n## Overview\nX\n';
+    expect(exportDesignMd(parseDesignMd(wrongType), 'dtcg').ok).toBe(false);
+
+    const wrongTypoAlias = '---\nname: X\ncolors:\n  a: "#112233"\ntypography:\n  body:\n    fontWeight: "{colors.a}"\n---\n## Overview\nX\n';
+    expect(exportDesignMd(parseDesignMd(wrongTypoAlias), 'dtcg').ok).toBe(false);
+
+    const forwardAndHue = [
+      '---',
+      'name: Forward & Hue',
+      'colors:',
+      '  link: "{colors.accent}"',
+      '  accent: "hsl(-30deg 100% 50%)"',
+      '  wrapped: "hsl(390deg 50% 40%)"',
+      '  oklch-neg: "oklch(0.6 0.15 -45deg)"',
+      '---',
+      '## Overview',
+      'Ok.',
+    ].join('\n');
+    const rOk = exportDesignMd(parseDesignMd(forwardAndHue), 'dtcg');
+    expect(rOk.ok).toBe(true);
+    const dtcg = JSON.parse(rOk.output);
+    expect(dtcg.colors.link).toEqual({ $value: '{colors.accent}', $type: 'color' });
+    expect(dtcg.colors.accent.$value.components).toEqual([330, 100, 50]);
+    expect(dtcg.colors.wrapped.$value.components).toEqual([30, 50, 40]);
+    expect(dtcg.colors['oklch-neg'].$value.components).toEqual([0.6, 0.15, 315]);
+  });
+
+  test('Tailwind v4 emits standalone typography utility namespaces when fontSize is absent, and v3 preserves comma-quoted font names', () => {
+    const md = [
+      '---',
+      'name: Typo Export',
+      'typography:',
+      '  brand:',
+      '    fontFamily: \'"Brand, Sans", sans-serif\'',
+      '    fontSize: 16px',
+      '    fontWeight: 500',
+      '  emphasis:',
+      '    fontWeight: 700',
+      '    lineHeight: 1.3',
+      '    letterSpacing: -0.02em',
+      '---',
+      '## Overview',
+      'Ok.',
+    ].join('\n');
+    const doc = parseDesignMd(md);
+    const css = exportDesignMd(doc, 'css-tailwind');
+    expect(css.ok).toBe(true);
+    expect(css.output).toContain('--text-brand: 16px;');
+    expect(css.output).toContain('--text-brand--font-weight: 500;');
+    expect(css.output).toContain('--font-weight-emphasis: 700;');
+    expect(css.output).toContain('--leading-emphasis: 1.3;');
+    expect(css.output).toContain('--tracking-emphasis: -0.02em;');
+
+    const tw = exportDesignMd(doc, 'json-tailwind');
+    expect(tw.ok).toBe(true);
+    expect(JSON.parse(tw.output).theme.extend.fontFamily.brand).toEqual(['"Brand, Sans"', 'sans-serif']);
+
+    const dtcg = exportDesignMd(doc, 'dtcg');
+    expect(dtcg.ok).toBe(true);
+    expect(JSON.parse(dtcg.output).typography.brand.fontFamily.$value).toEqual(['Brand, Sans', 'sans-serif']);
+  });
+
+  test('diff catches dropped unmapped groups, unterminated front matter, +/1. decisions, 4-col table edits, and Layout#2 collisions', () => {
+    // Dropped unmapped group
+    const withShadows = '---\nname: X\ncolors:\n  bg: "#fff"\nshadows:\n  sm: "0 1px 2px #000"\n---\n## Overview\nX\n';
+    const noShadows = '---\nname: X\ncolors:\n  bg: "#fff"\n---\n## Overview\nX\n';
+    const dShadow = diffDesignMd(parseDesignMd(withShadows), parseDesignMd(noShadows));
+    expect(dShadow.hasDrops).toBe(true);
+    expect(dShadow.tokens.removed).toEqual([{ key: 'shadows.sm', previousValue: '0 1px 2px #000' }]);
+
+    // Unterminated front matter refused by both lint and diff
+    const unterminated = '---\ncolors:\n  bg: "#fff"\n\n## Layout\nBody\n';
+    const bodyOnly = '## Layout\nBody\n';
+    expect(lintDesignMd(parseDesignMd(unterminated)).valid).toBe(false);
+    expect(diffDesignMd(parseDesignMd(unterminated), parseDesignMd(bodyOnly)).errors.length).toBeGreaterThan(0);
+
+    // + bullets, 1. numbered lists, and 4-column Decisions Log trailing cells
+    const decPrev = [
+      '---',
+      'name: Dec',
+      'colors:',
+      '  bg: "#fff"',
+      '---',
+      '## Decisions Log',
+      '| Date | Decision | Rationale | Alternatives |',
+      '|------|----------|-----------|--------------|',
+      '| 2026-05-01 | Serif display | Editorial warmth | Geometric sans |',
+      '',
+      '+ **Plus bullet** — kept.',
+      '1. **Numbered choice** — kept.',
+    ].join('\n');
+    const decNext = [
+      '---',
+      'name: Dec',
+      'colors:',
+      '  bg: "#fff"',
+      '---',
+      '## Decisions Log',
+      '| Date | Decision | Rationale | Alternatives |',
+      '|------|----------|-----------|--------------|',
+      '| 2026-05-01 | Serif display | Editorial warmth | |',
+    ].join('\n');
+    const dDec = diffDesignMd(parseDesignMd(decPrev), parseDesignMd(decNext));
+    expect(dDec.decisions.changed.map(c => c.decision)).toEqual(['Serif display']);
+    expect(dDec.decisions.removed.map(r => r.decision)).toEqual(['Plus bullet', 'Numbered choice']);
+    expect(dDec.hasDrops).toBe(true);
+
+    // Duplicate heading vs literal ## Layout#2 collision
+    const hPrev = '---\nname: H\ncolors:\n  bg: "#fff"\n---\n## Layout\nA\n## Layout\nB\n## Layout#2\nC\n';
+    const hNext = '---\nname: H\ncolors:\n  bg: "#fff"\n---\n## Layout\nA\n## Layout\nB\n';
+    const dHead = diffDesignMd(parseDesignMd(hPrev), parseDesignMd(hNext));
+    expect(dHead.hasDrops).toBe(true);
+    expect(dHead.sections.removed).toEqual(['Layout#2']);
+  });
+
+  test('CLI export guards hard-linked source identity, rejects directory --out with exit 2, and preserves existing 0600 mode', () => {
+    withTmpDir(dir => {
+      const f = path.join(dir, 'DESIGN.md');
+      fs.writeFileSync(f, FULL_SPEC);
+
+      // Hard link has distinct realpath string but identical (dev, ino)
+      const hard = path.join(dir, 'hardlink.md');
+      fs.linkSync(f, hard);
+      const hardErr = runBin(['export', f, '--format', 'css-tailwind', '--out', hard], dir);
+      expect(hardErr.code).toBe(2);
+      expect(hardErr.err).toContain('refusing to overwrite');
+      expect(fs.readFileSync(f, 'utf-8')).toBe(FULL_SPEC);
+
+      // --out pointing to an existing directory exits 2 (user error), never 3 (internal bug)
+      const outDir = path.join(dir, 'out-dir');
+      fs.mkdirSync(outDir);
+      const dirErr = runBin(['export', f, '--format', 'css-tailwind', '--out', outDir], dir);
+      expect(dirErr.code).toBe(2);
+      expect(dirErr.err).toContain('directory');
+
+      // Preserves existing 0600 file permissions when regenerating
+      if (process.platform !== 'win32') {
+        const privOut = path.join(dir, 'tokens.css');
+        fs.writeFileSync(privOut, '/* old */\n', { mode: 0o600 });
+        fs.chmodSync(privOut, 0o600);
+        const ok = runBin(['export', f, '--format', 'css-tailwind', '--out', privOut], dir);
+        expect(ok.code).toBe(0);
+        expect(fs.statSync(privOut).mode & 0o777).toBe(0o600);
+      }
+    });
+  });
+});

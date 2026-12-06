@@ -81,6 +81,11 @@ export function findCssSyntaxIssue(value: unknown): string | null {
       if (ch === quote) quote = null;
       continue;
     }
+    if (ch === '\\') {
+      if (i === value.length - 1) return 'ends with a dangling backslash "\\\\"';
+      i++;
+      continue;
+    }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
     if (ch === ';' || ch === '{' || ch === '}') return `contains disallowed CSS delimiter "${ch}"`;
     if (ch === '/' && value[i + 1] === '*') return 'contains CSS comment opener "/*"';
@@ -127,41 +132,125 @@ function pushDiag(
   list.push(hint ? { severity, code, path, message, hint } : { severity, code, path, message });
 }
 
-function unescapeYamlKey(raw: string, quote: '"' | "'" | null): string {
+const BLOCK_SCALAR_REST_RE = /^(?:(?:![^\s]*|&[^\s]+)\s+)*(?:[|>](?:[+-]\d*|\d+[+-]?)?)(?:\s+#.*)?$/;
+const KEY_LINE_RE = /^([ ]*)(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^:\s#][^:#]*?))\s*:(?:\s(.*)|$)/;
+const UNITLESS_NONZERO_NUM_RE = /^[-+]?(?:\d+\.?\d*|\.\d+)$/;
+
+function normalizeYamlKey(raw: string, quote: '"' | "'" | null): string {
   if (quote === '"') return raw.replace(/\\(["\\])/g, '$1');
   if (quote === "'") return raw.replace(/''/g, "'");
-  return raw.trim();
+  const trimmed = raw.trim();
+  if (/^[-+]?(?:0[xXoObB][0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][-+]?\d+)?)$/.test(trimmed)) {
+    try {
+      const parsed = (Bun as unknown as { YAML: { parse(s: string): unknown } }).YAML.parse(trimmed);
+      if (typeof parsed === 'number' && Number.isFinite(parsed)) return String(parsed);
+    } catch { /* keep literal */ }
+  }
+  return trimmed;
 }
 
-/** Detect duplicate YAML mapping keys from raw front matter before Bun.YAML collapses them. */
+interface FlowFrame {
+  kind: '{' | '[';
+  prefix: string;
+  seen: Set<string>;
+  expectingKey: boolean;
+  lastKey: string;
+  buf: string;
+  bufQuote: '"' | "'" | null;
+}
+
+interface FlowScanState {
+  stack: FlowFrame[];
+  quote: '"' | "'" | null;
+  escaped: boolean;
+}
+
+function advanceFlowScan(text: string, rootPrefix: string, state: FlowScanState, errors: LintDiagnostic[]): void {
+  const { stack } = state;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const top = stack[stack.length - 1];
+    if (state.quote !== null) {
+      if (state.quote === '"') {
+        if (state.escaped) { state.escaped = false; if (top?.kind === '{' && top.expectingKey) top.buf += '\\' + ch; continue; }
+        if (ch === '\\') { state.escaped = true; continue; }
+        if (ch === '"') { state.quote = null; continue; }
+      } else {
+        if (ch === "'" && text[i + 1] === "'") { if (top?.kind === '{' && top.expectingKey) top.buf += "''"; i++; continue; }
+        if (ch === "'") { state.quote = null; continue; }
+      }
+      if (top?.kind === '{' && top.expectingKey) top.buf += ch;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(text[i - 1]))) break;
+    if (ch === '"' || ch === "'") {
+      state.quote = ch;
+      if (top?.kind === '{' && top.expectingKey && top.buf === '') top.bufQuote = ch;
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      const nextPrefix = !top ? rootPrefix : top.kind === '{' && top.lastKey ? (top.prefix ? `${top.prefix}.${top.lastKey}` : top.lastKey) : top.prefix;
+      stack.push({ kind: ch, prefix: nextPrefix, seen: new Set(), expectingKey: ch === '{', lastKey: '', buf: '', bufQuote: null });
+      continue;
+    }
+    if ((ch === '}' && top?.kind === '{') || (ch === ']' && top?.kind === '[')) { stack.pop(); continue; }
+    if (!top) continue;
+    if (ch === ',' && top.kind === '{') { top.expectingKey = true; top.buf = ''; top.bufQuote = null; top.lastKey = ''; continue; }
+    if (ch === ':' && top.kind === '{' && top.expectingKey && (top.bufQuote !== null || i === text.length - 1 || /[\s,}\]\n]/.test(text[i + 1]))) {
+      const key = normalizeYamlKey(top.buf, top.bufQuote);
+      if (key !== '') {
+        const fullPath = top.prefix ? `${top.prefix}.${key}` : key;
+        if (top.seen.has(key)) {
+          pushDiag(errors, 'error', 'duplicate-yaml-key', fullPath,
+            `duplicate YAML key "${fullPath}" (later declaration silently overwrites earlier one)`);
+        } else {
+          top.seen.add(key);
+        }
+        top.lastKey = key;
+      }
+      top.expectingKey = false; top.buf = ''; top.bufQuote = null;
+      continue;
+    }
+    if (top.kind === '{' && top.expectingKey && (top.buf !== '' || !/\s/.test(ch))) top.buf += ch;
+  }
+}
+
+function scanUnclosedQuote(text: string, open: '"' | "'" | null): '"' | "'" | null {
+  let q = open;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q === '"') {
+      if (esc) { esc = false; continue; }
+      if (ch === '\\') { esc = true; continue; }
+      if (ch === '"') q = null;
+    } else if (q === "'") {
+      if (ch === "'" && text[i + 1] === "'") { i++; continue; }
+      if (ch === "'") q = null;
+    } else if (ch === '#') {
+      if (i === 0 || /\s/.test(text[i - 1])) break;
+    } else if (ch === '"' || ch === "'") {
+      q = ch;
+    }
+  }
+  return q;
+}
+
+/** Detect duplicate YAML mapping keys across block and flow mappings before Bun.YAML collapses them. */
 function lintDuplicateYamlKeys(frontmatterText: string, errors: LintDiagnostic[]): void {
   const lines = frontmatterText.replace(/\r\n/g, '\n').split('\n');
   const frames: Array<{ indent: number; prefix: string; seen: Set<string> }> = [];
-  let lastKey: { indent: number; fullPath: string } | null = null;
+  const flow: FlowScanState = { stack: [], quote: null, escaped: false };
+  let lastKey = null as { indent: number; fullPath: string } | null;
   let blockScalarIndent: number | null = null;
+  let openQuote: '"' | "'" | null = null;
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-    const indent = line.length - line.trimStart().length;
-    if (blockScalarIndent !== null) {
-      if (trimmed === '' || indent > blockScalarIndent) continue;
-      blockScalarIndent = null;
-    }
-    if (trimmed === '' || trimmed.startsWith('#')) continue;
-    if (/^-(?:\s|$)/.test(trimmed)) {
-      while (frames.length > 0 && frames[frames.length - 1].indent >= indent) frames.pop();
-      lastKey = null;
-      continue;
-    }
-
-    const m = line.match(/^([ ]*)(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^:\s#][^:#]*?))\s*:(?:\s(.*)|$)/);
-    if (!m) continue;
-    const keyIndent = m[1].length;
-    const key = m[2] !== undefined ? unescapeYamlKey(m[2], '"') : m[3] !== undefined ? unescapeYamlKey(m[3], "'") : unescapeYamlKey(m[4], null);
-    const rest = (m[5] ?? '').trim();
-
+  const recordBlockKey = (keyIndent: number, key: string, rest: string, freshFramePrefix?: string) => {
     while (frames.length > 0 && frames[frames.length - 1].indent > keyIndent) frames.pop();
-    if (frames.length === 0 || frames[frames.length - 1].indent < keyIndent) {
+    if (freshFramePrefix !== undefined) {
+      while (frames.length > 0 && frames[frames.length - 1].indent >= keyIndent) frames.pop();
+      frames.push({ indent: keyIndent, prefix: freshFramePrefix, seen: new Set() });
+    } else if (frames.length === 0 || frames[frames.length - 1].indent < keyIndent) {
       const prefix = lastKey && lastKey.indent < keyIndent ? lastKey.fullPath : '';
       frames.push({ indent: keyIndent, prefix, seen: new Set() });
     }
@@ -174,11 +263,65 @@ function lintDuplicateYamlKeys(frontmatterText: string, errors: LintDiagnostic[]
       frame.seen.add(key);
     }
     lastKey = { indent: keyIndent, fullPath };
-    if (/^[|>][+-]?\d*(?:\s+#.*)?$/.test(rest)) blockScalarIndent = keyIndent;
+    if (BLOCK_SCALAR_REST_RE.test(rest)) { blockScalarIndent = keyIndent; return; }
+    const valRest = rest.replace(/^(?:(?:![^\s]*|&[^\s]+)\s+)+/, '');
+    if (valRest.startsWith('{') || valRest.startsWith('[')) { advanceFlowScan(valRest, fullPath, flow, errors); return; }
+    if (valRest.startsWith('"') || valRest.startsWith("'")) openQuote = scanUnclosedQuote(valRest, null);
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const indent = line.length - line.trimStart().length;
+    if (blockScalarIndent !== null) {
+      if (trimmed === '' || indent > blockScalarIndent) continue;
+      blockScalarIndent = null;
+    }
+    if (openQuote !== null) { openQuote = scanUnclosedQuote(line, openQuote); continue; }
+    if (flow.stack.length > 0) { advanceFlowScan(line, '', flow, errors); continue; }
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+
+    const seq = line.match(/^([ ]*)-(?:\s+(.*)|\s*)$/);
+    if (seq) {
+      const seqIndent = seq[1].length;
+      const itemRest = (seq[2] ?? '').trim();
+      while (frames.length > 0 && frames[frames.length - 1].indent > seqIndent) frames.pop();
+      const seqPrefix = lastKey && lastKey.indent <= seqIndent ? lastKey.fullPath : (frames[frames.length - 1]?.prefix ?? '');
+      lastKey = null;
+      if (BLOCK_SCALAR_REST_RE.test(itemRest)) { blockScalarIndent = seqIndent; continue; }
+      if (itemRest.startsWith('{') || itemRest.startsWith('[')) { advanceFlowScan(itemRest, seqPrefix, flow, errors); continue; }
+      const afterDash = line.slice(seqIndent + 1);
+      const itemKeyIndent = seqIndent + 1 + (afterDash.match(/^ +/)?.[0].length ?? 1);
+      const itemKeyMatch = itemRest ? (' '.repeat(itemKeyIndent) + itemRest).match(KEY_LINE_RE) : null;
+      if (itemKeyMatch) {
+        const k = itemKeyMatch[2] !== undefined ? normalizeYamlKey(itemKeyMatch[2], '"') : itemKeyMatch[3] !== undefined ? normalizeYamlKey(itemKeyMatch[3], "'") : normalizeYamlKey(itemKeyMatch[4], null);
+        recordBlockKey(itemKeyIndent, k, (itemKeyMatch[5] ?? '').trim(), seqPrefix);
+      } else if (itemRest.startsWith('"') || itemRest.startsWith("'")) {
+        openQuote = scanUnclosedQuote(itemRest, null);
+      }
+      continue;
+    }
+
+    const m = line.match(KEY_LINE_RE);
+    if (!m) continue;
+    const key = m[2] !== undefined ? normalizeYamlKey(m[2], '"') : m[3] !== undefined ? normalizeYamlKey(m[3], "'") : normalizeYamlKey(m[4], null);
+    recordBlockKey(m[1].length, key, (m[5] ?? '').trim());
   }
 }
 
-function lintScalarValue(path: string, value: unknown, group: TokenGroup, errors: LintDiagnostic[]): void {
+function isUnitlessNonZero(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value) && value !== 0;
+  if (typeof value === 'string') {
+    const t = value.trim();
+    return UNITLESS_NONZERO_NUM_RE.test(t) && Number(t) !== 0;
+  }
+  return false;
+}
+
+function requiresDimensionUnit(group: TokenGroup, propKey?: string): boolean {
+  return group === 'spacing' || group === 'rounded' || (group === 'typography' && (propKey === 'fontSize' || propKey === 'letterSpacing'));
+}
+
+function lintScalarValue(path: string, value: unknown, group: TokenGroup, errors: LintDiagnostic[], propKey?: string): void {
   if (isPlainObject(value)) {
     const stem = path.split('.').slice(1).join('-');
     pushDiag(errors, 'error', 'nested-token-not-allowed', path,
@@ -194,9 +337,10 @@ function lintScalarValue(path: string, value: unknown, group: TokenGroup, errors
     pushDiag(errors, 'error', 'invalid-token-value', path, `${path} must be a color string (e.g. "#000000"), not a number`);
     return;
   }
-  if ((group === 'spacing' || group === 'rounded') && typeof value === 'number' && value !== 0) {
+  if (requiresDimensionUnit(group, propKey) && isUnitlessNonZero(value)) {
+    const numStr = String(value).trim();
     pushDiag(errors, 'error', 'unitless-dimension', path,
-      `${path} must include a CSS length unit such as "${value}px" or "${value}rem" (only 0 may be unitless)`);
+      `${path} must include a CSS length unit such as "${numStr}px" or "${numStr}rem" (only 0 may be unitless)`);
     return;
   }
   const ph = detectPlaceholder(value, false, group);
@@ -270,32 +414,40 @@ function lintNestedGroup(group: TokenGroup, value: unknown, errors: LintDiagnost
         pushDiag(errors, 'error', 'invalid-token-key', propPath,
           `property key "${propKey}" must match ^[a-zA-Z0-9][a-zA-Z0-9-]*$`);
       }
-      lintScalarValue(propPath, propVal, group, errors);
+      lintScalarValue(propPath, propVal, group, errors, propKey);
     }
   }
 }
 
 function lintTokenReferences(fm: Record<string, unknown>, errors: LintDiagnostic[]): void {
   const flat = tokensFlat(fm);
-  if (flat.errors.length === 0) return;
   const refToKeys = new Map<string, string[]>();
-  const walk = (prefix: string, v: unknown) => {
+  const refSources: Array<{ path: string; group: TokenGroup; propKey?: string }> = [];
+  const walk = (prefix: string, v: unknown, group: TokenGroup, depth: number) => {
     if (isPlainObject(v)) {
-      for (const [k, x] of Object.entries(v)) walk(prefix ? `${prefix}.${k}` : k, x);
+      for (const [k, x] of Object.entries(v)) walk(prefix ? `${prefix}.${k}` : k, x, group, depth + 1);
     } else if (typeof v === 'string') {
       const m = v.match(TOKEN_REF_RE);
       if (m) {
         const list = refToKeys.get(m[1]) ?? [];
         list.push(prefix);
         refToKeys.set(m[1], list);
+        refSources.push({ path: prefix, group, propKey: depth >= 2 ? prefix.split('.').at(-1) : undefined });
       }
     }
   };
-  for (const g of TOKEN_GROUPS) if (g in fm) walk(g, fm[g]);
+  for (const g of TOKEN_GROUPS) if (g in fm) walk(g, fm[g], g, 0);
   for (const err of flat.errors) {
     const target = err.match(/\{([a-zA-Z0-9_.-]+)\}/)?.[1];
     const sourceKey = target ? (refToKeys.get(target)?.shift() ?? '') : '';
     pushDiag(errors, 'error', 'invalid-token-ref', sourceKey, err);
+  }
+  for (const src of refSources) {
+    const resolved = flat.tokens[src.path];
+    if (resolved !== undefined && requiresDimensionUnit(src.group, src.propKey) && isUnitlessNonZero(resolved)) {
+      pushDiag(errors, 'error', 'unitless-dimension', src.path,
+        `${src.path} resolves to unitless value "${resolved}"; dimension tokens must include a CSS length unit (only 0 may be unitless)`);
+    }
   }
 }
 
@@ -315,7 +467,10 @@ function lintMetadataAndTopLevel(fm: Record<string, unknown>, errors: LintDiagno
   const tokenGroupSet = new Set<string>(TOKEN_GROUPS);
   for (const key of Object.keys(fm)) {
     if (METADATA_KEYS.has(key) || tokenGroupSet.has(key)) continue;
-    const hintGroup = GROUP_TYPO_HINTS[key] ?? GROUP_TYPO_HINTS[key.toLowerCase()];
+    const lowerKey = key.toLowerCase();
+    const hintGroup = Object.hasOwn(GROUP_TYPO_HINTS, key)
+      ? GROUP_TYPO_HINTS[key]
+      : Object.hasOwn(GROUP_TYPO_HINTS, lowerKey) ? GROUP_TYPO_HINTS[lowerKey] : undefined;
     pushDiag(warnings, 'warning', 'unknown-top-level-key', key,
       `top-level key "${key}" is not one of the five open DESIGN.md token groups`,
       hintGroup ? `did you mean "${hintGroup}"?` : undefined);
@@ -347,6 +502,10 @@ export function lintDesignMd(doc: DesignMdDoc | null): LintResult {
   if (!doc) {
     pushDiag(errors, 'error', 'file-missing', '', 'DESIGN.md file does not exist');
     return { valid: false, format: detected.format, errors, warnings, diagnostics: errors };
+  }
+  if (doc.unterminatedFrontmatter) {
+    pushDiag(errors, 'error', 'frontmatter-unparsable', '', 'front matter is unterminated (missing closing ---)');
+    return { valid: false, format: 'unknown', errors, warnings, diagnostics: errors };
   }
   if (doc.frontmatterText === null) {
     const legacy = detected.format === 'legacy';
@@ -380,284 +539,10 @@ export function lintDesignMd(doc: DesignMdDoc | null): LintResult {
   return { valid: errors.length === 0, format: detected.format, errors, warnings, diagnostics: [...errors, ...warnings] };
 }
 
-// ── Update-Mode Decision-Preservation Diffing ────────────────────────────────
-
-export interface DecisionEntry {
-  decision: string;
-  date?: string;
-  rationale: string;
-}
-
-export interface TokenDiffChange {
-  key: string;
-  previousValue: string;
-  value: string;
-  previousRaw?: string;
-  raw?: string;
-}
-
-export interface DesignMdDiffResult {
-  hasChanges: boolean;
-  hasDrops: boolean;
-  errors: string[];
-  tokens: {
-    added: Array<{ key: string; value: string }>;
-    changed: TokenDiffChange[];
-    removed: Array<{ key: string; previousValue: string }>;
-  };
-  sections: {
-    added: string[];
-    changed: string[];
-    removed: string[];
-  };
-  decisions: {
-    added: DecisionEntry[];
-    changed: Array<{ decision: string; previousRationale: string; rationale: string; previousDate?: string; date?: string }>;
-    removed: DecisionEntry[];
-  };
-}
-
-const DECISIONS_HEADING_RE = /^(?:design\s+)?decisions?(?:\s+log)?(?:\s*[:(—–-].*)?$/i;
-const DATE_LIKE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function splitMarkdownRow(line: string): string[] {
-  const inner = line.trim().replace(/^\|/, '').replace(/\|$/, '');
-  return inner.split(/(?<!\\)\|/).map(c => c.replace(/\\\|/g, '|').trim());
-}
-
-function isTableSeparatorRow(line: string): boolean {
-  if (!line.includes('|')) return false;
-  const cols = splitMarkdownRow(line);
-  return cols.length >= 2 && cols.every(c => /^:?-{1,}:?$/.test(c));
-}
-
-function parseTableHeader(cols: string[]): { dateCol: number; decisionCol: number; rationaleCol: number } {
-  const lower = cols.map(c => c.toLowerCase());
-  const dateCol = lower.indexOf('date');
-  let decisionCol = lower.indexOf('decision');
-  let rationaleCol = lower.indexOf('rationale');
-  if (decisionCol === -1) decisionCol = dateCol === 0 ? 1 : 0;
-  if (rationaleCol === -1) {
-    rationaleCol = cols.findIndex((_, idx) => idx !== dateCol && idx !== decisionCol);
-    if (rationaleCol === -1) rationaleCol = decisionCol + 1;
-  }
-  return { dateCol, decisionCol, rationaleCol };
-}
-
-function rowToDecision(cols: string[], dateCol: number, decisionCol: number, rationaleCol: number): DecisionEntry | null {
-  if (cols.length === 0 || cols.every(c => !c)) return null;
-  if (dateCol >= 0 || (decisionCol === 0 && rationaleCol === 1 && cols.length >= 3 && DATE_LIKE_RE.test(cols[0]))) {
-    const dIdx = dateCol >= 0 ? dateCol : 0;
-    const decIdx = dateCol >= 0 ? decisionCol : 1;
-    const ratIdx = dateCol >= 0 ? rationaleCol : 2;
-    const decision = (cols[decIdx] ?? '').trim();
-    if (!decision) return null;
-    const date = (cols[dIdx] ?? '').trim();
-    const rationale = (cols[ratIdx] ?? '').trim();
-    return { ...(date ? { date } : {}), decision, rationale };
-  }
-  const decision = (cols[decisionCol] ?? '').trim();
-  if (!decision) return null;
-  const rationale = (cols[rationaleCol] ?? '').trim();
-  return { decision, rationale };
-}
-
-/** Extract recorded design decisions from Decisions Log sections (piped/pipeless tables or bullet lists). */
-export function extractDecisions(doc: DesignMdDoc): DecisionEntry[] {
-  const entries: DecisionEntry[] = [];
-  for (const s of doc.sections) {
-    if (!DECISIONS_HEADING_RE.test(s.heading.trim())) continue;
-    const lines = s.body.replace(/\r\n/g, '\n').split('\n');
-    let fence: string | null = null;
-    let inTable = false;
-    let dateCol = -1;
-    let decisionCol = 0;
-    let rationaleCol = 1;
-
-    for (let i = 0; i < lines.length; i++) {
-      const rawLine = lines[i];
-      const f = rawLine.match(/^(```|~~~)/);
-      if (f && fence === null) { fence = f[1]; continue; }
-      if (fence !== null) { if (rawLine.startsWith(fence)) fence = null; continue; }
-      const line = rawLine.trim();
-      if (!line) { inTable = false; dateCol = -1; decisionCol = 0; rationaleCol = 1; continue; }
-
-      const nextTrimmed = i + 1 < lines.length ? lines[i + 1].trim() : '';
-      if (!inTable && line.includes('|') && isTableSeparatorRow(nextTrimmed)) {
-        ({ dateCol, decisionCol, rationaleCol } = parseTableHeader(splitMarkdownRow(line)));
-        inTable = true;
-        i++;
-        continue;
-      }
-
-      if (inTable && line.includes('|')) {
-        if (isTableSeparatorRow(line)) continue;
-        const entry = rowToDecision(splitMarkdownRow(line), dateCol, decisionCol, rationaleCol);
-        if (entry) entries.push(entry);
-        continue;
-      }
-
-      if (line.startsWith('|')) {
-        if (isTableSeparatorRow(line)) { inTable = true; continue; }
-        const cols = splitMarkdownRow(line);
-        const lower = cols.map(c => c.toLowerCase());
-        if (!inTable && (lower.includes('decision') || lower.includes('rationale') || lower[0] === 'date')) {
-          ({ dateCol, decisionCol, rationaleCol } = parseTableHeader(cols));
-          continue;
-        }
-        const entry = rowToDecision(cols, dateCol, decisionCol, rationaleCol);
-        if (entry) entries.push(entry);
-        continue;
-      }
-
-      inTable = false;
-      dateCol = -1; decisionCol = 0; rationaleCol = 1;
-      const bullet = line.match(/^[-*]\s+(.+)$/);
-      if (!bullet) continue;
-      const body = bullet[1].trim();
-      const bold = body.match(/^\*\*(.+?)\*\*:?\s*(.*)$/);
-      if (bold) {
-        const head = bold[1].trim().replace(/:$/, '');
-        const dateSplit = head.match(/^(\d{4}-\d{2}-\d{2})\s*[—–:-]\s*(.+)$/);
-        entries.push(dateSplit
-          ? { date: dateSplit[1], decision: dateSplit[2].trim(), rationale: bold[2].trim() }
-          : { decision: head, rationale: bold[2].trim() });
-      } else {
-        entries.push({ decision: body, rationale: '' });
-      }
-    }
-  }
-  return entries;
-}
-
-function extractRawTokens(fm: Record<string, unknown> | null): Record<string, string> {
-  const out: Record<string, string> = Object.create(null);
-  if (!fm) return out;
-  const walk = (prefix: string, v: unknown) => {
-    if (isPlainObject(v)) {
-      for (const [k, x] of Object.entries(v)) walk(prefix ? `${prefix}.${k}` : k, x);
-    } else if (v !== null && v !== undefined && !Array.isArray(v)) {
-      out[prefix] = String(v);
-    }
-  };
-  for (const g of TOKEN_GROUPS) if (g in fm) walk(g, fm[g]);
-  return out;
-}
-
-function indexDecisions(entries: DecisionEntry[]): Map<string, DecisionEntry> {
-  const map = new Map<string, DecisionEntry>();
-  const counts = new Map<string, number>();
-  for (const e of entries) {
-    const base = e.decision.trim().toLowerCase();
-    const n = (counts.get(base) ?? 0) + 1;
-    counts.set(base, n);
-    map.set(n === 1 ? base : `${base}#${n}`, e);
-  }
-  return map;
-}
-
-function indexSections(doc: DesignMdDoc): Map<string, { heading: string; body: string }> {
-  const map = new Map<string, { heading: string; body: string }>();
-  const counts = new Map<string, number>();
-  for (const s of doc.sections) {
-    const display = s.canonical ?? s.heading.trim();
-    const base = display.toLowerCase();
-    const n = (counts.get(base) ?? 0) + 1;
-    counts.set(base, n);
-    map.set(n === 1 ? base : `${base}#${n}`, { heading: display, body: s.body.replace(/\r\n/g, '\n').trim() });
-  }
-  return map;
-}
-
-/** Compare two DESIGN.md documents across tokens (raw + resolved), sections, and Decisions Log entries. */
-export function diffDesignMd(prev: DesignMdDoc, next: DesignMdDoc): DesignMdDiffResult {
-  const errors: string[] = [];
-  if (prev.frontmatterText !== null && prev.frontmatter === null) {
-    errors.push(`previous front matter does not parse: ${prev.frontmatterError ?? 'unknown error'}`);
-  }
-  if (next.frontmatterText !== null && next.frontmatter === null) {
-    errors.push(`next front matter does not parse: ${next.frontmatterError ?? 'unknown error'}`);
-  }
-
-  const prevResolved = tokensFlat(prev.frontmatter).tokens;
-  const nextResolved = tokensFlat(next.frontmatter).tokens;
-  const prevRaw = extractRawTokens(prev.frontmatter);
-  const nextRaw = extractRawTokens(next.frontmatter);
-  const allTokenKeys = [...new Set([
-    ...Object.keys(prevRaw), ...Object.keys(nextRaw),
-    ...Object.keys(prevResolved), ...Object.keys(nextResolved),
-  ])].sort();
-
-  const tokensAdded: Array<{ key: string; value: string }> = [];
-  const tokensChanged: TokenDiffChange[] = [];
-  const tokensRemoved: Array<{ key: string; previousValue: string }> = [];
-
-  for (const key of allTokenKeys) {
-    const hasPrev = key in prevRaw || key in prevResolved;
-    const hasNext = key in nextRaw || key in nextResolved;
-    const pVal = key in prevResolved ? prevResolved[key] : prevRaw[key];
-    const nVal = key in nextResolved ? nextResolved[key] : nextRaw[key];
-    if (!hasPrev && hasNext) {
-      tokensAdded.push({ key, value: nVal });
-    } else if (hasPrev && !hasNext) {
-      tokensRemoved.push({ key, previousValue: pVal });
-    } else if (key in prevResolved && !(key in nextResolved)) {
-      tokensRemoved.push({ key, previousValue: prevResolved[key] });
-    } else if (pVal !== nVal || prevRaw[key] !== nextRaw[key]) {
-      const rawChanged = prevRaw[key] !== nextRaw[key];
-      tokensChanged.push({
-        key,
-        previousValue: pVal,
-        value: nVal,
-        ...(rawChanged ? { previousRaw: prevRaw[key], raw: nextRaw[key] } : {}),
-      });
-    }
-  }
-
-  const prevSections = indexSections(prev);
-  const nextSections = indexSections(next);
-  const sectionsAdded: string[] = [];
-  const sectionsChanged: string[] = [];
-  const sectionsRemoved: string[] = [];
-
-  for (const [k, s] of nextSections) {
-    const old = prevSections.get(k);
-    if (!old) sectionsAdded.push(s.heading);
-    else if (old.body !== s.body) sectionsChanged.push(s.heading);
-  }
-  for (const [k, s] of prevSections) if (!nextSections.has(k)) sectionsRemoved.push(s.heading);
-
-  const prevDec = indexDecisions(extractDecisions(prev));
-  const nextDec = indexDecisions(extractDecisions(next));
-  const decisionsAdded: DecisionEntry[] = [];
-  const decisionsChanged: Array<{ decision: string; previousRationale: string; rationale: string; previousDate?: string; date?: string }> = [];
-  const decisionsRemoved: DecisionEntry[] = [];
-
-  for (const [k, d] of nextDec) {
-    const old = prevDec.get(k);
-    if (!old) decisionsAdded.push(d);
-    else if (old.rationale !== d.rationale || old.date !== d.date) {
-      decisionsChanged.push({
-        decision: d.decision, previousRationale: old.rationale, rationale: d.rationale,
-        ...(old.date !== undefined ? { previousDate: old.date } : {}),
-        ...(d.date !== undefined ? { date: d.date } : {}),
-      });
-    }
-  }
-  for (const [k, d] of prevDec) if (!nextDec.has(k)) decisionsRemoved.push(d);
-
-  const hasDrops = tokensRemoved.length > 0 || sectionsRemoved.length > 0 || decisionsRemoved.length > 0;
-  const hasChanges = hasDrops
-    || tokensAdded.length > 0 || tokensChanged.length > 0
-    || sectionsAdded.length > 0 || sectionsChanged.length > 0
-    || decisionsAdded.length > 0 || decisionsChanged.length > 0;
-
-  return {
-    hasChanges,
-    hasDrops,
-    errors,
-    tokens: { added: tokensAdded, changed: tokensChanged, removed: tokensRemoved },
-    sections: { added: sectionsAdded, changed: sectionsChanged, removed: sectionsRemoved },
-    decisions: { added: decisionsAdded, changed: decisionsChanged, removed: decisionsRemoved },
-  };
-}
+export {
+  extractDecisions,
+  diffDesignMd,
+  type DecisionEntry,
+  type TokenDiffChange,
+  type DesignMdDiffResult,
+} from './design-md-diff';

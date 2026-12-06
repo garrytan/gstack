@@ -117,6 +117,17 @@ function splitFontFamilies(raw: string): string[] {
   }).filter(Boolean);
 }
 
+/** Preserve CSS quotes around families with commas/delimiters so Tailwind v3's comma join stays valid CSS. */
+function splitTailwindFontFamilies(raw: string): string[] {
+  return splitTopLevelCommas(raw).map(part => {
+    if ((part.startsWith('"') && part.endsWith('"')) || (part.startsWith("'") && part.endsWith("'"))) {
+      const inner = part.slice(1, -1);
+      return /[,;\\]/.test(inner) ? part : inner;
+    }
+    return part;
+  }).filter(Boolean);
+}
+
 function formatCssFontFamily(raw: string): string {
   return splitTopLevelCommas(raw).map(t => {
     if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) return t;
@@ -168,12 +179,16 @@ function formatCssTailwind(
     themeLines.push('  /* typography */');
     for (const [role, roleObj] of Object.entries(fm.typography)) {
       if (!isPlainObject(roleObj)) continue;
+      const hasFontSize = resolved[`typography.${role}.fontSize`] !== undefined;
       for (const prop of Object.keys(roleObj)) {
         const p = `typography.${role}.${prop}`;
         const val = resolved[p];
         if (val === undefined) continue;
         if (prop === 'fontFamily') emitVar(themeLines, `--font-${role}`, formatCssFontFamily(val), p);
         else if (prop === 'fontSize') emitVar(themeLines, `--text-${role}`, val, p);
+        else if (!hasFontSize && prop === 'fontWeight') emitVar(themeLines, `--font-weight-${role}`, val, p);
+        else if (!hasFontSize && prop === 'lineHeight') emitVar(themeLines, `--leading-${role}`, val, p);
+        else if (!hasFontSize && prop === 'letterSpacing') emitVar(themeLines, `--tracking-${role}`, val, p);
         else emitVar(themeLines, `--text-${role}--${toKebab(prop)}`, val, p);
       }
     }
@@ -243,8 +258,8 @@ function formatJsonTailwind(
         const val = roleVal(prop);
         if (val === undefined) continue;
         if (prop === 'fontFamily') {
-          if (!( 'fontFamily' in extend)) extend.fontFamily = dict<unknown>();
-          extend.fontFamily[role] = splitFontFamilies(val);
+          if (!('fontFamily' in extend)) extend.fontFamily = dict<unknown>();
+          extend.fontFamily[role] = splitTailwindFontFamilies(val);
         } else if (prop !== 'fontSize') {
           if (hasFontSize && (prop === 'lineHeight' || prop === 'letterSpacing' || prop === 'fontWeight')) {
             sizeOpts[prop] = val;
@@ -319,10 +334,9 @@ function parseAngleDeg(raw: string): number | 'none' | null {
   if (!m) return null;
   const n = Number(m[1]);
   const unit = m[2] ?? 'deg';
-  if (unit === 'rad') return round6((n * 180) / Math.PI);
-  if (unit === 'grad') return round6(n * 0.9);
-  if (unit === 'turn') return round6(n * 360);
-  return round6(n);
+  const deg = unit === 'rad' ? (n * 180) / Math.PI : unit === 'grad' ? n * 0.9 : unit === 'turn' ? n * 360 : n;
+  const wrapped = round6(((deg % 360) + 360) % 360);
+  return wrapped >= 360 ? 0 : wrapped;
 }
 
 /** Parse a CSS color string into a conforming DTCG 2025.10 Color object. */
@@ -458,12 +472,33 @@ type DtcgConverted =
   | { kind: 'extension'; raw: unknown }
   | { kind: 'error'; message: string };
 
-function convertTypographyDtcg(prop: string, rawVal: unknown, resolvedVal: string, tokenTypes: Map<string, string>): DtcgConverted {
-  const ref = typeof rawVal === 'string' ? rawVal.match(TOKEN_REF_RE) : null;
-  if (ref) {
-    const t = tokenTypes.get(ref[1]);
-    if (t) return { kind: 'token', token: { $value: rawVal, $type: t } };
+interface PendingDtcgAlias {
+  sourcePath: string;
+  targetPath: string;
+  rawVal: string;
+  allowedTypes: readonly string[];
+  container: Record<string, unknown>;
+  key: string;
+}
+
+function allowedTypesForProp(group: 'typography' | 'components', prop: string): readonly string[] | null {
+  if (group === 'typography') {
+    if (prop === 'fontFamily') return ['fontFamily'];
+    if (prop === 'fontWeight') return ['fontWeight'];
+    if (prop === 'fontSize' || prop === 'letterSpacing') return ['dimension'];
+    if (prop === 'lineHeight') return ['number', 'dimension'];
+    return null;
   }
+  const lower = prop.toLowerCase();
+  if (lower.includes('color') || lower === 'fill' || lower === 'stroke') return ['color'];
+  if (lower === 'rounded' || /radius|padding|margin|width|height|offset|fontsize|^gap$/.test(lower)) return ['dimension'];
+  if (lower === 'fontfamily') return ['fontFamily'];
+  if (lower === 'fontweight') return ['fontWeight'];
+  if (lower.includes('duration')) return ['duration'];
+  return null;
+}
+
+function convertTypographyDtcg(prop: string, rawVal: unknown, resolvedVal: string): DtcgConverted {
   if (prop === 'fontFamily') {
     const list = splitFontFamilies(resolvedVal);
     return { kind: 'token', token: { $value: list.length === 1 ? list[0] : list, $type: 'fontFamily' } };
@@ -488,12 +523,7 @@ function convertTypographyDtcg(prop: string, rawVal: unknown, resolvedVal: strin
   return { kind: 'extension', raw: rawVal };
 }
 
-function convertComponentDtcg(prop: string, rawVal: unknown, resolvedVal: string, tokenTypes: Map<string, string>): DtcgConverted {
-  const ref = typeof rawVal === 'string' ? rawVal.match(TOKEN_REF_RE) : null;
-  if (ref) {
-    const t = tokenTypes.get(ref[1]);
-    if (t) return { kind: 'token', token: { $value: rawVal, $type: t } };
-  }
+function convertComponentDtcg(prop: string, rawVal: unknown, resolvedVal: string): DtcgConverted {
   const lower = prop.toLowerCase();
   if (lower.includes('color') || lower === 'fill' || lower === 'stroke') {
     const col = parseDtcgColor(resolvedVal);
@@ -522,6 +552,45 @@ function convertComponentDtcg(prop: string, rawVal: unknown, resolvedVal: string
   return { kind: 'extension', raw: rawVal };
 }
 
+function resolvePendingDtcgAliases(
+  pending: PendingDtcgAlias[],
+  tokenTypes: Map<string, string>,
+  errors: LintDiagnostic[],
+): number {
+  let remaining = pending;
+  let resolvedCount = 0;
+  let progressed = true;
+  while (progressed && remaining.length > 0) {
+    progressed = false;
+    const next: PendingDtcgAlias[] = [];
+    for (const item of remaining) {
+      const targetType = tokenTypes.get(item.targetPath);
+      if (targetType !== undefined && item.allowedTypes.includes(targetType)) {
+        item.container[item.key] = { $value: item.rawVal, $type: targetType };
+        tokenTypes.set(item.sourcePath, targetType);
+        resolvedCount++;
+        progressed = true;
+      } else {
+        next.push(item);
+      }
+    }
+    remaining = next;
+  }
+  for (const item of remaining) {
+    const targetType = tokenTypes.get(item.targetPath);
+    const detail = targetType !== undefined
+      ? `target "${item.targetPath}" has DTCG $type "${targetType}", expected ${item.allowedTypes.join(' or ')}`
+      : `target "${item.targetPath}" is not emitted in the DTCG token tree (moved to $extensions or incompatible)`;
+    errors.push({
+      severity: 'error',
+      code: 'unsupported-dtcg-value',
+      path: item.sourcePath,
+      message: `cannot export DTCG alias ${item.sourcePath} -> ${item.rawVal}: ${detail}`,
+    });
+  }
+  return resolvedCount;
+}
+
 function formatDtcg(
   fm: Record<string, unknown>,
   resolved: Record<string, string>,
@@ -530,6 +599,7 @@ function formatDtcg(
   const groups: TokenGroup[] = [];
   const errors: LintDiagnostic[] = [];
   const tokenTypes = new Map<string, string>();
+  const pendingAliases: PendingDtcgAlias[] = [];
   let count = 0;
 
   if (isPlainObject(fm.colors) && Object.keys(fm.colors).length > 0) {
@@ -539,11 +609,13 @@ function formatDtcg(
       const p = `colors.${key}`;
       const resVal = resolved[p];
       if (resVal === undefined) continue;
-      if (typeof rawVal === 'string' && TOKEN_REF_RE.test(rawVal)) {
-        out[key] = { $value: rawVal, $type: 'color' };
-        tokenTypes.set(p, 'color');
-        count++;
-        continue;
+      if (typeof rawVal === 'string') {
+        const ref = rawVal.match(TOKEN_REF_RE);
+        if (ref) {
+          out[key] = null;
+          pendingAliases.push({ sourcePath: p, targetPath: ref[1], rawVal, allowedTypes: ['color'], container: out, key });
+          continue;
+        }
       }
       const col = parseDtcgColor(resVal);
       if (!col) {
@@ -566,11 +638,13 @@ function formatDtcg(
       const p = `${group}.${key}`;
       const resVal = resolved[p];
       if (resVal === undefined) continue;
-      if (typeof rawVal === 'string' && TOKEN_REF_RE.test(rawVal)) {
-        out[key] = { $value: rawVal, $type: 'dimension' };
-        tokenTypes.set(p, 'dimension');
-        count++;
-        continue;
+      if (typeof rawVal === 'string') {
+        const ref = rawVal.match(TOKEN_REF_RE);
+        if (ref) {
+          out[key] = null;
+          pendingAliases.push({ sourcePath: p, targetPath: ref[1], rawVal, allowedTypes: ['dimension'], container: out, key });
+          continue;
+        }
       }
       const dim = parseDtcgDimension(resVal);
       if (!dim) {
@@ -597,9 +671,18 @@ function formatDtcg(
         const p = `${group}.${entryKey}.${prop}`;
         const resVal = resolved[p];
         if (resVal === undefined) continue;
+        if (typeof rawVal === 'string') {
+          const ref = rawVal.match(TOKEN_REF_RE);
+          const allowed = ref ? allowedTypesForProp(group, prop) : null;
+          if (ref && allowed) {
+            entryOut[prop] = null;
+            pendingAliases.push({ sourcePath: p, targetPath: ref[1], rawVal, allowedTypes: allowed, container: entryOut, key: prop });
+            continue;
+          }
+        }
         const conv = group === 'typography'
-          ? convertTypographyDtcg(prop, rawVal, resVal, tokenTypes)
-          : convertComponentDtcg(prop, rawVal, resVal, tokenTypes);
+          ? convertTypographyDtcg(prop, rawVal, resVal)
+          : convertComponentDtcg(prop, rawVal, resVal);
         if (conv.kind === 'error') {
           errors.push({ severity: 'error', code: 'unsupported-dtcg-value', path: p, message: conv.message });
         } else if (conv.kind === 'token') {
@@ -621,6 +704,7 @@ function formatDtcg(
     root[group] = out;
   }
 
+  count += resolvePendingDtcgAliases(pendingAliases, tokenTypes, errors);
   return { output: JSON.stringify(root, null, 2) + '\n', count, groups, errors };
 }
 
