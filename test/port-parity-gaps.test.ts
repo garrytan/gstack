@@ -634,23 +634,23 @@ describe('gstack-port plan --verify', () => {
     fs.writeFileSync(path.join(tools, 'ok.mjs'), '');
     write(repo, 'src/big.ts', block(60));
     write(repo, 'test/big.test.ts', block(45));
-    writeConfig(repo, { commands: { verify_cmd: { argv: [BUN, path.join(tools, 'ok.mjs')] } } });
+    writeConfig(repo, { ci_parity: { globs: ['parity/**'], require_per_slice: false }, commands: { verify_cmd: { argv: [BUN, path.join(tools, 'ok.mjs')] } } });
     commitAll(repo, 'base');
     git(repo, ['checkout', '-q', '-b', 'trunk']);
     write(repo, 'src/big.ts', block(9) + 'export const moved = 1;\n' + block(75));
     write(repo, 'test/big.test.ts', block(12) + 'export const t = 1;\n' + block(60));
-    write(repo, 'ci/pipeline.yml', 'steps:\n  - build\n  - test\n');
+    write(repo, 'parity/cases.txt', 'one\ntwo\nthree\n');
     commitAll(repo, 'trunk');
     git(repo, ['checkout', '-q', 'main']);
     const plan = runPort(repo, state, ['plan', '--trust', 'worktree', '--json']).json().result!;
     const check = runPort(repo, state, ['check-slice', '--trust', 'worktree', '--head', 'trunk', '--json']).json().result!;
-    expect(plan.slices).toHaveLength(1);
-    expect([plan.slices[0].source_lines, plan.slices[0].excluded_lines]).toEqual([check.source_lines, check.excluded_lines]);
+    const sum = (p: any, key: string) => p.slices.reduce((n: number, s: any) => n + s[key], 0);
+    expect(check.source_lines).toBeGreaterThan(0);
+    expect([sum(plan, 'source_lines'), sum(plan, 'excluded_lines')]).toEqual([check.source_lines, check.excluded_lines]);
     const verified = runPort(repo, state, VERIFY_ARGS).json().result!;
     expect(verified.plan_status).toBe('verified');
-    const sum = (key: string) => verified.slices.reduce((n: number, s: any) => n + s[key], 0);
-    expect([sum('source_lines'), sum('excluded_lines')]).toEqual([check.source_lines, check.excluded_lines]);
-    expect(sum('excluded_lines')).toBe(verified.total_excluded_lines);
+    expect([sum(verified, 'source_lines'), sum(verified, 'excluded_lines')]).toEqual([check.source_lines, check.excluded_lines]);
+    expect(sum(verified, 'excluded_lines')).toBe(verified.total_excluded_lines);
   });
 
   test('diagnostic parsing finds tool paths and quoted module references', () => {

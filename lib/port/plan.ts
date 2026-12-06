@@ -447,7 +447,7 @@ function collectSliceUnits(
 function toFloatingMeta(floatingTests: ReadonlyMap<string, ClassifiedFile>): Map<string, FloatingTestMeta> {
   const out = new Map<string, FloatingTestMeta>();
   for (const [p, cls] of floatingTests) {
-    out.set(p, { path: cls.entry.path, oldPath: cls.entry.oldPath, oldOid: cls.entry.oldOid, status: cls.entry.status, lines: cls.lines });
+    out.set(p, { path: cls.entry.path, oldPath: cls.entry.oldPath, oldOid: cls.entry.oldOid, status: cls.entry.status, lines: cls.excluded ? cls.lines : 0 });
   }
   return out;
 }
