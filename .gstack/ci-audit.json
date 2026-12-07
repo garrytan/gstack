@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "repo_visibility": "public",
+  "waivers": [
+    {
+      "fingerprint": "CI-03c:.github/workflows/evals.yml:jobs.slices-report:name-save-this-pr-s-verified-judge-and-e2e-results",
+      "check": "CI-03c",
+      "reason": "Append-only per-run PR eval cache key paired with restore-keys prefix lookup in recover-receipts; dormant under merge-train pr-summary routing.",
+      "expires": "2027-06-07"
+    }
+  ]
+}

@@ -7,11 +7,6 @@
       "check": "CI-03c",
       "severity": "high",
       "reason": "Existing cross-attempt eval receipt handoff cache key; tracked for future artifact migration."
-    },
-    "CI-09a:scripts/ubicloud/pregate-remote.sh:default-size:size": {
-      "check": "CI-09a",
-      "severity": "high",
-      "reason": "Existing remote pregate runner size default; retained until full-suite remote sizing is evaluated."
     }
   }
 }

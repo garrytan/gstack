@@ -210,9 +210,29 @@ export function parsePlumbingPaths(text: string): string[] {
   return globs;
 }
 
-/** Merged PRs whose every changed path (and a rename's old path) matches a glob; a PR that lists no files is not counted. */
+/** Neutral release-bookkeeping and documentation paths ignored when a PR also changes non-neutral paths. */
+export const NEUTRAL_PLUMBING_PATHS = ['changelog.d/**', 'docs/**'] as const;
+
+/** Canonical plumbing globs for gstack's own tooling (opt-in via --plumbing-paths). */
+export const DEFAULT_PLUMBING_PATHS = [
+  'bin/gstack-pregate*',
+  'bin/gstack-review-*',
+  'bin/gstack-ship-*',
+  'bin/gstack-restamp',
+  'bin/gstack-ci-carry',
+  'scripts/**',
+  '.github/**',
+  'crew/**',
+] as const;
+
+/**
+ * Merged PRs whose every non-neutral changed path (and a rename's old path) matches a glob.
+ * Neutral release-bookkeeping paths (changelog.d/**, docs/**) are ignored when non-neutral paths exist;
+ * a PR that lists no files or touches only neutral paths is not counted as self-plumbing.
+ */
 export function selfPlumbingPrs(source: ScorecardSource, repo: string, prs: MergedPr[], globs: string[]): number[] {
   const patterns = globs.map(globToRegExp);
+  const neutral = NEUTRAL_PLUMBING_PATHS.map(globToRegExp);
   return prs.filter(pr => {
     const files: string[] = [];
     for (let page = 1; ; page++) {
@@ -223,7 +243,9 @@ export function selfPlumbingPrs(source: ScorecardSource, repo: string, prs: Merg
       for (const f of list) files.push(f.filename, ...(typeof f.previous_filename === 'string' ? [f.previous_filename] : []));
       if (list.length < PAGE) break;
     }
-    return files.length > 0 && files.every(file => patterns.some(p => p.test(file)));
+    if (files.length === 0) return false;
+    const substantive = files.filter(file => !neutral.some(n => n.test(file)));
+    return substantive.length > 0 && substantive.every(file => patterns.some(p => p.test(file)));
   }).map(pr => pr.number);
 }
 
@@ -292,6 +314,34 @@ export function verdictCost(dirs: string[]): number | null {
   return null;
 }
 
+/** Cost summed across bisect prefix artifacts (bisect-prefix.json .cost_usd, or legacy panel .cost_usd when .cost_usd is omitted); null when absent or any prefix/panel cost is unknown. */
+export function bisectCost(dirs: string[]): number | null {
+  let total = 0;
+  let sawKnown = false;
+  let sawUnknown = false;
+  for (const file of dirs.flatMap(dir => filesUnder(dir, base => base === 'bisect-prefix.json'))) {
+    try {
+      const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (typeof rec?.cost_usd === 'number' && Number.isFinite(rec.cost_usd)) {
+        total += rec.cost_usd;
+        sawKnown = true;
+      } else if (rec && Object.prototype.hasOwnProperty.call(rec, 'cost_usd')) {
+        sawUnknown = true;
+      } else if (Array.isArray(rec?.panels) && rec.panels.length > 0) {
+        for (const panel of rec.panels) {
+          if (typeof panel?.cost_usd === 'number' && Number.isFinite(panel.cost_usd)) {
+            total += panel.cost_usd;
+            sawKnown = true;
+          } else {
+            sawUnknown = true;
+          }
+        }
+      }
+    } catch { /* unreadable: no cost from this file */ }
+  }
+  return sawKnown && !sawUnknown ? Math.round(total * 100) / 100 : null;
+}
+
 /** gate-flake records (one per case that failed once and passed its rerun) and their known rerun spend. */
 export function flakeRecords(dirs: string[]): { flakes: number; rerunUsd: number } {
   let flakes = 0;
@@ -336,9 +386,12 @@ export function readGateRuns(source: ScorecardSource, o: ScorecardOptions, w: Sc
   gates.forEach((gate, index) => {
     if (index < artifactRunsRead) {
       try {
-        const dirs = source.artifactDirs(gate.id, name => /^(report-verdict|flake-records)-a\d+$/.test(name));
+        const dirs = source.artifactDirs(gate.id, name => /^(report-verdict|flake-records)-a\d+$/.test(name) || /-bisect-[0-9a-f]{12}$/.test(name));
         const named = (prefix: string) => [...dirs].filter(([name]) => name.startsWith(prefix)).map(([, dir]) => dir);
-        gate.costUsd = verdictCost(named('report-verdict-'));
+        const bisectDirs = [...dirs].filter(([name]) => /-bisect-[0-9a-f]{12}$/.test(name)).map(([, dir]) => dir);
+        const vCost = verdictCost(named('report-verdict-'));
+        const bCost = bisectCost(bisectDirs);
+        gate.costUsd = vCost !== null && bCost !== null ? Math.round((vCost + bCost) * 100) / 100 : vCost ?? bCost;
         if (gate.costUsd !== null) gate.costSource = 'artifact';
         const flakes = flakeRecords(named('flake-records-'));
         gate.flakes = flakes.flakes;
@@ -503,8 +556,8 @@ export function scorecardRows(card: Scorecard): ScorecardRow[] {
     row('releases', 'Releases cut', 'releases', () => `${card.releases.length}${card.releases.length ? ` (${card.releases.map(r => r.tag).join(', ')})` : ''}`, 'releases published inside the window, drafts excluded'),
     plumbing
       ? row('plumbing', 'Self-plumbing PR share', ['merged PRs', 'self-plumbing PRs'], plumbingShare,
-        `merged PRs whose every changed path (and a rename's old path) matches one of: ${plumbing.globs.map(g => `\`${g}\``).join(', ')}; a PR with any other path counts as product`)
-      : row('plumbing', 'Self-plumbing PR share', [], () => 'not configured (pass --plumbing-paths)', 'off by default; --plumbing-paths <glob,glob> counts a merged PR whose every changed path matches a glob'),
+        `merged PRs whose every non-neutral changed path (and a rename's old path; ignoring ${NEUTRAL_PLUMBING_PATHS.map(g => `\`${g}\``).join(', ')} when other paths exist) matches one of: ${plumbing.globs.map(g => `\`${g}\``).join(', ')}; a PR with any other path or only neutral paths counts as product`)
+      : row('plumbing', 'Self-plumbing PR share', [], () => 'not configured (pass --plumbing-paths)', 'off by default; --plumbing-paths <glob,glob> counts a merged PR whose every non-neutral changed path matches a glob'),
   ];
 }
 

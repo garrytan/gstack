@@ -62,13 +62,20 @@ describe('model family rule', () => {
     expect(modelFamily('moonshotai/kimi-k3')).toBe('moonshot');
     expect(modelFamily('meta/muse-spark-1.3')).toBe('meta');
     expect(modelFamily('mistral/codestral')).toBe('mistral');
-    expect(modelFamily('astra')).toBe('unknown');
+    for (const alias of ['astra', 'sol', 'luna', 'terra', 'ASTRA']) expect(modelFamily(alias)).toBe('openai');
+    for (const alias of ['carbon', 'neon', 'argon', 'hydrogen', 'Carbon']) expect(modelFamily(alias)).toBe('google');
+    for (const alias of ['fable', 'opus', 'sonnet', 'haiku']) expect(modelFamily(alias)).toBe('anthropic');
+    expect(modelFamily('mystery-model')).toBe('unknown');
     expect(modelFamily('')).toBe('unknown');
   });
   test('familyConflict refuses same-family and unknown pairs, accepts cross-family', () => {
     expect(familyConflict('openai/gpt-6-astra', 'claude-opus-4-7')).toBeUndefined();
+    expect(familyConflict('astra', 'opus')).toBeUndefined();
     expect(familyConflict('claude-sonnet-5', 'anthropic/claude-opus-4-7')).toMatch(/both anthropic/);
-    expect(familyConflict('astra', 'claude-opus-4-7')).toMatch(/no recognized family/);
+    expect(familyConflict('carbon', 'neon')).toMatch(/both google/);
+    expect(familyConflict('carbon', 'google/gemini-4-neon')).toMatch(/both google/);
+    expect(familyConflict('astra', 'openai/gpt-6.2-sol')).toMatch(/both openai/);
+    expect(familyConflict('mystery-model', 'claude-opus-4-7')).toMatch(/no recognized family/);
     expect(familyConflict('gpt-5.4', undefined)).toBeUndefined();
     const r = run(['run', '--runner', 'host-subagent', '--prompt', promptFile, '--out', path.join(TMP, 'x.md'), '--result', promptFile, '--model', 'claude-sonnet-5', '--native-model', 'claude-opus-4-7'], cleanEnv(emptyBin));
     expect(r.status).toBe(3);

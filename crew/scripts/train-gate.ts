@@ -31,11 +31,12 @@ import { loadPolicyFromHead, matchesAny, type ShipPolicy } from '../../lib/ship-
 import type { BisectPrefixRecord, TrainGateRecord } from '../lib/ship-queue-train-verdict';
 import { CASE_ID, type CasePanel } from '../lib/ship-queue-train-record';
 import { E2E_TIERS, LLM_JUDGE_TOUCHFILES } from '../../test/helpers/touchfiles-data';
-import { panelVerdict } from '../../test/helpers/eval-store';
+import { isFinalizedEvalResultFile, panelVerdict } from '../../test/helpers/eval-store';
+import { readSessionLedger } from '../../test/helpers/session-ledger';
 import { UNRECORDED_SHARD_MS, nonceScope, plannedSerialMs } from '../../scripts/eval-bg';
 import { caseTrialPlan, fileCaseRegistration, shardCaseId, shardFile } from '../../scripts/lib/paid-cases';
 import { buildRunManifest, loadPaidTestDurations, parseRunManifest, recordedShardMs, type PaidRunManifest } from '../../scripts/lib/paid-plan';
-import { loadSliceArtifacts } from '../../scripts/lib/paid-report';
+import { caseCost, loadSliceArtifacts, MODEL_FREE_CASES } from '../../scripts/lib/paid-report';
 import type { FlakeRecord } from '../../scripts/lib/paid-rerun';
 import { paidSelectionEnv } from '../../scripts/lib/paid-select';
 import { ROOT } from '../../scripts/lib/paid-types';
@@ -284,7 +285,52 @@ export function bisectMatrix(plan: BisectPlan): { slices: number[]; timeouts: nu
   return { slices: plan.prefixes.map((_, i) => i + 1), timeouts: [0, ...plan.prefixes.map(() => minutes)], refs: ['', ...plan.prefixes] };
 }
 
-export type CaseRunner = (id: string, kind: string, evalDir: string) => Promise<{ status: string; redClass: string | null }>;
+export type CaseRunner = (id: string, kind: string, evalDir: string) => Promise<{ status: string; redClass: string | null; costUsd?: number | null }>;
+
+/** Sum finite numeric USD entries (rounded to cents); null when empty or any entry is unknown. */
+export function sumKnownCosts(costs: Array<number | null | undefined>): number | null {
+  if (!costs.length) return null;
+  let total = 0;
+  for (const c of costs) {
+    if (typeof c !== 'number' || !Number.isFinite(c)) return null;
+    total += c;
+  }
+  return Math.round(total * 100) / 100;
+}
+
+/** Sum API cost left by a bisect trial under its isolated evalDir (finalized/partial eval JSON + session ledger); null when unknown. */
+export function evalDirCostUsd(evalDir: string, caseId: string): number | null {
+  if (!fs.existsSync(evalDir)) return null;
+  const dirs: string[] = [];
+  const walk = (dir: string) => {
+    let hasFiles = false;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(path.join(dir, entry.name));
+      else if (entry.isFile()) hasFiles = true;
+    }
+    if (hasFiles) dirs.push(dir);
+  };
+  walk(evalDir);
+  let total = 0;
+  let sawKnown = false;
+  let sawUnknown = false;
+  for (const dir of dirs) {
+    const names = fs.readdirSync(dir);
+    const parse = (name: string) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; } };
+    const finalized = names.filter(name => isFinalizedEvalResultFile(name) && !name.startsWith('e2e-reused-')).map(parse).filter(Boolean);
+    const source = finalized.length ? finalized : names.filter(name => name.startsWith('_partial') && name.endsWith('.json')).map(parse).filter(Boolean);
+    const records = source.flatMap((result: any) => Array.isArray(result?.tests) ? result.tests.filter((t: any) => t && typeof t === 'object') : []);
+    const sessions = readSessionLedger(dir);
+    if (!records.length && !sessions.length) continue;
+    const cost = caseCost(caseId, records, sessions);
+    if (cost.cost_known === false) sawUnknown = true;
+    else sawKnown = true;
+    total += cost.cost_usd;
+  }
+  if (!sawKnown && !sawUnknown) return MODEL_FREE_CASES.has(caseId) ? 0 : null;
+  if (sawUnknown) return null;
+  return Math.round(total * 100) / 100;
+}
 
 /**
  * Run every red case once on the checked-out prefix; a case that leaves no
@@ -301,29 +347,37 @@ export async function runBisectPrefix(plan: BisectPlan, index: number, o: { root
   const panels: CasePanel[] = [];
   for (const c of plan.cases) {
     const dir = path.join(o.evalDir, c.id.replace(/[^A-Za-z0-9._-]/g, '_'));
-    const run = async (evalDir: string): Promise<{ status: string; redClass: string | null }> => {
-      try { return await runCase(c.id, c.kind, evalDir); }
-      catch (error) { console.error(`[train-gate] ${c.id}: ${error instanceof Error ? error.message : String(error)}`); return { status: 'INCOMPLETE', redClass: 'INCOMPLETE' }; }
+    const run = async (evalDir: string): Promise<{ status: string; redClass: string | null; costUsd?: number | null }> => {
+      try {
+        const res = await runCase(c.id, c.kind, evalDir);
+        return res.costUsd !== undefined ? res : { ...res, costUsd: evalDirCostUsd(evalDir, c.id) };
+      } catch (error) {
+        console.error(`[train-gate] ${c.id}: ${error instanceof Error ? error.message : String(error)}`);
+        return { status: 'INCOMPLETE', redClass: 'INCOMPLETE', costUsd: evalDirCostUsd(evalDir, c.id) };
+      }
     };
     const verdict = await run(dir);
     const rerun = verdict.status === 'FAIL' && verdict.redClass === 'VERDICT' ? await run(`${dir}.rerun`) : null;
     const flaky = rerun?.status === 'PASS';
     const final = flaky ? rerun! : verdict;
-    panels.push({ case: c.id, kind: c.kind, status: final.status, red_class: final.redClass, cost_usd: null,
+    const panelCost = sumKnownCosts(rerun ? [verdict.costUsd, rerun.costUsd] : [verdict.costUsd]);
+    panels.push({ case: c.id, kind: c.kind, status: final.status, red_class: final.redClass, cost_usd: panelCost,
       ...(flaky ? { flaky: { first: `prefix ${sha.slice(0, 12)} slice ${index}`, rerun: `prefix ${sha.slice(0, 12)} slice ${index} rerun` } } : {}) });
-    console.log(`[train-gate] prefix ${sha.slice(0, 12)} (slice ${index}): ${c.id} ${verdict.status}${verdict.redClass ? ` (${verdict.redClass})` : ''}`
+    const costLabel = panelCost === null ? 'unknown' : `$${panelCost.toFixed(2)}`;
+    console.log(`[train-gate] prefix ${sha.slice(0, 12)} (slice ${index}): ${c.id} ${verdict.status}${verdict.redClass ? ` (${verdict.redClass})` : ''} [cost=${costLabel}]`
       + `${rerun ? `; rule-16 rerun ${rerun.status}${rerun.redClass ? ` (${rerun.redClass})` : ''}${flaky ? ': FLAKY, counted as PASS' : ': failed twice, red'}` : ''}`);
   }
-  return { schema: 1, kind: 'train-bisect-prefix', nonce: plan.nonce, prefix_sha: sha, checked_out_sha: o.checkedOut, panels };
+  const cost_usd = sumKnownCosts(panels.map(p => p.cost_usd));
+  return { schema: 1, kind: 'train-bisect-prefix', nonce: plan.nonce, prefix_sha: sha, checked_out_sha: o.checkedOut, cost_usd, panels };
 }
 
 /** One trial of one case exactly as CI runs it: E2E cases through the panel runner, a judge through its file with only it selected. */
-async function runOneTrial(id: string, kind: string, evalDir: string, rootDir: string): Promise<{ status: string; redClass: string | null }> {
+async function runOneTrial(id: string, kind: string, evalDir: string, rootDir: string): Promise<{ status: string; redClass: string | null; costUsd: number | null }> {
   const { runPaidShards } = await import('../../scripts/test-paid-shards');
   if (kind !== 'judge') {
     const { runCaseDiagnosis } = await import('../../scripts/lib/paid-report');
     const v = await runCaseDiagnosis(id, { trials: 1, jobs: 1, rootDir, evalDirBase: evalDir, runShards: runPaidShards });
-    return { status: v.status, redClass: v.redClass };
+    return { status: v.status, redClass: v.redClass, costUsd: evalDirCostUsd(evalDir, id) };
   }
   const env = { ...process.env, EVALS: '1', EVALS_TIER: 'gate', EVALS_PREFLIGHT_OK: '1', EVALS_ALL: '1', ...paidSelectionEnv('full', { e2e: [], judges: [id] }, 'train bisect') };
   const [outcome] = (await runPaidShards([[JUDGE_FILE]], { jobs: 1, rootDir, env, evalDirBase: evalDir })).outcomes;
@@ -331,7 +385,7 @@ async function runOneTrial(id: string, kind: string, evalDir: string, rootDir: s
     ? [{ trial: 1, outcome: outcome.status === 'passed' ? 'passed' as const : 'failed' as const,
       ...(outcome.status === 'passed' ? {} : { failure_class: outcome.status === 'timed-out' ? 'timeout' as const : 'assertion' as const }) }] : [];
   const v = panelVerdict({ case: id, kind: 'judge', panel: { n: 1, k: 1 }, trials, quarantined: caseTrialPlan(id).quarantined });
-  return { status: v.status, redClass: v.redClass };
+  return { status: v.status, redClass: v.redClass, costUsd: evalDirCostUsd(evalDir, id) };
 }
 
 /** The free summary of a PR push under a train policy: how to ask for the screen, then its selection and estimated cost. */
@@ -390,6 +444,10 @@ if (import.meta.main) {
     const record = await runBisectPrefix(plan, index, { rootDir: process.cwd(), evalDir: path.join(out!, 'eval'), checkedOut: git(['rev-parse', 'HEAD']).out });
     fs.mkdirSync(out!, { recursive: true });
     fs.writeFileSync(path.join(out!, 'bisect-prefix.json'), `${JSON.stringify(record, null, 2)}\n`);
+    const costText = typeof record.cost_usd === 'number' ? `$${record.cost_usd.toFixed(2)}` : 'unknown';
+    const summaryLine = `- Bisect prefix ${record.prefix_sha.slice(0, 12)} (slice ${index}): ${record.panels.length} case(s), API cost=${costText}`;
+    console.log(summaryLine);
+    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summaryLine}\n`);
   } else if (command === 'train-record') {
     const [reportDir, nonce, head, repo, out] = [rest[0], flag('nonce'), flag('head'), flag('repo'), flag('out')];
     if (!reportDir || !nonce || !head || !SHA.test(head) || !repo || !out) usage();
