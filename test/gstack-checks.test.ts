@@ -569,6 +569,15 @@ describe('gstack-checks on a fixture repo', () => {
     expect(offQuick.status).toBe(0);
     expect(offQuick.out).toMatch(/^VERIFY skipped: no origin\/master to compare against .*\(POLICY_SOURCE_UNAVAILABLE\)\n$/);
 
+    // A local tag or branch named origin/master must never spoof refs/remotes/origin/master.
+    expect(spawnSync('git', ['tag', 'origin/master'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    const spoofedDefault = runBin(repo, 'gstack-checks', ['detect'], {}, offlineMaster);
+    expect(spoofedDefault.status).toBe(3);
+    expect(spoofedDefault.err).toContain('origin/master is not a resolvable commit');
+    const spoofedExplicit = runBin(repo, 'gstack-checks', ['detect', '--base', 'master'], {}, offlineMaster);
+    expect(spoofedExplicit.status).toBe(3);
+    expect(spoofedExplicit.err).toContain('origin/master is not a resolvable commit');
+
     // Negative control: offline main-only checkout still references origin/main.
     const offlineMain = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-offline-main-'));
     dirs.push(offlineMain);

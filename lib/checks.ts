@@ -308,6 +308,11 @@ export function resolveChecksBase(root: string, explicit?: string, env: NodeJS.P
 /** The pregate context /build-check runs under: the base policy, tests local whatever the core count, no remote gate, quiet progress. */
 export function load(root: string, base: string | undefined, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Loaded | { refused: string } {
   const b = resolveChecksBase(root, base, env);
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const hasRemoteBase = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${b}^{commit}`], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0;
+  if (!hasRemoteBase && (!base || spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `origin/${b}^{commit}`], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0)) {
+    return { refused: describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, b, 'gstack-checks').line };
+  }
   const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
   if ('refused' in loaded) return { refused: describeRefusal(loaded.refused, b, 'gstack-checks').line };
   const checks = detectChecks(root);
