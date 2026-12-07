@@ -686,7 +686,7 @@ fs.writeFileSync(path.join(root,'results.json'),JSON.stringify({results,privateR
       expect(shadowedNorm.graded.match(/^Recommendation: (.+)$/m)?.[1])
         .toBe('Keep Postgres because it avoids migrating paid accounts.');
 
-      // Leading ✅ decorating the recommended choice must stay intact, while trailing ✅ pros still split.
+      // ✅ icons inside a recommendation choice (leading or inline) stay intact.
       const decoratedQuestion: NativePlanQuestion = {
         header: 'Storage',
         question: 'Recommendation: ✅ Keep Postgres because this avoids migrating paid accounts.',
@@ -698,8 +698,21 @@ fs.writeFileSync(path.join(root,'results.json'),JSON.stringify({results,privateR
       expect(auqMachineFormatProblems(decoratedQuestion)).toEqual([]);
       expect(extractAuqRecommendation(decoratedQuestion.question)?.body)
         .toBe('✅ Keep Postgres because this avoids migrating paid accounts.');
-      expect(extractAuqRecommendation('ELI10: pick. Recommendation: A because fast. ✅ low risk ❌ higher memory')?.body)
-        .toBe('A because fast.');
+      expect(extractAuqRecommendation('Recommendation: Show ✅ for verified signatures because a badge fits where the signature digest does not.')?.body)
+        .toBe('Show ✅ for verified signatures because a badge fits where the signature digest does not.');
+
+      // Mid-phrase "recommendation:" in prose or options is ignored and never hides a real Recommendation: line.
+      const midPhrase = serializeNativeAuq({
+        header: 'Storage',
+        question: 'ELI10: pick a store.',
+        options: [
+          { label: 'A) Keep Postgres (recommended)', description: 'Previous recommendation: keep Postgres because it avoids a data migration.' },
+          { label: 'B) Migrate', description: 'New schema.' },
+        ],
+      });
+      expect(extractAuqRecommendation(midPhrase)).toBeNull();
+      expect(extractAuqRecommendation('ELI10: pick a store; here is my recommendation:\nRecommendation: Postgres because no migration.')?.body)
+        .toBe('Postgres because no migration.');
     });
   });
 }

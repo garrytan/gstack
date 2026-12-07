@@ -51,12 +51,12 @@ export function scoreAuqFormat(text: string): { present: number; total: number; 
  * by design, so it is not counted. ELI10, Pros / cons, ✅/❌ and Net: are
  * reported, not failed.
  */
-// Named inline section labels may follow immediately (rejecting an empty
-// "Recommendation: Pros / cons: ..."), whereas bare ✅/❌ markers only split a
-// trailing pro/con section after whitespace so a leading choice icon
-// ("Recommendation: ✅ Keep ...") stays intact.
-const INLINE_AUQ_SECTION_RE = /(?:(?:^|\s+)(?=[*_]*(?:Pros\s*\/\s*cons|Net|Note|Completeness|Stakes\s+if\s+we\s+pick\s+wrong|ELI10)[*_]*\s*:)|\s+(?=[✅❌]))/i;
-const REC_RE = /(?<=^|[\s.;!?—–(\-])([*_]*recommendation[ \t]*[*_]*[ \t]*:[*_ \t]*)([^\n]*)/i;
+// Stop before named inline AUQ section labels (never bare ✅/❌ icons, which
+// can legitimately appear inside a choice description).
+const INLINE_AUQ_SECTION_RE = /(?:^|\s+)(?=[*_]*(?:Pros\s*\/\s*cons|Net|Note|Completeness|Stakes\s+if\s+we\s+pick\s+wrong|ELI10)[*_]*\s*:)/i;
+// Match Recommendation: only at line start or after sentence-ending punctuation
+// (never mid-phrase like "Previous recommendation:" or "here is my recommendation:").
+const REC_RE = /(?:^[ \t]*|(?<=[.!?—–][ \t]+))([*_]*recommendation[ \t]*[*_]*[ \t]*:[*_ \t]*)([^\n]*)/gim;
 
 export interface ExtractedAuqRecommendation {
   start: number;
@@ -67,27 +67,26 @@ export interface ExtractedAuqRecommendation {
 }
 
 /**
- * Extract the earliest `Recommendation:` section whether emitted on its own
- * line or inline in a compact paragraph (matching hosts/claude/hooks/question-preference-hook.ts),
- * so an inline question recommendation always wins over any later option
- * description starting with `Recommendation:`. Stops before trailing inline
- * AUQ section labels so Pros/cons or Net never bleed into the recommendation body.
+ * Extract the earliest non-empty `Recommendation:` section whether emitted on
+ * its own line or inline after a sentence boundary (matching
+ * hosts/claude/hooks/question-preference-hook.ts), so an inline question
+ * recommendation always wins over any later option description starting with
+ * `Recommendation:`. Stops before trailing inline AUQ section labels so
+ * Pros/cons or Net never bleed into the recommendation body.
  */
 export function extractAuqRecommendation(text: string): ExtractedAuqRecommendation | null {
-  const match = REC_RE.exec(text);
-  if (!match) return null;
-  const matchStart = match.index;
-  const end = matchStart + match[0].length;
-  const lineStartIdx = text.lastIndexOf('\n', matchStart - 1) + 1;
-  const atLineStart = /^[ \t]*$/.test(text.slice(lineStartIdx, matchStart));
-  const start = atLineStart ? lineStartIdx : matchStart;
-  const rawBody = match[2] ?? '';
-  const sectionBreak = INLINE_AUQ_SECTION_RE.exec(rawBody);
-  const beforeSection = sectionBreak ? rawBody.slice(0, sectionBreak.index) : rawBody;
-  const trailing = sectionBreak ? rawBody.slice(sectionBreak.index).trim() : '';
-  const body = beforeSection.replace(/^[*_\s]+|[*_\s]+$/g, '');
-  if (!body) return null;
-  return { start, end, atLineStart, body, trailing };
+  for (const match of text.matchAll(REC_RE)) {
+    const start = match.index!;
+    const end = start + match[0].length;
+    const atLineStart = start === 0 || text[start - 1] === '\n';
+    const rawBody = match[2] ?? '';
+    const sectionBreak = INLINE_AUQ_SECTION_RE.exec(rawBody);
+    const beforeSection = sectionBreak ? rawBody.slice(0, sectionBreak.index) : rawBody;
+    const trailing = sectionBreak ? rawBody.slice(sectionBreak.index).trim() : '';
+    const body = beforeSection.replace(/^[*_\s]+|[*_\s]+$/g, '');
+    if (body) return { start, end, atLineStart, body, trailing };
+  }
+  return null;
 }
 
 export function auqMachineFormatProblems(question: NativePlanQuestion): string[] {
