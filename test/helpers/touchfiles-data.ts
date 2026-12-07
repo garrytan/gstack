@@ -611,8 +611,8 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   ],
 
   // Retro
-  'retro':             ['bin/gstack-state-root.sh', 'lib/state-root.ts', 'bin/gstack-retro-metrics', 'lib/retro-friction.ts', 'lib/retro-second-look.ts', 'lib/bug-mine-classify.ts', 'retro/**', 'test/skill-e2e-retro.test.ts'],
-  'retro-base-branch': ['bin/gstack-state-root.sh', 'lib/state-root.ts', 'bin/gstack-retro-metrics', 'lib/retro-friction.ts', 'lib/retro-second-look.ts', 'lib/bug-mine-classify.ts', 'retro/**', 'test/skill-e2e-retro.test.ts'],
+  'retro':             ['bin/gstack-state-root.sh', 'lib/state-root.ts', 'bin/gstack-retro-metrics', 'lib/retro-friction.ts', 'lib/retro-second-look.ts', 'lib/retro-second-look-parse.ts', 'lib/bug-mine-classify.ts', 'retro/**', 'test/skill-e2e-retro.test.ts'],
+  'retro-base-branch': ['bin/gstack-state-root.sh', 'lib/state-root.ts', 'bin/gstack-retro-metrics', 'lib/retro-friction.ts', 'lib/retro-second-look.ts', 'lib/retro-second-look-parse.ts', 'lib/bug-mine-classify.ts', 'retro/**', 'test/skill-e2e-retro.test.ts'],
 
   // Learnings
   'write-skill-add-lesson': ['write-skill/**', 'bin/gstack-skill-bill', 'lib/skill-bill.ts', 'lib/context-bill.ts', 'test/skill-e2e-write-skill.test.ts'],
