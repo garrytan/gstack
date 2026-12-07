@@ -26,6 +26,7 @@ import {
 } from './verify-atoms';
 import {
   bisectSlice,
+  ensureSetup,
   keyOf,
   learnFromFailure,
   linesOf,
@@ -457,8 +458,14 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
     if (waiting.length === 0 || run.lastChanceTree === run.lastTree) {
       const stuck = buildExactGraph(run).groups.filter((g) => linesOf(g) > run.cap).sort((x, y) => linesOf(y) - linesOf(x));
       if (stuck.length > 0) {
+        const largestFiles = new Set(stuck[0]!.map((a) => a.file.path)).size;
         run.opts.log?.(
-          'verify: ' + stuck.length + ' irreducible exact-edge SCC(s) exceed cap ' + run.cap + '; largest is ' + linesOf(stuck[0]!) + ' lines across ' + new Set(stuck[0]!.map((a) => a.file.path)).size + ' file(s): ' + stuck[0]!.slice(0, 6).map(keyOf).join(', '),
+          'verify: ' + stuck.length + ' irreducible exact-edge SCC(s) exceed cap ' + run.cap + '; largest is ' + linesOf(stuck[0]!) + ' lines across ' + largestFiles + ' file(s): ' + stuck[0]!.slice(0, 6).map(keyOf).join(', '),
+        );
+        throw new PortError(
+          'PORT_SLICE_SCC_OVERSIZED',
+          stuck.length + ' dependency cycle(s) exceed cap ' + run.cap + ' source lines (largest ' + linesOf(stuck[0]!) + ' lines across ' + largestFiles + ' file(s))',
+          { gateResult: snapshot(run) },
         );
       }
       return;
@@ -511,7 +518,7 @@ export async function planWithEdgesCmd(
     const files = loadAtomFiles(
       wt,
       entries,
-      (e) => entryInfo(e, post.loaded, plan.line_count_mode),
+      (e) => entryInfo(wt, e, post.loaded, plan.line_count_mode),
       (p) => rank.get(p) ?? plan.slices.length,
       plan.line_count_mode,
     );
@@ -540,6 +547,7 @@ export async function planWithEdgesCmd(
       } else {
         opts.log?.('verify: resumed ' + prior.length + ' already verified slice(s)');
         gitIn(wt, ['read-tree', '--reset', '-u', lastTree]);
+        await ensureSetup(activeRun, 'resume-base', []);
       }
     }
     if (activeRun.pool.length > 0) {

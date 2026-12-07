@@ -36,7 +36,9 @@ import {
   canonicalizeSliceItemParts,
   computeMissingParitySlices,
   dragLaterParts,
+  failsInVerifyScope,
   hasEarlierUnpulledPart,
+  isExistingWorktreeFile,
   markReadiness,
   overCapSlicesWarning,
   packItemsBounded,
@@ -140,17 +142,6 @@ export function pathLineInfo(post: PlanPostContext, lineMode: PlanResult['line_c
   }
   for (const [oldPath, li] of oldSides) if (!info.has(oldPath)) info.set(oldPath, li);
   return info;
-}
-
-function isExistingWorktreeFile(worktreeDir: string, rel: string): boolean {
-  if (!rel || path.isAbsolute(rel) || rel.startsWith('node_modules/') || rel.includes('/node_modules/') || rel.split('/').includes('..')) {
-    return false;
-  }
-  try {
-    return fs.statSync(path.join(worktreeDir, rel)).isFile();
-  } catch {
-    return false;
-  }
 }
 
 /** Finds repository paths named in tool output (`src/a.ts(3,1)`, `--> src/a.rs:3:1`, absolute stack frames). */
@@ -276,37 +267,16 @@ async function runStage(ctx: Ctx, name: string, spec: CommandSpec, label: string
   return res;
 }
 
-const RUNTIME_CRASH_RE =
-  /(?:^\s+at\s+(?:.*\()?[^()\n]+:\d+(?::\d+)?\)?\s*$|^Traceback \(most recent call last\):|^thread '[^']*' panicked at|^panic:|\bFATAL ERROR:|\bJavaScript heap out of memory\b|\b(?:SyntaxError|ReferenceError|TypeError|RangeError|URIError|UnhandledPromiseRejection):)/m;
-
-function compilerErrorPaths(output: string, worktreeDir: string, known: ReadonlySet<string>): Set<string> {
-  const out = new Set<string>();
-  const text = output.split(worktreeDir + '/').join('');
-  const hasRustError = /^error(?:\[E\d+\])?:/m.test(text);
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.length > 2000 ? rawLine.slice(0, 2000) : rawLine;
-    const m =
-      /^\s*([^\s:()]+)\(\d+,\d+\):\s*error\b/i.exec(line) ??
-      /^\s*([^\s:()]+):\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/i.exec(line) ??
-      (hasRustError ? /^\s*-->\s*([^\s:()]+):\d+(?::\d+)?/.exec(line) : null);
-    if (!m) continue;
-    const clean = m[1]!.replace(/^\.\//, '');
-    if (clean.startsWith('node_modules/') || clean.includes('/node_modules/') || clean.split('/').includes('..')) continue;
-    if (!known.has(clean) && !isExistingWorktreeFile(worktreeDir, clean)) continue;
-    out.add(clean);
-  }
-  return out;
-}
-
 function failsInScope(ctx: Ctx, res: AdapterRunResult, output: string): boolean {
-  if ((ctx.post.loaded.config.commands?.verify_scope ?? 'all') === 'all') return true;
-  if (res.signalCode !== null || res.exitCode === null || res.exitCode >= 128) return true;
-  if (RUNTIME_CRASH_RE.test(output)) return true;
-  const anyDiag = parseDiagnosticPaths(output, ctx.wt, ctx.known);
-  if ([...anyDiag.keys()].some((p) => isCountedSourcePath(p, ctx.post.loaded.config.paths))) return true;
-  const errPaths = compilerErrorPaths(output, ctx.wt, ctx.known);
-  if (errPaths.size === 0) return true;
-  return [...errPaths].some((p) => isCountedSourcePath(p, ctx.post.loaded.config.paths));
+  return failsInVerifyScope({
+    verifyScope: ctx.post.loaded.config.commands?.verify_scope,
+    res,
+    output,
+    worktreeDir: ctx.wt,
+    resolve: (clean) => (ctx.known.has(clean) || isExistingWorktreeFile(ctx.wt, clean) ? clean : null),
+    diagnosticPaths: parseDiagnosticPaths(output, ctx.wt, ctx.known).keys(),
+    isCounted: (p) => isCountedSourcePath(p, ctx.post.loaded.config.paths),
+  });
 }
 
 async function check(ctx: Ctx, label: string, prevTree: string, items: readonly VerifyItem[]): Promise<CheckOutcome> {

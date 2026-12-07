@@ -30,14 +30,12 @@ import {
   type Atom,
   type AtomFile,
 } from './verify-atoms';
+import { failsInVerifyScope } from './verify-items';
 import { blameCulprit, looseDiagnostic, parseDiagnostics, type Diagnostic } from './verify-read';
 import { gitIn, listWorktreeExtras, locate, nearest, type SliceWork } from './verify-slices';
 
 export const DEFAULT_MAX_RUNS = 400;
 const MAX_PROVIDER_FILES = 6;
-
-const RUNTIME_CRASH_RE =
-  /(?:^\s+at\s+(?:.*\()?[^()\n]+:\d+(?::\d+)?\)?\s*$|^Traceback \(most recent call last\):|^thread '[^']*' panicked at|^panic:|\bFATAL ERROR:|\bJavaScript heap out of memory\b|\b(?:SyntaxError|ReferenceError|TypeError|RangeError|URIError|UnhandledPromiseRejection):)/m;
 
 export interface Prepared {
   groups: Atom[][];
@@ -166,12 +164,46 @@ export function diagnosticsInScope(run: EdgeRun, stage: CheckOutcome['stage'], o
 }
 
 function failsInScope(run: EdgeRun, stage: CheckOutcome['stage'], res: AdapterRunResult, output: string): boolean {
-  if (stage === 'smoke' || (run.post.loaded.config.commands?.verify_scope ?? 'all') === 'all') return true;
-  if (res.signalCode !== null || res.exitCode === null || res.exitCode >= 128) return true;
-  if (RUNTIME_CRASH_RE.test(output)) return true;
-  const all = parseDiagnostics(output, run.wt, pathResolver(run));
-  if (all.length === 0) return true;
-  return all.some((d) => isCountedSourcePath(d.path, run.post.loaded.config.paths));
+  if (stage === 'smoke') return true;
+  const resolve = pathResolver(run);
+  return failsInVerifyScope({
+    verifyScope: run.post.loaded.config.commands?.verify_scope,
+    res,
+    output,
+    worktreeDir: run.wt,
+    resolve,
+    diagnosticPaths: parseDiagnostics(output, run.wt, resolve).map((d) => d.path),
+    isCounted: (p) => isCountedSourcePath(p, run.post.loaded.config.paths),
+  });
+}
+
+export async function ensureSetup(
+  run: EdgeRun,
+  tag: string,
+  atoms: readonly Atom[],
+  tmpDir?: string,
+): Promise<void> {
+  const setupCmd = run.post.loaded.config.commands?.setup_cmd;
+  if (!setupCmd) return;
+  const lockGlobs = run.post.loaded.config.paths.lockfile_globs ?? DEFAULT_LOCKFILE_GLOBS;
+  const sig = [...run.done.flatMap((s) => s.atoms), ...atoms]
+    .filter((a) => matchesAnyGlob(a.file.path, lockGlobs))
+    .map(keyOf)
+    .sort()
+    .join('\n');
+  if (sig === run.setupSig) return;
+  const ownTmp = tmpDir ? null : fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-setup-')));
+  try {
+    if (run.setupSig !== null) {
+      run.setupKeep.clear();
+      gitIn(run.wt, ['clean', '-fdx']);
+    }
+    await runStage(run, 'commands.setup_cmd', setupCmd, tag, tmpDir ?? ownTmp!);
+    run.setupSig = sig;
+    run.setupKeep = new Set(listWorktreeExtras(run.wt));
+  } finally {
+    if (ownTmp) fs.rmSync(ownTmp, { recursive: true, force: true });
+  }
 }
 
 export async function runChecks(
@@ -186,23 +218,9 @@ export async function runChecks(
     throw makeIncomplete('stopped after ' + run.summary.runs + ' verify runs (--max-verify-runs); the slices verified so far are kept');
   }
   run.summary.runs += 1;
-  const lockGlobs = run.post.loaded.config.paths.lockfile_globs ?? DEFAULT_LOCKFILE_GLOBS;
-  const sig = [...run.done.flatMap((s) => s.atoms), ...prep.atoms]
-    .filter((a) => matchesAnyGlob(a.file.path, lockGlobs))
-    .map(keyOf)
-    .sort()
-    .join('\n');
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-verify-')));
   try {
-    if (commands.setup_cmd && sig !== run.setupSig) {
-      if (run.setupSig !== null) {
-        run.setupKeep.clear();
-        gitIn(run.wt, ['clean', '-fdx']);
-      }
-      await runStage(run, 'commands.setup_cmd', commands.setup_cmd, tag, tmp);
-      run.setupSig = sig;
-      run.setupKeep = new Set(listWorktreeExtras(run.wt));
-    }
+    await ensureSetup(run, tag, prep.atoms, tmp);
     const stages: Array<[CheckOutcome['stage'], CommandSpec | undefined]> =
       stageMode === 'smoke-only'
         ? [['smoke', commands.smoke_cmd]]

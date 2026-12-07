@@ -68,7 +68,8 @@ interface PlanSlice {
   id: string;
   files: string[];
   deleted_files: string[];
-  file_parts?: Array<{ path: string; part_index: number; total_parts: number; lines: number; patch: string }>;
+  file_parts?: Array<{ path: string; part_id: string; part_index: number; total_parts: number; lines: number; patch: string }>;
+  cut_commands: string[];
   source_lines: number;
   excluded_lines: number;
   verification: string;
@@ -807,6 +808,215 @@ describe('edges_cmd exact topological / SCC planning + verification', () => {
     expect(plan.slices[1]!.files).toContain('src/callee.toy');
     const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
     expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+  });
+
+  test('counts uncounted-to-counted zero-edit renames identically to check-slice', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    const body = ['a = 1', 'b = 2', 'c = 3', 'd = 4', 'e = 5', 'f = 6'].join('\n') + '\n';
+    write(repo, 'docs/moved.txt', body);
+    write(repo, 'src/other.toy', 'x = 0\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 6 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    git(repo, ['mv', 'docs/moved.txt', 'src/moved.toy']);
+    write(repo, 'src/other.toy', 'x = 1\n');
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    // Renamed 6-line file + 2-line edit (added_plus_deleted) exceed cap 6 together, so they land in 2 slices (6 + 2, never 0 + 2).
+    expect(plan.slices.length).toBe(2);
+    expect(plan.slices.map((s) => s.source_lines).sort((a, b) => a - b)).toEqual([2, 6]);
+    const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+  });
+
+  test('fails closed under verify_scope=port_paths when output has only incidental out-of-scope path:line', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    write(tools, 'incidental-fail.mjs', [
+      "import fs from 'node:fs';",
+      "const s = fs.readFileSync('src/a.toy', 'utf8');",
+      "if (s.includes('v1')) {",
+      "  console.error('tests/helper.test.ts:1: info: starting check');",
+      "  console.error('fatal: internal verification failure with no file location');",
+      '  process.exit(1);',
+      '}',
+      'process.exit(0);',
+    ].join('\n'));
+    write(repo, 'tests/helper.test.ts', 'export const ok = true;\n');
+    write(repo, 'src/a.toy', 'v0\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 10 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'incidental-fail.mjs')] },
+        verify_scope: 'port_paths',
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.toy', 'v1\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).not.toBe(0);
+    expect(r.json().error?.code).toBe('PORT_SLICE_VERIFY_FAILED');
+  });
+
+  test('runs setup_cmd on baseWorktreeDir before invoking edges_cmd during --verify-resume', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'setup.mjs', [
+      "import fs from 'node:fs';",
+      "fs.writeFileSync('.setup-marker', 'ready');",
+    ].join('\n'));
+    write(tools, 'require-setup-edges.mjs', [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      "const baseDir = process.env.GSTACK_PORT_BASE_WORKTREE;",
+      "if (!baseDir || !fs.existsSync(path.join(baseDir, '.setup-marker'))) {",
+      "  console.error('missing .setup-marker in base worktree');",
+      '  process.exit(2);',
+      '}',
+      "process.stdout.write('');",
+    ].join('\n'));
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/a.toy', 'a0\n');
+    write(repo, 'src/b.toy', 'b0\n');
+    write(repo, 'src/c.toy', 'c0\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 2 },
+      commands: {
+        setup_cmd: { argv: [BUN, path.join(tools, 'setup.mjs')] },
+        edges_cmd: { argv: [BUN, path.join(tools, 'require-setup-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.toy', 'a1\n');
+    write(repo, 'src/b.toy', 'b1\n');
+    write(repo, 'src/c.toy', 'c1\n');
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const planPath = path.join(state, 'resume-setup-plan.json');
+    const r1 = runPort(repo, state, [
+      'plan', '--trust', 'worktree', '--verify', '--allow-repo-commands',
+      '--max-verify-runs', '2', '--write', planPath, '--json',
+    ]);
+    expect(r1.status).not.toBe(0);
+
+    expect(fs.existsSync(planPath)).toBe(true);
+
+    const r2 = runPort(repo, state, [
+      'plan', '--trust', 'worktree', '--verify', '--verify-resume', planPath,
+      '--allow-repo-commands', '--write', planPath, '--json',
+    ]);
+    expect(r2.status).toBe(0);
+    const plan = r2.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+  });
+
+  test('rejects unsafe integer coordinates and bounds huge end_line range projection', () => {
+    expect(() =>
+      parseEdgesJsonl(JSON.stringify({ from: { path: 'src/a.toy', line: 1, end_line: 1e20 }, to: { path: 'src/b.toy', line: 1 } })),
+    ).toThrow(/positive integer/i);
+
+    const { repo, state, tools } = newRepo();
+    write(tools, 'huge-span-edges.mjs', [
+      "const max = Number.MAX_SAFE_INTEGER;",
+      "console.log(JSON.stringify({ from: { path: 'src/big.toy', line: 1, end_line: max }, to: { path: 'src/dep.toy', line: 1, end_line: max } }));",
+    ].join('\n'));
+    write(repo, 'src/dep.toy', 'd0\n');
+    write(repo, 'src/big.toy', 'fn a() {\n  return 1;\n}\n\nfn b() {\n  return 2;\n}\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 4 },
+      commands: { edges_cmd: { argv: [BUN, path.join(tools, 'huge-span-edges.mjs')] } },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/dep.toy', 'd1\n');
+    write(repo, 'src/big.toy', 'fn a() {\n  return 10;\n}\n\nfn b() {\n  return 20;\n}\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const t0 = Date.now();
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(15_000);
+  });
+
+  test('emits PORT_SLICE_SCC_OVERSIZED in verified mode and finalized part_id in cut_commands', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'cycle-edges.mjs', [
+      "console.log(JSON.stringify({ from: { path: 'src/x.toy' }, to: { path: 'src/y.toy' }, kind: 'co_land', bidirectional: true }));",
+    ].join('\n'));
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/x.toy', 'x0\nx0b\n');
+    write(repo, 'src/y.toy', 'y0\ny0b\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 4 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'cycle-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/x.toy', 'x1\nx1b\n');
+    write(repo, 'src/y.toy', 'y1\ny1b\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).not.toBe(0);
+    expect(r.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+
+    // Also verify finalized part_id values appear in cut_commands on multi-part split plans.
+    const repo2 = newRepo();
+    const pad = Array.from({ length: 6 }, (_, i) => '// keep ' + i).join('\n');
+    write(repo2.tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    write(repo2.tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo2.repo, 'src/multi.toy', ['fn a() { v = 1 }', pad, 'fn b() { v = 2 }', pad, 'fn c() { v = 3 }', ''].join('\n'));
+    writeConfig(repo2.repo, {
+      limits: { cap_source_lines: 2 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(repo2.tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(repo2.tools, 'pass.mjs')] },
+      },
+    });
+    commitAll(repo2.repo, 'base');
+    git(repo2.repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo2.repo, 'src/multi.toy', ['fn a() { v = 10 }', pad, 'fn b() { v = 20 }', pad, 'fn c() { v = 30 }', ''].join('\n'));
+    commitAll(repo2.repo, 'trunk');
+    git(repo2.repo, ['checkout', '-q', 'main']);
+
+    const r2 = runPort(repo2.repo, repo2.state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r2.status).toBe(0);
+    const partSlices = r2.json().result!.slices.filter((s) => (s.file_parts?.length ?? 0) > 0);
+    expect(partSlices.length).toBeGreaterThanOrEqual(2);
+    for (const s of partSlices) {
+      for (const fp of s.file_parts ?? []) {
+        expect(fp.part_id).not.toBe(fp.path + '#part');
+        expect(s.cut_commands.some((cmd) => cmd.includes(fp.part_id))).toBe(true);
+      }
+      expect(s.cut_commands.some((cmd) => cmd.includes('#part ('))).toBe(false);
+    }
   });
 
   test('PR 3 planner modules stay 100% language-, tool-, and repository-agnostic', () => {

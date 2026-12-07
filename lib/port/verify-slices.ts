@@ -7,6 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { assertOwnedPath } from '../safe-report-root';
 import {
+  countBlobLines,
   decodeGitPathBytes,
   diffNumstatAndRaw,
   encodeGitPathBytes,
@@ -87,8 +88,8 @@ export function cleanUntrackedPreserving(wt: string, setupKeep: ReadonlySet<stri
   }
 }
 
-export function entryInfo(entry: GitDiffEntry, loaded: LoadedPortConfig, lineMode: LineCountMode): PathLineInfo {
-  const c = classifyDiffEntry(entry, loaded.config.paths, lineMode);
+export function entryInfo(wt: string, entry: GitDiffEntry, loaded: LoadedPortConfig, lineMode: LineCountMode): PathLineInfo {
+  const c = classifyDiffEntry(entry, loaded.config.paths, lineMode, (oid) => countBlobLines(wt, oid));
   const strictMemberGlobs = loaded.memberMap.filter((m) => m.strict).flatMap((m) => m.paths);
   const strictByMember =
     strictMemberGlobs.length > 0 &&
@@ -116,8 +117,9 @@ export function measureTrees(
   let source = 0;
   let excluded = 0;
   if (fromTree === toTree) return { source, excluded };
+  const countLines = (oid: string) => countBlobLines(wt, oid);
   for (const entry of diffNumstatAndRaw(wt, fromTree, toTree, { minimal: true })) {
-    const c = classifyDiffEntry(entry, paths, lineMode);
+    const c = classifyDiffEntry(entry, paths, lineMode, countLines);
     if (c.countedSource) source += c.lines;
     else if (c.excluded) excluded += c.lines;
   }
@@ -283,12 +285,18 @@ export function buildSpecs(prior: readonly SliceSpec[], slices: readonly SliceWo
       depends_on_slices: i > 0 ? [idOf(i - 1)] : [],
       parity_files: [],
       cut_mode: ctx.cutMode,
-      cut_commands: buildCutRecipe(ctx.cutMode, ctx.mergeBase, ctx.trunkSha, files, deleted, parts),
+      cut_commands: [],
       verification: work.tree ? 'verified' : 'unverified',
       ...(work.tree ? { verified_tree: work.tree } : {}),
     });
   }
   numberParts(out);
+  for (let idx = 0; idx < out.length; idx += 1) {
+    const spec = out[idx]!;
+    if (idx >= prior.length || (spec.file_parts && spec.file_parts.length > 0)) {
+      spec.cut_commands = buildCutRecipe(ctx.cutMode, ctx.mergeBase, ctx.trunkSha, spec.files, spec.deleted_files, spec.file_parts);
+    }
+  }
   return out;
 }
 

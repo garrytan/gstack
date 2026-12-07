@@ -54,13 +54,13 @@ function parseEndpoint(raw: unknown, label: string): PortEdgeEndpoint {
   }
   const out: PortEdgeEndpoint = { path: normalizeRepoPath(rec.path, label + '.path') };
   if (rec.line !== undefined) {
-    if (typeof rec.line !== 'number' || !Number.isInteger(rec.line) || rec.line < 1) {
+    if (typeof rec.line !== 'number' || !Number.isSafeInteger(rec.line) || rec.line < 1) {
       throw new PortError('PORT_ADAPTER_FAILED', label + '.line must be a positive integer');
     }
     out.line = rec.line;
   }
   if (rec.end_line !== undefined) {
-    if (typeof rec.end_line !== 'number' || !Number.isInteger(rec.end_line) || rec.end_line < 1) {
+    if (typeof rec.end_line !== 'number' || !Number.isSafeInteger(rec.end_line) || rec.end_line < 1) {
       throw new PortError('PORT_ADAPTER_FAILED', label + '.end_line must be a positive integer');
     }
     if (out.line !== undefined && rec.end_line < out.line) {

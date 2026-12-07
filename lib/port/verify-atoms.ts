@@ -318,11 +318,15 @@ export function mentions(from: AtomFile, to: AtomFile): boolean {
 interface LineIndex {
   trunk: Map<number, Atom[]>;
   base: Map<number, Atom[]>;
+  maxTrunk: number;
+  maxBase: number;
 }
 
 function buildLineIndex(file: AtomFile, ownerMap: ReadonlyMap<number, Atom>): LineIndex {
   const trunk = new Map<number, Atom[]>();
   const base = new Map<number, Atom[]>();
+  let maxTrunk = 0;
+  let maxBase = 0;
   const add = (map: Map<number, Atom[]>, line: number, atom: Atom): void => {
     const arr = map.get(line);
     if (!arr) map.set(line, [atom]);
@@ -331,13 +335,15 @@ function buildLineIndex(file: AtomFile, ownerMap: ReadonlyMap<number, Atom>): Li
   for (const [id, atom] of ownerMap) {
     const sp = file.spans[id]!;
     if (sp.newStart > 0) {
+      if (sp.newEnd > maxTrunk) maxTrunk = sp.newEnd;
       for (let ln = sp.newStart; ln <= sp.newEnd; ln += 1) add(trunk, ln, atom);
     }
     if (sp.oldStart > 0) {
+      if (sp.oldEnd > maxBase) maxBase = sp.oldEnd;
       for (let ln = sp.oldStart; ln <= sp.oldEnd; ln += 1) add(base, ln, atom);
     }
   }
-  return { trunk, base };
+  return { trunk, base, maxTrunk, maxBase };
 }
 
 function resolveEndpointAtoms(
@@ -373,12 +379,21 @@ function resolveEndpointAtoms(
     lineIndexes.set(file, idx);
   }
   const map = side === 'trunk' ? idx.trunk : idx.base;
+  const maxLine = side === 'trunk' ? idx.maxTrunk : idx.maxBase;
   const lo = ep.line;
-  const hi = ep.end_line ?? ep.line;
+  if (lo > maxLine || map.size === 0) return [];
+  const hi = Math.min(ep.end_line ?? ep.line, maxLine);
+  if (hi < lo) return [];
   if (lo === hi) return map.get(lo) ?? [];
   const hit = new Set<Atom>();
-  for (let ln = lo; ln <= hi; ln += 1) {
-    for (const a of map.get(ln) ?? []) hit.add(a);
+  if (hi - lo <= map.size) {
+    for (let ln = lo; ln <= hi; ln += 1) {
+      for (const a of map.get(ln) ?? []) hit.add(a);
+    }
+  } else {
+    for (const [ln, list] of map) {
+      if (ln >= lo && ln <= hi) for (const a of list) hit.add(a);
+    }
   }
   return [...hit];
 }
