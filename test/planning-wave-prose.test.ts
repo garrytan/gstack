@@ -42,8 +42,9 @@ describe('G3: the data-model exception to the smallest diff', () => {
 });
 
 describe('G4: the office-hours closing says why it picked its tier', () => {
-  test('Beat 3 names the counted signals before the note', () => {
+  test('Beat 3 names the counted signals before the note and forbids unstated embellishments', () => {
     const beat = read('office-hours/sections/design-and-handoff.md').split("**Beat 3: Garry's Personal Plea**")[1]!.split('- **Top tier**')[0]!;
     expect(beat).toContain('Use the founder signal count from Phase 4.5 to select the right sub-tier. First, name the signals you counted and when each showed up.');
+    expect(beat).toContain('Stick strictly to facts and quotes stated in the session');
   });
 });

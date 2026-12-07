@@ -21,7 +21,7 @@ import { handleMetaCommand } from './meta-commands';
 import { hasActivePicker } from './cookie-picker-routes';
 import { COMMAND_DESCRIPTIONS, isPageContentInvocation, DOM_CONTENT_COMMANDS, wrapUntrustedContent, canonicalizeCommand, buildUnknownCommandError, ALL_COMMANDS } from './commands';
 import {
-  wrapUntrustedPageContent, datamarkContent,
+  wrapUntrustedPageContent, prependContentWarnings, datamarkContent,
   runContentFilters, type ContentFilterResult,
   markHiddenElements, getCleanTextWithStripping, cleanupHiddenMarkers,
 } from './content-security';
@@ -1265,12 +1265,14 @@ async function handleCommandInternalImpl(
         // warnings so both reach the LLM through the same CONTENT
         // WARNINGS header.
         const combinedWarnings = [...filterResult.warnings, ...hiddenContentWarnings];
-        result = wrapUntrustedPageContent(
-          result, command,
-          combinedWarnings.length > 0 ? combinedWarnings : undefined,
-        );
-      } else {
-        // Root token: basic wrapping (backward compat, Decision 2)
+        result = command === 'snapshot'
+          ? prependContentWarnings(result, combinedWarnings)
+          : wrapUntrustedPageContent(
+            result, command,
+            combinedWarnings.length > 0 ? combinedWarnings : undefined,
+          );
+      } else if (command !== 'snapshot') {
+        // Root token: basic wrapping (backward compat, Decision 2); snapshot wraps once in meta-commands.ts
         result = command === 'cookies' ? wrapUntrustedContent(result, 'cookies (browser context)') : wrapUntrustedContent(result, browserManager.getCurrentUrl());
       }
     } else if (command === 'tab-each' || (command === 'memory' && !args.includes('--json'))) {

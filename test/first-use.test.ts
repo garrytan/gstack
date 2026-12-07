@@ -141,6 +141,10 @@ describe('model families and build fingerprints', () => {
     expect(modelFamily('gpt-6-astra')).toBe('openai');
     expect(modelFamily('google')).toBe('google');
     expect(modelFamily('gemini-4-carbon')).toBe('google');
+    for (const alias of ['astra', 'sol', 'luna', 'terra']) expect(modelFamily(alias)).toBe('openai');
+    for (const alias of ['carbon', 'neon', 'argon', 'hydrogen']) expect(modelFamily(alias)).toBe('google');
+    for (const alias of ['fable', 'opus', 'sonnet', 'haiku']) expect(modelFamily(alias)).toBe('anthropic');
+    expect(modelFamily('carbon')).toBe(modelFamily('neon'));
     expect(modelFamily('mystery-model')).toBeUndefined();
     expect(modelFamily('openrouter/anthropic/claude-opus-5-5')).toBe('anthropic');
     expect(modelFamily('bedrock/anthropic.claude-sonnet-5-5')).toBe('anthropic');

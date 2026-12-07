@@ -526,7 +526,7 @@ One more thing.
 
 **Beat 3: Garry's Personal Plea**
 
-Use the founder signal count from Phase 4.5 to select the right sub-tier. First, name the signals you counted and when each showed up.
+Use the founder signal count from Phase 4.5 to select the right sub-tier. First, name the signals you counted and when each showed up. Stick strictly to facts and quotes stated in the session: do not add unstated details (such as whether interest was unsolicited or how someone heard about it) or count signals that did not occur.
 
 - **Top tier** (3+ signals AND named a specific user, revenue, or demand evidence):
 

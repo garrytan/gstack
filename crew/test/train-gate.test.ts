@@ -13,11 +13,12 @@ import { classifyGate } from '../lib/ship-queue-train-verdict';
 import { buildRunManifest, type PaidRunManifest } from '../../scripts/lib/paid-plan';
 import { buildReceipt } from '../../lib/tree-receipt';
 import {
-  FULL_GATE_USD, MAX_BISECT_CASES, MAX_PREFIXES, bisectMatrix, buildTrainRecord, fullGateCases, gitIn, routeDispatch, runBisectPrefix,
-  screenSummary, stampFreeTree, trainPrefixes, type BisectPlan, type RouteInput,
+  FULL_GATE_USD, MAX_BISECT_CASES, MAX_PREFIXES, bisectMatrix, buildTrainRecord, evalDirCostUsd, fullGateCases, gitIn, routeDispatch, runBisectPrefix,
+  screenSummary, stampFreeTree, sumKnownCosts, trainPrefixes, type BisectPlan, type RouteInput,
 } from '../scripts/train-gate';
 import { loadPolicyFromHead } from '../../lib/ship-policy';
 import { LLM_JUDGE_TOUCHFILES } from '../../test/helpers/touchfiles-data';
+import { appendSessionLedger, sessionKey } from '../../test/helpers/session-ledger';
 import { cleanup, makeFixtureRepo, type FixtureRepo } from '../../test/helpers/restamp-fixture';
 import { TRAIN_POLICY } from '../../test/helpers/ship-queue-train-fixture';
 
@@ -310,7 +311,7 @@ describe('bisect: one executor per prefix, one trial per case', () => {
   test('each prefix writes the record T1 reads; a case that leaves no verdict is INCOMPLETE; a wrong checkout refuses', async () => {
     const record = await runBisectPrefix(plan, 2, { rootDir: scratch, evalDir: path.join(scratch, 'bisect'), checkedOut: B,
       runCase: async (id) => { if (id === 'case-b') throw new Error('runner crashed'); return { status: 'FAIL', redClass: 'VERDICT' }; } });
-    expect(record).toEqual({ schema: 1, kind: 'train-bisect-prefix', nonce: 'gate.bisect-x', prefix_sha: B, checked_out_sha: B, panels: [
+    expect(record).toEqual({ schema: 1, kind: 'train-bisect-prefix', nonce: 'gate.bisect-x', prefix_sha: B, checked_out_sha: B, cost_usd: null, panels: [
       { case: 'case-a', kind: 'rule', status: 'FAIL', red_class: 'VERDICT', cost_usd: null },
       { case: 'case-b', kind: 'judge', status: 'INCOMPLETE', red_class: 'INCOMPLETE', cost_usd: null }] });
     await expect(runBisectPrefix(plan, 1, { rootDir: scratch, evalDir: scratch, checkedOut: B, runCase: async () => ({ status: 'PASS', redClass: null }) })).rejects.toThrow('not its prefix');
@@ -333,6 +334,60 @@ describe('bisect: one executor per prefix, one trial per case', () => {
     const kept = await runBisectPrefix(plan, 1, { rootDir: scratch, evalDir: path.join(scratch, 'bisect-never'), checkedOut: A, runCase: never.runCase });
     expect(kept.panels.map(p => [p.case, p.status, p.red_class])).toEqual([['case-a', 'FAIL', 'INFRA'], ['case-b', 'INCOMPLETE', 'INCOMPLETE']]);
     expect(never.calls).toHaveLength(2);
+  });
+
+  test('bisect prefix records API cost from eval artifacts and sums rule-16 rerun spend', async () => {
+    const evalBase = path.join(scratch, 'bisect-cost');
+    const calls: string[] = [];
+    const record = await runBisectPrefix(plan, 1, {
+      rootDir: scratch,
+      evalDir: evalBase,
+      checkedOut: A,
+      runCase: async (id, _kind, evalDir) => {
+        calls.push(path.basename(evalDir));
+        const shardDir = path.join(evalDir, 'shards', 'shard-1');
+        fs.mkdirSync(shardDir, { recursive: true });
+        if (id === 'case-a' && !evalDir.endsWith('.rerun')) {
+          fs.writeFileSync(path.join(shardDir, 'e2e-20261207.json'), JSON.stringify({
+            tests: [{ name: 'case-a', cost_usd: 1.25 }],
+          }));
+          return { status: 'FAIL', redClass: 'VERDICT' };
+        }
+        if (id === 'case-a' && evalDir.endsWith('.rerun')) {
+          fs.writeFileSync(path.join(shardDir, 'e2e-20261207-rerun.json'), JSON.stringify({
+            tests: [{ name: 'case-a', cost_usd: 0.85 }],
+          }));
+          return { status: 'PASS', redClass: null };
+        }
+        appendSessionLedger({
+          key: sessionKey('claude-p', 'case-b'), case: 'case-b', runner: 'claude-p', started_at: '2026-12-07T00:00:00Z',
+          elapsed_ms: 12000, end: 'session_timeout', billed: false, streamed_cost_usd: 0.42,
+        }, { GSTACK_EVAL_DIR: shardDir });
+        return { status: 'PASS', redClass: null };
+      },
+    });
+    expect(calls).toEqual(['case-a', 'case-a.rerun', 'case-b']);
+    expect(record.cost_usd).toBe(2.52);
+    expect(record.panels[0]!.cost_usd).toBe(2.1);
+    expect(record.panels[1]!.cost_usd).toBe(0.42);
+    expect(evalDirCostUsd(path.join(scratch, 'missing-dir'), 'case-a')).toBeNull();
+    expect(evalDirCostUsd(path.join(scratch, 'missing-dir'), 'timeline-event-flow')).toBeNull();
+    const emptyDir = path.join(scratch, 'empty-eval');
+    fs.mkdirSync(emptyDir, { recursive: true });
+    expect(evalDirCostUsd(emptyDir, 'timeline-event-flow')).toBe(0);
+    expect(evalDirCostUsd(emptyDir, 'case-a')).toBeNull();
+    expect(sumKnownCosts([])).toBeNull();
+    expect(sumKnownCosts([null, undefined])).toBeNull();
+    expect(sumKnownCosts([1.105, 0.25, null])).toBeNull();
+    expect(sumKnownCosts([1.105, 0.25])).toBe(1.36);
+    const mixedDir = path.join(scratch, 'mixed-eval');
+    const knownSub = path.join(mixedDir, 'known');
+    const unknownSub = path.join(mixedDir, 'unknown');
+    fs.mkdirSync(knownSub, { recursive: true });
+    fs.mkdirSync(unknownSub, { recursive: true });
+    fs.writeFileSync(path.join(knownSub, 'e2e-20261207.json'), JSON.stringify({ tests: [{ name: 'case-a', cost_usd: 1.5 }] }));
+    fs.writeFileSync(path.join(unknownSub, 'e2e-20261207.json'), JSON.stringify({ tests: [{ name: 'case-a', cost_known: false }] }));
+    expect(evalDirCostUsd(mixedDir, 'case-a')).toBeNull();
   });
 });
 

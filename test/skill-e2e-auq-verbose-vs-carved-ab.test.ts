@@ -30,10 +30,10 @@ import {
   setupPlanCeoDir,
   captureModeSelectionAuq,
   scoreAuqFormat,
+  gradeAuqRecommendation,
   carvedSkill,
   verboseSkill,
 } from './helpers/auq-sdk-capture';
-import { judgeRecommendation } from './helpers/llm-judge';
 
 const describeE2E = describeE2ETier('periodic');
 const runId = `auq-ab-${process.env.EVALS_RUN_ID ?? 'local'}`;
@@ -45,8 +45,8 @@ async function grade(label: string, dir: string, caseDeadline: number) {
   let present = false;
   if (text.trim()) {
     try {
-      const r = await judgeRecommendation(text);
-      substance = r.reason_substance;
+      const r = await gradeAuqRecommendation(text);
+      substance = r.substance;
       present = r.present;
     } catch { /* judge unavailable */ }
   }

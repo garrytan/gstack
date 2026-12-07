@@ -831,6 +831,10 @@ describe('isolated non-gstack weekly smoke test & consecutive fresh-runner cold-
     expect(active.permissions).toEqual({ contents: 'read', actions: 'read', 'pull-requests': 'read', issues: 'write' });
     expect(active.concurrency['cancel-in-progress']).toBe(true);
     expect(active.jobs['ci-audit']['runs-on']).toBe('ubuntu-24.04');
+    // Weekly audit raises list/job/deadline budgets above the 120s default so Pass-A completes on high-volume repos.
+    expect(activeRaw).toContain('--deadline-s 600');
+    expect(activeRaw).toContain('--max-list-calls 300');
+    expect(activeRaw).toContain('--max-job-calls 250');
 
     // Tracking-issue lookup must filter strictly to bot-authored issues so external
     // issues carrying the weekly marker cannot poison --prior-snapshots.

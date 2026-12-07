@@ -21,7 +21,7 @@ import type { Page, Frame, Locator } from 'playwright';
 import type { TabSession, RefEntry } from './tab-session';
 import * as Diff from 'diff';
 import { TEMP_DIR, isPathWithin } from './platform';
-import { escapeEnvelopeSentinels } from './content-security';
+import { escapeEnvelopeSentinels, wrapUntrustedPageContent } from './content-security';
 import { stripLoneSurrogates } from './sanitize';
 import { guardScreenshotPath } from './screenshot-size-guard';
 import { reassertDevice } from './device-emulation';
@@ -291,7 +291,8 @@ export async function handleSnapshot(
   const ariaText = await rootLocator.ariaSnapshot();
   if (!ariaText || ariaText.trim().length === 0) {
     session.setRefMap(new Map());
-    return '(no accessible elements found)';
+    const emptyMsg = '(no accessible elements found)';
+    return securityOpts?.splitForScoped ? wrapUntrustedPageContent(emptyMsg, 'snapshot') : emptyMsg;
   }
 
   // Parse the ariaSnapshot output
@@ -484,7 +485,8 @@ export async function handleSnapshot(
   session.setRefMap(refMap);
 
   if (output.length === 0) {
-    return '(no interactive elements found)';
+    const emptyMsg = '(no interactive elements found)';
+    return securityOpts?.splitForScoped ? wrapUntrustedPageContent(emptyMsg, 'snapshot') : emptyMsg;
   }
 
   const snapshotText = output.join('\n');
@@ -758,8 +760,11 @@ export async function handleSnapshot(
     const lastSnapshot = session.getLastSnapshot();
     if (!lastSnapshot) {
       session.setLastSnapshot(snapshotText);
-      return snapshotText + '\n\n(no previous snapshot to diff against — this snapshot stored as baseline)'
-        + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : '');
+      const baseline = stripLoneSurrogates(
+        snapshotText + '\n\n(no previous snapshot to diff against — this snapshot stored as baseline)'
+          + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''),
+      );
+      return securityOpts?.splitForScoped ? wrapUntrustedPageContent(baseline, 'snapshot') : baseline;
     }
 
     const changes = Diff.diffLines(lastSnapshot, snapshotText);
@@ -774,8 +779,9 @@ export async function handleSnapshot(
     }
 
     session.setLastSnapshot(snapshotText);
-    return stripLoneSurrogates(diffOutput.join('\n')
+    const diffResult = stripLoneSurrogates(diffOutput.join('\n')
       + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''));
+    return securityOpts?.splitForScoped ? wrapUntrustedPageContent(diffResult, 'snapshot') : diffResult;
   }
 
   // Store for future diffs

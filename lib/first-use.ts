@@ -27,6 +27,7 @@ import { isGitHubHttpsUrl, probePrivateGitHubLink, type GitHubLinkProbe, type Gi
 export { isGitHubHttpsUrl, parseGitHubUrl, probePrivateGitHubLink, type GitHubLinkProbe, type GitHubProbeResult, type ProbeCommandResult, type ProbeCommandRunner } from './first-use-github-probe';
 import { AppUsageError, parseStateFile, parseViewport, parseWaiverFile, type AppStateInput, type AppWaiver } from './design-lint/app-input';
 import { ruleMeta } from './design-lint/rules/ids';
+import { MODEL_FAMILIES } from './model-families';
 
 export const FIRST_USE_ACTIONS = 5;
 export const LINK_FRESH_MS = 15 * 60 * 1000;
@@ -78,10 +79,16 @@ export interface LinkReceipt { schema_version: 1; kind: 'first-use-link'; url: s
 export interface Prediction { schema_version: 1; kind: 'first-use-prediction'; score: number; why: string; by: { model: string; family: string }; at: string; build_fingerprint: string }
 export interface OwnerScore { schema_version: 1; kind: 'first-use-owner-score'; score: number; words: string; by: string; at: string; build_fingerprint: string }
 
+const SHORT_FAMILY_ALIASES: ReadonlyMap<string, string> = new Map<string, string>([
+  ...MODEL_FAMILIES.map(entry => [entry.family, entry.provider] as const),
+  ['argon', 'google'],
+  ['hydrogen', 'google'],
+]);
+
 const FAMILY_WORDS: Array<[string, RegExp]> = [
   ['anthropic', /\b(claude|opus|sonnet|haiku|fable)\b/],
-  ['openai', /\b(gpt|codex|chatgpt)\b/],
-  ['google', /\bgemini\b/],
+  ['openai', /\b(gpt|codex|chatgpt|astra|sol|luna|terra)\b/],
+  ['google', /\b(gemini|carbon|neon|argon|hydrogen)\b/],
   ['xai', /\bgrok\b/],
   ['meta', /\b(llama|muse)\b/],
   ['deepseek', /\bdeepseek\b/],
@@ -96,6 +103,8 @@ const FAMILY_WORDS: Array<[string, RegExp]> = [
 export function modelFamily(model: string): string | undefined {
   const s = model.trim().toLowerCase();
   if (!s) return undefined;
+  const alias = SHORT_FAMILY_ALIASES.get(s);
+  if (alias) return alias;
   const slash = s.indexOf('/');
   const prefix = slash > 0 ? s.slice(0, slash) : s;
   if (FAMILY_WORDS.some(([f]) => f === prefix)) return prefix;

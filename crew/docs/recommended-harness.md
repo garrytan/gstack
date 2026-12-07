@@ -43,16 +43,26 @@ flowchart LR
 
 ### 1. The user-scope gstack skill (Capy)
 
-Copy `capy/skill/gstack/` from a gstack checkout into the person's user-scope
-Drive as `skills/gstack/` (SKILL.md, `captain.md`, `scripts/install.sh`).
-Add to the user-scope `AGENTS.md`:
+Run the one-shot bootstrapper from a fresh Capy thread (no manual copying or
+hand-pasting `AGENTS.md` needed):
 
-> At the start of each session on a Capy cloud machine, load the user-scoped
-> `gstack` skill and perform its installation check before starting work. If
-> the check fails, follow the skill's session-start steps. Treat a session with
-> no `gstack: ok` line from this machine as having no gstack: run no gstack
-> workflow, claim none works, and report any blocker. Repeat this check on each
-> separate task machine.
+```bash
+git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh
+```
+
+`capy/bootstrap.sh` auto-detects `~/.capy/drive/user-*/` (pass `--scope org`
+for an org Drive or `--drive <path>` when multiple drives exist), installs all
+tracked files from `capy/skill/gstack/` (`SKILL.md`, `captain.md`,
+`factory.md`, `lane-card.md`, `scripts/install.sh` with `+x`) into
+`<drive>/skills/gstack/` without clobbering an existing `preferences.yaml`,
+and idempotently inserts a marked starter block
+(`<!-- gstack-capy-bootstrap:start -->` / `<!-- gstack-capy-bootstrap:end -->`)
+into `<drive>/AGENTS.md`. By default the starter block enforces safe
+ask-before-merge; pass `--merge-on-green` only when opting in to autonomous
+merge-on-green. It then runs `scripts/install.sh --check` (installing gstack
+on the machine first if absent, unless `--check-only` or `--skip-check` is
+passed) and prints `CAPY_BOOTSTRAP: ok ...` along with the next steps to ask
+about merge-on-green and set up a Captain.
 
 What that buys you: every thread runs `bash scripts/install.sh --check
 [--for <skill>]` first and reports exactly one trailer, `gstack: ok <revision>
@@ -292,7 +302,7 @@ measured later does not count anything that happened after that week.
 | Flaky events | `flake-records-a*` records of the newest gate runs (count, known rerun spend) and `flake-ledger-*` entries of free runs on the default branch; a run whose artifacts cannot be read is counted and named, never scored 0, and a main push that reused its pull request's run (no shard artifacts, `reuse` job green) is left out and named | 0 repeat cases; under 1 flaky case per 10 gates; free retries under 1% of runs |
 | Issues opened / closed | GitHub search, created and closed in the window | closed ≥ opened; nothing severe older than a week |
 | Releases cut | releases published in the window, drafts excluded | at least one tagged release a week, on schedule |
-| Self-plumbing PR share | off by default (`not configured`); with `--plumbing-paths <glob,glob>`, merged PRs whose every changed path (and a rename's old path) matches one of the comma-separated globs (`*` stays inside a folder, `**` crosses folders); any other path counts as product, and turning it on reads each merged PR's changed-file list | a small share that falls over time: most merges change the product, not the tooling that builds it |
+| Self-plumbing PR share | off by default (`not configured`); with `--plumbing-paths <glob,glob>` (for example `bin/gstack-pregate*,bin/gstack-review-*,bin/gstack-ship-*,scripts/**,.github/**,crew/**`), merged PRs whose every non-neutral changed path (and a rename's old path; ignoring `changelog.d/**` and `docs/**` when other paths exist) matches one of the comma-separated globs (`*` stays inside a folder, `**` crosses folders); any other path or a PR touching only neutral paths counts as product, and turning it on reads each merged PR's changed-file list | a small share that falls over time: most merges change the product, not the tooling that builds it |
 
 The third column is a bar, not a boast: it is what DORA's elite band and the
 best-run open source projects show, and it is in the table so a reader sees

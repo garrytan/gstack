@@ -23,9 +23,9 @@ import {
   setupPlanCeoDir,
   captureModeSelectionAuq,
   AUQ_FORMAT_ELEMENTS,
+  gradeAuqRecommendation,
   carvedSkill,
 } from './helpers/auq-sdk-capture';
-import { judgeRecommendation } from './helpers/llm-judge';
 
 const describeE2E = describeE2ETier('periodic');
 const N_RUNS = Number(process.env.AUQ_CONSISTENCY_RUNS ?? '3');
@@ -66,7 +66,7 @@ describeE2E('AUQ consistency across runs (periodic)', () => {
         let substance = 0;
         if (text.trim()) {
           try {
-            substance = (await judgeRecommendation(text)).reason_substance;
+            substance = (await gradeAuqRecommendation(text)).substance;
           } catch { /* judge unavailable */ }
         }
         runs.push({ i, present, substance, empty: !text.trim() });
