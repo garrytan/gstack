@@ -2,7 +2,8 @@
 
 `bin/gstack-prose-bill` is a free, offline, zero-dependency CLI that measures
 any repository's agent instruction prose footprint across load tiers, detects
-deterministic static bloat, and ratchets always-on context budgets in CI.
+deterministic static bloat and unbacked prose-only invariants (W102), and
+ratchets always-on context budgets in CI.
 
 Use `gstack-prose-bill` when auditing a repository's `AGENTS.md`, `CLAUDE.md`,
 `GEMINI.md`, `.cursorrules`, `.cursor/rules/*`, `.claude/rules/*`, skills,
@@ -27,13 +28,16 @@ gstack-prose-bill [options] [repo-dir]
 | `--budget <tokens>` | Exit `1` if `always-on` estimated tokens exceed `<tokens>` or if the scan was truncated/unreadable. |
 | `--budget-bytes <n>` | Exit `1` if `always-on` bytes exceed `<n>` or if the scan was truncated/unreadable. |
 | `--diff <base-ref>` | Compare the live working tree against a tracked git commit, branch, or tag (offline via `GIT_NO_LAZY_FETCH=1`, read-only; warns when gitignored local files such as `CLAUDE.local.md` are billed). |
+| `--gate` | Exit `1` if any unbacked prose-only invariant (W102) is found, or if the scan was truncated/unreadable. Advisory (exit `0`) when omitted. |
+| `--issue-drafts` | Append ready-to-file Markdown issue drafts for each unbacked prose-only invariant in text or `--markdown` output. |
+| `--no-invariants` | Skip the advisory prose-only-invariant (W102) check pass. |
 | `-h, --help` | Show usage text and exit `0`. |
 
 ### Exit codes
 
-- `0`: report generated (and within budget when `--budget` or `--budget-bytes` is set).
-- `1`: always-on prose exceeded the configured budget, or `--diff <base-ref>` could not resolve the git ref.
-- `2`: usage error (unknown flag, conflicting flags, invalid budget, or missing/non-directory repository path).
+- `0`: report generated (and within budget / `--gate` when configured).
+- `1`: always-on prose exceeded the configured budget, `--gate` found unbacked prose-only invariants, the scan was truncated under a budget or gate, or `--diff <base-ref>` could not resolve the git ref.
+- `2`: usage error (unknown flag, conflicting flags such as `--gate --no-invariants` or `--json --issue-drafts`, invalid budget, or missing/non-directory repository path).
 
 ## Load tiers
 
@@ -73,14 +77,37 @@ All checks are deterministic and run locally with zero LLM calls:
 - `RESTATED_SCRIPTS`: flags `always-on` files that mirror large catalogs of `package.json` scripts or `Makefile` targets.
 - `SYMLINK_ESCAPE`: flags any symlink or `--include-docs` link resolving outside the target repository root.
 
+## Prose-only invariants (W102)
+
+Agent instruction files often accumulate hard mechanical rules ("never run
+`git add -A`", "never pass `--sha256`", "do not hand-edit `DebugBridge/`")
+with no hook, test, lint rule, or CI check behind them. Prose alone is easy for
+an agent to miss or forget; deterministic enforcement makes the rule stick and
+lets the prose shrink to a short pointer.
+
+By default, `gstack-prose-bill` runs an advisory `PROSE_ONLY_INVARIANT` (W102)
+pass across billed instruction files (exit `0` unless `--gate` is passed):
+
+- **What gets flagged:** concrete, machine-checkable rules across five categories — `command-ban`, `file-path`, `flag-or-env`, `threshold`, and `format-schema` — when no active repository enforcement backs them.
+- **What stays exempt:** judgment, taste, style, design-aesthetic, intent-qualified, and interactive workflow prose (for example, "keep diffs small and focused", "write clear prose", or "never weaken a test just to make it pass").
+- **Backing evidence checked:** active hooks (`.githooks/`, `.husky/`, `.claude/hooks/`, guard scripts), source-audit and ratchet tests with real negative/enforcement assertions, GitHub Actions workflow jobs and commands, linter/compiler configs (`tsconfig.json`, `biome.json`, ESLint), and `.gitignore`. Coincidental mentions in comments, fixture setup commands, test helpers, or prose-presence doc assertions (`expect(SKILL).toContain(...)`) do not suppress a finding.
+- **Generated template attribution:** hits inside generated `SKILL.md` files map back to their source `SKILL.md.tmpl` file and line (or placeholder line, deduplicated with an `occurrences` count when a shared preamble repeats across skills).
+- **Detection and issue drafts only:** the pass is strictly read-only and never auto-compiles rules or edits the target repository. Pass `--issue-drafts` to print ready-to-file Markdown issue drafts naming each rule, source template line, and recommended enforcement mechanism.
+
 ## CI ratchet examples
 
 ```bash
-# Print a human-readable bill for the current repository
+# Print a human-readable bill and advisory W102 prose-only invariant warnings
 bun --no-env-file --config=/dev/null bin/gstack-prose-bill
 
 # Fail CI if always-on instructions exceed 8,000 estimated tokens
 bun --no-env-file --config=/dev/null bin/gstack-prose-bill --budget 8000
+
+# Gate CI on unbacked prose-only invariants (exits 1 if any are found)
+bun --no-env-file --config=/dev/null bin/gstack-prose-bill --gate
+
+# Print Markdown issue drafts to convert prose-only rules into real checks
+bun --no-env-file --config=/dev/null bin/gstack-prose-bill --issue-drafts
 
 # Compare branch delta against main, including ADRs and root-linked specs
 bun --no-env-file --config=/dev/null bin/gstack-prose-bill --include-docs --diff main --markdown
@@ -88,6 +115,6 @@ bun --no-env-file --config=/dev/null bin/gstack-prose-bill --include-docs --diff
 
 ## Security invariants
 
-- Strictly read-only: never writes files inside the target repository.
+- Strictly read-only: never writes files inside the target repository or auto-compiles enforcement rules.
 - Zero third-party npm dependencies: uses Node/Bun builtins and local repo helpers only, so copied runtime roots without `node_modules` run standalone.
-- Symlink and path-traversal containment: inspects path components, refuses symlinks or `../` links resolving outside the repository's real root, verifies opened file descriptors on Linux via `/proc/self/fd`, skips FIFOs/sockets/device nodes without blocking, and bounds walk depth, entry count, symlink expansion, and read bytes (failing `--budget` closed on any truncation).
+- Symlink and path-traversal containment: inspects path components, refuses symlinks or `../` links resolving outside the repository's real root (including when scanning backing hooks and tests), verifies opened file descriptors on Linux via `/proc/self/fd`, skips FIFOs/sockets/device nodes without blocking, and bounds walk depth, entry count, symlink expansion, and read bytes (failing `--budget` and `--gate` closed on any truncation).

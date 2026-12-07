@@ -28,6 +28,7 @@ the bundle carries no Google API key.
 | `__downscaleRaster(dataUri, targetWidthPx, mime)` | raster data URI → smaller data URI at `targetWidthPx` (same mime). make-pdf uses it to normalize oversized photos to print resolution. |
 | `__mountForScreenshot(svg, px)` | taint-proof fallback: mounts SVG at `#raster-stage` for `gstack-render --screenshot out.png --selector '#raster-stage'`. |
 | `__probeImage(src)` | data URI/URL → `{width, height}` JSON. |
+| `__verifyDiagram(svg, options?)` | SVG geometry + selective overflow-release clipping check → JSON report (`pass` / `fail` / `skipped` `too_large` >16 MP / `error`). |
 | `__bundleInfo` | `{ name, deps }` — pinned dependency versions baked at build. |
 
 Readiness: poll until `#status` text is `ready` (or `gstack-render ... --wait-selector '#done'`).

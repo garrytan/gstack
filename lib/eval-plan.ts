@@ -21,6 +21,7 @@ import type { ResultCodeName } from './result-codes';
 import type { ModelRulesCheck } from './eval-models';
 import { readLedger, release, reserve, settle, SpendCapExceeded, summarize, type SpendLedger, type SpendSummary } from './spend-ledger';
 import { checkDecisions, checkLoop, checkModelGenerations, checkQuickLook, checkScoring, frozenDate, grandfathered, isQuickLook, labellerModels, loopGrandfathered, QUICK_LOOK_EXITS, STAGE0_TEMPLATE, type ReadRun, type DecisionsCheck, type LoopCheck, type ModelGenerationCheck, type PlanModels, type QuickLookCheck, type ScoringCheck } from './eval-plan-checks';
+import { checkGateIntegrity, type GateIntegrityCheck } from './eval-gate-integrity';
 
 // ---------------------------------------------------------------------------
 // preregistration
@@ -34,7 +35,7 @@ const LOOP_CHECK_SECTIONS: readonly string[] = ['Pilot', 'Cost'];
 export interface ComparisonCheck { stack: 'loaded' | 'none' | null; why: string | null; errors: string[] }
 /** `## No-gstack arm`, required when `stack: loaded`: one `<model>#no-gstack` Arms line per model, the inputs, prompt, panel and report it shares with the variants, and its masking, install and audit lines. */
 export interface NoGstackArmCheck { required: boolean; ok: boolean; arms: string[]; problems: string[] }
-export interface PreregCheck { ok: boolean; present: string[]; missing: string[]; empty: string[]; comparison: ComparisonCheck; no_gstack: NoGstackArmCheck; diagnostics: PreregDiagnostics | null; decisions: DecisionsCheck; scoring: ScoringCheck; frozen: string | null; grandfathered: boolean; loop: LoopCheck; loop_grandfathered: boolean; quick: QuickLookCheck | null; models: ModelGenerationCheck }
+export interface PreregCheck { ok: boolean; present: string[]; missing: string[]; empty: string[]; comparison: ComparisonCheck; no_gstack: NoGstackArmCheck; diagnostics: PreregDiagnostics | null; decisions: DecisionsCheck; scoring: ScoringCheck; frozen: string | null; grandfathered: boolean; loop: LoopCheck; loop_grandfathered: boolean; quick: QuickLookCheck | null; models: ModelGenerationCheck; gate_integrity: GateIntegrityCheck }
 export const NO_GSTACK_LOADOUT = 'no-gstack';
 /** masking, install and audit keep the arm clean (TESTING_INTERNALS.md#no-gstack-arm): an arm that read a gstack skill file is contaminated. */
 export const NO_GSTACK_KEYS = ['arms', 'inputs', 'prompt', 'panel', 'report', 'masking', 'install', 'audit'] as const;
@@ -174,7 +175,7 @@ export function checkPrereg(text: string, readRun?: ReadRun): PreregCheck {
   const noLoop: LoopCheck = { paid: null, interim_required: false, errors: [], warnings: [] };
   if (isQuickLook(text)) {
     const quick = checkQuickLook(text, readRun);
-    return { ok: !quick.errors.length, models: checkModelGenerations({ arms: [] }), present, missing, empty, comparison: { stack: null, why: null, errors: [] }, no_gstack: { required: false, ok: true, arms: [], problems: [] }, diagnostics: null, decisions: { outcomes: [], errors: [] }, scoring: { judge: null, labels: null, agreement: null, errors: [] }, frozen: frozenDate(text), grandfathered: exempt, loop: noLoop, loop_grandfathered: loopExempt, quick };
+    return { ok: !quick.errors.length, models: checkModelGenerations({ arms: [] }), present, missing, empty, comparison: { stack: null, why: null, errors: [] }, no_gstack: { required: false, ok: true, arms: [], problems: [] }, diagnostics: null, decisions: { outcomes: [], errors: [] }, scoring: { judge: null, labels: null, agreement: null, errors: [] }, frozen: frozenDate(text), grandfathered: exempt, loop: noLoop, loop_grandfathered: loopExempt, quick, gate_integrity: checkGateIntegrity({ paid: null, frozen: frozenDate(text), stage0: null, gateIntegrity: null }) };
   }
   for (const name of PREREG_SECTIONS) {
     if (exempt && RESULT_CHECK_SECTIONS.includes(name)) continue;
@@ -190,8 +191,9 @@ export function checkPrereg(text: string, readRun?: ReadRun): PreregCheck {
   const section = (name: string) => sectionBody(text, name);
   const loop = loopExempt ? noLoop : checkLoop({ pilot: section('Pilot'), cost: section('Cost'), interim: section('Interim look'), scoring: section('Scoring'), bars: section('Bars'), arms: section('Arms'), heldOut: section('Held-out exposure'), frozen: frozenDate(text), stage0: section('Stage 0'), readRun });
   const models = checkModelGenerations({ arms: armIdentities(text), judge: scoring.judge, labellers: labellerModels(scoring.labeller), models: section('Models'), frozen: frozenDate(text) });
-  const ok = missing.length === 0 && empty.length === 0 && !comparison.errors.length && no_gstack.ok && !diagnostics?.errors.length && !decisions.errors.length && !scoring.errors.length && !loop.errors.length && models.ok;
-  return { ok, models, present, missing, empty, comparison, no_gstack, diagnostics, decisions, scoring, frozen: frozenDate(text), grandfathered: exempt, loop, loop_grandfathered: loopExempt, quick: null };
+  const gate_integrity = checkGateIntegrity({ paid: loop.paid, frozen: frozenDate(text), stage0: section('Stage 0'), gateIntegrity: section('Gate integrity'), scoring: section('Scoring'), bars: section('Bars'), readRun });
+  const ok = missing.length === 0 && empty.length === 0 && !comparison.errors.length && no_gstack.ok && !diagnostics?.errors.length && !decisions.errors.length && !scoring.errors.length && !loop.errors.length && models.ok && gate_integrity.ok;
+  return { ok, models, present, missing, empty, comparison, no_gstack, diagnostics, decisions, scoring, frozen: frozenDate(text), grandfathered: exempt, loop, loop_grandfathered: loopExempt, quick: null, gate_integrity };
 }
 
 // ---------------------------------------------------------------------------

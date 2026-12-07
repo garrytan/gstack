@@ -20,7 +20,7 @@ every finalized page and /design-review on each audited page.
 ## Usage
 
 ```
-gstack-design-lint <file-or-dir ...> [--render] [--url <http://…>] [--scope page|component] [--job <job>] [--json] [--rules]
+gstack-design-lint <file-or-dir ...> [--render] [--url <http://…>] [--before <path-or-url>] [--kept] [--intent <intent.json>] [--wait-for <selector>] [--scope page|component] [--job <job>] [--json] [--rules]
 gstack-design-lint --scope app (--url <http://…> ... | --state-file <states.json>) --within <selector> [--viewport WxH ...] [--wait-for <selector>] [--waivers <file>] [--json] [--verbose]
 ```
 
@@ -78,7 +78,8 @@ The second form is the render-only app profile; see
   `subscribe`, `attend`, `visit`, `hire`, `listen`, `join`, `try`,
   `sign up`): an email sign-up as the page's close is only a finding when the
   job is not one where a mailing list is native.
-- `--json` prints `{ summary, files, findings }`; `--rules` prints the table below.
+- `--before <path-or-url>`, `--kept`, and `--intent <intent.json>` run the redesign task-preservation guard on a single page or `--url`: it verifies every working interactive control (primary navigation destinations, forms with their fields and submit wiring, submit and action buttons, links, and standalone controls) survives a redesign via 1-to-1 outcome-aware bipartite matching (preventing surviving label strings or duplicate-label swallowing). Pass `--wait-for <selector>` with rendered SPAs so the probe waits for hydration before snapshotting. An `intent.json` manifest may list `tasks` (replacing the raw `--before` control list unless `"strictBefore": true` is also set), `retired` controls intentionally removed, and `renames` mapping old labels, hrefs, or form actions to new ones. Pass `--kept` to run the guard on its own (exit **0** when every task survives, **2** when any task is missing or its outcome breaks, **3** `inconclusive` on a blank or unhydrated DOM, **4** when a URL could not be rendered); pass `--before` or `--intent` without `--kept` to merge kept findings into a full lint pass (an `inconclusive` kept check still exits **3** ahead of regular lint findings).
+- `--json` prints `{ summary, files, findings }` (plus `kept` when `--before`/`--kept`/`--intent` is used); `--rules` prints the table below.
 
 ## Output
 
@@ -95,8 +96,8 @@ separator (it is printed as ` / fix: `), so splitting a line on its first
 `--json`.
 
 Exit **2** when anything blocks, **1** when an ask is unanswered, **0**
-otherwise (**3** on a usage error, **4** when `--url` was given and no browser
-measured it). Findings sort blocks, ask, waived, polish, then by rule, file
+otherwise (**3** on a usage error or an inconclusive `--kept` DOM, **4** when
+`--url` was given and no browser measured it). Findings sort blocks, ask, waived, polish, then by rule, file
 and line. `--scope app` has its own verdict and exit codes: see
 [App profile](#app-profile---scope-app).
 
@@ -262,6 +263,9 @@ waiver can answer it.
 | `unlabeled-icon-button` | blocks | a11y | an icon-only <button> with no text content, aria-label, aria-labelledby or title | add aria-label, aria-labelledby, title or visually hidden text to the button |
 | `positive-tabindex` | ask | a11y | a positive tabindex (> 0) breaking natural keyboard tab order | use tabindex="0" or "-1" and rely on DOM order instead |
 | `clickable-non-interactive` | ask | a11y | a clickable <div> or <span> without a semantic role and keyboard handler | use a native <button> or <a>, or add a semantic role, tabindex and keyboard handler |
+| `render-clickable-non-control` | ask | a11y | an element styled with its own `cursor: pointer` (not inherited from a parent or native control) or click handler lacks an interactive role or keyboard tabindex (render) | use a native `<button>` or `<a href>`, or add a semantic interactive role and `tabindex="0"` |
+| `duplicate-accessible-name` | ask | a11y | controls in the same container share an accessible name while triggering distinct outcomes (render) | give each control a unique visible label or `aria-label` naming what it acts on |
+| `redesign-task-dropped` | blocks | kept | an interactive control, form, submit or primary navigation destination from `--before` or `--intent` is missing or its outcome is broken | restore the working control and its outcome, or record an intentional retirement in `--intent <intent.json>` |
 | `unlabeled-form-control` | ask | a11y | a form control (<input>, <select>, <textarea>) without an associated label or accessible name | associate a <label for="...">, wrap the control in <label>, or add aria-label or aria-labelledby |
 | `broken-image` | blocks | 76 | an <img> with no source or one that does not load | the real file |
 | `stock-photo-hotlink` | blocks | 76 | a stock-site photo hotlink | the user's image, or a library photograph credited on the page |
@@ -377,8 +381,9 @@ unchanged.
   without one it exits 3 (`FULL_HOUSE_NEEDS_WAIT`). It measures horizontal
   cuts only: text cut off vertically, lines hidden by `line-clamp` and a
   number that wraps onto a second line are not reported.
-- `--within`, `--viewport`, `--wait-for`, `--waivers`, `--state-file` and
-  `--full-house` without `--scope app` exit 3 (`APP_ONLY: <flag> only with --scope app`).
+- `--within`, `--viewport`, `--waivers`, `--state-file` and
+  `--full-house` without `--scope app` exit 3 (`APP_ONLY: <flag> only with --scope app`);
+  `--wait-for` also requires `--scope app` unless paired with `--before`, `--kept`, or `--intent`.
   `--verbose` is accepted under every scope; under `--scope app` it prints a
   failed probe's stack.
 
@@ -395,7 +400,7 @@ finding a waiver did not answer makes the section open.
 | `note-in-row-weight` | ask | in a list of rows, a note with no icon and no surface of its own, OKLCH lightness within 0.15 of the name's and size 0.9 or more of it; or, at 1200px and wider, a note of three lines or more | mute the note, or give it an icon or a callout |
 | `small-hit-area` | ask | at 480px and narrower, a control inside a list row under 32px in either dimension (an input's label counts toward its box; a link inside a run of text is exempt) | a 32px target that keeps the glyph its size |
 | `section-overflow` | ask | an element inside the section whose right edge passes the viewport (outside any scroller), or a non-scrolling element whose content is wider than its box | wrap or shrink it, or give it a scroller |
-| `text-clipped` | ask | `--full-house` only: an element that hides its horizontal overflow (`overflow-x` hidden or clip, ellipsis included) holds text wider than its box by more than 1px; boxes under 4px and visually hidden text (`clip` or `clip-path`, the screen-reader-only pattern) are skipped, and text inside a nested clipper that already reports counts only toward that box, so an outer box reports only the rest of the text it cuts. The evidence says how much of the text shows | let the text wrap, shrink it to fit, or give the box room for the longest value |
+| `text-clipped` | ask | `--full-house` only: an element that hides its horizontal overflow (`overflow-x` hidden or clip, ellipsis included) holds text wider than its box by more than 1px without an accessible disclosure control (`<details>/<summary>`, `aria-controls`, or a non-menu disclosure control with `aria-expanded` or an explicit Show/Read/View more or Expand label); boxes under 4px and visually hidden text (`clip` or `clip-path`, the screen-reader-only pattern) are skipped, and text inside a nested clipper that already reports counts only toward that box, so an outer box reports only the rest of the text it cuts. The evidence says how much of the text shows | let the text wrap, shrink it to fit, give the box room for the longest value, or pair the truncated text with an accessible disclosure control |
 | `text-overlap` | ask | `--full-house` only: two text runs from different elements (an absolutely or fixed positioned child counts against its parent's own text), whose line boxes (glyph rows trimmed to the line height and cut to any clipping ancestor) overlap by more than 2px in both directions. The pair is skipped only when an opaque surface on one side, at least four times the other run's area and painted above it (positioned, or on its own layer, and topmost at the overlap), hides that run's whole line (a dialog over the page), sits in a fixed overlay (a toast or callout floating over the page), or is a sticky bar. A badge with its own background over part of a score, and text spilling into the next row's background, still report. Up to 50 findings per rule and screen, so waivers can't hide an unwaived one | put the badge or label in the flow beside the text, or reserve space for it |
 
 How it reads the page, with no test hooks (no `data-testid`, no attribute at
@@ -588,4 +593,4 @@ LLM pass.
 hallmark's theme stamp (the CSS comment that declares a theme, a posture and a
 hero shape) and every guard that reads it; the genre flag; the judged gates
 (the AI template shape, section rhythm, hover by judgement, toasts, the
-reviews); the `--before` / `--kept` redesign record (left to a later phase); the photo index.
+reviews); the photo index.
