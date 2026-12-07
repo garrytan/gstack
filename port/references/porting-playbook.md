@@ -37,3 +37,10 @@ When a single-process test runner approaches runner time limits on large parity 
 
 - **When base is an ancestor of trunk (post-sync):** restore slice paths directly from trunk (`git restore --source=<trunk> --staged --worktree -- <paths>`) and delete trunk-removed paths with `git rm`.
 - **When base and trunk have diverged:** apply only the three-way diff patch (`git diff --binary <merge-base> <trunk> -- <paths> | git apply --3way`) and never overwrite it with `git restore --source=<trunk>`, so non-overlapping base fixes and trunk deletions are both preserved.
+
+## 6. Proving the Slice Order
+
+- **A planned order is a guess until the repository's own checks pass on it.** Static dependency analysis misses breaking changes that need their callers in the same slice, tests that reach a helper split across slices, string-keyed lookups, and modules that import each other in a circle. Run `gstack-port plan --verify` so each slice passes typecheck/build **and** your runtime test or parity suite (plus an optional fast boot smoke) stacked on the slices before it.
+- **Run runtime tests, not only a typecheck.** Modules that import each other or diverge at runtime can typecheck cleanly and still break when executed. Put your test or parity suite in `commands.verify_cmd` (and use `commands.smoke_cmd` for an additional fast boot check); `plan --verify` warns with `PORT_VERIFY_NO_TESTS` if `verify_cmd` looks compile-only unless `commands.verify_skips_tests: true` is explicitly set.
+- **A checker that dies can look like a pass.** A typechecker that runs out of memory may exit non-zero and print nothing. Record its exit status, treat "failed with no diagnostics" as a failure, and give it enough heap before trusting a zero-error count.
+- **Repair by moving work, never by raising the cap.** When a slice fails, pull the missing file forward if it fits, otherwise defer the failing file. If nothing fits, split the file further or record a `plan_hints` entry; a larger slice only moves the review problem.

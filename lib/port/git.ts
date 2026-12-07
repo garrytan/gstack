@@ -6,7 +6,21 @@ import { atomicWriteSync } from '../fs-atomic';
 import { withWorktreeLock } from '../git-worktree-lock';
 import { assertNoUserSymlinks, ensurePrivateDirectory } from '../safe-report-root';
 import { spawnSync } from '../spawn-sync';
+import {
+  decodeGitPathBytes,
+  encodeGitPathBytes,
+  encodeGitPathspecsZ,
+  globMatch,
+  matchesAnyGlob,
+  parseNumstatZBuffer,
+  parseRawDiffZBuffer,
+  parseTreeEntriesZBuffer,
+  readBlobsBatchChunked,
+  validateGlobPattern,
+} from './hard-git';
 import { PortError, type GitDiffEntry, type TreeEntry } from './types';
+
+export { decodeGitPathBytes, encodeGitPathBytes, encodeGitPathspecsZ, globMatch, matchesAnyGlob, validateGlobPattern };
 
 export const OFFLINE_GIT_FLAGS = ['-c', 'core.quotePath=false', '-c', 'core.fsmonitor=false'] as const;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -33,7 +47,7 @@ function gitEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
 export function runGit(
   cwd: string,
   args: readonly string[],
-  opts: { timeout?: number; input?: string; maxBuffer?: number; env?: Record<string, string> } = {},
+  opts: { timeout?: number; input?: string | Buffer; maxBuffer?: number; env?: Record<string, string> } = {},
 ): GitRunResult {
   const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, ...args], {
     cwd,
@@ -54,7 +68,7 @@ export function runGit(
 export function runGitBuffer(
   cwd: string,
   args: readonly string[],
-  opts: { timeout?: number; input?: string; maxBuffer?: number } = {},
+  opts: { timeout?: number; input?: string | Buffer; maxBuffer?: number } = {},
 ): GitRunResult {
   const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, ...args], {
     cwd,
@@ -235,96 +249,11 @@ export function readBaseBlob(
 }
 
 export function listTreeEntries(repoRoot: string, ref: string): Map<string, TreeEntry> {
-  const r = runGit(repoRoot, ['ls-tree', '-r', '-z', ref], { timeout: 30_000 });
-  if (!r.ok) {
+  const r = runGitBuffer(repoRoot, ['ls-tree', '-r', '-z', ref], { timeout: 30_000 });
+  if (!r.ok || !r.stdoutBuf) {
     throw new PortError('PORT_BASE_REF_MISSING', `git ls-tree failed for "${ref}": ${r.stderr.trim()}`);
   }
-  const out = new Map<string, TreeEntry>();
-  for (const rec of r.stdout.split('\0')) {
-    if (!rec) continue;
-    const tab = rec.indexOf('\t');
-    if (tab < 0) continue;
-    const header = rec.slice(0, tab).trim().split(/\s+/);
-    const filePath = rec.slice(tab + 1);
-    if (header.length >= 3 && filePath) {
-      out.set(filePath, {
-        mode: header[0]!,
-        type: header[1]!,
-        oid: header[2]!,
-        path: filePath,
-      });
-    }
-  }
-  return out;
-}
-
-function parseRawDiffZ(raw: string): Map<string, { oldMode: string; newMode: string; oldOid: string; newOid: string; status: string; oldPath?: string }> {
-  const tokens = raw.split('\0');
-  const map = new Map<string, { oldMode: string; newMode: string; oldOid: string; newOid: string; status: string; oldPath?: string }>();
-  let i = 0;
-  while (i < tokens.length) {
-    const hdr = tokens[i]!;
-    if (!hdr) {
-      i++;
-      continue;
-    }
-    if (!hdr.startsWith(':')) {
-      i++;
-      continue;
-    }
-    const parts = hdr.slice(1).split(/\s+/);
-    const oldMode = parts[0] ?? '000000';
-    const newMode = parts[1] ?? '000000';
-    const oldOid = parts[2] ?? '';
-    const newOid = parts[3] ?? '';
-    const status = parts[4] ?? 'M';
-    if (status.startsWith('R') || status.startsWith('C')) {
-      const oldPath = tokens[i + 1] ?? '';
-      const newPath = tokens[i + 2] ?? '';
-      if (newPath) map.set(newPath, { oldMode, newMode, oldOid, newOid, status, oldPath });
-      i += 3;
-    } else {
-      const filePath = tokens[i + 1] ?? '';
-      if (filePath) map.set(filePath, { oldMode, newMode, oldOid, newOid, status });
-      i += 2;
-    }
-  }
-  return map;
-}
-
-function parseNumstatZ(raw: string): Map<string, { added: number; deleted: number; binary: boolean; oldPath?: string }> {
-  const tokens = raw.split('\0');
-  const map = new Map<string, { added: number; deleted: number; binary: boolean; oldPath?: string }>();
-  let i = 0;
-  while (i < tokens.length) {
-    const tok = tokens[i]!;
-    if (!tok) {
-      i++;
-      continue;
-    }
-    const firstTab = tok.indexOf('\t');
-    const secondTab = firstTab >= 0 ? tok.indexOf('\t', firstTab + 1) : -1;
-    if (firstTab < 0 || secondTab < 0) {
-      i++;
-      continue;
-    }
-    const addStr = tok.slice(0, firstTab);
-    const delStr = tok.slice(firstTab + 1, secondTab);
-    const rest = tok.slice(secondTab + 1);
-    const binary = addStr === '-' && delStr === '-';
-    const added = binary ? 0 : Number.parseInt(addStr, 10) || 0;
-    const deleted = binary ? 0 : Number.parseInt(delStr, 10) || 0;
-    if (rest === '') {
-      const oldPath = tokens[i + 1] ?? '';
-      const newPath = tokens[i + 2] ?? '';
-      if (newPath) map.set(newPath, { added, deleted, binary, oldPath });
-      i += 3;
-    } else {
-      map.set(rest, { added, deleted, binary });
-      i += 1;
-    }
-  }
-  return map;
+  return parseTreeEntriesZBuffer(r.stdoutBuf);
 }
 
 export function countBlobLines(repoRoot: string, oid: string): number | null {
@@ -350,40 +279,7 @@ function isZeroOid(oid: string): boolean {
 }
 
 function readBlobsBatch(repoRoot: string, oids: string[]): Map<string, Buffer> {
-  const unique = [...new Set(oids.filter((o) => !isZeroOid(o)))];
-  const out = new Map<string, Buffer>();
-  if (unique.length === 0) return out;
-  const r = runGitBuffer(repoRoot, ['cat-file', '--batch'], {
-    input: unique.join('\n') + '\n',
-    timeout: 60_000,
-    maxBuffer: GIT_MAX_BUFFER,
-  });
-  if (!r.ok || !r.stdoutBuf) {
-    throw new PortError('PORT_ADAPTER_FAILED', `git cat-file --batch failed during binary fallback: ${r.stderr.trim() || 'truncated output'}`);
-  }
-  const buf = r.stdoutBuf;
-  let offset = 0;
-  while (offset < buf.length) {
-    const nl = buf.indexOf(10, offset);
-    if (nl < 0) throw new PortError('PORT_ADAPTER_FAILED', 'git cat-file --batch returned truncated header');
-    const hdr = buf.subarray(offset, nl).toString('utf8');
-    offset = nl + 1;
-    const parts = hdr.split(' ');
-    if (parts.length < 3 || parts[1] === 'missing') {
-      throw new PortError('PORT_ADAPTER_FAILED', `git cat-file --batch missing blob: ${hdr}`);
-    }
-    const oid = parts[0]!;
-    const size = Number.parseInt(parts[2]!, 10);
-    if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) {
-      throw new PortError('PORT_ADAPTER_FAILED', `git cat-file --batch truncated blob ${oid}`);
-    }
-    out.set(oid, buf.subarray(offset, offset + size));
-    offset += size + 1; // trailing LF
-  }
-  if (out.size !== unique.length) {
-    throw new PortError('PORT_ADAPTER_FAILED', `git cat-file --batch returned ${out.size}/${unique.length} blobs`);
-  }
-  return out;
+  return readBlobsBatchChunked(runGitBuffer, repoRoot, oids, { maxBuffer: GIT_MAX_BUFFER });
 }
 
 function bufferHasNul(buf: Buffer | undefined): boolean {
@@ -424,11 +320,11 @@ export function diffNumstatAndRaw(
   opts: { forceLegacyBinaryFallback?: boolean; minimal?: boolean } = {},
 ): GitDiffEntry[] {
   const numstatArgs = ['diff', '--numstat', '-z', '-M', ...(opts.minimal ? ['--minimal'] : [])];
-  const rawRes = runGit(repoRoot, ['diff', '--raw', '-z', '-M', '--no-abbrev', baseOid, headOid], { timeout: 60_000 });
-  if (!rawRes.ok) {
+  const rawRes = runGitBuffer(repoRoot, ['diff', '--raw', '-z', '-M', '--no-abbrev', baseOid, headOid], { timeout: 60_000 });
+  if (!rawRes.ok || !rawRes.stdoutBuf) {
     throw new PortError('PORT_BASE_REF_MISSING', `git diff --raw failed: ${rawRes.stderr.trim()}`);
   }
-  const rawMap = parseRawDiffZ(rawRes.stdout);
+  const rawMap = parseRawDiffZBuffer(rawRes.stdoutBuf);
   if (rawMap.size === 0) return [];
 
   const forceLegacy = opts.forceLegacyBinaryFallback || process.env.GSTACK_PORT_FORCE_LEGACY_BINARY === '1';
@@ -440,13 +336,13 @@ export function diffNumstatAndRaw(
   if (canUseAttrSource) {
     const emptyTreeRes = runGit(repoRoot, ['hash-object', '-t', 'tree', '--stdin'], { input: '', timeout: 10_000 });
     if (emptyTreeRes.ok && emptyTreeRes.stdout.trim()) {
-      const nsRes = runGit(
+      const nsRes = runGitBuffer(
         repoRoot,
         [`--attr-source=${emptyTreeRes.stdout.trim()}`, ...numstatArgs, baseOid, headOid],
         { timeout: 60_000 },
       );
-      if (nsRes.ok) {
-        numstatMap = parseNumstatZ(nsRes.stdout);
+      if (nsRes.ok && nsRes.stdoutBuf) {
+        numstatMap = parseNumstatZBuffer(nsRes.stdoutBuf);
         usedAttrSource = true;
       } else {
         numstatMap = new Map();
@@ -459,21 +355,20 @@ export function diffNumstatAndRaw(
   }
 
   if (!usedAttrSource) {
-    const nsRes = runGit(repoRoot, [...numstatArgs, baseOid, headOid], { timeout: 60_000 });
-    if (!nsRes.ok) {
+    const nsRes = runGitBuffer(repoRoot, [...numstatArgs, baseOid, headOid], { timeout: 60_000 });
+    if (!nsRes.ok || !nsRes.stdoutBuf) {
       throw new PortError('PORT_BASE_REF_MISSING', `git diff --numstat failed: ${nsRes.stderr.trim()}`);
     }
-    numstatMap = parseNumstatZ(nsRes.stdout);
+    numstatMap = parseNumstatZBuffer(nsRes.stdoutBuf);
   }
 
   let legacyBlobs: Map<string, Buffer> | null = null;
   if (!usedAttrSource) {
+    const isRegularBlobMode = (mode: string) => mode !== '000000' && mode !== '120000' && mode !== '160000';
     const oids: string[] = [];
     for (const meta of rawMap.values()) {
-      if (meta.oldMode !== '120000' && meta.newMode !== '120000') {
-        if (!isZeroOid(meta.oldOid)) oids.push(meta.oldOid);
-        if (!isZeroOid(meta.newOid)) oids.push(meta.newOid);
-      }
+      if (!isZeroOid(meta.oldOid) && isRegularBlobMode(meta.oldMode)) oids.push(meta.oldOid);
+      if (!isZeroOid(meta.newOid) && isRegularBlobMode(meta.newMode)) oids.push(meta.newOid);
     }
     legacyBlobs = readBlobsBatch(repoRoot, oids);
   }
@@ -482,11 +377,12 @@ export function diffNumstatAndRaw(
   for (const [filePath, meta] of rawMap.entries()) {
     const ns = numstatMap.get(filePath);
     const symlink = meta.oldMode === '120000' || meta.newMode === '120000';
+    const gitlink = meta.oldMode === '160000' || meta.newMode === '160000';
     let binary = ns?.binary ?? false;
     let added = ns?.added ?? 0;
     let deleted = ns?.deleted ?? 0;
 
-    if (!usedAttrSource && !symlink && legacyBlobs) {
+    if (!usedAttrSource && !symlink && !gitlink && legacyBlobs) {
       const oldBuf = !isZeroOid(meta.oldOid) ? legacyBlobs.get(meta.oldOid) : undefined;
       const newBuf = !isZeroOid(meta.newOid) ? legacyBlobs.get(meta.newOid) : undefined;
       const realBinary = bufferHasNul(oldBuf) || bufferHasNul(newBuf);
@@ -573,7 +469,7 @@ export function createPrivateWorktree(
   repoRoot: string,
   parentBaseDir: string,
   commitOid: string,
-  kind: 'check-slice' | 'sync' | 'audit' | 'plan-deps',
+  kind: 'check-slice' | 'sync' | 'audit' | 'plan-deps' | 'gaps' | 'verify' | 'parity',
   runId = crypto.randomBytes(6).toString('hex'),
 ): PrivateWorktreeHandle {
   const gitCommonDir = getGitCommonDir(repoRoot);
@@ -696,100 +592,4 @@ export function cleanupOwnedWorktrees(
   return { cleaned, skipped_live, skipped_unrelated };
 }
 
-function globBodyToRegex(norm: string): string {
-  let re = '';
-  for (let i = 0; i < norm.length; ) {
-    const ch = norm[i]!;
-    if (ch === '*') {
-      if (norm[i + 1] === '*') {
-        re += norm[i + 2] === '/' ? '(?:.*/)?' : '.*';
-        i += norm[i + 2] === '/' ? 3 : 2;
-      } else {
-        re += '[^/]*';
-        i += 1;
-      }
-    } else if (ch === '?') {
-      re += '[^/]';
-      i += 1;
-    } else if (ch === '{') {
-      let depth = 1;
-      let j = i + 1;
-      const parts: string[] = [];
-      let segStart = j;
-      while (j < norm.length && depth > 0) {
-        if (norm[j] === '{') depth++;
-        else if (norm[j] === '}') {
-          depth--;
-          if (depth === 0) parts.push(norm.slice(segStart, j));
-        } else if (norm[j] === ',' && depth === 1) {
-          parts.push(norm.slice(segStart, j));
-          segStart = j + 1;
-        }
-        j++;
-      }
-      if (depth === 0) {
-        re += `(?:${parts.map(globBodyToRegex).join('|')})`;
-        i = j;
-      } else {
-        re += '\\{';
-        i += 1;
-      }
-    } else if (ch === '[') {
-      const close = norm.indexOf(']', i + 1);
-      if (close > i) {
-        const inner = norm.slice(i + 1, close);
-        re += inner.startsWith('!') ? `[^${inner.slice(1)}]` : `[${inner}]`;
-        i = close + 1;
-      } else {
-        re += '\\[';
-        i += 1;
-      }
-    } else {
-      re += ch.replace(/[.+^$|()\\]/g, '\\$&');
-      i += 1;
-    }
-  }
-  return re;
-}
 
-function globToRegExp(pattern: string): RegExp {
-  const norm = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
-  return new RegExp(`^${globBodyToRegex(norm)}$`);
-}
-
-export function validateGlobPattern(pattern: string): string | null {
-  try {
-    globToRegExp(pattern);
-    return null;
-  } catch (err) {
-    return (err as Error).message;
-  }
-}
-
-const globCache = new Map<string, RegExp>();
-
-export function globMatch(filePath: string, pattern: string): boolean {
-  const normFile = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
-  const normPat = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (normPat.endsWith('/')) {
-    if (!/[*?[{]/.test(normPat)) return normFile.startsWith(normPat);
-    const expanded = `${normPat}**`;
-    let re = globCache.get(expanded);
-    if (!re) {
-      re = globToRegExp(expanded);
-      globCache.set(expanded, re);
-    }
-    return re.test(normFile);
-  }
-  let re = globCache.get(normPat);
-  if (!re) {
-    re = globToRegExp(normPat);
-    globCache.set(normPat, re);
-  }
-  return re.test(normFile);
-}
-
-export function matchesAnyGlob(filePath: string, globs: readonly string[] | undefined): boolean {
-  if (!globs || globs.length === 0) return false;
-  return globs.some((g) => globMatch(filePath, g));
-}

@@ -8,8 +8,10 @@ import {
   readRegularFileBounded,
 } from '../safe-report-root';
 import { resolveRefWithOriginFallback } from './detect';
+import { validateTolerances } from './parity-json';
 import {
   isAncestor,
+  hasPromisorRemote,
   isShallowRepo,
   readBaseBlob,
   revParse,
@@ -33,6 +35,7 @@ import {
   type PortCommandsConfig,
   type PortConfig,
   type PortGapsConfig,
+  type PortPlanHints,
   type PortLimitsConfig,
   type PortParityConfig,
   type PortPathsConfig,
@@ -46,7 +49,7 @@ export const DEFAULT_CONFIG_REL_PATH = '.gstack/port.json';
 
 const TOP_KEYS = new Set([
   'schema_version', 'base_branch', 'trunk_branch', 'paths', 'limits', 'arms',
-  'ci_parity', 'member_map', 'member_map_file', 'commands', 'audit', 'parity', 'gaps',
+  'ci_parity', 'member_map', 'member_map_file', 'commands', 'audit', 'parity', 'gaps', 'plan_hints',
 ]);
 const PATHS_KEYS = new Set([
   'port_paths', 'port_named_globs', 'shared_paths', 'test_globs',
@@ -61,6 +64,7 @@ const MEMBER_KEYS = new Set(['id', 'paths', 'depends_on', 'parity_files', 'stric
 const COMMANDS_KEYS = new Set([
   'setup_cmd', 'build_cmd', 'deps_cmd', 'parity_test_cmd', 'gap_cmd',
   'mutants_cmd', 'env_passthrough', 'max_output_bytes', 'timeout_ms', 'build_cache_env',
+  'verify_cmd', 'smoke_cmd', 'verify_scope', 'verify_skips_tests',
 ]);
 const CMD_SPEC_KEYS = new Set(['argv', 'cwd', 'timeout_ms', 'env', 'bun_config']);
 const AUDIT_KEYS = new Set(['mutants_file', 'timeout_ms', 'build_cache_env', 'arm_env_var']);
@@ -262,10 +266,44 @@ function validateCommands(raw: unknown, source: string): PortCommandsConfig {
   if (obj.parity_test_cmd !== undefined) out.parity_test_cmd = validateCommandSpec(obj.parity_test_cmd, '/commands/parity_test_cmd', source);
   if (obj.gap_cmd !== undefined) out.gap_cmd = validateCommandSpec(obj.gap_cmd, '/commands/gap_cmd', source);
   if (obj.mutants_cmd !== undefined) out.mutants_cmd = validateCommandSpec(obj.mutants_cmd, '/commands/mutants_cmd', source);
+  if (obj.verify_cmd !== undefined) out.verify_cmd = validateCommandSpec(obj.verify_cmd, '/commands/verify_cmd', source);
+  if (obj.smoke_cmd !== undefined) out.smoke_cmd = validateCommandSpec(obj.smoke_cmd, '/commands/smoke_cmd', source);
+  if (obj.verify_scope !== undefined) {
+    if (obj.verify_scope !== 'all' && obj.verify_scope !== 'port_paths') cfgInvalid('/commands/verify_scope', 'must be "all" or "port_paths"', source);
+    out.verify_scope = obj.verify_scope;
+  }
+  if (obj.verify_skips_tests !== undefined) {
+    if (typeof obj.verify_skips_tests !== 'boolean') cfgInvalid('/commands/verify_skips_tests', 'must be a boolean', source);
+    out.verify_skips_tests = obj.verify_skips_tests;
+  }
   if (obj.env_passthrough !== undefined) out.env_passthrough = asStringArray(obj.env_passthrough, '/commands/env_passthrough', source);
   if (obj.max_output_bytes !== undefined) out.max_output_bytes = asPosInt(obj.max_output_bytes, '/commands/max_output_bytes', source, HARD_MAX_OUTPUT_BYTES);
   if (obj.timeout_ms !== undefined) out.timeout_ms = asPosInt(obj.timeout_ms, '/commands/timeout_ms', source, 86_400_000);
   if (obj.build_cache_env !== undefined) out.build_cache_env = asStringRecord(obj.build_cache_env, '/commands/build_cache_env', source);
+  return out;
+}
+
+function validatePlanHints(raw: unknown, source: string): PortPlanHints {
+  const obj = asObject(raw, '/plan_hints', source);
+  assertAllowedKeys(obj, new Set(['co_land', 'land_after']), '/plan_hints', source);
+  const out: PortPlanHints = {};
+  if (obj.co_land !== undefined) {
+    if (!Array.isArray(obj.co_land)) cfgInvalid('/plan_hints/co_land', 'must be an array of path groups', source);
+    out.co_land = (obj.co_land as unknown[]).map((group, i) => {
+      const paths = asGlobArray(group, '/plan_hints/co_land/' + i, source, true);
+      if (paths.length < 2) cfgInvalid('/plan_hints/co_land/' + i, 'needs at least two paths or globs that must land together', source);
+      return paths;
+    });
+  }
+  if (obj.land_after !== undefined) {
+    if (!Array.isArray(obj.land_after)) cfgInvalid('/plan_hints/land_after', 'must be an array of { path, after }', source);
+    out.land_after = (obj.land_after as unknown[]).map((rule, i) => {
+      const at = '/plan_hints/land_after/' + i;
+      const r = asObject(rule, at, source);
+      assertAllowedKeys(r, new Set(['path', 'after']), at, source);
+      return { path: asGlobArray([r.path], at + '/path', source, true)[0]!, after: asGlobArray([r.after], at + '/after', source, true)[0]! };
+    });
+  }
   return out;
 }
 
@@ -277,6 +315,8 @@ function validateOptionalSections(obj: Record<string, unknown>, out: PortConfig,
       reference_arm: asNonEmptyString(a.reference_arm, '/arms/reference_arm', source),
       port_arms: asStringArray(a.port_arms, '/arms/port_arms', source, true),
     };
+    if (out.arms.port_arms.includes(out.arms.reference_arm)) cfgInvalid('/arms/port_arms', 'must not repeat reference_arm; an arm compared with itself proves nothing', source);
+    if (new Set(out.arms.port_arms).size !== out.arms.port_arms.length) cfgInvalid('/arms/port_arms', 'must not list an arm twice', source);
   }
   if (obj.ci_parity !== undefined) {
     const cp = asObject(obj.ci_parity, '/ci_parity', source);
@@ -310,13 +350,23 @@ function validateOptionalSections(obj: Record<string, unknown>, out: PortConfig,
       parsed.line_endings = pa.line_endings;
     }
     if (pa.expiry_warn_days !== undefined) parsed.expiry_warn_days = asPosInt(pa.expiry_warn_days, '/parity/expiry_warn_days', source);
-    if (pa.refusal_pattern !== undefined) parsed.refusal_pattern = asNonEmptyString(pa.refusal_pattern, '/parity/refusal_pattern', source);
+    if (pa.refusal_pattern !== undefined) {
+      const pattern = asNonEmptyString(pa.refusal_pattern, '/parity/refusal_pattern', source);
+      try {
+        new RegExp(pattern);
+      } catch (err) {
+        cfgInvalid('/parity/refusal_pattern', `is not a valid regular expression: ${(err as Error).message}`, source);
+      }
+      parsed.refusal_pattern = pattern;
+    }
     if (pa.tolerances !== undefined) {
       if (!Array.isArray(pa.tolerances)) cfgInvalid('/parity/tolerances', 'must be an array', source);
+      validateTolerances(pa.tolerances, source);
       parsed.tolerances = pa.tolerances;
     }
     out.parity = parsed;
   }
+  if (obj.plan_hints !== undefined) out.plan_hints = validatePlanHints(obj.plan_hints, source);
   if (obj.gaps !== undefined) {
     const ga = asObject(obj.gaps, '/gaps', source);
     assertAllowedKeys(ga, GAPS_KEYS, '/gaps', source);
@@ -523,6 +573,37 @@ export interface LoadPortConfigOpts {
   env?: NodeJS.ProcessEnv;
 }
 
+function checkBootstrapMemberMap(opts: LoadPortConfigOpts, config: PortConfig, bootSource: string, baseSha: string): void {
+  if (!config.member_map_file) return;
+  const fromHead = bootSource.startsWith('head-bootstrap@');
+  loadMemberMapExternal(opts.repoRoot, config.member_map_file, fromHead ? 'base' : 'worktree', fromHead ? revParse(opts.repoRoot, opts.head!) : baseSha, bootSource);
+}
+
+/** A pull request that edits the config (or member_map_file) is judged by base; its own copy is still validated as data so a broken one cannot land. */
+function validateHeadConfigAsData(opts: LoadPortConfigOpts, baseConfig: PortConfig, baseText: string, baseSha: string, warnings: string[]): void {
+  if (!opts.head) return;
+  const headSha = revParseOptional(opts.repoRoot, opts.head);
+  if (!headSha) return;
+  const headSource = `head@${headSha.slice(0, 12)}`;
+  const headBlob = readBaseBlob(opts.repoRoot, headSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES);
+  if (headBlob.found && headBlob.content !== baseText) {
+    const headConfig = parseAndValidateConfig(headBlob.content, headSource);
+    if (headConfig.member_map_file) {
+      loadMemberMapExternal(opts.repoRoot, headConfig.member_map_file, 'base', headSha, headSource);
+    }
+    warnings.push(`the candidate commit changes ${DEFAULT_CONFIG_REL_PATH}; it was validated as data only and takes effect after it lands on the base branch`);
+    return;
+  }
+  if (baseConfig.member_map_file) {
+    const baseMap = readBaseBlob(opts.repoRoot, baseSha, baseConfig.member_map_file, MAX_MEMBER_MAP_BYTES);
+    const headMap = readBaseBlob(opts.repoRoot, headSha, baseConfig.member_map_file, MAX_MEMBER_MAP_BYTES);
+    if (!headMap.found || !baseMap.found || headMap.content !== baseMap.content) {
+      loadMemberMapExternal(opts.repoRoot, baseConfig.member_map_file, 'base', headSha, headSource);
+      warnings.push(`the candidate commit changes ${baseConfig.member_map_file}; it was validated as data only and takes effect after it lands on the base branch`);
+    }
+  }
+}
+
 export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   const env = opts.env ?? process.env;
   const effectiveCi = Boolean(opts.ci) || env.CI === 'true' || env.GITHUB_ACTIONS === 'true';
@@ -561,6 +642,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   const baseRef = baseResolved?.resolvedRef ?? rawBaseRef;
   const baseSha = baseResolved?.oid ?? revParse(opts.repoRoot, rawBaseRef);
   const shallow = isShallowRepo(opts.repoRoot);
+  if (hasPromisorRemote(opts.repoRoot)) process.env.GIT_NO_LAZY_FETCH = '1';
   const baseBlob = readBaseBlob(opts.repoRoot, baseSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES);
 
   const effectiveTrust: PortTrustMode =
@@ -597,12 +679,13 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
       throw new PortError('PORT_CONFIG_INVALID', `no ${DEFAULT_CONFIG_REL_PATH} found at ${baseRef} or in worktree; run gstack-port init-config --detect`);
     }
     const config = parseAndValidateConfig(bootText, bootSource);
+    checkBootstrapMemberMap(opts, config, bootSource, baseSha);
     if (opts.base) verifyBaseConsistency(opts.repoRoot, opts.base, config.base_branch, Boolean(opts.overrideBase));
     const { trunkRef, trunkSha } = resolveTrunkRef(opts.repoRoot, opts.trunk, config.trunk_branch);
     return {
       mode: 'bootstrap', config, limits: resolveLimits(config.limits), memberMap: config.member_map ?? [],
       configSource: bootSource, configSha: sha256Hex(bootText), trust: 'base', effectiveCi,
-      baseRef, baseSha, trunkRef, trunkSha, shallow, warnings,
+      baseRef, baseSha, trunkRef, trunkSha, shallow, warnings, structuredWarnings: [],
     };
   }
 
@@ -635,6 +718,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   }
 
   const config = parseAndValidateConfig(rawText, configSource);
+  if (effectiveTrust === 'base') validateHeadConfigAsData(opts, config, rawText, baseSha, warnings);
   if (opts.base) verifyBaseConsistency(opts.repoRoot, opts.base, config.base_branch, Boolean(opts.overrideBase));
   let memberMap: MemberMapEntry[] = [];
   let memberMapRaw: string | null = null;
@@ -663,6 +747,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
     trunkSha,
     shallow,
     warnings,
+    structuredWarnings: [],
   };
 }
 

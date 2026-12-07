@@ -6,6 +6,10 @@ import {
 } from './config';
 import { runAudit } from './audit';
 import { runCheckSlice } from './check-slice';
+import { resolveMaxOutputBytes } from './exec';
+import { runGaps, type ScopedLabelApproval } from './gaps';
+import { runParity } from './parity';
+import { postProcessPlan } from './verify';
 import { resolveRepoRoot } from './git';
 import { runPlan } from './plan';
 import {
@@ -17,7 +21,10 @@ import {
   isPortError,
   renderAuditText,
   renderCheckSliceText,
+  renderGapsText,
+  renderParityText,
   renderInitConfigText,
+  planVerifyProgress,
   renderPlanText,
   renderStatusText,
   renderSyncText,
@@ -32,6 +39,7 @@ import {
   type LoadedPortConfig,
   type PortCommandName,
   type PortRefs,
+  type PortStructuredWarning,
   type PortTrustMode,
 } from './types';
 
@@ -65,6 +73,7 @@ interface ParsedArgs {
   kind?: string;
   now?: string;
   openPrsFile?: string;
+  planPath?: string;
   openSource?: 'auto' | 'local_branches' | 'none';
   strictWarnings: boolean;
   mutantsFile?: string;
@@ -73,23 +82,31 @@ interface ParsedArgs {
   cleanup: boolean;
   order?: 'forward' | 'reverse';
   resume?: string | true;
+  verify: boolean;
+  verifyResume?: string;
+  maxVerifyRuns?: number;
+  today?: string;
+  fromFile?: string;
+  initBaseline: boolean;
+  labels: string[];
+  approvedLabels: ScopedLabelApproval[];
   help: boolean;
   version: boolean;
 }
 
 const HELP_TEXT = `Usage: gstack-port <command> [options]
 
-PR 1 Commands:
+Commands:
   init-config [--detect] [--base <ref>] [--trunk <ref>] [--port-path <glob>] [--force]
   schema [--kind config|mutants|member-map|envelope|plan|status|check-slice|sync|audit]
   plan [--base <ref>] [--trunk <ref>] [--cap <n>] [--write <path>] [--allow-repo-commands]
+       [--verify [--verify-resume <plan.json>] [--max-verify-runs <n>]]
   check-slice [--base <ref>] [--head <ref>] [--run-parity] [--allow-repo-commands] [--receipt <path>]
-  status [--base <ref>] [--trunk <ref>] [--now <ISO>] [--open-prs-file <path>] [--strict-warnings]
+  status [--base <ref>] [--trunk <ref>] [--cap <n>] [--now <ISO>] [--open-prs-file <path>] [--plan <plan.json>] [--strict-warnings]
   sync [--base <ref>] [--trunk <ref>] [--dry-run] [--allow-repo-commands] [--push] [--materialize-conflicts]
   audit [--head <ref>] [--allow-repo-commands] [--mutants-file <path>] [--mutant <id>] [--list] [--order forward|reverse] [--resume [<id>]] [--cleanup]
-
-PR 2 Commands (not shipped yet; exits 2 PORT_COMMAND_UNAVAILABLE):
-  parity, gaps
+  parity [--head <ref>] [--today <YYYY-MM-DD>] --allow-repo-commands
+  gaps [--base <ref>] [--head <ref>] [--label <name>] [--approved-label <name>=<from>..<to>] [--from-file <rows>] [--init-baseline] --allow-repo-commands
 
 Global options:
   --root <dir>             Target git repository root (default: cwd)
@@ -108,6 +125,12 @@ function parseIntFlag(flag: string, value: string | undefined): number {
     throw new PortError('PORT_USAGE', `${flag} requires a positive integer value`);
   }
   return Number.parseInt(value, 10);
+}
+
+function parsePositiveIntFlag(flag: string, value: string | undefined): number {
+  const n = parseIntFlag(flag, value);
+  if (n <= 0) throw new PortError('PORT_USAGE', `${flag} requires a positive integer >= 1`);
+  return n;
 }
 
 function parseCliArgs(argv: readonly string[]): ParsedArgs {
@@ -130,6 +153,10 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
     mutants: [],
     list: false,
     cleanup: false,
+    verify: false,
+    initBaseline: false,
+    labels: [],
+    approvedLabels: [],
     help: false,
     version: false,
   };
@@ -175,7 +202,7 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
       case '--run-parity': out.runParity = true; break;
       case '--parity-files': out.parityFiles.push(...next().split(',').map((s) => s.trim()).filter(Boolean)); break;
       case '--receipt': out.receipt = next(); break;
-      case '--cap': out.cap = parseIntFlag(arg, next()); break;
+      case '--cap': out.cap = parsePositiveIntFlag(arg, next()); break;
       case '--line-count-mode': {
         const v = next();
         if (v !== 'changed' && v !== 'added') throw new PortError('PORT_USAGE', '--line-count-mode must be "changed" or "added"');
@@ -184,12 +211,41 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
       }
       case '--max-output-bytes': out.maxOutputBytes = parseIntFlag(arg, next()); break;
       case '--write': out.writePath = next(); break;
+      case '--verify': out.verify = true; break;
+      case '--verify-resume': out.verifyResume = next(); out.verify = true; break;
+      case '--max-verify-runs': out.maxVerifyRuns = parseIntFlag(arg, next()); break;
+      case '--today': out.today = next(); break;
+      case '--from-file': out.fromFile = next(); break;
+      case '--init-baseline': out.initBaseline = true; break;
+      case '--label': {
+        const lbl = next().trim();
+        if (lbl) out.labels.push(lbl);
+        break;
+      }
+      case '--approved-label': {
+        const raw = next();
+        const eq = raw.lastIndexOf('=');
+        const label = eq > 0 ? raw.slice(0, eq).trim() : '';
+        const range = eq > 0 ? raw.slice(eq + 1) : '';
+        const dots = range.indexOf('..');
+        const fromRef = dots > 0 ? range.slice(0, dots).trim() : '';
+        const toRaw = dots > 0 ? range.slice(dots + 2).trim() : '';
+        const atMatch = /^(.*?)@([^{][^@]*)$/.exec(toRaw);
+        const toRef = (atMatch ? atMatch[1]! : toRaw).trim();
+        const anchorRef = atMatch ? atMatch[2]!.trim() : undefined;
+        if (!label || !fromRef || !toRef || toRef.includes('..') || (atMatch && !anchorRef)) {
+          throw new PortError('PORT_USAGE', '--approved-label must be <label>=<from-ref>..<to-ref>[@<commit>]');
+        }
+        out.approvedLabels.push({ label, fromRef, toRef, ...(anchorRef ? { anchorRef } : {}) });
+        break;
+      }
       case '--detect': out.detect = true; break;
       case '--force': out.force = true; break;
       case '--port-path': out.portPaths.push(next()); break;
       case '--kind': out.kind = next(); break;
       case '--now': out.now = next(); break;
       case '--open-prs-file': out.openPrsFile = next(); break;
+      case '--plan': out.planPath = next(); break;
       case '--open-source': {
         const v = next();
         if (v !== 'auto' && v !== 'local_branches' && v !== 'none') {
@@ -247,6 +303,7 @@ function emitSuccess(opts: {
   trust: PortTrustMode;
   refs: PortRefs;
   warnings: string[];
+  structuredWarnings?: PortStructuredWarning[];
   result: unknown;
   textBody: string;
   footerExtras?: Record<string, string | number | boolean | null | undefined>;
@@ -268,6 +325,7 @@ function emitSuccess(opts: {
           trust: opts.trust,
           refs: opts.refs,
           ...(opts.warnings.length > 0 ? { warnings: opts.warnings } : {}),
+          ...(opts.structuredWarnings && opts.structuredWarnings.length > 0 ? { structured_warnings: opts.structuredWarnings } : {}),
           result: opts.result,
         },
         sanOpts,
@@ -298,6 +356,7 @@ function emitPortError(opts: {
   trust: PortTrustMode;
   refs: PortRefs;
   warnings: string[];
+  structuredWarnings?: PortStructuredWarning[];
   repoRoot?: string;
   renderGateText?: (gate: unknown) => string;
 }): number {
@@ -306,6 +365,7 @@ function emitPortError(opts: {
     process.stderr.write(`warning: ${sanitizeText(w, sanOpts)}\n`);
   }
   process.stderr.write(formatRedactedResultLine(opts.command, opts.err.code, opts.err.detail, sanOpts) + '\n');
+  const progress = opts.command === 'plan' ? planVerifyProgress(opts.err.gateResult) : null;
 
   if (opts.args.json) {
     process.stdout.write(
@@ -319,6 +379,8 @@ function emitPortError(opts: {
           trust: opts.trust,
           refs: opts.refs,
           ...(opts.warnings.length > 0 ? { warnings: opts.warnings } : {}),
+          ...(opts.structuredWarnings && opts.structuredWarnings.length > 0 ? { structured_warnings: opts.structuredWarnings } : {}),
+          ...(progress ?? {}),
           ...(opts.err.gateResult !== undefined ? { result: opts.err.gateResult } : {}),
           error: buildPortJsonError(opts.err.code, opts.err.detail, sanOpts),
         },
@@ -334,6 +396,7 @@ function emitPortError(opts: {
         command: opts.command,
         code: opts.err.code,
         exitCode: opts.err.exitCode,
+        progress,
         configSource: opts.configSource,
         trust: opts.trust,
         refs: opts.refs,
@@ -348,6 +411,12 @@ function checkSkippedNotInBase(loaded: LoadedPortConfig, args: ParsedArgs, cmd: 
   if (loaded.trust !== 'base' || !loaded.effectiveCi) return null;
   if (cmd === 'audit' && !args.cleanup && !loaded.config.audit?.mutants_file && !loaded.config.commands?.mutants_cmd) {
     return 'audit.mutants_file / commands.mutants_cmd is not configured in base .gstack/port.json yet';
+  }
+  if (cmd === 'parity' && (!loaded.config.parity?.arm_cmd || !loaded.config.parity.cases_file || !loaded.config.arms)) {
+    return 'parity.arm_cmd / parity.cases_file / arms is not configured in base .gstack/port.json yet';
+  }
+  if (cmd === 'gaps' && !loaded.config.commands?.gap_cmd) {
+    return 'commands.gap_cmd is not configured in base .gstack/port.json yet';
   }
   if (cmd === 'sync' && !args.dryRun && (!loaded.config.arms || !loaded.config.commands?.parity_test_cmd)) {
     return 'arms / commands.parity_test_cmd is not configured in base .gstack/port.json yet';
@@ -366,12 +435,23 @@ async function dispatchLoadedCommand(
     const res = await runPlan({
       repoRoot, loaded, capOverride: args.cap, lineCountModeOverride: args.lineCountMode,
       allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
-      writePath: args.writePath, publicSafe: args.publicSafe,
+      writePath: args.writePath, publicSafe: args.publicSafe, resumePlanPath: args.verifyResume,
+      postProcess: (plan, post, writeCheckpoint) => postProcessPlan(plan, post, {
+        verify: args.verify,
+        allowRepoCommands: args.allowRepoCommands,
+        maxOutputBytes: resolveMaxOutputBytes(args.maxOutputBytes, loaded.config.commands?.max_output_bytes),
+        maxRuns: args.maxVerifyRuns,
+        onProgress: writeCheckpoint,
+        log: (line) => process.stderr.write(sanitizeText(line, sanOpts) + '\n'),
+      }),
     });
+    if (planVerifyProgress(res)) {
+      throw new PortError('PORT_SLICE_VERIFY_FAILED', 'verification ended before every slice passed; first unverified slice ' + res.verify!.first_unverified_slice, { gateResult: res });
+    }
     return emitSuccess({
       args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
-      warnings: loaded.warnings, result: res, textBody: renderPlanText(res, sanOpts),
-      footerExtras: { slices: res.slices.length, lines: res.total_source_lines, dep_order: res.dep_order }, repoRoot,
+      warnings: loaded.warnings, structuredWarnings: loaded.structuredWarnings, result: res, textBody: renderPlanText(res, sanOpts),
+      footerExtras: { slices: res.slices.length, lines: res.total_source_lines, dep_order: res.dep_order, plan: res.plan_status, verified: res.verify ? `${res.verify.verified_slices}/${res.verify.total_slices}` : undefined }, repoRoot,
     });
   }
   if (command === 'check-slice') {
@@ -386,14 +466,34 @@ async function dispatchLoadedCommand(
       footerExtras: { lines: res.source_lines, cap: res.cap_source_lines, parity: res.parity_executed ? 'executed' : 'static' }, repoRoot,
     });
   }
+  if (command === 'parity') {
+    const res = await runParity({ repoRoot, loaded, headRef: args.head, allowRepoCommands: args.allowRepoCommands, today: args.today, maxOutputBytesOverride: args.maxOutputBytes });
+    return emitSuccess({
+      args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+      warnings: [...loaded.warnings, ...res.unused_tolerances.map((t) => `parity tolerance "${t}" was not needed by any case`), ...res.expiring_tolerances.map((t) => `parity tolerance ${t} is close to expiry`)],
+      result: res, textBody: renderParityText(res, sanOpts),
+      footerExtras: { expected_cases: res.expected_cases, executed_cases: res.executed_cases, arms: res.arms.length + 1, losses: res.named_losses_applied.length }, repoRoot,
+    });
+  }
+  if (command === 'gaps') {
+    const res = await runGaps({
+      repoRoot, loaded, headRef: args.head, fromFile: args.fromFile, initBaseline: args.initBaseline, labels: args.labels,
+      approvedLabels: args.approvedLabels, allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
+    });
+    return emitSuccess({
+      args, command, status: res.baseline_state === 'initialized' ? 'initialized' : 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+      warnings: [...loaded.warnings, ...res.warnings], result: res, textBody: renderGapsText(res, sanOpts),
+      footerExtras: { source: res.source, detected: res.detected_calls, baseline: res.baseline_state, accepted: res.accepted.length }, repoRoot,
+    });
+  }
   if (command === 'status') {
     const res = runStatus({
-      repoRoot, loaded, nowIso: args.now, openPrsFile: args.openPrsFile, openSourceMode: args.openSource, strictWarnings: args.strictWarnings,
+      repoRoot, loaded, capOverride: args.cap, nowIso: args.now, openPrsFile: args.openPrsFile, openSourceMode: args.openSource, strictWarnings: args.strictWarnings, planPath: args.planPath,
     });
     return emitSuccess({
       args, command, status: res.overall_status, configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
       warnings: loaded.warnings, result: res, textBody: renderStatusText(res, sanOpts),
-      footerExtras: { base_ahead: res.base_ahead, lag_h: res.sync_lag_hours, unlanded: res.unlanded_slices, open_source: res.open_source, ref_freshness: res.ref_freshness }, repoRoot,
+      footerExtras: { base_ahead: res.base_ahead, lag_h: res.sync_lag_hours, unlanded: res.unlanded_slices, open_source: res.open_source, ref_freshness: res.ref_freshness, plan_source: res.plan_source }, repoRoot,
     });
   }
   if (command === 'sync') {
@@ -421,15 +521,6 @@ async function dispatchLoadedCommand(
 }
 
 function handleStaticSubcommand(command: PortCommandName, args: ParsedArgs): number | null {
-  if (command === 'parity' || command === 'gaps') {
-    const hint = command === 'parity'
-      ? 'parity oracle ships in PR 2; in PR 1 use check-slice --run-parity or run /gstack-upgrade once available'
-      : 'base-branch gap ratchet ships in PR 2; in PR 1 use sync with commands.gap_cmd or run /gstack-upgrade once available';
-    return emitPortError({
-      args, command, err: new PortError('PORT_COMMAND_UNAVAILABLE', hint),
-      configSource: 'none', trust: 'base', refs: refsFromLoaded(), warnings: [],
-    });
-  }
   if (command === 'schema') {
     try {
       const schema = getPortJsonSchema(args.kind ?? 'config');
@@ -461,6 +552,7 @@ function handleCliError(
       trust: ctx.loaded?.trust ?? 'base',
       refs: refsFromLoaded(ctx.loaded),
       warnings: ctx.loaded?.warnings ?? [],
+      structuredWarnings: ctx.loaded?.structuredWarnings,
       repoRoot: ctx.repoRoot,
       renderGateText: ctx.renderGateText,
     });
@@ -537,6 +629,8 @@ export async function portMain(argv: readonly string[]): Promise<number> {
     if (command === 'status') return renderStatusText(gate as Parameters<typeof renderStatusText>[0], sanOpts());
     if (command === 'sync') return renderSyncText(gate as Parameters<typeof renderSyncText>[0], sanOpts());
     if (command === 'audit') return renderAuditText(gate as Parameters<typeof renderAuditText>[0], sanOpts());
+    if (command === 'parity') return renderParityText(gate as Parameters<typeof renderParityText>[0], sanOpts());
+    if (command === 'gaps') return renderGapsText(gate as Parameters<typeof renderGapsText>[0], sanOpts());
     return '';
   };
 

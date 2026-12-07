@@ -12,7 +12,8 @@ import {
   revParseOptional,
   runGit,
 } from './git';
-import { classifyDiffEntry, computeStaticPlannedSlices } from './plan';
+import { classifyDiffEntry, computeStaticPlannedSlices, computeVerifyConfigSha } from './plan';
+import { loadSavedPlan, savedPlanWarnings, STATIC_PLAN_NOTE, type SavedPlan } from './status-plan';
 import {
   PortError,
   type GitDiffEntry,
@@ -33,11 +34,12 @@ function treeEntriesEqual(a: TreeEntry | undefined, b: TreeEntry | undefined): b
 function resolveRemoteTrackingRef(
   repoRoot: string,
   baseRef: string,
-): { remoteFullRef: string; shortBranch: string; explicitRemote: boolean } {
+): { remoteName: string; remoteFullRef: string; shortBranch: string; explicitRemote: boolean } {
   if (baseRef.startsWith('refs/remotes/')) {
     const rest = baseRef.slice('refs/remotes/'.length);
     const slash = rest.indexOf('/');
     return {
+      remoteName: slash >= 0 ? rest.slice(0, slash) : 'origin',
       remoteFullRef: baseRef,
       shortBranch: slash >= 0 ? rest.slice(slash + 1) : rest,
       explicitRemote: true,
@@ -45,19 +47,41 @@ function resolveRemoteTrackingRef(
   }
   if (baseRef.startsWith('refs/heads/')) {
     const shortBranch = baseRef.slice('refs/heads/'.length);
-    return { remoteFullRef: `refs/remotes/origin/${shortBranch}`, shortBranch, explicitRemote: false };
+    return { remoteName: 'origin', remoteFullRef: `refs/remotes/origin/${shortBranch}`, shortBranch, explicitRemote: false };
   }
   if (baseRef.includes('/')) {
     const asRemote = `refs/remotes/${baseRef}`;
     if (baseRef.startsWith('origin/') || revParseOptional(repoRoot, asRemote)) {
+      const slash = baseRef.indexOf('/');
       return {
+        remoteName: baseRef.slice(0, slash),
         remoteFullRef: asRemote,
-        shortBranch: baseRef.slice(baseRef.indexOf('/') + 1),
+        shortBranch: baseRef.slice(slash + 1),
         explicitRemote: true,
       };
     }
   }
-  return { remoteFullRef: `refs/remotes/origin/${baseRef}`, shortBranch: baseRef, explicitRemote: false };
+  return { remoteName: 'origin', remoteFullRef: `refs/remotes/origin/${baseRef}`, shortBranch: baseRef, explicitRemote: false };
+}
+
+function normalizeRemoteUrl(raw: string): string {
+  let s = raw.trim();
+  if (!s) return '';
+  if (s.startsWith('file://')) s = s.slice('file://'.length);
+  if (!/^[a-z]+:\/\//i.test(s) && !/^[^/\s]+:[^/\s]/.test(s)) {
+    try {
+      if (fs.existsSync(s)) s = fs.realpathSync(s);
+    } catch {
+      // Keep original string if path cannot be resolved.
+    }
+  }
+  s = s.replace(/\\/g, '/');
+  s = s.replace(/^[a-z]+:\/\//i, '');
+  s = s.replace(/^[^/@]+@/, '');
+  s = s.replace(/^([^/:]+):([^/])/, '$1/$2');
+  s = s.replace(/\/+$/, '');
+  if (s.endsWith('.git')) s = s.slice(0, -4);
+  return s.replace(/\/+$/, '');
 }
 
 function fetchHeadMatchesRef(
@@ -65,13 +89,30 @@ function fetchHeadMatchesRef(
   baseSha: string,
   shortBranch: string,
   remoteFullRef: string,
+  expectedRemoteUrl: string | null,
 ): boolean {
+  const wantOid = baseSha.trim().toLowerCase();
+  const wantRemote = expectedRemoteUrl ? normalizeRemoteUrl(expectedRemoteUrl) : '';
   for (const rawLine of fetchHeadText.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (baseSha && line.startsWith(`${baseSha}\t`)) return true;
-    if (line.includes(`branch '${shortBranch}'`)) return true;
-    if (line.includes(`refs/heads/${shortBranch}`) || line.includes(remoteFullRef)) return true;
+    if (!rawLine.trim()) continue;
+    const parts = rawLine.split('\t');
+    const oid = (parts[0] ?? '').trim().toLowerCase();
+    const desc = parts.slice(2).join('\t').trim();
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) continue;
+    if (wantOid && oid !== wantOid) continue;
+    const refMatch =
+      desc.includes(`branch '${shortBranch}'`) ||
+      desc.includes(`'refs/heads/${shortBranch}'`) ||
+      desc.includes(`refs/heads/${shortBranch}`) ||
+      desc.includes(remoteFullRef);
+    if (!refMatch) continue;
+    if (wantRemote) {
+      const ofIdx = desc.lastIndexOf(' of ');
+      if (ofIdx < 0) continue;
+      const fetchedRemote = normalizeRemoteUrl(desc.slice(ofIdx + 4));
+      if (fetchedRemote !== wantRemote) continue;
+    }
+    return true;
   }
   return false;
 }
@@ -81,14 +122,18 @@ function packedRefsHasRemoteRef(
   remoteFullRef: string,
   shortBranch: string,
   explicitRemote: boolean,
+  baseSha: string,
 ): boolean {
   const suffix = `/${shortBranch}`;
+  const wantOid = baseSha.trim().toLowerCase();
   for (const rawLine of packedText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith('^')) continue;
     const sp = line.indexOf(' ');
     if (sp < 0) continue;
+    const oid = line.slice(0, sp).trim().toLowerCase();
     const refName = line.slice(sp + 1).trim();
+    if (wantOid && oid !== wantOid) continue;
     if (refName === remoteFullRef) return true;
     if (!explicitRemote && refName.startsWith('refs/remotes/') && refName.endsWith(suffix)) {
       const rest = refName.slice('refs/remotes/'.length);
@@ -106,19 +151,21 @@ function measureRefFreshness(
   staleHours: number,
 ): 'ok' | 'stale' | 'unknown' {
   const commonDir = getGitCommonDir(repoRoot);
-  const { remoteFullRef, shortBranch, explicitRemote } = resolveRemoteTrackingRef(repoRoot, baseRef);
+  const { remoteName, remoteFullRef, shortBranch, explicitRemote } = resolveRemoteTrackingRef(repoRoot, baseRef);
+  const remoteUrlRes = runGit(repoRoot, ['config', '--get', `remote.${remoteName}.url`], { timeout: 5_000 });
+  const remoteUrl = remoteUrlRes.ok && remoteUrlRes.stdout.trim() ? remoteUrlRes.stdout.trim() : null;
   let newestMs: number | null = null;
   const recordMs = (ms: number) => {
     if (newestMs === null || ms > newestMs) newestMs = ms;
   };
 
-  // 1. Match the measured ref against FETCH_HEAD when present.
+  // 1. Match the measured ref against FETCH_HEAD (binding both object ID and remote).
   const fetchHeadPath = path.join(commonDir, 'FETCH_HEAD');
   try {
     const st = fs.statSync(fetchHeadPath);
     if (st.size > 0 && st.size <= 2 * 1024 * 1024) {
       const content = fs.readFileSync(fetchHeadPath, 'utf8');
-      if (fetchHeadMatchesRef(content, baseSha, shortBranch, remoteFullRef)) {
+      if (fetchHeadMatchesRef(content, baseSha, shortBranch, remoteFullRef, remoteUrl)) {
         recordMs(st.mtimeMs);
       }
     }
@@ -133,7 +180,10 @@ function measureRefFreshness(
     const st = fs.statSync(loosePath);
     if (st.size > 0) {
       foundLoose = true;
-      recordMs(st.mtimeMs);
+      const looseOid = revParseOptional(repoRoot, remoteFullRef);
+      if (!baseSha || looseOid === baseSha) {
+        recordMs(st.mtimeMs);
+      }
     }
   } catch {
     // Loose ref missing.
@@ -146,7 +196,7 @@ function measureRefFreshness(
       const st = fs.statSync(packedPath);
       if (st.size > 0 && st.size <= 16 * 1024 * 1024) {
         const packedText = fs.readFileSync(packedPath, 'utf8');
-        if (packedRefsHasRemoteRef(packedText, remoteFullRef, shortBranch, explicitRemote)) {
+        if (packedRefsHasRemoteRef(packedText, remoteFullRef, shortBranch, explicitRemote, baseSha)) {
           recordMs(st.mtimeMs);
         }
       }
@@ -231,17 +281,21 @@ function computeSliceLandingProgress(
   diffEntries: readonly GitDiffEntry[],
   baseTree: ReadonlyMap<string, TreeEntry>,
   trunkTree: ReadonlyMap<string, TreeEntry>,
-): { ok: boolean; progress: StatusSliceProgress[]; planError?: string; warnings: string[] } {
-  const outcome = computeStaticPlannedSlices({
-    repoRoot,
-    loaded,
-    mergeBase,
-    trunkSha,
-    diffEntries,
-    trunkTree,
-  });
+  saved?: SavedPlan,
+  capOverride?: number,
+): {
+  ok: boolean;
+  progress: StatusSliceProgress[];
+  landedPartLinesByPath: Map<string, number>;
+  planError?: string;
+  warnings: string[];
+} {
+  const landedPartLinesByPath = new Map<string, number>();
+  const outcome = saved
+    ? { ok: true, slices: saved.slices, warnings: [] as string[], planError: undefined }
+    : computeStaticPlannedSlices({ repoRoot, loaded, mergeBase, trunkSha, diffEntries, trunkTree, capOverride });
   if (!outcome.ok) {
-    return { ok: false, progress: [], planError: outcome.planError, warnings: outcome.warnings };
+    return { ok: false, progress: [], landedPartLinesByPath, planError: outcome.planError, warnings: outcome.warnings };
   }
 
   const partTargetsByPath = new Map<string, Array<{ partIndex: number; oid?: string; mode: string }>>();
@@ -257,6 +311,7 @@ function computeSliceLandingProgress(
     }
   }
 
+  const countedParts = new Set<string>();
   const out: StatusSliceProgress[] = [];
   for (const slice of outcome.slices) {
     const wholePaths = [...new Set([...slice.files, ...slice.deleted_files])].sort();
@@ -279,26 +334,39 @@ function computeSliceLandingProgress(
         targets.some(
           (t) => t.partIndex >= fp.part_index && Boolean(t.oid) && baseEnt.oid === t.oid && baseEnt.mode === t.mode,
         );
-      if (!prefixLanded) unlandedSet.add(fp.path);
+      if (!prefixLanded) {
+        unlandedSet.add(fp.path);
+      } else {
+        const partKey = `${fp.path}\0${fp.part_index}`;
+        if (!countedParts.has(partKey)) {
+          countedParts.add(partKey);
+          landedPartLinesByPath.set(fp.path, (landedPartLinesByPath.get(fp.path) ?? 0) + fp.lines);
+        }
+      }
     }
     const unlanded = [...unlandedSet].sort();
+    const verified = saved !== undefined && slice.verification === 'verified' && out.length < saved.info.verified_slices;
+    const ready = verified && saved.info.current;
     out.push({
       id: slice.id,
       paths_checked: checkedPaths.size,
       landed: unlanded.length === 0,
       unlanded_paths: unlanded,
+      ...(saved ? { verification: verified ? 'verified' as const : 'unverified' as const, ready_to_cut: ready } : {}),
     });
   }
-  return { ok: true, progress: out, warnings: outcome.warnings };
+  return { ok: true, progress: out, landedPartLinesByPath, warnings: outcome.warnings };
 }
 
 export interface RunStatusOpts {
   repoRoot: string;
   loaded: LoadedPortConfig;
+  capOverride?: number;
   nowIso?: string;
   openPrsFile?: string;
   openSourceMode?: 'auto' | 'local_branches' | 'none';
   strictWarnings?: boolean;
+  planPath?: string;
 }
 
 function computeRemainingGap(
@@ -307,6 +375,7 @@ function computeRemainingGap(
   diffEntries: readonly GitDiffEntry[],
   baseTree: ReadonlyMap<string, TreeEntry>,
   trunkTree: ReadonlyMap<string, TreeEntry>,
+  landedPartLinesByPath: ReadonlyMap<string, number> = new Map(),
 ): { gap: StatusResult['gap']; distinctSourceLines: number } {
   const gap: StatusResult['gap'] = {
     port_paths: { files: 0, source_lines: 0, total_lines: 0 },
@@ -325,27 +394,30 @@ function computeRemainingGap(
       continue;
     }
     const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode, countLines);
+    const landedPartLines = landedPartLinesByPath.get(entry.path) ?? 0;
+    const remSourceLines = Math.max(0, cls.lines - landedPartLines);
     const totalL = entry.binary ? 0 : lineMode === 'added' ? entry.added : entry.added + entry.deleted;
+    const remTotalL = Math.max(0, totalL - landedPartLines);
     const isPort = matchesAnyGlob(entry.path, loaded.config.paths.port_paths);
     const isPortNamed = !isPort && matchesAnyGlob(entry.path, loaded.config.paths.port_named_globs);
     const isShared = matchesAnyGlob(entry.path, loaded.config.paths.shared_paths);
     if (isPort) {
       gap.port_paths.files++;
-      gap.port_paths.total_lines += totalL;
-      if (cls.countedSource) gap.port_paths.source_lines += cls.lines;
+      gap.port_paths.total_lines += remTotalL;
+      if (cls.countedSource) gap.port_paths.source_lines += remSourceLines;
     } else if (isPortNamed) {
       gap.port_named_globs.files++;
-      gap.port_named_globs.total_lines += totalL;
-      if (cls.countedSource) gap.port_named_globs.source_lines += cls.lines;
+      gap.port_named_globs.total_lines += remTotalL;
+      if (cls.countedSource) gap.port_named_globs.source_lines += remSourceLines;
     }
     if (isShared) {
       gap.shared_paths.files++;
-      gap.shared_paths.total_lines += totalL;
-      if (cls.countedSource) gap.shared_paths.source_lines += cls.lines;
+      gap.shared_paths.total_lines += remTotalL;
+      if (cls.countedSource) gap.shared_paths.source_lines += remSourceLines;
     }
     if ((isPort || isPortNamed || isShared) && cls.countedSource && !seenSourcePaths.has(entry.path)) {
       seenSourcePaths.add(entry.path);
-      distinctSourceLines += cls.lines;
+      distinctSourceLines += remSourceLines;
     }
   }
   return { gap, distinctSourceLines };
@@ -360,19 +432,30 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
   }
   const nowIso = new Date(nowMs).toISOString();
 
-  const mergeBase = listMergeBases(repoRoot, loaded.baseSha, trunkSha)[0] ?? loaded.baseSha;
+  const mergeBases = listMergeBases(repoRoot, loaded.baseSha, trunkSha);
+  if (mergeBases.length === 0) {
+    throw new PortError(
+      'PORT_SHALLOW_CLONE',
+      `no common merge-base found between ${loaded.baseRef} (${loaded.baseSha.slice(0, 12)}) and ${loaded.trunkRef} (${trunkSha.slice(0, 12)}); fetch full history before running status`,
+    );
+  }
+  if (opts.capOverride !== undefined && (!Number.isInteger(opts.capOverride) || opts.capOverride <= 0)) {
+    throw new PortError('PORT_USAGE', '--cap requires a positive integer >= 1');
+  }
+  const cap = opts.capOverride ?? loaded.limits.cap_source_lines;
+  const mergeBase = mergeBases[0]!;
   const baseTree = listTreeEntries(repoRoot, loaded.baseSha);
   const trunkTree = listTreeEntries(repoRoot, trunkSha);
   const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
-  const { gap, distinctSourceLines } = computeRemainingGap(repoRoot, loaded, diffEntries, baseTree, trunkTree);
-
-  const slicePlan = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree);
+  const saved = opts.planPath ? loadSavedPlan(opts.planPath, { mergeBase, trunkSha, cap, verifyConfigSha: computeVerifyConfigSha(loaded, loaded.limits.line_count_mode), lineMode: loaded.limits.line_count_mode }) : undefined;
+  const slicePlan = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree, saved, cap);
+  const { gap, distinctSourceLines } = computeRemainingGap(repoRoot, loaded, diffEntries, baseTree, trunkTree, slicePlan.landedPartLinesByPath);
   const sliceProgress = slicePlan.progress;
   const slicesPlanned = slicePlan.ok ? sliceProgress.length : null;
   const slicesLanded = slicePlan.ok ? sliceProgress.filter((s) => s.landed).length : null;
   const totalGapSourceLines = distinctSourceLines;
   const estimatedByLines = totalGapSourceLines > 0
-    ? Math.ceil(totalGapSourceLines / loaded.limits.cap_source_lines)
+    ? Math.ceil(totalGapSourceLines / cap)
     : 0;
   const unlandedSlices = slicePlan.ok
     ? Math.max(estimatedByLines, (slicesPlanned ?? 0) - (slicesLanded ?? 0))
@@ -418,6 +501,9 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
     openInfo.count <= loaded.limits.max_open_slices;
 
   const warnings: string[] = [...slicePlan.warnings];
+  const nextSlice = sliceProgress.find((s) => !s.landed) ?? null;
+  warnings.push(...savedPlanWarnings(saved, nextSlice));
+  const planNote = !saved && loaded.config.commands?.deps_cmd ? STATIC_PLAN_NOTE : undefined;
   if (!slicePlan.ok && slicePlan.planError) {
     warnings.push(`slice planning failed (${slicePlan.planError}); run gstack-port plan to inspect blockers`);
   }
@@ -452,6 +538,10 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
     slices_landed: slicesLanded,
     unlanded_slices: unlandedSlices,
     slice_progress: sliceProgress,
+    plan_source: saved ? 'plan_file' : 'static',
+    ...(saved ? { plan_file: saved.info } : {}),
+    ...(planNote ? { plan_note: planNote } : {}),
+    next_slice: nextSlice ? nextSlice.id : null,
     ...(slicePlan.planError ? { plan_error: slicePlan.planError } : {}),
     open_slices: openInfo.count,
     max_open_slices: loaded.limits.max_open_slices,

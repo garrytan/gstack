@@ -26,6 +26,7 @@ export interface JournalHeader {
   config_sha: string;
   catalog_sha: string;
   expected_ids: string[];
+  order?: 'forward' | 'reverse';
   created_at: string;
 }
 
@@ -173,11 +174,13 @@ export function validateMutantSpecs(raw: unknown, source: string): MutantSpec[] 
     const rec = item as Record<string, unknown>;
     const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
     const id = rawId ? redactCompleteOutput(rawId, false) : '';
-    const file = typeof rec.file === 'string' ? rec.file.trim() : '';
+    const rawFile = typeof rec.file === 'string' ? rec.file.trim() : '';
+    const safeFile = rawFile ? redactCompleteOutput(rawFile, false) : '';
     if (!id) throw new PortError('PORT_CONFIG_INVALID', `mutant[${i}].id must be a non-empty string`);
-    if (!file || path.isAbsolute(file) || file.split(/[\\/]/).includes('..')) {
-      throw new PortError('PORT_UNSAFE_PATH', `mutant "${id}" file "${file}" must be a safe repo-relative path`);
+    if (!rawFile || path.isAbsolute(rawFile) || rawFile.split(/[\\/]/).includes('..')) {
+      throw new PortError('PORT_UNSAFE_PATH', `mutant "${id}" file "${safeFile}" must be a safe repo-relative path`);
     }
+    const file = source === 'commands.mutants_cmd' ? safeFile : rawFile;
     if (seen.has(id)) {
       throw new PortError('PORT_CONFIG_INVALID', `duplicate mutant id "${id}" in ${source}`);
     }
@@ -199,7 +202,7 @@ export function validateMutantSpecs(raw: unknown, source: string): MutantSpec[] 
       equivalent,
       equivalent_reason: typeof rec.equivalent_reason === 'string' ? redactCompleteOutput(rec.equivalent_reason, false) : undefined,
       timeout_ms: typeof rec.timeout_ms === 'number' && Number.isInteger(rec.timeout_ms) && rec.timeout_ms > 0 ? rec.timeout_ms : undefined,
-      arm: typeof rec.arm === 'string' && rec.arm.trim() ? rec.arm.trim() : undefined,
+      arm: typeof rec.arm === 'string' && rec.arm.trim() ? redactCompleteOutput(rec.arm.trim(), false) : undefined,
     });
   }
   return out;
@@ -279,7 +282,7 @@ export async function loadMutantsCatalog(opts: {
   try {
     parsed = JSON.parse(run.stdoutRaw.toString('utf8'));
   } catch (err) {
-    throw new PortError('PORT_ADAPTER_FAILED', `commands.mutants_cmd returned invalid JSON: ${(err as Error).message}`);
+    throw new PortError('PORT_ADAPTER_FAILED', `commands.mutants_cmd returned invalid JSON: ${redactCompleteOutput((err as Error).message, false)}`);
   }
   const mutants = validateMutantSpecs(parsed, 'commands.mutants_cmd');
   return { mutants, catalogSha: sha256Hex(JSON.stringify(mutants)) };
@@ -288,7 +291,7 @@ export async function loadMutantsCatalog(opts: {
 export function loadResumeJournal(
   stateDir: string,
   resumeArg: string | true,
-  expected: { treeOid: string; configSha: string; catalogSha: string; expectedIds: string[] },
+  expected: { treeOid: string; configSha: string; catalogSha: string; expectedIds: string[]; order?: 'forward' | 'reverse' },
 ): { runId: string; journalPath: string; completed: Map<string, MutantVerdict> } {
   let journalPath: string;
   if (typeof resumeArg === 'string' && resumeArg.trim().length > 0) {
@@ -332,16 +335,20 @@ export function loadResumeJournal(
     header.expected_ids.length === expected.expectedIds.length &&
     [...header.expected_ids].sort().join('\0') === [...expected.expectedIds].sort().join('\0');
 
+  const orderMismatch = expected.order !== undefined && header.order !== expected.order;
   if (
     header.type !== 'header' ||
     header.tree_oid !== expected.treeOid ||
     header.config_sha !== expected.configSha ||
     header.catalog_sha !== expected.catalogSha ||
-    !sameIds
+    !sameIds ||
+    orderMismatch
   ) {
     throw new PortError(
       'PORT_AUDIT_RESUME_MISMATCH',
-      `journal ${header.run_id ?? path.basename(journalPath)} inputs differ from current tree/config/catalog/mutant IDs`,
+      orderMismatch
+        ? `journal ${header.run_id ?? path.basename(journalPath)} order (${header.order ?? 'unset'}) differs from requested --order ${expected.order}`
+        : `journal ${header.run_id ?? path.basename(journalPath)} inputs differ from current tree/config/catalog/mutant IDs`,
     );
   }
 

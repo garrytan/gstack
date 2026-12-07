@@ -201,11 +201,37 @@ function isBunEnvFileFlag(arg: string): 'exact' | 'eq' | null {
   return null;
 }
 
+const BUN_FLAGS_WITH_VALUE = new Set([
+  '-c', '--config', '--env-file', '--cwd',
+  '-r', '--preload', '--require', '--import',
+  '-F', '--filter', '--shell', '--elide-lines',
+  '--watch-kill-signal', '--inspect', '--inspect-wait', '--inspect-brk',
+  '--cpu-prof-name', '--cpu-prof-dir', '--cpu-prof-interval',
+  '--heap-prof-name', '--heap-prof-dir', '--heap-prof-interval',
+  '--install', '--unhandled-rejections', '--console-depth', '--user-agent',
+  '--cron-title', '--cron-period', '--main-fields', '--extension-order',
+  '--tsconfig-override', '-d', '--define', '--drop', '--feature',
+  '-l', '--loader', '--jsx-factory', '--jsx-fragment',
+  '--jsx-import-source', '--jsx-runtime', '-e', '--eval', '-p', '--print',
+  '--conditions', '--port', '--target',
+]);
+
+function findBunSubcommandIndex(rest: readonly string[]): number {
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (a === '--' || a === '-' || !a.startsWith('-')) return i;
+    if (BUN_FLAGS_WITH_VALUE.has(a) && i + 1 < rest.length) i++;
+  }
+  return rest.length;
+}
+
 function specDeclaresBunConfig(specArgv: readonly string[]): boolean {
-  for (let i = 1; i < specArgv.length; i++) {
-    const a = specArgv[i]!;
-    if (a === '--') break;
+  const rest = specArgv.slice(1);
+  const stop = findBunSubcommandIndex(rest);
+  for (let i = 0; i < stop; i++) {
+    const a = rest[i]!;
     if (isBunConfigFlag(a)) return true;
+    if (BUN_FLAGS_WITH_VALUE.has(a)) i++;
   }
   return false;
 }
@@ -218,30 +244,38 @@ export function enforceBunIsolation(
   if (argv.length === 0 || !isBunExecutable(argv[0]!)) return [...argv];
   const [bin, ...rest] = argv;
   const iso = bunIsolationArgs();
-  const cleaned: string[] = [];
-  let pastDoubleDash = false;
+  const stop = findBunSubcommandIndex(rest);
+  const subcmd = stop < rest.length ? rest[stop] : undefined;
+  let flagLimit = stop;
+  if (subcmd === 'run') {
+    flagLimit = stop + 1 + findBunSubcommandIndex(rest.slice(stop + 1));
+  } else if (subcmd === 'test') {
+    const dd = rest.indexOf('--', stop + 1);
+    flagLimit = dd >= 0 ? dd : rest.length;
+  }
 
+  const cleaned: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
-    if (!pastDoubleDash && a === '--') {
-      pastDoubleDash = true;
-      cleaned.push(a);
-      continue;
-    }
-    if (!pastDoubleDash) {
+    if (i < flagLimit && i !== stop) {
       const envFlag = isBunEnvFileFlag(a);
       if (envFlag) {
-        if (envFlag === 'exact' && i + 1 < rest.length) i++;
+        if (envFlag === 'exact' && i + 1 < flagLimit) i++;
         continue;
       }
-      if (configProvenance !== 'base') {
+      if (configProvenance !== 'base' || i > stop) {
         const cfgFlag = isBunConfigFlag(a);
         if (cfgFlag) {
-          if (cfgFlag === 'exact' && i + 1 < rest.length) i++;
+          if (cfgFlag === 'exact' && i + 1 < flagLimit) i++;
           continue;
         }
       }
-      if (cleaned.length === 0 && a === '--no-env-file') {
+      if (i < stop && a === '--no-env-file') {
+        continue;
+      }
+      if (BUN_FLAGS_WITH_VALUE.has(a) && i + 1 < flagLimit) {
+        cleaned.push(a, rest[i + 1]!);
+        i++;
         continue;
       }
     }
@@ -324,22 +358,25 @@ export function buildAllowlistedEnv(
   return out;
 }
 
-async function readStreamBounded(
+export async function readStreamBounded(
   stream: ReadableStream<Uint8Array> | null,
   maxBytes: number,
   onExceed: () => void,
   registerCancel?: (cancelFn: () => void) => void,
-): Promise<{ buf: Buffer; truncated: boolean; totalBytes: number }> {
-  if (!stream) return { buf: Buffer.alloc(0), truncated: false, totalBytes: 0 };
+): Promise<{ buf: Buffer; truncated: boolean; exceeded: boolean; totalBytes: number }> {
+  if (!stream) return { buf: Buffer.alloc(0), truncated: false, exceeded: false, totalBytes: 0 };
   const reader = stream.getReader();
   const chunks: Buffer[] = [];
   let totalBytes = 0;
-  let truncated = false;
+  let exceeded = false;
+  let cancelled = false;
+  let reachedEof = false;
   let doneStream = false;
   if (registerCancel) {
     registerCancel(() => {
       if (doneStream) return;
-      truncated = true;
+      cancelled = true;
+      chunks.length = 0;
       void reader.cancel().catch(() => {});
     });
   }
@@ -347,13 +384,15 @@ async function readStreamBounded(
     while (true) {
       const { value, done } = await reader.read();
       if (done) {
+        if (!cancelled && !exceeded) reachedEof = true;
         doneStream = true;
         break;
       }
       if (!value || value.byteLength === 0) continue;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
-        truncated = true;
+        exceeded = true;
+        chunks.length = 0;
         onExceed();
         try {
           await reader.cancel();
@@ -362,10 +401,10 @@ async function readStreamBounded(
         }
         break;
       }
-      chunks.push(Buffer.from(value));
+      if (!cancelled) chunks.push(Buffer.from(value));
     }
   } catch {
-    // Stream may close abruptly when process group is killed or cancelled.
+    chunks.length = 0;
   } finally {
     doneStream = true;
     try {
@@ -374,9 +413,11 @@ async function readStreamBounded(
       // Already released.
     }
   }
+  const truncated = exceeded || cancelled || !reachedEof;
   return {
     buf: truncated ? Buffer.alloc(0) : Buffer.concat(chunks),
     truncated,
+    exceeded,
     totalBytes,
   };
 }
@@ -507,12 +548,15 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
   };
 
   const timer = setTimeout(() => {
+    if (outputCapExceeded) return;
     timedOut = true;
     terminateGroup();
   }, timeoutMs);
 
   const onExceed = () => {
+    if (timedOut) return;
     outputCapExceeded = true;
+    clearTimeout(timer);
     terminateGroup();
   };
 
@@ -535,14 +579,15 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
     streamDrainTimer = setTimeout(cancelOpenStreams, 250);
     const [stdoutRes, stderrRes] = await Promise.all([stdoutPromise, stderrPromise]);
     const durationMs = Date.now() - startedAt;
-    const stdoutRedacted = redactCompleteOutput(stdoutRes.buf, stdoutRes.truncated || outputCapExceeded);
-    const stderrRedacted = redactCompleteOutput(stderrRes.buf, stderrRes.truncated || outputCapExceeded);
+    const capped = !timedOut && (outputCapExceeded || stdoutRes.exceeded || stderrRes.exceeded);
+    const stdoutRedacted = redactCompleteOutput(stdoutRes.buf, stdoutRes.truncated || capped);
+    const stderrRedacted = redactCompleteOutput(stderrRes.buf, stderrRes.truncated || capped);
     return {
       argv,
       exitCode: typeof exitCode === 'number' ? exitCode : null,
       signalCode: proc.signalCode ? String(proc.signalCode) : null,
       timedOut,
-      outputCapExceeded: outputCapExceeded || stdoutRes.truncated || stderrRes.truncated,
+      outputCapExceeded: capped,
       durationMs,
       stdoutRaw: stdoutRes.buf,
       stderrRaw: stderrRes.buf,
@@ -560,16 +605,16 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
 }
 
 export function assertAdapterSucceeded(name: string, res: AdapterRunResult, maxOutputBytes: number): void {
-  if (res.outputCapExceeded) {
-    throw new PortError(
-      'PORT_ADAPTER_OUTPUT_CAP',
-      `${name} exceeded commands.max_output_bytes (${maxOutputBytes} bytes)`,
-    );
-  }
   if (res.timedOut) {
     throw new PortError(
       'PORT_ADAPTER_TIMEOUT',
       `${name} timed out after ${res.durationMs}ms`,
+    );
+  }
+  if (res.outputCapExceeded) {
+    throw new PortError(
+      'PORT_ADAPTER_OUTPUT_CAP',
+      `${name} exceeded commands.max_output_bytes (${maxOutputBytes} bytes)`,
     );
   }
   if (res.exitCode !== 0) {
