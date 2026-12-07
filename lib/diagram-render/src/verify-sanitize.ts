@@ -15,6 +15,7 @@ const MAX_MESSAGE_CHARS = 200;
 const BLOCKED_TAGS = new Set([
   "script", "iframe", "object", "embed", "applet", "audio", "video",
   "source", "track", "link", "meta", "base",
+  "animate", "animatetransform", "animatemotion", "animatecolor", "set", "mpath",
 ]);
 
 const URL_ATTRS = new Set([
@@ -114,4 +115,59 @@ export function capDefectFields<T extends { message: string; element?: string; t
     ...(defect.element !== undefined ? { element: capElementLabel(defect.element) } : {}),
     ...(defect.text !== undefined ? { text: capSafeText(defect.text, MAX_TEXT_SNIPPET_CHARS) } : {}),
   };
+}
+
+const ISOLATED_STAGE_SRCDOC =
+  '<!doctype html><html><head><meta charset="utf-8">' +
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; script-src 'none';">` +
+  '<style>html,body{margin:0;padding:0;background:#fff;overflow:visible;font-family:Helvetica,"Liberation Sans",Arial,sans-serif;}</style>' +
+  "</head><body></body></html>";
+
+/**
+ * Mount a sanitized SVG into a hidden sandboxed iframe whose Content-Security-Policy
+ * enforces offline isolation (no scripts, no network requests for CSS/images/fonts)
+ * at the browser engine level.
+ */
+export async function mountIsolatedSvgStage(
+  root: Element,
+  stageW: number,
+  stageH: number,
+  stageId: string,
+): Promise<{ adopted: SVGSVGElement; cleanup: () => void }> {
+  const iframe = document.createElement("iframe");
+  iframe.id = stageId;
+  iframe.setAttribute("sandbox", "allow-same-origin");
+  iframe.style.cssText =
+    "position:fixed;left:-100000px;top:0;border:0;margin:0;padding:0;pointer-events:none;overflow:visible;background:#fff;" +
+    `width:${stageW}px;height:${stageH}px;`;
+  const loaded = new Promise<void>((resolve, reject) => {
+    iframe.onload = () => resolve();
+    iframe.onerror = () => reject(new Error("isolated verification stage failed to load"));
+  });
+  iframe.srcdoc = ISOLATED_STAGE_SRCDOC;
+  document.body.appendChild(iframe);
+  try {
+    await loaded;
+    const frameDoc = iframe.contentDocument;
+    const frameWin = iframe.contentWindow;
+    if (!frameDoc || !frameWin || !frameDoc.body) {
+      throw new Error("isolated verification stage document unavailable");
+    }
+    const adopted = frameDoc.importNode(root, true) as unknown as SVGSVGElement;
+    adopted.setAttribute("width", String(stageW));
+    adopted.setAttribute("height", String(stageH));
+    adopted.style.width = `${stageW}px`;
+    adopted.style.height = `${stageH}px`;
+    adopted.style.maxWidth = "none";
+    frameDoc.body.appendChild(adopted);
+
+    await new Promise<void>((resolve) => frameWin.requestAnimationFrame(() => resolve()));
+    if (frameDoc.fonts && frameDoc.fonts.ready) await frameDoc.fonts.ready;
+    await new Promise<void>((resolve) => frameWin.requestAnimationFrame(() => resolve()));
+
+    return { adopted, cleanup: () => iframe.remove() };
+  } catch (err) {
+    iframe.remove();
+    throw err;
+  }
 }

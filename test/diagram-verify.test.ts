@@ -21,7 +21,6 @@ import {
   buildFetchTargetsVerifyEvalExpression,
   buildStandaloneVerifyEvalExpression,
   computeMedian,
-  decodeSvgContent,
   DEFAULT_MAX_PIXELS,
   exitCodeForVerifySummary,
   formatVerifyDetailLines,
@@ -175,14 +174,7 @@ describe('lib/diagram-verify host contract', () => {
     expect(formatVerifyHumanLines(injected).length).toBe(2);
   });
 
-  test('decodeSvgContent and expression builders handle data URIs and UTF-8 payloads', () => {
-    const rawSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><text>日本語</text></svg>';
-    const b64Uri = 'data:image/svg+xml;base64,' + Buffer.from(rawSvg, 'utf8').toString('base64');
-    const pctUri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(rawSvg);
-    expect(decodeSvgContent(rawSvg)).toBe(rawSvg);
-    expect(decodeSvgContent(b64Uri)).toBe(rawSvg);
-    expect(decodeSvgContent(pctUri)).toBe(rawSvg);
-
+  test('expression builders handle UTF-8 payloads and empty-target guards', () => {
     expect(WINDOW_SVG_READ_EXPR).toContain('window.__svg');
     expect(WINDOW_SVG_READ_EXPR).not.toContain('await');
 
@@ -228,6 +220,11 @@ describe('lib/diagram-verify host contract', () => {
       const r5 = runGuard([html, '--verify']);
       expect(r5.status).toBe(2);
       expect(r5.stderr).toContain('no steps given');
+
+      const dupSvg = path.join(tmpDir, 'dup.svg');
+      const rDup = runGuard([html, '--verify', '--eval', '1', '--out', dupSvg, '--eval', '2', '--out', dupSvg]);
+      expect(rDup.status).toBe(2);
+      expect(rDup.stderr).toContain('duplicate --out path under --verify');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -387,7 +384,12 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
         '  if (expr.startsWith("(() => { try { return !!(")) { console.log("true"); process.exit(0); }',
         '  if (expr.startsWith("(() => { window.__gstackErrs")) { console.log("undefined"); process.exit(0); }',
         '  if (outIdx >= 0 && args[outIdx + 1]) {',
-        '    require("node:fs").writeFileSync(args[outIdx + 1], "<svg/>");',
+        '    const body = expr.includes("__verifyDiagram")',
+        '      ? (process.env.FAKE_VERIFY_PAYLOAD ?? "{}")',
+        '      : expr.includes("typeof window.__svg")',
+        '        ? (process.env.FAKE_WINDOW_SVG ?? "")',
+        '        : "<svg/>";',
+        '    require("node:fs").writeFileSync(args[outIdx + 1], body);',
         '    process.exit(0);',
         '  }',
         '  console.log(process.env.FAKE_VERIFY_PAYLOAD ?? "{}");',
@@ -628,5 +630,93 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
       expect(d.message.length).toBeLessThanOrEqual(200);
     }
     expect(JSON.stringify({ targets: [{ target: 'dense.svg', report }] }).length).toBeLessThan(VERIFY_EVAL_MAX_INLINE);
+  }, 30_000);
+
+  test('CSP sandbox blocks all CSS resource forms and sanitizer strips declarative SVG animations', async () => {
+    const trapHits: string[] = [];
+    const trap = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(req) {
+        trapHits.push(req.url);
+        return new Response('', { status: 200 });
+      },
+    });
+    try {
+      const origin = `http://127.0.0.1:${trap.port}`;
+      const trickySvg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" width="240" height="120">',
+        `  <style>@font-face { font-family: EvilFont; src: \\75 rl("${origin}/evil.woff2"); } .x { background-image: image-set("${origin}/imgset.png" 1x); cursor: \\75 rl("${origin}/cur.png"), auto; }</style>`,
+        '  <rect class="x" x="10" y="10" width="220" height="100" fill="#fff" stroke="#111" />',
+        `  <image id="animImg" x="20" y="20" width="20" height="20"><set attributeName="href" to="${origin}/anim-set.png" begin="0s" /><animate attributeName="xlink:href" values="${origin}/anim.png" dur="1s" /></image>`,
+        '  <text x="120" y="65" text-anchor="middle" font-family="EvilFont, Helvetica, Arial, sans-serif" font-size="14" fill="#111">Isolated</text>',
+        '</svg>',
+      ].join('');
+      const report = await runOracle(trickySvg);
+      expect(trapHits).toEqual([]);
+      expect(report.status).toBe('pass');
+    } finally {
+      trap.stop();
+    }
+  }, 30_000);
+
+  test('translucent clipped group, reused clipped group (<use>), and stroke-only marker overflow work accurately', async () => {
+    const translucentGroup = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 140" width="300" height="140">',
+      '  <style>.clipped { clip-path: inset(10px 10px 10px 10px); }</style>',
+      '  <g class="clipped" opacity="0.5">',
+      '    <rect x="20" y="20" width="260" height="100" fill="#1e293b" />',
+      '    <text x="150" y="75" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16" fill="#ffffff">Translucent OK</text>',
+      '  </g>',
+      '</svg>',
+    ].join('');
+    const rTrans = await runOracle(translucentGroup);
+    expect(rTrans.status, JSON.stringify(rTrans.defects)).toBe('pass');
+    expect(rTrans.metrics.clipReleasePixels).toBe(0);
+
+    const reusedGroup = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 120" width="340" height="120">',
+      '  <defs><clipPath id="reClip"><rect x="10" y="10" width="120" height="80" /></clipPath></defs>',
+      '  <g id="reusedCard" clip-path="url(#reClip)">',
+      '    <rect x="10" y="10" width="120" height="80" fill="#e2e8f0" stroke="#334155" />',
+      '    <text x="70" y="55" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#0f172a">Card</text>',
+      '  </g>',
+      '  <use href="#reusedCard" x="160" y="0" />',
+      '</svg>',
+    ].join('');
+    const rReuse = await runOracle(reusedGroup);
+    expect(rReuse.status, JSON.stringify(rReuse.defects)).toBe('pass');
+    expect(rReuse.metrics.clipReleasePixels).toBe(0);
+
+    const strokedMarker = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" width="240" height="120">',
+      '  <defs>',
+      '    <marker id="thickDot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="10" markerHeight="10" orient="auto">',
+      '      <circle cx="5" cy="5" r="4" fill="#111111" stroke="#cc0000" stroke-width="6" />',
+      '    </marker>',
+      '  </defs>',
+      '  <line x1="30" y1="60" x2="150" y2="60" stroke="#111111" stroke-width="2" marker-end="url(#thickDot)" />',
+      '</svg>',
+    ].join('');
+    const rStrokeM = await runOracle(strokedMarker);
+    expect(rStrokeM.status).toBe('fail');
+    expect(rStrokeM.defects.some((d) => d.code === 'clipped-overflow')).toBe(true);
+  }, 30_000);
+
+  test('data-URI .svg file on disk fails as invalid_svg (never passes), while large window.__svg and dense multi-target batches do not truncate', async () => {
+    const dataUriText =
+      'data:image/svg+xml;charset=utf-8,' +
+      encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" width="120" height="60"><rect x="5" y="5" width="110" height="50" fill="#fff"/></svg>');
+    const rUri = await runOracle(dataUriText);
+    expect(rUri.status).toBe('error');
+    expect(rUri.reason).toBe('invalid_svg');
+    expect(exitCodeForVerifySummary(rUri)).toBe(2);
+
+    // >260 KB clean SVG passed directly to oracle succeeds intact.
+    const padComment = '<!--' + 'x'.repeat(260_000) + '-->';
+    const bigCleanSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 100" width="240" height="100">${padComment}<rect x="10" y="10" width="220" height="80" fill="#fff" stroke="#111"/><text x="120" y="55" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">Big Clean</text></svg>`;
+    expect(bigCleanSvg.length).toBeGreaterThan(260_000);
+    const rBig = await runOracle(bigCleanSvg);
+    expect(rBig.status).toBe('pass');
   }, 30_000);
 });

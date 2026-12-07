@@ -8,8 +8,8 @@
  *      true viewBox-boundary clipping is revealed in the margin.
  *   2. Selective in-place clip-release for text/label/marker elements using
  *      computed styles (catching both attribute and stylesheet clip-paths) and
- *      order-preserving ancestor splitting (preserving inherited paint, fonts,
- *      transforms, and z-order while keeping decorative artwork clipped).
+ *      single-parent container preservation (keeping id, opacity, filter,
+ *      transforms, and paint order intact while keeping decorative shapes clipped).
  */
 
 export interface ClipRectBox {
@@ -48,10 +48,24 @@ interface PixelRegion {
   y1: number;
 }
 
+interface LiveClipSpec {
+  clipPath: string;
+  overflowHidden: boolean;
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_CANVAS_INNER_SIDE_PX = 1400;
 const PIXEL_DIFF_CHANNEL_SUM = 45;
 const MIN_CLIPPED_PIXELS = 8;
+
+function computedStyleOf(el: Element): CSSStyleDeclaration {
+  const view = el.ownerDocument?.defaultView || window;
+  return view.getComputedStyle(el);
+}
+
+function normalizeClipPathUrl(raw: string): string {
+  return raw.replace(/url\(\s*["']?[^"'#)]*(#[^"')]+)["']?\s*\)/gi, 'url("$1")');
+}
 
 async function renderSvgToImage(svgXml: string): Promise<HTMLImageElement> {
   const blob = new Blob([svgXml], { type: "image/svg+xml;charset=utf-8" });
@@ -69,13 +83,14 @@ async function renderSvgToImage(svgXml: string): Promise<HTMLImageElement> {
   }
 }
 
-function hasEffectiveClip(liveEl: Element): boolean {
-  const cs = getComputedStyle(liveEl);
-  if (cs.clipPath && cs.clipPath !== "none") return true;
-  if (liveEl.hasAttribute("clip-path")) return true;
+function getLiveClipSpec(liveEl: Element): LiveClipSpec | null {
+  const cs = computedStyleOf(liveEl);
+  const rawClip = cs.clipPath && cs.clipPath !== "none" ? cs.clipPath : (liveEl.getAttribute("clip-path") || "");
+  const clipPath = rawClip && rawClip !== "none" ? normalizeClipPathUrl(rawClip) : "";
   const tag = liveEl.localName.toLowerCase();
+  let overflowHidden = false;
   if (tag === "svg" || tag === "symbol" || tag === "foreignobject") {
-    if (cs.overflow !== "visible" || cs.overflowX !== "visible" || cs.overflowY !== "visible") return true;
+    if (cs.overflow !== "visible" || cs.overflowX !== "visible" || cs.overflowY !== "visible") overflowHidden = true;
   } else if (
     cs.overflow === "hidden" ||
     cs.overflow === "clip" ||
@@ -83,9 +98,10 @@ function hasEffectiveClip(liveEl: Element): boolean {
     cs.overflowY === "hidden" ||
     liveEl.getAttribute("overflow") === "hidden"
   ) {
-    return true;
+    overflowHidden = true;
   }
-  return false;
+  if (!clipPath && !overflowHidden) return null;
+  return { clipPath, overflowHidden };
 }
 
 function clearClipOn(el: Element): void {
@@ -114,30 +130,6 @@ function buildLockstepMap(liveRoot: Element, cloneRoot: Element): Map<Element, E
   return map;
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function rewriteIdSelectorsInStyles(root: SVGSVGElement, id: string, attrVal: string): void {
-  const re = new RegExp("#" + escapeRegExp(id) + "(?![A-Za-z0-9_-])", "g");
-  const replacement = '[data-gstack-split-id="' + attrVal + '"]';
-  for (const styleEl of Array.from(root.querySelectorAll("style"))) {
-    const css = styleEl.textContent || "";
-    if (!css.includes("#" + id)) continue;
-    let out = "";
-    let cursor = 0;
-    const urlRe = /url\([^)]*\)/gi;
-    let m: RegExpExecArray | null;
-    while ((m = urlRe.exec(css)) !== null) {
-      out += css.slice(cursor, m.index).replace(re, replacement);
-      out += m[0];
-      cursor = m.index + m[0].length;
-    }
-    out += css.slice(cursor).replace(re, replacement);
-    styleEl.textContent = out;
-  }
-}
-
 function containsAny(node: Node, targets: Set<Element>): boolean {
   if (node.nodeType !== Node.ELEMENT_NODE) return false;
   const el = node as Element;
@@ -158,76 +150,79 @@ function hasNonTextRenderedChild(anc: Element, markedSet: Set<Element>): boolean
   return false;
 }
 
-function makeTwinShell(anc: Element, unclipped: boolean, splitIdAttr: string | null): Element {
-  const twin = anc.cloneNode(false) as Element;
-  if (splitIdAttr) {
-    twin.removeAttribute("id");
-    twin.setAttribute("data-gstack-split-id", splitIdAttr);
+function wrapWithClips(doc: Document, nodes: Node[], clips: LiveClipSpec[]): Element {
+  let current: Node[] = nodes;
+  for (let i = clips.length - 1; i >= 0; i--) {
+    const spec = clips[i];
+    const g = doc.createElementNS(SVG_NS, "g") as SVGGElement;
+    if (spec.clipPath) g.style.setProperty("clip-path", spec.clipPath, "important");
+    if (spec.overflowHidden) {
+      g.setAttribute("overflow", "hidden");
+      g.style.setProperty("overflow", "hidden", "important");
+    }
+    for (const n of current) g.appendChild(n);
+    current = [g];
   }
-  if (unclipped) clearClipOn(twin);
-  return twin;
+  return current[0] as Element;
 }
 
-function splitAncestorInPlace(
-  root: SVGSVGElement,
+/**
+ * Release clipping on `anc` for `markedSet` text elements while keeping `anc`
+ * itself as the single parent holding its `id`, `opacity`, `filter`, `transform`,
+ * and inherited paint/typography. Decorative non-marked runs stay wrapped inside
+ * inner `<g>` clip wrappers at their exact paint order.
+ */
+function releaseContainerPreservingParent(
   anc: Element,
   markedSet: Set<Element>,
-  unclipMarkedTwin: boolean,
-  splitSeq: { n: number },
+  clipMap: Map<Element, LiveClipSpec>,
+  inheritedClips: LiveClipSpec[],
 ): void {
-  if (!hasNonTextRenderedChild(anc, markedSet)) {
-    if (unclipMarkedTwin) clearClipOn(anc);
-    return;
-  }
-  const parent = anc.parentNode;
-  if (!parent) {
-    if (unclipMarkedTwin) clearClipOn(anc);
-    return;
-  }
+  const ownClip = clipMap.get(anc);
+  const activeClips = ownClip ? [...inheritedClips, ownClip] : inheritedClips;
+  if (ownClip) clearClipOn(anc);
+  if (activeClips.length === 0) return;
+  if (!hasNonTextRenderedChild(anc, markedSet)) return;
 
-  const origId = anc.getAttribute("id");
-  const splitIdAttr = origId ? "s" + String(++splitSeq.n) : null;
-  if (origId && splitIdAttr) {
-    rewriteIdSelectorsInStyles(root, origId, splitIdAttr);
-  }
-
-  const frag = document.createDocumentFragment();
-  let currentClippable: Element | null = null;
-  const flushClippable = () => {
-    if (currentClippable) {
-      frag.appendChild(currentClippable);
-      currentClippable = null;
+  const doc = anc.ownerDocument || document;
+  const children = Array.from(anc.childNodes);
+  const frag = doc.createDocumentFragment();
+  let nonMarkedRun: Node[] = [];
+  const flushNonMarked = () => {
+    if (nonMarkedRun.length === 0) return;
+    const hasElement = nonMarkedRun.some((n) => n.nodeType === Node.ELEMENT_NODE);
+    if (hasElement) {
+      frag.appendChild(wrapWithClips(doc, nonMarkedRun, activeClips));
+    } else {
+      for (const n of nonMarkedRun) frag.appendChild(n);
     }
+    nonMarkedRun = [];
   };
 
-  for (const child of Array.from(anc.childNodes)) {
-    if (containsAny(child, markedSet)) {
-      flushClippable();
-      const markedTwin = makeTwinShell(anc, unclipMarkedTwin, splitIdAttr);
-      markedTwin.appendChild(child);
-      frag.appendChild(markedTwin);
-    } else {
-      if (!currentClippable) currentClippable = makeTwinShell(anc, false, splitIdAttr);
-      currentClippable.appendChild(child);
+  for (const child of children) {
+    if (!containsAny(child, markedSet)) {
+      nonMarkedRun.push(child);
+      continue;
+    }
+    flushNonMarked();
+    frag.appendChild(child);
+    if (child.nodeType === Node.ELEMENT_NODE) {
+      const el = child as Element;
+      const tag = el.localName.toLowerCase();
+      if (tag !== "text" && tag !== "tspan") {
+        const hasTransform = el.hasAttribute("transform") || (el as SVGElement).style?.transform;
+        const nextClips = hasTransform ? [] : activeClips;
+        releaseContainerPreservingParent(el, markedSet, clipMap, nextClips);
+      }
     }
   }
-  flushClippable();
-  parent.replaceChild(frag, anc);
-}
-
-function elementDepth(el: Element, stopAt: Element): number {
-  let d = 0;
-  let cur: Element | null = el;
-  while (cur && cur !== stopAt) {
-    d++;
-    cur = cur.parentElement;
-  }
-  return d;
+  flushNonMarked();
+  anc.appendChild(frag);
 }
 
 function extractMarkerIds(liveEl: Element): string[] {
   const ids: string[] = [];
-  const cs = getComputedStyle(liveEl);
+  const cs = computedStyleOf(liveEl);
   const vals = [
     liveEl.getAttribute("marker-start"),
     liveEl.getAttribute("marker-mid"),
@@ -238,14 +233,14 @@ function extractMarkerIds(liveEl: Element): string[] {
   ];
   for (const v of vals) {
     if (!v || v === "none") continue;
-    const m = /url\(\s*["']?#([^"')]+)["']?\s*\)/i.exec(v);
+    const m = /url\(\s*["']?[^"'#)]*#([^"')]+)["']?\s*\)/i.exec(v);
     if (m && m[1]) ids.push(m[1]);
   }
   return ids;
 }
 
 function markerOverflowsViewport(liveMarker: Element): boolean {
-  const cs = getComputedStyle(liveMarker);
+  const cs = computedStyleOf(liveMarker);
   if (liveMarker.getAttribute("overflow") === "visible" || cs.overflow === "visible") return false;
   let vx = 0;
   let vy = 0;
@@ -270,10 +265,15 @@ function markerOverflowsViewport(liveMarker: Element): boolean {
       continue;
     }
     if (b.width <= 0 && b.height <= 0) continue;
-    let x0 = b.x;
-    let y0 = b.y;
-    let x1 = b.x + b.width;
-    let y1 = b.y + b.height;
+    const childCs = computedStyleOf(child);
+    const hasStroke =
+      !!childCs.stroke && childCs.stroke !== "none" && childCs.stroke !== "transparent" && childCs.stroke !== "rgba(0, 0, 0, 0)";
+    const sw = hasStroke ? parseFloat(childCs.strokeWidth || "0") : 0;
+    const strokePad = Number.isFinite(sw) && sw > 0 ? sw * 0.5 : 0;
+    let x0 = b.x - strokePad;
+    let y0 = b.y - strokePad;
+    let x1 = b.x + b.width + strokePad;
+    let y1 = b.y + b.height + strokePad;
     const mat = gfx.transform?.baseVal?.consolidate?.()?.matrix;
     if (mat) {
       const pts = [
@@ -319,44 +319,47 @@ function applySelectiveClipRelease(
 
   const liveToClone = buildLockstepMap(liveSvg, releasedClone);
   const markedTexts = new Set<Element>();
-  const splitAncestors = new Set<Element>();
-  const clippedSet = new Set<Element>();
+  const clipMap = new Map<Element, LiveClipSpec>();
+  const topClippedAncestors = new Set<Element>();
 
   for (const liveT of Array.from(liveSvg.querySelectorAll("text"))) {
     const cloneT = liveToClone.get(liveT);
     if (!cloneT) continue;
-    if (hasEffectiveClip(liveT)) {
+    if (getLiveClipSpec(liveT)) {
       clearClipOn(cloneT);
       pushRegion(liveT);
     }
-    const chain: Element[] = [];
-    let lastClippedIdx = -1;
+    let highestClippedClone: Element | null = null;
     let cur: Element | null = liveT.parentElement;
     while (cur && cur !== liveSvg) {
-      const cloneAnc = liveToClone.get(cur);
-      if (cloneAnc) {
-        chain.push(cloneAnc);
-        if (hasEffectiveClip(cur)) {
-          clippedSet.add(cloneAnc);
-          lastClippedIdx = chain.length - 1;
+      const spec = getLiveClipSpec(cur);
+      if (spec) {
+        const cloneAnc = liveToClone.get(cur);
+        if (cloneAnc) {
+          clipMap.set(cloneAnc, spec);
+          highestClippedClone = cloneAnc;
         }
       }
       cur = cur.parentElement;
     }
-    if (lastClippedIdx >= 0) {
-      for (let k = 0; k <= lastClippedIdx; k++) splitAncestors.add(chain[k]);
+    if (highestClippedClone) {
       markedTexts.add(cloneT);
+      topClippedAncestors.add(highestClippedClone);
       pushRegion(liveT);
     }
   }
 
-  const orderedAncestors = Array.from(splitAncestors).sort(
-    (a, b) => elementDepth(b, releasedClone) - elementDepth(a, releasedClone),
-  );
-  const splitSeq = { n: 0 };
-  for (const anc of orderedAncestors) {
-    if (!releasedClone.contains(anc)) continue;
-    splitAncestorInPlace(releasedClone, anc, markedTexts, clippedSet.has(anc), splitSeq);
+  // Filter to outermost clipped ancestors so nested ones are processed top-down once.
+  const roots = Array.from(topClippedAncestors).filter((el) => {
+    let p = el.parentElement;
+    while (p && p !== releasedClone) {
+      if (topClippedAncestors.has(p)) return false;
+      p = p.parentElement;
+    }
+    return true;
+  });
+  for (const anc of roots) {
+    releaseContainerPreservingParent(anc, markedTexts, clipMap, []);
   }
 
   const overflowingMarkerIds = new Set<string>();
@@ -376,7 +379,7 @@ function applySelectiveClipRelease(
     if (liveEl === liveSvg) continue;
     const refs = extractMarkerIds(liveEl);
     if (refs.length === 0) continue;
-    const clipped = hasEffectiveClip(liveEl);
+    const clipped = getLiveClipSpec(liveEl) !== null;
     if (clipped) clearClipOn(cloneEl);
     const hasOverflowingMarker = refs.some((id) => overflowingMarkerIds.has(id));
     if (clipped || hasOverflowingMarker) {
@@ -395,7 +398,8 @@ function wrapInPaddedViewport(
   fullH: number,
   overflow: "hidden" | "visible",
 ): SVGSVGElement {
-  const outer = document.createElementNS(SVG_NS, "svg") as SVGSVGElement;
+  const doc = innerClone.ownerDocument || document;
+  const outer = doc.createElementNS(SVG_NS, "svg") as SVGSVGElement;
   outer.setAttribute("xmlns", SVG_NS);
   outer.setAttribute(
     "viewBox",

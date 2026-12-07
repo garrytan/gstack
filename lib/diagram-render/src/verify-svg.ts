@@ -12,6 +12,7 @@ import {
   MAX_REPORTED_DEFECTS,
   capDefectFields,
   capElementLabel,
+  mountIsolatedSvgStage,
   sanitizeSvgDom,
 } from "./verify-sanitize";
 
@@ -84,6 +85,10 @@ interface ClosedBoxEntry {
 }
 
 const round1 = (n: number): number => Math.round(n * 10) / 10;
+
+function computedStyleOf(el: Element): CSSStyleDeclaration {
+  return (el.ownerDocument?.defaultView || window).getComputedStyle(el);
+}
 
 function toRectBox(r: DOMRect): ClipRectBox {
   return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
@@ -180,7 +185,7 @@ function isHiddenElement(el: Element): boolean {
   let cur: Element | null = el;
   while (cur) {
     if (cur.getAttribute("display") === "none") return true;
-    const cs = getComputedStyle(cur);
+    const cs = computedStyleOf(cur);
     if (cs.display === "none" || parseFloat(cs.opacity) === 0) return true;
     if (cur === el && cs.visibility === "hidden") return true;
     if (cur.localName.toLowerCase() === "svg") break;
@@ -196,7 +201,7 @@ function isTransparentPaint(paint: string): boolean {
 function hasVisiblePaint(el: Element): boolean {
   const tag = el.tagName.toLowerCase();
   if (tag === "text" || tag === "tspan" || tag === "foreignobject" || tag === "image") return true;
-  const cs = getComputedStyle(el);
+  const cs = computedStyleOf(el);
   return !isTransparentPaint(cs.fill) || (!isTransparentPaint(cs.stroke) && parseFloat(cs.strokeWidth) > 0);
 }
 
@@ -204,7 +209,7 @@ function isTextOrArrowElement(el: Element): boolean {
   const tag = el.tagName.toLowerCase();
   if (tag === "text" || tag === "tspan" || tag === "foreignobject" || tag === "marker") return true;
   if (el.closest("g.label, g.nodeLabel, g.edgeLabel, g.cluster-label")) return true;
-  const cs = getComputedStyle(el);
+  const cs = computedStyleOf(el);
   return (
     el.hasAttribute("marker-end") ||
     el.hasAttribute("marker-start") ||
@@ -218,7 +223,7 @@ function hasDecorativeClipOrMask(el: Element, svg: SVGSVGElement): boolean {
   if (isTextOrArrowElement(el)) return false;
   let cur: Element | null = el;
   while (cur && cur !== svg) {
-    const cs = getComputedStyle(cur);
+    const cs = computedStyleOf(cur);
     const clipVal = cur.getAttribute("clip-path") || cs.clipPath;
     const maskVal = cur.getAttribute("mask") || cs.mask;
     if ((clipVal && clipVal !== "none") || (maskVal && maskVal !== "none")) return true;
@@ -228,7 +233,7 @@ function hasDecorativeClipOrMask(el: Element, svg: SVGSVGElement): boolean {
 }
 
 function isDecorativeShadow(el: Element): boolean {
-  const cs = getComputedStyle(el);
+  const cs = computedStyleOf(el);
   return parseFloat(cs.opacity) < 0.35 || (!!cs.filter && cs.filter !== "none") || el.getAttribute("data-decorative") === "true";
 }
 
@@ -482,7 +487,7 @@ function checkGeneralBoxAndForeignObjectText(
     if (isHiddenElement(fo) || !(fo.textContent || "").trim()) continue;
     for (const child of Array.from(fo.querySelectorAll("*"))) {
       const h = child as HTMLElement;
-      const cs = getComputedStyle(h);
+      const cs = computedStyleOf(h);
       const clips = cs.overflow !== "visible" || cs.overflowX !== "visible" || cs.overflowY !== "visible";
       if (!clips || h.clientWidth <= 0 || h.clientHeight <= 0) continue;
       const maxOver = Math.max(h.scrollWidth - h.clientWidth, h.scrollHeight - h.clientHeight);
@@ -703,26 +708,12 @@ export async function verifyDiagramSvg(
 
   sanitizeSvgDom(root);
 
-  const stage = document.createElement("div");
-  stage.id = `gstack-verify-stage-${++stageSeq}`;
-  stage.style.cssText = "position:fixed;left:-100000px;top:0;background:#fff;padding:0;margin:0;pointer-events:none;overflow:visible;";
-  const adopted = document.importNode(root, true) as unknown as SVGSVGElement;
   const desiredW = options.targetWidthPx && options.targetWidthPx > 0 ? options.targetWidthPx : vb.width;
   const stageW = Math.min(Math.max(Math.round(desiredW), 100), MAX_STAGE_SIDE_PX);
   const stageH = Math.max(Math.round(vb.height * (stageW / vb.width)), 40);
-  adopted.setAttribute("width", String(stageW));
-  adopted.setAttribute("height", String(stageH));
-  adopted.style.width = `${stageW}px`;
-  adopted.style.height = `${stageH}px`;
-  adopted.style.maxWidth = "none";
-  stage.appendChild(adopted);
-  document.body.appendChild(stage);
+  const { adopted, cleanup } = await mountIsolatedSvgStage(root, stageW, stageH, `gstack-verify-stage-${++stageSeq}`);
 
   try {
-    // Wait for layout + any SVG-embedded @font-face (e.g. Excalifont) AFTER mounting.
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    if (document.fonts && document.fonts.ready) await document.fonts.ready;
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const svgRect = toRectBox(adopted.getBoundingClientRect());
     const isExcalidraw =
       svgText.includes("svg-source:excalidraw") ||
@@ -780,6 +771,6 @@ export async function verifyDiagramSvg(
       },
     };
   } finally {
-    stage.remove();
+    cleanup();
   }
 }

@@ -121,7 +121,6 @@ export const VERIFY_EVAL_MAX_INLINE = 256_000;
 export const WINDOW_SVG_READ_EXPR = '(() => (typeof window.__svg === "string" ? window.__svg : ""))()';
 
 const SAFE_REASON_RE = /^[a-z0-9_.-]{1,48}$/i;
-const SVG_DATA_URI_RE = /^data:image\/svg\+xml([^,]*),(.*)$/is;
 
 /** Resolve the committed offline diagram-render bundle on disk. */
 export function resolveDiagramBundlePath(repoRoot?: string): string | null {
@@ -134,26 +133,6 @@ export function resolveDiagramBundlePath(repoRoot?: string): string | null {
     if (fs.existsSync(c)) return c;
   }
   return null;
-}
-
-/**
- * Decode an SVG string or `data:image/svg+xml` data URI (base64 or URL-encoded)
- * into raw UTF-8 SVG markup.
- */
-export function decodeSvgContent(raw: string): string {
-  const trimmed = raw.trim();
-  const m = SVG_DATA_URI_RE.exec(trimmed);
-  if (!m) return raw;
-  const meta = m[1].toLowerCase();
-  const body = m[2];
-  if (meta.includes(';base64')) {
-    return Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8');
-  }
-  try {
-    return decodeURIComponent(body);
-  } catch {
-    return body;
-  }
 }
 
 function cleanOptions(options: VerifyDiagramOptions): VerifyDiagramOptions {
@@ -432,14 +411,11 @@ export async function verifySvgTargets(
     };
   }
 
-  const decodedTargets: VerifyTargetInput[] = rawTargets.map((t) => ({
-    target: t.target,
-    svg: decodeSvgContent(t.svg),
-  }));
   const singleInline =
-    decodedTargets.length === 1 &&
-    Buffer.byteLength(decodedTargets[0].svg, 'utf8') <= INLINE_SVG_LIMIT_BYTES;
-  let stageDir: string | null = null;
+    rawTargets.length === 1 &&
+    Buffer.byteLength(rawTargets[0].svg, 'utf8') <= INLINE_SVG_LIMIT_BYTES;
+  const stageDir = fs.mkdtempSync(path.join(renderTmpDir(), 'verify-'));
+  const reportOutPath = path.join(stageDir, 'verify-report.json');
 
   try {
     let htmlFile = bundle;
@@ -447,13 +423,12 @@ export async function verifySvgTargets(
     let expr: string;
 
     if (singleInline) {
-      expr = buildStandaloneVerifyEvalExpression(decodedTargets[0].svg, decodedTargets[0].target, options);
+      expr = buildStandaloneVerifyEvalExpression(rawTargets[0].svg, rawTargets[0].target, options);
     } else {
-      stageDir = fs.mkdtempSync(path.join(renderTmpDir(), 'verify-'));
       htmlFile = path.join(stageDir, 'diagram-render.html');
       const targetsFile = path.join(stageDir, 'targets.json');
       linkOrCopy(bundle, htmlFile);
-      fs.writeFileSync(targetsFile, JSON.stringify(decodedTargets), 'utf8');
+      fs.writeFileSync(targetsFile, JSON.stringify(rawTargets), 'utf8');
       serveRoot = stageDir;
       expr = buildFetchTargetsVerifyEvalExpression('targets.json', options);
     }
@@ -463,7 +438,7 @@ export async function verifySvgTargets(
       serveRoot,
       waitFor: { selector: '#done', timeoutMs: Math.min(options.timeoutMs ?? 60_000, 30_000) },
       timeoutMs: options.timeoutMs ?? 60_000,
-      steps: [{ kind: 'eval', expression: expr, maxInline: VERIFY_EVAL_MAX_INLINE }],
+      steps: [{ kind: 'eval', expression: expr, out: reportOutPath }],
     };
 
     const res = await render(spec);
@@ -475,10 +450,11 @@ export async function verifySvgTargets(
         renderError: res.error,
       };
     }
-    const summary = parseVerifyPayload(res.evals[0], resEngine);
+    const rawPayload = fs.existsSync(reportOutPath) ? fs.readFileSync(reportOutPath, 'utf8') : res.evals[0];
+    const summary = parseVerifyPayload(rawPayload, resEngine);
     return { summary, engine: resEngine };
   } finally {
-    if (stageDir) fs.rmSync(stageDir, { recursive: true, force: true });
+    fs.rmSync(stageDir, { recursive: true, force: true });
   }
 }
 
