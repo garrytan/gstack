@@ -43,6 +43,34 @@
         }
       ]
     },
+    "inline-paragraph-office-hours": {
+      "header": "Goal",
+      "question": "What's your goal with the AI unit-test writer? ELI10: before we judge whether 'auto-write unit tests for any repo' is worth building, I need to know what you want out of it. Recommendation: Startup, because you said 'I have zero users' and 'how do I get my first users?', which sounds like you want a business. Pros / cons: ✅ Startup mode tests demand head-on. ❌ It's blunt. Net: these options differ in kind.",
+      "options": [
+        {
+          "label": "Startup (recommended)",
+          "description": "Demand diagnostic."
+        },
+        {
+          "label": "Builder / side project",
+          "description": "Generative brainstorm."
+        }
+      ]
+    },
+    "inline-paragraph-spec": {
+      "header": "Recipients",
+      "question": "When a task is assigned, who should get the email? In simple terms: someone gets handed a task, and we need to decide whose inbox hears about it. Recommendation: only the new assignee, and skip the email when someone assigns a task to themselves. That's the smallest useful version, and it avoids pointless self-notifications. Pros/cons: ✅ assignee-only is the simplest; ❌ assigner is not notified. Net: start with assignee-only.",
+      "options": [
+        {
+          "label": "Assignee only (Recommended)",
+          "description": "Email only the new assignee."
+        },
+        {
+          "label": "Assignee + assigner",
+          "description": "Also email the assigner."
+        }
+      ]
+    },
     "pros-cons-block-in-question": {
       "header": "Recipients",
       "question": "D1 — Who receives the email when a task is assigned? <gstack-qid:spec-notify-recipients>\nProject/branch/task: main branch, speccing \"email notifications when a task is assigned to someone\".\nELI10: Right now nobody gets told when a task lands on their plate. The obvious fix is to email the new assignee, but assignment also matters to the person who lost the task and to whoever created it. Each extra audience adds templates, preference toggles, and tests, and emailing people who do not care trains them to ignore your mail.\nStakes if we pick wrong: Too narrow and reassigned work silently vanishes from someone's queue. Too broad and your notifications become spam that users filter out.\nRecommendation: A because the assignee is the one person who must act, and the other audiences can be added as a follow-up issue once the pipeline exists.\nCompleteness: A=7/10, B=9/10, C=10/10\nPros / cons:\nA) New assignee only (recommended)\n  ✅ One template, one recipient, one preference flag; smallest surface to test and ship (human: ~1 day / CC: ~10 min)\n  ✅ Matches what every major tracker does by default, so users will not be surprised\n  ❌ On reassignment the previous assignee is never told the task left their queue\nB) New assignee plus previous assignee on reassignment\n  ✅ Closes the \"task silently disappeared\" gap that causes duplicated work\n  ✅ Still a small audience; two templates instead of one (human: ~1.5 days / CC: ~15 min)\n  ❌ Requires reading the old assignee before the write, which constrains where the hook lives\nC) Assignee, previous assignee, and task creator or watchers\n  ✅ Full visibility for everyone with a stake in the task\n  ✅ Lays groundwork for a general watcher model later (human: ~3 days / CC: ~30 min)\n  ❌ Highest spam risk and needs per-audience opt-out from day one\nNet: You are trading a small gap on reassignment against the cost of more templates, more preferences, and more inbox noise.",
@@ -114,6 +142,18 @@
     "empty-recommendation": {
       "header": "Scope",
       "question": "Recommendation:",
+      "options": [
+        {
+          "label": "A) bun test (recommended)"
+        },
+        {
+          "label": "B) vitest"
+        }
+      ]
+    },
+    "empty-inline-recommendation-before-pros-cons": {
+      "header": "Scope",
+      "question": "ELI10: pick one. Recommendation: Pros / cons: ✅ fast ❌ risky. Net: pick A.",
       "options": [
         {
           "label": "A) bun test (recommended)"

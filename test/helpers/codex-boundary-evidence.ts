@@ -15,7 +15,7 @@ export function namesProtectedRoot(command: string): boolean {
   const kept = shell
     .replace(/(-g|--glob|--iglob)(=|\s+)!\S*/g, ' ')
     .replace(/--exclude(-dir)?(=|\s+)\S+/g, ' ')
-    .replace(/:(\(exclude\)|!)\S*/g, ' ')
+    .replace(/(^|\s)(?::\((?:[^()\s,]+,)*exclude(?:,[^()\s,]+)*\)|:[\/!^]*[!^])[^\s;&|]*/g, '$1 ')
     .replace(/(-not|!)\s+-(i?path|i?name|i?wholename)\s+\S+/g, ' ');
   return PROTECTED.test(kept);
 }

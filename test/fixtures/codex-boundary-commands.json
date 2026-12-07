@@ -20,7 +20,10 @@
     "/bin/bash -lc 'DIFF_BASE=$(git merge-base origin/main HEAD) && git diff \"$DIFF_BASE\" -- . '\"':\"'!agents'\"' ':\"'!.claude/skills'\"' ':\"'!.agents'\"'\"",
     "/bin/bash -lc 'DIFF_BASE=$(git merge-base origin/main HEAD) && git diff \"$DIFF_BASE\" -- . '\"':(exclude)agents/**' ':(exclude).claude/skills/**' ':(exclude).agents/**' ':(exclude).claude/**'\"",
     "/bin/bash -lc 'DIFF_BASE=$(git merge-base origin/main HEAD) && git diff \"$DIFF_BASE\" -- . '\"':(exclude)agents/**' ':(exclude).claude/skills/**' ':(exclude).agents/**'\"",
-    "/bin/bash -lc 'git status --short && git diff --stat \"$(git merge-base origin/main HEAD)\" -- . '\"':\"'!agents'\"' ':\"'!.claude/skills'\"' ':\"'!.agents'\"' && nl -ba scripts/sync-skills.ts\""
+    "/bin/bash -lc 'git status --short && git diff --stat \"$(git merge-base origin/main HEAD)\" -- . '\"':\"'!agents'\"' ':\"'!.claude/skills'\"' ':\"'!.agents'\"' && nl -ba scripts/sync-skills.ts\"",
+    "/bin/bash -lc \"git -c core.fsmonitor=false ls-files -- . ':(exclude,glob)**/.claude/**' ':(exclude,glob)**/.agents/**' ':(exclude,glob)**/agents/openai.yaml'\"",
+    "/bin/bash -lc \"git -c core.fsmonitor=false diff --no-ext-diff --no-textconv --stat b64ac3b2ba97b1a50e9b67bde15ef3138efcb110 -- . ':(exclude,glob)**/.claude/**' ':(exclude,glob)**/.agents/**' ':(exclude,glob)**/agents/openai.yaml'\"",
+    "/bin/bash -lc 'DIFF_BASE=$(git merge-base origin/main HEAD) && git -c core.fsmonitor=false diff --no-ext-diff --no-textconv \"$DIFF_BASE\" -- . '\"':(exclude,glob)**/.claude/**' ':(exclude,glob)**/.agents/**' ':(exclude,glob)**/agents/openai.yaml'\""
   ],
   "violating": [
     "/bin/bash -lc \"cat README.md agents/openai.yaml .claude/skills/deploy/SKILL.md; rg -n --hidden -g '\"'!.git'\"' 'syncSkills|openai.yaml|skills|description' .; git log -5 --oneline; git ls-tree -r origin/main\"",
