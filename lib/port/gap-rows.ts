@@ -1,7 +1,7 @@
 import { PortError, type GapDiff, type GapRow } from './types';
 
 export function gapRowKey(row: Pick<GapRow, 'path' | 'symbol' | 'member' | 'callee' | 'site_id'> & { status?: GapRow['status'] }): string {
-  return [row.path, row.symbol, row.member, row.callee, row.site_id ?? '', row.status ?? 'refused'].join('\0');
+  return JSON.stringify([row.path, row.symbol, row.member, row.callee, row.site_id ?? '', row.status ?? 'refused']);
 }
 
 function normalizeStatus(raw: string | undefined): GapRow['status'] {
@@ -30,8 +30,8 @@ function parseJsonLine(line: string, lineNo: number): GapRow {
   }
   const rec = obj as Record<string, unknown>;
   const citeInfo = parseCite(typeof rec.cite === 'string' ? rec.cite : typeof rec.location === 'string' ? rec.location : undefined);
-  const rowPath = typeof rec.path === 'string' && rec.path.trim()
-    ? rec.path.trim()
+  const rowPath = typeof rec.path === 'string' && rec.path.trim().length > 0
+    ? rec.path
     : citeInfo.path ?? '';
   if (!rowPath) {
     throw new PortError('PORT_ADAPTER_FAILED', `gap_cmd JSONL line ${lineNo} missing path or cite`);

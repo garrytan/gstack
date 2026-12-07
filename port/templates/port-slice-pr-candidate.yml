@@ -1,0 +1,80 @@
+# Copy to .github/workflows/port-slice-pr-candidate.yml
+# Candidate half of the /port slice gate. It runs on pull_request and merge_group:
+# unprivileged, read-only, no secrets. It executes the slice's required parity tests in a
+# clean detached worktree at the exact submitted commit. gstack-port refuses these commands
+# on privileged events.
+# The trusted half lives in port-slice-pr.yml; require both check names.
+name: Port Slice Parity Gate
+
+on:
+  pull_request:
+    # Replace 'main' with your .gstack/port.json base_branch.
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: port-slice-parity-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  port-slice-parity:
+    name: Port slice parity tests (unprivileged candidate run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout candidate commit (full history, no credentials persisted)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch base commit
+        env:
+          GH_FETCH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FETCH_TOKEN" | base64 | tr -d '\n')"
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "${QUEUE_BASE}"
+          else
+            GIT_AUTH_HEADER="$auth_header" git --config-env="http.https://github.com/.extraheader=GIT_AUTH_HEADER" fetch --no-tags origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install gstack CLI
+        run: |
+          git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
+          bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
+
+      - name: Execute required slice parity tests
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            set -- --base "${QUEUE_BASE}" --override-base --head "${QUEUE_HEAD}"
+          else
+            set -- --base "origin/${PR_BASE_REF}" --head "${PR_HEAD_SHA}"
+          fi
+          "$RUNNER_TEMP/gstack/bin/gstack-port" check-slice \
+            --ci \
+            "$@" \
+            --run-parity \
+            --allow-repo-commands \
+            --public-safe

@@ -3944,6 +3944,13 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 **Fix.** Break the dependency cycle at the suggested cycle_break edge with a thin interface slice first, then rerun plan.
 
+<a id="port-slice-verify-failed"></a>
+### `PORT_SLICE_VERIFY_FAILED` (exit 1)
+
+**Meaning.** Plan --verify could not find an order in which every slice passes verify_cmd and smoke_cmd under the source-line cap. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Read the listed items and diagnostics, then split the named file further or add a plan_hints entry (co_land or land_after) and rerun plan --verify; the cap is never raised.
+
 <a id="port-status-warn"></a>
 ### `PORT_STATUS_WARN` (exit 1)
 
@@ -4026,7 +4033,7 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 **Meaning.** This gstack-port subcommand is not shipped in this release yet. (Side effects: `none`, recovery: `rerun_upgrade`, max retries: 0.)
 
-**Fix.** Use the available PR 1 commands (init-config, schema, plan, check-slice, status, sync, audit) or run /gstack-upgrade once available.
+**Fix.** Run gstack-port --help for the commands this release ships, or run /gstack-upgrade.
 
 <a id="port-config-invalid"></a>
 ### `PORT_CONFIG_INVALID` (exit 2)

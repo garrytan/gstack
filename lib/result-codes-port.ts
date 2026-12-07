@@ -68,6 +68,15 @@ export const PORT_RESULT_CODES = {
     summary: 'a strongly connected dependency cycle exceeds cap_source_lines and cannot be packed into one slice',
     fix: 'break the dependency cycle at the suggested cycle_break edge with a thin interface slice first, then rerun plan',
   },
+  PORT_SLICE_VERIFY_FAILED: {
+    anchor: 'port-slice-verify-failed',
+    exit_code: 1,
+    side_effects: 'none',
+    recovery: 'fix_code',
+    max_retries: 0,
+    summary: 'plan --verify could not find an order in which every slice passes verify_cmd and smoke_cmd under the source-line cap',
+    fix: 'read the listed items and diagnostics, then split the named file further or add a plan_hints entry (co_land or land_after) and rerun plan --verify; the cap is never raised',
+  },
   PORT_STATUS_WARN: {
     anchor: 'port-status-warn',
     exit_code: 1,
@@ -176,7 +185,7 @@ export const PORT_RESULT_CODES = {
     recovery: 'rerun_upgrade',
     max_retries: 0,
     summary: 'this gstack-port subcommand is not shipped in this release yet',
-    fix: 'use the available PR 1 commands (init-config, schema, plan, check-slice, status, sync, audit) or run /gstack-upgrade once available',
+    fix: 'run gstack-port --help for the commands this release ships, or run /gstack-upgrade',
   },
   PORT_CONFIG_INVALID: {
     anchor: 'port-config-invalid',

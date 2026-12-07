@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSync } from '../fs-atomic';
@@ -26,8 +27,10 @@ import {
 } from './plan-scc';
 import { attachTestsToPlannedSlices, type FloatingTestMeta } from './test-attach';
 import { enforceTestImportOrder } from './test-order';
+import { computeMissingParitySlices, validateResumeSlicesInventory } from './verify-items';
 import {
   PortError,
+  type CommandSpec,
   type GitDiffEntry,
   type LineCountMode,
   type LoadedPortConfig,
@@ -41,7 +44,7 @@ import {
   type TreeEntry,
 } from './types';
 
-const DEFAULT_LOCKFILE_GLOBS = [
+export const DEFAULT_LOCKFILE_GLOBS = [
   '**/Cargo.lock', '**/bun.lock', '**/bun.lockb', '**/package-lock.json', '**/pnpm-lock.yaml',
   '**/yarn.lock', '**/poetry.lock', '**/uv.lock', '**/go.sum',
   'Cargo.lock', 'bun.lock', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',
@@ -447,7 +450,7 @@ function collectSliceUnits(
 function toFloatingMeta(floatingTests: ReadonlyMap<string, ClassifiedFile>): Map<string, FloatingTestMeta> {
   const out = new Map<string, FloatingTestMeta>();
   for (const [p, cls] of floatingTests) {
-    out.set(p, { path: cls.entry.path, oldPath: cls.entry.oldPath, oldOid: cls.entry.oldOid, status: cls.entry.status, lines: cls.lines });
+    out.set(p, { path: cls.entry.path, oldPath: cls.entry.oldPath, oldOid: cls.entry.oldOid, status: cls.entry.status, lines: cls.excluded ? cls.lines : 0 });
   }
   return out;
 }
@@ -466,9 +469,10 @@ export function computeStaticPlannedSlices(opts: {
   trunkSha: string;
   diffEntries: readonly GitDiffEntry[];
   trunkTree: ReadonlyMap<string, TreeEntry>;
+  capOverride?: number;
 }): StaticPlanOutcome {
   const { repoRoot, loaded, mergeBase, trunkSha, diffEntries, trunkTree } = opts;
-  const cap = loaded.limits.cap_source_lines;
+  const cap = opts.capOverride ?? loaded.limits.cap_source_lines;
   const lineMode = loaded.limits.line_count_mode;
   const ciParityGlobs = loaded.config.ci_parity?.globs ?? [];
   const allCiParityFiles = ciParityGlobs.length > 0
@@ -541,6 +545,82 @@ export interface RunPlanOpts {
   maxOutputBytesOverride?: number;
   writePath?: string;
   publicSafe?: boolean;
+  resumePlanPath?: string;
+  postProcess?: (
+    plan: PlanResult,
+    ctx: { repoRoot: string; loaded: LoadedPortConfig; mergeBase: string; trunkSha: string; diffEntries: readonly GitDiffEntry[]; cutMode: SliceSpec['cut_mode']; trunkTree: ReadonlyMap<string, TreeEntry> },
+    writeCheckpoint: (plan: PlanResult) => void,
+  ) => Promise<PlanResult>;
+}
+
+function writePlanFile(writePath: string, result: PlanResult, opts: { publicSafe?: boolean; repoRoot: string }): string {
+  const resolved = path.resolve(writePath);
+  const parent = path.dirname(resolved);
+  if (!fs.existsSync(parent)) {
+    assertNoUserSymlinks(parent);
+    fs.mkdirSync(parent, { recursive: true });
+  }
+  const safeTarget = assertNoUserSymlinks(resolved);
+  atomicWriteSync(safeTarget, serializePlanForDisk(result, opts), { mode: 0o600 });
+  return safeTarget;
+}
+
+function canonicalCommandSpec(spec: CommandSpec | undefined): Record<string, unknown> | null {
+  if (!spec) return null;
+  const env = spec.env
+    ? Object.fromEntries(Object.entries(spec.env).sort(([a], [b]) => a.localeCompare(b)))
+    : null;
+  return { argv: spec.argv, cwd: spec.cwd ?? null, env, bun_config: spec.bun_config ?? null };
+}
+
+export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineCountMode): string {
+  const cmds = loaded.config.commands;
+  const envPassthrough = [...(cmds?.env_passthrough ?? [])].sort();
+  const envPassthroughHashes = Object.fromEntries(
+    envPassthrough.map((name) => [name, process.env[name] === undefined ? null : crypto.createHash('sha256').update(process.env[name]!).digest('hex')]),
+  );
+  const payload = {
+    trust: loaded.trust,
+    line_count_mode: lineMode,
+    verify_scope: cmds?.verify_scope ?? 'all',
+    env_passthrough: envPassthrough,
+    env_passthrough_hashes: envPassthroughHashes,
+    setup_cmd: canonicalCommandSpec(cmds?.setup_cmd),
+    verify_cmd: canonicalCommandSpec(cmds?.verify_cmd),
+    smoke_cmd: canonicalCommandSpec(cmds?.smoke_cmd),
+    paths: {
+      port_paths: loaded.config.paths.port_paths,
+      port_named_globs: loaded.config.paths.port_named_globs ?? [],
+      shared_paths: loaded.config.paths.shared_paths ?? [],
+      test_globs: loaded.config.paths.test_globs ?? [],
+      fixture_globs: loaded.config.paths.fixture_globs ?? [],
+      lockfile_globs: loaded.config.paths.lockfile_globs ?? [],
+      strict_globs: loaded.config.paths.strict_globs ?? [],
+      binary_source_allow_globs: loaded.config.paths.binary_source_allow_globs ?? [],
+    },
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function loadResumeSlices(
+  resumePath: string,
+  expect: { mergeBase: string; trunkSha: string; cap: number; lineMode: LineCountMode; verifyConfigSha: string; expectedSlices: readonly SliceSpec[]; trunkTree: ReadonlyMap<string, TreeEntry> },
+): SliceSpec[] {
+  let parsed: PlanResult;
+  try {
+    parsed = JSON.parse(fs.readFileSync(path.resolve(resumePath), 'utf8')) as PlanResult;
+  } catch (err) {
+    throw new PortError('PORT_USAGE', '--verify-resume could not read ' + resumePath + ': ' + (err as Error).message);
+  }
+  if (!parsed || !Array.isArray(parsed.slices) || parsed.merge_base !== expect.mergeBase || parsed.trunk_sha !== expect.trunkSha || parsed.cap_source_lines !== expect.cap || parsed.line_count_mode !== expect.lineMode) {
+    throw new PortError('PORT_USAGE', '--verify-resume plan was made for a different merge base, trunk commit, cap, or line-count mode; run plan --verify without it');
+  }
+  const claimsVerified = parsed.slices.some((s) => s.verification === 'verified' || Boolean(s.verified_tree));
+  if ((claimsVerified || parsed.verify !== undefined) && parsed.verify?.config_sha !== expect.verifyConfigSha) {
+    throw new PortError('PORT_USAGE', '--verify-resume plan was made with a different verification config (verify_cmd, smoke_cmd, setup_cmd, or scope); run plan --verify without it');
+  }
+  validateResumeSlicesInventory(parsed.slices, expect.expectedSlices, expect.trunkTree);
+  return parsed.slices;
 }
 
 export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
@@ -560,7 +640,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   const lineMode = opts.lineCountModeOverride ?? loaded.limits.line_count_mode;
   const maxOutputBytes = resolveMaxOutputBytes(opts.maxOutputBytesOverride, loaded.config.commands?.max_output_bytes);
 
-  const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
+  const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha, { minimal: true });
   const trunkTree = listTreeEntries(repoRoot, trunkSha);
   const ciParityGlobs = loaded.config.ci_parity?.globs ?? [];
   const allCiParityFiles = ciParityGlobs.length > 0
@@ -614,19 +694,13 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   });
   enforceTestImportOrder({ repoRoot, slices, floatingTests: floatingMeta, diffEntries, trunkTree, removedNamesByFile: depRes.name?.removedNamesByFile, buildCut });
 
-  const requireParity = Boolean(loaded.config.ci_parity) && loaded.config.ci_parity?.require_per_slice !== false;
-  const sliceTouchesSource = (s: SliceSpec) =>
-    s.source_lines > 0 ||
-    s.members.some((m) => !m.startsWith('tests:')) &&
-      [...s.files, ...s.deleted_files].some((f) => isCountedSourcePath(f, loaded.config.paths));
-  const missingParitySlices = requireParity
-    ? slices.filter((s) => sliceTouchesSource(s) && s.parity_files.length === 0).map((s) => s.id)
-    : [];
+  let missingParitySlices = computeMissingParitySlices(slices, loaded, isCountedSourcePath);
 
-  for (const s of slices) s.verification = 'unverified';
-  const result: PlanResult = {
+  for (const s of slices) Object.assign(s, { verification: 'unverified', ready_to_cut: false });
+  let result: PlanResult = {
     plan_status: 'draft',
     merge_base: mergeBase,
+    trunk_sha: trunkSha,
     base_is_ancestor_of_trunk: baseIsAnc,
     line_count_mode: lineMode,
     cap_source_lines: cap,
@@ -642,18 +716,6 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     ...(depRes.warnings.length > 0 ? { warnings: depRes.warnings } : {}),
   };
 
-  if (opts.writePath) {
-    const resolved = path.resolve(opts.writePath);
-    const parent = path.dirname(resolved);
-    if (!fs.existsSync(parent)) {
-      assertNoUserSymlinks(parent);
-      fs.mkdirSync(parent, { recursive: true });
-    }
-    const safeTarget = assertNoUserSymlinks(resolved);
-    atomicWriteSync(safeTarget, serializePlanForDisk(result, { publicSafe: opts.publicSafe, repoRoot }), { mode: 0o600 });
-    result.written_path = safeTarget;
-  }
-
   if (uncountableSources.length > 0) throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', 'uncountable binary source file(s): ' + uncountableSources.join(', '), { gateResult: result });
   if (mixedStrictSccs.length > 0) {
     const desc = mixedStrictSccs.map((s) => '[' + s.members.join(', ') + '] (break ' + s.cycle_break.from + ' -> ' + s.cycle_break.to + ')').join('; ');
@@ -661,6 +723,36 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   }
   if (oversizedSccs.length > 0) throw new PortError('PORT_SLICE_SCC_OVERSIZED', oversizedSccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines', { gateResult: result });
   if (oversizedUnits.length > 0) throw new PortError('PORT_SLICE_OVERSIZED', oversizedUnits.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap, { gateResult: result });
+
+  const hasOverCapPlan = (p: PlanResult): boolean =>
+    p.oversized_sccs.length > 0 || p.oversized_units.length > 0 || p.slices.some((s) => s.source_lines > p.cap_source_lines);
+  const checkpoint = (p: PlanResult): void => {
+    if (opts.writePath && !hasOverCapPlan(p)) {
+      p.written_path = writePlanFile(opts.writePath, p, { publicSafe: opts.publicSafe, repoRoot });
+    }
+  };
+  if (opts.resumePlanPath) {
+    result.slices = loadResumeSlices(opts.resumePlanPath, {
+      mergeBase,
+      trunkSha,
+      cap,
+      lineMode,
+      verifyConfigSha: computeVerifyConfigSha(loaded, lineMode),
+      expectedSlices: result.slices,
+      trunkTree,
+    });
+  }
+  if (opts.postProcess) {
+    try {
+      result = await opts.postProcess(result, { repoRoot, loaded, mergeBase, trunkSha, diffEntries, cutMode, trunkTree }, checkpoint);
+    } catch (err) {
+      if (err instanceof PortError && err.gateResult && opts.writePath) checkpoint(err.gateResult as PlanResult);
+      throw err;
+    }
+    missingParitySlices = computeMissingParitySlices(result.slices, loaded, isCountedSourcePath);
+    result.missing_parity_slices = missingParitySlices;
+  }
   if (missingParitySlices.length > 0) throw new PortError('PORT_SLICE_MISSING_PARITY', 'slice(s) missing CI-run parity files: ' + missingParitySlices.join(', '), { gateResult: result });
+  checkpoint(result);
   return result;
 }

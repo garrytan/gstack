@@ -81,7 +81,7 @@ export function packSccsIntoSlices(
     }
     const present = [...new Set(curFiles)].sort();
     const deleted = [...new Set(curDeleted)].sort();
-    const parts = curFileParts.length > 0 ? [...curFileParts] : undefined;
+    const parts = curFileParts.length > 0 ? [...curFileParts].sort((a, b) => a.path.localeCompare(b.path) || a.part_index - b.part_index) : undefined;
     slices.push({
       index: idx, id, members: [...curMembers], files: present, ...(parts ? { file_parts: parts } : {}), deleted_files: deleted,
       source_lines: curLines, excluded_lines: curExcluded, strict: curStrict,

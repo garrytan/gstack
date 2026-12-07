@@ -37,7 +37,7 @@
       "glm-5.3-flash*",
       "gpt-6-luna*",
       "qwen3.8-flash*",
-      "minimax-m3*"
+      "minimax-m4*"
     ]
   },
   "pinned": [

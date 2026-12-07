@@ -44,7 +44,37 @@ function parseNamedBindings(clause: string): TsImportedBinding[] {
   return bindings;
 }
 
+export const MAX_REGEX_LINE_CHARS = 8192;
+
+export function boundSourceLines(source: string, maxLineChars = MAX_REGEX_LINE_CHARS): string {
+  if (source.length <= maxLineChars) return source;
+  let hasLong = false;
+  let start = 0;
+  while (start < source.length) {
+    const nl = source.indexOf('\n', start);
+    const end = nl < 0 ? source.length : nl;
+    if (end - start > maxLineChars) {
+      hasLong = true;
+      break;
+    }
+    if (nl < 0) break;
+    start = nl + 1;
+  }
+  if (!hasLong) return source;
+  const kept: string[] = [];
+  start = 0;
+  while (start <= source.length) {
+    const nl = source.indexOf('\n', start);
+    const end = nl < 0 ? source.length : nl;
+    kept.push(end - start > maxLineChars ? '' : source.slice(start, end));
+    if (nl < 0) break;
+    start = nl + 1;
+  }
+  return kept.join('\n');
+}
+
 export function extractTsNamedImports(cleanSource: string): TsNamedImport[] {
+  const src = boundSourceLines(cleanSource);
   const out: TsNamedImport[] = [];
   const importRe = /(?:^|[;}\n])\s*import\s+(?:type\s+)?([^;=()]+?)\s+from\s+['"]([^'"]+)['"]/gm;
   const exportRe =
@@ -76,11 +106,11 @@ export function extractTsNamedImports(cleanSource: string): TsNamedImport[] {
       out.push(rec);
     }
   };
-  collect(cleanSource.matchAll(importRe), false);
-  collect(cleanSource.matchAll(exportRe), true);
+  collect(src.matchAll(importRe), false);
+  collect(src.matchAll(exportRe), true);
 
   const reqDestrRe = /(?:const|let|var)\s+\{([^}]+)\}\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)/gm;
-  for (const m of cleanSource.matchAll(reqDestrRe)) {
+  for (const m of src.matchAll(reqDestrRe)) {
     const bindings: TsImportedBinding[] = [];
     for (const part of m[1]!.split(',')) {
       const segs = part.split(':');
@@ -93,7 +123,7 @@ export function extractTsNamedImports(cleanSource: string): TsNamedImport[] {
     out.push({ specifier: m[2]!, bindings, isDefault: false, isNamespace: false, isReExport: false });
   }
   const inlineRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)(?:\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*))?/g;
-  for (const m of cleanSource.matchAll(inlineRe)) {
+  for (const m of src.matchAll(inlineRe)) {
     const member = m[2] && m[2] !== 'then' && m[2] !== 'catch' ? m[2] : undefined;
     out.push({
       specifier: m[1]!,
@@ -108,27 +138,30 @@ export function extractTsNamedImports(cleanSource: string): TsNamedImport[] {
 }
 
 type ReceiverInfo = { typeNames: Set<string>; receivers: Set<string>; returningFns: Set<string> };
-const sourceScanCache: { source: string | null; tokens: Set<string>; receivers: Map<string, ReceiverInfo> } = {
+const sourceScanCache: { source: string | null; bounded: string; tokens: Set<string>; receivers: Map<string, ReceiverInfo> } = {
   source: null,
+  bounded: '',
   tokens: new Set(),
   receivers: new Map(),
 };
 
 function scanCacheFor(cleanSource: string): typeof sourceScanCache {
   if (sourceScanCache.source !== cleanSource) {
+    const bounded = boundSourceLines(cleanSource);
     sourceScanCache.source = cleanSource;
-    sourceScanCache.tokens = new Set(cleanSource.match(/[A-Za-z_$][A-Za-z0-9_$]*/g) ?? []);
+    sourceScanCache.bounded = bounded;
+    sourceScanCache.tokens = new Set(bounded.match(/[A-Za-z_$][A-Za-z0-9_$]*/g) ?? []);
     sourceScanCache.receivers = new Map();
   }
   return sourceScanCache;
 }
 
 export function collectReceiversForSymbol(cleanSource: string, localName: string): ReceiverInfo {
-  const cache = scanCacheFor(cleanSource).receivers;
-  let hit = cache.get(localName);
+  const entry = scanCacheFor(cleanSource);
+  let hit = entry.receivers.get(localName);
   if (!hit) {
-    hit = scanReceiversForSymbol(cleanSource, localName);
-    cache.set(localName, hit);
+    hit = scanReceiversForSymbol(entry.bounded, localName);
+    entry.receivers.set(localName, hit);
   }
   return hit;
 }
@@ -230,7 +263,9 @@ export function importerReferencesAnyMember(
   unionHardMembers: ReadonlySet<string>,
 ): boolean {
   if (allHardMembers.size === 0) return false;
-  const tokens = scanCacheFor(cleanSource).tokens;
+  const cacheEntry = scanCacheFor(cleanSource);
+  const tokens = cacheEntry.tokens;
+  cleanSource = cacheEntry.bounded;
   const hardMembers = new Set<string>();
   for (const m of allHardMembers) if (m === 'constructor' || tokens.has(m)) hardMembers.add(m);
   if (hardMembers.size === 0) {
@@ -355,6 +390,7 @@ export function importerCallsOptionalMemberPastArity(
 ): boolean {
   if (!optionalParamMembers || optionalParamMembers.size === 0) return false;
   const { typeNames, receivers, returningFns } = collectReceiversForSymbol(cleanSource, localName);
+  cleanSource = scanCacheFor(cleanSource).bounded;
   const recvAlt = [...receivers].map(escapeRegExp).join('|');
   const typeAlt = [...typeNames].map(escapeRegExp).join('|');
   const fnAlt = returningFns.size > 0 ? [...returningFns].map(escapeRegExp).join('|') : '';
@@ -402,7 +438,7 @@ export function classifyTsSymbolImportEdge(
   }
   if (info.kind === 'function') {
     if (info.signatureBroken) return 'hard';
-    if (info.oldMaxArity !== undefined && callExceedsArity(cleanSource, localName, info.oldMaxArity)) return 'hard';
+    if (info.oldMaxArity !== undefined && callExceedsArity(scanCacheFor(cleanSource).bounded, localName, info.oldMaxArity)) return 'hard';
     return 'soft';
   }
   return 'soft';
@@ -419,6 +455,7 @@ export function classifyTsNamespaceImportEdge(
   if (!imp.namespaceAlias || !TS_IDENT_RE.test(imp.namespaceAlias)) {
     return 'soft';
   }
+  cleanSource = scanCacheFor(cleanSource).bounded;
   const ns = imp.namespaceAlias;
   const escNs = escapeRegExp(ns);
   const accesses: Array<{ prop: string; localRef: string }> = [];
@@ -461,6 +498,7 @@ export function classifyRustUseEdge(
 ): 'hard' | 'soft' | null {
   if (resolved.isModDecl || isNewFile) return 'hard';
   if (!changedSyms || changedSyms.size === 0) return null;
+  cleanSource = boundSourceLines(cleanSource);
   const checkSym = (symName: string, info: ChangedSymbolInfo): 'hard' | 'soft' => {
     if (info.change === 'added') return 'hard';
     if (info.kind === 'struct' || info.kind === 'trait' || info.kind === 'enum') {

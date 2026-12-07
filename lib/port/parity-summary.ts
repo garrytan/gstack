@@ -1,3 +1,5 @@
+import * as path from 'node:path';
+
 export interface ParityTestSummary {
   filesExecuted: string[];
   executedCases: number;
@@ -15,8 +17,27 @@ export function parityCmdSelectsFiles(spec: { argv: readonly string[] }): boolea
   return spec.argv.some((a) => a.includes('{file}') || a.includes('{files}'));
 }
 
+export function relativizeBatchForCmdCwd(
+  batch: readonly string[],
+  cwd: string | undefined,
+): { cmdBatch: string[]; toRepoPath: (executedPath: string) => string } {
+  const cmdCwd = cwd?.replace(/\\/g, '/').replace(/\/+$/, '');
+  const cmdBatch = cmdCwd ? batch.map((f) => path.posix.relative(cmdCwd, f)) : [...batch];
+  const repoPathOf = new Map<string, string>();
+  for (let i = 0; i < cmdBatch.length; i += 1) {
+    const c = cmdBatch[i]!;
+    const orig = batch[i]!;
+    repoPathOf.set(c, orig);
+    repoPathOf.set(normHeader(c), orig);
+  }
+  return {
+    cmdBatch,
+    toRepoPath: (f: string) => repoPathOf.get(f) ?? repoPathOf.get(normHeader(f)) ?? f,
+  };
+}
+
 const RUNNER_SIGNAL_RE =
-  /(?:^test result:\s+\S+\.\s+\d+\s+passed;|^---\s+(?:PASS|SKIP|FAIL):\s+\S+|^(?:PASS|FAIL)\s+\S+\.[a-z0-9]+|^(?:ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\[build failed\])|^\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|^Tests:?\s+\d+\s+(?:passed|failed|skipped|todo)|^=+\s+.*\d+\s+(?:passed|failed|skipped|error)|^\((?:pass|fail|skip|todo)\)\s|\bran\s+\d+\s+tests?\b)/im;
+  /(?:^test result:\s+\S+\.\s+\d+\s+passed;|^[ \t]*---\s+(?:PASS|SKIP|FAIL):\s+\S+|^(?:PASS|FAIL)\s+\S+\.[a-z0-9]+|^(?:ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\[build failed\])|^\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|^Tests:?\s+\d+\s+(?:passed|failed|skipped|todo)|^=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)|^\((?:pass|fail|skip|todo)\)\s|\bran\s+\d+\s+tests?\b)/im;
 
 const ZERO_TEST_RE =
   /\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\btests:\s+0\s+total\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b|\[no\s+test\s+files\]/i;
@@ -240,13 +261,13 @@ function parseRunnerSummaryLines(text: string, resolvedFiles: string[]): ParityT
     .filter(
       (l) =>
         !/^(?:\((?:pass|fail|skip|todo)\)|[✓✗×✔✘]|ok\s+\d+|not\s+ok\s+\d+)/i.test(l) &&
-        (/^(?:\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|tests?:\s+|tests\s+(?:\d+\s+(?:passed|failed|skipped|todo)\s*\|?\s*)+\(\d+\)|=+\s+.*\d+\s+(?:passed|failed|skipped|error))/i.test(l)),
+        (/^(?:\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|tests?:\s+|tests\s+(?:\d+\s+(?:passed|failed|skipped|todo)\s*\|?\s*)+\(\d+\)|=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b)/i.test(l)),
     );
   if (summaryLines.length === 0) return null;
   const scope = summaryLines.join('\n');
   const passMatches = [...scope.matchAll(/\b(\d+)\s+pass(?:ed|ing)?\b/gi)];
-  const skipMatches = [...scope.matchAll(/\b(\d+)\s+(?:skip(?:ped|ping)?|ignored|pending|todo)\b/gi)];
-  const failMatches = [...scope.matchAll(/\b(\d+)\s+fail(?:ed|ing)?\b/gi)];
+  const skipMatches = [...scope.matchAll(/\b(\d+)\s+(?:skip(?:ped|ping)?|ignored|pending|todo|xfailed|deselected)\b/gi)];
+  const failMatches = [...scope.matchAll(/\b(\d+)\s+(?:fail(?:ed|ing)?|xpassed|errors?)\b/gi)];
   if (passMatches.length === 0 && skipMatches.length === 0 && failMatches.length === 0) return null;
   const passed = passMatches.reduce((acc, m) => acc + Number.parseInt(m[1]!, 10), 0);
   const skipped = skipMatches.reduce((acc, m) => acc + Number.parseInt(m[1]!, 10), 0);
@@ -346,9 +367,9 @@ export function parseParityTestSummary(
     fileHeaders.length > 0 ? fileHeaders : allowSingleFileFallback && requestedFiles.length <= 1 ? [...requestedFiles] : [];
 
   // 2. Go verbose case-level events (checked before generic text to avoid log-line interference).
-  const goVerbosePass = [...text.matchAll(/^---\s+PASS:\s+\S+/gm)].length;
-  const goVerboseSkip = [...text.matchAll(/^---\s+SKIP:\s+\S+/gm)].length;
-  const goVerboseFail = [...text.matchAll(/^---\s+FAIL:\s+\S+/gm)].length;
+  const goVerbosePass = [...text.matchAll(/^[ \t]*---\s+PASS:\s+\S+/gm)].length;
+  const goVerboseSkip = [...text.matchAll(/^[ \t]*---\s+SKIP:\s+\S+/gm)].length;
+  const goVerboseFail = [...text.matchAll(/^[ \t]*---\s+FAIL:\s+\S+/gm)].length;
   if (goVerbosePass + goVerboseSkip + goVerboseFail > 0) {
     return {
       filesExecuted: resolvedFiles,
@@ -360,14 +381,14 @@ export function parseParityTestSummary(
     };
   }
 
-  // 3. Explicit runner summary lines (Bun, Vitest, Jest, Pytest, Mocha).
-  const counted = parseRunnerSummaryLines(text, resolvedFiles);
-  if (counted) return counted;
-
-  // 4. Explicit zero-test markers fail closed.
+  // 3. Explicit zero-test markers fail closed before trusting generic summary lines.
   if (ZERO_TEST_RE.test(text)) {
     return { filesExecuted: [], executedCases: 0, passedCases: 0, skippedCases: 0, failedCases: 0, structured: false };
   }
+
+  // 4. Explicit runner summary lines (Bun, Vitest, Jest, Pytest, Mocha).
+  const counted = parseRunnerSummaryLines(text, resolvedFiles);
+  if (counted) return counted;
 
   // 5. Nonverbose Go FAIL (nonverbose Go ok lacks case-level pass/skip evidence so fails closed).
   const goPkgFail = [...text.matchAll(/^FAIL[\t ]+\S+[\t ]+\d+(?:\.\d+)?s(?:\s|$)/gm)].length;

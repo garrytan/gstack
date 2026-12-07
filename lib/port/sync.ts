@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { executeParityCommandForArm, getPortStateDir } from './check-slice';
+import { expandSpecEnv } from './cmd-vars';
 import {
   REDACTED_WITHHELD,
   assertAdapterSucceeded,
@@ -42,11 +43,23 @@ import {
 
 const LOCK_STALE_MS = 60 * 60 * 1000;
 
-function stripBranchName(ref: string): string {
-  return ref
-    .replace(/^refs\/remotes\/[^/]+\//, '')
-    .replace(/^refs\/heads\//, '')
-    .replace(/^origin\//, '');
+export function stripBranchName(ref: string, remote?: string, repoRoot?: string): string {
+  if (ref.startsWith('refs/heads/')) {
+    return ref.slice('refs/heads/'.length);
+  }
+  if (/^refs\/remotes\/[^/]+\//.test(ref)) {
+    return ref.replace(/^refs\/remotes\/[^/]+\//, '');
+  }
+  if (remote && ref.startsWith(`${remote}/`)) {
+    return ref.slice(remote.length + 1);
+  }
+  if (ref.startsWith('origin/')) {
+    return ref.slice('origin/'.length);
+  }
+  if (repoRoot && ref.includes('/') && revParseOptional(repoRoot, `refs/remotes/${ref}`)) {
+    return ref.slice(ref.indexOf('/') + 1);
+  }
+  return ref;
 }
 
 function pidAlive(pid: number): boolean {
@@ -207,26 +220,58 @@ async function runSyncGapDiff(opts: {
   const beforeWt = createPrivateWorktree(repoRoot, wtParent, trunkOld, 'sync');
   const unhookBefore = registerCleanupHook(beforeWt.cleanup);
   try {
+    if (loaded.config.commands?.setup_cmd) {
+      const sRes = await runAdapterCommand({
+        name: 'commands.setup_cmd[before]',
+        spec: loaded.config.commands.setup_cmd,
+        cwd: beforeWt.worktreeDir,
+        allowRepoCommands,
+        configProvenance: provenance,
+        vars: { worktree: beforeWt.worktreeDir, base: loaded.baseSha, trunk: trunkOld },
+        envPassthrough: envPass,
+        timeoutMs,
+        maxOutputBytes,
+      });
+      assertAdapterSucceeded('commands.setup_cmd[before]', sRes, maxOutputBytes);
+    }
+    if (loaded.config.commands?.build_cmd) {
+      const bRes = await runAdapterCommand({
+        name: 'commands.build_cmd[before]',
+        spec: loaded.config.commands.build_cmd,
+        cwd: beforeWt.worktreeDir,
+        allowRepoCommands,
+        configProvenance: provenance,
+        vars: { worktree: beforeWt.worktreeDir, base: loaded.baseSha, trunk: trunkOld },
+        envPassthrough: envPass,
+        timeoutMs,
+        maxOutputBytes,
+      });
+      assertAdapterSucceeded('commands.build_cmd[before]', bRes, maxOutputBytes);
+    }
+    const beforeVars = { worktree: beforeWt.worktreeDir, target: beforeWt.worktreeDir, base: loaded.baseSha, head: trunkOld, trunk: trunkOld };
     const beforeRes = await runAdapterCommand({
       name: 'commands.gap_cmd[before]',
       spec: gapCmd,
       cwd: beforeWt.worktreeDir,
       allowRepoCommands,
       configProvenance: provenance,
-      vars: { worktree: beforeWt.worktreeDir, target: beforeWt.worktreeDir, base: loaded.baseSha, trunk: trunkOld },
+      vars: beforeVars,
       envPassthrough: envPass,
+      extraEnv: expandSpecEnv(gapCmd, beforeVars),
       timeoutMs,
       maxOutputBytes,
     });
     assertAdapterSucceeded('commands.gap_cmd[before]', beforeRes, maxOutputBytes);
+    const afterVars = { worktree: candidateWtDir, target: candidateWtDir, base: loaded.baseSha, head: candidateSha, trunk: candidateSha };
     const afterRes = await runAdapterCommand({
       name: 'commands.gap_cmd[after]',
       spec: gapCmd,
       cwd: candidateWtDir,
       allowRepoCommands,
       configProvenance: provenance,
-      vars: { worktree: candidateWtDir, target: candidateWtDir, base: loaded.baseSha, trunk: candidateSha },
+      vars: afterVars,
       envPassthrough: envPass,
+      extraEnv: expandSpecEnv(gapCmd, afterVars),
       timeoutMs,
       maxOutputBytes,
     });
@@ -243,7 +288,25 @@ async function runSyncGapDiff(opts: {
       parseGapRows(beforeRes.stdoutRaw.toString('utf8')),
       parseGapRows(afterRes.stdoutRaw.toString('utf8')),
     );
-    const scrubRow = <T extends { path: string; symbol: string; member: string; callee: string; site_id?: string; cite?: string; location?: string; reason?: string }>(r: T): T => ({
+    const scrubExtraColumns = (extra: Record<string, string>): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(extra)) {
+        const safeKey = redactCompleteOutput(k, false);
+        const kvRedacted = redactCompleteOutput(`${k}=${v}`, false);
+        let safeVal: string;
+        if (kvRedacted === REDACTED_WITHHELD) {
+          safeVal = REDACTED_WITHHELD;
+        } else if (kvRedacted.startsWith(`${k}=`)) {
+          safeVal = kvRedacted.slice(k.length + 1);
+        } else {
+          const eqIdx = kvRedacted.indexOf('=');
+          safeVal = eqIdx >= 0 ? kvRedacted.slice(eqIdx + 1) : kvRedacted;
+        }
+        out[safeKey] = redactCompleteOutput(safeVal, false);
+      }
+      return out;
+    };
+    const scrubRow = <T extends { path: string; symbol: string; member: string; callee: string; site_id?: string; cite?: string; location?: string; reason?: string; extra_columns?: Record<string, string> }>(r: T): T => ({
       ...r,
       path: redactCompleteOutput(r.path, false),
       symbol: redactCompleteOutput(r.symbol, false),
@@ -253,6 +316,7 @@ async function runSyncGapDiff(opts: {
       ...(r.cite ? { cite: redactCompleteOutput(r.cite, false) } : {}),
       ...(r.location ? { location: redactCompleteOutput(r.location, false) } : {}),
       ...(r.reason ? { reason: redactCompleteOutput(r.reason, false) } : {}),
+      ...(r.extra_columns ? { extra_columns: scrubExtraColumns(r.extra_columns) } : {}),
     });
     const gapDiff = {
       added: rawDiff.added.map(scrubRow),
@@ -280,7 +344,6 @@ function publishVerifiedCandidate(opts: {
   verifiedRes: SyncResult;
 }): SyncResult {
   const { repoRoot, trunkName, localTrunkRef, remoteTrackingRef, remote, trunkOld, localTrunkOld, candidateSha, push, verifiedRes } = opts;
-  const checkedOutWts = findBranchWorktrees(repoRoot, trunkName);
   if (push) {
     const pushRes = runGit(
       repoRoot,
@@ -304,11 +367,12 @@ function publishVerifiedCandidate(opts: {
       verifiedRes.ff_command = `git fetch ${remote} ${trunkName} && git rebase ${remote}/${trunkName}`;
       return verifiedRes;
     }
-    if (checkedOutWts.length > 0) {
+    const postPushWts = findBranchWorktrees(repoRoot, trunkName);
+    if (postPushWts.length > 0) {
       verifiedRes.local_ref_state = 'checked_out';
-      verifiedRes.trunk_checked_out_worktree = checkedOutWts[0]!.path;
+      verifiedRes.trunk_checked_out_worktree = postPushWts[0]!.path;
       verifiedRes.ff_command = `git merge --ff-only ${candidateSha}`;
-      throw new PortError('PORT_TRUNK_CHECKED_OUT', `pushed ${candidateSha.slice(0, 12)} to remote, but local ${trunkName} is checked out at ${checkedOutWts[0]!.path}; run: git merge --ff-only ${candidateSha}`, { gateResult: verifiedRes });
+      throw new PortError('PORT_TRUNK_CHECKED_OUT', `pushed ${candidateSha.slice(0, 12)} to remote, but local ${trunkName} is checked out at ${postPushWts[0]!.path}; run: git merge --ff-only ${candidateSha}`, { gateResult: verifiedRes });
     }
     const cas = runGit(repoRoot, ['update-ref', localTrunkRef, candidateSha, localTrunkOld], { timeout: 10_000 });
     if (!cas.ok) {
@@ -324,13 +388,14 @@ function publishVerifiedCandidate(opts: {
     verifiedRes.ff_command = `git rebase ${candidateSha}`;
     return verifiedRes;
   }
+  const checkedOutWts = findBranchWorktrees(repoRoot, trunkName);
   if (checkedOutWts.length > 0) {
     verifiedRes.local_ref_state = 'checked_out';
     verifiedRes.trunk_checked_out_worktree = checkedOutWts[0]!.path;
     verifiedRes.ff_command = `git merge --ff-only ${candidateSha}`;
     throw new PortError('PORT_TRUNK_CHECKED_OUT', `refused to update checked-out ${trunkName} at ${checkedOutWts[0]!.path}; verified candidate_sha=${candidateSha}; run: git merge --ff-only ${candidateSha}`, { gateResult: verifiedRes });
   }
-  const expectedLocalOld = localTrunkOld ?? '0000000000000000000000000000000000000000';
+  const expectedLocalOld = localTrunkOld ?? '0'.repeat(candidateSha.length);
   const cas = runGit(repoRoot, ['update-ref', localTrunkRef, candidateSha, expectedLocalOld], { timeout: 10_000 });
   if (!cas.ok) {
     verifiedRes.local_ref_state = 'raced';
@@ -514,13 +579,15 @@ export async function runSync(opts: RunSyncOpts): Promise<SyncResult> {
   requireGitVersion(repoRoot, 2, 38, 'sync (git merge-tree --write-tree)');
 
   const remote = opts.remote ?? 'origin';
-  const trunkName = stripBranchName(loaded.trunkRef);
+  const trunkName = stripBranchName(loaded.trunkRef, remote, repoRoot);
   const localTrunkRef = `refs/heads/${trunkName}`;
   const remoteTrackingRef = `refs/remotes/${remote}/${trunkName}`;
 
   const trunkOld = opts.push
     ? revParse(repoRoot, remoteTrackingRef)
-    : revParse(repoRoot, loaded.trunkRef);
+    : opts.remote && (!revParseOptional(repoRoot, loaded.trunkRef) || loaded.trunkRef === `origin/${trunkName}` || loaded.trunkRef === `refs/remotes/origin/${trunkName}`)
+      ? revParse(repoRoot, remoteTrackingRef)
+      : revParse(repoRoot, loaded.trunkRef);
   const localTrunkOld = revParseOptional(repoRoot, localTrunkRef);
   const maxOutputBytes = resolveMaxOutputBytes(opts.maxOutputBytesOverride, loaded.config.commands?.max_output_bytes);
 
@@ -575,7 +642,7 @@ export async function runSync(opts: RunSyncOpts): Promise<SyncResult> {
     throw new PortError('PORT_ADAPTER_FAILED', `git merge-tree failed: ${mt.stderr.trim()}`);
   }
   const treeOid = mt.stdout.split('\0')[0]?.trim() ?? '';
-  if (!/^[0-9a-f]{40}$/i.test(treeOid)) {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(treeOid)) {
     throw new PortError('PORT_INTERNAL', `unexpected merge-tree tree OID: "${treeOid}"`);
   }
 
