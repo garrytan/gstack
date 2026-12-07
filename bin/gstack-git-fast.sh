@@ -196,6 +196,15 @@ gstack_fast_sessions() {
   local dir="$1" pid="$2"
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || true
+  local now="${EPOCHSECONDS:-$(date +%s)}"
+  if [ ! -L "$dir/$pid" ] && [ -s "$dir/$pid" ]; then
+    local pmt=""
+    pmt=$(stat -c '%Y' "$dir/$pid" 2>/dev/null || stat -f '%m' "$dir/$pid" 2>/dev/null || echo "")
+    case "$pmt" in
+      ''|*[!0-9]*) find "$dir" -maxdepth 1 -name "$pid" -mmin +120 -type f -exec rm -f -- {} + 2>/dev/null || true ;;
+      *) [ $((now - pmt)) -gt 7200 ] && rm -f -- "$dir/$pid" 2>/dev/null || true ;;
+    esac
+  fi
   if [ -L "$dir/$pid" ] || [ -s "$dir/$pid" ]; then
     touch "$dir/$pid" 2>/dev/null || true
   else
@@ -213,7 +222,7 @@ gstack_fast_sessions() {
     _gfs_count=0
     return 0
   fi
-  local now="${EPOCHSECONDS:-$(date +%s)}" raw=""
+  local raw=""
   if raw=$(stat -c '%Y' "${files[@]}" 2>/dev/null || stat -f '%m' "${files[@]}" 2>/dev/null); then
     local fresh=0 stale=() idx=0 mt=""
     while IFS= read -r mt; do
