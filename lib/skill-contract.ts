@@ -990,13 +990,21 @@ function inlineEdgeCaseAuditRan(run: TranscriptEvent[], texts: string[]): boolea
   let lastLogState: 'completed' | 'failed' | null = null;
   for (const r of bashResults(run)) {
     if (r.isError) continue;
-    for (const seg of commandSegments(r.command, REVIEW_LOG_SEG_RE)) {
-      if (!/"skill"\s*:\s*"edge-case-audit"/.test(seg) || !/"source"\s*:\s*"in-host"/.test(seg)) continue;
-      if (/"completed"\s*:\s*false\b/.test(seg) || /"status"\s*:\s*"(?:unavailable|incomplete|failed|error|skipped)"/i.test(seg)) {
-        lastLogState = 'failed';
-      } else if (/"completed"\s*:\s*true\b/.test(seg) || /"status"\s*:\s*"(?:clean|issues_found|passed)"/i.test(seg)) {
-        lastLogState = 'completed';
+    const stripped = stripShellHeredocs(stripShellComments(r.command)).code;
+    for (const seg of splitShellSegmentsWithOps(stripped)) {
+      if (PRECISION_GATE_ECHO_SEG_RE.test(seg.text) || !REVIEW_LOG_SEG_RE.test(seg.text)) continue;
+      const rec = extractReviewLogJson(seg.text, stripped.slice(0, seg.start));
+      if (!rec) {
+        // A payload that does not parse (a number spliced from a shell variable) is matched on its literal fields.
+        if (!/"skill"\s*:\s*"edge-case-audit"/.test(seg.text) || !/"source"\s*:\s*"in-host"/.test(seg.text)) continue;
+        if (/"completed"\s*:\s*false\b/.test(seg.text) || /"status"\s*:\s*"(?:unavailable|incomplete|failed|error|skipped)"/i.test(seg.text)) lastLogState = 'failed';
+        else if (/"completed"\s*:\s*true\b/.test(seg.text) || /"status"\s*:\s*"(?:clean|issues_found|passed)"/i.test(seg.text)) lastLogState = 'completed';
+        continue;
       }
+      if (rec.skill !== 'edge-case-audit' || rec.source !== 'in-host') continue;
+      const status = typeof rec.status === 'string' ? rec.status.trim() : '';
+      if (rec.completed === false || REVIEW_LOG_FAILED_STATUS_RE.test(status)) lastLogState = 'failed';
+      else if (rec.completed === true || REVIEW_LOG_COMPLETED_STATUS_RE.test(status)) lastLogState = 'completed';
     }
   }
   if (lastLogState === 'failed') return false;
@@ -1954,13 +1962,53 @@ function segmentEditsRepoViaBash(rawSeg: string, vars: Set<string>): boolean {
   return extractUnquotedRedirectTargets(seg).some(t => !isSafeBashTarget(t, vars));
 }
 
-function isSegmentGuaranteedOnExitZero(stripped: string, seg: ShellSegmentWithOp): boolean {
-  if (seg.prevOp === '|' || seg.nextPipe) return false;
+const STATUS_PRINT_RE = /^echo[ \t]+(?:"([\w =:.-]*)\$\?([\w =:.-]*)"|([\w=:.-]*)\$\?([\w=:.-]*))$/;
+const MERGED_FILTER_RE = /^(?:(?:tail|head)[ \t]+-(?:n[ \t]*)?(?:[2-9]|[1-9]\d+)|cat)$/;
+const SILENT_OUTPUT_LINE_RE = /^(?:\s*|\(Bash completed with no output\)|review-log: (?:sync skipped \(unattended session\)|settled budget reservations \S+))$/;
+const NOT_STRAIGHT_LINE_RE = /(?:^|[\s;(&|\n])(?:exec|trap|exit|return|if|case|while|until|for|do)(?=$|[\s;)\n&|])|(?<!\$)[({]/;
+
+/**
+ * Positive proof that a logger exited 0 when the Bash result cannot show its status. Either the very next statement
+ * prints `$?` itself and the output carries 0 on that statement's line (`; echo rc=$?`), or the logger's merged output
+ * (`2>&1`) runs through a bare tail/head/cat and the call printed nothing but the logger's own success notices:
+ * gstack-review-log names every refusal on stderr. The filter must keep two lines or more, all a successful finish
+ * prints, so it cannot cut off a warning. A logger that follows `&&` or `||`, on its line or across a line break, is
+ * never proven here. A status line counts only in a straight-line command where every
+ * print of that label runs once, unredirected, so each output line belongs to exactly one print. An output line this
+ * does not recognise is never proof.
+ */
+function reviewLogExitObserved(stripped: string, spans: ShellSegmentWithOp[], idx: number, output: string): boolean {
+  const seg = spans[idx]!;
+  const next = spans[idx + 1];
+  const flat = stripQuotedShellSpans(stripped);
+  const bare = flat.slice(seg.start, seg.end);
+  const scope = seg.nextPipe ? flat.slice(0, seg.start) : flat;
+  const guarded = /(?:&&|\|\|)[\s\\]*$/.test(flat.slice(0, seg.start));
+  if (!next || guarded || /^[!({]/.test(seg.text) || /(?:^|[^<>&])&(?![>&])/.test(bare) || NOT_STRAIGHT_LINE_RE.test(scope)) return false;
+  const lines = output.split(/\r?\n/);
+  if (seg.nextPipe) {
+    return /\s2>&1$/.test(bare) && (bare.match(/[<>]/g) ?? []).length === 1 && !next.nextPipe && MERGED_FILTER_RE.test(next.text) &&
+      lines.every(l => SILENT_OUTPUT_LINE_RE.test(l));
+  }
+  const statusPrint = (s: ShellSegmentWithOp) => { const m = STATUS_PRINT_RE.exec(s.text); return m ? { pre: m[1] ?? m[3] ?? '', post: m[2] ?? m[4] ?? '' } : null; };
+  const want = statusPrint(next);
+  if (!want) return false;
+  const prints = spans.filter(s => { const p = statusPrint(s); return p !== null && p.pre === want.pre && p.post === want.post; });
+  if (prints.some(s => s.nextPipe || (s.prevOp !== ';' && s.prevOp !== '\n' && s.prevOp !== 'start'))) return false;
+  const lineRe = new RegExp(`^${escapeRe(want.pre)}\\d+${escapeRe(want.post)}$`);
+  const shown = lines.filter(l => lineRe.test(l));
+  return shown.length === prints.length && shown[prints.indexOf(next)] === `${want.pre}0${want.post}`;
+}
+
+function isSegmentGuaranteedOnExitZero(stripped: string, spans: ShellSegmentWithOp[], idx: number, output: string): boolean {
+  const seg = spans[idx]!;
+  if (seg.prevOp === '|') return false;
   const ctx = scanShellGuardAt(stripped, seg.start);
   if (ctx.frames.length > 0) return false;
   if (ctx.prevOp === '||') return false;
   const beforeUnquoted = stripQuotedShellSpans(stripped.slice(0, seg.start));
   if (/(?:^|[\s;(&|\n])(?:exit|return)(?=$|[\s;)\n&|])/.test(beforeUnquoted)) return false;
+  if (seg.nextPipe) return reviewLogExitObserved(stripped, spans, idx, output);
   const after = stripped.slice(seg.end).trimStart();
   if (after.startsWith('||')) return false;
   const nextIsListSep = after.startsWith(';') || stripped.slice(seg.end).search(/^[^\S\n]*\n/) === 0;
@@ -1968,6 +2016,7 @@ function isSegmentGuaranteedOnExitZero(stripped: string, seg: ShellSegmentWithOp
     const restAfterSep = after.replace(/^[;\n\s]+/, '');
     if (restAfterSep.length > 0) {
       if (ctx.prevOp === '&&') return false;
+      if (reviewLogExitObserved(stripped, spans, idx, output)) return true;
       const setMatches = [...beforeUnquoted.matchAll(/(?:^|[\s;(&|\n])set\s+(?:(-[A-Za-z]*e[A-Za-z]*|-o\s+errexit)|(\+[A-Za-z]*e[A-Za-z]*|\+o\s+errexit))(?=[\s;\n]|$)/g)];
       const lastSet = setMatches[setMatches.length - 1];
       if (!lastSet?.[1]) return false;
@@ -2191,7 +2240,7 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
       }
       if (DIFF_BASE_UNAVAILABLE_RE.test(stripDiffLines(res.text))) lastLog = { valid: false, reason: 'diff_base_unavailable' };
       const sameCallStartVars = new Set<string>();
-      for (const seg of spans) {
+      for (const [segIdx, seg] of spans.entries()) {
         if (segmentInvokesOrAssignsCmd(seg.text, REVIEW_LOG_CMD_TOKEN_RE, /(?:^|\s)--start\s+review(?:\s|$)/)) {
           const vm = /^(?:(?:if|elif|then|do|else)\s+)*(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=/.exec(seg.text.trim());
           if (vm?.[1]) sameCallStartVars.add(vm[1]);
@@ -2203,8 +2252,8 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
           continue;
         }
         if (!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentInvokesCommand(seg.text, REVIEW_LOG_CMD_TOKEN_RE)) {
-          if (!isSegmentGuaranteedOnExitZero(stripped, seg)) continue;
-          const rec = extractReviewLogJson(seg.text, stripped);
+          if (!isSegmentGuaranteedOnExitZero(stripped, spans, segIdx, res.text)) continue;
+          const rec = extractReviewLogJson(seg.text, stripped.slice(0, seg.start));
           if (!rec || rec.skill !== 'review') continue;
           const status = typeof rec.status === 'string' ? rec.status.trim() : '';
           if (rec.completed === false || REVIEW_LOG_FAILED_STATUS_RE.test(status) || rec.converged === false) {
@@ -2233,7 +2282,7 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
           const findings = Array.isArray(rec.findings) ? rec.findings.filter(isObject) : [];
           const unresolvedFromFindings = findings.filter(isUnresolvedCriticalFindingRecord).length;
           const cleanConsistent = status.toLowerCase() !== 'clean' || (critical === 0 && unresolvedFromFindings === 0);
-          if (rec.completed === true && REVIEW_LOG_COMPLETED_STATUS_RE.test(status) && typeof critical === 'number' && Number.isInteger(critical) && critical >= 0 && commitValid && cleanConsistent) {
+          if ((rec.completed === undefined || rec.completed === true) && REVIEW_LOG_COMPLETED_STATUS_RE.test(status) && typeof critical === 'number' && Number.isInteger(critical) && critical >= 0 && commitValid && cleanConsistent) {
             if (resolvedFinish?.kind === 'literal') consumedTokens.add(resolvedFinish.value);
             if (currentStartToken !== null) consumedTokens.add(currentStartToken);
             currentStartToken = null;
