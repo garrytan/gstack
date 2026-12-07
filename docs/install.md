@@ -156,6 +156,10 @@ If an older install prompt left an "Available skills:" line in your CLAUDE.md, d
 
 Skill not showing up, stale install, Codex skill descriptions, prefix modes, disabling skills, Chromium install problems: [quick answers](troubleshooting.md#quick-answers).
 
+## Plain Markdown notes and Owner Card
+
+`./setup` also creates non-destructive starter files under your state root (`~/.gstack/owner.md` — a 10-line Owner Card template — and `~/.gstack/notes/README.md`) if they do not already exist. Existing files and directories are never overwritten, and bare `./setup` never writes into your project repository or edits `CLAUDE.md` / `AGENTS.md`. To scaffold a `notes/` folder in a specific project directory and print the `CLAUDE.md` / `AGENTS.md` instruction snippet, run `./setup --init-notes /path/to/project`. See [docs/plain-notes.md](plain-notes.md).
+
 ## Uninstall
 
 See [uninstall.md](uninstall.md).
