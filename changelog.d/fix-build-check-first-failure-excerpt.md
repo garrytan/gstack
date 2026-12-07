@@ -1,0 +1,1 @@
+Fixed `/build-check` (`gstack-checks`) and pregate test lanes so long failing builds and test runs show the first failure, the skipped line count, the ending summary, and a structured full log path for both command checks and tests instead of slicing to only the last 10–40 lines.

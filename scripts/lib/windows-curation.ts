@@ -690,6 +690,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     file: 'test/distill-apply.test.ts',
     reason: 'runs bin/gstack-distill-apply and its nested bin/gstack-question-preference write through lib/script-invocation.ts (Git Bash on Windows) with os.tmpdir state only',
   },
+  {
+    file: 'test/failure-excerpt.test.ts',
+    reason: 'bin/ hit is the copied zero-node_modules installed bin/gstack-checks fixture invoked through lib/script-invocation.ts (runScriptSync) with os.tmpdir state only',
+  },
 ];
 
 /**
