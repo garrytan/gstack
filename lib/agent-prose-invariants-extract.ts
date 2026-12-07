@@ -108,7 +108,7 @@ function splitParagraphSentences(paragraph: string): Array<{ text: string; start
 export function extractProseUnits(text: string): ProseUnit[] {
   const rawLines = text.split(/\r?\n/);
   const units: ProseUnit[] = [];
-  let inFrontmatter = false;
+
   let fenceChar = "";
   let fenceLen = 0;
   let inHtmlComment = false;
@@ -145,11 +145,24 @@ export function extractProseUnits(text: string): ProseUnit[] {
     currentUnitInheritedBan = false;
   };
 
+  let frontmatterEnd = -1;
+  if (rawLines.length > 2 && rawLines[0]!.trim() === "---") {
+    let sawYamlKey = false;
+    const scanMax = Math.min(rawLines.length, 120);
+    for (let j = 1; j < scanMax; j++) {
+      const t = rawLines[j]!.trim();
+      if (t === "---") {
+        if (sawYamlKey) frontmatterEnd = j;
+        break;
+      }
+      if (/^[a-zA-Z0-9_-]+\s*:/.test(t)) sawYamlKey = true;
+    }
+  }
+
   for (let i = 0; i < rawLines.length; i++) {
     const lineNum = i + 1;
     const raw = rawLines[i]!;
-    if (i === 0 && raw.trim() === "---") { inFrontmatter = true; continue; }
-    if (inFrontmatter) { if (raw.trim() === "---") inFrontmatter = false; continue; }
+    if (i <= frontmatterEnd) continue;
 
     const fm = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
     if (!fenceChar) {

@@ -535,17 +535,24 @@ function finalizeFsScan(
 ): TreeScanData {
   const deduped = markSymlinkDeduplication(docs);
   const hasSuffix = (suffix: string) => walkedFiles.some((f) => f.endsWith(`/${suffix}`));
+  const backingTruncatedReasons: string[] = [];
   const auxBudget = { bytesRead: 0 };
+  const auxCache = new Map<string, string | null>();
   const readRootText = (relPosix: string): string | null => {
+    if (auxCache.has(relPosix)) return auxCache.get(relPosix)!;
     const abs = path.resolve(rootReal, ...relPosix.split("/"));
     const inspected = inspectPathWithinRoot(rootReal, abs, relPosix, () => {}, () => {});
-    if (inspected.kind !== "file") return null;
-    const read = readSafeUtf8(inspected.realPath, rootReal, relPosix, auxBudget, () => {}, () => {});
-    return read ? read.text : null;
+    if (inspected.kind !== "file") { auxCache.set(relPosix, null); return null; }
+    const read = readSafeUtf8(
+      inspected.realPath, rootReal, relPosix, auxBudget,
+      (w) => warnings.push(w), (r) => backingTruncatedReasons.push(r),
+    );
+    const val = read ? read.text : null;
+    auxCache.set(relPosix, val);
+    return val;
   };
   const pathExists = (rel: string) => pathExistsInsideRoot(rootReal, rel);
   const bloat = runStaticBloatChecks(deduped, pathExists, readRootText, hasSuffix);
-  const backingTruncatedReasons: string[] = [];
   let invariants: BloatFinding[] = [];
   if (checkInvariants) {
     const backingBudget = { bytesRead: 0 };

@@ -519,6 +519,96 @@ describe("CLI advisory default, --gate, --no-invariants, --issue-drafts, securit
     expect(capped.warnings.some((w) => w.includes("byte cap"))).toBe(true);
   });
 
+  test("gitignore backing respects directory scope and negation rules", () => {
+    // Subdirectory docs/.gitignore does not ignore root .env
+    const subRepo = makeTempDir("gstack-w102-gi-sub-");
+    writeFile(subRepo, "AGENTS.md", "- Never commit `.env` to git.\n");
+    writeFile(subRepo, "docs/.gitignore", ".env\n");
+    const subInv = buildProseBill({ repo: subRepo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(subInv.length).toBe(1);
+
+    // Root .gitignore with .env followed by !.env un-ignores .env
+    const negRepo = makeTempDir("gstack-w102-gi-neg-");
+    writeFile(negRepo, "AGENTS.md", "- Never commit `.env` to git.\n");
+    writeFile(negRepo, ".gitignore", ".env\n!.env\n");
+    const negInv = buildProseBill({ repo: negRepo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(negInv.length).toBe(1);
+  });
+
+  test("workflow YAML comments and tsconfig exclude arrays do not count as backing", () => {
+    const repo = makeTempDir("gstack-w102-yaml-tsconfig-");
+    writeFile(
+      repo,
+      "AGENTS.md",
+      [
+        "# Rules",
+        "- Always run `bun test` before pushing.",
+        "- Never hand-edit `src/generated.ts` directly.",
+      ].join("\n") + "\n",
+    );
+    writeFile(
+      repo,
+      ".github/workflows/ci.yml",
+      "name: ci\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      # TODO: run bun test\n      - run: echo ok\n",
+    );
+    writeFile(
+      repo,
+      "tsconfig.json",
+      JSON.stringify({ compilerOptions: { strict: true }, exclude: ["src/generated.ts"] }),
+    );
+    const inv = buildProseBill({ repo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(inv.some((f) => f.mechanicalTokens?.includes("bun test"))).toBe(true);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("src/generated.ts"))).toBe(true);
+  });
+
+  test("multi-clause sentences evaluate each ban independently and opening horizontal rules are not frontmatter", () => {
+    const repo = makeTempDir("gstack-w102-multi-hr-");
+    writeFile(repo, ".gitignore", ".env\n");
+    writeFile(
+      repo,
+      "AGENTS.md",
+      [
+        "---",
+        "",
+        "- Never commit `.env`; never pass `--unsafe` in CI scripts.",
+        "- Never pass `--sha256` manually.",
+      ].join("\n") + "\n",
+    );
+    const inv = buildProseBill({ repo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(inv.some((f) => f.mechanicalTokens?.includes(".env"))).toBe(false);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("--unsafe"))).toBe(true);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("--sha256"))).toBe(true);
+  });
+
+  test("--diff HEAD matches head and base inline citations for lib/*guard*.ts and tests/test_*.py", () => {
+    const repo = makeTempDir("gstack-w102-diff-cite-");
+    const runGit = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: repo, encoding: "utf8", timeout: 15_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+    };
+    runGit(["init", "-q", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    writeFile(
+      repo,
+      "AGENTS.md",
+      [
+        "# Rules",
+        "- Never run `git push --force` on main; `lib/push-guard.ts` rejects it.",
+        "- Never pass `--bad-flag`; `tests/test_flags.py` checks it.",
+      ].join("\n") + "\n",
+    );
+    writeFile(repo, "lib/push-guard.ts", 'export function guard() { throw new Error("FORBIDDEN"); }\n');
+    writeFile(repo, "tests/test_flags.py", 'def test_flags():\n    assert "--bad-flag" not in argv\n');
+    runGit(["add", "AGENTS.md", "lib/push-guard.ts", "tests/test_flags.py"]);
+    runGit(["commit", "-q", "-m", "init backed rules"]);
+
+    const rep = buildProseBill({ repo, diffRef: "HEAD" });
+    expect(rep.diff?.findingsDelta.base).toBe(0);
+    expect(rep.diff?.findingsDelta.head).toBe(0);
+    expect(rep.diff?.findingsDelta.delta).toBe(0);
+  });
+
   test("dogfood: maps 100% of generated SKILL.md W102 hits in garrytan/gstack back to .tmpl", () => {
     const report = buildProseBill({ repo: REPO_ROOT });
     const inv = report.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");

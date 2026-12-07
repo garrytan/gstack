@@ -526,20 +526,30 @@ function evaluateClause(
   return classifyCandidate(clause, fullSentence, masked, activeScope, codes, tokens, { isBan, isMandate, hasThresholdOp }, line, endLine);
 }
 
-/** Analyze a single extracted prose unit and return its mechanical invariant candidate (if any). */
-export function analyzeProseUnit(unit: ProseUnit): CandidateInvariant | null {
+/** Analyze an extracted prose unit and return every distinct mechanical invariant candidate. */
+export function analyzeProseUnitAll(unit: ProseUnit): CandidateInvariant[] {
   const effectiveText =
     unit.inheritedBan && !PROHIBITION_RE.test(unit.text)
       ? `Never ${unit.text[0] ? unit.text[0].toLowerCase() + unit.text.slice(1) : unit.text}`
       : unit.text;
-  let fallback: CandidateInvariant | null = null;
+  const bans: CandidateInvariant[] = [];
+  const mandates: CandidateInvariant[] = [];
+  const seen = new Set<string>();
   for (const clause of splitClauses(effectiveText, CLAUSE_TRIGGER_RE)) {
     const hit = evaluateClause(clause, effectiveText, unit.line, unit.endLine);
     if (!hit) continue;
-    if (hit.polarity === "ban") return hit;
-    if (!fallback) fallback = hit;
+    const key = `${hit.category}:${hit.tokens.join(",").toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (hit.polarity === "ban") bans.push(hit);
+    else mandates.push(hit);
   }
-  return fallback;
+  return bans.length > 0 ? bans : mandates;
+}
+
+/** Analyze a single extracted prose unit and return its primary mechanical invariant candidate (if any). */
+export function analyzeProseUnit(unit: ProseUnit): CandidateInvariant | null {
+  return analyzeProseUnitAll(unit)[0] ?? null;
 }
 
 
@@ -579,68 +589,68 @@ export function detectProseOnlyInvariants(
       const unit = units[uIdx]!;
       const nextUnit = units[uIdx + 1];
       const nextSamePara = nextUnit && nextUnit.paragraph === unit.paragraph ? nextUnit.text : undefined;
-      const candidate = analyzeProseUnit(unit);
-      if (!candidate) continue;
-      if (docSafeWrappers.length > 0 && candidate.category === "command-ban" && candidate.tokens.includes("git")) {
-        candidate.companionTokens = dedupeTokens([...(candidate.companionTokens ?? []), ...docSafeWrappers]);
-      }
-
-      const dedupKey = `${candidate.category}:${candidate.tokens.join(",").toLowerCase()}:${candidate.line}`;
-      if (seenInDoc.has(dedupKey)) continue;
-      if (findBackingEvidence(candidate, unit.text, nextSamePara, opts)) continue;
-      seenInDoc.add(dedupKey);
-
-      const tmpl = resolveTemplateSource(
-        doc.path,
-        doc.text,
-        candidate.clause,
-        candidate.tokens,
-        opts.pathExists,
-        opts.readText,
-        candidate.line,
-      );
-      const excerpt = candidate.clause.length > 160 ? `${candidate.clause.slice(0, 157)}…` : candidate.clause;
-
-      if (tmpl?.sourceOrigin === "placeholder" && tmpl.sourcePlaceholder) {
-        const sharedKey = `${candidate.category}:${tmpl.sourcePlaceholder}:${excerpt.toLowerCase()}`;
-        const existing = placeholderDedup.get(sharedKey);
-        if (existing) {
-          existing.occurrences = (existing.occurrences ?? 1) + 1;
-          existing.message = `${existing.file}:${existing.line} (source: ${existing.sourceFile}${existing.sourceLine ? `:${existing.sourceLine}` : ""}, shared across ${existing.occurrences} generated skills) states an unbacked ${candidate.category} invariant: "${excerpt}"`;
-          continue;
+      for (const candidate of analyzeProseUnitAll(unit)) {
+        if (docSafeWrappers.length > 0 && candidate.category === "command-ban" && candidate.tokens.includes("git")) {
+          candidate.companionTokens = dedupeTokens([...(candidate.companionTokens ?? []), ...docSafeWrappers]);
         }
+
+        const dedupKey = `${candidate.category}:${candidate.tokens.join(",").toLowerCase()}:${candidate.line}`;
+        if (seenInDoc.has(dedupKey)) continue;
+        if (findBackingEvidence(candidate, unit.text, nextSamePara, opts)) continue;
+        seenInDoc.add(dedupKey);
+
+        const tmpl = resolveTemplateSource(
+          doc.path,
+          doc.text,
+          candidate.clause,
+          candidate.tokens,
+          opts.pathExists,
+          opts.readText,
+          candidate.line,
+        );
+        const excerpt = candidate.clause.length > 160 ? `${candidate.clause.slice(0, 157)}…` : candidate.clause;
+
+        if (tmpl?.sourceOrigin === "placeholder" && tmpl.sourcePlaceholder) {
+          const sharedKey = `${candidate.category}:${tmpl.sourcePlaceholder}:${excerpt.toLowerCase()}`;
+          const existing = placeholderDedup.get(sharedKey);
+          if (existing) {
+            existing.occurrences = (existing.occurrences ?? 1) + 1;
+            existing.message = `${existing.file}:${existing.line} (source: ${existing.sourceFile}${existing.sourceLine ? `:${existing.sourceLine}` : ""}, shared across ${existing.occurrences} generated skills) states an unbacked ${candidate.category} invariant: "${excerpt}"`;
+            continue;
+          }
+        }
+
+        const loc = tmpl
+          ? `${doc.path}:${candidate.line} (source: ${tmpl.sourceFile}${tmpl.sourceLine ? `:${tmpl.sourceLine}` : ""})`
+          : `${doc.path}:${candidate.line}`;
+
+        const finding: BloatFinding = {
+          code: "PROSE_ONLY_INVARIANT",
+          severity: "warning",
+          ruleId: "W102",
+          category: candidate.category,
+          file: doc.path,
+          line: candidate.line,
+          ...(candidate.endLine > candidate.line ? { endLine: candidate.endLine } : {}),
+          ...(tmpl
+            ? {
+                sourceFile: tmpl.sourceFile,
+                ...(tmpl.sourceLine !== undefined ? { sourceLine: tmpl.sourceLine } : {}),
+                sourceOrigin: tmpl.sourceOrigin,
+              }
+            : {}),
+          excerpt,
+          mechanicalTokens: candidate.tokens,
+          recommendedMechanism: candidate.mechanism,
+          message: `${loc} states an unbacked ${candidate.category} invariant: "${excerpt}"`,
+          suggestion: buildSuggestion(candidate, doc.path, candidate.line, tmpl),
+        };
+
+        if (tmpl?.sourceOrigin === "placeholder" && tmpl.sourcePlaceholder) {
+          placeholderDedup.set(`${candidate.category}:${tmpl.sourcePlaceholder}:${excerpt.toLowerCase()}`, finding);
+        }
+        findings.push(finding);
       }
-
-      const loc = tmpl
-        ? `${doc.path}:${candidate.line} (source: ${tmpl.sourceFile}${tmpl.sourceLine ? `:${tmpl.sourceLine}` : ""})`
-        : `${doc.path}:${candidate.line}`;
-
-      const finding: BloatFinding = {
-        code: "PROSE_ONLY_INVARIANT",
-        severity: "warning",
-        ruleId: "W102",
-        category: candidate.category,
-        file: doc.path,
-        line: candidate.line,
-        ...(candidate.endLine > candidate.line ? { endLine: candidate.endLine } : {}),
-        ...(tmpl
-          ? {
-              sourceFile: tmpl.sourceFile,
-              ...(tmpl.sourceLine !== undefined ? { sourceLine: tmpl.sourceLine } : {}),
-              sourceOrigin: tmpl.sourceOrigin,
-            }
-          : {}),
-        excerpt,
-        mechanicalTokens: candidate.tokens,
-        recommendedMechanism: candidate.mechanism,
-        message: `${loc} states an unbacked ${candidate.category} invariant: "${excerpt}"`,
-        suggestion: buildSuggestion(candidate, doc.path, candidate.line, tmpl),
-      };
-
-      if (tmpl?.sourceOrigin === "placeholder" && tmpl.sourcePlaceholder) {
-        placeholderDedup.set(`${candidate.category}:${tmpl.sourcePlaceholder}:${excerpt.toLowerCase()}`, finding);
-      }
-      findings.push(finding);
     }
   }
   return findings;

@@ -26,6 +26,7 @@ import { detectProseOnlyInvariants } from "./agent-prose-invariants";
 import {
   buildBackingIndex,
   classifyBackingPath,
+  isCitableEnforcementPath,
   MAX_BACKING_BYTES,
   MAX_BACKING_FILE_BYTES,
 } from "./agent-prose-invariants-backing";
@@ -604,7 +605,7 @@ function collectGitBaseInvariants(
   for (const e of byPath.values()) {
     if (e.mode === "120000") continue;
     if (classifyBackingPath(e.path)) { backingPaths.push(e.path); oids.push(e.oid); }
-    else if (e.path.endsWith(".tmpl")) oids.push(e.oid);
+    else if (e.path.endsWith(".tmpl") || isCitableEnforcementPath(e.path)) oids.push(e.oid);
   }
   const oversize = new Set<string>();
   const budget: GitByteBudget = { bytesRead: 0, maxTotalBytes: MAX_BACKING_BYTES, capped: false };

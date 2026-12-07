@@ -30,12 +30,24 @@ export interface BackingEntry {
   isGuardOrLintTest: boolean;
 }
 
+export interface GitignoreRule {
+  pattern: string;
+  negated: boolean;
+  dirOnly: boolean;
+  anchored: boolean;
+}
+
+export interface GitignoreFile {
+  dir: string;
+  rules: GitignoreRule[];
+}
+
 export interface BackingIndex {
   entries: BackingEntry[];
   workflowJobs: Set<string>;
   workflowCommandsLower: string;
   tsconfigStrict: boolean;
-  gitignorePatterns: string[];
+  gitignoreFiles: GitignoreFile[];
 }
 
 export interface BackingLookupOptions {
@@ -52,7 +64,12 @@ const ENFORCEMENT_CITE_VERB_RE =
   /\b(?:enforces?|enforced\s+by|rejects?|fails?\s+(?:ci|on)|checks?|checked\s+by|validates?|guards?|caps?|pins?|ratchets?|blocks?|catches?|tripwire|must\s+pass|prevents?|refuses?|scans?|monitors?)\b/i;
 
 const ENFORCEMENT_PATH_RE =
-  /(?:^|\/)(?:test|tests|__tests__|hooks|\.githooks|\.husky|\.github\/workflows)\/|\.(?:test|spec)\.[a-z0-9]+$|(?:^|\/)bin\/[a-z0-9._-]*(?:lint|guard|ratchet|pregate|redact|careful|freeze)[a-z0-9._-]*$|(?:^|\/)lib\/(?:[a-z0-9._-]*(?:lint|guard|contract|ratchet|redact)[a-z0-9._-]*\.ts|skill-contract\.ts)$|(?:eslint|biome\.json|tsconfig\.json|\.pre-commit-config\.ya?ml)/i;
+  /(?:^|\/)(?:test|tests|__tests__|hooks|\.githooks|\.husky|\.github\/workflows)\/|\.(?:test|spec)\.[a-z0-9]+$|(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.(?:py|go))$|(?:^|\/)bin\/[a-z0-9._-]*(?:lint|guard|ratchet|pregate|redact|careful|freeze)[a-z0-9._-]*$|(?:^|\/)lib\/(?:[a-z0-9._-]*(?:lint|guard|contract|ratchet|redact)[a-z0-9._-]*\.ts|skill-contract\.ts)$|(?:eslint|biome\.json|tsconfig\.json|\.pre-commit-config\.ya?ml)/i;
+
+/** True when a repo-relative path is eligible for inline enforcement citations. */
+export function isCitableEnforcementPath(relPosix: string): boolean {
+  return ENFORCEMENT_PATH_RE.test(relPosix.replace(/\\/g, "/"));
+}
 
 const BACKING_TEST_NAME_RE =
   /(?:ratchet|tripwire|guard|lint|isolation|budget|sync|freshness|parity|alignment|wiring|contract|policy|security|conformance|anchor|invocation|schema|forbidden|ban|no-legacy|version|changelog|fragment|gen-skill|route|server|redact|egress|careful|freeze|harness|recovery|pipeline|argv|readonly|seeding|sink|fixture)/i;
@@ -141,7 +158,7 @@ export function classifyBackingPath(relPosix: string): { kind: BackingSourceKind
   ) {
     return { kind: base === ".gitignore" ? "gitignore" : "linter-config", priority: 2 };
   }
-  const isTestFile = /\.(?:test|spec)\.[a-z0-9]+$/.test(base);
+  const isTestFile = /\.(?:test|spec)\.[a-z0-9]+$/.test(base) || /^(?:test_.+\.py|.+_test\.(?:py|go))$/.test(base);
   if (
     isTestFile &&
     !norm.includes("/fixtures/") &&
@@ -160,6 +177,112 @@ export interface BuildBackingIndexOptions {
   maxFileBytes?: number;
   onWarning?: (msg: string) => void;
   onTruncated?: (reason: string) => void;
+}
+
+function stripUnquotedYamlComment(line: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle && line[i - 1] !== "\\") inDouble = !inDouble;
+    else if (ch === "#" && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]!))) {
+      return line.slice(0, i).trimEnd();
+    }
+  }
+  return line;
+}
+
+function extractWorkflowRunCommands(yamlText: string): string {
+  const out: string[] = [];
+  const lines = yamlText.split(/\r?\n/);
+  let inRunBlock = false;
+  let blockIndent = -1;
+
+  for (const raw of lines) {
+    if (inRunBlock) {
+      if (!raw.trim()) continue;
+      const indent = raw.search(/\S/);
+      if (indent > blockIndent) {
+        const trimmed = raw.trim();
+        if (!trimmed.startsWith("#")) out.push(stripUnquotedYamlComment(trimmed).toLowerCase());
+        continue;
+      }
+      inRunBlock = false;
+      blockIndent = -1;
+    }
+    const m = /^(\s*(?:-\s+)?)run\s*:\s*(.*)$/.exec(raw);
+    if (!m) continue;
+    const val = stripUnquotedYamlComment(m[2]!).trim();
+    if (/^[|>][+-]?\d*$/.test(val)) {
+      inRunBlock = true;
+      blockIndent = raw.indexOf("run");
+    } else if (val) {
+      out.push(val.toLowerCase());
+    }
+  }
+  return out.join("\n");
+}
+
+function parseGitignoreFile(relPosix: string, text: string): GitignoreFile {
+  const dir = path.posix.dirname(relPosix);
+  const normDir = dir === "." ? "" : dir;
+  const rules: GitignoreRule[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const negated = line.startsWith("!");
+    let pat = negated ? line.slice(1) : line;
+    if (!pat) continue;
+    const dirOnly = pat.endsWith("/");
+    if (dirOnly) pat = pat.replace(/\/+$/, "");
+    const anchored = pat.startsWith("/") || pat.includes("/");
+    pat = pat.replace(/^\/+/, "");
+    if (!pat) continue;
+    rules.push({ pattern: pat, negated, dirOnly, anchored });
+  }
+  return { dir: normDir, rules };
+}
+
+function globToRegex(pat: string): RegExp {
+  const escaped = escapeRegex(pat).replace(/\\\*/g, "[^/]*").replace(/\\\?/g, "[^/]");
+  return new RegExp(`^${escaped}$`, "i");
+}
+
+function matchesGitignoreRule(relToDir: string, isDirToken: boolean, rule: GitignoreRule): boolean {
+  const re = globToRegex(rule.pattern);
+  const parts = relToDir.split("/");
+  if (rule.dirOnly) {
+    // Matches the directory itself or any ancestor directory of a file path
+    const limit = isDirToken ? parts.length : parts.length - 1;
+    for (let i = 0; i < limit; i++) {
+      const prefix = parts.slice(0, i + 1).join("/");
+      if (rule.anchored ? re.test(prefix) : re.test(parts[i]!)) return true;
+    }
+    return false;
+  }
+  if (rule.anchored) return re.test(relToDir);
+  return parts.some((seg) => re.test(seg));
+}
+
+function isPathGitignored(rawToken: string, gitignoreFiles: GitignoreFile[]): boolean {
+  const norm = rawToken.replace(/\\/g, "/").replace(/^\.\//, "");
+  const isDirToken = norm.endsWith("/");
+  const clean = norm.replace(/\/+$/, "");
+  if (!clean) return false;
+
+  let ignored = false;
+  for (const gf of gitignoreFiles) {
+    if (gf.dir !== "" && clean !== gf.dir && !clean.startsWith(`${gf.dir}/`)) continue;
+    const relToDir = gf.dir === "" ? clean : clean.slice(gf.dir.length + 1);
+    if (!relToDir) continue;
+    for (const rule of gf.rules) {
+      if (matchesGitignoreRule(relToDir, isDirToken, rule)) {
+        ignored = !rule.negated;
+      }
+    }
+  }
+  return ignored;
 }
 
 /** Build a bounded, strictly read-only index of repository hooks, enforcement tests, CI, and configs. */
@@ -182,7 +305,7 @@ export function buildBackingIndex(
   const workflowJobs = new Set<string>();
   const workflowCmdChunks: string[] = [];
   let tsconfigStrict = false;
-  const gitignorePatterns: string[] = [];
+  const gitignoreFiles: GitignoreFile[] = [];
   let totalBytes = 0;
 
   for (const item of candidates) {
@@ -221,14 +344,12 @@ export function buildBackingIndex(
       for (const m of text.matchAll(/^\s*name:\s*['"]?([^'"\r\n]+)['"]?$/gm)) {
         workflowJobs.add(m[1]!.trim().toLowerCase());
       }
-      workflowCmdChunks.push(lower);
+      const runCmds = extractWorkflowRunCommands(text);
+      if (runCmds) workflowCmdChunks.push(runCmds);
     } else if (item.kind === "linter-config" && base === "tsconfig.json") {
       if (/"strict"\s*:\s*true/.test(text)) tsconfigStrict = true;
     } else if (item.kind === "gitignore") {
-      for (const line of text.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith("#")) gitignorePatterns.push(trimmed.replace(/^\//, ""));
-      }
+      gitignoreFiles.push(parseGitignoreFile(item.path, text));
     }
 
     entries.push({
@@ -247,12 +368,13 @@ export function buildBackingIndex(
     });
   }
 
+  gitignoreFiles.sort((a, b) => a.dir.split("/").length - b.dir.split("/").length || a.dir.localeCompare(b.dir));
   return {
     entries,
     workflowJobs,
     workflowCommandsLower: workflowCmdChunks.join("\n"),
     tsconfigStrict,
-    gitignorePatterns,
+    gitignoreFiles,
   };
 }
 
@@ -448,12 +570,20 @@ function matchesCiOrConfigBacking(candidate: BackingCandidate, index: BackingInd
     return ".github/workflows (gen:skill-docs --dry-run)";
   }
 
-  for (const entry of index.entries) {
-    if (entry.kind !== "linter-config") continue;
-    const { codeOnlyLower } = ensureCodeLines(entry);
-    for (const tok of candidate.tokens) {
-      if (tok.length >= 4 && hasTokenBounded(codeOnlyLower, tok)) {
-        return entry.path;
+  if (candidate.category === "flag-or-env" || candidate.category === "format-schema") {
+    for (const entry of index.entries) {
+      if (entry.kind !== "linter-config") continue;
+      // Never match tsconfig exclude/include path arrays; check compilerOptions only for tsconfig.json
+      let scopeLower = ensureCodeLines(entry).codeOnlyLower;
+      if (path.posix.basename(entry.path).toLowerCase() === "tsconfig.json") {
+        const m = /"compileroptions"\s*:\s*\{[^}]*\}/i.exec(scopeLower);
+        scopeLower = m ? m[0] : "";
+      }
+      if (!scopeLower) continue;
+      for (const tok of candidate.tokens) {
+        if (tok.length >= 4 && hasTokenBounded(scopeLower, tok)) {
+          return entry.path;
+        }
       }
     }
   }
@@ -464,8 +594,7 @@ function matchesCiOrConfigBacking(candidate: BackingCandidate, index: BackingInd
     !/git\s+add\s+-f|force-?add/i.test(candidate.clause)
   ) {
     for (const tok of candidate.tokens) {
-      const clean = tok.replace(/^\.\//, "").replace(/\/$/, "");
-      if (index.gitignorePatterns.some((pat) => pat.replace(/\/$/, "") === clean)) {
+      if (isPathGitignored(tok, index.gitignoreFiles)) {
         return ".gitignore";
       }
     }
