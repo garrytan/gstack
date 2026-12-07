@@ -579,4 +579,32 @@ describe('gstack-skill-contract check --json replays the same transcripts offlin
     const typoThenReal = replay('typo-then-real', transcript(audited, bash('b4', `${LOG} ${REVIEW} --finish ${RV.slice(0, -1)}0; echo rc=$?`, 'rc=0\n'), bash('b5', `${LOG} ${REVIEW} --finish ${RV}; echo rc=$?`, 'rc=0\n')));
     expect([typoThenReal.status, typoThenReal.json.met], 'the real token still finishes after a typo').toEqual([0, true]);
   });
+
+  test('in-pass edits pass when only informational or critical count is >= 1, and stay blocked at 0', () => {
+    const audited = bash('b3', `${LOG} ${EDGE} --finish ${EC}`, '');
+    const edit = [tool('e1', 'Edit', { file_path: 'internal/retry/retry_test.go', old_string: 'a', new_string: 'b' }), result('e1', 'edited')];
+    const gate = bash('g1', `${B}/gstack-review-precision gate --repo . --format text`, '{"acceptedBlockers":[{"path":"internal/retry/retry.go","line":10}]}\n');
+
+    const infoOnly = replay('info-only-in-pass-edit', transcript(
+      audited,
+      edit,
+      bash('b4', `${LOG} '{"skill":"review","status":"clean","mode":"single-pass-inline","critical":0,"informational":1}' --finish ${RV}; echo rc=$?`, 'rc=0\n'),
+    ));
+    expect([infoOnly.status, infoOnly.json.met, infoOnly.json.missing]).toEqual([0, true, []]);
+
+    const critOnly = replay('crit-only-in-pass-edit', transcript(
+      audited,
+      edit,
+      gate,
+      bash('b4', `${LOG} '{"skill":"review","status":"issues_found","critical":1,"informational":0}' --finish ${RV}; echo rc=$?`, 'rc=0\n'),
+    ));
+    expect([critOnly.status, critOnly.json.met, critOnly.json.missing]).toEqual([0, true, []]);
+
+    const zeroClean = replay('zero-clean-in-pass-edit', transcript(
+      audited,
+      edit,
+      bash('b4', `${LOG} '{"skill":"review","status":"clean","critical":0,"informational":0}' --finish ${RV}; echo rc=$?`, 'rc=0\n'),
+    ));
+    expect([zeroClean.status, zeroClean.json.met, zeroClean.json.missing]).toEqual([1, false, ['review-report']]);
+  });
 });
