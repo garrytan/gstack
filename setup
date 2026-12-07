@@ -59,6 +59,9 @@ Options:
   --refresh-registered
                     Refresh every install registered for this checkout (what
                     /gstack-upgrade runs), then print one row per install.
+  --init-notes <dir>
+                    Create a non-destructive 10-line Owner Card and plain notes/
+                    starter in <state-root> and <dir>/notes/ (docs/plain-notes.md).
   -y, --yes         Auto-install pinned, checksum-verified Bun into
                     ~/.local/share/gstack-bun/<version> (linked into
                     ~/.local/bin) when Bun is missing or below the security
@@ -127,6 +130,7 @@ Examples:
   ./setup --host codex --model gpt-5.6-sol
   ./setup --claude-model claude-opus-4-8   # Opus 4.8 overlay for Claude skills
   ./setup --status                 # what is installed, where, at which version
+  ./setup --init-notes ~/my-app    # scaffold Owner Card + plain notes/ in a project
   ./setup --team                   # team mode for a shared repo
   ./setup --no-prefix              # use short slash-command names
 
@@ -256,11 +260,12 @@ ADD_INCLUDE_SET=0
 REFRESH_REGISTERED=0
 HOST_FLAG_SET=0
 YES_INSTALL_BUN=0
+INIT_NOTES_DIR=""; INIT_NOTES_SET=0; NO_BROWSER_SET=0; HARNESS_AUTO_FLAG_SET=0
 HARNESS_AUTO=1; [ "${GSTACK_HARNESS_AUTO:-1}" = 0 ] && HARNESS_AUTO=0
 # Reject unknown options before anything is written, with the closest flag.
 _setup_unknown_option() {
   local bad="$1" next="${2:-}" best="" best_d=99 flag d value=""
-  for flag in --host --model --claude-model --loadout --pack --include --add-include --global --local --prefix --no-prefix --team --no-team \
+  for flag in --host --model --claude-model --loadout --pack --include --add-include --init-notes --global --local --prefix --no-prefix --team --no-team \
     --plan-tune-hooks --no-plan-tune-hooks --timeline-stop-hook --no-timeline-stop-hook \
     --skill-routing --no-skill-routing --skill-contracts --no-skill-contracts --destructive-guard --no-destructive-guard \
     --ceo-review-gate --no-ceo-review-gate --autoplan-gate --no-autoplan-gate \
@@ -278,7 +283,7 @@ _setup_unknown_option() {
     if [ "$d" -lt "$best_d" ]; then best_d="$d"; best="$flag"; fi
   done
   echo "Unknown option: $bad — nothing was installed or changed." >&2
-  case "$best" in --host|--model|--claude-model|--loadout|--pack|--include|--add-include) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
+  case "$best" in --host|--model|--claude-model|--loadout|--pack|--include|--add-include|--init-notes) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
   if [ "$best_d" -le 3 ]; then
     echo "Did you mean: ./setup $best$value" >&2
   fi
@@ -327,9 +332,11 @@ while [ $# -gt 0 ]; do
     --autoplan-gate)       AUTOPLAN_GATE_MODE="on"; shift ;;
     --no-autoplan-gate)    AUTOPLAN_GATE_MODE="off"; shift ;;
     --autoplan-gate=*)     AUTOPLAN_GATE_MODE="${1#--autoplan-gate=}"; shift ;;
+    --init-notes) [ "$#" -lt 2 ] || [ -z "$2" ] && echo "Missing value for --init-notes (expected a project directory)" >&2 && exit 1; INIT_NOTES_DIR="$2"; INIT_NOTES_SET=1; shift 2 ;;
+    --init-notes=*) INIT_NOTES_DIR="${1#--init-notes=}"; [ -z "$INIT_NOTES_DIR" ] && echo "Missing value for --init-notes (expected a project directory)" >&2 && exit 1; INIT_NOTES_SET=1; shift ;;
     --refresh-registered) REFRESH_REGISTERED=1; shift ;;
-    --no-browser) export GSTACK_SKIP_PLAYWRIGHT=1 GSTACK_SKIP_FONTS=1; shift ;;
-    --no-harness-auto) HARNESS_AUTO=0; shift ;;
+    --no-browser) export GSTACK_SKIP_PLAYWRIGHT=1 GSTACK_SKIP_FONTS=1; NO_BROWSER_SET=1; shift ;;
+    --no-harness-auto) HARNESS_AUTO=0; HARNESS_AUTO_FLAG_SET=1; shift ;;
     -y|--yes) YES_INSTALL_BUN=1; shift ;;
     -q|--quiet) QUIET=1; shift ;;
     *) _setup_unknown_option "$@"; exit 2 ;;
@@ -341,6 +348,7 @@ done
 case "$HOST" in
   claude|codex|kiro|factory|opencode|cursor|copilot|agy|gemini|openclaw|hermes|auto) ;;
   slate)
+    [ "$INIT_NOTES_SET" -eq 1 ] && { echo "--init-notes cannot be combined with informational-only --host slate; run ./setup --init-notes <dir> directly — nothing was installed or changed." >&2; exit 1; }
     echo ""
     echo "Slate is not yet a first-class install target (docs/designs/SLATE_HOST.md —"
     echo "blocked on the host-config refactor). Slate discovers skills from"
@@ -351,6 +359,7 @@ case "$HOST" in
     echo ""
     exit 0 ;;
   gbrain)
+    [ "$INIT_NOTES_SET" -eq 1 ] && { echo "--init-notes cannot be combined with informational-only --host gbrain; run ./setup --init-notes <dir> directly — nothing was installed or changed." >&2; exit 1; }
     echo ""
     echo "GBrain is a mod for gstack — it makes coding skills brain-aware."
     echo "GBrain generates brain-enhanced skill variants that search your brain"
@@ -366,6 +375,16 @@ case "$HOST" in
   *)
     echo "Unknown --host value: $HOST — nothing was installed or changed. Expected one of: claude (default), codex, kiro, factory, opencode, cursor, copilot, agy (alias antigravity), gemini (alias gemini-cli), slate, openclaw, hermes, gbrain, or auto. Tiers: ./setup --help" >&2; exit 1 ;;
 esac
+
+if [ "$INIT_NOTES_SET" -eq 1 ]; then
+  if [ ! -d "$INIT_NOTES_DIR" ]; then echo "gstack-notes-init: project directory does not exist: $INIT_NOTES_DIR — nothing was installed or changed." >&2; exit 1; fi
+  if [ "$((HOST_FLAG_SET + LOCAL_INSTALL + GLOBAL_INSTALL + SKILL_PREFIX_FLAG + TEAM_MODE + NO_TEAM_MODE + MODEL_OVERRIDE_SET + CLAUDE_MODEL_SET + LOADOUT_SET + PACK_SET + INCLUDE_SET + ADD_INCLUDE_SET + REFRESH_REGISTERED + YES_INSTALL_BUN + NO_BROWSER_SET + HARNESS_AUTO_FLAG_SET))" -eq 0 ] \
+     && [ -z "$PLAN_TUNE_HOOKS_MODE$TIMELINE_STOP_HOOK_MODE$SKILL_ROUTING_MODE$SKILL_CONTRACTS_MODE$DESTRUCTIVE_GUARD_MODE$CEO_REVIEW_GATE_MODE$AUTOPLAN_GATE_MODE" ]; then
+    _INIT_DIR="$(cd "$(dirname "$0")" && pwd)"
+    _init_args=(--project "$INIT_NOTES_DIR"); [ "$QUIET" -eq 1 ] && _init_args+=(--quiet)
+    exec bash "$_INIT_DIR/bin/gstack-notes-init" "${_init_args[@]}"
+  fi
+fi
 
 IS_WINDOWS=0
 case "$(uname -s 2>/dev/null || true)" in
@@ -1001,6 +1020,11 @@ SOURCE_GSTACK_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # One state root for everything setup writes (bin/gstack-state-root.sh, docs/state-root.md).
 . "$SOURCE_GSTACK_DIR/bin/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SOURCE_GSTACK_DIR/bin/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+_setup_run_notes_init() {
+  [ -f "$SOURCE_GSTACK_DIR/bin/gstack-notes-init" ] || return 0
+  local _na=(--from-setup); [ "$INIT_NOTES_SET" -eq 1 ] && _na+=(--project "$INIT_NOTES_DIR"); [ "$QUIET" -eq 1 ] && _na+=(--quiet)
+  GSTACK_STATE_ROOT="$GSTACK_STATE_ROOT" bash "$SOURCE_GSTACK_DIR/bin/gstack-notes-init" "${_na[@]}" || { [ "$INIT_NOTES_SET" -eq 1 ] && return 1; echo "  warning: starter notes initialization failed (non-fatal)" >&2; }
+}
 . "$SOURCE_GSTACK_DIR/bin/gstack-path-spelling.sh" || { echo "$0: $SOURCE_GSTACK_DIR/bin/gstack-path-spelling.sh is missing. fix: reinstall from a fresh clone" >&2; exit 1; }
 . "$SOURCE_GSTACK_DIR/bin/gstack-skill-name.sh" || { echo "$0: $SOURCE_GSTACK_DIR/bin/gstack-skill-name.sh is missing. fix: reinstall from a fresh clone" >&2; exit 1; }
 . "$SOURCE_GSTACK_DIR/bin/gstack-claude-root.sh" || { echo "$0: $SOURCE_GSTACK_DIR/bin/gstack-claude-root.sh is missing. fix: reinstall from a fresh clone" >&2; exit 1; }
@@ -1362,6 +1386,8 @@ EOF
   if [ "$_rf_disabled" != " " ]; then
     echo "  disabled skills (not registered on any host):$_rf_disabled"
   fi
+  if [ "$_RF_FAILED" -eq 0 ]; then _setup_run_notes_init || _RF_FAILED=1
+  elif [ "$INIT_NOTES_SET" -eq 1 ]; then echo "  project notes not initialized because a refresh failed; run ./setup --init-notes $INIT_NOTES_DIR" >&2; fi
   _setup_ready_line < "$_RF_SUMMARY"
   rm -f "$_RF_SUMMARY"
   exit "$_RF_FAILED"
@@ -3238,6 +3264,7 @@ if [ -n "$INSTALL_HARNESS" ]; then
   _HARNESS_DEST="$(printf '%s\n' "$_HARNESS_JSON" | sed -n 's/.*"dest":"\([^"]*\)".*/\1/p')"
   _setup_arm_publish "$INSTALL_HARNESS" global - "$_HARNESS_DEST" "$SOURCE_GSTACK_DIR" - -
   log "$(printf '%s\n' "$_HARNESS_JSON" | sed -n 's/.*"receipt":"\([^"]*\)".*/\1/p')"
+  _setup_run_notes_init || exit 1
   _setup_print_summary
   [ "$_HARNESS_RC" -eq 4 ] && exit 4
   printf '%s' "$_SETUP_ROWS" | _setup_ready_line
@@ -5032,6 +5059,7 @@ if [ -n "$_MIGRATION_FAILED" ]; then
 elif [ "$CURRENT_VERSION" != "unknown" ]; then
   echo "$CURRENT_VERSION" > "$MIGRATION_MARKER"
 fi
+_setup_run_notes_init || exit 1
 
 # 9. First-time welcome + legacy cleanup
 if [ ! -f "$HOME/.gstack/.welcome-seen" ]; then

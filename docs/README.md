@@ -55,6 +55,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Cross-machine memory with GBrain sync](gbrain-sync.md) | how-to | Sync curated `~/.gstack/` learnings, plans, and retros across machines through a private git repository. |
 | [gbrain-sync error lookup](gbrain-sync-errors.md) | reference | Lookup of every `gstack-brain-*` error message with cause and fix. |
 | [GBrain write surfaces](gbrain-write-surfaces.md) | reference | Which GBrain pages gstack reads and writes, and how to verify each surface. |
+| [Plain Markdown notes and Owner Card](plain-notes.md) | how-to | Set up the 10-line Owner Card and plain `notes/` starter scaffold for cross-session memory without a memory server. |
 | [Workflow memory with Memorable](memorable-workflow-memory.md) | how-to | Connect the optional third-party Memorable recall bridge, consent model, and removal steps. |
 | [Shipped with gstack PR receipt footer](pr-receipt.md) | reference | Opt-in, head-bound PR footer (`pr_receipt_footer`), what each check badge proves, and leak guards. |
 | [Uninstall](uninstall.md) | how-to | Remove gstack cleanly with the uninstall script or manual removal without losing unsaved git work. |
