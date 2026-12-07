@@ -106,9 +106,10 @@ describe('official recommendation and lifecycle structures', () => {
     expect(lifecycle.lifecycle?.find(row => row.modelId === 'gpt-4-0314')).toEqual({ modelId: 'gpt-4-0314', state: 'deprecated', deadline: null, supportFloor: '2024-06-13' });
     expect(lifecycle.lifecycle?.some(row => row.modelId === 'priority' || row.modelId === 'babbage-002' || row.modelId === 'ada')).toBe(false);
 
-    const statusMapped = parseOfficialSource('openai-lifecycle', openaiTables.replace('| `gpt-5.3-codex` | Deprecated |', '| `gpt-5.3-codex` | Shutdown |').replace('| `gpt-5`, `gpt-5-2025-08-07` | Deprecated |', '| `gpt-5`, `gpt-5-2025-08-07` | Legacy |'));
+    const statusMapped = parseOfficialSource('openai-lifecycle', openaiTables.replace('| `gpt-5.3-codex` | Deprecated |', '| `gpt-5.3-codex` | Shutdown |'));
     expect(statusMapped.lifecycle?.find(row => row.modelId === 'gpt-5.3-codex')?.state).toBe('removed');
-    expect(statusMapped.lifecycle?.find(row => row.modelId === 'gpt-5')?.state).toBe('legacy');
+    const duplicateMerged = parseOfficialSource('openai-lifecycle', (openaiTables + '| **Dec 1, 2026** | `gpt-5.3-codex` | `gpt-6.2-sol` | Jun 1, 2026 |\n').replace('| `gpt-5.3-codex` | Deprecated |', '| `gpt-5.3-codex` | Shutdown |'));
+    expect(duplicateMerged.lifecycle?.filter(row => row.modelId === 'gpt-5.3-codex')).toEqual([{ modelId: 'gpt-5.3-codex', state: 'removed', deadline: '2026-12-01', supportFloor: null }]);
 
     const observation = freshnessObservation('200', '2026-12-07T12:00:00.000Z', {
       'anthropic-models': anthropicLatest,
@@ -131,12 +132,14 @@ describe('official recommendation and lifecycle structures', () => {
     const openaiIntro = readLayout('openai-models-intro.md');
     const openaiTables = readLayout('openai-lifecycle-tables.md');
 
-    expect(() => parseOfficialSource('anthropic-models', '# Models overview\nNo comparison section.')).toThrow('missing-or-ambiguous-section:Latest models');
-    expect(() => parseOfficialSource('anthropic-models', `${anthropicLatest}\n## Compare models\nAmbiguous`)).toThrow('missing-or-ambiguous-section:Latest models');
-    expect(() => parseOfficialSource('anthropic-models', `${anthropicLatest}\n## Latest models\nDuplicate`)).toThrow('missing-or-ambiguous-section:Latest models');
+    expect(() => parseOfficialSource('anthropic-models', '# Models overview\nNo comparison section.')).toThrow('missing-or-ambiguous-section:Latest models / Compare models');
+    expect(() => parseOfficialSource('anthropic-models', `${anthropicLatest}\n## Compare models\nAmbiguous`)).toThrow('missing-or-ambiguous-section:Latest models / Compare models');
+    expect(() => parseOfficialSource('anthropic-models', `${anthropicLatest}\n## Latest models\nDuplicate`)).toThrow('missing-or-ambiguous-section:Latest models / Compare models');
 
     expect(() => parseOfficialSource('openai-models', '')).toThrow('missing-or-ambiguous-section:Models');
     expect(() => parseOfficialSource('openai-models', openaiIntro.replace('to balance intelligence and cost', 'for everyday chats'))).toThrow('unrecognized-recommendation-structure');
+    expect(() => parseOfficialSource('openai-models', openaiIntro.replace('Choose [GPT-6.2 Sol]', 'Do not choose [GPT-6.2 Sol]'))).toThrow('unrecognized-recommendation-structure');
+    expect(() => parseOfficialSource('openai-models', openaiIntro.replace('use [GPT-6.2 Astra]', 'do not use [GPT-6.2 Astra]'))).toThrow('unrecognized-recommendation-structure');
     expect(() => parseOfficialSource('openai-models', openaiIntro.replace('for complex reasoning and coding.', 'for complex reasoning and coding. Use [GPT-6.2 Sol](/api/docs/models/gpt-6.2-sol), our flagship model for complex reasoning and coding.'))).toThrow('unrecognized-recommendation-structure');
     expect(() => parseOfficialSource('openai-models', openaiIntro.replace('Our go-to model for everyday work, from coding to powering agents at scale.', 'Balance intelligence and cost.'))).toThrow('unrecognized-recommendation-structure');
     expect(() => parseOfficialSource('openai-models', openaiIntro.replace('/api/docs/models/gpt-6.2-sol', '/api/docs/models/gpt-9-preview'))).toThrow('recommendation-not-in-catalog');
@@ -144,12 +147,18 @@ describe('official recommendation and lifecycle structures', () => {
 
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('| Shutdown date | Affected model |', '| Shutdown date | Retired entry |'))).toThrow('missing-deprecation-tables');
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('| Shutdown date | Affected model or feature |', '| Shutdown date | Legacy entry |'))).toThrow('missing-deprecation-tables');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('| Status |', '| Lifecycle status |'))).toThrow('missing-deprecation-tables');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace(/\| \*\*Dec 11, 2026\*\*[\s\S]*?\| Oct 1, 2026 \|\n/, ''))).toThrow('missing-deprecation-tables');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables + '\n| Shutdown date | Model snapshot |\n| --- | --- |\n| **Dec 1, 2026** | `gpt-old-narrow` |\n')).toThrow('missing-deprecation-tables');
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('`gpt-5.3-codex`', 'gpt-5.3-codex'))).toThrow('unrecognized-deprecated-model-cell');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('`gpt-5`, `gpt-5-2025-08-07`', 'gpt-5, `gpt-5-2025-08-07`'))).toThrow('unrecognized-deprecated-model-cell');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('GPT-4o (`gpt-4o-2024-08-06`, `gpt-4o-2024-11-20`)', 'GPT-4o (gpt-4o-2024-08-06, `gpt-4o-2024-11-20`)'))).toThrow('unrecognized-deprecated-model-cell');
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('| `gpt-5.3-codex` | Deprecated |', '| `gpt-5.3-codex` | Restricted access |'))).toThrow('unrecognized-lifecycle-state');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('| `gpt-5.3-codex` | Deprecated |', '| `gpt-5.3-codex` | Legacy |'))).toThrow('unrecognized-lifecycle-state');
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('| **Apr 1, 2027** | `gpt-5.3-codex` | Deprecated |', '| **Apr 1, 2027** Earliest estimate | `gpt-5.3-codex` | Shutdown |'))).toThrow('contradictory-lifecycle-floor');
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('**Dec 11, 2026**', '**Dec 11, 2026'))).toThrow('malformed-lifecycle-date');
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('**Dec 11, 2026**', '**Dec 11, 2026** tentative'))).toThrow('malformed-lifecycle-date');
-    expect(() => parseOfficialSource('openai-lifecycle', '# Deprecations\n\n## Upcoming deprecations\n\n| Shutdown date | Affected model | Status |\n| --- | --- | --- |\n')).toThrow('missing-deprecation-tables');
+    expect(() => parseOfficialSource('openai-lifecycle', '# Deprecations\n\n## Upcoming deprecations\n\n| Shutdown date | Affected model | Status | Recommended replacement |\n| --- | --- | --- | --- |\n')).toThrow('missing-deprecation-tables');
   });
 });
 
