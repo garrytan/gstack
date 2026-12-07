@@ -8,6 +8,7 @@ import { parseBaselineRows } from '../lib/port/gaps';
 import { compareJsonLexical, tokenizeJson, validateTolerances } from '../lib/port/parity-json';
 import { planVerifyProgress } from '../lib/port/report';
 import { parseDiagnosticPaths, referencedPaths } from '../lib/port/verify';
+import { checkVerifyCommandWarnings, commandRunsTests, isCompileOnlyCommand, VERIFY_NO_TESTS_CODE } from '../lib/port/verify-cmd-check';
 import { stripBranchName } from '../lib/port/sync';
 import { applyPlanHints, canonicalizeSliceItemParts, markReadiness, placeAtFront, rebuildPlanSlices, spillOverflow, type WorkSlice } from '../lib/port/verify-items';
 import { spawnSync } from '../lib/spawn-sync';
@@ -2480,5 +2481,196 @@ describe('verify deferral progress, bounded partial plans, and file_parts orderi
     const badCap = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--cap', '0', '--json']);
     expect(badCap.status).toBe(2);
     expect(badCap.json().error?.code).toBe('PORT_USAGE');
+  });
+
+  test('plan --verify warns on compile-only verify_cmd unless tests run or verify_skips_tests opts out', () => {
+    // 1. Unit matrix: compile-only commands trigger PORT_VERIFY_NO_TESTS
+    const compileOnlyCases: string[][] = [
+      ['tsc', '--noEmit'],
+      ['bunx', 'tsc', '--noEmit', '--pretty', 'false'],
+      ['npx', 'tsc', '--noEmit'],
+      ['bun', 'run', 'typecheck'],
+      ['bun', '--no-env-file', '--config=/dev/null', 'run', 'typecheck:test'],
+      ['npm', 'run', 'typecheck'],
+      ['cargo', 'check'],
+      ['cargo', 'clippy', '--all-targets'],
+      ['cargo', 'test', '--no-run'],
+      ['go', 'vet', './...'],
+      ['go', 'build', './...'],
+      ['mypy', 'src'],
+      ['pyright'],
+      ['eslint', '.'],
+      ['biome', 'check', '.'],
+      ['sh', '-c', 'bunx tsc --noEmit'],
+      ['bash', '-lc', 'set -e && cd pkg && NODE_OPTIONS=--max-old-space-size=4096 bunx tsc --noEmit && cargo check'],
+    ];
+    for (const argv of compileOnlyCases) {
+      expect(isCompileOnlyCommand({ argv })).toBe(true);
+      const warns = checkVerifyCommandWarnings({ verify_cmd: { argv } });
+      expect(warns).toHaveLength(1);
+      expect(warns[0]!.code).toBe(VERIFY_NO_TESTS_CODE);
+      expect(warns[0]!.message).toContain('verify_skips_tests');
+    }
+
+    // Compile-only verify_cmd + non-test smoke_cmd still warns
+    const nonTestSmoke = checkVerifyCommandWarnings({
+      verify_cmd: { argv: ['bunx', 'tsc', '--noEmit'] },
+      smoke_cmd: { argv: ['bun', 'run', 'src/cli.ts', '--version'] },
+    });
+    expect(nonTestSmoke).toHaveLength(1);
+    expect(nonTestSmoke[0]!.code).toBe(VERIFY_NO_TESTS_CODE);
+
+    // 2. Unit matrix: test-running verify_cmd or smoke_cmd does NOT trigger the warning
+    const testCases: string[][] = [
+      ['bun', 'test'],
+      ['sh', '-c', 'tsc --noEmit && bun test'],
+      ['sh', '-c', 'bunx tsc --noEmit --pretty false && bun test'],
+      ['pytest'],
+      ['cargo', 'test'],
+      ['go', 'test', './...'],
+      ['npm', 'test'],
+      ['npm', 'run', 'test:parity'],
+    ];
+    for (const argv of testCases) {
+      expect(isCompileOnlyCommand({ argv })).toBe(false);
+      expect(commandRunsTests({ argv })).toBe(true);
+      expect(checkVerifyCommandWarnings({ verify_cmd: { argv } })).toEqual([]);
+    }
+    for (const smokeArgv of [['bun', 'test'], ['sh', '-c', 'bun test tests/parity'], ['pytest'], ['cargo', 'test']]) {
+      expect(checkVerifyCommandWarnings({
+        verify_cmd: { argv: ['bunx', 'tsc', '--noEmit'] },
+        smoke_cmd: { argv: smokeArgv },
+      })).toEqual([]);
+    }
+
+    // 3. Explicit opt-out suppresses the warning
+    expect(checkVerifyCommandWarnings({
+      verify_cmd: { argv: ['tsc', '--noEmit'] },
+      verify_skips_tests: true,
+    })).toEqual([]);
+
+    // 4. Config schema advertises commands.verify_skips_tests as boolean
+    const { repo, state, tools } = newRepo();
+    const schemaRes = runPort(repo, state, ['schema', '--kind', 'config']);
+    expect(schemaRes.status).toBe(0);
+    const schemaJson = JSON.parse(schemaRes.stdout) as any;
+    expect(schemaJson.properties.commands.properties.verify_skips_tests).toEqual({ type: 'boolean' });
+
+    // 5. End-to-end CLI tests with fake bin stubs on PATH so commands run deterministically
+    const binDir = path.join(tools, 'fake-bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    for (const stub of ['tsc', 'bunx', 'cargo', 'pytest']) {
+      const p = path.join(binDir, stub);
+      fs.writeFileSync(p, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    }
+    const stubPath = binDir + path.delimiter + (process.env.PATH ?? '/usr/bin:/bin');
+
+    write(repo, 'src/base.ts', 'export const base = 1;\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 20 },
+      commands: {
+        verify_cmd: { argv: ['tsc', '--noEmit'], env: { PATH: stubPath } },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.ts', 'export const a = 1;\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const setVerifyCfg = (commands: Record<string, unknown>) => {
+      writeConfig(repo, { limits: { cap_source_lines: 20 }, commands });
+    };
+
+    // (a) Warning fires in text + JSON (and saved plan file) on compile-only verify_cmd, keeping exit 0
+    for (const argv of [
+      ['tsc', '--noEmit'],
+      ['bunx', 'tsc', '--noEmit'],
+      ['sh', '-c', 'bunx tsc --noEmit'],
+      ['cargo', 'check'],
+    ]) {
+      setVerifyCfg({ verify_cmd: { argv, env: { PATH: stubPath } } });
+      const planOut = path.join(tools, 'warn-plan.json');
+      const jsonRun = runPort(repo, state, [...VERIFY_ARGS, '--write', planOut]);
+      expect(jsonRun.status).toBe(0);
+      const body = jsonRun.json() as any;
+      expect(body.ok).toBe(true);
+      expect(body.warnings?.some((w: string) => w.includes('PORT_VERIFY_NO_TESTS'))).toBe(true);
+      expect(body.structured_warnings).toEqual([
+        expect.objectContaining({ code: 'PORT_VERIFY_NO_TESTS', message: expect.stringContaining('runtime tests') }),
+      ]);
+      expect(body.result.warnings?.some((w: string) => w.includes('PORT_VERIFY_NO_TESTS'))).toBe(true);
+      expect(body.result.verify.warnings).toEqual([
+        expect.objectContaining({ code: 'PORT_VERIFY_NO_TESTS' }),
+      ]);
+      const saved = JSON.parse(fs.readFileSync(planOut, 'utf8'));
+      expect(saved.verify.warnings).toEqual([expect.objectContaining({ code: 'PORT_VERIFY_NO_TESTS' })]);
+
+      const textRun = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands']);
+      expect(textRun.status).toBe(0);
+      expect(textRun.stdout).toContain('WARNING [PORT_VERIFY_NO_TESTS]:');
+      expect(textRun.stdout).toContain('commands.verify_skips_tests: true');
+      expect(textRun.stderr).toContain('warning: PORT_VERIFY_NO_TESTS:');
+    }
+
+    // (a2) Warning still appears on verify_incomplete without breaking exit 1
+    setVerifyCfg({ verify_cmd: { argv: ['sh', '-c', 'bunx tsc --noEmit'], env: { PATH: stubPath } } });
+    const partialJson = runPort(repo, state, [...VERIFY_ARGS, '--max-verify-runs', '0']);
+    expect(partialJson.status).toBe(1);
+    const pBody = partialJson.json() as any;
+    expect(pBody.status).toBe('verify_incomplete');
+    expect(pBody.error?.code).toBe('PORT_SLICE_VERIFY_FAILED');
+    expect(pBody.warnings?.some((w: string) => w.includes('PORT_VERIFY_NO_TESTS'))).toBe(true);
+    expect(pBody.structured_warnings).toEqual([expect.objectContaining({ code: 'PORT_VERIFY_NO_TESTS' })]);
+    expect(pBody.result.verify.warnings).toEqual([expect.objectContaining({ code: 'PORT_VERIFY_NO_TESTS' })]);
+    const partialText = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--max-verify-runs', '0']);
+    expect(partialText.status).toBe(1);
+    expect(partialText.stdout).toContain('WARNING [PORT_VERIFY_NO_TESTS]:');
+
+    // (b) No warning when verify_cmd runs tests or smoke_cmd runs tests
+    for (const commands of [
+      { verify_cmd: { argv: ['pytest'], env: { PATH: stubPath } } },
+      { verify_cmd: { argv: ['cargo', 'test'], env: { PATH: stubPath } } },
+      { verify_cmd: { argv: ['sh', '-c', 'tsc --noEmit && pytest'], env: { PATH: stubPath } } },
+      {
+        verify_cmd: { argv: ['bunx', 'tsc', '--noEmit'], env: { PATH: stubPath } },
+        smoke_cmd: { argv: ['pytest'], env: { PATH: stubPath } },
+      },
+    ]) {
+      setVerifyCfg(commands);
+      const cleanJson = runPort(repo, state, VERIFY_ARGS);
+      expect(cleanJson.status).toBe(0);
+      const cBody = cleanJson.json() as any;
+      expect(cBody.structured_warnings).toBeUndefined();
+      expect(cBody.result.verify.warnings).toBeUndefined();
+      expect((cBody.warnings ?? []).some((w: string) => w.includes('PORT_VERIFY_NO_TESTS'))).toBe(false);
+      const cleanText = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands']);
+      expect(cleanText.status).toBe(0);
+      expect(cleanText.stdout).not.toContain('PORT_VERIFY_NO_TESTS');
+      expect(cleanText.stderr).not.toContain('PORT_VERIFY_NO_TESTS');
+    }
+
+    // (c) commands.verify_skips_tests: true suppresses the warning cleanly; non-boolean fails config validation
+    setVerifyCfg({
+      verify_cmd: { argv: ['tsc', '--noEmit'], env: { PATH: stubPath } },
+      verify_skips_tests: true,
+    });
+    const optOutJson = runPort(repo, state, VERIFY_ARGS);
+    expect(optOutJson.status).toBe(0);
+    const oBody = optOutJson.json() as any;
+    expect(oBody.structured_warnings).toBeUndefined();
+    expect(oBody.result.verify.warnings).toBeUndefined();
+    expect((oBody.warnings ?? []).some((w: string) => w.includes('PORT_VERIFY_NO_TESTS'))).toBe(false);
+    const optOutText = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands']);
+    expect(optOutText.status).toBe(0);
+    expect(optOutText.stdout).not.toContain('PORT_VERIFY_NO_TESTS');
+
+    setVerifyCfg({
+      verify_cmd: { argv: ['tsc', '--noEmit'], env: { PATH: stubPath } },
+      verify_skips_tests: 'yes',
+    });
+    const badOpt = runPort(repo, state, VERIFY_ARGS);
+    expect(badOpt.status).toBe(2);
+    expect(badOpt.json().error?.code).toBe('PORT_CONFIG_INVALID');
   });
 });

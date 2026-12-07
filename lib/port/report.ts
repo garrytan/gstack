@@ -266,6 +266,7 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
       : ['WARNING: base is not an ancestor of trunk. This plan covers merge-base..trunk only; run `gstack-port sync` so trunk contains base before landing slices.']),
     res.plan_status === 'verified' ? PLAN_VERIFIED_NOTE : res.plan_status === 'partial' ? planPartialNote(res) : PLAN_DRAFT_NOTE,
     ...(res.verify ? [`Verification: ${res.verify.verified_slices}/${res.verify.total_slices} slices verified in ${res.verify.runs} run(s), ${res.verify.repairs.length} repair move(s), scope=${res.verify.scope}, smoke=${res.verify.smoke ? 'yes' : 'no'}`] : []),
+    ...((res.verify?.warnings ?? []).map((w) => `WARNING [${w.code}]: ${w.message}`)),
     '',
     '| # | Slice | Members | Source Lines | Strict | Parity Files | Depends On | Verification |',
     '|---:|---|---|---:|---|---|---|---|',
@@ -297,9 +298,11 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
   if (res.uncountable_sources.length > 0) {
     lines.push('', `Uncountable Binary Source Files: ${res.uncountable_sources.join(', ')}`);
   }
-  if (res.warnings && res.warnings.length > 0) {
+  const verifyWarnLines = new Set((res.verify?.warnings ?? []).map((w) => `${w.code}: ${w.message}`));
+  const extraWarnings = (res.warnings ?? []).filter((w) => !verifyWarnLines.has(w));
+  if (extraWarnings.length > 0) {
     lines.push('', 'Warnings:');
-    for (const w of res.warnings) lines.push(`- ${w}`);
+    for (const w of extraWarnings) lines.push(`- ${w}`);
   }
   const splitSlices = res.slices.filter((s) => (s.file_parts?.length ?? 0) > 0);
   if (splitSlices.length > 0) {

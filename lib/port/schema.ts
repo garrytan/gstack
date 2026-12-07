@@ -120,6 +120,7 @@ function configSchema(): Record<string, unknown> {
           verify_cmd: { $ref: '#/$defs/commandSpec' },
           smoke_cmd: { $ref: '#/$defs/commandSpec' },
           verify_scope: { enum: ['all', 'port_paths'] },
+          verify_skips_tests: { type: 'boolean' },
         },
       },
       ...gateSectionSchemas(),
@@ -237,6 +238,15 @@ function envelopeSchema(kind: string): Record<string, unknown> {
           trunk: { type: ['string', 'null'] },
           trunk_sha: { type: ['string', 'null'] },
           shallow: { type: 'boolean' },
+        },
+      },
+      warnings: { type: 'array', items: { type: 'string' } },
+      structured_warnings: {
+        type: 'array',
+        items: {
+          type: 'object',
+          required: ['code', 'message'],
+          properties: { code: { type: 'string' }, message: { type: 'string' } },
         },
       },
       result: { type: 'object' },

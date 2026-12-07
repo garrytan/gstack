@@ -39,6 +39,7 @@ import {
   type LoadedPortConfig,
   type PortCommandName,
   type PortRefs,
+  type PortStructuredWarning,
   type PortTrustMode,
 } from './types';
 
@@ -302,6 +303,7 @@ function emitSuccess(opts: {
   trust: PortTrustMode;
   refs: PortRefs;
   warnings: string[];
+  structuredWarnings?: PortStructuredWarning[];
   result: unknown;
   textBody: string;
   footerExtras?: Record<string, string | number | boolean | null | undefined>;
@@ -323,6 +325,7 @@ function emitSuccess(opts: {
           trust: opts.trust,
           refs: opts.refs,
           ...(opts.warnings.length > 0 ? { warnings: opts.warnings } : {}),
+          ...(opts.structuredWarnings && opts.structuredWarnings.length > 0 ? { structured_warnings: opts.structuredWarnings } : {}),
           result: opts.result,
         },
         sanOpts,
@@ -353,6 +356,7 @@ function emitPortError(opts: {
   trust: PortTrustMode;
   refs: PortRefs;
   warnings: string[];
+  structuredWarnings?: PortStructuredWarning[];
   repoRoot?: string;
   renderGateText?: (gate: unknown) => string;
 }): number {
@@ -375,6 +379,7 @@ function emitPortError(opts: {
           trust: opts.trust,
           refs: opts.refs,
           ...(opts.warnings.length > 0 ? { warnings: opts.warnings } : {}),
+          ...(opts.structuredWarnings && opts.structuredWarnings.length > 0 ? { structured_warnings: opts.structuredWarnings } : {}),
           ...(progress ?? {}),
           ...(opts.err.gateResult !== undefined ? { result: opts.err.gateResult } : {}),
           error: buildPortJsonError(opts.err.code, opts.err.detail, sanOpts),
@@ -445,7 +450,7 @@ async function dispatchLoadedCommand(
     }
     return emitSuccess({
       args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
-      warnings: loaded.warnings, result: res, textBody: renderPlanText(res, sanOpts),
+      warnings: loaded.warnings, structuredWarnings: loaded.structuredWarnings, result: res, textBody: renderPlanText(res, sanOpts),
       footerExtras: { slices: res.slices.length, lines: res.total_source_lines, dep_order: res.dep_order, plan: res.plan_status, verified: res.verify ? `${res.verify.verified_slices}/${res.verify.total_slices}` : undefined }, repoRoot,
     });
   }
@@ -547,6 +552,7 @@ function handleCliError(
       trust: ctx.loaded?.trust ?? 'base',
       refs: refsFromLoaded(ctx.loaded),
       warnings: ctx.loaded?.warnings ?? [],
+      structuredWarnings: ctx.loaded?.structuredWarnings,
       repoRoot: ctx.repoRoot,
       renderGateText: ctx.renderGateText,
     });

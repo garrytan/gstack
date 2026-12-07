@@ -103,6 +103,7 @@ export interface PortCommandsConfig {
   verify_cmd?: CommandSpec;
   smoke_cmd?: CommandSpec;
   verify_scope?: 'all' | 'port_paths';
+  verify_skips_tests?: boolean;
   env_passthrough?: string[];
   max_output_bytes?: number;
   timeout_ms?: number;
@@ -169,6 +170,7 @@ export interface LoadedPortConfig {
   trunkSha: string | null;
   shallow: boolean;
   warnings: string[];
+  structuredWarnings?: PortStructuredWarning[];
 }
 
 export interface PortRefs {
@@ -266,6 +268,7 @@ export interface PlanVerifySummary {
   config_sha?: string;
   repairs: PlanVerifyRepair[];
   hint_notes: string[];
+  warnings?: PortStructuredWarning[];
   unrepaired?: { items: string[]; diagnostics: string };
 }
 
@@ -524,6 +527,13 @@ export interface PortJsonError {
   max_retries: number;
 }
 
+export type PortWarningCode = 'PORT_VERIFY_NO_TESTS';
+
+export interface PortStructuredWarning {
+  code: PortWarningCode;
+  message: string;
+}
+
 export interface PortJsonEnvelope {
   schema_version: 1;
   command: PortCommandName;
@@ -533,6 +543,7 @@ export interface PortJsonEnvelope {
   trust: PortTrustMode;
   refs: PortRefs;
   warnings?: string[];
+  structured_warnings?: PortStructuredWarning[];
   status?: 'verify_incomplete';
   first_unverified_slice?: string;
   verified_slices?: number;
