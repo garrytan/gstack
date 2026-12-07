@@ -1,0 +1,1 @@
+- `/autoplan`: require Phase 1 CEO review to answer what a deterministic (zero-LLM) baseline gets and what measured delta justifies LLM latency and tokens (with evidence or a test plan, or noting no LLM step), and exclude changes that add new LLM calls from the small-feature fast-path so they cannot bypass the check.
