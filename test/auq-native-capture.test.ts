@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { serializeNativeAuq, displayedNativeAuq, nativeAuqPublicError, nativeAuqViewport, NATIVE_AUQ_CAPTURE_MS } from './helpers/auq-native-capture';
-import { auqMachineFormatProblems, scoreAuqFormat } from './helpers/auq-sdk-capture';
+import { auqMachineFormatProblems, extractAuqRecommendation, normalizeAuqForJudge, scoreAuqFormat } from './helpers/auq-sdk-capture';
 import { createPendingQuestionRecorder, recordPendingQuestion, readFirstPendingQuestionForDisplay } from './helpers/plan-count-pending-question';
 import type { NativePlanQuestion, NativePlanQuestionCall } from './helpers/plan-count-transcript';
 
@@ -647,6 +647,30 @@ fs.writeFileSync(path.join(root,'results.json'),JSON.stringify({results,privateR
     });
     test('a brief missing only presentation elements no longer fails, but they are still reported', () => {
       expect(scoreAuqFormat(serializeNativeAuq(briefs.known_good['no-emoji-or-net']!)).missing).toEqual(['Pros / cons:', '✅', '❌', 'Net:']);
+    });
+    test('inline paragraph Recommendation: is isolated cleanly before trailing Pros / cons: without modifying multiline briefs', () => {
+      const multiline = serializeNativeAuq(briefs.known_good['full-format']!);
+      expect(normalizeAuqForJudge(multiline)).toEqual({ graded: multiline, hadLiteralBecause: true });
+
+      const oh = serializeNativeAuq(briefs.known_good['inline-paragraph-office-hours']!);
+      const ohNorm = normalizeAuqForJudge(oh);
+      expect(ohNorm.hadLiteralBecause).toBe(true);
+      const ohRec = ohNorm.graded.match(/^Recommendation: (.+)$/m)?.[1];
+      expect(ohRec).toBe("Startup, because you said 'I have zero users' and 'how do I get my first users?', which sounds like you want a business.");
+      expect(ohRec).not.toContain('Pros / cons');
+      expect(ohNorm.graded).toContain('\nPros / cons:');
+
+      const spec = serializeNativeAuq(briefs.known_good['inline-paragraph-spec']!);
+      const specNorm = normalizeAuqForJudge(spec);
+      expect(specNorm.hadLiteralBecause).toBe(false);
+      const specRec = specNorm.graded.match(/^Recommendation: (.+)$/m)?.[1];
+      expect(specRec).toBe("only the new assignee, and skip the email when someone assigns a task to themselves because That's the smallest useful version, and it avoids pointless self-notifications.");
+      expect(specRec).not.toContain('Pros/cons');
+
+      // Empty inline Recommendation: before another section label stays rejected.
+      expect(extractAuqRecommendation(briefs.known_bad['empty-inline-recommendation-before-pros-cons']!.question)).toBeNull();
+      // Bare choice with no reason after '.' is never fabricated into a because-clause.
+      expect(normalizeAuqForJudge('Recommendation: A.').graded).toBe('Recommendation: A.');
     });
   });
 }

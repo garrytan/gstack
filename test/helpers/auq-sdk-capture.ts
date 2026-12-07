@@ -51,48 +51,106 @@ export function scoreAuqFormat(text: string): { present: number; total: number; 
  * by design, so it is not counted. ELI10, Pros / cons, ✅/❌ and Net: are
  * reported, not failed.
  */
+const INLINE_AUQ_SECTION_RE = /(?:^|\s+)(?:(?=[*_]*(?:Pros\s*\/\s*cons|Net|Note|Completeness|Stakes\s+if\s+we\s+pick\s+wrong|ELI10)[*_]*\s*:)|(?=[✅❌]))/i;
+const LINE_REC_RE = /^([*_]*[ \t]*recommendation[ \t]*[*_]*[ \t]*:[*_ \t]*)([^\n]*)$/im;
+const INLINE_REC_RE = /(?<=^|[\s.;!?—–(\-])([*_]*recommendation[*_]*[ \t]*:[*_ \t]*)([^\n]*)/i;
+
+export interface ExtractedAuqRecommendation {
+  start: number;
+  end: number;
+  atLineStart: boolean;
+  body: string;
+  trailing: string;
+}
+
+/**
+ * Extract the `Recommendation:` section whether emitted on its own line or
+ * inline in a compact paragraph (matching hosts/claude/hooks/question-preference-hook.ts),
+ * stopping before any trailing inline AUQ section label so Pros/cons or Net never
+ * bleed into the recommendation body.
+ */
+export function extractAuqRecommendation(text: string): ExtractedAuqRecommendation | null {
+  const lineMatch = LINE_REC_RE.exec(text);
+  let start: number;
+  let end: number;
+  let atLineStart: boolean;
+  let rawBody: string;
+  if (lineMatch) {
+    start = lineMatch.index;
+    end = start + lineMatch[0].length;
+    atLineStart = true;
+    rawBody = lineMatch[2] ?? '';
+  } else {
+    const inlineMatch = INLINE_REC_RE.exec(text);
+    if (!inlineMatch) return null;
+    start = inlineMatch.index;
+    end = start + inlineMatch[0].length;
+    atLineStart = start === 0 || text[start - 1] === '\n';
+    rawBody = inlineMatch[2] ?? '';
+  }
+  const sectionBreak = INLINE_AUQ_SECTION_RE.exec(rawBody);
+  const beforeSection = sectionBreak ? rawBody.slice(0, sectionBreak.index) : rawBody;
+  const trailing = sectionBreak ? rawBody.slice(sectionBreak.index).trim() : '';
+  const body = beforeSection.replace(/^[*_\s]+|[*_\s]+$/g, '');
+  if (!body) return null;
+  return { start, end, atLineStart, body, trailing };
+}
+
 export function auqMachineFormatProblems(question: NativePlanQuestion): string[] {
   const problems: string[] = [];
-  if (!/^[*_]*[ \t]*recommendation[ \t]*[*_]*[ \t]*:[*_ \t]*\S/im.test(question.question)) problems.push('missing Recommendation: line');
+  if (!extractAuqRecommendation(question.question)) problems.push('missing Recommendation: line');
   const recommended = question.options.filter(option => /\(recommended\)\s*$/i.test(option.label)).length;
   if (recommended !== 1) problems.push(`expected exactly one (recommended) option label, found ${recommended}`);
   return problems;
 }
 
 /**
- * Grade recommendation substance ROBUST to the connective. judgeRecommendation()
- * keys on the literal "because" (correct for the spec, pinned by
- * llm-judge-recommendation.test.ts), but skills routinely write equally
- * substantive reasons as "Recommendation: A. <reason>" / "A — <reason>" /
- * "A: <reason>". Grading those as substance-1 would make the matrix cry wolf on
- * genuinely good recommendations. So we normalize a non-"because" connective to
- * "because" purely for grading, then call the shared judge. We also report
- * whether the ORIGINAL used the literal "because" — a soft style signal, since
- * the format spec prefers it and the voice rule forbids the em-dash form.
+ * Grade recommendation substance ROBUST to inline paragraph layout and the
+ * connective. judgeRecommendation() keys on line-start `^Recommendation:` and
+ * literal "because" (correct for the spec, pinned by
+ * llm-judge-recommendation.test.ts), but skills with the lean preamble routinely
+ * emit inline paragraphs ("ELI10: ... Recommendation: ... Pros / cons: ...") or
+ * equally substantive reasons as "Recommendation: <choice>. <reason>" / "— " /
+ * ": ". We isolate the recommendation body onto its own `Recommendation:` line
+ * (without letting trailing Pros/cons bleed in) and normalize a non-"because"
+ * connective purely for grading, then call the shared judge. Standard multi-line
+ * briefs with literal "because" pass through byte-for-byte unchanged.
  *
  * This does NOT touch judgeRecommendation or its pinned fixtures. A judge
  * failure propagates with its cause; it is never reported as substance 0.
  */
+export function normalizeAuqForJudge(text: string): { graded: string; hadLiteralBecause: boolean } {
+  const rec = extractAuqRecommendation(text);
+  const hadLiteralBecause = !!rec && /\bbecause\s+\S/i.test(rec.body);
+  if (!rec) return { graded: text, hadLiteralBecause };
+
+  let normalizedBody = rec.body;
+  if (!hadLiteralBecause) {
+    // Rewrite "Recommendation: <choice><sep><reason>" → "...<choice> because <reason>"
+    // sep ∈ {". ", "—", " - ", ": "} right after the choice clause.
+    normalizedBody = rec.body.replace(
+      /^([^.:—]{1,140}?)\s*(?:\.\s+|—\s*|\s+-\s+|:\s+)(\S.+)$/,
+      '$1 because $2',
+    );
+  }
+  if (!rec.atLineStart || rec.trailing.length > 0 || normalizedBody !== rec.body) {
+    const prefix = text.slice(0, rec.start);
+    const suffix = text.slice(rec.end);
+    const leadingNl = prefix.length > 0 && !prefix.endsWith('\n') ? '\n' : '';
+    const trailingLine = rec.trailing ? `\n${rec.trailing}` : '';
+    return {
+      graded: `${prefix}${leadingNl}Recommendation: ${normalizedBody}${trailingLine}${suffix}`,
+      hadLiteralBecause,
+    };
+  }
+  return { graded: text, hadLiteralBecause };
+}
+
 export async function gradeAuqRecommendation(
   text: string,
 ): Promise<{ substance: number; present: boolean; hadLiteralBecause: boolean; reason: string }> {
   const { judgeRecommendation } = await import('./llm-judge');
-  const recLine = text.match(/^[*_]*\s*recommendation\s*[*_]*\s*:\s*(.+)$/im);
-  const hadLiteralBecause = !!recLine && /\bbecause\s+\S/i.test(recLine[1]);
-
-  let graded = text;
-  if (recLine && !hadLiteralBecause) {
-    // Rewrite "Recommendation: <choice><sep><reason>" → "...<choice> because <reason>"
-    // sep ∈ {". ", " — ", " - ", ": "} right after a short choice token.
-    const normalizedLine = recLine[1].replace(
-      /^([^.:—-]{1,40}?)\s*(?:\.\s+|\s*[—-]\s+|:\s+)(\S.+)$/,
-      '$1 because $2',
-    );
-    if (normalizedLine !== recLine[1]) {
-      graded = text.replace(recLine[0], `Recommendation: ${normalizedLine}`);
-    }
-  }
-
+  const { graded, hadLiteralBecause } = normalizeAuqForJudge(text);
   const r = await judgeRecommendation(graded);
   return { substance: r.reason_substance, present: r.present, hadLiteralBecause, reason: r.reason_text };
 }

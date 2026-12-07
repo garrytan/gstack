@@ -48,12 +48,22 @@ describe('native handoff evidence', () => {
   test('accepts only a successful literal invocation whose output matches its arguments', () => {
     expect(ceoModeHandoffs(handoff('s', at, `${CMD} "HOLD SCOPE" --auto`, AUTO_LINE), 's'))
       .toMatchObject([{ option: 'HOLD SCOPE', auto: true, line: AUTO_LINE }]);
+    expect(ceoModeHandoffs(handoff('s', at, '~/.claude/skills/gstack/bin/gstack-ceo-mode-handoff "HOLD SCOPE" --decisions "none" 2>&1', 'Mode: HOLD SCOPE; approved decisions: none.'), 's'))
+      .toMatchObject([{ option: 'HOLD SCOPE', auto: false, line: 'Mode: HOLD SCOPE; approved decisions: none.' }]);
+    expect(ceoModeHandoffs(handoff('s', at, `${CMD} "HOLD SCOPE" --auto 2>&1`, AUTO_LINE), 's'))
+      .toMatchObject([{ option: 'HOLD SCOPE', auto: true, line: AUTO_LINE }]);
     const rejected: Array<[string, string, (events: NativePublicToolEvent[]) => void]> = [
       ['wrong output', `${CMD} "HOLD SCOPE" --auto`, events => { events[1]!.content = AUTO_LINE.replace('HOLD SCOPE', 'SCOPE EXPANSION'); }],
+      ['stderr leaked into 2>&1 output', `${CMD} "HOLD SCOPE" --auto 2>&1`, events => { events[1]!.content = `warning\n${AUTO_LINE}`; }],
       ['missing --auto', `${CMD} "HOLD SCOPE"`, () => {}],
       ['failed result', `${CMD} "HOLD SCOPE" --auto`, events => { events[1]!.isError = true; }],
       ['echoed line', `echo "${AUTO_LINE}"`, () => {}],
+      ['echoed line with 2>&1', `echo "${AUTO_LINE}" 2>&1`, () => {}],
       ['chained command', `${CMD} "HOLD SCOPE" --auto; true`, () => {}],
+      ['chained command after 2>&1', `${CMD} "HOLD SCOPE" --auto 2>&1; true`, () => {}],
+      ['piped after 2>&1', `${CMD} "HOLD SCOPE" --auto 2>&1 | cat`, () => {}],
+      ['file redirect before 2>&1', `${CMD} "HOLD SCOPE" --auto > /tmp/out 2>&1`, () => {}],
+      ['double 2>&1', `${CMD} "HOLD SCOPE" --auto 2>&1 2>&1`, () => {}],
       ['relative path', 'bin/gstack-ceo-mode-handoff "HOLD SCOPE" --auto', () => {}],
       ['foreign session', `${CMD} "HOLD SCOPE" --auto`, events => { events[1]!.sessionId = 'other'; }],
       ['result before use', `${CMD} "HOLD SCOPE" --auto`, events => { events[1]!.timestamp = new Date(at - 1).toISOString(); }],
