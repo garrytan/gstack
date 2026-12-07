@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-07T08:04:25.150Z",
+  "scope": "global",
+  "scope_reason": "global-search",
+  "count_basis": "footer",
+  "repo": null,
+  "state": "merged",
+  "count": 0,
+  "badge": {
+    "schemaVersion": 1,
+    "label": "shipped with gstack",
+    "message": "0 verified PRs",
+    "color": "lightgrey",
+    "namedLogo": "github"
+  },
+  "global": {
+    "query": "is:pr is:public is:merged in:body \"gstack:pr-receipt-footer\"",
+    "raw_total_count": 1,
+    "candidates_inspected": 1,
+    "pages_fetched": 1,
+    "truncated": false,
+    "incomplete_results": false,
+    "verified_count": 0,
+    "excluded_count": 1,
+    "excluded_by_reason": {
+      "missing-footer": 1
+    },
+    "verified_repos": 0,
+    "pr_detail_fetches": 0
+  },
+  "self_census": {
+    "repo": "garrytan/gstack",
+    "sample_limit": 100,
+    "merged_prs_inspected": 100,
+    "sample_truncated": true,
+    "comparison_basis": "receipt",
+    "search_query": "is:pr is:public is:merged repo:garrytan/gstack updated:>=2026-12-01 in:body \"schema_version\" \"head\" \"base\"",
+    "census_count": 54,
+    "verified_footer_prs": 0,
+    "verified_receipt_prs": 54,
+    "search_matched_count": 54,
+    "missing_from_search": 0,
+    "missing_pr_numbers": [],
+    "undercount_ratio": 0,
+    "threshold": 0.1,
+    "undercount_exceeded": false
+  },
+  "dry_run": false,
+  "badge_out": "/home/runner/work/_temp/receipt-count/receipt-count.json",
+  "badge_written": true
+}
