@@ -75,6 +75,6 @@ echo "$INPUT" >> "$GSTACK_HOME/projects/$SLUG/timeline.jsonl"
 # the enqueue before returning: gstack-skill-end drains right after this
 # logger, and a backgrounded enqueue can let that drain miss the new event.
 # The helper keeps its off/unattended gates and silent-failure behavior.
-if [ -d "$GSTACK_HOME/.git" ] && [ "${GSTACK_SESSION_KIND:-}" != "unattended" ]; then
+if [ -d "$GSTACK_HOME/.git" ]; then
   "$_TL_BIN_REL/gstack-brain-enqueue" "projects/$SLUG/timeline.jsonl" 2>/dev/null || true
 fi

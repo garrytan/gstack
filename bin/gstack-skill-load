@@ -283,6 +283,10 @@ OUT=$(mktemp "${TMPDIR:-/tmp}/gstack-skill-load.XXXXXX" 2>/dev/null) || {
 }
 PID=""
 _kill_group() {
+  if [ -z "$PID" ]; then
+    IFS= read -r -u 3 -t 1 PID 2>/dev/null || PID=""
+  fi
+  case "$PID" in ''|*[!0-9]*) PID="" ;; esac
   if [ -n "$PID" ]; then
     kill -TERM -- "-$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || true
     kill -KILL -- "-$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true
@@ -297,6 +301,8 @@ trap '_kill_group; exit 143' INT TERM HUP
 # fd 3 open; the main shell reads PID then RC via read -u 3 -t, so SIGTERM/INT/HUP
 # to this process fires _kill_group immediately and cleans up the process group.
 exec 3< <(
+  _cpid=""
+  trap '[ -n "$_cpid" ] && { kill -TERM -- -"$_cpid" 2>/dev/null || kill -TERM "$_cpid" 2>/dev/null || true; kill -KILL -- -"$_cpid" 2>/dev/null || kill -KILL "$_cpid" 2>/dev/null || true; }; exit 143' INT TERM HUP
   set -m
   "$_BIN/gstack-skill-start" "$@" --parent-pid "$HARNESS_PID" </dev/null >"$OUT" 2>&1 &
   _cpid=$!

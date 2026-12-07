@@ -305,4 +305,50 @@ describe('test preload hermeticity', () => {
     expect(batch.operational_learnings).toBe('off # inline comment');
     expect(batch.skill_prefix).toBe('');
   });
+
+  test('embedded NUL bytes in config.yaml do not truncate privacy opt-outs', () => {
+    const resolved = path.join(tmp, 'nul-resolved');
+    const legacy = path.join(tmp, 'nul-legacy');
+    fs.mkdirSync(resolved, { recursive: true });
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.writeFileSync(
+      path.join(resolved, 'config.yaml'),
+      Buffer.concat([
+        Buffer.from('proactive: all\n'),
+        Buffer.from([0x00]),
+        Buffer.from('junk\ntelemetry: off\nupdate_check: false\n'),
+      ]),
+    );
+    fs.writeFileSync(
+      path.join(legacy, 'config.yaml'),
+      Buffer.concat([
+        Buffer.from('comment: pre'),
+        Buffer.from([0x00]),
+        Buffer.from('\ncodex_reviews: disabled\nmemorable_recall: off\n'),
+      ]),
+    );
+    const helper = path.join(ROOT, 'bin', 'gstack-state-root.sh');
+    const probe = [
+      `. "${helper}"`,
+      'gstack_config_load_batch',
+      'echo "BATCH_TEL=$_gstack_cfg_b_telemetry"',
+      'echo "BATCH_UC=$_gstack_cfg_b_update_check"',
+      'echo "BATCH_CR=$_gstack_cfg_b_codex_reviews"',
+      'echo "BATCH_MR=$_gstack_cfg_b_memorable_recall"',
+      'gstack_config_select telemetry; echo "SEL_TEL=$_gstack_cfg_value"',
+      'gstack_config_select codex_reviews; echo "SEL_CR=$_gstack_cfg_value"',
+    ].join('; ');
+    const r = spawnSync('bash', ['-c', probe], {
+      env: { ...env, GSTACK_HOME: resolved, GSTACK_TEST_LEGACY_ROOT: legacy },
+      encoding: 'utf-8',
+      timeout: 30_000,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('BATCH_TEL=off');
+    expect(r.stdout).toContain('BATCH_UC=false');
+    expect(r.stdout).toContain('BATCH_CR=disabled');
+    expect(r.stdout).toContain('BATCH_MR=off');
+    expect(r.stdout).toContain('SEL_TEL=off');
+    expect(r.stdout).toContain('SEL_CR=disabled');
+  });
 });

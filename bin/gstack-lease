@@ -89,7 +89,7 @@ if [ -z "$PID" ] || [ -n "$FROM" ] || [ "$VERB" = live ]; then
   }
 fi
 GIT_DIR_ABS=""
-if [ -d "$ROOT/.git" ]; then
+if [ -d "$ROOT/.git" ] && [ -f "$ROOT/.git/HEAD" ]; then
   GIT_DIR_ABS=$(cd "$ROOT/.git" 2>/dev/null && pwd -P) || GIT_DIR_ABS=""
 elif [ -f "$ROOT/.git" ]; then
   _gl=""
@@ -100,6 +100,7 @@ elif [ -f "$ROOT/.git" ]; then
       _gd="${_gl#gitdir: }"; _gd="${_gd#"${_gd%%[! ]*}"}"
       case "$_gd" in /*|[A-Za-z]:*) ;; *) _gd="$ROOT/$_gd" ;; esac
       GIT_DIR_ABS=$(cd "$_gd" 2>/dev/null && pwd -P) || GIT_DIR_ABS=""
+      [ -n "$GIT_DIR_ABS" ] && [ -f "$GIT_DIR_ABS/HEAD" ] || GIT_DIR_ABS=""
       ;;
   esac
 fi
@@ -312,12 +313,12 @@ fresh() {
   [ -r "$_f" ] || return 0
   while IFS= read -r _line || [ -n "$_line" ]; do
     if [ "$_first" -eq 1 ]; then _first=0; continue; fi
-    set -- $_line
-    _a="${1:-}" _b="${2:-}" _c="${3:-}" _d="${4:-}"
-    if [ "$_a" = "run" ] && [ "$#" -eq 3 ] && [ "run $_b" != "$_drop" ]; then
+    _a="" _b="" _c="" _d=""
+    IFS=' 	' read -r _a _b _c _d <<< "$_line"
+    if [ "$_a" = "run" ] && [ -n "$_b" ] && [ -n "$_c" ] && [ -z "$_d" ] && [ "run $_b" != "$_drop" ]; then
       case "$_c" in ''|*[!0-9]*) continue ;; esac
       [ $((_fnow - _c)) -lt 7200 ] && printf '%s\n' "$_line"
-    elif [ "$_a" = "hold" ] && [ "$#" -eq 2 ] && [ "$_a" != "$_drop" ]; then
+    elif [ "$_a" = "hold" ] && [ -n "$_b" ] && [ -z "$_c" ] && [ "$_a" != "$_drop" ]; then
       case "$_b" in ''|*[!0-9]*) continue ;; esac
       [ $((_fnow - _b)) -lt 7200 ] && printf '%s\n' "$_line"
     fi
@@ -373,24 +374,28 @@ case "$VERB" in
       find "$DIR" -maxdepth 1 -mmin +120 -type f ! -name '.lock*' -exec rm -f {} + 2>/dev/null
     else
       _others=()
-      for _lf in "$DIR"/*; do
-        [ -f "$_lf" ] || continue
-        [ "${_lf##*/}" = "$PID" ] || _others+=("$_lf")
+      for _lf in "$DIR"/* "$DIR"/.[!.]* "$DIR"/..?*; do
+        [ ! -L "$_lf" ] && [ -f "$_lf" ] || continue
+        case "${_lf##*/}" in .lock*|"$PID") continue ;; esac
+        _others+=("$_lf")
       done
       if [ "${#_others[@]}" -gt 0 ]; then
-        _raw=""
-        if _raw=$(stat -c '%Y %n' "${_others[@]}" 2>/dev/null || stat -f '%m %N' "${_others[@]}" 2>/dev/null); then
-          _stale=()
-          while IFS= read -r _sl; do
-            [ -n "$_sl" ] || continue
-            _mt="${_sl%% *}" _sp="${_sl#* }"
-            case "$_mt" in ''|*[!0-9]*) continue ;; esac
-            [ $((_now - _mt)) -gt 7200 ] && _stale+=("$_sp")
+        _raw="" _pruned=0
+        if _raw=$(stat -c '%Y' "${_others[@]}" 2>/dev/null || stat -f '%m' "${_others[@]}" 2>/dev/null); then
+          _stale=() _idx=0
+          while IFS= read -r _mt; do
+            [ -n "$_mt" ] || continue
+            case "$_mt" in ''|*[!0-9]*) _idx=-1; break ;; esac
+            if [ "$_idx" -ge "${#_others[@]}" ]; then _idx=-1; break; fi
+            [ $((_now - _mt)) -gt 7200 ] && _stale+=("${_others[$_idx]}")
+            _idx=$((_idx + 1))
           done <<< "$_raw"
-          [ "${#_stale[@]}" -gt 0 ] && rm -f "${_stale[@]}" 2>/dev/null || true
-        else
-          find "$DIR" -maxdepth 1 -mmin +120 -type f ! -name '.lock*' -exec rm -f {} + 2>/dev/null
+          if [ "$_idx" -eq "${#_others[@]}" ]; then
+            [ "${#_stale[@]}" -gt 0 ] && rm -f -- "${_stale[@]}" 2>/dev/null || true
+            _pruned=1
+          fi
         fi
+        [ "$_pruned" -eq 1 ] || find "$DIR" -maxdepth 1 -mmin +120 -type f ! -name '.lock*' -exec rm -f -- {} + 2>/dev/null
       fi
     fi
     for _c in "$DIR"/.lock*.claim.*; do

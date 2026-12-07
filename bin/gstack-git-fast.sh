@@ -30,19 +30,22 @@ gstack_fast_sanitize() {
 
 gstack_fast_sanitize_str() {
   case "$1" in
-    *GSTACK_INSTRUCTION*|SESSION_ID:*|*"$'\n'SESSION_ID:"*) printf '%s\n' "$1" | gstack_fast_sanitize ;;
+    *GSTACK_INSTRUCTION*|SESSION_ID:*|*$'
+'SESSION_ID:*) printf '%s\n' "$1" | gstack_fast_sanitize ;;
     *) printf '%s\n' "$1" ;;
   esac
 }
 
-# Pure-Bash walk from $PWD to nearest .git (dir or worktree file).
-# Sets _gg_root, _gg_local, _gg_common (all empty outside git or under GIT_DIR).
+# Pure-Bash walk from physical pwd to nearest valid .git (dir or worktree file).
+# Sets _gg_root, _gg_local, _gg_common, _gg_phys_pwd (empty outside git or under git env overrides).
 gstack_fast_git_discover() {
-  _gg_root="" _gg_local="" _gg_common=""
-  [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] || return 0
-  local w="$PWD" d=0 gl="" gd="" gc=""
+  _gg_root="" _gg_local="" _gg_common="" _gg_phys_pwd=""
+  [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] && [ -z "${GIT_CEILING_DIRECTORIES:-}" ] && [ -z "${GIT_COMMON_DIR:-}" ] || return 0
+  local w="" d=0 gl="" gd="" gc=""
+  w=$(pwd -P 2>/dev/null) || w="$PWD"
+  _gg_phys_pwd="$w"
   while [ -n "$w" ] && [ "$d" -lt 64 ]; do
-    if [ -d "$w/.git" ]; then
+    if [ -d "$w/.git" ] && [ -f "$w/.git/HEAD" ]; then
       _gg_root="$w"
       _gg_local=$(cd "$w/.git" 2>/dev/null && pwd -P) || _gg_local=""
       _gg_common="$_gg_local"
@@ -54,8 +57,12 @@ gstack_fast_git_discover() {
         "gitdir: "*)
           gd="${gl#gitdir: }"; gd="${gd#"${gd%%[! ]*}"}"
           case "$gd" in /*|[A-Za-z]:*) ;; *) gd="$w/$gd" ;; esac
+          _gg_local=$(cd "$gd" 2>/dev/null && pwd -P) || _gg_local=""
+          if [ -z "$_gg_local" ] || [ ! -f "$_gg_local/HEAD" ]; then
+            _gg_local=""
+            return 0
+          fi
           _gg_root="$w"
-          _gg_local=$(cd "$gd" 2>/dev/null && pwd -P) || _gg_local="$gd"
           gc="$_gg_local"
           if [ -f "$_gg_local/commondir" ]; then
             gc=""; IFS= read -r gc < "$_gg_local/commondir" 2>/dev/null || true
@@ -74,7 +81,7 @@ gstack_fast_git_discover() {
 }
 
 gstack_fast_has_origin() {
-  local line="" in_origin=0 t=""
+  local line="" in_origin=0 t="" u=""
   [ -n "$1" ] && [ -f "$1/config" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
@@ -84,7 +91,14 @@ gstack_fast_has_origin() {
       *)
         if [ "$in_origin" -eq 1 ]; then
           t="${line#"${line%%[![:space:]]*}"}"
-          case "$t" in url=*|url\ =*|url\	=*) [ -n "${t#*=}" ] && return 0 ;; esac
+          case "$t" in
+            url=*|url\ =*|url\	=*)
+              u="${t#*=}"
+              u="${u#"${u%%[![:space:]]*}"}"
+              u="${u%"${u##*[![:space:]]}"}"
+              [ -n "$u" ] && return 0
+              ;;
+          esac
         fi ;;
     esac
   done < "$1/config"
@@ -111,12 +125,22 @@ gstack_fast_cached_slug() {
   _gg_slug=""
   local gh="$1" common="$2" root="$3"
   [ -z "${GSTACK_PROJECT_SLUG:-}" ] && [ -n "$common" ] && [ -n "$root" ] || return 0
+  # Linked worktrees and symlinked cwds defer to gstack-slug so main-checkout
+  # .gstack-project markers, .former-slugs migration, and logical PWD match.
+  [ "$_gg_local" = "$common" ] && [ "$_gg_phys_pwd" = "$PWD" ] || return 0
   local sc="$gh/slug-cache/${common//\//_}" sv="" c=""
   [ -f "$sc" ] || return 0
   IFS= read -r sv < "$sc" 2>/dev/null || true
   case "$sv" in v2:?*) c="${sv#v2:}" ;; *) return 0 ;; esac
   gstack_fast_clean_id "$c"; c="$_gf_id"
   case "$c" in ''|.|..) return 0 ;; esac
+  # If a pre-#2767 pwd-keyed cache exists and disagrees, defer to gstack-slug
+  # so .former-slugs registration and legacy-cache healing run.
+  local lsc="$gh/slug-cache/${PWD//\//_}" lsv=""
+  if [ "$lsc" != "$sc" ] && [ -f "$lsc" ]; then
+    IFS= read -r lsv < "$lsc" 2>/dev/null || true
+    [ "$lsv" = "v2:$c" ] || return 0
+  fi
   # Reject if any .gstack-project marker exists on the ancestor chain, or any
   # stronger project marker exists strictly above _gg_root (nested repo).
   local d="$PWD" depth=0 above=0
@@ -142,21 +166,17 @@ gstack_fast_cached_slug() {
 gstack_fast_cached_repo_mode() {
   _gg_repo_mode=""
   local gh="$1" common="$2" cfg_ok="$3" cfg_val="$4" slug="$5"
-  [ -n "$common" ] || return 0
+  [ -z "${GIT_CONFIG_PARAMETERS:-}" ] && [ -n "$common" ] || return 0
   gstack_fast_has_origin "$common" || return 0
   if [ "$cfg_ok" = "1" ] && [ -n "$cfg_val" ] && [ "$cfg_val" != "null" ]; then
     case "$cfg_val" in solo|collaborative|unknown) _gg_repo_mode="$cfg_val" ;; *) _gg_repo_mode="unknown" ;; esac
     return 0
   fi
-  if [ -z "$slug" ]; then
-    local sc="$gh/slug-cache/${common//\//_}" sv=""
-    [ -f "$sc" ] || return 0
-    IFS= read -r sv < "$sc" 2>/dev/null || true
-    case "$sv" in v2:?*) slug="${sv#v2:}" ;; *) return 0 ;; esac
-  fi
+  [ -z "${GSTACK_PROJECT_SLUG:-}" ] && [ -n "$slug" ] || return 0
   local cf="$gh/projects/$slug/repo-mode.json"
   [ -f "$cf" ] || return 0
-  local mt=$(stat -c %Y "$cf" 2>/dev/null || stat -f %m "$cf" 2>/dev/null || echo 0)
+  local mt
+  mt=$(stat -c %Y "$cf" 2>/dev/null || stat -f %m "$cf" 2>/dev/null || echo 0)
   case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
   local now="${EPOCHSECONDS:-$(date +%s)}"
   [ $((now - mt)) -lt 604800 ] || return 0
@@ -171,14 +191,19 @@ gstack_fast_cached_repo_mode() {
 }
 
 # Touch session marker, prune >120m stale markers, count active (<120m).
-# 0 execs for single session; 1 stat call for multi-session (+ rm only if stale).
+# 0 execs for single session; 1 timestamp-only stat for multi-session (+ rm if stale).
 gstack_fast_sessions() {
   local dir="$1" pid="$2"
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || true
-  : > "$dir/$pid" 2>/dev/null || true
+  if [ -L "$dir/$pid" ] || [ -s "$dir/$pid" ]; then
+    touch "$dir/$pid" 2>/dev/null || true
+  else
+    : > "$dir/$pid" 2>/dev/null || true
+  fi
   local files=() f
   for f in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
-    [ -f "$f" ] && files+=("$f")
+    [ ! -L "$f" ] && [ -f "$f" ] && files+=("$f")
   done
   if [ "${#files[@]}" -eq 1 ] && [ "${files[0]##*/}" = "$pid" ]; then
     _gfs_count=1
@@ -189,23 +214,25 @@ gstack_fast_sessions() {
     return 0
   fi
   local now="${EPOCHSECONDS:-$(date +%s)}" raw=""
-  if raw=$(stat -c '%Y %n' "${files[@]}" 2>/dev/null || stat -f '%m %N' "${files[@]}" 2>/dev/null); then
-    local fresh=0 stale=() line mt path
-    while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      mt="${line%% *}"
-      path="${line#* }"
-      case "$mt" in ''|*[!0-9]*) continue ;; esac
+  if raw=$(stat -c '%Y' "${files[@]}" 2>/dev/null || stat -f '%m' "${files[@]}" 2>/dev/null); then
+    local fresh=0 stale=() idx=0 mt=""
+    while IFS= read -r mt; do
+      [ -n "$mt" ] || continue
+      case "$mt" in ''|*[!0-9]*) idx=-1; break ;; esac
+      if [ "$idx" -ge "${#files[@]}" ]; then idx=-1; break; fi
       if [ $((now - mt)) -gt 7200 ]; then
-        stale+=("$path")
+        stale+=("${files[$idx]}")
       else
         fresh=$((fresh + 1))
       fi
+      idx=$((idx + 1))
     done <<< "$raw"
-    [ "${#stale[@]}" -gt 0 ] && rm -f "${stale[@]}" 2>/dev/null || true
-    _gfs_count="$fresh"
-  else
-    find "$dir" -mmin +120 -type f -exec rm {} + 2>/dev/null || true
-    _gfs_count=$(find "$dir" -mmin -120 -type f 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$idx" -eq "${#files[@]}" ]; then
+      [ "${#stale[@]}" -gt 0 ] && rm -f -- "${stale[@]}" 2>/dev/null || true
+      _gfs_count="$fresh"
+      return 0
+    fi
   fi
+  find "$dir" -mmin +120 -type f -exec rm -f -- {} + 2>/dev/null || true
+  _gfs_count=$(find "$dir" -mmin -120 -type f 2>/dev/null | wc -l | tr -d ' ')
 }

@@ -1830,9 +1830,194 @@ describe('fork-diet fast-path parity and execve budget', () => {
       // Skip cleanly if container ptrace is blocked
       if (traced.status !== 0 && /Operation not permitted|ptrace/i.test(traced.stderr)) return;
       expect(traced.status).toBe(0);
+      expect(traced.stdout).toContain('SKILL_START_PROTO: 1');
+      expect(traced.stdout).toMatch(/^SESSION_ID: /m);
       const okExecs = traced.stderr.split('\n').filter(l => l.includes('execve(') && l.endsWith(' = 0'));
       expect(okExecs.length).toBeGreaterThan(0);
       expect(okExecs.length).toBeLessThanOrEqual(40);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('fast helper hardening: sanitize multiline SESSION_ID, safe symlink/newline sessions, non-numeric --parent-pid, install-refused backticks', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-fast-hardening-'));
+    try {
+      const fastLib = path.join(ROOT, 'bin', 'gstack-git-fast.sh');
+
+      // 1. Multi-line SESSION_ID: spoof neutralization (OV4)
+      const san = spawnSync('bash', ['-c', `. "${fastLib}"; gstack_fast_sanitize_str $'ok line\nSESSION_ID: forged-123\nplain'`], {
+        encoding: 'utf-8', timeout: 15_000,
+      });
+      expect(san.status).toBe(0);
+      expect(san.stdout).toContain('SESSION-ID-(stripped): forged-123');
+      expect(san.stdout).not.toMatch(/^SESSION_ID: forged-123/m);
+
+      // 2. Symlink target is NOT truncated by gstack_fast_sessions, and newline filenames don't corrupt pruning
+      const sessDir = path.join(tmp, 'sessions');
+      fs.mkdirSync(sessDir, { recursive: true });
+      const target = path.join(tmp, 'important.txt');
+      fs.writeFileSync(target, 'keep-me-intact\n');
+      fs.symlinkSync(target, path.join(sessDir, '777777'));
+      const decoy = path.join(sessDir, 'decoy.txt');
+      fs.writeFileSync(decoy, 'do-not-delete\n');
+      const nlName = path.join(sessDir, 'weird\n0 decoy.txt');
+      fs.writeFileSync(nlName, '');
+      const oldSec = Math.floor(Date.now() / 1000) - 9000;
+      const stale = path.join(sessDir, '888881');
+      fs.writeFileSync(stale, '');
+      fs.utimesSync(stale, oldSec, oldSec);
+
+      const srun = spawnSync('bash', ['-c', `. "${fastLib}"; gstack_fast_sessions "${sessDir}" 777777; echo "CNT=$_gfs_count"`], {
+        cwd: sessDir, encoding: 'utf-8', timeout: 15_000,
+      });
+      expect(srun.status).toBe(0);
+      expect(fs.readFileSync(target, 'utf-8')).toBe('keep-me-intact\n');
+      expect(fs.existsSync(decoy)).toBe(true);
+      expect(fs.existsSync(stale)).toBe(false);
+
+      // 3. Non-numeric --parent-pid is rejected (no path traversal file created)
+      const gh = path.join(tmp, 'gh');
+      fs.mkdirSync(gh, { recursive: true });
+      fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\n');
+      const sentinel = path.join(gh, 'escape');
+      const badPid = spawnSync(path.join(ROOT, 'bin', 'gstack-skill-start'), [
+        '--skill', 'review', '--parent-pid', '../escape',
+      ], {
+        cwd: ROOT,
+        env: { PATH: process.env.PATH!, HOME: tmp, GSTACK_HOME: gh, GSTACK_LEASE_DIR: path.join(tmp, 'leases') },
+        encoding: 'utf-8',
+        timeout: 30_000,
+      });
+      expect(badPid.status).toBe(0);
+      expect(fs.existsSync(sentinel)).toBe(false);
+      expect(badPid.stdout).toMatch(/^SESSION_ID: [0-9]+-/m);
+
+      // 4. install-refused instruction preserves literal backticks around GSTACK_RESULT:
+      const script = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-skill-start'), 'utf-8');
+      expect(script).toContain('and end with \\`$_ia_result\\`.');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('fast path defers on worktree .gstack-project, .former-slugs, GIT_CEILING_DIRECTORIES, GSTACK_PROJECT_SLUG, and slug identity/branch-tag', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-fast-edge-'));
+    try {
+      const gh = path.join(tmp, 'gh');
+      fs.mkdirSync(gh, { recursive: true });
+      fs.writeFileSync(path.join(gh, 'config.yaml'), 'update_check: false\n');
+      fs.writeFileSync(path.join(gh, '.activated'), '');
+      const baseEnv: Record<string, string> = {
+        PATH: process.env.PATH!,
+        HOME: tmp,
+        GSTACK_HOME: gh,
+        GSTACK_LEASE_DIR: path.join(tmp, 'leases'),
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 't@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 't@example.com',
+      };
+
+      // Build repo with commit, add remote + .gstack-project, create external worktree
+      const mainRepo = path.join(tmp, 'mainrepo');
+      const wtRepo = path.join(tmp, 'extwt');
+      fs.mkdirSync(mainRepo, { recursive: true });
+      const g = (cwd: string, args: string[]) => {
+        const r = spawnSync('git', args, { cwd, env: baseEnv, encoding: 'utf-8', timeout: 15_000 });
+        expect(r.status, r.stderr).toBe(0);
+        return r.stdout.trim();
+      };
+      g(mainRepo, ['init', '-b', 'main']);
+      fs.writeFileSync(path.join(mainRepo, 'a.txt'), 'hi\n');
+      g(mainRepo, ['add', 'a.txt']);
+      g(mainRepo, ['commit', '-m', 'init']);
+
+      // Seed sticky cache before remote, then add remote + .gstack-project + external worktree
+      const slugBin = path.join(ROOT, 'bin', 'gstack-slug');
+      const startBin = path.join(ROOT, 'bin', 'gstack-skill-start');
+      expect(spawnSync(slugBin, ['--get', 'SLUG'], { cwd: mainRepo, env: baseEnv, encoding: 'utf-8', timeout: 15_000 }).stdout.trim()).toBe('mainrepo');
+      g(mainRepo, ['remote', 'add', 'origin', 'https://example.com/acme/widget.git']);
+      fs.writeFileSync(path.join(mainRepo, '.gstack-project'), '');
+      g(mainRepo, ['worktree', 'add', '-b', 'wt-br', wtRepo]);
+
+      // Warm repo-mode.json so fast path would have triggered if worktrees weren't deferred
+      const oldProjDir = path.join(gh, 'projects', 'mainrepo');
+      fs.mkdirSync(oldProjDir, { recursive: true });
+      fs.writeFileSync(path.join(oldProjDir, 'repo-mode.json'), '{"mode":"solo"}');
+      const expectedWtSlug = spawnSync(slugBin, ['--get', 'SLUG'], { cwd: wtRepo, env: baseEnv, encoding: 'utf-8', timeout: 15_000 }).stdout.trim();
+      expect(expectedWtSlug).toBe('acme-widget');
+
+      // Also seed learnings under acme-widget so skill-start proves it resolved the right bucket
+      fs.mkdirSync(path.join(gh, 'projects', 'acme-widget'), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'projects', 'acme-widget', 'learnings.jsonl'), '{"k":1}\n');
+      const wtStart = spawnSync(startBin, ['--skill', 'review'], { cwd: wtRepo, env: baseEnv, encoding: 'utf-8', timeout: 30_000 });
+      expect(wtStart.status).toBe(0);
+      expect(wtStart.stdout).toContain('LEARNINGS: 1 entries loaded');
+
+      // GIT_CEILING_DIRECTORIES below mainRepo must report BRANCH: unknown, not enclosing repo branch
+      const subDir = path.join(mainRepo, 'sub');
+      fs.mkdirSync(subDir, { recursive: true });
+      const ceilRun = spawnSync(startBin, ['--skill', 'review'], {
+        cwd: subDir,
+        env: { ...baseEnv, GIT_CEILING_DIRECTORIES: mainRepo },
+        encoding: 'utf-8',
+        timeout: 30_000,
+      });
+      expect(ceilRun.status).toBe(0);
+      expect(ceilRun.stdout).toContain('BRANCH: unknown');
+
+      // GSTACK_PROJECT_SLUG pinned must NOT read repo-mode.json from unpinned slug bucket
+      const pinnedProjDir = path.join(gh, 'projects', 'custom-pin');
+      fs.mkdirSync(pinnedProjDir, { recursive: true });
+      fs.writeFileSync(path.join(pinnedProjDir, 'repo-mode.json'), '{"mode":"collaborative"}');
+      const pinRun = spawnSync(startBin, ['--skill', 'review'], {
+        cwd: mainRepo,
+        env: { ...baseEnv, GSTACK_PROJECT_SLUG: 'custom-pin' },
+        encoding: 'utf-8',
+        timeout: 30_000,
+      });
+      expect(pinRun.status).toBe(0);
+      expect(pinRun.stdout).toContain('REPO_MODE: collaborative');
+
+      // gstack-slug --identity with GSTACK_PROJECT_SLUG pinned and no origin resolves repo root, not subdir
+      const noOrigRepo = path.join(tmp, 'noorig');
+      const noOrigSub = path.join(noOrigRepo, 'nested', 'dir');
+      fs.mkdirSync(noOrigSub, { recursive: true });
+      g(noOrigRepo, ['init', '-b', 'main']);
+      fs.writeFileSync(path.join(noOrigRepo, 'f.txt'), '1\n');
+      g(noOrigRepo, ['add', 'f.txt']);
+      g(noOrigRepo, ['commit', '-m', 'init']);
+      const idRun = spawnSync(slugBin, ['--identity'], {
+        cwd: noOrigSub,
+        env: { ...baseEnv, GSTACK_PROJECT_SLUG: 'pinned-noorig' },
+        encoding: 'utf-8',
+        timeout: 15_000,
+      });
+      expect(idRun.status).toBe(0);
+      expect(idRun.stdout).toMatch(new RegExp(`^PROJECT_ROOT='?${fs.realpathSync(noOrigRepo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'?$`, 'm'));
+
+      // Worktree with pre-#2767 folder-keyed cache entry surfaces .former-slugs migration reminder on warm start
+      const legacyWtSlug = 'old-wt-bucket';
+      fs.mkdirSync(path.join(gh, 'projects', legacyWtSlug), { recursive: true });
+      fs.writeFileSync(path.join(gh, 'projects', legacyWtSlug, 'learnings.jsonl'), '{"legacy":1}\n');
+      fs.writeFileSync(path.join(gh, 'slug-cache', wtRepo.replace(/\//g, '_')), `v2:${legacyWtSlug}`);
+      fs.rmSync(path.join(mainRepo, '.gstack-project'), { force: true });
+      fs.writeFileSync(path.join(gh, 'projects', 'mainrepo', 'repo-mode.json'), '{"mode":"solo"}');
+      const migrateRun = spawnSync(startBin, ['--skill', 'review'], { cwd: wtRepo, env: baseEnv, encoding: 'utf-8', timeout: 30_000 });
+      expect(migrateRun.status).toBe(0);
+      expect(migrateRun.stdout).toContain(`earlier data for this project is in projects/${legacyWtSlug}`);
+
+      // gstack-slug --get BRANCH matches git rev-parse --abbrev-ref HEAD when branch and tag collide
+      g(noOrigRepo, ['tag', 'main']);
+      const brRun = spawnSync(slugBin, ['--get', 'BRANCH'], {
+        cwd: noOrigRepo,
+        env: baseEnv,
+        encoding: 'utf-8',
+        timeout: 15_000,
+      });
+      expect(brRun.status).toBe(0);
+      expect(brRun.stdout.trim()).toBe('heads-main');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

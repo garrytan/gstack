@@ -705,7 +705,9 @@ if [[ "$MODE" != "get" || "$MODE_ARG" != FORMER_SLUGS ]]; then
       "ref: refs/heads/.invalid") ;;
       "ref: refs/heads/"*)
         _bname="${_head_line#ref: refs/heads/}"
-        if [[ -n "$GIT_COMMON_DIR" && -f "$GIT_COMMON_DIR/refs/heads/$_bname" ]]; then
+        if [[ -n "$GIT_COMMON_DIR" && -f "$GIT_COMMON_DIR/refs/heads/$_bname" ]] \
+          && [[ ! -e "$GIT_COMMON_DIR/refs/tags/$_bname" && ! -e "$GIT_COMMON_DIR/refs/remotes/$_bname" && ! -e "$GIT_COMMON_DIR/refs/$_bname" ]] \
+          && { [[ ! -f "$GIT_COMMON_DIR/packed-refs" ]] || ! grep -Fq -e " refs/tags/$_bname" -e " refs/remotes/$_bname" -e " refs/$_bname" "$GIT_COMMON_DIR/packed-refs" 2>/dev/null; }; then
           RAW_BRANCH="$_bname"; _branch_resolved=1
         fi
         ;;
@@ -808,8 +810,13 @@ _resolve_identity() {
       ID_LEGACY="$_gri_legacy_slug"
     fi
   else
-    ID_ROOT="${PROJECT_ROOT:-$(_outermost_project_root "$PROJECT_DIR")}"
-    ID_ROOT="${ID_ROOT:-$PROJECT_DIR}"
+    if [[ -n "$PROJECT_ROOT" ]]; then
+      ID_ROOT="$PROJECT_ROOT"
+    else
+      _opr_out=""
+      _outermost_project_root "$PROJECT_DIR"
+      ID_ROOT="${_opr_out:-$PROJECT_DIR}"
+    fi
   fi
   ID_ROOT=$(cd "$ID_ROOT" 2>/dev/null && pwd -P) || ID_ROOT="$PROJECT_DIR"
 }

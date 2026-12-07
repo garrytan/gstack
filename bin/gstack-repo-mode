@@ -24,11 +24,12 @@ SCRIPT_DIR="$(cd "$_RM_BIN_REL" && pwd)"
 # check; falls back to git if GIT_DIR/GIT_WORK_TREE is set or origin is not
 # directly in the repo config (e.g. include/includeIf).
 _rm_find_repo() {
-  local dir="$PWD" parent="" gd="" cd_dir="" gl="" line="" in_origin=0 depth=0
+  local dir="" parent="" gd="" cd_dir="" gl="" line="" in_origin=0 depth=0
   _RM_ROOT="" _RM_REMOTE=""
-  [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] || return 1
+  [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] && [ -z "${GIT_CEILING_DIRECTORIES:-}" ] && [ -z "${GIT_COMMON_DIR:-}" ] && [ -z "${GIT_CONFIG_PARAMETERS:-}" ] || return 1
+  dir=$(pwd -P 2>/dev/null) || dir="$PWD"
   while [ -n "$dir" ] && [ "$depth" -lt 64 ]; do
-    if [ -d "$dir/.git" ]; then
+    if [ -d "$dir/.git" ] && [ -f "$dir/.git/HEAD" ]; then
       _RM_ROOT="$dir"; gd="$dir/.git"; cd_dir="$gd"; break
     elif [ -f "$dir/.git" ]; then
       gl=""; IFS= read -r gl < "$dir/.git" 2>/dev/null || true
@@ -39,6 +40,7 @@ _rm_find_repo() {
         *) return 1 ;;
       esac
       case "$gd" in /*|[A-Za-z]:*) ;; *) gd="$dir/$gd" ;; esac
+      [ -f "$gd/HEAD" ] || return 1
       cd_dir="$gd"
       if [ -f "$gd/commondir" ]; then
         cd_dir=""; IFS= read -r cd_dir < "$gd/commondir" 2>/dev/null || true

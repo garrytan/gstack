@@ -123,18 +123,21 @@ _receipted_version_fetch() {
 # Channel (bin/gstack-update-channel.sh, docs/releases.md): a stable install
 # compares with refs/heads/stable, the weekly release, so it is not told every
 # hour that main moved. A missing helper means main.
-if [ -n "${GSTACK_UPDATE_CHANNEL:-}" ]; then
-  CHANNEL="$GSTACK_UPDATE_CHANNEL"
-elif [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
-  CHANNEL="${_gstack_cfg_b_update_channel:-}"
-  case "$CHANNEL" in
-    stable|main) ;;
-    *) [ "${_gstack_cfg_b_team_mode:-}" = "true" ] && CHANNEL=stable || CHANNEL=main ;;
-  esac
-else
-  . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || gstack_update_channel() { echo main; }
-  CHANNEL=$(gstack_update_channel "$GSTACK_DIR" 2>/dev/null) || CHANNEL=main
+_uc_raw="${GSTACK_UPDATE_CHANNEL:-}"
+if [ -z "$_uc_raw" ] && [ "${_gstack_cfg_batch_loaded:-0}" = "1" ] && [ -x "$GSTACK_DIR/bin/gstack-config" ]; then
+  _uc_raw="${_gstack_cfg_b_update_channel:-}"
 fi
+case "$_uc_raw" in
+  stable|main) CHANNEL="$_uc_raw" ;;
+  *)
+    if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
+      if [ -x "$GSTACK_DIR/bin/gstack-config" ] && [ "${_gstack_cfg_b_team_mode:-}" = "true" ]; then CHANNEL=stable; else CHANNEL=main; fi
+    else
+      . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || gstack_update_channel() { echo main; }
+      CHANNEL=$(gstack_update_channel "$GSTACK_DIR" 2>/dev/null) || CHANNEL=main
+    fi
+    ;;
+esac
 case "$CHANNEL" in stable|main) ;; *) CHANNEL=main ;; esac
 REMOTE_RAW_BASE="${GSTACK_REMOTE_RAW_BASE:-https://raw.githubusercontent.com/garrytan/gstack}"
 REMOTE_URL="${GSTACK_REMOTE_URL:-$REMOTE_RAW_BASE/$CHANNEL/VERSION}"

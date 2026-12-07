@@ -39,6 +39,7 @@ esac
 _FAST_LIB=0
 # shellcheck source=bin/gstack-git-fast.sh
 if . "$_BIN_REL/gstack-git-fast.sh" 2>/dev/null; then _FAST_LIB=1; fi
+case "$PARENT_PID" in ''|*[!0-9]*) PARENT_PID="" ;; esac
 if [ -z "$PARENT_PID" ]; then
   # shellcheck source=bin/gstack-harness-pid.sh
   . "$_BIN_REL/gstack-harness-pid.sh" 2>/dev/null || gstack_harness_pid() { printf '%s\n' "$1"; }
@@ -102,19 +103,18 @@ _LEASE_ROOT_ARGS=()
 _LEASE_PID=""
 _UPD=""
 if [ "$_NO_HUMAN" != "yes" ]; then
-  "$_BIN/gstack-lease" touch "${_LEASE_ROOT_ARGS[@]}" --pid "$PARENT_PID" --run "$_SESSION_ID" </dev/null >/dev/null 2>&1 &
-  _LEASE_PID=$!
   _UPD=$("$_BIN/gstack-update-check" 2>/dev/null || true)
   [ -n "$_UPD" ] && _sanitize_str "$_UPD" || true
+  "$_BIN/gstack-lease" touch "${_LEASE_ROOT_ARGS[@]}" --pid "$PARENT_PID" --run "$_SESSION_ID" </dev/null >/dev/null 2>&1 &
+  _LEASE_PID=$!
 fi
 
-if [ "$_FAST_LIB" -eq 1 ]; then
-  gstack_fast_sessions "$_GH/sessions" "$PARENT_PID"
+if [ "$_FAST_LIB" -eq 1 ] && gstack_fast_sessions "$_GH/sessions" "$PARENT_PID"; then
   _SESSIONS="$_gfs_count"
 else
   mkdir -p "$_GH/sessions" 2>/dev/null || true
   find "$_GH/sessions" -mmin +120 -type f -exec rm {} + 2>/dev/null || true
-  : > "$_GH/sessions/$PARENT_PID" 2>/dev/null || true
+  touch "$_GH/sessions/$PARENT_PID" 2>/dev/null || true
   _SESSIONS=$(find "$_GH/sessions" -mmin -120 -type f 2>/dev/null | wc -l | tr -d ' ')
 fi
 
@@ -189,7 +189,7 @@ case "$_SESSION_KIND" in
         _ia_result="GSTACK_RESULT: skill=$_ci_out status=refused run=-"
         echo "SESSION_ID: $_ia_sid"
         echo "GSTACK_INSTRUCTION_BEGIN: install-refused $_ia_sid"
-        echo "This workflow refused to start (the INSTALL: row above). STOP: report that row and its fix: command to the parent, run nothing else from this skill, and end with `$_ia_result`."
+        echo "This workflow refused to start (the INSTALL: row above). STOP: report that row and its fix: command to the parent, run nothing else from this skill, and end with \`$_ia_result\`."
         echo "GSTACK_INSTRUCTION_END"
         echo "$_ia_result"
         exit 3
@@ -218,7 +218,7 @@ _FIRST_TASK=""
 if [ "$_ACTIVATED" = "no" ] && [ "$_SESSION_KIND" != "headless" ] && [ "$_NO_HUMAN" != "yes" ]; then
   _FIRST_TASK=$("$_BIN/gstack-first-task-detect" 2>/dev/null || true)
 fi
-if [ -n "$_FIRST_TASK" ]; then _sanitize_str "FIRST_TASK: $_FIRST_TASK"; else echo "FIRST_TASK: "; fi
+if [ -n "$_FIRST_TASK" ]; then printf 'FIRST_TASK: %s\n' "$_FIRST_TASK" | _sanitize; else echo "FIRST_TASK: "; fi
 _LAKE_SEEN="no"; [ -f "$_GH/.completeness-intro-seen" ] && _LAKE_SEEN="yes"
 echo "LAKE_INTRO: $_LAKE_SEEN"
 if [ "$_CFG_LOADED" = "1" ]; then _TEL="${_gstack_cfg_b_telemetry:-off}"
@@ -307,12 +307,12 @@ if [ "$SKILL_NAME" = "autoplan" ]; then
 fi
 GSTACK_TIMELINE_SLUG="${SLUG:-}" "$_BIN/gstack-timeline-log" '{"skill":"'"$SKILL_NAME"'","event":"started","branch":"'"$_BRANCH"'","session":"'"$_SESSION_ID"'"}' >/dev/null 2>&1 &
 _HAS_ROUTING="no"
-_RF_LIST=()
-[ -f CLAUDE.md ] && _RF_LIST+=(CLAUDE.md)
-[ -f AGENTS.md ] && _RF_LIST+=(AGENTS.md)
-if [ "${#_RF_LIST[@]}" -gt 0 ] && grep -qF "## Skill routing" "${_RF_LIST[@]}" 2>/dev/null; then
-  _HAS_ROUTING="yes"
-fi
+for _RF in CLAUDE.md AGENTS.md; do
+  if [ -f "$_RF" ] && grep -q "## Skill routing" "$_RF" 2>/dev/null; then
+    _HAS_ROUTING="yes"
+    break
+  fi
+done
 echo "HAS_ROUTING: $_HAS_ROUTING"
 _VENDORED="no"
 if [ -d ".claude/skills/gstack" ] && [ ! -L ".claude/skills/gstack" ]; then
@@ -425,9 +425,11 @@ if [ "$_HAS_GBRAIN" -eq 1 ] && [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG
     # rendered by gstack-brain-context-load (#4329). Off with
     # \`gstack-config set gbrain_context_load off\`, and never in a deny repo.
     _CTX_SKILL_FILE="$_BIN/../$SKILL_NAME/SKILL.md"
+    if [ "$_CFG_LOADED" = "1" ]; then _GB_CTX_LOAD="${_gstack_cfg_b_gbrain_context_load:-}"
+    else _GB_CTX_LOAD=$("$_BRAIN_CONFIG_BIN" get gbrain_context_load 2>/dev/null || true); fi
     if [ "$_GBRAIN_REPO_TIER" != "deny" ] && [[ "$SKILL_NAME" =~ ^[a-z0-9-]{1,60}$ ]] \
       && grep -q '^  context_queries:' "$_CTX_SKILL_FILE" 2>/dev/null \
-      && [ "${_gstack_cfg_b_gbrain_context_load:-}" != "off" ]; then
+      && [ "$_GB_CTX_LOAD" != "off" ]; then
       bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_BIN/gstack-brain-context-load.ts" \
         --skill-file "$_CTX_SKILL_FILE" --skill "$SKILL_NAME" --repo "${SLUG:-unknown}" 2>/dev/null | _sanitize || true
     fi
