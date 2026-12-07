@@ -54,6 +54,40 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function extractResultObject(raw: unknown): { obj?: Record<string, unknown>; reason?: string } {
+  if (isObject(raw)) return { obj: raw };
+  if (!Array.isArray(raw)) {
+    return { reason: 'Claude Code returned JSON that is not an object or event array.' };
+  }
+  if (raw.length === 0) {
+    return { reason: 'Claude Code returned an empty JSON event array with no result event.' };
+  }
+  let resultObj: Record<string, unknown> | undefined;
+  let resultIndex = -1;
+  let resultCount = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!isObject(entry)) {
+      return { reason: 'Claude Code returned a JSON event array containing a non-object entry.' };
+    }
+    if (entry.type === 'result') {
+      resultObj = entry;
+      resultIndex = i;
+      resultCount++;
+    }
+  }
+  if (resultCount === 0) {
+    return { reason: 'Claude Code returned a JSON event array without a result event.' };
+  }
+  if (resultCount > 1) {
+    return { reason: 'Claude Code returned a JSON event array with multiple result events.' };
+  }
+  if (resultIndex !== raw.length - 1) {
+    return { reason: 'Claude Code returned a JSON event array whose result event is not final.' };
+  }
+  return { obj: resultObj };
+}
+
 /** Keep argument construction separate so wrappers never interpolate a prompt. */
 export function claudeCodeArgs(options: Pick<ClaudeCodeOptions, 'access' | 'resume' | 'selection'>, command: ClaudeCommand, env: NodeJS.ProcessEnv = process.env): string[] {
   const args = [
@@ -96,12 +130,17 @@ export function parseClaudeCodeResult(stdout: string, stderr: string, exitCode: 
   const diagnostic = stderr.trim().slice(0, 16 * 1024);
   let raw: unknown;
   try { raw = JSON.parse(stdout); } catch { /* Classified below, after CLI failure. */ }
-  const obj = isObject(raw) ? raw : undefined;
+  const extracted = raw === undefined ? undefined : extractResultObject(raw);
+  const obj = extracted?.obj;
   const response = typeof obj?.result === 'string' ? obj.result : typeof obj?.response === 'string' ? obj.response : '';
   const errorSubtype = typeof obj?.subtype === 'string' && obj.subtype.startsWith('error');
   const actualFailure = exitCode !== 0 || !obj || Boolean(obj.is_error) || errorSubtype || !response.trim();
-  const failureText = `${diagnostic}\n${response}\n${stdout.slice(0, 4096)}`;
-  const budget = actualFailure ? `${diagnostic}\n${obj ? response : stdout.slice(0, 4096)}`.split(/\r?\n/).map(line => line.trim()).find(line => BUDGET_FAILURE.test(line) || QUOTA_FAILURE.test(line)) : undefined;
+  const skipRawArrayStdout = !obj && Array.isArray(raw) && exitCode === 0;
+  const failureText = actualFailure
+    ? `${diagnostic}\n${response}\n${obj ? JSON.stringify(obj).slice(0, 4096) : skipRawArrayStdout ? '' : stdout.slice(0, 4096)}`
+    : '';
+  const budgetSource = obj ? response : skipRawArrayStdout ? '' : stdout.slice(0, 4096);
+  const budget = actualFailure ? `${diagnostic}\n${budgetSource}`.split(/\r?\n/).map(line => line.trim()).find(line => BUDGET_FAILURE.test(line) || QUOTA_FAILURE.test(line)) : undefined;
   let result: ClaudeCodeResult;
   if (budget) {
     const cause = BUDGET_FAILURE.test(budget) ? 'its budget is used up (HTTP 402, payment required)' : 'its usage limit or quota is used up';
@@ -113,7 +152,7 @@ export function parseClaudeCodeResult(stdout: string, stderr: string, exitCode: 
   } else if (raw === undefined) {
     result = failure('invalid-json', 'Claude Code returned invalid JSON. Check the CLI installation and diagnostic output.');
   } else if (!obj) {
-    result = failure('invalid-response', 'Claude Code returned JSON that is not an object.');
+    result = failure('invalid-response', extracted?.reason ?? 'Claude Code returned JSON that is not an object or event array.');
   } else if (obj.is_error || errorSubtype) {
     result = failure('provider-error', `Claude Code reported an error.${response ? ` ${response.slice(0, 4096)}` : ''}`);
   } else if (!response.trim()) {
