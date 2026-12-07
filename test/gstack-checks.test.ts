@@ -334,4 +334,19 @@ describe('gstack-checks on a fixture repo', () => {
       for (const p of logs) expect(fs.statSync(p).mode & 0o777).toBe(0o600);
     }
   }, 60_000);
+
+  // Value: protects=a green test run beside an unmapped file under no policy keeps the unmapped file list and PREGATE_STARTER
+  //   lines instead of replacing them with the passing test log; fails_when=runTests reads the passing lanes.log on UNMAPPED;
+  //   why_new=pass-1 review catch; seam=real gstack-checks run on a no-policy fixture repo; no_claim=none
+  test('no-policy UNMAPPED keeps unmapped file names and PREGATE_STARTER when selected tests pass', () => {
+    const repo = makeFixtureRepo({ pregate: null, prefix: 'gstack-checks-nopolicy-' });
+    repos.push(repo);
+    commit(repo, { 'lib/orphan.js': 'exports.lonely = () => 2;\n', 'lib/util.js': 'exports.add = (a, b) => b + a;\n' });
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK tests UNMAPPED');
+    expect(r.out).toContain('lib/orphan.js');
+    expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
+  }, 60_000);
 });

@@ -287,7 +287,7 @@ export function load(root: string, base: string | undefined, timeoutMs: number, 
   return { ctx: loaded.ctx, checks, set: commandSet(root, checks, loaded.ctx.config) };
 }
 
-const logSize = (file: string): number => { try { return fs.statSync(file).size; } catch { return 0; } };
+
 
 async function runCommand(ctx: PregateContext, check: Check, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
   const log = path.join(dir, `${check.name}.log`);
@@ -308,7 +308,7 @@ async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outc
   if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: Date.now() - started, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
   const r = await withFingerprint(ctx, 'lanes', 'tests', () => lanesCheck.run(ctx));
   const v = testVerdict(r);
-  const excerpt = v.verdict !== 'PASS' && r.log ? readFailureExcerpt(r.log, r.logRange?.start ?? 0, r.logRange?.end ?? logSize(r.log), maxFailLines) : [];
+  const excerpt = v.verdict !== 'PASS' && r.log && r.logRange ? readFailureExcerpt(r.log, r.logRange.start, r.logRange.end, maxFailLines) : [];
   const lines = v.verdict === 'PASS' ? [] : excerpt.length ? excerpt : boundFailureLines(r.lines ?? [], maxFailLines);
   return { name: TESTS, ms: Date.now() - started, ...v, ...(r.log ? { log: r.log } : {}), lines };
 }
