@@ -537,6 +537,17 @@ describe('gstack-gate-diff candidate model and output', () => {
     expect(summary(r.stdout).tagged).toBe('RH-1:1');
   });
 
+  test('an empty positional argument (unset shell variable) falls back to defaultBase on master-only repos', () => {
+    const dir = repo({ fixture: 'rh1-skip' });
+    gitIn(dir, ['branch', '-m', 'main', 'master']);
+    const r = run(dir, ['']);
+    expect(r.status).toBe(0);
+    expect(summary(r.stdout).tagged).toBe('RH-1:1');
+    const extra = run(dir, ['', 'master']);
+    expect(extra.status).toBe(2);
+    expect(extra.stdout).toContain('GATE_ERROR=internal');
+  });
+
   test('the CLAUDE.md ## Gate Integrity block extends the floor', () => {
     const dir = repo();
     fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# p\n\n## Gate Integrity\nExtra test paths: features/\nSnapshot paths: fixtures/golden/\n');

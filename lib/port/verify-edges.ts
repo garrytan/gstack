@@ -14,6 +14,7 @@ import { createPrivateWorktree, diffNumstatAndRaw, listTreeEntries, matchesAnyGl
 import { computeVerifyConfigSha, filterMigrationEntries, isCountedSourcePath, matchMemberForFile } from './plan';
 import { PortError, type CommandSpec, type OversizedScc, type PlanResult, type PlanVerifySummary } from './types';
 import type { PlanPostContext, VerifyPlanOpts } from './verify';
+import { checkVerifyCommandWarnings, formatStructuredWarning } from './verify-cmd-check';
 import {
   applyRefinement,
   initialAtoms,
@@ -571,6 +572,15 @@ export async function planWithEdgesCmd(
   if (opts.verify && !commands?.verify_cmd) {
     throw new PortError('PORT_CONFIG_INVALID', 'plan --verify needs commands.verify_cmd in .gstack/port.json');
   }
+  const verifyWarnings = opts.verify ? checkVerifyCommandWarnings(commands) : [];
+  for (const sw of verifyWarnings) {
+    const line = formatStructuredWarning(sw);
+    if (!post.loaded.warnings.includes(line)) post.loaded.warnings.push(line);
+    if (!post.loaded.structuredWarnings) post.loaded.structuredWarnings = [];
+    if (!post.loaded.structuredWarnings.some((x) => x.code === sw.code && x.message === sw.message)) {
+      post.loaded.structuredWarnings.push(sw);
+    }
+  }
   const wtParent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-edges-plan-wt-')));
   const handle = createPrivateWorktree(post.repoRoot, wtParent, post.mergeBase, 'plan-edges');
   const unhook = registerCleanupHook(handle.cleanup);
@@ -615,6 +625,7 @@ export async function planWithEdgesCmd(
         smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all',
         config_sha: computeVerifyConfigSha(post.loaded, plan.line_count_mode, edgesSpec),
         repairs: [], hint_notes: [],
+        ...(verifyWarnings.length > 0 ? { warnings: verifyWarnings } : {}),
       },
       setupSig: null, setupKeep: new Set(), lastDiagnostics: '', lastChanceTree: '', seen: new Set(),
     };

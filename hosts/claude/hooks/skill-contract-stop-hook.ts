@@ -22,7 +22,10 @@
  *        In a headless or unattended session ending the turn ends the session,
  *        so the stop is blocked instead (agentsRunningMessage), on every stop
  *        until the agents finish or the same set stalls (GEVA-590)
- *     -> checkContract (lib/skill-contract.ts)
+ *     -> checkContract (lib/skill-contract.ts). For /review it also gets a
+ *        verifier (lib/review-finish-proof.ts) that fingerprints the checkout
+ *        and compares it with what gstack-review-log --finish recorded, so
+ *        "did anything change after the review" is read off the disk
  *     -> unmet and this run never blocked: record "blocked", then block with
  *        blockMessage(); unmet again later: record "miss" and allow
  *     -> stop_hook_active (a Stop hook already blocked this turn): record the
@@ -46,6 +49,8 @@ import {
   type Contract, type Transcript,
 } from '../../../lib/skill-contract';
 import { readSettledTranscript } from '../../../lib/skill-gates';
+import { verifyFinishProof } from '../../../lib/review-finish-proof';
+import { resolveStateRoot } from '../../../lib/state-root';
 
 export const DEADLINE_MS = 5000;
 const STDIN_CAP_BYTES = 1024 * 1024;
@@ -112,7 +117,8 @@ async function main(): Promise<void> {
   if (transcript.subagent) return trace({ event: 'codex-subagent' });
   const t = target(transcript);
   if (!t) return trace({ event: 'no-contract-skill' });
-  const result = checkContract(transcript, t.skill, t.contract, { env: process.env });
+  const verifyFinish = (token: string, startedIn: string | undefined) => verifyFinishProof({ token, skill: 'review', startedIn, stateRoot: resolveStateRoot(process.env) });
+  const result = checkContract(transcript, t.skill, t.contract, { env: process.env, verifyFinish });
   if (!result.load) return trace({ event: 'no-contract-skill' });
   const file = recordPath(sessionId);
   const record = readRecord(file) ?? { version: 1 as const, session_id: sessionId, transcript_path: transcriptPath, runs: {} };

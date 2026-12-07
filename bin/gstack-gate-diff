@@ -164,7 +164,7 @@ function main(argv: string[]): number {
     candidate = sha.slice(0, 12);
     specIsTestPath = specDirectoryHoldsSpecs(treePaths(root, sha));
   } else {
-    const found = parsed.base !== undefined ? { ref: parsed.base } : defaultBase(root);
+    const found = parsed.base ? { ref: parsed.base } : defaultBase(root);
     if ('skipped' in found) {
       const { remote, branch } = found.skipped;
       console.error(`gstack-gate-diff: ${noDefaultBaseLine(found.skipped)}`);

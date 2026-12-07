@@ -64,7 +64,7 @@ const MEMBER_KEYS = new Set(['id', 'paths', 'depends_on', 'parity_files', 'stric
 const COMMANDS_KEYS = new Set([
   'setup_cmd', 'build_cmd', 'deps_cmd', 'edges_cmd', 'parity_test_cmd', 'gap_cmd',
   'mutants_cmd', 'env_passthrough', 'max_output_bytes', 'timeout_ms', 'build_cache_env',
-  'verify_cmd', 'smoke_cmd', 'verify_scope',
+  'verify_cmd', 'smoke_cmd', 'verify_scope', 'verify_skips_tests',
 ]);
 const CMD_SPEC_KEYS = new Set(['argv', 'cwd', 'timeout_ms', 'env', 'bun_config']);
 const AUDIT_KEYS = new Set(['mutants_file', 'timeout_ms', 'build_cache_env', 'arm_env_var']);
@@ -272,6 +272,10 @@ function validateCommands(raw: unknown, source: string): PortCommandsConfig {
   if (obj.verify_scope !== undefined) {
     if (obj.verify_scope !== 'all' && obj.verify_scope !== 'port_paths') cfgInvalid('/commands/verify_scope', 'must be "all" or "port_paths"', source);
     out.verify_scope = obj.verify_scope;
+  }
+  if (obj.verify_skips_tests !== undefined) {
+    if (typeof obj.verify_skips_tests !== 'boolean') cfgInvalid('/commands/verify_skips_tests', 'must be a boolean', source);
+    out.verify_skips_tests = obj.verify_skips_tests;
   }
   if (obj.env_passthrough !== undefined) out.env_passthrough = asStringArray(obj.env_passthrough, '/commands/env_passthrough', source);
   if (obj.max_output_bytes !== undefined) out.max_output_bytes = asPosInt(obj.max_output_bytes, '/commands/max_output_bytes', source, HARD_MAX_OUTPUT_BYTES);
@@ -682,7 +686,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
     return {
       mode: 'bootstrap', config, limits: resolveLimits(config.limits), memberMap: config.member_map ?? [],
       configSource: bootSource, configSha: sha256Hex(bootText), trust: 'base', effectiveCi,
-      baseRef, baseSha, trunkRef, trunkSha, shallow, warnings,
+      baseRef, baseSha, trunkRef, trunkSha, shallow, warnings, structuredWarnings: [],
     };
   }
 
@@ -744,6 +748,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
     trunkSha,
     shallow,
     warnings,
+    structuredWarnings: [],
   };
 }
 

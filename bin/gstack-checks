@@ -24,7 +24,7 @@ const USAGE = `Usage: gstack-checks <detect|trust|run|status|quick> [options]
                          is a FAIL; --timeout (default 540) is one budget the checks share, and the test
                          stage starts with what is left
 
-  --base <branch>        the branch pregate selects against (default: origin/HEAD's branch, else main)
+  --base <branch>        the branch pregate selects against (default: origin/HEAD, origin/main, origin/master; offline errors infer main/master)
 
 Exit codes: 0 green or ready · 1 a red check or not ready · 2 an environment failure or timeout ·
 3 consent required, no checks, or no pregate context · 64 usage

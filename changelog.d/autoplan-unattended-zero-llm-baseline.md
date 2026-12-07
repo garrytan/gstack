@@ -1,0 +1,1 @@
+- `gstack-autoplan`: include the one-line zero-LLM deterministic baseline question in unattended CEO review prompts (`--kind feature`, `--full`, and `--ceo-only`), matching interactive `/autoplan` while keeping bug-fix runs (`--kind fix`) exempt.

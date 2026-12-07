@@ -27,6 +27,7 @@ import {
   type SliceSpec,
   type TreeEntry,
 } from './types';
+import { checkVerifyCommandWarnings, formatStructuredWarning } from './verify-cmd-check';
 import { planWithEdgesCmd } from './verify-edges';
 import { codeIdentifiers, hunkAtLine, hunkTokens, loadHunkFile, renderHunkFile, synthFilePart, type HunkFile } from './verify-hunks';
 import {
@@ -268,14 +269,16 @@ async function runStage(ctx: Ctx, name: string, spec: CommandSpec, label: string
 }
 
 function failsInScope(ctx: Ctx, res: AdapterRunResult, output: string): boolean {
-  const cwd = ctx.post.loaded.config.commands?.verify_cmd?.cwd?.replace(/^\.\//, '').replace(/\/+$/, '');
+  const cmds = ctx.post.loaded.config.commands;
+  const cwd = cmds?.verify_cmd?.cwd?.replace(/^\.\//, '').replace(/\/+$/, '');
   const resolve = (clean: string): string | null => {
     const joined = cwd ? path.posix.join(cwd, clean) : null;
     if (joined && (ctx.known.has(joined) || isExistingWorktreeFile(ctx.wt, joined))) return joined;
     return ctx.known.has(clean) || isExistingWorktreeFile(ctx.wt, clean) ? clean : null;
   };
   return failsInVerifyScope({
-    verifyScope: ctx.post.loaded.config.commands?.verify_scope,
+    verifyScope: cmds?.verify_scope,
+    verifyCmd: cmds?.verify_cmd,
     res,
     output,
     worktreeDir: ctx.wt,
@@ -342,7 +345,12 @@ function snapshot(ctx: Ctx): PlanResult {
   const summary: PlanVerifySummary = { ...ctx.summary, verified_slices: verified, total_slices: slices.length, first_unverified_slice: firstUnverified };
   if (ctx.unrepaired.length > 0) summary.unrepaired = { items: ctx.unrepaired.map((it) => it.key), diagnostics: ctx.lastDiagnostics };
   const overCapWarn = overCapSlicesWarning(slices, ctx.cap);
-  const warnings = overCapWarn ? [...(ctx.plan.warnings ?? []), overCapWarn] : (ctx.plan.warnings ?? []);
+  const baseWarnings = [...(ctx.plan.warnings ?? [])];
+  for (const sw of ctx.summary.warnings ?? []) {
+    const line = formatStructuredWarning(sw);
+    if (!baseWarnings.includes(line)) baseWarnings.push(line);
+  }
+  const warnings = overCapWarn ? [...baseWarnings, overCapWarn] : baseWarnings;
   return { ...ctx.plan, slices, missing_parity_slices: missingParitySlices, plan_status: firstUnverified ? 'partial' : slices.length > 0 ? 'verified' : 'draft', verify: summary, ...(warnings.length > 0 ? { warnings } : {}) };
 }
 
@@ -736,6 +744,13 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
     markReadiness(slices);
     return { ...plan, slices, missing_parity_slices: missingParitySlices, ...(hintNotes.length > 0 ? { warnings: [...(plan.warnings ?? []), ...hintNotes] } : {}) };
   }
+  const verifyWarnings = checkVerifyCommandWarnings(commands);
+  for (const sw of verifyWarnings) {
+    const line = formatStructuredWarning(sw);
+    if (!post.loaded.warnings.includes(line)) post.loaded.warnings.push(line);
+    if (!post.loaded.structuredWarnings) post.loaded.structuredWarnings = [];
+    if (!post.loaded.structuredWarnings.some((x) => x.code === sw.code && x.message === sw.message)) post.loaded.structuredWarnings.push(sw);
+  }
   const wtParent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-port-verify-wt-')));
   const handle = createPrivateWorktree(post.repoRoot, wtParent, post.mergeBase, 'verify');
   const unhook = registerCleanupHook(handle.cleanup);
@@ -746,7 +761,7 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
     frontierSoloFailed: new Set(),
     parked: [],
     known: new Set(work.flatMap((s) => s.items.map((it) => it.path))),
-    summary: { runs: 0, verified_slices: 0, total_slices: work.length, first_unverified_slice: null, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', config_sha: computeVerifyConfigSha(post.loaded, plan.line_count_mode), repairs: [], hint_notes: hintNotes },
+    summary: { runs: 0, verified_slices: 0, total_slices: work.length, first_unverified_slice: null, smoke: Boolean(commands?.smoke_cmd), scope: commands?.verify_scope ?? 'all', config_sha: computeVerifyConfigSha(post.loaded, plan.line_count_mode), repairs: [], hint_notes: hintNotes, ...(verifyWarnings.length > 0 ? { warnings: verifyWarnings } : {}) },
     unrepaired: [],
     lastDiagnostics: '',
     setupSig: null,

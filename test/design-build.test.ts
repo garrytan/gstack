@@ -608,7 +608,7 @@ describe('round 4 (granted fix-check): a stopped preview on another origin keeps
     live.push(p);
     const gone = Bun.serve({ port: 0, fetch: () => new Response('') });
     const stoppedPort = gone.port;
-    gone.stop(true);
+    await gone.stop(true);
     const stoppedDir = path.join(os.tmpdir(), `gstack-preview-${stoppedPort}`);
     fs.mkdirSync(stoppedDir, { recursive: true });
     fs.writeFileSync(path.join(stoppedDir, 'unhandled.jsonl'), JSON.stringify({ scenario: 'lastowner', method: 'GET', path: '/api/audit', code: 'PREVIEW_UNHANDLED' }) + '\n');

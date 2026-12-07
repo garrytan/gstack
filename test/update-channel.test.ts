@@ -459,4 +459,30 @@ describe.skipIf(process.platform === 'win32')('gstack_update_channel_initial: th
     git(lone, 'commit', '-q', '--allow-empty', '-m', 'x');
     expect(c.initial(lone)).toBe('auto contributor checkout: no upstream branch');
   });
+
+  test.skipIf(process.platform === 'win32')('gstack-update-check treats GSTACK_UPDATE_CHANNEL=auto with team_mode=true as stable', () => {
+    const c = checkout();
+    fs.mkdirSync(c.state, { recursive: true });
+    fs.writeFileSync(path.join(c.state, 'config.yaml'), 'team_mode: true\nupdate_channel: main\n');
+    const rawBase = path.join(c.base, 'raw');
+    fs.mkdirSync(path.join(rawBase, 'stable'), { recursive: true });
+    fs.mkdirSync(path.join(rawBase, 'main'), { recursive: true });
+    fs.writeFileSync(path.join(rawBase, 'stable', 'VERSION'), '99.1.0.0\n');
+    fs.writeFileSync(path.join(rawBase, 'main', 'VERSION'), '0.0.0.1\n');
+    const r = spawnSync('bash', [path.join(ROOT, 'bin', 'gstack-update-check'), '--force'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: {
+        ...ENV,
+        HOME: c.home,
+        GSTACK_HOME: c.state,
+        GSTACK_UPDATE_CHANNEL: 'auto',
+        GSTACK_REMOTE_RAW_BASE: `file://${rawBase}`,
+        GSTACK_REMOTE_REPO: `file://${path.join(c.base, 'no-repo.git')}`,
+      },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('UPGRADE_AVAILABLE');
+    expect(r.stdout).toContain('99.1.0.0');
+  });
 });

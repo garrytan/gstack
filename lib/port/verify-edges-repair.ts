@@ -169,9 +169,11 @@ export function diagnosticsInScope(run: EdgeRun, stage: CheckOutcome['stage'], o
 
 function failsInScope(run: EdgeRun, stage: CheckOutcome['stage'], res: AdapterRunResult, output: string): boolean {
   if (stage === 'smoke') return true;
+  const cmds = run.post.loaded.config.commands;
   const resolve = pathResolver(run, stageCwd(run, stage));
   return failsInVerifyScope({
-    verifyScope: run.post.loaded.config.commands?.verify_scope,
+    verifyScope: cmds?.verify_scope,
+    verifyCmd: cmds?.verify_cmd,
     res,
     output,
     worktreeDir: run.wt,

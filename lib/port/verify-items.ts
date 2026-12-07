@@ -6,6 +6,7 @@ import { listTreeEntries, matchesAnyGlob } from './git';
 import { associateTestsToTargets, type TestAttachmentTarget } from './test-attach';
 import {
   PortError,
+  type CommandSpec,
   type GitDiffEntry,
   type LineCountMode,
   type LoadedPortConfig,
@@ -16,6 +17,7 @@ import {
   type SliceSpec,
   type TreeEntry,
 } from './types';
+import { verifyCmdRequiresFullExit } from './verify-cmd-check';
 import { synthFilePart, type HunkFile } from './verify-hunks';
 
 export interface VerifyItem {
@@ -771,6 +773,7 @@ export function compilerErrorPaths(
 
 export function failsInVerifyScope(opts: {
   verifyScope: 'all' | 'port_paths' | undefined;
+  verifyCmd?: CommandSpec;
   res: AdapterRunResult;
   output: string;
   worktreeDir: string;
@@ -778,8 +781,8 @@ export function failsInVerifyScope(opts: {
   diagnosticPaths: Iterable<string>;
   isCounted: (relPath: string) => boolean;
 }): boolean {
-  if ((opts.verifyScope ?? 'all') === 'all') return true;
-  if (opts.res.signalCode !== null || opts.res.exitCode === null || opts.res.exitCode >= 128) return true;
+  if ((opts.verifyScope ?? 'all') === 'all' || (opts.verifyCmd && verifyCmdRequiresFullExit(opts.verifyCmd))) return true;
+  if (opts.res.signalCode !== null || opts.res.exitCode === null || opts.res.exitCode >= 128 || opts.res.stdoutTruncated || opts.res.stderrTruncated) return true;
   if (RUNTIME_CRASH_RE.test(opts.output)) return true;
   for (const p of opts.diagnosticPaths) if (opts.isCounted(p)) return true;
   const { resolved, hasUnresolved } = compilerErrorPaths(opts.output, opts.worktreeDir, opts.resolve);

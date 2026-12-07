@@ -134,11 +134,12 @@ export function contractFromTemplate(tmplContent: string, where: string, opts: {
 
 const list = (xs: string[]) => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
 
-function plainWords(item: ContractItem, host: string): string {
+/** inlineBelow: a later item says when the review runs inline, which takes this one's place. */
+function plainWords(item: ContractItem, host: string, inlineBelow = false): string {
   switch (item.kind) {
     case 'report_labels': return 'a ' + code(item.heading) + ' with ' + list(item.labels) + ' filled in (' + code('none: <why>') + ' where the skill\'s own stop rule leaves one empty)' + (item.precision_gate ? '; run ' + code('gstack-review-precision gate') + ' if CRITICAL >= 1' : '');
-    case 'selected_specialists_dispatched': return 'the specialist selection printed (' + code(item.marker) + ' ...), then one Agent dispatch per specialist it names (none when a small diff skips them)' +
-      (item.large_diff ? ', plus ' + list(item.large_diff.names.map(code)) + ' when Bash prints ' + code(item.large_diff.marker) + ' over ' + item.large_diff.over : '');
+    case 'selected_specialists_dispatched': return (inlineBelow ? 'unless inline (below), ' : '') + 'the specialist selection printed (' + code(item.marker) + ' ...), then one Agent dispatch per specialist it names (none when a small diff skips them)' +
+      (item.large_diff ? ', plus ' + list(item.large_diff.names.map(code)) + ' when ' + code(item.large_diff.marker) + ' > ' + item.large_diff.over : '');
     case 'outside_voice': return 'Step 4.8\'s ' + code('gstack-outside-voice --pass ' + item.pass) + ' status, or a non-ready ' + code('CODEX_MODE:');
     case 'agent_dispatch': {
       const base = host === 'codex' && item.task_name
@@ -157,12 +158,13 @@ export const CONTRACT_CHECKER_SHIPPED = true;
 /** The list; checker adds the check and waive commands (run through the host's binDir), which only a tree that ships the checker may mention. */
 export function renderDoneMeans(contract: SkillContract, binDir: string, checker = CONTRACT_CHECKER_SHIPPED, host = 'claude'): string {
   if (contract.items.length === 0) return '';
+  const inlineAfter = (at: number) => contract.items.slice(at + 1).some(item => item.kind === 'agent_dispatch' && !!item.inline_under);
   return [
     '## Done means',
     '',
     'Finish only when each of these exists (contract v1):',
     '',
-    ...contract.items.map(item => '- ' + code(item.id) + ': ' + plainWords(item, host) + '.'),
+    ...contract.items.map((item, at) => '- ' + code(item.id) + ': ' + plainWords(item, host, inlineAfter(at)) + '.'),
     ...(checker ? ['', code(binDir + '/gstack-skill-contract check') + ' reads them from the transcript (docs/skill-routing-and-contracts.md). ' +
       'For an item that truly does not apply, run ' + code(binDir + '/gstack-skill-contract waive <item> --reason "<why>"') + ' (this session only; it counts as a miss).'] : []),
   ].join('\n');

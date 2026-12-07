@@ -34,7 +34,7 @@ import { lanesCheck } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
-import { resolveBaseBranch } from './ship-policy';
+import { defaultBaseBranch, noDefaultBaseLine } from './default-base';
 
 /** body: the package.json script behind a '<pm> run x' command, shown by detect; trust hashes the whole scripts map. */
 export interface Check { name: string; command: string; source: string; body?: string }
@@ -278,9 +278,45 @@ export interface RunOptions { root: string; only?: string[]; timeoutMs: number; 
 export interface Loaded { ctx: PregateContext; checks: Check[]; set: string }
 const basisOf = (ctx: PregateContext) => sha256(JSON.stringify([ctx.baseRef, ctx.baseSha, ctx.configLabel, ctx.configDigest ?? '']));
 
+/**
+ * Resolve the base branch for gstack-checks: explicit --base, else origin/HEAD, PR base,
+ * origin/main, or origin/master via defaultBaseBranch, falling back to local main/master
+ * when no remote base exists so master-only checkouts do not default to origin/main.
+ */
+export function resolveChecksBase(root: string, explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (explicit && explicit.trim()) return explicit.trim().replace(/^origin\//, '');
+  const found = defaultBaseBranch(root);
+  if (found.branch) return found.branch;
+  if (found.skipped) {
+    process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);
+    return 'main';
+  }
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  for (const name of ['main', 'master']) {
+    if (spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${name}^{commit}`], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0) {
+      return name;
+    }
+  }
+  const sym = spawnSync('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: root, env: gitEnv, encoding: 'utf8', timeout: 10_000 });
+  if (sym.status === 0) {
+    const headBranch = (sym.stdout ?? '').trim().replace(/^refs\/heads\//, '');
+    if (headBranch === 'main' || headBranch === 'master') return headBranch;
+  }
+  return 'main';
+}
+
 /** The pregate context /build-check runs under: the base policy, tests local whatever the core count, no remote gate, quiet progress. */
 export function load(root: string, base: string | undefined, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Loaded | { refused: string } {
-  const b = resolveBaseBranch(root, base);
+  const b = resolveChecksBase(root, base, env);
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const hasRef = (ref: string) => spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', ref], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0;
+  const hasRemoteBase = hasRef(`refs/remotes/origin/${b}^{commit}`);
+  if (!hasRemoteBase && (!base || hasRef(`origin/${b}^{commit}`))) {
+    return { refused: describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, b, 'gstack-checks').line };
+  }
+  if (hasRemoteBase && (hasRef(`refs/tags/origin/${b}^{commit}`) || hasRef(`refs/heads/origin/${b}^{commit}`))) {
+    return { refused: describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is ambiguous with a local tag or branch` }, b, 'gstack-checks').line };
+  }
   const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
   if ('refused' in loaded) return { refused: describeRefusal(loaded.refused, b, 'gstack-checks').line };
   const checks = detectChecks(root);
@@ -302,20 +338,73 @@ async function runCommand(ctx: PregateContext, check: Check, dir: string, timeou
   return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail };
 }
 
-function extractLanesContext(lines: string[] | undefined): string[] {
-  if (!lines?.length) return [];
-  const out: string[] = [];
+const MAX_CONTEXT_LINE_CHARS = 400;
+
+function boundContextLine(line: string): string {
+  return line.length > MAX_CONTEXT_LINE_CHARS ? `${line.slice(0, MAX_CONTEXT_LINE_CHARS)}… (+${line.length - MAX_CONTEXT_LINE_CHARS} chars)` : line;
+}
+
+function budgetTodos(todos: readonly string[], budget: number): string[] {
+  if (!todos.length || budget <= 0) return [];
+  if (todos.length <= budget) return [...todos];
+  const shown = budget > 1 ? todos.slice(0, budget - 1) : [];
+  const omitted = todos.length - shown.length;
+  return [...shown, `... ${omitted}${shown.length ? ' more' : ''} TODO line(s) omitted ...`];
+}
+
+function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): string[] {
+  if (!lines?.length || maxLines <= 0) return [];
+  const preHeaders: string[] = [];
+  const starter: string[] = [];
+  const todos: string[] = [];
+  const postHeaders: string[] = [];
   let inStarter = false;
+  let afterStarter = false;
+  let sawStarter = false;
   for (const line of lines) {
-    if (line.startsWith('PREGATE_STARTER: begin ')) inStarter = true;
+    if (line.startsWith('PREGATE_STARTER: begin ')) {
+      inStarter = true;
+      afterStarter = false;
+      sawStarter = true;
+    }
     if (inStarter) {
-      out.push(line);
-      if (line === 'PREGATE_STARTER: end') inStarter = false;
+      starter.push(boundContextLine(line));
+      if (line === 'PREGATE_STARTER: end') {
+        inStarter = false;
+        afterStarter = true;
+      }
       continue;
     }
-    if (line.startsWith('no policy:') || line.startsWith('not run:') || line.startsWith('requires-remote ') || line.startsWith('environment: ')) out.push(line);
+    if (afterStarter && line.startsWith('TODO ')) {
+      todos.push(boundContextLine(line));
+      continue;
+    }
+    afterStarter = false;
+    if (
+      line.startsWith('no policy:') ||
+      line.startsWith('no lane policy:') ||
+      line.startsWith('not run:') ||
+      line.startsWith('requires-remote ') ||
+      line.startsWith('environment: ')
+    ) {
+      (sawStarter ? postHeaders : preHeaders).push(boundContextLine(line));
+    }
   }
-  return out;
+  const total = preHeaders.length + starter.length + todos.length + postHeaders.length;
+  if (total <= maxLines) return [...preHeaders, ...starter, ...todos, ...postHeaders];
+  const keptPre = preHeaders.slice(0, maxLines);
+  const keptPost = postHeaders.slice(0, Math.max(0, maxLines - keptPre.length));
+  const rem = Math.max(0, maxLines - keptPre.length - keptPost.length);
+  if (rem === 0) return [...keptPre, ...keptPost];
+  const minTodoSlot = todos.length > 0 ? 1 : 0;
+  if (starter.length + minTodoSlot <= rem) {
+    return [...keptPre, ...starter, ...budgetTodos(todos, rem - starter.length), ...keptPost];
+  }
+  if (rem === 1 && starter.length > 0 && todos.length > 0) {
+    return [...keptPre, `PREGATE_STARTER: omitted (${starter.length} lines, ${todos.length} TODO line(s); run gstack-pregate init to generate .gstack/pregate.json)`, ...keptPost];
+  }
+  const starterSummary = starter.length > 0 ? [`PREGATE_STARTER: omitted (${starter.length} lines; run gstack-pregate init to generate .gstack/pregate.json)`] : [];
+  return [...keptPre, ...starterSummary, ...budgetTodos(todos, rem - starterSummary.length), ...keptPost];
 }
 
 async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
@@ -325,7 +414,7 @@ async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outc
   const r = await withFingerprint(ctx, 'lanes', 'tests', () => lanesCheck.run(ctx));
   const v = testVerdict(r);
   const hasRawLog = v.verdict !== 'PASS' && Boolean(r.log && r.logRange);
-  const context = hasRawLog && maxFailLines > QUICK_RED_LINES ? extractLanesContext(r.lines) : [];
+  const context = hasRawLog && maxFailLines > QUICK_RED_LINES ? extractLanesContext(r.lines, Math.max(0, maxFailLines - QUICK_RED_LINES)) : [];
   const excerptBudget = context.length ? Math.max(QUICK_RED_LINES, maxFailLines - context.length) : maxFailLines;
   const excerpt = hasRawLog ? readFailureExcerpt(r.log!, r.logRange!.start, r.logRange!.end, excerptBudget) : [];
   const lines = v.verdict === 'PASS' ? [] : excerpt.length ? [...excerpt, ...context] : boundFailureLines(r.lines ?? [], maxFailLines);

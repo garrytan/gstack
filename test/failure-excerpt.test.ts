@@ -53,6 +53,14 @@ describe('isFirstFailureLine', () => {
     ];
     for (const line of positives) expect(isFirstFailureLine(line), line).toBe(true);
 
+    const positivesExtra = [
+      'Error: read ECONNRESET',
+      'socket hang up: ECONNRESET',
+      'not ok 3 - handles ECONNRESET cleanly',
+      '# Unhandled error',
+    ];
+    for (const line of positivesExtra) expect(isFirstFailureLine(line), line).toBe(true);
+
     const decoys = [
       '(pass) suite > exits 3 with error: 401 and ENOSPC [1.20ms]',
       '\x1b[32m(pass)\x1b[0m suite > FAIL case handled [0.30ms]',
@@ -62,6 +70,9 @@ describe('isFirstFailureLine', () => {
       ' 0 fail',
       '# fail 0',
       'ℹ tests 12',
+      '# Subtest: handles ECONNRESET cleanly',
+      '    # Subtest: retries on ENOSPC and ETIMEDOUT',
+      '\x1b[2m# Subtest: catches error TS2345 and command not found\x1b[0m',
     ];
     for (const line of decoys) expect(isFirstFailureLine(line), line).toBe(false);
   });
@@ -189,6 +200,248 @@ describe('readFailureExcerpt and boundFailureLines', () => {
     expect(jumpEx.some(l => l.includes('LATE_FAIL_AFTER_JUMP'))).toBe(true);
     expect(jumpEx.at(-1)).toBe('final late summary');
     expect(jumpEx[0]).toContain('MiB skipped');
+  });
+
+  // Value: protects=a newline-free single-line log past the scan cap still jumps instead of scanning unbounded bytes or duplicating tail lines;
+  //   fails_when=firstDone() blocks the jump on a single huge line, headWindow/firstWindow leaks post-jump tail lines, or empty post-jump tail crashes;
+  //   why_new=scan cap previously waited on firstDone() before jumping; seam=real files on disk read through readFailureExcerpt; no_claim=none
+  test('enforces scan cap on newline-free single lines before firstDone completes', () => {
+    // 1. Pure newline-free error line past scanCapBytes: must jump, keep error prefix and bounded tail, never crash on tight caps
+    const singleErr = makeTempLog('error: SyntaxError: bad payload ' + 'A'.repeat(2 * 1024 * 1024));
+    const singleEx = readFailureExcerpt(singleErr.file, 0, singleErr.size, 40, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+    expect(singleEx.length).toBeLessThanOrEqual(40);
+    expect(singleEx[0]).toContain('error: SyntaxError: bad payload');
+    expect(singleEx.some(l => l.includes('MiB skipped'))).toBe(true);
+    expect(Math.max(...singleEx.map(l => l.length))).toBeLessThanOrEqual(430);
+    expect(readFailureExcerpt(singleErr.file, 0, singleErr.size, 1, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 })[0]).toContain('error: SyntaxError: bad payload');
+    expect(readFailureExcerpt(singleErr.file, 0, singleErr.size, 2, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 })).toHaveLength(2);
+
+    // 2. Non-error huge single line followed by normal tail lines: post-jump tail lines must not leak into headWindow
+    const singlePlain = makeTempLog('B'.repeat(2 * 1024 * 1024) + '\ntail line 1\ntail line 2\n');
+    const plainEx = readFailureExcerpt(singlePlain.file, 0, singlePlain.size, 40, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+    expect(plainEx.some(l => l.includes('MiB skipped'))).toBe(true);
+    expect(plainEx.filter(l => l === 'tail line 1')).toHaveLength(1);
+    expect(plainEx.filter(l => l === 'tail line 2')).toHaveLength(1);
+    expect(plainEx.at(-1)).toBe('tail line 2');
+
+    // 3. Early failure right before a huge single line: post-jump tail lines must not leak into firstWindow
+    const errBeforeHuge = makeTempLog('error: early failure\n' + 'C'.repeat(2 * 1024 * 1024) + '\nafter jump 1\nafter jump 2\n');
+    const errBeforeEx = readFailureExcerpt(errBeforeHuge.file, 0, errBeforeHuge.size, 40, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+    expect(errBeforeEx[0]).toBe('error: early failure');
+    expect(errBeforeEx.some(l => l.includes('MiB skipped'))).toBe(true);
+    expect(errBeforeEx.filter(l => l === 'after jump 1')).toHaveLength(1);
+    expect(errBeforeEx.at(-1)).toBe('after jump 2');
+
+    // 4. Huge failure line starting after headWindow is already full still preserves the failure
+    const fullHeadPlusHugeErr = makeTempLog([
+      ...Array.from({ length: 30 }, (_, i) => `info boot line ${i}`),
+      'error: huge mid failure ' + 'D'.repeat(2 * 1024 * 1024),
+      'final summary',
+    ].join('\n') + '\n');
+    const midErrEx = readFailureExcerpt(fullHeadPlusHugeErr.file, 0, fullHeadPlusHugeErr.size, 40, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+    expect(midErrEx.some(l => l.includes('error: huge mid failure'))).toBe(true);
+    expect(midErrEx.some(l => l.includes('MiB skipped'))).toBe(true);
+    expect(midErrEx.at(-1)).toBe('final summary');
+
+    // 5. Empty/whitespace tail after jump never crashes for maxLines 1, 2, or 10
+    const blankTail = makeTempLog('error: boom ' + 'E'.repeat(200 * 1024) + '\n'.repeat(64 * 1024));
+    for (const cap of [1, 2, 10]) {
+      const ex = readFailureExcerpt(blankTail.file, 0, blankTail.size, cap, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+      expect(ex.length).toBeGreaterThan(0);
+      expect(ex.length).toBeLessThanOrEqual(cap);
+      expect(ex[0]).toContain('error: boom');
+    }
+
+    // 6. Negative control: a single line under scanCapBytes does not jump
+    const underCap = makeTempLog('error: short single line ' + 'F'.repeat(16 * 1024));
+    const underEx = readFailureExcerpt(underCap.file, 0, underCap.size, 40, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+    expect(underEx).toHaveLength(1);
+    expect(underEx[0]).toContain('error: short single line');
+    expect(underEx.some(l => l.includes('MiB skipped'))).toBe(false);
+
+    // 7. Default 64 MiB scan cap on a 160 MiB sparse newline-free log (POSIX sparse hole: ~8 KiB disk, <100ms)
+    if (process.platform !== 'win32') {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-sparse-'));
+      dirs.push(dir);
+      const sparseFile = path.join(dir, 'huge-single-line.log');
+      const fd = fs.openSync(sparseFile, 'w', 0o600);
+      try {
+        const headBuf = Buffer.from('error: default cap single line ' + 'X'.repeat(4096));
+        const tailBuf = Buffer.from('\nBuild aborted // SPARSE_TAIL\n');
+        fs.writeSync(fd, headBuf, 0, headBuf.length, 0);
+        fs.writeSync(fd, tailBuf, 0, tailBuf.length, 160 * 1024 * 1024);
+      } finally { fs.closeSync(fd); }
+      const sparseSize = fs.statSync(sparseFile).size;
+      const sparseEx = readFailureExcerpt(sparseFile, 0, sparseSize, 40);
+      expect(sparseEx).toHaveLength(3);
+      expect(sparseEx[0]).toContain('error: default cap single line');
+      expect(sparseEx[1]).toMatch(/middle truncated; ~95\.\d MiB skipped/);
+      expect(sparseEx[2]).toBe('Build aborted // SPARSE_TAIL');
+    }
+  });
+
+  // Value: protects=TAP # Subtest: headers naming keywords like ECONNRESET never hijack or precede the real not ok failure in 10-line quick excerpts;
+  //   fails_when=unanchored keyword match treats a passing # Subtest: line as the first failure or drags # Subtest: ahead of not ok;
+  //   why_new=TAP # Subtest: filtering added; seam=readFailureExcerpt and boundFailureLines on realistic node --test TAP output; no_claim=none
+  test('filters TAP # Subtest: headers so passing ECONNRESET subtests do not precede not ok in 10-line quick excerpts', () => {
+    const tapLines: string[] = [
+      'TAP version 13',
+      '# Subtest: handles ECONNRESET cleanly',
+      'ok 1 - handles ECONNRESET cleanly',
+      '  ---',
+      '  duration_ms: 0.57',
+      '  ...',
+      '# Subtest: retries on ENOSPC and error TS2345',
+      'ok 2 - retries on ENOSPC and error TS2345',
+      '  ---',
+      '  duration_ms: 0.42',
+      '  ...',
+    ];
+    for (let i = 3; i <= 40; i++) {
+      tapLines.push(`# Subtest: passing test ${i}`, `ok ${i} - passing test ${i}`);
+    }
+    tapLines.push(
+      '# Subtest: computes checksum',
+      'not ok 41 - computes checksum',
+      '  ---',
+      '  duration_ms: 1.25',
+      "  failureType: 'testCodeFailure'",
+      "  error: 'ACTUAL_TAP_FAILURE'",
+      '  ...',
+    );
+    for (let i = 42; i <= 100; i++) {
+      tapLines.push(`# Subtest: trailing passing test ${i}`, `ok ${i} - trailing passing test ${i}`);
+    }
+    tapLines.push('1..100', '# tests 100', '# pass 99', '# fail 1');
+
+    const { file, size } = makeTempLog(tapLines.join('\n') + '\n');
+    const quickEx = readFailureExcerpt(file, 0, size, 10);
+    expect(quickEx.length).toBeLessThanOrEqual(10);
+    expect(quickEx[0]).toBe('not ok 41 - computes checksum');
+    expect(quickEx.some(l => l.includes('ECONNRESET'))).toBe(false);
+    expect(quickEx.some(l => l.includes('# Subtest:'))).toBe(false);
+    expect(quickEx.some(l => l.includes('ACTUAL_TAP_FAILURE'))).toBe(true);
+    expect(quickEx.at(-1)).toBe('# fail 1');
+
+    const bounded = boundFailureLines(tapLines, 10);
+    expect(bounded[0]).toBe('not ok 41 - computes checksum');
+    expect(bounded.some(l => l.includes('ECONNRESET'))).toBe(false);
+
+    // Nested TAP subtest with indented # Subtest: header
+    const nestedLines = [
+      'TAP version 13',
+      '# Subtest: network suite',
+      '    # Subtest: recovers from ECONNRESET',
+      '    ok 1 - recovers from ECONNRESET',
+      '    # Subtest: rejects invalid token',
+      '    not ok 2 - rejects invalid token',
+      '      ---',
+      "      error: 'NESTED_REAL_FAIL'",
+      '      ...',
+      '    1..2',
+      'not ok 1 - network suite',
+      ...Array.from({ length: 20 }, (_, i) => `ok ${i + 2} - later ok ${i}`),
+      '# fail 1',
+    ];
+    const nestedEx = boundFailureLines(nestedLines, 10);
+    expect(nestedEx[0]).toBe('    not ok 2 - rejects invalid token');
+    expect(nestedEx.some(l => l.includes('ECONNRESET'))).toBe(false);
+    expect(nestedEx.some(l => l.includes('NESTED_REAL_FAIL'))).toBe(true);
+  });
+
+  // Value: protects=seeking past the scan cap on CR-delimited progress logs resyncs on the first CR or LF without dropping tail errors or emitting mid-line fragments;
+  //   fails_when=resync searches only for LF (skipping past CR-delimited tail errors or emitting chopped fragments) or mishandles CRLF;
+  //   why_new=seek resync previously only checked indexOf('\n'); seam=readFailureExcerpt on synthetic CR and CRLF logs; no_claim=none
+  test('resyncs on first CR or LF after seeking past scanCapBytes on CR-delimited and CRLF progress logs', () => {
+    const pad = 'x'.repeat(180);
+
+    // 1. Pure CR-delimited progress log (zero LF characters) with a late error in the tail seek window
+    const crParts: string[] = [];
+    for (let i = 0; i < 1600; i++) crParts.push(`progress ${String(i).padStart(4, '0')}: ${pad}`);
+    crParts.push('error: CR_TAIL_FAILURE');
+    for (let i = 1600; i < 1620; i++) crParts.push(`progress ${String(i).padStart(4, '0')}: after-fail`);
+    crParts.push('progress 1620: done');
+    const crLog = makeTempLog(crParts.join('\r') + '\r');
+    const crEx = readFailureExcerpt(crLog.file, 0, crLog.size, 40, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+    expect(crEx.length).toBeLessThanOrEqual(40);
+    expect(crEx[0]).toContain('MiB skipped');
+    expect(crEx).toContain('error: CR_TAIL_FAILURE');
+    expect(crEx.at(-1)).toBe('progress 1620: done');
+    // Every non-marker, non-error line must be a complete progress line (no mid-line seek fragment).
+    for (const line of crEx.slice(1)) {
+      if (line !== 'error: CR_TAIL_FAILURE') expect(line.startsWith('progress '), line).toBe(true);
+    }
+
+    // 2. CR-delimited progress log with a single trailing LF at the very end (indexOf('\n') would discard the entire tail chunk)
+    const crThenLfParts: string[] = [];
+    for (let i = 0; i < 1600; i++) crThenLfParts.push(`step ${String(i).padStart(4, '0')}: ${pad}`);
+    crThenLfParts.push('error: CR_BEFORE_FINAL_LF');
+    crThenLfParts.push('step 1601: wrapping up');
+    const crThenLfLog = makeTempLog(crThenLfParts.join('\r') + '\rfinal summary line\n');
+    const crThenLfEx = readFailureExcerpt(crThenLfLog.file, 0, crThenLfLog.size, 40, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+    expect(crThenLfEx[0]).toContain('MiB skipped');
+    expect(crThenLfEx).toContain('error: CR_BEFORE_FINAL_LF');
+    expect(crThenLfEx.at(-1)).toBe('final summary line');
+
+    // 3. CRLF log after seek, including a CRLF pair split across the 64 KiB read chunk boundary
+    const crlfParts: string[] = [];
+    for (let i = 0; i < 1600; i++) crlfParts.push(`item ${String(i).padStart(4, '0')}: ${pad}`);
+    crlfParts.push('error: CRLF_TAIL_FAILURE');
+    for (let i = 0; i < 15; i++) crlfParts.push(`detail ${i}: post-error`);
+    crlfParts.push('final crlf summary');
+    const crlfLog = makeTempLog(crlfParts.join('\r\n') + '\r\n');
+    const crlfEx = readFailureExcerpt(crlfLog.file, 0, crlfLog.size, 40, 400, { scanCapBytes: 64 * 1024, tailSeekBytes: 32 * 1024 });
+    expect(crlfEx[0]).toContain('MiB skipped');
+    expect(crlfEx).toContain('error: CRLF_TAIL_FAILURE');
+    expect(crlfEx.at(-1)).toBe('final crlf summary');
+    expect(new Set(crlfEx).size).toBe(crlfEx.length);
+
+    // 4. CRLF pair split exactly across the 64 KiB read chunk boundary on resync (byte 65535 is CR, byte 65536 is LF)
+    const headPad = 'h'.repeat(70 * 1024) + '\r\n';
+    const splitChunk1 = 'x'.repeat(65535) + '\r';
+    const splitChunk2 = '\nerror: SPLIT_CRLF_BOUNDARY\r\nfinal split summary\r\n';
+    const splitTailBytes = Buffer.byteLength(splitChunk1 + splitChunk2);
+    const splitLog = makeTempLog(headPad + splitChunk1 + splitChunk2);
+    const splitEx = readFailureExcerpt(splitLog.file, 0, splitLog.size, 40, 400, { scanCapBytes: 32 * 1024, tailSeekBytes: splitTailBytes });
+    expect(splitEx[0]).toContain('MiB skipped');
+    expect(splitEx).toContain('error: SPLIT_CRLF_BOUNDARY');
+    expect(splitEx.at(-1)).toBe('final split summary');
+
+    // 5. Exact seek-boundary alignment on CR-only and LF-only logs retains the record starting at end - tailSeekBytes
+    const crPrefix = 'progress head ' + 'p'.repeat(80 * 1024) + '\r';
+    const crAlignedTail = 'error: CR_AT_EXACT_BOUNDARY\rprogress tail end\r';
+    const crAligned = makeTempLog(crPrefix + crAlignedTail);
+    const crAlignedEx = readFailureExcerpt(crAligned.file, 0, crAligned.size, 40, 400, {
+      scanCapBytes: 32 * 1024,
+      tailSeekBytes: Buffer.byteLength(crAlignedTail),
+    });
+    expect(crAlignedEx[0]).toContain('MiB skipped');
+    expect(crAlignedEx).toContain('error: CR_AT_EXACT_BOUNDARY');
+    expect(crAlignedEx.at(-1)).toBe('progress tail end');
+
+    const lfPrefix = 'info head ' + 'q'.repeat(80 * 1024) + '\n';
+    const lfAlignedTail = 'error: LF_AT_EXACT_BOUNDARY\nfinal aligned summary\n';
+    const lfAligned = makeTempLog(lfPrefix + lfAlignedTail);
+    const lfAlignedEx = readFailureExcerpt(lfAligned.file, 0, lfAligned.size, 40, 400, {
+      scanCapBytes: 32 * 1024,
+      tailSeekBytes: Buffer.byteLength(lfAlignedTail),
+    });
+    expect(lfAlignedEx[0]).toContain('MiB skipped');
+    expect(lfAlignedEx).toContain('error: LF_AT_EXACT_BOUNDARY');
+    expect(lfAlignedEx.at(-1)).toBe('final aligned summary');
+
+    // 6. Multi-chunk (>64 KiB) continuation at seek point is discarded across chunks without emitting a bogus record
+    const contPrefix = 'boot line\n' + 'r'.repeat(160 * 1024) + '\nerror: AFTER_MULTI_CHUNK_DISCARD\nend marker\n';
+    const contTailBytes = 100 * 1024;
+    const contLog = makeTempLog(contPrefix);
+    const contEx = readFailureExcerpt(contLog.file, 0, contLog.size, 40, 400, {
+      scanCapBytes: 32 * 1024,
+      tailSeekBytes: contTailBytes,
+    });
+    expect(contEx[0]).toContain('MiB skipped');
+    expect(contEx).toContain('error: AFTER_MULTI_CHUNK_DISCARD');
+    expect(contEx.at(-1)).toBe('end marker');
+    expect(contEx.some(l => l.startsWith('rrrr'))).toBe(false);
   });
 });
 

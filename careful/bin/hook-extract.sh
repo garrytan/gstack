@@ -53,6 +53,17 @@ sys.stdout.write(c if isinstance(c, str) else "")' "$_ghef_field" 2>/dev/null &&
 #   Payload shapes (Claude Code hooks reference, PreToolUse input): Bash and
 #   PowerShell carry tool_input.command; Edit and Write carry file_path;
 #   NotebookEdit carries notebook_path.
+#   A hook wrapper that already parsed the JSON (lib/hook-payload.ts) hands
+#   over the same four values as a frame: one header line naming the fields
+#   it was built for, then the text the python reader prints. PAYLOAD is read
+#   as a frame only when the calling script set GSTACK_HOOK_FRAMED=1 after
+#   sourcing this file (check-careful.sh does so for its --hook-fields-v1
+#   argument); this file resets it to 0 when sourced, so no environment
+#   variable and nothing on stdin can switch readers. A frame that is
+#   incomplete, names other fields, or carries a field that was not asked
+#   for returns 1, as does a machine with no JSON parser, where the plain
+#   reader returns 1 too.
+GSTACK_HOOK_FRAMED=0
 GSTACK_HOOK_TOOL=""
 GSTACK_HOOK_CWD=""
 GSTACK_HOOK_FIELD=""
@@ -62,7 +73,19 @@ gstack_hook_extract_tool() {
   shift
   _ghet_out=""
   _ghet_ok=1
-  if command -v python3 >/dev/null 2>&1; then
+  if [ "$GSTACK_HOOK_FRAMED" = 1 ]; then
+    command -v python3 >/dev/null 2>&1 || command -v node >/dev/null 2>&1 || return 1
+    _ghet_head="gstack-hook-fields-v1"
+    for _ghet_k in "$@"; do _ghet_head="$_ghet_head $_ghet_k"; done
+    _ghet_nl=$'\n'
+    case "$_ghet_payload" in
+      "$_ghet_head$_ghet_nl"*"$_ghet_nl"*"$_ghet_nl"*"$_ghet_nl"*.) ;;
+      *) return 1 ;;
+    esac
+    _ghet_out="${_ghet_payload#"$_ghet_head$_ghet_nl"}"
+    _ghet_ok=0
+  fi
+  if [ "$_ghet_ok" -ne 0 ] && command -v python3 >/dev/null 2>&1; then
     _ghet_out=$(printf '%s' "$_ghet_payload" | python3 -c 'import sys,json,re
 d = json.loads(sys.stdin.buffer.read())
 t = d.get("tool_name", "") if isinstance(d, dict) else ""
@@ -89,6 +112,17 @@ sys.stdout.buffer.write(((t if isinstance(t, str) else "").replace("\n", " ") + 
   _ghet_out="${_ghet_out#*$'\n'}"
   GSTACK_HOOK_FIELD="${_ghet_out%%$'\n'*}"
   GSTACK_HOOK_VALUE="${_ghet_out#*$'\n'}"
+  if [ "$GSTACK_HOOK_FRAMED" = 1 ]; then
+    _ghet_ok=1
+    if [ -z "$GSTACK_HOOK_FIELD" ] && [ -z "$GSTACK_HOOK_VALUE" ]; then _ghet_ok=0; fi
+    for _ghet_k in "$@"; do
+      if [ -n "$GSTACK_HOOK_VALUE" ] && [ "$GSTACK_HOOK_FIELD" = "$_ghet_k" ]; then _ghet_ok=0; fi
+    done
+    if [ "$_ghet_ok" -ne 0 ]; then
+      GSTACK_HOOK_TOOL=""; GSTACK_HOOK_CWD=""; GSTACK_HOOK_FIELD=""; GSTACK_HOOK_VALUE=""
+      return 1
+    fi
+  fi
   return 0
 }
 
@@ -140,8 +174,19 @@ gstack_hook_normalize_path() {
 #   hook JSON with printf/sed interpolation: a path containing a quote or a
 #   newline produces malformed JSON, and Claude Code silently ignores the
 #   whole decision — a deny that no-ops exactly when it matters.
+#   Text made only of the characters in _GSTACK_HOOK_JSON_PLAIN (letters,
+#   digits, space and punctuation that JSON never escapes) is its own JSON
+#   string between two quotes, byte for byte what python and node print, so
+#   it is printed without starting either. The list is spelled out, not a
+#   range, so no locale can widen it. Any other text, and any machine with
+#   no parser, takes the path below unchanged.
+_GSTACK_HOOK_JSON_PLAIN="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _.,:;()/=+@%'-"
 gstack_hook_json_string() {
   _ghjs_text="$1"
+  if [ -z "${_ghjs_text//[][$_GSTACK_HOOK_JSON_PLAIN]/}" ] && { command -v python3 >/dev/null 2>&1 || command -v node >/dev/null 2>&1; }; then
+    printf '"%s"' "$_ghjs_text"
+    return 0
+  fi
   if command -v python3 >/dev/null 2>&1; then
     printf '%s' "$_ghjs_text" | python3 -c 'import sys,json; sys.stdout.write(json.dumps(sys.stdin.read()))' 2>/dev/null && return 0
   fi

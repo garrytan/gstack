@@ -6,6 +6,7 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import { parseEdgesCmdFlag, parseEdgesJsonl } from '../lib/port/edges-cmd';
 import { cutChunks, indentUnit, lineStates, scrubNoise, statementChunks } from '../lib/port/text-cut';
 import { splitIntoHunks } from '../lib/port/verify-hunks';
+import { failsInVerifyScope } from '../lib/port/verify-items';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -89,6 +90,8 @@ interface PortRun {
     verified_slices?: number;
     total_slices?: number;
     refs: { trunk_sha: string };
+    warnings?: string[];
+    structured_warnings?: Array<{ code: string; message: string }>;
     result?: Record<string, any> & { slices: PlanSlice[] };
     error?: { code: string; detail?: string };
   };
@@ -1467,6 +1470,145 @@ describe('edges_cmd exact topological / SCC planning + verification', () => {
     expect(rawCut.hunks.length).toBe(1);
     expect(statementChunks(rawMulti)).toEqual([rawMulti]);
   });
+
+  test('failsInVerifyScope fails closed on truncated output and chained or test verify_cmd', () => {
+    const baseRes = {
+      argv: ['tsc', '--noEmit'],
+      exitCode: 1,
+      signalCode: null,
+      timedOut: false,
+      outputCapExceeded: false,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      stdoutRaw: Buffer.from(''),
+      stderrRaw: Buffer.from(''),
+      stdoutRedacted: '',
+      stderrRedacted: '',
+      durationMs: 1,
+    };
+    const outOfScopeOutput = 'test/excluded.test.ts(1,1): error TS2322: out-of-scope\n';
+    const common = {
+      verifyScope: 'port_paths' as const,
+      output: outOfScopeOutput,
+      worktreeDir: ROOT,
+      resolve: (p: string) => (p === 'test/excluded.test.ts' ? p : null),
+      diagnosticPaths: ['test/excluded.test.ts'],
+      isCounted: (p: string) => p.startsWith('src/'),
+    };
+    // Single compile-only command with non-truncated out-of-scope error is filtered out
+    expect(failsInVerifyScope({ ...common, verifyCmd: { argv: ['tsc', '--noEmit'] }, res: baseRes })).toBe(false);
+    // Truncated stdout/stderr fails closed even for a single compile-only command
+    expect(failsInVerifyScope({ ...common, verifyCmd: { argv: ['tsc', '--noEmit'] }, res: { ...baseRes, stdoutTruncated: true } })).toBe(true);
+    expect(failsInVerifyScope({ ...common, verifyCmd: { argv: ['tsc', '--noEmit'] }, res: { ...baseRes, stderrTruncated: true } })).toBe(true);
+    // Chained or test-running verify_cmd fails closed under verify_scope: port_paths
+    expect(failsInVerifyScope({ ...common, verifyCmd: { argv: ['sh', '-c', 'tsc --noEmit && pytest'] }, res: baseRes })).toBe(true);
+    expect(failsInVerifyScope({ ...common, verifyCmd: { argv: ['pytest'] }, res: baseRes })).toBe(true);
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'edges_cmd plan --verify emits PORT_VERIFY_NO_TESTS on compile-only verify_cmd and fails closed on chained verify_scope port_paths',
+    () => {
+      const { repo, state, tools } = newRepo();
+      const binDir = path.join(tools, 'stub-bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(binDir, 'tsc'),
+        [
+          '#!/bin/sh',
+          'if [ "$FAIL_EXCLUDED" = "1" ] && [ -f src/a.ts ]; then',
+          '  echo "test/excluded.test.ts(1,1): error TS2322: out-of-scope failure" >&2',
+          '  exit 1',
+          'fi',
+          'exit 0',
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(path.join(binDir, 'pytest'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const edgesScript = path.join(tools, 'empty-edges.js');
+      fs.writeFileSync(edgesScript, 'process.exit(0);\n');
+      const stubPath = binDir + path.delimiter + (process.env.PATH ?? '/usr/bin:/bin');
+
+      write(repo, 'src/base.ts', 'export const base = 1;\n');
+      write(repo, 'test/excluded.test.ts', 'export const excluded = 1;\n');
+      const edgesCmd = { argv: [BUN, ...bunIsolationArgs(), edgesScript] };
+      writeConfig(repo, {
+        limits: { cap_source_lines: 20 },
+        paths: { port_paths: ['src/**'], test_globs: ['test/**'] },
+        commands: {
+          edges_cmd: edgesCmd,
+          verify_cmd: { argv: ['tsc', '--noEmit'], env: { PATH: stubPath } },
+        },
+      });
+      commitAll(repo, 'base');
+      git(repo, ['checkout', '-q', '-b', 'trunk']);
+      write(repo, 'src/a.ts', 'export const a = 1;\n');
+      commitAll(repo, 'trunk');
+      git(repo, ['checkout', '-q', 'main']);
+
+      // (a) Compile-only verify_cmd under edges_cmd emits PORT_VERIFY_NO_TESTS in JSON, text, and saved plan
+      const planOut = path.join(tools, 'edges-warn-plan.json');
+      const warnJson = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--write', planOut, '--json']);
+      expect(warnJson.status).toBe(0);
+      const body = warnJson.json();
+      expect(body.structured_warnings?.some((w) => w.code === 'PORT_VERIFY_NO_TESTS')).toBe(true);
+      expect(body.warnings?.some((w) => w.includes('PORT_VERIFY_NO_TESTS'))).toBe(true);
+      expect((body.result?.verify?.warnings ?? []).some((w: any) => w.code === 'PORT_VERIFY_NO_TESTS')).toBe(true);
+      const saved = JSON.parse(fs.readFileSync(planOut, 'utf8'));
+      expect((saved.verify?.warnings ?? []).some((w: any) => w.code === 'PORT_VERIFY_NO_TESTS')).toBe(true);
+
+      const warnText = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands']);
+      expect(warnText.status).toBe(0);
+      expect(warnText.stdout).toContain('WARNING [PORT_VERIFY_NO_TESTS]:');
+
+      // (b) Draft mode (without --verify) with edges_cmd emits no PORT_VERIFY_NO_TESTS warning
+      const draftRun = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+      expect(draftRun.status).toBe(0);
+      expect(draftRun.json().structured_warnings).toBeUndefined();
+
+      // (c) Opt-out via commands.verify_skips_tests: true or smoke_cmd running tests suppresses warning
+      writeConfig(repo, {
+        limits: { cap_source_lines: 20 },
+        paths: { port_paths: ['src/**'], test_globs: ['test/**'] },
+        commands: {
+          edges_cmd: edgesCmd,
+          verify_cmd: { argv: ['tsc', '--noEmit'], env: { PATH: stubPath } },
+          verify_skips_tests: true,
+        },
+      });
+      const optOut = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+      expect(optOut.status).toBe(0);
+      expect(optOut.json().structured_warnings).toBeUndefined();
+      expect(optOut.json().result?.verify?.warnings).toBeUndefined();
+
+      writeConfig(repo, {
+        limits: { cap_source_lines: 20 },
+        paths: { port_paths: ['src/**'], test_globs: ['test/**'] },
+        commands: {
+          edges_cmd: edgesCmd,
+          verify_cmd: { argv: ['tsc', '--noEmit'], env: { PATH: stubPath } },
+          smoke_cmd: { argv: ['pytest'], env: { PATH: stubPath } },
+        },
+      });
+      const withSmokeTests = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+      expect(withSmokeTests.status).toBe(0);
+      expect(withSmokeTests.json().structured_warnings).toBeUndefined();
+
+      // (d) Chained verify_cmd under verify_scope: port_paths fails closed even when tsc fails only on an excluded file
+      writeConfig(repo, {
+        limits: { cap_source_lines: 20 },
+        paths: { port_paths: ['src/**'], test_globs: ['test/**'] },
+        commands: {
+          edges_cmd: edgesCmd,
+          verify_cmd: { argv: ['sh', '-c', 'tsc --noEmit && pytest'], env: { PATH: stubPath, FAIL_EXCLUDED: '1' } },
+          verify_scope: 'port_paths',
+        },
+      });
+      const chainedFail = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+      expect(chainedFail.status).toBe(1);
+      expect(chainedFail.json().status).toBe('verify_incomplete');
+      expect(chainedFail.json().result?.slices.every((s) => s.verification === 'unverified')).toBe(true);
+    },
+  );
 
   test('PR 3 planner modules stay 100% language-, tool-, and repository-agnostic', () => {
     const mods = ['text-cut', 'edges-cmd', 'verify-read', 'verify-atoms', 'verify-slices', 'verify-edges', 'verify-edges-repair'];

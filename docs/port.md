@@ -45,7 +45,7 @@ Optional sections are validated lazily per subcommand:
 - `arms`: `{ "reference_arm": "ts", "port_arms": ["rust"] }`.
 - `ci_parity`: `{ "globs": ["tests/parity/**/*.test.ts"], "require_per_slice": true }`.
 - `member_map` or `member_map_file` (mutually exclusive): maps capability IDs to path globs, static `depends_on`, `parity_files`, and `strict` flags. External `member_map_file` files allow up to `4 MiB` (while `.gstack/port.json` stays capped at `256 KiB`).
-- `commands`: argv-tuple specs (`shell: false`) for `setup_cmd`, `build_cmd`, `deps_cmd`, `edges_cmd`, `verify_cmd`, `smoke_cmd`, `parity_test_cmd`, `gap_cmd`, `mutants_cmd`, plus `verify_scope`, `env_passthrough`, `max_output_bytes` (default `16 MiB`, max `128 MiB`), `timeout_ms`, and `build_cache_env`.
+- `commands`: argv-tuple specs (`shell: false`) for `setup_cmd`, `build_cmd`, `deps_cmd`, `edges_cmd`, `verify_cmd`, `smoke_cmd`, `parity_test_cmd`, `gap_cmd`, `mutants_cmd`, plus `verify_scope`, `verify_skips_tests`, `env_passthrough`, `max_output_bytes` (default `16 MiB`, max `128 MiB`), `timeout_ms`, and `build_cache_env`.
 - `audit`: `mutants_file`, `timeout_ms`, `build_cache_env`, `arm_env_var`.
 
 Inspect the exact JSON Schema for any config or output kind:
@@ -58,7 +58,7 @@ gstack-port schema --kind mutants
 ## Subcommands
 
 ### `plan`
-The plan is a **draft**. It is computed statically, so its JSON carries `plan_status: "draft"` and every slice carries `verification: "unverified"`; the text output says the same. No slice is landable until it passes the repository's typecheck, its build (for example `cargo check` when Rust changes), and a runtime smoke. `PORT: cmd=plan status=ok` means a draft within the cap was produced, not that any slice was checked.
+The plan is a **draft**. It is computed statically, so its JSON carries `plan_status: "draft"` and every slice carries `verification: "unverified"`; the text output says the same. No slice is landable until it passes the repository's typecheck/build **and** a runtime check (its own test or parity suite, not `tsc` or another typechecker alone). `PORT: cmd=plan status=ok` means a draft within the cap was produced, not that any slice was checked.
 
 Computes byte-aware, `.gitattributes`-resistant diffs across `merge-base(base, trunk)..trunk`, excludes test/fixture/lockfile globs from the source cap (while keeping lockfiles `strict: true`), recursively subdivides oversized auto-grouped directories into subdirectories and individual files, and flags uncountable binary source files (exit `4`). When no `commands.deps_cmd` is configured, `plan` runs a built-in deterministic **name-level diff-edge** extractor (TypeScript/JavaScript named imports matched against exports added or modified on trunk, plus Rust `use crate::...` matched against added or modified `pub` items) alongside explicit `member_map.depends_on` (preserving edges across split `:strict` units) and reports `dep_order=static`. It attaches changed and existing test files to their owning source slices using explicit `member.parity_files`, static import analysis (TS/JS, Rust, Python), and basename/prefix-stem fallback, chunking only truly unattached tests. Always prints the full slice table even on exit `1`.
 
@@ -125,9 +125,9 @@ A static plan is a guess about order. `plan --verify --allow-repo-commands` prov
 ```json
 "commands": {
   "setup_cmd": { "argv": ["bun", "install", "--frozen-lockfile"] },
-  "verify_cmd": { "argv": ["bunx", "tsc", "--noEmit", "--pretty", "false"], "timeout_ms": 1800000 },
+  "verify_cmd": { "argv": ["sh", "-c", "bunx tsc --noEmit --pretty false && bun test"], "timeout_ms": 1800000 },
   "smoke_cmd": { "argv": ["bun", "run", "src/cli.ts", "--version"], "env": { "HOME": "{tmp}" } },
-  "verify_scope": "port_paths"
+  "verify_scope": "all"
 },
 "plan_hints": {
   "co_land": [["src/engine/types.ts", "src/engine/store.ts"]],
@@ -135,7 +135,7 @@ A static plan is a guess about order. `plan --verify --allow-repo-commands` prov
 }
 ```
 
-`verify_cmd` is any command that exits non-zero when the tree is broken and names the failing files (`tsc --noEmit`, `cargo check`, `go vet ./...`, a script that runs two of them). `smoke_cmd` is an optional runtime check, such as booting the CLI; `{tmp}` is a fresh directory for each run, usable in `argv` and `env`. Both are language-agnostic: gstack only reads the exit code and the `path:line` references in the output.
+`verify_cmd` must run a runtime check — the repository's own test or parity suite (for example `sh -c "bunx tsc --noEmit --pretty false && bun test"`, `cargo test`, `pytest`, or `go test ./...`) — not `tsc`, `cargo check`, or another typechecker/compiler alone, because compile-only checks can still mark runtime-broken cuts `verified`. If `verify_cmd` looks compile-only or typecheck-only and `smoke_cmd` does not run tests, `plan --verify` prints a prominent `PORT_VERIFY_NO_TESTS` warning in text output and records it in JSON (`warnings`, `structured_warnings`, and `result.verify.warnings`) without changing exit codes; set `commands.verify_skips_tests: true` only when intentionally skipping runtime tests. `smoke_cmd` is an additional fast boot/smoke check (such as booting the CLI against a fresh `{tmp}` directory usable in `argv` and `env`), rather than making runtime test verification optional. When chaining a compiler check with runtime tests inside `verify_cmd`, keep `verify_scope: "all"`; if you need `verify_scope: "port_paths"` to ignore out-of-scope compiler diagnostics, keep the single compiler command in `verify_cmd` and run your test or parity suite in `smoke_cmd` (which is never filtered by `verify_scope`). Both are language-agnostic: gstack only reads the exit code and the `path:line` references in the output.
 
 What the loop does, slice by slice, in one private worktree at the merge base:
 
@@ -149,7 +149,7 @@ Rules that never bend:
 - **Nothing is forced.** An item that passes in no order ends in a final `unverified` slice, the run exits `1` with `PORT_SLICE_VERIFY_FAILED`, and `verify.unrepaired` lists the items with the last redacted diagnostics. Split that file further or add a hint, then rerun. A file that is bisected as the cause, or fails again after one deferral, is cut into its changed regions (repair action `split`); the regions then land in whatever order verifies and are written as ordinary `file_parts`. A new file is one region and is never cut. The search works by deferring what fails, so a change to a widely implemented interface can still end in the `unverified` tail when the declarations, their implementations and their callers have to be found in one particular order: land the implementations in their own pull requests first, or expect those items in the tail.
 - **A stopped run is never `ok`.** When verification ends before every slice passed (a hub that passes in no order, or `--max-verify-runs` reached), `plan --verify` exits `1` and reports "verified up to slice N of M". The JSON envelope carries `status: "verify_incomplete"`, `first_unverified_slice`, `verified_slices`, and `total_slices`; the plan carries `plan_status: "partial"` and the same three fields under `verify`; the footer reads `status=verify_incomplete ... verified=N/M first_unverified=<slice>`. Every slice has `ready_to_cut`: `true` only for a verified slice with nothing unverified before it. The first unverified slice and every slice after it are `verification: "unverified"`, `ready_to_cut: false`, carry no `verified_tree`, and get no cut recipe in the text output. Cut pull requests only from slices with `ready_to_cut: true`.
 - **A rename is one change.** The old path of a renamed file is removed in the slice its new path lands in, so the two never drift apart during repair. A plan file that already holds them in different slices counts them the same way `check-slice` does, as a whole file removed and a whole file added.
-- **`verified` means the commands passed.** Without `--verify` the plan is `draft` and every slice is `unverified`. With `verify_scope: "port_paths"` a failure counts only when a counted port source file is named; a non-zero exit that names no file at all always fails, so a checker that crashes or runs out of memory can never look like a pass.
+- **`verified` means the commands passed.** Without `--verify` the plan is `draft` and every slice is `unverified`. With `verify_scope: "port_paths"` a single non-test compiler command's failure counts only when a counted port source file is named (a non-zero exit that names no file, truncates output, or comes from a chained or test-running `verify_cmd` always fails, so a checker that crashes or short-circuits `&& <tests>` can never look like a pass; `smoke_cmd` always requires exit `0`).
 - **Strict slices stay strict.** A strict path (lockfile, shared path, migration, workflow) is never moved into a non-strict slice or the reverse.
 
 After a repair, `files`, `file_parts`, and `deleted_files` are the authority for what a slice holds; `members` still names the slice's original grouping. When base is not an ancestor of trunk, verification runs on the merge base plus slices, so run `sync` first. Carve pull requests from the written plan file, and pass the same file to `status --plan plan.json` so landing progress follows the repaired slices (`ready_to_cut` stays `false` once `merge_base` or `trunk_sha` moves).

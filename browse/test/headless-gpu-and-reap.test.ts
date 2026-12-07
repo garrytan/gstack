@@ -51,10 +51,10 @@ describe.skipIf(process.platform !== 'linux')('reapRecordedChromium identity gat
   const os = require('node:os') as typeof import('node:os');
   const path = require('node:path') as typeof import('node:path');
 
-  function spawnFakeChromium(): Promise<number> {
+  function spawnFakeChromium(body = '#!/bin/bash\nsleep 30 &\nwait\n'): Promise<number> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-test-'));
     const script = path.join(dir, 'headless_shell');
-    fs.writeFileSync(script, '#!/bin/bash\nsleep 30 &\nwait\n', { mode: 0o755 });
+    fs.writeFileSync(script, body, { mode: 0o755 });
     return new Promise((resolve, reject) => {
       const child = spawn(script, [], { detached: true, stdio: 'ignore' });
       child.unref();
@@ -70,6 +70,19 @@ describe.skipIf(process.platform !== 'linux')('reapRecordedChromium identity gat
     expect(startTime).not.toBe('');
     await reapRecordedChromium({ chromiumPid: pid, chromiumStartTime: startTime });
     expect(isProcessAlive(pid)).toBe(false);
+  }, 15_000);
+
+  test('waits for SIGKILL teardown when a Chromium child ignores SIGTERM', async () => {
+    const pid = await spawnFakeChromium('#!/bin/bash\ntrap "" TERM\nsleep 30 &\nwait\n');
+    await new Promise(r => setTimeout(r, 100));
+    const startTime = readPidStartTime(pid);
+    expect(startTime).not.toBe('');
+    try {
+      await reapRecordedChromium({ chromiumPid: pid, chromiumStartTime: startTime });
+      expect(isProcessAlive(pid)).toBe(false);
+    } finally {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
   }, 15_000);
 
   test('never kills when the recorded start time mismatches (PID reuse)', async () => {
@@ -130,7 +143,11 @@ describe.skipIf(process.platform !== 'linux')('Chromium PID via CDP on the pinne
   }, 60_000);
 
   test('an externally owned Chromium is never reaped: its PID is not recorded and a stale identity never matches', async () => {
-    const external = await chromium.launch({ headless: true, chromiumSandbox: false });
+    const external = await chromium.launch({
+      headless: true,
+      chromiumSandbox: false,
+      ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}),
+    });
     const bm = new BrowserManager();
     await bm.launch();
     try {

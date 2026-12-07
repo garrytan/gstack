@@ -1,0 +1,5 @@
+Cut warm skill startup latency by over 11x on Linux (from ~856 ms to ~71 ms p50) and reduced spawned subprocesses by over 12x (from ~341 to ~27 execve calls) with zero new dependencies and identical `KEY: value` preamble output:
+
+- Added single-pass pure-Bash config batch loading in `bin/gstack-state-root.sh` (`gstack_config_load_batch`) preserving last-line-wins and merged privacy-key rules without repeated `gstack-config` forks.
+- Replaced the 100 ms `sleep 0.1` polling loop in `bin/gstack-skill-load` with an event-driven unnamed-pipe bounded wait that wakes immediately on child exit and tears down the child process group cleanly on timeout or signal.
+- Added pure-Bash hot-path helpers (`bin/gstack-git-fast.sh`, `bin/gstack-harness-pid.sh`, `bin/gstack-slug`, `bin/gstack-repo-mode`, `bin/gstack-update-check`, `bin/gstack-lease`, `bin/gstack-timeline-log`, and `bin/gstack-brain-enqueue`) to eliminate redundant `git`, `dirname`, `basename`, `sed`, `tr`, `cat`, `find`, and duplicate Bun spawns during `gstack-skill-start`, while overlapping the install lease renewal with the update check on interactive runs.
