@@ -1,0 +1,2 @@
+- Fixed model-policy freshness source parsers for Anthropic's updated `Latest models` section, OpenAI's intro-paragraph model recommendations, and OpenAI's bold-date `Affected model` / `Affected model or feature` deprecation tables while keeping strict fail-closed validation on drifted or malformed pages (Refs #3155).
+- Updated the light-rung MiniMax loadout glob in `modules/loadouts.json` and its test corpus from `minimax-m3*` to `minimax-m4*`.
