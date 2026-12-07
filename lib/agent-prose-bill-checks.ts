@@ -17,7 +17,8 @@ export type BloatFindingCode =
   | "TREE_DUMP"
   | "STALE_REPO_PATH"
   | "RESTATED_SCRIPTS"
-  | "SYMLINK_ESCAPE";
+  | "SYMLINK_ESCAPE"
+  | "PROSE_ONLY_INVARIANT";
 
 export type BloatSeverity = "warning" | "info";
 
@@ -34,6 +35,15 @@ export interface BloatFinding {
   overlapPct?: number;
   stalePath?: string;
   scripts?: string[];
+  ruleId?: string;
+  category?: string;
+  sourceFile?: string;
+  sourceLine?: number;
+  sourceOrigin?: "template" | "placeholder";
+  excerpt?: string;
+  mechanicalTokens?: string[];
+  recommendedMechanism?: string;
+  occurrences?: number;
 }
 
 export interface ScannedDoc {
@@ -642,7 +652,9 @@ export function sortFindings(findings: BloatFinding[]): BloatFinding[] {
       a.code.localeCompare(b.code) ||
       a.file.localeCompare(b.file) ||
       (a.line ?? 0) - (b.line ?? 0) ||
-      (a.stalePath ?? a.relatedFile ?? "").localeCompare(b.stalePath ?? b.relatedFile ?? ""),
+      (a.stalePath ?? a.relatedFile ?? a.sourceFile ?? a.excerpt ?? "").localeCompare(
+        b.stalePath ?? b.relatedFile ?? b.sourceFile ?? b.excerpt ?? "",
+      ),
   );
 }
 
