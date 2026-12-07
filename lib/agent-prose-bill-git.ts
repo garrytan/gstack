@@ -5,7 +5,141 @@
  * Zero third-party dependencies, zero working-tree writes, strictly offline
  * (`GIT_NO_LAZY_FETCH=1`, `core.fsmonitor=false`, `core.hooksPath=/dev/null`).
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
+
+export interface GitignoreRule {
+  pattern: string;
+  negated: boolean;
+  dirOnly: boolean;
+  anchored: boolean;
+}
+
+export interface GitignoreFile {
+  dir: string;
+  rules: GitignoreRule[];
+}
+
+function escapeGitignoreRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+}
+
+/** Parse one .gitignore file into ordered path-matching rules scoped to its directory. */
+export function parseGitignoreFile(relPosix: string, text: string): GitignoreFile {
+  const dir = path.posix.dirname(relPosix);
+  const normDir = dir === "." ? "" : dir;
+  const rules: GitignoreRule[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const negated = line.startsWith("!");
+    let pat = negated ? line.slice(1) : line;
+    if (!pat) continue;
+    const dirOnly = pat.endsWith("/");
+    if (dirOnly) pat = pat.replace(/\/+$/, "");
+    const anchored = pat.startsWith("/") || pat.includes("/");
+    pat = pat.replace(/^\/+/, "");
+    if (!pat) continue;
+    rules.push({ pattern: pat, negated, dirOnly, anchored });
+  }
+  return { dir: normDir, rules };
+}
+
+function globToRegex(pat: string, ignoreCase: boolean): RegExp {
+  const escaped = escapeGitignoreRegex(pat).replace(/\\\*/g, "[^/]*").replace(/\\\?/g, "[^/]");
+  return new RegExp(`^${escaped}$`, ignoreCase ? "i" : "");
+}
+
+function matchesGitignoreRule(relToDir: string, isDirToken: boolean, rule: GitignoreRule, ignoreCase: boolean): boolean {
+  const re = globToRegex(rule.pattern, ignoreCase);
+  const parts = relToDir.split("/");
+  if (rule.dirOnly) {
+    const limit = isDirToken ? parts.length : parts.length - 1;
+    for (let i = 0; i < limit; i++) {
+      const prefix = parts.slice(0, i + 1).join("/");
+      if (rule.anchored ? re.test(prefix) : re.test(parts[i]!)) return true;
+    }
+    return false;
+  }
+  if (rule.anchored) return re.test(relToDir);
+  return parts.some((seg) => re.test(seg));
+}
+
+/** Return true when rawToken is ignored by the ordered list of scoped .gitignore files. */
+export function isPathGitignored(rawToken: string, gitignoreFiles: GitignoreFile[], ignoreCase: boolean = false): boolean {
+  const norm = rawToken.replace(/\\/g, "/").replace(/^\.\//, "");
+  const isDirToken = norm.endsWith("/");
+  const clean = norm.replace(/\/+$/, "");
+  if (!clean) return false;
+
+  let ignored = false;
+  for (const gf of gitignoreFiles) {
+    let relToDir = clean;
+    if (gf.dir !== "") {
+      const cleanCmp = ignoreCase ? clean.toLowerCase() : clean;
+      const dirCmp = ignoreCase ? gf.dir.toLowerCase() : gf.dir;
+      if (!cleanCmp.startsWith(`${dirCmp}/`)) continue;
+      relToDir = cleanCmp.slice(dirCmp.length + 1);
+    }
+    if (!relToDir) continue;
+    for (const rule of gf.rules) {
+      if (matchesGitignoreRule(relToDir, isDirToken, rule, ignoreCase)) {
+        ignored = !rule.negated;
+      }
+    }
+  }
+  return ignored;
+}
+
+/** Probe whether the filesystem hosting dirPath is case-insensitive, strictly read-only. */
+export function isCaseInsensitiveFs(dirPath: string): boolean {
+  const flipAsciiCase = (name: string): string =>
+    name.replace(/[a-zA-Z]/g, (ch) => (ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase()));
+
+  const probeDir = (dir: string, names: string[], knownEntries: Set<string>): boolean | null => {
+    for (const name of names) {
+      if (!/[a-zA-Z]/.test(name)) continue;
+      const flipped = flipAsciiCase(name);
+      if (flipped === name) continue;
+      if (knownEntries.has(flipped)) return false;
+      let origStat: fs.Stats;
+      try {
+        origStat = fs.lstatSync(path.join(dir, name));
+      } catch {
+        continue;
+      }
+      try {
+        const flipStat = fs.lstatSync(path.join(dir, flipped));
+        return origStat.ino === 0 || (origStat.dev === flipStat.dev && origStat.ino === flipStat.ino);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+        continue;
+      }
+    }
+    return null;
+  };
+
+  try {
+    const entries = fs.readdirSync(dirPath);
+    const probed = probeDir(dirPath, entries, new Set(entries));
+    if (probed !== null) return probed;
+  } catch {
+    // fall through to parent/platform fallback
+  }
+  const base = path.basename(dirPath);
+  const parent = path.dirname(dirPath);
+  if (parent && parent !== dirPath && /[a-zA-Z]/.test(base)) {
+    try {
+      const siblings = fs.readdirSync(parent);
+      const probed = probeDir(parent, [base], new Set(siblings));
+      if (probed !== null) return probed;
+    } catch {
+      // fall through to platform default
+    }
+  }
+  return process.platform === "win32" || process.platform === "darwin";
+}
 
 const GIT_TIMEOUT_MS = 15_000;
 const GIT_MAX_BUFFER = 32 * 1024 * 1024;
@@ -45,6 +179,17 @@ export function runGit(
     stdout: Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.from(String(res.stdout ?? ""), "utf8"),
     stderr: Buffer.isBuffer(res.stderr) ? res.stderr.toString("utf8") : String(res.stderr ?? ""),
   };
+}
+
+/** Resolve whether .gitignore matching is case-insensitive (Git core.ignoreCase in git repos, else FS probe). */
+export function resolveGitignoreIgnoreCase(rootReal: string): boolean {
+  const inGit = runGit(rootReal, ["rev-parse", "--git-dir"]);
+  if (inGit.ok) {
+    const cfg = runGit(rootReal, ["config", "--get", "--bool", "core.ignorecase"]);
+    if (cfg.ok) return cfg.stdout.toString("utf8").trim() === "true";
+    return false;
+  }
+  return isCaseInsensitiveFs(rootReal);
 }
 
 /** Return which non-symlinked repo-relative head paths are matched by .gitignore rules. */
@@ -119,6 +264,9 @@ export function batchReadGitBlobs(
       continue;
     }
     if (maxEntries !== undefined && kept >= maxEntries) {
+      const msg = `Git base scan reached ${maxEntries} entry cap.`;
+      warnings.push(msg);
+      truncatedReasons.push(msg);
       break;
     }
     if (byteBudget.bytesRead + size > byteBudget.maxTotalBytes) {

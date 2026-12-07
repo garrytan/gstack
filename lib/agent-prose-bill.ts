@@ -55,8 +55,8 @@ import {
   type TierSummary,
   type TreeScanData,
 } from "./agent-prose-bill-diff";
+import { resolveGitignoreIgnoreCase } from "./agent-prose-bill-git";
 import { buildBackingIndex, detectProseOnlyInvariants } from "./agent-prose-invariants";
-import { isCaseInsensitiveFs } from "./agent-prose-invariants-backing";
 import {
   PROSE_BILL_USAGE,
   renderInvariantIssueDrafts,
@@ -561,6 +561,7 @@ function finalizeFsScan(
         backingTruncatedReasons.push(w);
       });
       if (inspected.kind !== "file") return null;
+      if (path.posix.basename(relPosix).toLowerCase() === ".gitignore" && inspected.symlinkTarget !== undefined) return null;
       const read = readSafeUtf8(
         inspected.realPath,
         rootReal,
@@ -575,7 +576,7 @@ function finalizeFsScan(
     const backingIndex = buildBackingIndex(walkedFiles, readBackingText, {
       ...(backingLimits.maxBackingBytes !== undefined ? { maxTotalBytes: backingLimits.maxBackingBytes } : {}),
       ...(backingLimits.maxBackingFiles !== undefined ? { maxFiles: backingLimits.maxBackingFiles } : {}),
-      ignoreCase: isCaseInsensitiveFs(rootReal),
+      ignoreCase: resolveGitignoreIgnoreCase(rootReal),
       onWarning: (w) => warnings.push(w),
       onTruncated: (r) => backingTruncatedReasons.push(r),
     });

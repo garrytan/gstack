@@ -24,15 +24,14 @@ import {
 import {
   batchReadGitBlobs,
   findGitignoredFiles,
+  resolveGitignoreIgnoreCase,
   runGit,
   type GitByteBudget,
 } from "./agent-prose-bill-git";
-import { detectProseOnlyInvariants } from "./agent-prose-invariants";
+import { collectReferencedAuxPaths, detectProseOnlyInvariants } from "./agent-prose-invariants";
 import {
   buildBackingIndex,
   classifyBackingPath,
-  collectReferencedAuxPaths,
-  isCaseInsensitiveFs,
   isCitableEnforcementPath,
   MAX_BACKING_BYTES,
   MAX_BACKING_FILE_BYTES,
@@ -276,22 +275,37 @@ function resolveGitLinkChain(
   byPath: Map<string, GitTreeEntry>,
   linkTargets: Map<string, string>,
 ): { kind: "file"; entry: GitTreeEntry } | { kind: "dir"; relDir: string } | { kind: "escaped"; raw: string } | { kind: "missing" } {
-  let cur = startPath;
-  const visited = new Set<string>([startPath]);
-  for (let depth = 0; depth < MAX_SYMLINK_CHAIN_DEPTH; depth++) {
-    const raw = linkTargets.get(cur);
-    if (!raw) return { kind: "missing" };
-    if (path.posix.isAbsolute(raw)) return { kind: "escaped", raw };
-    const next = path.posix.normalize(path.posix.join(path.posix.dirname(cur), raw));
-    if (next === ".." || next.startsWith("../")) return { kind: "escaped", raw };
-    if (visited.has(next)) return { kind: "missing" };
-    visited.add(next);
-    const target = byPath.get(next);
-    if (!target) return { kind: "dir", relDir: next };
-    if (target.mode !== "120000") return { kind: "file", entry: target };
-    cur = next;
+  const queue = startPath.split("/");
+  const resolved: string[] = [];
+  let hops = 0;
+  let lastRaw = "";
+
+  while (queue.length > 0) {
+    const seg = queue.shift()!;
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (resolved.length === 0) return { kind: "escaped", raw: lastRaw || ".." };
+      resolved.pop();
+      continue;
+    }
+    resolved.push(seg);
+    const cur = resolved.join("/");
+    const entry = byPath.get(cur);
+    if (entry?.mode === "120000") {
+      if (++hops > MAX_SYMLINK_CHAIN_DEPTH) return { kind: "missing" };
+      const raw = linkTargets.get(cur);
+      if (!raw) return { kind: "missing" };
+      if (path.posix.isAbsolute(raw)) return { kind: "escaped", raw };
+      lastRaw = raw;
+      resolved.pop();
+      queue.unshift(...raw.split("/"));
+    }
   }
-  return { kind: "missing" };
+  if (resolved.length === 0) return { kind: "dir", relDir: "." };
+  const finalPath = resolved.join("/");
+  const target = byPath.get(finalPath);
+  if (target && target.mode !== "120000") return { kind: "file", entry: target };
+  return { kind: "dir", relDir: finalPath };
 }
 
 function expandGitSymlinks(
@@ -482,9 +496,15 @@ function collectGitBaseInvariants(
 ): BloatFinding[] {
   const maxFiles = limits.maxBackingFiles ?? MAX_BACKING_FILES;
   const maxTotalBytes = limits.maxBackingBytes ?? MAX_BACKING_BYTES;
+  // Git opens .gitignore with O_NOFOLLOW and ignores symlinked .gitignore files
+  const isSymlinkedGitignore = (p: string): boolean => {
+    if (path.posix.basename(p).toLowerCase() !== ".gitignore") return false;
+    const e = byPath.get(p);
+    return !e || e.mode === "120000";
+  };
   const allFiles: string[] = [];
   for (const e of byPath.values()) if (e.mode !== "120000") allFiles.push(e.path);
-  for (const v of virtualByPath.values()) allFiles.push(v.path);
+  for (const v of virtualByPath.values()) if (!isSymlinkedGitignore(v.path)) allFiles.push(v.path);
   const backingPaths = selectBackingPaths(allFiles);
   const backingOids = backingPaths
     .map((p) => resolveGitFileOid(p, byPath, virtualByPath))
@@ -503,6 +523,7 @@ function collectGitBaseInvariants(
     maxFiles,
   );
   const readBacking = (rel: string): string | null => {
+    if (isSymlinkedGitignore(rel)) return null;
     const oid = resolveGitFileOid(rel, byPath, virtualByPath);
     if (!oid) return null;
     if (backingOversize.has(oid)) {
@@ -516,7 +537,7 @@ function collectGitBaseInvariants(
   const backingIndex = buildBackingIndex(backingPaths, readBacking, {
     maxFiles,
     maxTotalBytes,
-    ignoreCase: isCaseInsensitiveFs(rootReal),
+    ignoreCase: resolveGitignoreIgnoreCase(rootReal),
     onWarning: (w) => warnings.push(w),
     onTruncated: (r) => backingTruncated.push(r),
   });

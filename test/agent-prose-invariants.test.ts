@@ -629,7 +629,7 @@ describe("CLI advisory default, --gate, --no-invariants, --issue-drafts, securit
 });
 
 describe("backing soundness edge cases (--gate and --diff)", () => {
-  test("gitignore backing requires ban polarity and every named path token", () => {
+  test("gitignore backing requires ban polarity, every named path token, and case-distinct spellings", () => {
     const partialRepo = makeTempDir("gstack-prose-gi-partial-");
     writeFile(partialRepo, ".gitignore", ".env.local\n");
     writeFile(partialRepo, "AGENTS.md", "- Never commit `.env.local` or `.secrets.json` to git.\n");
@@ -651,9 +651,23 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     const mandateInv = buildProseBill({ repo: mandateRepo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
     expect(mandateInv.length).toBe(1);
     expect(mandateInv[0]!.mechanicalTokens).toContain("package-lock.json");
+
+    // Distinct path spellings (config/local.json vs config/LOCAL.json) must not collapse before gitignore check
+    const casePairRepo = makeTempDir("gstack-prose-gi-casepair-");
+    const runGit = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: casePairRepo, encoding: "utf8", timeout: 15_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+    };
+    runGit(["init", "-q", "-b", "main"]);
+    runGit(["config", "core.ignorecase", "false"]);
+    writeFile(casePairRepo, ".gitignore", "config/local.json\n");
+    writeFile(casePairRepo, "AGENTS.md", "- Never commit `config/local.json` or `config/LOCAL.json` to git.\n");
+    const casePairInv = buildProseBill({ repo: casePairRepo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(casePairInv.length).toBe(1);
+    expect(casePairInv[0]!.mechanicalTokens).toEqual(["config/local.json", "config/LOCAL.json"]);
   });
 
-  test("gitignore glob matching respects filesystem case sensitivity", () => {
+  test("gitignore glob matching respects Git core.ignoreCase and non-git filesystem case sensitivity", () => {
     const files: Record<string, string> = {
       ".gitignore": ".ENV.LOCAL\n",
       "Docs/.gitignore": ".env\n",
@@ -683,7 +697,17 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     expect(findBackingEvidence(envCandidate, envCandidate.clause, undefined, noopLookup(insensitive))).toBe(".gitignore");
     expect(findBackingEvidence(docsEnvCandidate, docsEnvCandidate.clause, undefined, noopLookup(insensitive))).toBe(".gitignore");
 
-    const repo = makeTempDir("gstack-prose-gi-case-");
+    // Non-git directory uses filesystem case sensitivity probe
+    const nonGit = makeTempDir("gstack-prose-gi-nongit-");
+    writeFile(nonGit, ".gitignore", ".ENV.LOCAL\n");
+    writeFile(nonGit, "AGENTS.md", "- Never commit `.env.local` to git.\n");
+    const fsIsCaseInsensitive = fs.existsSync(path.join(nonGit, "agents.md"));
+    expect(isCaseInsensitiveFs(fs.realpathSync(nonGit))).toBe(fsIsCaseInsensitive);
+    const nonGitInv = buildProseBill({ repo: nonGit }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(nonGitInv.length).toBe(fsIsCaseInsensitive ? 0 : 1);
+
+    // Git repository follows effective core.ignoreCase in both live FS and --diff scans
+    const repo = makeTempDir("gstack-prose-gi-gitcase-");
     const runGit = (args: string[]) => {
       const r = spawnSync("git", args, { cwd: repo, encoding: "utf8", timeout: 15_000 });
       if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
@@ -696,17 +720,25 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     runGit(["add", "."]);
     runGit(["commit", "-q", "-m", "case sensitive gitignore"]);
 
-    const fsIsCaseInsensitive = fs.existsSync(path.join(repo, "agents.md"));
-    expect(isCaseInsensitiveFs(fs.realpathSync(repo))).toBe(fsIsCaseInsensitive);
-    const rep = buildProseBill({ repo, diffRef: "HEAD" });
-    const inv = rep.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
-    expect(inv.length).toBe(fsIsCaseInsensitive ? 0 : 1);
-    expect(rep.diff?.findingsDelta.delta).toBe(0);
+    runGit(["config", "core.ignorecase", "false"]);
+    const repFalse = buildProseBill({ repo, diffRef: "HEAD" });
+    expect(repFalse.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT").length).toBe(1);
+    expect(repFalse.diff?.findingsDelta).toEqual({ base: 1, head: 1, delta: 0 });
+
+    runGit(["config", "core.ignorecase", "true"]);
+    const repTrue = buildProseBill({ repo, diffRef: "HEAD" });
+    expect(repTrue.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT").length).toBe(0);
+    expect(repTrue.diff?.findingsDelta).toEqual({ base: 0, head: 0, delta: 0 });
   });
 
-  test("analyzeProseUnitAll returns both bans and mandates in mixed sentences", () => {
+  test("analyzeProseUnitAll keeps both bans and mandates across semicolons, 'but', and same-token polarity changes", () => {
     const repo = makeTempDir("gstack-prose-mixed-");
     writeFile(repo, ".gitignore", ".env\npackage-lock.json\n");
+    writeFile(
+      repo,
+      ".github/workflows/ci.yml",
+      "name: ci\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    );
     writeFile(
       repo,
       "AGENTS.md",
@@ -714,7 +746,8 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
         "# Rules",
         "- Never commit `.env`; Always pass `--frozen-lockfile`.",
         "- Always pass `--strict-mode`; Never commit `.env`.",
-        "- Never commit `.env`; Always commit `package-lock.json`.",
+        "- Never commit `.env`, but always commit `package-lock.json`.",
+        "- Always run `npm test` before release; never run `npm test` during deploy.",
       ].join("\n") + "\n",
     );
 
@@ -728,9 +761,10 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     expect(inv.some((f) => f.mechanicalTokens?.includes("--frozen-lockfile"))).toBe(true);
     expect(inv.some((f) => f.mechanicalTokens?.includes("--strict-mode"))).toBe(true);
     expect(inv.some((f) => f.mechanicalTokens?.includes("package-lock.json"))).toBe(true);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("npm test"))).toBe(true);
   });
 
-  test("CI workflow run checks enforce command-token boundaries", () => {
+  test("CI workflow run checks match executed commands and argument boundaries, rejecting echo strings", () => {
     const repo = makeTempDir("gstack-prose-ci-boundary-");
     writeFile(
       repo,
@@ -739,6 +773,7 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
         "# Rules",
         "- Always run `npm test` before pushing.",
         "- Always run `bun run typecheck` before pushing.",
+        "- Never hand-edit `SKILL.md` directly.",
       ].join("\n") + "\n",
     );
     writeFile(
@@ -751,6 +786,8 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
         "  check:",
         "    runs-on: ubuntu-latest",
         "    steps:",
+        '      - run: echo "npm test"',
+        '      - run: echo "bun run gen:skill-docs --dry-run"',
         "      - run: npm test:smoke",
         "      - run: pnpm test",
         "      - run: bun run typecheck:test",
@@ -763,6 +800,7 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     const unbacked = buildProseBill({ repo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
     expect(unbacked.some((f) => f.mechanicalTokens?.includes("npm test"))).toBe(true);
     expect(unbacked.some((f) => f.mechanicalTokens?.includes("bun run typecheck"))).toBe(true);
+    expect(unbacked.some((f) => f.mechanicalTokens?.includes("SKILL.md"))).toBe(true);
 
     writeFile(
       repo,
@@ -774,13 +812,16 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
         "  check:",
         "    runs-on: ubuntu-latest",
         "    steps:",
-        "      - run: npm test -- --ci && bun run typecheck",
+        "      - run: /usr/bin/npm test -- --ci && env -i bun run typecheck",
+        "      - run: bun run gen:skill-docs --host all --dry-run=1",
       ].join("\n") + "\n",
     );
     const backed = buildProseBill({ repo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
     expect(backed).toEqual([]);
 
-    // Direct boundary unit checks
+    // Direct executed-command unit checks
+    expect(hasWorkflowCommand('echo "npm test"', "npm test")).toBe(false);
+    expect(hasWorkflowCommand('echo "foo && npm test"', "npm test")).toBe(false);
     expect(hasWorkflowCommand("npm test:smoke", "npm test")).toBe(false);
     expect(hasWorkflowCommand("npm test-smoke", "npm test")).toBe(false);
     expect(hasWorkflowCommand("npm test_smoke", "npm test")).toBe(false);
@@ -789,12 +830,16 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     expect(hasWorkflowCommand("pnpm test", "npm test")).toBe(false);
     expect(hasWorkflowCommand("npm\ntest", "npm test")).toBe(false);
     expect(hasWorkflowCommand("npm test", "npm test")).toBe(true);
-    expect(hasWorkflowCommand("ci=1 npm test -- --watch=false", "npm test")).toBe(true);
+    expect(hasWorkflowCommand("/usr/bin/npm test", "npm test")).toBe(true);
+    expect(hasWorkflowCommand("ci=1 env -i npm test -- --watch=false", "npm test")).toBe(true);
+    expect(hasWorkflowCommand("xvfb-run -a npm test", "npm test")).toBe(true);
+    expect(hasWorkflowCommand('bash -euo pipefail -c "npm test"', "npm test")).toBe(true);
     expect(hasWorkflowCommand("$(npm test)", "npm test")).toBe(true);
     expect(hasWorkflowCommand("npm run lint && npm test; echo done", "npm test")).toBe(true);
+    expect(hasWorkflowCommand("bun run gen:skill-docs --dry-run=1", "bun run gen:skill-docs --dry-run")).toBe(true);
   });
 
-  test("--diff base scan follows contained file symlinks and blocks escaped backing symlinks", () => {
+  test("--diff base scan resolves contained and mid-path symlinks, excludes symlinked .gitignore, and blocks escapes", () => {
     if (IS_WIN) return;
     const repo = makeTempDir("gstack-prose-diff-sym-");
     const outside = makeTempDir("gstack-prose-diff-outside-");
@@ -808,6 +853,7 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
 
     writeFile(repo, "shared/secret-flag-check.ts", 'import fs from "node:fs";\nconst s = fs.readFileSync("a.sh", "utf8");\nexpect(s).not.toContain("--secret-flag");\n');
     writeFile(repo, "shared/chained-flag-check.ts", 'import fs from "node:fs";\nconst s = fs.readFileSync("b.sh", "utf8");\nexpect(s).not.toContain("--chained-flag");\n');
+    writeFile(repo, "rules/v1/midpath-check.ts", 'import fs from "node:fs";\nconst s = fs.readFileSync("c.sh", "utf8");\nexpect(s).not.toContain("--midpath-flag");\n');
     writeFile(repo, "shared/hooks/pre-commit", '#!/bin/sh\nif echo "$@" | grep -q -- "--hook-banned"; then\n  echo "FORBIDDEN"\n  exit 1\nfi\n');
     writeFile(repo, "config/repo.gitignore", ".env.local\n");
     writeFile(repo, "shared/push-guard.ts", 'export function guard() { throw new Error("FORBIDDEN"); }\n');
@@ -820,6 +866,7 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
         "# Rules",
         "- Never pass `--secret-flag` in CI scripts.",
         "- Never pass `--chained-flag` in CI scripts.",
+        "- Never pass `--midpath-flag` in CI scripts.",
         "- Never pass `--hook-banned` in CI scripts.",
         "- Never commit `.env.local` to git.",
         "- Never run `git push --force` on main; `lib/push-guard.ts` rejects it.",
@@ -827,9 +874,11 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     );
     fs.mkdirSync(path.join(repo, "test"), { recursive: true });
     fs.mkdirSync(path.join(repo, "lib"), { recursive: true });
+    fs.symlinkSync("v1", path.join(repo, "rules", "current"));
     fs.symlinkSync("../shared/secret-flag-check.ts", path.join(repo, "test", "secret-flag-ratchet.test.ts"));
     fs.symlinkSync("../shared/chained-flag-check.ts", path.join(repo, "test", "mid-link.ts"));
     fs.symlinkSync("./mid-link.ts", path.join(repo, "test", "chained-ratchet.test.ts"));
+    fs.symlinkSync("../rules/current/midpath-check.ts", path.join(repo, "test", "midpath-ratchet.test.ts"));
     fs.symlinkSync("shared/hooks", path.join(repo, ".githooks"));
     fs.symlinkSync("config/repo.gitignore", path.join(repo, ".gitignore"));
     fs.symlinkSync("../shared/push-guard.ts", path.join(repo, "lib", "push-guard.ts"));
@@ -838,14 +887,23 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     runGit(["add", "."]);
     runGit(["commit", "-q", "-m", "contained symlink backing"]);
 
+    // Oracle check: real git does NOT follow a symlinked .gitignore
+    const gitCheck = spawnSync("git", ["check-ignore", ".env.local"], { cwd: repo, encoding: "utf8", timeout: 15_000 });
+    expect(gitCheck.status).toBe(1);
+
+    // Both head and base must report 2 findings: fly deploy (with symlinked .tmpl attribution) AND .env.local (symlinked .gitignore ignored by Git)
     const rep = buildProseBill({ repo, diffRef: "HEAD" });
-    expect(rep.diff?.findingsDelta).toEqual({ base: 1, head: 1, delta: 0 });
+    expect(rep.diff?.findingsDelta).toEqual({ base: 2, head: 2, delta: 0 });
+    const headInv = rep.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(headInv.some((f) => f.mechanicalTokens?.includes(".env.local"))).toBe(true);
+
     const baseScan = collectDocsFromGitRef(fs.realpathSync(repo), "HEAD", false, undefined, true);
     const baseInv = baseScan.data.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
-    expect(baseInv.length).toBe(1);
-    expect(baseInv[0]!.mechanicalTokens).toContain("fly deploy");
-    expect(baseInv[0]!.sourceFile).toBe("alpha/SKILL.md.tmpl");
-    expect(baseInv[0]!.sourceLine).toBe(3);
+    expect(baseInv.length).toBe(2);
+    expect(baseInv.some((f) => f.mechanicalTokens?.includes(".env.local"))).toBe(true);
+    const fly = baseInv.find((f) => f.mechanicalTokens?.includes("fly deploy"));
+    expect(fly?.sourceFile).toBe("alpha/SKILL.md.tmpl");
+    expect(fly?.sourceLine).toBe(3);
 
     // Negative security control: escaped backing symlink in base must not suppress findings
     writeFile(outside, "evil-ratchet.test.ts", 'import fs from "node:fs";\nconst s = fs.readFileSync("a.sh", "utf8");\nexpect(s).not.toContain("fly deploy");\n');
@@ -859,7 +917,7 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     expect(escBase.data.findings.some((f) => f.code === "SYMLINK_ESCAPE" && f.file === "test/evil-ratchet.test.ts")).toBe(true);
   });
 
-  test("--diff base scan only prefetches referenced auxiliary paths, never unreferenced tracked files", () => {
+  test("--diff base scan prefetches only evaluated candidate references, never unreferenced or fenced-example files", () => {
     const repo = makeTempDir("gstack-prose-diff-lazy-");
     const runGit = (args: string[]) => {
       const r = spawnSync("git", args, { cwd: repo, encoding: "utf8", timeout: 15_000 });
@@ -877,6 +935,10 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
         "# Rules",
         "- Never pass `--secret-flag` in CI scripts.",
         "- Never run `git push --force` on main; `lib/referenced-guard.ts` rejects it.",
+        "",
+        "```markdown",
+        "Example only: `lib/fenced-only-guard.ts` enforces an example rule.",
+        "```",
       ].join("\n") + "\n",
     );
     writeFile(
@@ -885,11 +947,12 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
       'import fs from "node:fs";\nconst s = fs.readFileSync("ci.sh", "utf8");\nexpect(s).not.toContain("--secret-flag");\n',
     );
     writeFile(repo, "lib/referenced-guard.ts", 'export function guard() { throw new Error("FORBIDDEN"); }\n');
+    writeFile(repo, "lib/fenced-only-guard.ts", 'export function fenced() { throw new Error("EXAMPLE"); }\n');
     writeFile(repo, "templates/unreferenced.tmpl", "unused template content\n" + "x".repeat(600));
     writeFile(repo, "test/helpers/unreferenced.ts", "export const big = " + JSON.stringify("y".repeat(600)) + ";\n");
     writeFile(repo, "lib/unreferenced-guard.ts", "export const guard = " + JSON.stringify("z".repeat(600)) + ";\n");
     runGit(["add", "."]);
-    runGit(["commit", "-q", "-m", "base with referenced and unreferenced paths"]);
+    runGit(["commit", "-q", "-m", "base with referenced, fenced-only, and unreferenced paths"]);
 
     // 1) Small backing byte cap must not trip on unreferenced .tmpl / test/helpers / lib/*guard* files
     const capped = buildProseBill({ repo, diffRef: "HEAD", gate: true, maxBackingBytes: 400 });
@@ -897,8 +960,13 @@ describe("backing soundness edge cases (--gate and --diff)", () => {
     expect(capped.ok).toBe(true);
     expect(capped.diff?.findingsDelta).toEqual({ base: 0, head: 0, delta: 0 });
 
-    // 2) Delete loose git objects for unreferenced files: --diff must never call cat-file on them
-    for (const rel of ["templates/unreferenced.tmpl", "test/helpers/unreferenced.ts", "lib/unreferenced-guard.ts"]) {
+    // 2) Delete loose git objects for unreferenced and fenced-only files: --diff must never call cat-file on them
+    for (const rel of [
+      "templates/unreferenced.tmpl",
+      "test/helpers/unreferenced.ts",
+      "lib/unreferenced-guard.ts",
+      "lib/fenced-only-guard.ts",
+    ]) {
       const oid = runGit(["rev-parse", `HEAD:${rel}`]);
       const objPath = path.join(repo, ".git", "objects", oid.slice(0, 2), oid.slice(2));
       fs.unlinkSync(objPath);

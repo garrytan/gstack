@@ -224,7 +224,9 @@ export function splitClauses(sentence: string, clauseTriggerRe: RegExp): string[
       }
     }
   }
-  for (const part of masked.split(/\s*(?:;|\s+[—–]\s+|\s+--\s+)\s*/)) {
+  const splitRe =
+    /\s*(?:;|\s+[—–]\s+|\s+--\s+|,?\s+(?:but|yet)\s+(?=(?:never|do\s+not|don['’]t|must\s+not|must\s+never|shall\s+not|always|must(?:\s+always)?|shall)\b)|,\s+and\s+(?=(?:never|do\s+not|don['’]t|must\s+not|must\s+never|shall\s+not|always|must(?:\s+always)?|shall)\b))\s*/i;
+  for (const part of masked.split(splitRe)) {
     const t = part.trim();
     if (t.length >= 10) clauses.push(restoreMasks(t, codes, quotes));
   }
