@@ -39,6 +39,11 @@ import { frozenDate, renderModelGenerations, modelGenerationProblems } from '../
 import { armIdentities, armModel, checkPrereg, DEFAULT_TOKENS, dryRun, pilotReport, preregTemplate, quickLookTemplate, priceGate, releasePilot, renderArms, renderDryRun, renderGatePrice, renderPilotReport, renderPreregDiagnostics, resolveArms, resolvePlanSource, runPreregDiagnostics, sectionBody, settlePilot, startPilot } from '../lib/eval-plan';
 import { checkResults } from '../lib/eval-plan-report';
 import { checkJudgeLabels, hashAnchors, renderJudgeLabels, STAGE0_CHECKS_SINCE, type ReadRun } from '../lib/eval-plan-checks';
+import {
+  evaluateAANoiseFile, GATE_INTEGRITY_CHECKS_SINCE, materializeGraderLock, monteCarloNullCalibration,
+  renderAANoise, renderMaterializeGrader, renderMonteCarlo, renderSelftest, renderVerifyGrader,
+  runGraderSelftest, verifyGraderLock, type AANoiseMode, type SelftestOrder,
+} from '../lib/eval-gate-integrity';
 
 /** The repository holding a plan file, else the plan's folder. */
 function planRoot(file: string): string {
@@ -109,6 +114,17 @@ const HELP = `gstack-eval-plan — preregistration, priced arms, $0 dry run, pri
                                      price a paid gate from its GSTACK_EVAL_CALLS v1 call-plan file (--plan-file, else the base
                                      policy's price_file at HEAD); checks the gate/head/input binding, executes nothing, writes a
                                      receipt (default .gstack/tmp/price-gate/); docs/eval-calls.md
+  selftest --grader "<cmd>" --pass <path> --broken <path> [--lock <lock.json>] [--cwd d] [--timeout-ms N] [--score-file rel] [--json-output] [--order pass-first|broken-first|both] [--out file] [--json]
+                                     keyless deterministic preflight: runs the grader on isolated temp copies of known-gold
+                                     (--pass) and known-broken (--broken) fixtures with stripped API keys and process-group
+                                     timeout cleanup; exit 0 pass, 1 fail (broken grader / stale score), 3 inconclusive (crash/timeout/partial)
+  aa-noise --mode microbenchmark|sessions --input <file> [--mdd N] [--mdd-pct N] [--alpha N] [--min-pairs N] [--min-per-arm N] [--seed N] [--out file] [--json]
+  aa-noise --calibrate --mode microbenchmark|sessions [--trials N] [--n N] [--alpha N] [--seed N] [--distribution normal|bernoulli] [--json]
+                                     A/A noise-floor preflight separating interleaved microbenchmark timings from independent
+                                     repeated same-arm session scores vs pre-declared MDD; exit 0 pass, 1 fail/underpowered, 3 inconclusive
+  verify-grader --materialize --root <dir> --files <pattern,...> --out <readonly-dir> [--lock <lock.json>] [--force] [--json]
+  verify-grader --lock <lock.json> [--materialized <readonly-dir>] [--expect-manifest <sha256>] [--check-source] [--json]
+                                     opt-in read-only grader snapshot (0444/0555) locked by SHA-256 and verified before scoring
 
   Model rules: arms, dry-run, pilot start and price-gate check every arm against .gstack/eval-models.json from
   origin/<base> (--base b; --models-from head for the unreviewed working-tree copy) at --scope smoke|full
@@ -119,6 +135,11 @@ ${exitTableHelp()}`;
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
+}
+function flagAll(args: string[], name: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) if (args[i] === name && args[i + 1] !== undefined) out.push(args[++i]!);
+  return out;
 }
 function num(args: string[], name: string, fallback?: number): number | undefined {
   const v = flag(args, name);
@@ -167,16 +188,19 @@ function doPrereg(rest: string[]): number {
   const run = runnable && allowed ? runPreregDiagnostics(d, repoRoot) : null;
   if (rest.includes('--json')) process.stdout.write(JSON.stringify({ file, ...r, diagnostics_run: run }) + '\n');
   else {
-    process.stdout.write(`PREREG: ${r.ok ? 'ok' : 'incomplete'} present=${r.present.length}/${r.present.length + r.missing.length + r.empty.length}${r.missing.length ? ` missing=${r.missing.join(',')}` : ''}${r.empty.length ? ` empty=${r.empty.join(',')}` : ''}${r.comparison.stack ? ` stack=${r.comparison.stack}` : ''}${r.no_gstack.required ? ` no_gstack_arm=${r.no_gstack.ok ? 'ok' : r.no_gstack.problems[0] === 'missing section' ? 'missing' : 'incomplete'}` : ''}${d ? ` diagnostics=${d.errors.length ? 'invalid' : d.expected.length}` : ''}${r.quick ? ` kind=quick-look cap=${r.quick.cap ?? 'missing'}` : ''}${r.loop.interim_required ? ' interim_look=required' : ''}${r.loop.stage0_required ? ` stage0=${r.loop.warnings.length ? 'warn' : 'required'}` : ''}${r.models.ok ? '' : ' models=refused'}${r.grandfathered ? ` frozen=${r.frozen} result_checks=exempt` : ''}${r.loop_grandfathered ? `${r.grandfathered ? '' : ` frozen=${r.frozen}`} loop_checks=exempt` : ''} file=${file}\n`);
+    const gi = r.gate_integrity;
+    process.stdout.write(`PREREG: ${r.ok ? 'ok' : 'incomplete'} present=${r.present.length}/${r.present.length + r.missing.length + r.empty.length}${r.missing.length ? ` missing=${r.missing.join(',')}` : ''}${r.empty.length ? ` empty=${r.empty.join(',')}` : ''}${r.comparison.stack ? ` stack=${r.comparison.stack}` : ''}${r.no_gstack.required ? ` no_gstack_arm=${r.no_gstack.ok ? 'ok' : r.no_gstack.problems[0] === 'missing section' ? 'missing' : 'incomplete'}` : ''}${d ? ` diagnostics=${d.errors.length ? 'invalid' : d.expected.length}` : ''}${r.quick ? ` kind=quick-look cap=${r.quick.cap ?? 'missing'}` : ''}${r.loop.interim_required ? ' interim_look=required' : ''}${r.loop.stage0_required ? ` stage0=${r.loop.warnings.length ? 'warn' : 'required'}` : ''}${gi.required ? ` gate_integrity=${gi.warnings.length ? 'warn' : gi.ok ? 'ok' : 'failed'}` : ''}${r.models.ok ? '' : ' models=refused'}${r.grandfathered ? ` frozen=${r.frozen} result_checks=exempt` : ''}${r.loop_grandfathered ? `${r.grandfathered ? '' : ` frozen=${r.frozen}`} loop_checks=exempt` : ''} file=${file}\n`);
     if (runnable && !allowed) process.stdout.write(`PREREG_COMMAND: summarizer=${JSON.stringify(d.summarizer)} fixture=${d.fixture} cwd=${repoRoot}\n`);
     if (run) process.stdout.write(renderPreregDiagnostics(run));
     process.stdout.write(renderModelGenerations(r.models));
     for (const w of r.loop.warnings) process.stdout.write(`PREREG_WARN: ${w.section.toLowerCase()}: ${w.message} (a warning for a plan frozen before ${STAGE0_CHECKS_SINCE}; a refusal from then on)\n`);
+    for (const w of gi.warnings) process.stdout.write(`PREREG_WARN: gate-integrity: ${w.message} (a warning for a plan frozen before ${GATE_INTEGRITY_CHECKS_SINCE}; a refusal from then on)\n`);
   }
   const incomplete = [...r.missing.map(m => `missing ${m}`), ...r.empty.map(e => `empty ${e}`), ...r.comparison.errors.map(e => `comparison: ${e}`), ...r.decisions.errors.map(e => `decisions: ${e}`), ...r.scoring.errors.map(e => `scoring: ${e}`), ...r.loop.errors.filter(e => e.section !== 'Stage 0').map(e => `${e.section.toLowerCase()}: ${e.message}`), ...(r.quick?.errors ?? []).map(e => `quick look: ${e}`), ...(d?.errors ?? []).map(e => `diagnostics: ${e}`)];
   if (incomplete.length) process.stderr.write(resultLine('gstack-eval-plan prereg', 'PREREG_INCOMPLETE', incomplete.join('; ')) + '\n');
   const stage0 = r.loop.errors.filter(e => e.section === 'Stage 0').map(e => e.message);
   if (stage0.length) process.stderr.write(resultLine('gstack-eval-plan prereg', 'EVAL_STAGE0_UNPROVEN', `stage 0: ${stage0.join('; ')}`) + '\n');
+  for (const code of new Set(r.gate_integrity.errors.map(e => e.code))) process.stderr.write(resultLine('gstack-eval-plan prereg', code, r.gate_integrity.errors.filter(e => e.code === code).map(e => e.message).join('; ')) + '\n');
   if (!r.models.ok) process.stderr.write(resultLine('gstack-eval-plan prereg', 'EVAL_MODEL_OLD_GENERATION', modelGenerationProblems(r.models).join('; ')) + '\n');
   if (!r.no_gstack.ok) process.stderr.write(resultLine('gstack-eval-plan prereg', 'PREREG_NO_GSTACK_ARM', `no-gstack arm: ${r.no_gstack.problems.join('; ')}`) + '\n');
   if (run && !run.ok) process.stderr.write(resultLine('gstack-eval-plan prereg', 'PREREG_DIAGNOSTIC_UNTESTED', run.error ?? run.rows.filter(row => row.status !== 'ok').map(row => `${row.name} ${row.status} (expected ${row.expected ?? 'undeclared'}, got ${row.got ?? 'none'})`).join('; ')) + '\n');
@@ -337,7 +361,102 @@ function doPriceGate(rest: string[]): number {
   return EXIT.ok;
 }
 
-function main(argv: string[]): number {
+const SELFTEST_ORDERS: readonly SelftestOrder[] = ['pass-first', 'broken-first', 'both'];
+
+async function doSelftest(rest: string[]): Promise<number> {
+  const grader = flag(rest, '--grader');
+  const passFixtures = flagAll(rest, '--pass');
+  const brokenFixtures = flagAll(rest, '--broken');
+  if (!grader?.trim()) return usage('selftest needs --grader "<command>"');
+  if (!passFixtures.length || !brokenFixtures.length) return usage('selftest needs at least one --pass <path> and one --broken <path>');
+  const order = (flag(rest, '--order') ?? 'pass-first') as SelftestOrder;
+  if (!SELFTEST_ORDERS.includes(order)) return usage(`--order needs one of ${SELFTEST_ORDERS.join(', ')}`);
+  const timeoutMs = num(rest, '--timeout-ms');
+  if (timeoutMs !== undefined && (timeoutMs < 1 || timeoutMs > 2_147_483_647)) {
+    return usage('--timeout-ms must be between 1 and 2147483647');
+  }
+  const r = await runGraderSelftest({
+    grader, passFixtures, brokenFixtures,
+    cwd: flag(rest, '--cwd'), timeoutMs,
+    scoreFile: flag(rest, '--score-file'), jsonOutput: rest.includes('--json-output'), order,
+    lockPath: flag(rest, '--lock'),
+  });
+  const out = flag(rest, '--out');
+  if (out) { fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true }); fs.writeFileSync(out, JSON.stringify(r, null, 2) + '\n'); }
+  process.stdout.write(rest.includes('--json') ? JSON.stringify(r) + '\n' : renderSelftest(r));
+  if (r.status === 'inconclusive') { process.stderr.write(resultLine('gstack-eval-plan selftest', 'EVAL_SELFTEST_INCONCLUSIVE', r.reason ?? 'inconclusive') + '\n'); return EXIT.refused; }
+  if (!r.ok) { process.stderr.write(resultLine('gstack-eval-plan selftest', 'EVAL_SELFTEST_FAILED', r.reason ?? 'failed') + '\n'); return EXIT.fail; }
+  return EXIT.ok;
+}
+
+function doAANoise(rest: string[]): number {
+  const mode = flag(rest, '--mode') as AANoiseMode | undefined;
+  if (mode !== 'microbenchmark' && mode !== 'sessions') return usage('aa-noise needs --mode microbenchmark or --mode sessions');
+  if (rest.includes('--calibrate')) {
+    const dist = flag(rest, '--distribution') ?? 'normal';
+    if (dist !== 'normal' && dist !== 'bernoulli') return usage('--distribution needs normal or bernoulli');
+    if (mode === 'microbenchmark' && dist !== 'normal') return usage('microbenchmark calibration only supports --distribution normal');
+    const trials = num(rest, '--trials');
+    if (trials !== undefined && (!Number.isInteger(trials) || trials < 1)) return usage('--trials must be an integer >= 1');
+    const nPerArm = num(rest, '--n');
+    if (nPerArm !== undefined && (!Number.isInteger(nPerArm) || nPerArm < 2)) return usage('--n must be an integer >= 2');
+    const r = monteCarloNullCalibration({
+      mode, trials, nPerArm,
+      alpha: num(rest, '--alpha'), seed: num(rest, '--seed'), distribution: dist,
+    });
+    process.stdout.write(rest.includes('--json') ? JSON.stringify(r) + '\n' : renderMonteCarlo(r));
+    if (!r.ok) { process.stderr.write(resultLine('gstack-eval-plan aa-noise', 'EVAL_AA_FAILED', `false-win rate ${(r.false_win_rate * 100).toFixed(2)}% > ${(r.max_false_win_rate * 100).toFixed(2)}%`) + '\n'); return EXIT.fail; }
+    return EXIT.ok;
+  }
+  const input = flag(rest, '--input');
+  if (!input) return usage('aa-noise needs --input <file> (or --calibrate)');
+  const alpha = num(rest, '--alpha');
+  if (alpha !== undefined && (alpha <= 0 || alpha >= 1)) return usage('--alpha needs a number strictly between 0 and 1');
+  const minPairs = num(rest, '--min-pairs');
+  if (minPairs !== undefined && minPairs < 2) return usage('--min-pairs must be an integer >= 2');
+  const minPerArm = num(rest, '--min-per-arm');
+  if (minPerArm !== undefined && minPerArm < 2) return usage('--min-per-arm must be an integer >= 2');
+  const r = evaluateAANoiseFile(input, {
+    mode, alpha, mdd: num(rest, '--mdd'), mddPct: num(rest, '--mdd-pct'),
+    minPairs, minPerArm, seed: num(rest, '--seed'),
+  });
+  const out = flag(rest, '--out');
+  if (out) { fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true }); fs.writeFileSync(out, JSON.stringify(r, null, 2) + '\n'); }
+  process.stdout.write(rest.includes('--json') ? JSON.stringify(r) + '\n' : renderAANoise(r));
+  if (r.status === 'inconclusive') { process.stderr.write(resultLine('gstack-eval-plan aa-noise', 'EVAL_AA_INCONCLUSIVE', r.reason ?? 'inconclusive') + '\n'); return EXIT.refused; }
+  if (!r.ok) { process.stderr.write(resultLine('gstack-eval-plan aa-noise', 'EVAL_AA_FAILED', r.reason ?? r.status) + '\n'); return EXIT.fail; }
+  return EXIT.ok;
+}
+
+function doVerifyGrader(rest: string[]): number {
+  const json = rest.includes('--json');
+  if (rest.includes('--materialize')) {
+    const out = flag(rest, '--out');
+    const files = flagAll(rest, '--files').flatMap(v => csv(v));
+    if (!out || !files.length) return usage('verify-grader --materialize needs --out <readonly-dir> --files <pattern,...> [--root <dir>] [--lock <lock.json>]');
+    const root = flag(rest, '--root') ?? process.cwd();
+    const lock = flag(rest, '--lock') ?? `${path.resolve(out)}.lock.json`;
+    const r = materializeGraderLock({ root, files, out, lock, force: rest.includes('--force') });
+    process.stdout.write(json ? JSON.stringify(r) + '\n' : renderMaterializeGrader(r));
+    if (!r.ok) { process.stderr.write(resultLine('gstack-eval-plan verify-grader', 'EVAL_GRADER_LOCK_INVALID', r.error ?? 'materialize failed') + '\n'); return EXIT.fail; }
+    return EXIT.ok;
+  }
+  const lock = flag(rest, '--lock');
+  if (!lock) return usage('verify-grader needs --lock <lock.json> (or --materialize --out <dir> --files <pattern,...>)');
+  const r = verifyGraderLock({
+    lock, materialized: flag(rest, '--materialized'),
+    expectManifest: flag(rest, '--expect-manifest'), checkSource: rest.includes('--check-source'),
+  });
+  process.stdout.write(json ? JSON.stringify(r) + '\n' : renderVerifyGrader(r));
+  if (!r.ok) {
+    const code = r.status === 'invalid_lock' ? 'EVAL_GRADER_LOCK_INVALID' : 'EVAL_GRADER_TAMPERED';
+    process.stderr.write(resultLine('gstack-eval-plan verify-grader', code, r.violations.map(v => `${v.kind}(${v.path}): ${v.detail}`).join('; ')) + '\n');
+    return EXIT.fail;
+  }
+  return EXIT.ok;
+}
+
+async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   try {
@@ -349,6 +468,9 @@ function main(argv: string[]): number {
     if (cmd === 'results') return doResults(rest);
     if (cmd === 'judge') return doJudge(rest);
     if (cmd === 'anchors') return doAnchors(rest);
+    if (cmd === 'selftest') return await doSelftest(rest);
+    if (cmd === 'aa-noise') return doAANoise(rest);
+    if (cmd === 'verify-grader') return doVerifyGrader(rest);
     return usage(`unknown command ${cmd}`);
   } catch (e: any) {
     if (e instanceof SpendCapExceeded) { process.stderr.write(resultLine(`gstack-eval-plan ${cmd}`, 'EVAL_BUDGET_EXHAUSTED', e.message) + '\n'); return EXIT.fail; }
@@ -357,4 +479,4 @@ function main(argv: string[]): number {
   }
 }
 
-process.exitCode = main(process.argv.slice(2));
+process.exitCode = await main(process.argv.slice(2));

@@ -4950,6 +4950,76 @@ is found or pick tasks where it applies; when the baseline is high, pick harder
 tasks. Never lower the bars. The rule is in
 [docs/TESTING_INTERNALS.md](../../docs/TESTING_INTERNALS.md#eval-loop-checks).
 
+<a id="eval-selftest-failed"></a>
+### `EVAL_SELFTEST_FAILED`
+
+**Meaning.** `gstack-eval-plan selftest` failed because the grader accepted a
+known-broken control fixture, rejected a known-gold control fixture, or left a
+pre-existing stale score file untouched instead of writing a fresh score; or
+`prereg --check` read a $500+ plan frozen on or after 2026-12-09 whose
+`selftest:` receipt is missing or did not pass.
+
+**Fix.** Repair the grader until it passes every `--pass` fixture and rejects
+every `--broken` fixture with exit 1 (or a fresh failing score file), then
+rerun `gstack-eval-plan selftest --out <receipt.json>` before paid API spend.
+
+<a id="eval-selftest-inconclusive"></a>
+### `EVAL_SELFTEST_INCONCLUSIVE`
+
+**Meaning.** `gstack-eval-plan selftest` could not verify the grader because a
+control run crashed (exit 126, 127, >=128, or non-1 exit), timed out, died by
+signal, emitted partial/truncated JSON, or referenced a missing fixture path.
+A crash or timeout is never counted as catching a broken fixture.
+
+**Fix.** Fix the grader command, timeout (`--timeout-ms`), output contract, or
+missing fixture path, and rerun `gstack-eval-plan selftest`.
+
+<a id="eval-aa-failed"></a>
+### `EVAL_AA_FAILED`
+
+**Meaning.** `gstack-eval-plan aa-noise` failed because identical A/A arms
+showed a statistically significant difference (`p < alpha`, false win) or
+measured noise floor met or exceeded the pre-declared MDD (`underpowered`); or
+`prereg --check` read a $500+ plan frozen on or after 2026-12-09 whose
+`aa-noise:` receipt is missing or did not pass.
+
+**Fix.** Fix harness bias or non-stationarity when A/A produces a false win, or
+increase sample size / lower variance until `noise_floor < mdd` before
+spending API budget.
+
+<a id="eval-aa-inconclusive"></a>
+### `EVAL_AA_INCONCLUSIVE`
+
+**Meaning.** `gstack-eval-plan aa-noise` could not estimate the noise floor
+because the input had too few interleaved microbenchmark pairs or independent
+same-arm sessions, reused session IDs (fixed-output reshuffling does not
+measure fresh-session variance), mismatched modes, or was marked incomplete.
+
+**Fix.** Collect independent fresh sessions with distinct `session_id` values
+(or interleaved microbenchmark pairs) and rerun `gstack-eval-plan aa-noise`.
+
+<a id="eval-grader-tampered"></a>
+### `EVAL_GRADER_TAMPERED`
+
+**Meaning.** `gstack-eval-plan verify-grader` detected tampering or mode drift
+in the read-only materialized grader directory: a modified, missing, or
+unlisted file, an unexpected symlink, writable permissions, or a manifest
+digest mismatch.
+
+**Fix.** Stop scoring immediately, inspect each `GRADER_VIOLATION:` line, and
+re-materialize from a clean trusted commit with
+`gstack-eval-plan verify-grader --materialize`.
+
+<a id="eval-grader-lock-invalid"></a>
+### `EVAL_GRADER_LOCK_INVALID`
+
+**Meaning.** `gstack-eval-plan verify-grader` received an invalid lockfile or
+materialize specification (empty glob match, escaping or broken symlink, path
+outside `--root`, non-empty `--out` without `--force`, or malformed lock JSON).
+
+**Fix.** Fix the `--files` patterns or paths and rerun
+`gstack-eval-plan verify-grader --materialize`.
+
 <a id="eval-quick-look-no-number"></a>
 ### `EVAL_QUICK_LOOK_NO_NUMBER`
 
