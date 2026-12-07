@@ -25,7 +25,7 @@ _owner_card_template() {
 - Slack: <@handle>; Telegram: <@handle>; Discord: <handle>; Signal: <name>
 - iMessage: <phone or email>; WhatsApp name: <display name>; Teams: <display name>
 
-This is the person you work for. Facts they state about themselves belong on their page (notes/people/<your-slug>.md).
+This is the person you work for. Facts they state about themselves belong on their page (~/.gstack/notes/people/<your-slug>.md).
 EOF
 }
 
@@ -37,7 +37,7 @@ _notes_readme_template() {
   cat <<'EOF'
 # Project Notes
 
-Plain Markdown memory across coding sessions: keep one short file per topic (`decisions.md`, `failed-approaches.md`, `open-work.md`, `people/<slug>.md`).
+Plain Markdown memory across coding sessions: keep one short file per topic (`decisions.md`, `failed-approaches.md`, `open-work.md`). Keep personal owner facts in `~/.gstack/`, not in shared project repos.
 
 ## How agents read and update these notes
 
@@ -73,7 +73,12 @@ _write_owner_card() {
 
 _write_notes_dir() {
   local parent="$1" notes_dir="$1/notes" readme="$1/notes/README.md" kind="$2" rc=0
-  if [ -e "$notes_dir" ] || [ -L "$notes_dir" ]; then return 0; fi
+  if [ -e "$notes_dir" ] || [ -L "$notes_dir" ]; then
+    if [ "$kind" = "project" ] && [ ! -d "$notes_dir" ]; then
+      echo "gstack-notes-init: $notes_dir exists and is not a directory; leaving it untouched" >&2; return 1
+    fi
+    return 0
+  fi
   if [ -e "$parent" ] && [ ! -d "$parent" ]; then echo "gstack-notes-init: parent is not a directory: $parent" >&2; return 1; fi
   mkdir -p "$notes_dir"
   _publish_new_file "$notes_dir" "$readme" _notes_readme_template || rc=$?

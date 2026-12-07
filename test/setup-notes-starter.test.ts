@@ -63,7 +63,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-notes-init', () => {
     expect(r.stdout).toContain('WhatsApp name:');
     expect(r.stdout).toContain('Teams:');
     expect(lines[9]).toBe(
-      'This is the person you work for. Facts they state about themselves belong on their page (notes/people/<your-slug>.md).',
+      'This is the person you work for. Facts they state about themselves belong on their page (~/.gstack/notes/people/<your-slug>.md).',
     );
     expect(fs.existsSync(path.join(state, 'state'))).toBe(false);
   });
@@ -180,6 +180,21 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-notes-init', () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('project directory does not exist');
     expect(fs.existsSync(stateRoot)).toBe(false);
+  });
+
+  test('refuses explicit --project when <dir>/notes is a regular file without modifying it or printing success snippet', () => {
+    const tmp = mkTemp('gstack-notes-file-conflict-');
+    const stateRoot = path.join(tmp, 'state');
+    const projectDir = path.join(tmp, 'my-repo');
+    fs.mkdirSync(projectDir, { recursive: true });
+    const conflictFile = path.join(projectDir, 'notes');
+    fs.writeFileSync(conflictFile, 'pre-existing regular file\n');
+
+    const r = runNotesInit(['--project', projectDir], { HOME: tmp, GSTACK_HOME: stateRoot });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('exists and is not a directory');
+    expect(r.stdout).not.toContain('CLAUDE.md');
+    expect(fs.readFileSync(conflictFile, 'utf8')).toBe('pre-existing regular file\n');
   });
 
   test('rejects unknown flags cleanly with exit 2 and writes nothing', () => {

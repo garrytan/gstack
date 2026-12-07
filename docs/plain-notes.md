@@ -30,6 +30,8 @@ state root (`~/.gstack` by default, or `$GSTACK_HOME`; see
   `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or any project
   `CLAUDE.md` / `AGENTS.md`.
 - No hooks, daemons, or per-turn prompt bloat are added.
+- Project `<project>/notes/` is strictly for project memory (`decisions.md`, `failed-approaches.md`, `open-work.md`); personal owner facts stay under `~/.gstack/` outside shared or public git repositories.
+- To preserve `~/.gstack/owner.md` and `~/.gstack/notes/` if you ever uninstall gstack, pass `--keep-state` to `gstack-uninstall` (without `--keep-state`, uninstalling deletes the state root).
 
 ## Step 1: Fill in your 10-line Owner Card
 
@@ -46,7 +48,7 @@ Edit `~/.gstack/owner.md` (or print a fresh template with
 - Slack: <@handle>; Telegram: <@handle>; Discord: <handle>; Signal: <name>
 - iMessage: <phone or email>; WhatsApp name: <display name>; Teams: <display name>
 
-This is the person you work for. Facts they state about themselves belong on their page (notes/people/<your-slug>.md).
+This is the person you work for. Facts they state about themselves belong on their page (~/.gstack/notes/people/<your-slug>.md).
 ```
 
 Then make your coding agent read it on turn 1:
