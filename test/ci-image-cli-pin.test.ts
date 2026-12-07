@@ -348,6 +348,16 @@ describe('ci image apt mirror fallback', () => {
     expect(playwrightDepsLine).toContain('ci-apt-retry npx playwright install-deps chromium');
   });
 
+  test('removes third-party apt source lists after installing their package so Error-Mode=any cannot break later Ubuntu-only layers', () => {
+    for (const listFile of ['/etc/apt/sources.list.d/git-core-ppa.list', '/etc/apt/sources.list.d/github-cli.list']) {
+      const layer = lines.find((line) => line.includes(listFile)) ?? '';
+      expect(layer, `Dockerfile.ci must configure ${listFile}`).not.toBe('');
+      const addPos = layer.indexOf(listFile);
+      const rmPos = layer.indexOf(`rm -rf /var/lib/apt/lists/* ${listFile}`);
+      expect(rmPos, `${listFile} must be removed after install in the same RUN layer`).toBeGreaterThan(addPos);
+    }
+  });
+
   describe.skipIf(process.platform === 'win32')('ci-apt-retry POSIX sh behavior', () => {
     const UPSTREAM_SOURCES = [
       'Types: deb',
