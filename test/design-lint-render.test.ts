@@ -303,4 +303,73 @@ describe('design-lint render: hardening (ship review)', () => {
       void file;
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }, 90_000);
+
+  test.skipIf(!hasBrowser)('visually-hidden skip links (clip-path inset, clip rect, offscreen left, header-tucked) trigger neither text-occlusion nor horizontal-scroll, while real occlusion and real overflow still block', async () => {
+    const headerSwap: Array<[string, string]> = [
+      [
+        '<a class="skip" href="#main">Skip to content</a>',
+        '<a href="#main" class="skip-link">Skip to main content</a>\n<header class="topbar"><strong>Halvorsen Freight</strong></header>',
+      ],
+    ];
+
+    // 1. clip-path: inset(50%) with padding placed behind an opaque sticky header
+    const clipPathPage = pageWith(
+      `.topbar { position: sticky; top: 0; z-index: 40; background: #fff; min-height: 56px; padding: 12px 24px; }
+       .skip-link { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 12px 16px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+       .skip-link:focus { position: fixed; top: 8px; left: 8px; width: auto; height: auto; clip-path: none; z-index: 100; background: #111; color: #fff; }`,
+      '',
+      headerSwap,
+    );
+    const clipPathRes = await measure(clipPathPage);
+    expect(clipPathRes.of('text-occlusion')).toEqual([]);
+    expect(clipPathRes.of('horizontal-scroll')).toEqual([]);
+    expect(clipPathRes.of('missing-skip-link')).toEqual([]);
+
+    // 2. legacy clip: rect(0, 0, 0, 0) with padding
+    const clipRectPage = pageWith(
+      `header { position: sticky; top: 0; z-index: 40; background: #fff; min-height: 56px; }
+       .skip-link { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 12px 16px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }`,
+      '',
+      headerSwap,
+    );
+    const clipRectRes = await measure(clipRectPage);
+    expect(clipRectRes.of('text-occlusion')).toEqual([]);
+    expect(clipRectRes.of('horizontal-scroll')).toEqual([]);
+
+    // 3. offscreen-left skip-link (left: -9999px) must not trigger horizontal-scroll at 375px
+    const offscreenLeftPage = pageWith(
+      `.skip-link { position: absolute; left: -9999px; top: 0; padding: 10px 16px; background: #111; color: #fff; }
+       .skip-link:focus { left: 8px; top: 8px; z-index: 100; }`,
+      '',
+      headerSwap,
+    );
+    const offscreenLeftRes = await measure(offscreenLeftPage);
+    expect(offscreenLeftRes.of('horizontal-scroll')).toEqual([]);
+    expect(offscreenLeftRes.of('text-occlusion')).toEqual([]);
+
+    // 3b. offscreen-left skip-link wrapping text inside a <span> must also pass at 375px
+    const offscreenSpanPage = offscreenLeftPage.replace('>Skip to main content<', '><span>Skip to main content</span><');
+    const offscreenSpanRes = await measure(offscreenSpanPage);
+    expect(offscreenSpanRes.of('horizontal-scroll')).toEqual([]);
+    expect(offscreenSpanRes.of('text-occlusion')).toEqual([]);
+
+    // 4. Negative control: visible text with partial clip-path: inset(10%) covered by an opaque box STILL blocks text-occlusion
+    const partialClipOccluded = pageWith(
+      `.stage { position: relative; height: 80px; }
+       .partially-clipped { position: absolute; inset: 0; clip-path: inset(10%); color: #111; }
+       .cover { position: absolute; inset: 0; background: #fff; z-index: 2; }`,
+      '<div class="stage"><p class="partially-clipped">Visible sentence buried beneath an opaque overlay card.</p><div class="cover" aria-hidden="true"></div></div>',
+    );
+    const occNeg = await measure(partialClipOccluded);
+    expect(occNeg.of('text-occlusion').map((f) => f.grade)).toContain('blocks');
+
+    // 5. Negative control: skip-link placed off-RIGHT (left: 9999px) STILL blocks horizontal-scroll
+    const offscreenRightPage = pageWith(
+      `.skip-link { position: absolute; left: 9999px; top: 0; padding: 10px 16px; }`,
+      '',
+      headerSwap,
+    );
+    const rightNeg = await measure(offscreenRightPage);
+    expect(rightNeg.of('horizontal-scroll').map((f) => f.grade)).toContain('blocks');
+  }, 90_000);
 });

@@ -470,6 +470,26 @@ describe.skipIf(isWin)('gstack-render CLI: failure path', () => {
     expect(r.stderrLines[0]).toBe(`ERROR: HTML file not found: ${missing}`);
     expect(argvLog(f)).toEqual([]);
   }, TEST_TIMEOUT);
+
+  test('with --verify, a render failure exits 2 (runtime error) instead of 1 (diagram defect)', () => {
+    const r = runCli(f, [f.html, '--verify', '--eval', 'window.__svg', '--out', path.join(f.dir, 'never.svg')], { fail: 'goto' });
+    expect(r.status).toBe(2);
+    expect(r.stdoutLines).toEqual(['ENGINE=browse']);
+    expect(r.stderrLines[0]).toBe('ERROR: browse goto failed: fake browse: goto refused');
+  }, TEST_TIMEOUT);
+
+  test('with --verify, user --eval expression is passed unmodified (no wrapper) even when containing await', () => {
+    const outSvg = path.join(f.dir, 'unwrapped.svg');
+    const expr = '(async () => await Promise.resolve("<svg/>"))()';
+    resetFake(f);
+    const r = runCli(f, [f.html, '--verify', '--eval', expr, '--out', outSvg]);
+    // The fake writes non-SVG bytes; verify stage fails/errors cleanly, and the user step itself was never wrapped.
+    expect(r.status).not.toBeNull();
+    expect([0, 1, 2]).toContain(r.status!);
+    const log = argvLog(f);
+    expect(log.some((l) => l.startsWith(`js ${expr} --out `))).toBe(true);
+    expect(log.some((l) => l.includes('__gstackVerifyQueue'))).toBe(false);
+  }, TEST_TIMEOUT);
 });
 
 // ─── --serve-root ────────────────────────────────────────────────────────────
@@ -543,5 +563,10 @@ describe('gstack-render CLI: neither browser available', () => {
     expect(out.stderrLines[0]).toContain('GSTACK_BROWSE_BIN');
     expect(out.stderrLines[0]).toContain('(NEEDS_ASIDE: GSTACK_SKIP_ASIDE=1');
     expect(fs.existsSync(path.join(stage, 'out.pdf'))).toBe(false);
+
+    // With --verify, missing browser engine exits 2 (runtime error), not 1 (diagram defect).
+    fs.copyFileSync(path.join(ROOT, 'lib/diagram-verify.ts'), path.join(stage, 'lib/diagram-verify.ts'));
+    const rv = spawnSync(BUN, [path.join(stage, 'bin/gstack-render.ts'), html, '--verify', '--eval', '1'], { encoding: 'utf8', env, timeout: TEST_TIMEOUT });
+    expect(rv.status).toBe(2);
   }, TEST_TIMEOUT);
 });

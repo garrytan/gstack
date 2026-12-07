@@ -10,6 +10,11 @@ import * as path from 'node:path';
 
 export interface BrokenLink { file: string; line: number; target: string; reason: string }
 
+/** Strip a trailing source-line number or range (`:42`, `:10-20`) from a non-Markdown link path. */
+export function stripDocLinkLineSuffix(rel: string): string {
+  return /\.md$/i.test(rel) ? rel : rel.replace(/:\d+(?:-\d+)?$/, '');
+}
+
 export function githubSlug(heading: string): string {
   return heading.trim().toLowerCase().replace(/<[^>]+>/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
 }
@@ -64,7 +69,7 @@ export function brokenLinks(root: string, files: readonly string[], added?: Read
         const target = m[1]!;
         if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('//')) continue;
         const [withLine, anchor] = target.split('#', 2) as [string, string | undefined];
-        const rel = /\.md$/i.test(withLine) ? withLine : withLine.replace(/:\d+(?:-\d+)?$/, '');
+        const rel = stripDocLinkLineSuffix(withLine);
         let dest: string;
         try { dest = rel ? (rel.startsWith('/') ? path.join(root, decodeURIComponent(rel)) : path.resolve(path.dirname(abs), decodeURIComponent(rel))) : abs; }
         catch { broken.push({ file, line: i + 1, target, reason: 'undecodable path' }); continue; }

@@ -12,7 +12,7 @@
  * render-probe-quality.ts.
  */
 import { glGaps, glHero, glHeroSpace, glMarks, glPhotos, glPictures, glSlots, glSpace, glThin, glWide, glWords } from './render-probe-space';
-import { glFields, glGrid, glPadding, glProse, glQuality, glRhythm, glStrain } from './render-probe-quality';
+import { glClickable, glDuplicateNames, glFields, glGrid, glKeptHydration, glKeptSnapshot, glKeptStepCheck, glPadding, glProse, glQuality, glRhythm, glStrain } from './render-probe-quality';
 import type { SampleRect } from './render-png';
 
 export interface ProbeAt { tag: string; cls: string; text: string; /** A distinguishing attribute in the open tag, like data-slot="hero" or id="main". */ attr?: string }
@@ -44,9 +44,38 @@ export interface PixelItem { path: string; kind: 'text' | 'ring'; pad?: number }
 
 /** Shared in-page helpers; built once by the install step. */
 export function glHelpers() {
+  const clippedAway = (cs: CSSStyleDeclaration): boolean => {
+    const cp = (cs.clipPath || '').trim();
+    if (cp && cp !== 'none') {
+      const m = /^inset\(([^)]+)\)/.exec(cp);
+      if (m) {
+        const parts = m[1].split(/\s+round\s+/)[0].trim().split(/\s+/);
+        const pct = (s: string) => (s.endsWith('%') ? parseFloat(s) : NaN);
+        const t = pct(parts[0] || ''), r = pct(parts[1] ?? parts[0] ?? ''), b = pct(parts[2] ?? parts[0] ?? ''), l = pct(parts[3] ?? parts[1] ?? parts[0] ?? '');
+        if ((Number.isFinite(t) && Number.isFinite(b) && t + b >= 100) || (Number.isFinite(l) && Number.isFinite(r) && l + r >= 100)) return true;
+      }
+      if (/^(?:circle|ellipse)\(\s*0(?:px|%|em|rem)?\b/.test(cp)) return true;
+    }
+    if (/absolute|fixed/.test(cs.position) && cs.clip && cs.clip !== 'auto') {
+      const rm = /^rect\(\s*([-\d.]+)(?:px)?[,\s]+([-\d.]+)(?:px)?[,\s]+([-\d.]+)(?:px)?[,\s]+([-\d.]+)(?:px)?\s*\)/.exec(cs.clip.trim());
+      if (rm && (parseFloat(rm[2]) <= parseFloat(rm[4]) || parseFloat(rm[3]) <= parseFloat(rm[1]))) return true;
+    }
+    return false;
+  };
+  const isSkipLink = (el: Element): boolean => {
+    if (el.tagName !== 'A') return false;
+    const href = (el.getAttribute('href') || '').trim();
+    if (!/^#[^\s#]+$/.test(href)) return false;
+    const target = document.getElementById(href.slice(1));
+    if (!target) return false;
+    const mainTarget = target.tagName === 'MAIN' || target.getAttribute('role') === 'main' || /^(?:main|content)/i.test(target.id);
+    if (!mainTarget) return false;
+    const lbl = (el.textContent || el.getAttribute('aria-label') || '').trim();
+    return /^skip\b/i.test(lbl) || /\bskip\b/i.test(el.getAttribute('class') || '');
+  };
   const vis = (el: Element): boolean => {
     const cs = getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0 || clippedAway(cs)) return false;
     const r = el.getBoundingClientRect();
     return r.width > 1 && r.height > 1;
   };
@@ -84,12 +113,12 @@ export function glHelpers() {
     if (document.fonts && document.fonts.status !== 'loaded') await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 3000))]);
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   };
-  return { vis, clsOf, describe, name, text, at, pathOf, abs, rgb, lum, ratio, over, clear, bgOf, settle };
+  return { vis, clippedAway, isSkipLink, clsOf, describe, name, text, at, pathOf, abs, rgb, lum, ratio, over, clear, bgOf, settle };
 }
 
 export type Helpers = ReturnType<typeof glHelpers>;
 
-const PROBE_FNS = { setup: glSetup, layout: glLayout, contrast: glContrast, accent: glAccent, focus: glFocus, occlusion: glOcclusion, hide: glHide, restore: glRestore, hero: glHero, space: glSpace, words: glWords, slots: glSlots, pictures: glPictures, marks: glMarks, photos: glPhotos, heroSpace: glHeroSpace, thin: glThin, gaps: glGaps, wide: glWide, quality: glQuality, rhythm: glRhythm, padding: glPadding, prose: glProse, fields: glFields, strain: glStrain, grid: glGrid };
+const PROBE_FNS = { setup: glSetup, layout: glLayout, contrast: glContrast, accent: glAccent, focus: glFocus, occlusion: glOcclusion, hide: glHide, restore: glRestore, hero: glHero, space: glSpace, words: glWords, slots: glSlots, pictures: glPictures, marks: glMarks, photos: glPhotos, heroSpace: glHeroSpace, thin: glThin, gaps: glGaps, wide: glWide, quality: glQuality, rhythm: glRhythm, padding: glPadding, prose: glProse, fields: glFields, strain: glStrain, grid: glGrid, clickable: glClickable, dupNames: glDuplicateNames, kept: glKeptSnapshot, keptHydration: glKeptHydration, keptStepCheck: glKeptStepCheck };
 
 /** Everything installed on window.__gstackLint: the helpers and every measurement, typed from PROBE_FNS so a probe is declared once. */
 export interface Probes extends ProbeFns { H: Helpers }
@@ -134,13 +163,24 @@ export async function glSetup(P: Probes): Promise<SetupReport> {
 
 // sloplint-render observe (gates 34, 49a, 49b, 44b; F18 and 72 at 375)
 export function glLayout(P: Probes, checkFold: boolean): ProbeFinding[] {
-  const { vis, describe, at, text } = P.H;
+  const { vis, isSkipLink, describe, at, text } = P.H;
   const out: ProbeFinding[] = [];
   const vw = innerWidth, sw = document.documentElement.scrollWidth;
   if (sw > vw + 1) out.push({ rule: 'horizontal-scroll', grade: 'fail', evidence: 'the page scrolls sideways: it is ' + sw + 'px wide in a ' + vw + 'px viewport', fix: 'overflow-x: clip on html and body, then find the block that overflows' });
   if (vw === 375) {
     const clipped = (el: Element) => { for (let q = el.parentElement; q && q !== document.body && q !== document.documentElement; q = q.parentElement) { const cs = getComputedStyle(q); if (/hidden|clip|auto|scroll/.test(cs.overflowX + ' ' + cs.overflow)) return true; } return false; };
-    const spill = Array.from(document.querySelectorAll('body *')).find((el) => { if (!vis(el) || getComputedStyle(el).position === 'fixed' || el.closest('svg') || clipped(el)) return false; const r = el.getBoundingClientRect(); return r.right > vw + 2 || r.left < -2; });
+    const spill = Array.from(document.querySelectorAll('body *')).find((el) => {
+      if (!vis(el) || el.closest('svg') || clipped(el)) return false;
+      const cs = getComputedStyle(el);
+      if (cs.position === 'fixed') return false;
+      const r = el.getBoundingClientRect();
+      const skipEl = isSkipLink(el) ? el : el.closest('a[href^="#"]');
+      if (skipEl && isSkipLink(skipEl) && getComputedStyle(skipEl).position === 'absolute') {
+        const sr = skipEl.getBoundingClientRect();
+        if ((sr.right <= 0 || sr.bottom <= 0) && (r.right <= 0 || r.bottom <= 0) && r.left >= sr.left - 2 && r.right <= sr.right + 2) return false;
+      }
+      return r.right > vw + 2 || r.left < -2;
+    });
     if (spill && sw <= vw + 1) { const r = spill.getBoundingClientRect(); out.push({ rule: 'horizontal-scroll', grade: 'fail', evidence: describe(spill) + ' runs ' + Math.round(Math.max(r.right - vw, -r.left)) + 'px past the 375px screen, hidden only by the page\'s clip', fix: 'stack it below 60rem: drop the desktop column gap, widths and offsets on the phone', at: at(spill) }); }
     for (const sl of document.querySelectorAll('[data-slot]')) {
       const cs = getComputedStyle(sl);
@@ -378,9 +418,9 @@ export function glFocus(P: Probes): RingProbe[] {
 
 // sloplint-render observeOcclusion (gate 73)
 export async function glOcclusion(P: Probes): Promise<ProbeFinding[]> {
-  const { text, at } = P.H;
+  const { clippedAway, isSkipLink, text, at } = P.H;
   const out: ProbeFinding[] = [];
-  const vis = (el: Element) => { const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false; const r = el.getBoundingClientRect(); return r.width > 3 && r.height > 3; };
+  const vis = (el: Element) => { const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0 || clippedAway(cs)) return false; const r = el.getBoundingClientRect(); return r.width > 3 && r.height > 3; };
   const pinnedMemo = new Map<Element, boolean>();
   const pinned = (el: Element): boolean => {
     const hit = pinnedMemo.get(el);
@@ -397,7 +437,7 @@ export async function glOcclusion(P: Probes): Promise<ProbeFinding[]> {
     const host = t.parentElement; const txt = (t.textContent || '').trim();
     if (!txt || !host || host.closest('script, style, noscript, svg, [aria-hidden="true"], nav, header, dialog, [popover], [role="menu"], details:not([open]), [hidden]')) continue;
     let gone = false;
-    for (let p: Element | null = host; p && p !== document.body; p = p.parentElement) { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) { gone = true; break; } }
+    for (let p: Element | null = host; p && p !== document.body; p = p.parentElement) { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0 || clippedAway(cs)) { gone = true; break; } }
     if (!gone && !host.closest('[data-slot]') && vis(host)) runs.push({ t, host });
   }
   const bad: Array<{ text: string; el: Element }> = [];
@@ -417,6 +457,8 @@ export async function glOcclusion(P: Probes): Promise<ProbeFinding[]> {
         const top = document.elementFromPoint(cx, cy);
         if (ghost) (host as HTMLElement).style.removeProperty('pointer-events');
         if (!top || top === host || host.contains(top) || top.contains(host) || pinned(top) || unseen(top)) continue;
+        const skipHost = isSkipLink(host) ? host : host.closest('a[href^="#"]');
+        if (skipHost && isSkipLink(skipHost) && document.activeElement !== skipHost && /^(?:absolute|fixed)$/.test(getComputedStyle(skipHost).position) && top.closest('header, nav')) continue;
         const tr = top.getBoundingClientRect();
         if (!(cx >= tr.left && cx <= tr.right && cy >= tr.top && cy <= tr.bottom)) {
           const clearPseudo = (ps: CSSStyleDeclaration) => /^(none|normal)$/.test(ps.content) || (/^(transparent|rgba\(0, 0, 0, 0\))$/.test(ps.backgroundColor) && ps.backgroundImage === 'none');

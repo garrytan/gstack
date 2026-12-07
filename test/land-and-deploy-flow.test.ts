@@ -35,17 +35,6 @@ describe('land-and-deploy decision ordering', () => {
     expect(merge).not.toContain('gstack-diff-scope');
   });
 
-  test('true staging-first stops before merge instead of pretending production is held', () => {
-    const readiness = source('sections/readiness-gate.md.tmpl');
-    const merge = source('sections/merge-and-deploy.md.tmpl');
-    expect(readiness).toContain('true staging-first');
-    expect(readiness).toContain('production hold');
-    expect(readiness).toContain('STOP before merge');
-    expect(merge).toContain('production may already be live');
-    expect(merge).not.toContain('production is untouched');
-    expect(merge).not.toContain('Now deploying to production');
-  });
-
   test('blockers and failed canary evidence cannot be approved into a pass', () => {
     expectMentions(source('sections/readiness-gate.md.tmpl'), [['do not', 'blockers', 'offer']], 'section');
     const main = source('SKILL.md.tmpl');

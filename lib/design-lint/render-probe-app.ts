@@ -358,15 +358,74 @@ export function glAppText(P: AppProbes, root: Element): Array<{ host: Element; t
   return out;
 }
 
-/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge; a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. Text inside a box already reported as cutting counts only toward that box, so an outer box reports the rest of the text it cuts. The first 50, so waivers applied later can't hide an unwaived cut behind three waived ones. */
+/** text-clipped (--full-house only): inside root, an element that clips horizontally (overflow-x hidden or clip) and paints part of its own text past its edge without an accessible disclosure control (<details>/<summary>, aria-controls, or a non-menu disclosure control with aria-expanded or an explicit Show/Read/View more / Expand label); a visually hidden box (under 4px, or a clip or clip-path) is screen-reader text, never a cut. Text inside a box already reported as cutting counts only toward that box, so an outer box reports the rest of the text it cuts. The first 50, so waivers applied later can't hide an unwaived cut behind three waived ones. */
 export function glAppClipped(P: AppProbes, root: Element): AppProbeFinding[] {
-  const { desc, vis, locOf, px, inside } = P.H;
+  const { desc, vis, locOf, px, inside, cparent, ekids } = P.H;
+  const allNodes = desc(root);
+  const isAccessibleControl = (n: Element): boolean => {
+    const tag = n.tagName;
+    if (tag === 'BUTTON') return !(n as HTMLButtonElement).disabled && n.getAttribute('aria-disabled') !== 'true';
+    if (tag === 'SUMMARY') return true;
+    if (tag === 'A' && n.hasAttribute('href')) return n.getAttribute('aria-disabled') !== 'true';
+    if ((n.getAttribute('role') || '').trim().toLowerCase() === 'button') {
+      const ti = n.getAttribute('tabindex');
+      return ti !== null && !/^-\d+$/.test(ti.trim()) && n.getAttribute('aria-disabled') !== 'true';
+    }
+    return false;
+  };
+  const isMenuTrigger = (n: Element): boolean => {
+    const pop = (n.getAttribute('aria-haspopup') || '').trim().toLowerCase();
+    return pop === 'menu' || pop === 'listbox' || pop === 'true';
+  };
+  const controlledIds = new Set<string>();
+  for (const n of allNodes) {
+    if (!vis(n) || !isAccessibleControl(n) || isMenuTrigger(n)) continue;
+    const ctrl = (n.getAttribute('aria-controls') || '').trim();
+    if (ctrl) for (const id of ctrl.split(/\s+/)) if (id) controlledIds.add(id);
+  }
+  const hasDisclosureBtn = (box: Element, target: Element): boolean => {
+    const kids = ekids(box).filter((k) => vis(k));
+    if (kids.length > 4) return false;
+    for (const k of kids) {
+      const cands = isAccessibleControl(k) ? [k] : ekids(k).filter((c) => vis(c) && isAccessibleControl(c));
+      for (const btn of cands) {
+        if (btn === target || inside(target, btn) || isMenuTrigger(btn)) continue;
+        const exp = (btn.getAttribute('aria-expanded') || '').trim().toLowerCase();
+        if (exp === 'true' || exp === 'false') return true;
+        const lbl = ((btn.getAttribute('aria-label') || btn.textContent || '')).replace(/\s+/g, ' ').trim();
+        if (/^(?:show|read|see|view)\s+(?:more|full|all|details)|^expand\b/i.test(lbl)) return true;
+      }
+    }
+    return false;
+  };
+  const hasAccessibleDisclosure = (el: Element): boolean => {
+    const sum = el.closest('summary');
+    const det = sum ? sum.closest('details') : null;
+    if (det && det.children.length > 1) return true;
+    for (let cur: Element | null = el, hops = 0; cur && hops < 3; cur = cparent(cur), hops++) {
+      if (cur.id && controlledIds.has(cur.id)) return true;
+      if (isAccessibleControl(cur) && !isMenuTrigger(cur)) {
+        const exp = (cur.getAttribute('aria-expanded') || '').trim().toLowerCase();
+        const pop = (cur.getAttribute('aria-haspopup') || '').trim().toLowerCase();
+        if (exp === 'true' || exp === 'false' || pop === 'dialog') return true;
+      }
+      if (cur === root) break;
+    }
+    const p1 = cparent(el);
+    if (p1 && inside(p1, root)) {
+      if (hasDisclosureBtn(p1, el)) return true;
+      const p2 = cparent(p1);
+      if (p2 && p2 !== root && inside(p2, root) && ekids(p1).filter((k) => vis(k)).length <= 2 && hasDisclosureBtn(p2, el)) return true;
+    }
+    return false;
+  };
   const hits: Array<{ el: Element; sentence: string; m: number }> = [];
-  for (const el of desc(root).reverse()) {
+  for (const el of allNodes.reverse()) {
     if (!vis(el)) continue;
     const cs = getComputedStyle(el);
     if (!/hidden|clip/.test(cs.overflowX) || el.scrollWidth <= el.clientWidth + 1) continue;
     if (el.clientWidth < 4 || el.clientHeight < 4 || cs.clip !== 'auto' || cs.clipPath !== 'none') continue;
+    if (hasAccessibleDisclosure(el)) continue;
     const b = el.getBoundingClientRect();
     const left = b.left + el.clientLeft, right = left + el.clientWidth;
     let total = 0, hidden = 0;

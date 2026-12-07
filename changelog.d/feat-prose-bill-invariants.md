@@ -1,0 +1,1 @@
+Added an advisory prose-only-invariant check (W102) to `bin/gstack-prose-bill` that detects concrete mechanical rules in agent instruction files lacking a backing hook, test, lint rule, or CI check, maps hits in generated `SKILL.md` files back to their source `.tmpl` template, and adds `--gate`, `--issue-drafts`, and `--no-invariants` flags with zero third-party dependencies.

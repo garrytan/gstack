@@ -1,0 +1,8 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+// gstack-bug-mine — mine git bug-fix history, detect PBT frameworks, and verify
+// candidate property tests via isolated scratch-worktree revert mutation.
+// All logic lives in lib/bug-mine*.ts; this file is the thin CLI shim.
+
+import { bugMineMain } from '../lib/bug-mine';
+
+process.exitCode = await bugMineMain(process.argv.slice(2));

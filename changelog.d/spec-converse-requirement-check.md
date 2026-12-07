@@ -1,0 +1,1 @@
+- `/spec`: check whether one-way rules ("only when X" / "if X then Y") also require the reverse during question rounds, raising a clarifying question and a vacuous do-nothing counterexample when underspecified while skipping rules with explicit extra gates or intentional one-way discretion.

@@ -27,6 +27,7 @@ Conventions:
 - [/design-motion](design-motion/SKILL.md): Design motion: animate UI in code, or loop an approved design as MP4/GIF.
 - [/design-review](design-review/SKILL.md): Designer's eye QA: finds and fixes visual, spacing, hierarchy issues; --build checks UI while you build it.
 - [/design-shotgun](design-shotgun/SKILL.md): Design shotgun: generate AI design variants, open a comparison board, get feedback, iterate.
+- [/design-taste](design-taste/SKILL.md): Measure a URL or image into a taste specimen canvas with verified tokens and DESIGN.md.
 - [/deslop-shared-libs](deslop-shared-libs/SKILL.md): Find worthwhile shared-code extractions in recent work.
 - [/devex-review](devex-review/SKILL.md): Live developer experience audit.
 - [/diagram](diagram/SKILL.md): Turn English or mermaid into a diagram triplet: source, editable .excalidraw file, and rendered SVG + PNG.

@@ -1,0 +1,231 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-formal-verify — deterministic formal-verification runner and
+ * must-fail-on-mutant vacuity gate for TLA+/TLC, Lean 4, Z3, Kani, and custom solvers.
+ *
+ * Zero third-party dependencies. Strict workspace path confinement, shell-free
+ * process spawning, bounded timeouts, and SHA-256-bound 0600 JSON proof records.
+ */
+import {
+  DEFAULT_TIMEOUT_SEC,
+  EXIT_CODES,
+  FormalVerifyUsageError,
+  MAX_TIMEOUT_SEC,
+  MIN_TIMEOUT_SEC,
+  detectTools,
+  formatDetectText,
+  formatRunText,
+  formatVacuityText,
+  runVacuityCheck,
+  runVerification,
+  type RunOptions,
+  type ToolSelection,
+  type VacuityCheckOptions,
+} from '../lib/formal-verify';
+
+const VALID_TOOLS = new Set<ToolSelection>(['tlc', 'lean', 'z3', 'kani', 'cmd', 'auto']);
+
+const HELP = `gstack-formal-verify — deterministic formal verification runner & mutant vacuity gate
+
+Usage:
+  gstack-formal-verify detect [--json]
+  gstack-formal-verify run --spec <path> [--tool tlc|lean|z3|kani|cmd|auto] [options]
+  gstack-formal-verify vacuity-check --spec <path> --mutant <path> [--tool ...] [options]
+
+Subcommands:
+  detect          Probe installed verifiers (tlc/tla2tools.jar, lean/lake, z3, cargo-kani)
+                  and print versions or install hints. Exits 0 even when tools are missing.
+  run             Run a bounded check against --spec, classify the outcome deterministically
+                  (PROVED, COUNTEREXAMPLE, TIMEOUT, TOOL_ERROR, UNAVAILABLE), reject vacuous
+                  proof cheats (Lean sorry/unallowlisted axiom, Z3 contradictory assumptions
+                  or assert false, TLC 0 distinct states, Kani 0 checks/assume(false)), and
+                  emit a SHA-256-bound 0600 JSON record.
+  vacuity-check   Run the verifier on BOTH --spec and a broken --mutant (alias: mutant-check).
+                  Returns NON_VACUOUS only when --spec is PROVED and --mutant returns
+                  COUNTEREXAMPLE (or proof rejection); returns VACUOUS_PASS if the mutant
+                  also passes.
+
+Options (run / vacuity-check):
+  --tool <name>         tlc | lean | z3 | kani | cmd | auto (default: auto)
+  --spec <path>         Spec file confined inside --root (required)
+  --mutant <path>       Broken mutant spec confined inside --root (vacuity-check; alias --broken)
+  --config <path>       Optional TLC .cfg file confined inside --root
+  --root <dir>          Workspace confinement root (default: current working directory)
+  --timeout <sec>       Bounded timeout in seconds (${MIN_TIMEOUT_SEC}..${MAX_TIMEOUT_SEC}, default: ${DEFAULT_TIMEOUT_SEC})
+  --bounds <k=v,...>    Safe verifier bounds (e.g. workers=2 for TLC, or unwind=10,harness=foo for Kani)
+  --out <file.json>     Write JSON record here (confined to --root or state root; mode 0600)
+  --no-receipt          Do not write a record file to disk (stdout only)
+  --cmd <argv>          Custom/mock verifier executable or JSON argv array (no shell execution;
+                        exact token {spec} is replaced with the resolved spec path)
+  --cmd-arg <arg>       Additional argument for --cmd (repeatable, literal, shell-free)
+  --allow-axiom <name>  Allowlist a named Lean axiom (repeatable or comma-separated)
+  --json                Emit machine-readable JSON to stdout
+  -h, --help            Show this help message
+
+Environment overrides:
+  GSTACK_FORMAL_TLC_BIN, GSTACK_FORMAL_TLA2TOOLS_JAR, GSTACK_FORMAL_JAVA_BIN,
+  GSTACK_FORMAL_LEAN_BIN, GSTACK_FORMAL_LAKE_BIN, GSTACK_FORMAL_Z3_BIN,
+  GSTACK_FORMAL_KANI_BIN, GSTACK_FORMAL_CARGO_BIN, GSTACK_FORMAL_SIGNING_KEY
+
+Exit codes:
+  0  detect succeeded | run PROVED | vacuity-check NON_VACUOUS
+  1  run COUNTEREXAMPLE | vacuity-check VACUOUS_PASS or SPEC_FAILED
+  2  run TIMEOUT or TOOL_ERROR (including vacuous proof rejection) | MUTANT_INCONCLUSIVE
+  3  usage, argument, or path-confinement error
+  4  selected verifier backend UNAVAILABLE`;
+
+function parseRunFlags(
+  args: string[],
+  requireMutant: boolean,
+): { help: true } | { help: false; opts: RunOptions & { mutant?: string }; json: boolean } {
+  let tool: ToolSelection = 'auto';
+  let spec: string | undefined;
+  let mutant: string | undefined;
+  let config: string | undefined;
+  let root: string | undefined;
+  let timeoutSec: number | undefined;
+  let bounds: string | undefined;
+  let out: string | undefined;
+  let noReceipt = false;
+  let cmd: string | undefined;
+  const cmdArgs: string[] = [];
+  const allowAxioms: string[] = [];
+  let json = false;
+
+  const take = (flag: string, idx: number): [string, number] => {
+    const next = args[idx + 1];
+    if (next === undefined) throw new FormalVerifyUsageError('MISSING_VALUE', `${flag} requires a value`);
+    return [next, idx + 1];
+  };
+
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]!;
+    if (a === '-h' || a === '--help') return { help: true };
+    if (a === '--json') { json = true; continue; }
+    if (a === '--no-receipt') { noReceipt = true; continue; }
+    if (a === '--tool') {
+      const [val, nextI] = take(a, i);
+      i = nextI;
+      if (!VALID_TOOLS.has(val as ToolSelection)) {
+        throw new FormalVerifyUsageError('INVALID_TOOL', `--tool must be one of tlc, lean, z3, kani, cmd, auto (got '${val}')`);
+      }
+      tool = val as ToolSelection;
+      continue;
+    }
+    if (a === '--spec') { [spec, i] = take(a, i); continue; }
+    if (a === '--mutant' || a === '--broken') { [mutant, i] = take(a, i); continue; }
+    if (a === '--config') { [config, i] = take(a, i); continue; }
+    if (a === '--root') { [root, i] = take(a, i); continue; }
+    if (a === '--timeout') {
+      const [raw, nextI] = take(a, i);
+      i = nextI;
+      if (!/^\d+$/.test(raw.trim())) {
+        throw new FormalVerifyUsageError('INVALID_TIMEOUT', `--timeout must be a positive integer (got '${raw}')`);
+      }
+      timeoutSec = Number(raw.trim());
+      continue;
+    }
+    if (a === '--bounds') { [bounds, i] = take(a, i); continue; }
+    if (a === '--out') { [out, i] = take(a, i); continue; }
+    if (a === '--cmd') { [cmd, i] = take(a, i); continue; }
+    if (a === '--cmd-arg') {
+      const [val, nextI] = take(a, i);
+      i = nextI;
+      cmdArgs.push(val);
+      continue;
+    }
+    if (a === '--allow-axiom') {
+      const [val, nextI] = take(a, i);
+      i = nextI;
+      for (const item of val.split(',').map((s) => s.trim()).filter(Boolean)) allowAxioms.push(item);
+      continue;
+    }
+    throw new FormalVerifyUsageError('UNKNOWN_FLAG', `unknown argument: ${a}`);
+  }
+
+  if (!spec) throw new FormalVerifyUsageError('MISSING_SPEC', '--spec <path> is required');
+  if (requireMutant && !mutant) throw new FormalVerifyUsageError('MISSING_MUTANT', '--mutant <path> is required');
+  if (!requireMutant && mutant) throw new FormalVerifyUsageError('UNEXPECTED_MUTANT', '--mutant is only valid with vacuity-check');
+
+  return {
+    help: false,
+    json,
+    opts: {
+      tool,
+      spec,
+      mutant,
+      config,
+      root,
+      timeoutSec,
+      bounds,
+      out,
+      noReceipt,
+      cmd,
+      cmdArgs,
+      allowAxioms,
+    },
+  };
+}
+
+function handleDetect(rest: string[]): number {
+  let json = false;
+  for (const a of rest) {
+    if (a === '--json') json = true;
+    else if (a === '-h' || a === '--help') {
+      process.stdout.write(HELP + '\n');
+      return EXIT_CODES.OK;
+    } else {
+      throw new FormalVerifyUsageError('UNKNOWN_FLAG', `detect: unknown argument ${a}`);
+    }
+  }
+  const result = detectTools();
+  process.stdout.write(json ? JSON.stringify(result, null, 2) + '\n' : formatDetectText(result));
+  return EXIT_CODES.OK;
+}
+
+async function main(argv: string[]): Promise<number> {
+  const [sub, ...rest] = argv;
+  if (!sub || sub === '-h' || sub === '--help') {
+    process.stdout.write(HELP + '\n');
+    return sub ? EXIT_CODES.OK : EXIT_CODES.USAGE;
+  }
+
+  try {
+    if (sub === 'detect') return handleDetect(rest);
+    if (sub === 'run') {
+      const parsed = parseRunFlags(rest, false);
+      if (parsed.help) {
+        process.stdout.write(HELP + '\n');
+        return EXIT_CODES.OK;
+      }
+      const { opts, json } = parsed;
+      const res = await runVerification(opts);
+      const payload = { ...res.receipt, receipt_path: res.receiptPath };
+      process.stdout.write(json ? JSON.stringify(payload, null, 2) + '\n' : formatRunText(res));
+      return res.exitCode;
+    }
+    if (sub === 'vacuity-check' || sub === 'mutant-check') {
+      const parsed = parseRunFlags(rest, true);
+      if (parsed.help) {
+        process.stdout.write(HELP + '\n');
+        return EXIT_CODES.OK;
+      }
+      const { opts, json } = parsed;
+      const res = await runVacuityCheck(opts as VacuityCheckOptions);
+      const payload = { ...res.receipt, receipt_path: res.receiptPath };
+      process.stdout.write(json ? JSON.stringify(payload, null, 2) + '\n' : formatVacuityText(res));
+      return res.exitCode;
+    }
+    throw new FormalVerifyUsageError('UNKNOWN_COMMAND', `unknown subcommand: ${sub}`);
+  } catch (err) {
+    if (err instanceof FormalVerifyUsageError) {
+      process.stderr.write(`gstack-formal-verify: [${err.code}] ${err.message}\n`);
+      return EXIT_CODES.USAGE;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`gstack-formal-verify: unexpected error: ${msg}\n`);
+    return EXIT_CODES.ERROR;
+  }
+}
+
+process.exitCode = await main(process.argv.slice(2));

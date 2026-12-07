@@ -16,12 +16,12 @@ Open Claude Code and paste this. Claude does the rest.
 
 Bare `./setup` installs the **Core-10** pack plus the always-enabled `/gstack-upgrade` updater (11 skills total), keeping startup context small and focused: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `qa`, `ship` (`/gstack-ship`), `careful`, `freeze`, `unfreeze`, and `gstack-upgrade`.
 
-The other 52 specialized skills stay in the repository (63 leaf skills total in [`packs/skill-packs.json`](../packs/skill-packs.json)) and are installed only when you opt in:
+The other 53 specialized skills stay in the repository (64 leaf skills total in [`packs/skill-packs.json`](../packs/skill-packs.json)) and are installed only when you opt in:
 
 | Pack | Skills | What it adds |
 |------|--------|--------------|
 | `core` (default) | 10 (+ `gstack-upgrade`) | Core engineering loop: `office-hours`, `autoplan`, `plan-ceo-review`, `plan-eng-review`, `review`, `qa`, `ship`, `careful`, `freeze`, `unfreeze` |
-| `design` | 6 | `design-consultation`, `design-html`, `design-motion`, `design-review`, `design-shotgun`, `plan-design-review` |
+| `design` | 7 | `design-consultation`, `design-html`, `design-motion`, `design-review`, `design-shotgun`, `design-taste`, `plan-design-review` |
 | `ios` | 5 | `ios-clean`, `ios-design-review`, `ios-fix`, `ios-qa`, `ios-sync` |
 | `browser` | 6 | `browse`, `open-gstack-browser`, `pair-agent`, `scrape`, `setup-browser-cookies`, `skillify` |
 | `release` | 8 | `build-check`, `canary`, `document-release`, `gstack-upgrade` (always enabled), `land-and-deploy`, `landing-report`, `modernize`, `setup-deploy` |

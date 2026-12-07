@@ -1,0 +1,331 @@
+/**
+ * Runtime DOM probe validation suite for the consolidated live-page probes:
+ *   1. Zero fn.toString() serialization/compilation crashes across PROBE_FNS and APP_FNS.
+ *   2. Folded ellipsis/disclosure check inside text-clipped (--scope app --full-house):
+ *      accessible disclosure controls are NOT false positives; unassisted truncation,
+ *      hover-only title, and non-accessible span clicks ARE caught.
+ *   3. Inheritance-guarded render-clickable-non-control (--render):
+ *      inherited cursor: pointer inside native controls or parent containers is NOT
+ *      a false positive; direct cursor: pointer or onclick on non-controls lacking
+ *      role/tabindex IS caught (once on the outer node, never double-flagged on children).
+ *   4. Scoped duplicate-accessible-name (--render):
+ *      same-container duplicate button/link names with distinct outcomes ARE caught;
+ *      different containers, identical outcomes, and aria-label disambiguation stay clean.
+ *   5. Live browser --before / --kept (glKeptSnapshot + glKeptHydration):
+ *      clean redesign exits 0, dropped control exits 2, unhydrated SPA shell exits 3.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { pickEngine, resolveBrowseBin, type EngineChoice } from '../lib/aside-render';
+import { runKeptCheck } from '../lib/design-lint/redesign-kept';
+import { lintApp } from '../lib/design-lint/render-app';
+import { lintRender } from '../lib/design-lint/render';
+import { installScript, probeScript } from '../lib/design-lint/render-probe';
+import { appInstallScript, appProbeScript } from '../lib/design-lint/render-probe-app';
+import { asideAvailable } from './helpers/aside-available';
+import { browserAvailable, NO_BROWSER_REASON } from './helpers/browser-available';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const CLEAN = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'design-lint', 'clean', 'index.html'), 'utf8');
+const hasBrowser = browserAvailable();
+if (!hasBrowser && process.env.CI && process.platform !== 'win32') {
+  throw new Error('design-lint-dom-probes: CI needs a browser: ' + NO_BROWSER_REASON);
+}
+if (!hasBrowser) process.stderr.write(`design-lint-dom-probes: SKIPPED browser tests — ${NO_BROWSER_REASON}\n`);
+
+const engine = (): EngineChoice => {
+  if (asideAvailable()) return pickEngine(true);
+  const bin = resolveBrowseBin();
+  return bin
+    ? { engine: 'browse', bin }
+    : { engine: null, probe: { ok: false, reason: 'NEEDS_ASIDE', detail: NO_BROWSER_REASON }, error: NO_BROWSER_REASON };
+};
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'design-lint-dom-probes-'));
+let base = '';
+let server: ReturnType<typeof Bun.serve> | null = null;
+
+beforeAll(() => {
+  if (!hasBrowser) return;
+  server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const rel = decodeURIComponent(new URL(req.url).pathname).slice(1);
+      const file = path.join(tmpDir, rel);
+      if (!file.startsWith(tmpDir + path.sep) || !fs.existsSync(file)) return new Response('not found', { status: 404 });
+      return new Response(Bun.file(file));
+    },
+  });
+  base = 'http://127.0.0.1:' + server.port;
+});
+
+afterAll(() => {
+  server?.stop(true);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+const writeFixture = (name: string, html: string): string => {
+  const file = path.join(tmpDir, name);
+  fs.writeFileSync(file, html);
+  return file;
+};
+
+const cleanWith = (css: string, body: string): string =>
+  CLEAN.replace('</style>', css + '\n</style>').replace('</main>', body + '\n</main>');
+
+const appPage = (name: string, css: string, body: string): string => {
+  writeFixture(
+    name,
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>' + name + '</title>'
+      + '<style>* { box-sizing: border-box } body { margin: 0; font: 16px/22px sans-serif; background: #141414; color: #f2f2f2 } ' + css + '</style></head>'
+      + '<body>' + body + '</body></html>',
+  );
+  return `${base}/${name}`;
+};
+
+describe('design-lint DOM probes: fn.toString() serialization and compilation safety', () => {
+  test('installScript and appInstallScript carry all probes, no module references, and compile cleanly with 0 crashes', () => {
+    const pageJs = installScript();
+    for (const k of ['setup', 'quality', 'clickable', 'dupNames', 'kept', 'keptHydration']) {
+      expect(pageJs).toContain(k + ': (');
+    }
+    expect(pageJs).not.toMatch(/\bimport\b|\bexport\b|require\(/);
+    // Compile the exact serialized scripts with Function constructor to verify 0 syntax errors
+    expect(() => new Function('window', 'return ' + pageJs)).not.toThrow();
+    expect(() => new Function('window', 'return ' + probeScript('P.quality(P)'))).not.toThrow();
+    expect(() => new Function('window', 'return ' + probeScript('P.kept(P)'))).not.toThrow();
+
+    const appJs = appInstallScript();
+    expect(appJs).toContain('clipped: (');
+    expect(appJs).not.toMatch(/\bimport\b|\bexport\b|require\(/);
+    expect(() => new Function('window', 'return ' + appJs)).not.toThrow();
+    expect(() => new Function('window', 'return ' + appProbeScript('P.clipped(P, document.body)'))).not.toThrow();
+  });
+});
+
+describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements', () => {
+  test('render-clickable-non-control: inheritance guard avoids cursor:pointer FPs while catching real non-controls once', async () => {
+    const fpTrapsHtml = cleanWith(
+      '.native-btn { cursor: pointer; padding: 10px 16px; } .native-link { cursor: pointer; display: inline-block; } .chk-lbl { cursor: pointer; display: inline-flex; gap: 6px; } .ok-custom { cursor: pointer; display: inline-block; padding: 8px; } .card-wrap { cursor: pointer; padding: 12px; }',
+      `<section class="traps">
+        <button type="button" class="native-btn"><span class="child">Save</span></button>
+        <a href="/pricing" class="native-link"><div class="inner"><span>Pricing</span></div></a>
+        <label class="chk-lbl"><input type="checkbox"><span>Remember me</span></label>
+        <div role="button" tabindex="0" class="ok-custom"><span>Accessible toggle</span></div>
+        <div class="card-wrap"><p>Card copy</p><button type="button">Open item</button></div>
+      </section>`,
+    );
+    const fpFile = writeFixture('clickable-fp.html', fpTrapsHtml);
+    const fpRes = await lintRender([fpFile], { cwd: tmpDir, engine });
+    expect(fpRes.status).toBe('ran');
+    expect(fpRes.findings.filter((f) => f.rule === 'render-clickable-non-control' || f.rule === 'render')).toEqual([]);
+
+    const badHtml = cleanWith(
+      '.fake-btn { cursor: pointer; display: inline-block; padding: 10px 16px; } .fake-act { cursor: pointer; display: inline-block; } .half-a { cursor: pointer; display: inline-block; } .half-b { cursor: pointer; display: inline-block; } .no-href-a { cursor: pointer; display: inline-block; }',
+      `<section class="defects">
+        <div class="fake-btn"><span class="nested-label">Continue checkout</span></div>
+        <span class="fake-act" onclick="void(0)">Archive item</span>
+        <div role="button" class="half-a">Missing tabindex</div>
+        <div tabindex="0" class="half-b">Missing role</div>
+        <a class="no-href-a" onclick="void(0)">Link missing href</a>
+      </section>`,
+    );
+    const badFile = writeFixture('clickable-bad.html', badHtml);
+    const badRes = await lintRender([badFile], { cwd: tmpDir, engine });
+    expect(badRes.findings.filter((f) => f.rule === 'render')).toEqual([]);
+    const hits = badRes.findings.filter((f) => f.rule === 'render-clickable-non-control');
+    expect(hits).toHaveLength(5);
+    // Outer div.fake-btn is flagged once; nested span.nested-label inherited cursor:pointer and is NOT double-flagged
+    expect(hits.some((f) => f.evidence.includes('div.fake-btn') && f.evidence.includes('interactive role, tabindex'))).toBe(true);
+    expect(hits.some((f) => f.evidence.includes('span.nested-label'))).toBe(false);
+    expect(hits.some((f) => f.evidence.includes('span.fake-act'))).toBe(true);
+    expect(hits.some((f) => f.evidence.includes('div.half-a') && f.evidence.includes('without tabindex'))).toBe(true);
+    expect(hits.some((f) => f.evidence.includes('div.half-b') && f.evidence.includes('without interactive role'))).toBe(true);
+    expect(hits.some((f) => f.evidence.includes('a.no-href-a'))).toBe(true);
+  }, 90_000);
+
+  test('duplicate-accessible-name: flags same-container distinct outcomes and stays clean on separate containers, same outcomes, or aria-label disambiguation', async () => {
+    const cleanHtml = cleanWith(
+      '.row-list { list-style: none; padding: 0; }',
+      `<section class="same-outcome">
+        <a id="book-top" data-testid="book-cta-1" href="/book">Book demo</a>
+        <a id="book-bottom" data-testid="book-cta-2" href="/book">Book demo</a>
+      </section>
+      <form action="/profile" method="post"><button type="submit">Save</button><p>Long form body.</p><button type="submit">Save</button></form>
+      <form action="/billing" method="post"><button type="submit">Save</button></form>
+      <ul class="row-list">
+        <li>Alice <button type="button" data-id="1" aria-label="Delete Alice">Delete</button></li>
+        <li>Bob <button type="button" data-id="2" aria-label="Delete Bob">Delete</button></li>
+      </ul>`,
+    );
+    const cleanFile = writeFixture('dup-clean.html', cleanHtml);
+    const cleanRes = await lintRender([cleanFile], { cwd: tmpDir, engine });
+    expect(cleanRes.findings.filter((f) => f.rule === 'duplicate-accessible-name' || f.rule === 'render')).toEqual([]);
+
+    const badHtml = cleanWith(
+      '.bar { display: flex; gap: 12px; }',
+      `<div role="toolbar" class="bar">
+        <button type="button" data-action="csv">Download report</button>
+        <button type="button" data-action="pdf">Download report</button>
+      </div>
+      <form action="/post" method="post">
+        <button type="submit" name="mode" value="draft">Publish</button>
+        <button type="submit" name="mode" value="live">Publish</button>
+      </form>
+      <section class="links">
+        <a href="/docs/v1">Read guide</a>
+        <a href="/docs/v2">Read guide</a>
+      </section>
+      <table><tbody>
+        <tr><td>Order 101</td><td><button type="button">Cancel</button></td></tr>
+        <tr><td>Order 102</td><td><button type="button">Cancel</button></td></tr>
+      </tbody></table>`,
+    );
+    const badFile = writeFixture('dup-bad.html', badHtml);
+    const badRes = await lintRender([badFile], { cwd: tmpDir, engine });
+    expect(badRes.findings.filter((f) => f.rule === 'render')).toEqual([]);
+    const hits = badRes.findings.filter((f) => f.rule === 'duplicate-accessible-name');
+    expect(hits).toHaveLength(4);
+    expect(hits.some((f) => f.evidence.includes('"download report"'))).toBe(true);
+    expect(hits.some((f) => f.evidence.includes('"publish"'))).toBe(true);
+    expect(hits.some((f) => f.evidence.includes('"read guide"'))).toBe(true);
+    expect(hits.some((f) => f.evidence.includes('"cancel"'))).toBe(true);
+  }, 90_000);
+
+  test('text-clipped folds ellipsis/disclosure check: accessible disclosures pass while unassisted, title-only, and span-only truncations fail', async () => {
+    const css = 'main { padding: 24px; width: 420px } .row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px } .trunc { display: block; width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }';
+    const goodUrl = appPage(
+      'clip-disclosure-ok.html',
+      css,
+      `<main class="ready">
+        <div class="row"><span class="trunc" id="d1">Very long invoice description for October reconciliation</span><button type="button" aria-expanded="false" aria-controls="d1">Show more</button></div>
+        <div class="row"><p class="trunc">Another long line item with a sibling expand control</p><button type="button" aria-expanded="false">Expand</button></div>
+        <button type="button" aria-expanded="false" class="trunc">Accordion summary header that expands on click</button>
+        <details><summary class="trunc">Native details summary that expands full paragraph</summary><p>Full expanded details content.</p></details>
+      </main>`,
+    );
+    const goodRes = await lintApp({
+      states: [{ name: 'good', url: goodUrl }],
+      within: 'main',
+      waitFor: '.ready',
+      fullHouse: true,
+      viewports: [{ width: 900, height: 600 }],
+      engine,
+    });
+    expect(goodRes.app.verdict).toBe('clean');
+    expect(goodRes.findings.filter((f) => f.rule === 'text-clipped')).toEqual([]);
+
+    const badUrl = appPage(
+      'clip-disclosure-bad.html',
+      css,
+      `<main class="ready">
+        <div class="row"><span class="trunc plain-cut">Unassisted truncated label with no way to read the rest</span></div>
+        <div class="row"><span class="trunc title-only" title="Full text on hover only">Hover-only title attribute is not keyboard accessible</span></div>
+        <div class="row"><span class="trunc span-click">Truncated next to a non-accessible span trigger</span><span onclick="void(0)">Show more</span></div>
+        <div class="row"><span class="trunc kebab-row">Truncated title beside an unrelated kebab menu button</span><button type="button" aria-haspopup="menu" aria-expanded="false" aria-label="More actions">...</button></div>
+        <details open><summary>Notes</summary><div class="trunc details-body">Clipped body text inside an expanded details panel must still report</div></details>
+      </main>`,
+    );
+    const badRes = await lintApp({
+      states: [{ name: 'bad', url: badUrl }],
+      within: 'main',
+      waitFor: '.ready',
+      fullHouse: true,
+      viewports: [{ width: 900, height: 600 }],
+      engine,
+    });
+    const clipped = badRes.findings.filter((f) => f.rule === 'text-clipped');
+    expect(clipped).toHaveLength(5);
+    const locs = clipped.map((f) => f.app?.locator ?? '');
+    expect(locs.some((l) => l.includes('plain-cut'))).toBe(true);
+    expect(locs.some((l) => l.includes('title-only'))).toBe(true);
+    expect(locs.some((l) => l.includes('span-click'))).toBe(true);
+    expect(locs.some((l) => l.includes('kebab-row'))).toBe(true);
+    expect(locs.some((l) => l.includes('details-body'))).toBe(true);
+  }, 90_000);
+
+  test('live browser --before/--kept measures rendered pages cleanly and returns exit 3 on unhydrated SPA shells', async () => {
+    const beforeUrl = appPage(
+      'kept-before.html',
+      'nav { display: flex; gap: 12px }',
+      '<header><nav><a href="/pricing">Pricing</a><a href="/docs">Docs</a></nav></header><main><form action="/checkout" method="post"><input name="email" type="email"><button type="submit">Pay now</button></form></main>',
+    );
+    const goodAfterUrl = appPage(
+      'kept-after-ok.html',
+      'nav { display: flex; gap: 12px }',
+      '<header><nav><a href="/pricing/">Plans</a><a href="/docs">Documentation</a></nav></header><main><form action="/checkout" method="post"><input name="email" type="email"><button type="submit">Complete purchase</button></form></main>',
+    );
+    const badAfterUrl = appPage(
+      'kept-after-drop.html',
+      'nav { display: flex; gap: 12px }',
+      '<header><nav><a href="#">Pricing</a><a href="/docs">Documentation</a></nav></header><main><form action="/checkout" method="post"><input name="email" type="email"><button type="button">Pay now</button></form></main>',
+    );
+    const blankAfterUrl = appPage(
+      'kept-after-blank.html',
+      '',
+      '<div id="root"></div>',
+    );
+
+    const pass = await runKeptCheck({ before: beforeUrl, afterPaths: [], afterUrls: [goodAfterUrl], render: true, engine });
+    expect([pass.status, pass.exitCode, pass.renderStatus]).toEqual(['pass', 0, 'ran']);
+
+    const fail = await runKeptCheck({ before: beforeUrl, afterPaths: [], afterUrls: [badAfterUrl], render: true, engine });
+    expect([fail.status, fail.exitCode]).toEqual(['fail', 2]);
+    expect(fail.findings.length).toBeGreaterThanOrEqual(2);
+
+    const inc = await runKeptCheck({ before: beforeUrl, afterPaths: [], afterUrls: [blankAfterUrl], render: true, engine });
+    expect([inc.status, inc.exitCode]).toEqual(['inconclusive', 3]);
+
+    // Delayed-hydration SPA passes with --wait-for once controls render, and live formmethod="get" / fieldset[disabled] are caught
+    const delayedUrl = appPage(
+      'kept-after-delayed.html',
+      'nav { display: flex; gap: 12px }',
+      `<div id="root"></div><script>setTimeout(() => { document.getElementById("root").innerHTML = '<div class="spa-ready"><header><nav><a href="/pricing">Plans</a><a href="/docs">Docs</a></nav></header><main><form action="/checkout" method="post"><input name="email" type="email"><button type="submit">Pay</button></form></main></div>'; }, 150);</script>`,
+    );
+    const delayedPass = await runKeptCheck({ before: beforeUrl, afterPaths: [], afterUrls: [delayedUrl], waitFor: 'form[action="/checkout"]', render: true, engine });
+    expect([delayedPass.status, delayedPass.exitCode]).toEqual(['pass', 0]);
+
+    const fmGetUrl = appPage(
+      'kept-after-fmget.html',
+      'nav { display: flex; gap: 12px }',
+      '<header><nav><a href="/pricing">Plans</a><a href="/docs">Docs</a></nav></header><main><form action="/checkout" method="post"><fieldset disabled><input name="email" type="email"></fieldset><button type="submit" formmethod="get">Pay now</button></form></main>',
+    );
+    const fmGetFail = await runKeptCheck({ before: beforeUrl, afterPaths: [], afterUrls: [fmGetUrl], render: true, engine });
+    expect([fmGetFail.status, fmGetFail.exitCode]).toEqual(['fail', 2]);
+
+    // Boundary-disabled decrement stepper with enabled increment sibling + dynamic JS passes live --render,
+    // while both-disabled and permanently-disabled controls still fail live --render.
+    const stepperBeforeUrl = appPage(
+      'kept-stepper-before.html',
+      '.qty { display: flex; gap: 8px }',
+      '<main><div class="qty"><button type="button" id="qty-dec" aria-label="Decrease Quantity" onclick="step(-1)">-</button><span id="qty">1</span><button type="button" id="qty-inc" aria-label="Increase Quantity" onclick="step(1)">+</button></div><button type="button" id="export-btn" onclick="go()">Export</button></main>',
+    );
+    const stepperBoundaryUrl = appPage(
+      'kept-stepper-boundary.html',
+      '.qty { display: flex; gap: 8px }',
+      `<main><div class="qty"><button type="button" id="qty-dec" aria-label="Decrease Quantity" disabled>-</button><span id="qty">1</span><button type="button" id="qty-inc" aria-label="Increase Quantity">+</button></div><button type="button" id="export-btn">Export</button></main><script>let q = 1; const dec = document.getElementById("qty-dec"); const inc = document.getElementById("qty-inc"); function sync() { dec.disabled = q <= 1; } inc.addEventListener("click", () => { q++; sync(); }); dec.addEventListener("click", () => { q--; sync(); }); document.getElementById("export-btn").addEventListener("click", () => {}); sync();</script>`,
+    );
+    const stepperPermDisabledUrl = appPage(
+      'kept-stepper-perm.html',
+      '.qty { display: flex; gap: 8px }',
+      '<main><div class="qty"><button type="button" id="qty-dec" aria-label="Decrease Quantity" disabled>-</button><span id="qty">1</span><button type="button" id="qty-inc" aria-label="Increase Quantity">+</button></div><button type="button" id="export-btn" disabled>Export</button></main>',
+    );
+    const stepperPass = await runKeptCheck({ before: stepperBeforeUrl, afterPaths: [], afterUrls: [stepperBoundaryUrl], render: true, engine });
+    expect([stepperPass.status, stepperPass.exitCode, stepperPass.broken]).toEqual(['pass', 0, 0]);
+    const stepperFail = await runKeptCheck({ before: stepperBeforeUrl, afterPaths: [], afterUrls: [stepperPermDisabledUrl], render: true, engine });
+    expect([stepperFail.status, stepperFail.exitCode]).toEqual(['fail', 2]);
+    expect(stepperFail.broken).toBeGreaterThanOrEqual(2);
+
+    // Unrelated script toggling export-btn must NOT exempt a disabled stepper button in live DOM mode
+    const stepperUnrelatedUrl = appPage(
+      'kept-stepper-unrelated.html',
+      '.qty { display: flex; gap: 8px }',
+      '<main><div class="qty"><button type="button" id="qty-dec" aria-label="Decrease Quantity" disabled>-</button><span id="qty">1</span><button type="button" id="qty-inc" aria-label="Increase Quantity">+</button></div><button type="button" id="export-btn">Export</button></main><script>const exp = document.getElementById("export-btn"); exp.disabled = false; document.getElementById("qty-inc").addEventListener("click", () => {});</script>',
+    );
+    const unrelatedLive = await runKeptCheck({ before: stepperBeforeUrl, afterPaths: [], afterUrls: [stepperUnrelatedUrl], render: true, engine });
+    expect([unrelatedLive.status, unrelatedLive.exitCode, unrelatedLive.broken]).toEqual(['fail', 2, 1]);
+  }, 90_000);
+});

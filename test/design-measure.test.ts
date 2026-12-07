@@ -1371,3 +1371,144 @@ describe('CLI end-to-end and MIT attribution', () => {
     expect(license).toContain('MIT License');
   });
 });
+
+describe('semantic inkRoles classification in digest.json and digest.md', () => {
+  const mkEl = (
+    tag: string,
+    text: string,
+    color: string,
+    extraStyle: Partial<RawElementRecord['style']> = {},
+    interactive = false,
+  ): RawElementRecord => ({
+    tag,
+    visible: true,
+    rect: { left: 40, top: 40, right: 640, bottom: 96, width: 600, height: 56 },
+    ownText: text,
+    textContent: text,
+    interactive,
+    style: baseStyle({ color, ...extraStyle }),
+  });
+
+  test('separates body_ink from muted_ink when muted copy outranks primary ink by character count', () => {
+    const primaryText = 'Regional Field Atlas '.repeat(4).trim();
+    const mutedText = 'Secondary archival caption note across index rows. '.repeat(5).trim();
+    const warmRaw: RawPageData = {
+      title: 'Editorial Atlas',
+      url: 'https://atlas.example.com',
+      viewport: 1440,
+      viewportHeight: 900,
+      scrollHeight: 1600,
+      themeColor: null,
+      colorScheme: 'light',
+      bodyBackground: 'rgb(245, 242, 236)',
+      htmlBackground: 'rgb(245, 242, 236)',
+      bodyColor: 'rgb(29, 28, 26)',
+      fontsLoaded: ['Newsreader'],
+      fontFaces: [],
+      keyframes: [],
+      vars: ['--bg: #f5f2ec', '--ink: #1d1c1a', '--ink-muted: #545049'],
+      blindSpotRects: [],
+      media: { img: 0, svg: 0, video: 0, canvas: 0, iframe: 0 },
+      elements: [
+        mkEl('h1', primaryText, 'rgb(29, 28, 26)', { fontSize: '36px' }),
+        mkEl('p', mutedText, 'rgb(84, 80, 73)', { fontSize: '14px' }),
+      ],
+    };
+
+    const digest = buildSiteDigest(warmRaw);
+    expect(digest.inkRoles).toEqual({ body_ink: '#1d1c1a', muted_ink: '#545049' });
+    // digest.ink[] preserves backward-compatible { value, weight } entries
+    expect(digest.ink[0]).toEqual({ value: '#545049', weight: mutedText.length });
+    expect(digest.ink[1]).toEqual({ value: '#1d1c1a', weight: primaryText.length });
+
+    const md = formatDigestMarkdown(digest);
+    expect(md).toMatch(/- #1d1c1a\s+x\d+\s+\[body_ink\]/);
+    expect(md).toMatch(/- #545049\s+x\d+\s+\[muted_ink\]/);
+    expect(md).toContain('semantic ink roles: body_ink=#1d1c1a, muted_ink=#545049');
+  });
+
+  test('resolves body_ink and muted_ink across cool slate, no-CSS-var fallback, dark mode, shadcn --muted surface, and single-ink pages', () => {
+    // Cool slate with chromatic accents and heavily-weighted muted secondary ink (no CSS vars)
+    const coolRaw: RawPageData = {
+      title: 'Telemetry Console',
+      url: 'https://console.example.com',
+      viewport: 1440,
+      viewportHeight: 900,
+      scrollHeight: 1200,
+      themeColor: null,
+      colorScheme: 'light',
+      bodyBackground: 'rgb(244, 246, 249)',
+      htmlBackground: 'rgb(244, 246, 249)',
+      bodyColor: 'rgb(31, 41, 51)',
+      fontsLoaded: ['Inter'],
+      fontFaces: [],
+      keyframes: [],
+      vars: [],
+      blindSpotRects: [],
+      media: { img: 0, svg: 0, video: 0, canvas: 0, iframe: 0 },
+      elements: [
+        mkEl('p', 'Muted diagnostics summary line across active channels. '.repeat(5).trim(), 'rgb(82, 96, 109)'),
+        mkEl('a', 'Active Channel Telemetry Feed Status Panel', 'rgb(27, 59, 111)', {}, true),
+        mkEl('h1', 'Control', 'rgb(31, 41, 51)', { fontSize: '28px' }),
+      ],
+    };
+    const coolDigest = buildSiteDigest(coolRaw);
+    expect(coolDigest.inkRoles).toEqual({ body_ink: '#1f2933', muted_ink: '#52606d' });
+
+    // Dark theme: higher-luminance ink is primary body_ink, dimmer gray is muted_ink
+    const darkDigest = sanitizeSiteDigest({
+      page: { background: '#0e1a24', textChars: 500 },
+      ink: [
+        { value: '#9ab0c2', weight: 400 },
+        { value: '#edf2f7', weight: 100 },
+      ],
+    });
+    expect(darkDigest.inkRoles).toEqual({ body_ink: '#edf2f7', muted_ink: '#9ab0c2' });
+
+    // shadcn surface token --muted (#f4f4f5 on #ffffff) must NOT override text muted_ink
+    const shadcnDigest = sanitizeSiteDigest({
+      page: { background: '#ffffff', textChars: 500 },
+      vars: [
+        '--foreground: #09090b',
+        '--muted: #f4f4f5',
+        '--muted-foreground: #71717a',
+      ],
+      ink: [
+        { value: '#09090b', weight: 300 },
+        { value: '#71717a', weight: 200 },
+      ],
+    });
+    expect(shadcnDigest.inkRoles).toEqual({ body_ink: '#09090b', muted_ink: '#71717a' });
+
+    // Single-ink page keeps muted_ink null
+    const singleInkDigest = sanitizeSiteDigest({
+      page: { background: '#ffffff', textChars: 200 },
+      ink: [{ value: '#111827', weight: 200 }],
+    });
+    expect(singleInkDigest.inkRoles).toEqual({ body_ink: '#111827', muted_ink: null });
+
+    // Inactive @media print var (--ink: #555555) never overrides observed screen bodyColor (#111111)
+    const printVarDigest = sanitizeSiteDigest({
+      page: { background: '#ffffff', textChars: 300 },
+      bodyColor: '#111111',
+      vars: ['--ink: #555555'],
+      ink: [{ value: '#111111', weight: 300 }],
+    });
+    expect(printVarDigest.inkRoles).toEqual({ body_ink: '#111111', muted_ink: null });
+
+    // Minority heading ink (#000000 x50) does not override dominant neutral body ink (#666666 x900) without bodyColor/vars
+    const minorityHeadingDigest = sanitizeSiteDigest({
+      page: { background: '#ffffff', textChars: 950 },
+      ink: [
+        { value: '#666666', weight: 900 },
+        { value: '#000000', weight: 50 },
+      ],
+    });
+    expect(minorityHeadingDigest.inkRoles?.body_ink).toBe('#666666');
+
+    // Browser collector script captures computed body color and filters inactive media rules
+    const script = buildDigestBrowserScript();
+    expect(script).toContain('bodyColor');
+    expect(script).toContain('matchMedia');
+  });
+});
