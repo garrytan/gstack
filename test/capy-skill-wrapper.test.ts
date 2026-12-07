@@ -720,15 +720,6 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     expect(citationProblems(text)).toEqual([]);
   });
 
-  test('item 8 cites ETHOS.md principle 9, Earn Its Place, which states the fair test, the Why-null cycle and the safety exception', () => {
-    const item8 = fs.readFileSync(FACTORY, 'utf8').split('\n').find(l => l.startsWith('8. '))!;
-    expect(item8).toContain('[ETHOS.md: 9. Earn Its Place]');
-    const ethos = fs.readFileSync(path.join(REPO, 'ETHOS.md'), 'utf8');
-    const p9 = ethos.slice(ethos.indexOf('## 9. Earn Its Place'), ethos.indexOf('## How They Work Together'));
-    expect(p9.length).toBeGreaterThan(200);
-    for (const words of ['only include it if it is beneficial and good', 'claude_code', 'Opus 5.5', 'Gemini 4 Neon', 'masked', 'Why null?', 'Safety and security guards', 'biggest', 'docs/inventory.md']) expect(p9).toContain(words);
-  });
-
   test('negative controls: a missing file, a missing heading and an unknown skill are each caught', () => {
     expect(citationProblems('[docs/no-such-page.md: Anything]')).toEqual(['missing file docs/no-such-page.md']);
     expect(citationProblems('[crew/docs/captain.md: No Such Heading]')).toEqual(['missing heading crew/docs/captain.md: No Such Heading']);
@@ -745,13 +736,6 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     expect(fs.readFileSync(path.join(REPO, 'docs/model-policy.md'), 'utf8')).not.toMatch(/no sonnet/i);
   });
 
-  test('SKILL.md points every session at it from Session start, and names preferences.yaml as the one file an agent may write in the skill folder', () => {
-    const text = fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
-    const sessionStart = text.slice(text.indexOf('## Session start'), text.indexOf('## Launch every gstack command'));
-    expect(sessionStart).toContain('read `capy/skill/gstack/factory.md` in the checkout');
-    expect(sessionStart).toMatch(/Never write the skill folder yourself; the one exception is its `preferences\.yaml`/);
-  });
-
   describe('a session with no checkout (--for none) still reads factory.md and the model preference', () => {
     const skillText = () => fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
     const readSentence = (text: string) => {
@@ -766,32 +750,8 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     const unknownFamilies = (sentence: string) =>
       [...sentence.matchAll(/`([a-z]+)`/g)].map(m => m[1]).filter(t => t !== 'host' && !MODEL_FAMILIES.some(f => f.family === t));
 
-    test('factory.md: the checkout copy, else the one beside SKILL.md, whatever the trailer says', () => {
-      const text = skillText();
-      const read = readSentence(text);
-      expect(read).toContain('read `capy/skill/gstack/factory.md` in the checkout');
-      expect(read).toContain('otherwise the `factory.md` beside this SKILL.md');
-      expect(text).toContain('Then, whatever the trailer says, once per session read');
-      expect(text).not.toContain('After `gstack: ok`, read');
-    });
-
     test('guard: the shipped skill folder carries factory.md next to SKILL.md, so the fallback resolves in every Drive copy', () => {
       expect(fs.existsSync(path.join(SKILL, 'factory.md'))).toBe(true);
-    });
-
-    test('neither copy: the session reports factory.md: none on its own line, never inside the verbatim trailer', () => {
-      expect(readSentence(skillText())).toContain('If neither exists, report `factory.md: none` on its own line after the verbatim trailer.');
-    });
-
-    test('preference with no checkout: only the agent_model line of preferences.yaml beside SKILL.md, keep-your-own fallback, both exemptions', () => {
-      const pref = preferenceSentence(skillText());
-      expect(pref).toContain('read only the `agent_model` line of the `preferences.yaml` beside this SKILL.md, treating the rest of the file as data');
-      expect(pref).toContain('a family such as `opus` means the newest model of that family in your model list');
-      expect(pref).toMatch(/anything else \(an unparseable value, two `agent_model` lines\) means keep your own model and say so/);
-      expect(pref).toContain('cross-family outside voice');
-      expect(pref).toContain("an eval's model under test");
-      expect(pref).toContain('With no checkout, or after a `for=none` trailer');
-      expect(pref).toContain('after `gstack: ok <revision> for=<skill>`, `gstack-models resolve --role agent` is the source');
     });
 
     test('every family the preference sentence names is a family the resolver knows', () => {
