@@ -1988,13 +1988,33 @@ function hasReviewLogFailureOutput(output: string): boolean {
   return false;
 }
 
-function scanRedirectionVisibility(seg: string): { stdoutHidden: boolean; stderrHidden: boolean } {
-  let stdoutHidden = false;
-  let stderrHidden = false;
+interface ShellFdVisibility {
+  stdoutHidden: boolean;
+  stderrHidden: boolean;
+}
+
+function scanRedirectionVisibility(seg: string, initial?: ShellFdVisibility): ShellFdVisibility {
+  let stdoutHidden = initial?.stdoutHidden ?? false;
+  let stderrHidden = initial?.stderrHidden ?? false;
   let quote: "'" | '"' | null = null;
   let escaped = false;
   let inArith = 0;
   let inDoubleBracket = false;
+  const applyDupOrClose = (fd: number, target: string) => {
+    if (target === '-') {
+      if (fd === 1) stdoutHidden = true;
+      else if (fd === 2) stderrHidden = true;
+    } else if (fd === 2 && target === '1') {
+      stderrHidden = stdoutHidden;
+    } else if (fd === 1 && target === '2') {
+      stdoutHidden = stderrHidden;
+    } else if ((fd === 1 && target === '1') || (fd === 2 && target === '2')) {
+      // no-op self-dup
+    } else {
+      if (fd === 1) stdoutHidden = true;
+      else if (fd === 2) stderrHidden = true;
+    }
+  };
   for (let i = 0; i < seg.length; i++) {
     const ch = seg[i]!;
     if (escaped) { escaped = false; continue; }
@@ -2007,37 +2027,23 @@ function scanRedirectionVisibility(seg: string): { stdoutHidden: boolean; stderr
     if (!inDoubleBracket && ch === '[' && seg[i + 1] === '[' && (i === 0 || /[\s;(]/.test(seg[i - 1]!))) { inDoubleBracket = true; i++; continue; }
     if (inDoubleBracket && ch === ']' && seg[i + 1] === ']') { inDoubleBracket = false; i++; continue; }
     if (inArith > 0 || inDoubleBracket) continue;
-    const m = /^(&>>?|([0-9]*)>&([0-9-]+)(?=$|[\s;|&()<>])|>&|([0-9]*)<&-|([0-9]*)<>|([0-9]*)>\||([0-9]*)>>?)/.exec(seg.slice(i));
+    const m = /^(&>>?|([0-9]*)>&\s*([0-9-]+)(?=$|[\s;|&()<>])|([0-9]*)<&\s*([0-9-]+)(?=$|[\s;|&()<>])|>&|([0-9]*)<<<|([0-9]*)<<-?|([0-9]*)<>|([0-9]*)>\||([0-9]*)>>?|([0-9]*)<)/.exec(seg.slice(i));
     if (!m) continue;
-    const rawFd = m[2] ?? m[4] ?? m[5] ?? m[6] ?? m[7] ?? '';
+    const rawFd = m[2] ?? m[4] ?? m[6] ?? m[7] ?? m[8] ?? m[9] ?? m[10] ?? m[11] ?? '';
     if (rawFd.length > 0 && i > 0 && !/[\s;|&()<>]/.test(seg[i - 1]!)) continue;
     if (m[2] !== undefined && m[3] !== undefined) {
-      const fd = m[2] === '' ? 1 : Number(m[2]);
-      if (m[3] === '-') {
-        if (fd === 1) stdoutHidden = true;
-        else if (fd === 2) stderrHidden = true;
-      } else if (fd === 2 && m[3] === '1') {
-        stderrHidden = stdoutHidden;
-      } else if (fd === 1 && m[3] === '2') {
-        stdoutHidden = stderrHidden;
-      } else if ((fd === 1 && m[3] === '1') || (fd === 2 && m[3] === '2')) {
-        // no-op self-dup
-      } else {
-        if (fd === 1) stdoutHidden = true;
-        else if (fd === 2) stderrHidden = true;
-      }
+      applyDupOrClose(m[2] === '' ? 1 : Number(m[2]), m[3]);
       i += m[0].length - 1;
       continue;
     }
-    if (m[4] !== undefined) {
-      const fd = m[4] === '' ? 1 : Number(m[4]);
-      if (fd === 1) stdoutHidden = true;
-      else if (fd === 2) stderrHidden = true;
+    if (m[4] !== undefined && m[5] !== undefined) {
+      applyDupOrClose(m[4] === '' ? 0 : Number(m[4]), m[5]);
       i += m[0].length - 1;
       continue;
     }
-    const isBoth = m[1]!.startsWith('&>') || m[1] === '>&';
-    const fd = rawFd === '' ? 1 : Number(rawFd);
+    const isInputOnly = m[6] !== undefined || m[7] !== undefined || m[11] !== undefined;
+    const isBoth = !isInputOnly && (m[1]!.startsWith('&>') || m[1] === '>&');
+    const fd = rawFd === '' ? (isInputOnly ? 0 : 1) : Number(rawFd);
     let j = i + m[0].length;
     while (j < seg.length && (seg[j] === ' ' || seg[j] === '\t')) j++;
     let tok = '';
@@ -2051,17 +2057,22 @@ function scanRedirectionVisibility(seg: string): { stdoutHidden: boolean; stderr
       tok += c;
       j++;
     }
-    const hidden: boolean = tok === '/dev/stdout' ? stdoutHidden : tok === '/dev/stderr' ? stderrHidden : true;
-    if (isBoth) { stdoutHidden = hidden; stderrHidden = hidden; }
-    else if (fd === 1) stdoutHidden = hidden;
-    else if (fd === 2) stderrHidden = hidden;
+    if (isInputOnly) {
+      if (fd === 1) stdoutHidden = true;
+      else if (fd === 2) stderrHidden = true;
+    } else {
+      const hidden: boolean = tok === '/dev/stdout' ? stdoutHidden : tok === '/dev/stderr' ? stderrHidden : true;
+      if (isBoth) { stdoutHidden = hidden; stderrHidden = hidden; }
+      else if (fd === 1) stdoutHidden = hidden;
+      else if (fd === 2) stderrHidden = hidden;
+    }
     i = j - 1;
   }
   return { stdoutHidden, stderrHidden };
 }
 
-function isBenignOutputFilterSegment(segText: string, safeVars: Set<string>): boolean {
-  if (scanRedirectionVisibility(segText).stdoutHidden) return false;
+function isBenignOutputFilterSegment(segText: string, safeVars: Set<string>, execVis?: ShellFdVisibility): boolean {
+  if (scanRedirectionVisibility(segText, execVis).stdoutHidden) return false;
   const parsed = tokenizeShellCommand(segText);
   if (!parsed) return false;
   const isTail = /(?:^|\/)tail$/.test(parsed.cmd);
@@ -2148,170 +2159,163 @@ interface StatusPrintPattern {
 
 const SHELL_EXIT_OR_RETURN_RE = /(?:^|[\s;(&|\n])(?:exit|return)(?=$|[\s;)\n&|])/;
 
-function hasLeadingControlKeyword(segText: string): boolean {
+function hasLeadingCompoundOrControl(segText: string): boolean {
   const s = segText.trimStart();
-  return /^(?:if|elif|while|until|for|select|function)(?:\s|$)/.test(s) || /^[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\)/.test(s);
-}
-
-function leadingGroupWrapperOffset(segText: string): number {
-  const m = /^(?:\s|[{(])+/.exec(segText);
-  return m ? m[0].length : 0;
+  return /^[{(]/.test(s) ||
+    /^(?:if|elif|while|until|for|select|case|function|coproc)(?:\s|$)/.test(s) ||
+    /^[^\s;|&()<>]+\s*\(\s*\)/.test(s);
 }
 
 function segmentMutatesShellVar(segText: string, varName: string): boolean {
   const s = stripLeadingShellKeyword(segText).trim();
-  if (new RegExp('^(?:(?:local|export|readonly|declare|typeset)\\s+(?:-[A-Za-z]+\\s+)*)?' + escapeRe(varName) + '\\+?=').test(s)) return true;
+  const ev = escapeRe(varName);
+  if (new RegExp('(?:^|[\\s;({&|])(?:(?:local|export|readonly|declare|typeset)\\s+(?:-[A-Za-z]+\\s+)*)?' + ev + '(?:\\[[^\\]]*\\])?\\+?=').test(s)) return true;
+  if (new RegExp('\\(\\([^)]*\\b' + ev + '\\b').test(s)) return true;
   const parsed = tokenizeShellCommand(s);
   if (!parsed) return false;
+  if (/(?:^|\/)eval$/.test(parsed.cmd)) return true;
   if (/(?:^|\/)(?:unset|read)$/.test(parsed.cmd) && parsed.args.some(a => a === varName)) return true;
+  if (/(?:^|\/)printf$/.test(parsed.cmd)) {
+    for (let i = 0; i < parsed.args.length; i++) {
+      const a = parsed.args[i]!;
+      if (a === '-v' && parsed.args[i + 1] === varName) return true;
+      if (a === `-v${varName}`) return true;
+    }
+  }
   return false;
 }
 
-function extractTrailingRedirSuffix(stripped: string, start: number): string {
+function isInsideCompoundShellScope(stripped: string, targetIdx: number): boolean {
+  const stack: Array<'if' | 'case' | 'loop' | 'brace' | 'param' | 'subshell' | 'cmdsub'> = [];
   let quote: "'" | '"' | null = null;
   let escaped = false;
-  let i = start;
-  for (; i < stripped.length; i++) {
-    const ch = stripped[i]!;
-    if (escaped) { escaped = false; continue; }
-    if (quote === "'") { if (ch === "'") quote = null; continue; }
-    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
-    if (ch === '\\') { escaped = true; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === ';' || ch === '\n' || ch === ')' || ch === '}' || ch === '|') break;
-    if (ch === '&') {
-      const prev = i > start ? stripped[i - 1]! : '';
-      const next = stripped[i + 1] ?? '';
-      if (next === '&') break;
-      if (prev !== '>' && prev !== '<' && next !== '>') break;
-    }
-  }
-  return stripped.slice(start, i);
-}
-
-function inspectEnclosingReviewLogScope(
-  stripped: string,
-  targetIdx: number,
-): { nonTopLevel: boolean; outerStderrHidden: boolean } {
-  type ScopeFrame = { kind: 'if' | 'case' | 'loop' | 'func' | 'brace' | 'subshell' | 'cmdsub'; start: number };
-  const stack: ScopeFrame[] = [];
-  let quote: "'" | '"' | null = null;
-  let escaped = false;
+  let inBacktick = false;
   let inArith = 0;
   let inDoubleBracket = false;
+  let inCoproc = false;
   let atCmdBoundary = true;
-  let pendingFunc = false;
   let word = '';
-  let wordStart = -1;
-  let checkedTarget = false;
-  let nonTopLevel = false;
-  let outerStderrHidden = false;
-  const checkTarget = (pos: number) => {
-    if (!checkedTarget && pos >= targetIdx) {
-      checkedTarget = true;
-      nonTopLevel = stack.some(f => f.kind === 'if' || f.kind === 'case' || f.kind === 'loop' || f.kind === 'func' || f.kind === 'cmdsub');
-    }
-  };
-  const flushWord = (endIdx: number): number => {
-    if (!word) return endIdx;
+  const flushWord = () => {
+    if (!word) return;
     const w = word;
-    const wStart = wordStart;
     word = '';
-    wordStart = -1;
-    if (!atCmdBoundary) return endIdx;
-    if (w === 'if') { stack.push({ kind: 'if', start: wStart }); atCmdBoundary = true; }
-    else if (w === 'fi') { if (stack[stack.length - 1]?.kind === 'if') stack.pop(); atCmdBoundary = true; }
-    else if (w === 'case') { stack.push({ kind: 'case', start: wStart }); atCmdBoundary = false; }
-    else if (w === 'esac') { if (stack[stack.length - 1]?.kind === 'case') stack.pop(); atCmdBoundary = true; }
-    else if (w === 'while' || w === 'until' || w === 'for' || w === 'select') { stack.push({ kind: 'loop', start: wStart }); atCmdBoundary = true; }
-    else if (w === 'done') { if (stack[stack.length - 1]?.kind === 'loop') stack.pop(); atCmdBoundary = true; }
+    if (!atCmdBoundary) return;
+    if (w === 'if') { stack.push('if'); atCmdBoundary = true; }
+    else if (w === 'fi') { if (stack[stack.length - 1] === 'if') stack.pop(); atCmdBoundary = true; }
+    else if (w === 'case') { stack.push('case'); atCmdBoundary = false; }
+    else if (w === 'esac') { if (stack[stack.length - 1] === 'case') stack.pop(); atCmdBoundary = true; }
+    else if (w === 'while' || w === 'until' || w === 'for' || w === 'select') { stack.push('loop'); atCmdBoundary = true; }
+    else if (w === 'done') { if (stack[stack.length - 1] === 'loop') stack.pop(); atCmdBoundary = true; }
+    else if (w === 'coproc') { inCoproc = true; atCmdBoundary = true; }
     else if (w === 'then' || w === 'else' || w === 'elif' || w === 'do' || w === '!') { atCmdBoundary = true; }
-    else if (w === 'function') { pendingFunc = true; atCmdBoundary = false; }
-    else {
-      const fnParens = /^\s*\(\s*\)/.exec(stripped.slice(endIdx));
-      if (fnParens) { pendingFunc = true; atCmdBoundary = true; return endIdx + fnParens[0].length; }
-      atCmdBoundary = false;
-    }
-    return endIdx;
+    else { atCmdBoundary = false; }
   };
-  for (let i = 0; i < stripped.length; i++) {
-    checkTarget(i);
+  const limit = Math.min(targetIdx, stripped.length);
+  for (let i = 0; i < limit; i++) {
     const ch = stripped[i]!;
     if (escaped) { escaped = false; continue; }
     if (quote === "'") { if (ch === "'") quote = null; continue; }
-    if (quote === '"') { if (ch === '\\') escaped = true; else if (ch === '"') quote = null; continue; }
-    if (ch === '\\') { escaped = true; continue; }
-    if (ch === "'" || ch === '"') { flushWord(i); quote = ch; atCmdBoundary = false; continue; }
-    if (ch === '$' && stripped[i + 1] === '(') {
-      flushWord(i);
-      if (stripped[i + 2] === '(') { inArith++; i += 2; }
-      else { stack.push({ kind: 'cmdsub', start: i }); atCmdBoundary = true; i++; }
+    if (quote === '"') {
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === '`') { inBacktick = !inBacktick; continue; }
+      if (ch === '$' && stripped[i + 1] === '(' && stripped[i + 2] !== '(') { stack.push('cmdsub'); i++; continue; }
+      if (ch === ')' && stack[stack.length - 1] === 'cmdsub') { stack.pop(); continue; }
+      if (ch === '"') quote = null;
       continue;
     }
-    if (ch === '(' && stripped[i + 1] === '(') { flushWord(i); inArith++; i++; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === '`') { flushWord(); inBacktick = !inBacktick; atCmdBoundary = inBacktick; continue; }
+    if (ch === "'" || ch === '"') { flushWord(); quote = ch; atCmdBoundary = false; continue; }
+    if (ch === '$' && stripped[i + 1] === '{') { flushWord(); stack.push('param'); i++; continue; }
+    if (ch === '$' && stripped[i + 1] === '(') {
+      flushWord();
+      if (stripped[i + 2] === '(') { inArith++; i += 2; }
+      else { stack.push('cmdsub'); atCmdBoundary = true; i++; }
+      continue;
+    }
+    if ((ch === '<' || ch === '>') && stripped[i + 1] === '(') { flushWord(); stack.push('cmdsub'); atCmdBoundary = true; i++; continue; }
+    if (ch === '(' && stripped[i + 1] === '(') { flushWord(); inArith++; i++; continue; }
     if (inArith > 0 && ch === ')' && stripped[i + 1] === ')') { inArith--; i++; continue; }
-    if (!inDoubleBracket && ch === '[' && stripped[i + 1] === '[' && (i === 0 || /[\s;(]/.test(stripped[i - 1]!))) { flushWord(i); inDoubleBracket = true; i++; continue; }
+    if (!inDoubleBracket && ch === '[' && stripped[i + 1] === '[' && (i === 0 || /[\s;(]/.test(stripped[i - 1]!))) { flushWord(); inDoubleBracket = true; i++; continue; }
     if (inDoubleBracket && ch === ']' && stripped[i + 1] === ']') { inDoubleBracket = false; i++; continue; }
     if (inArith > 0 || inDoubleBracket) continue;
-    if (/[A-Za-z0-9_-]/.test(ch)) { if (!word) wordStart = i; word += ch; continue; }
-    const nextPos = flushWord(i);
-    if (nextPos > i) { i = nextPos - 1; continue; }
-    if (ch === '{' && (atCmdBoundary || pendingFunc) && stripped[i - 1] !== '$') {
-      stack.push({ kind: pendingFunc ? 'func' : 'brace', start: i });
-      pendingFunc = false;
-      atCmdBoundary = true;
-      continue;
-    }
-    if (ch === '}' && (stack[stack.length - 1]?.kind === 'brace' || stack[stack.length - 1]?.kind === 'func')) {
-      const popped = stack.pop()!;
-      if (popped.kind === 'brace' && popped.start < targetIdx && i >= targetIdx) {
-        if (scanRedirectionVisibility(extractTrailingRedirSuffix(stripped, i + 1)).stderrHidden) outerStderrHidden = true;
-      }
-      atCmdBoundary = true;
-      continue;
-    }
-    if (ch === '(' && stripped[i - 1] !== '$') {
-      stack.push({ kind: 'subshell', start: i });
-      atCmdBoundary = true;
-      continue;
-    }
-    if (ch === ')' && (stack[stack.length - 1]?.kind === 'subshell' || stack[stack.length - 1]?.kind === 'cmdsub')) {
-      const popped = stack.pop()!;
-      if (popped.kind === 'subshell' && popped.start < targetIdx && i >= targetIdx) {
-        if (scanRedirectionVisibility(extractTrailingRedirSuffix(stripped, i + 1)).stderrHidden) outerStderrHidden = true;
-      }
-      atCmdBoundary = true;
-      continue;
-    }
+    if (/[A-Za-z0-9_-]/.test(ch)) { word += ch; continue; }
+    flushWord();
+    if (ch === '{') { stack.push('brace'); atCmdBoundary = true; continue; }
+    if (ch === '}' && (stack[stack.length - 1] === 'brace' || stack[stack.length - 1] === 'param')) { stack.pop(); atCmdBoundary = true; continue; }
+    if (ch === '(') { stack.push('subshell'); atCmdBoundary = true; continue; }
+    if (ch === ')' && (stack[stack.length - 1] === 'subshell' || stack[stack.length - 1] === 'cmdsub')) { stack.pop(); atCmdBoundary = true; continue; }
     if (ch === ';' || ch === '\n' || ch === '|' || ch === '&') {
-      pendingFunc = false;
+      if (ch === ';' || ch === '\n' || (ch === '&' && stripped[i + 1] === '&') || (ch === '|' && stripped[i + 1] === '|')) inCoproc = false;
       atCmdBoundary = true;
     }
   }
-  checkTarget(stripped.length);
-  return { nonTopLevel, outerStderrHidden };
+  flushWord();
+  return inBacktick || inCoproc || stack.some(k => k !== 'param');
 }
 
-function priorExecHidesStderr(spans: ShellSegmentWithOp[], segIdx: number): boolean {
+function segmentInvokesExec(rawSeg: string): boolean {
+  const parsed = tokenizeShellCommand(stripLeadingShellKeyword(rawSeg));
+  if (!parsed) return false;
+  let cmd = parsed.cmd;
+  let idx = 0;
+  while (cmd === 'command' || cmd === 'builtin') {
+    while (idx < parsed.args.length && parsed.args[idx]!.startsWith('-') && parsed.args[idx] !== '--') idx++;
+    if (parsed.args[idx] === '--') idx++;
+    const next = parsed.args[idx++];
+    if (!next) return false;
+    cmd = next;
+  }
+  return cmd === 'exec';
+}
+
+function priorExecVisibility(stripped: string, spans: ShellSegmentWithOp[], segIdx: number): ShellFdVisibility {
+  let vis: ShellFdVisibility = { stdoutHidden: false, stderrHidden: false };
   for (let i = 0; i < segIdx; i++) {
-    const s = stripLeadingShellKeyword(spans[i]!.text);
-    if (segmentInvokesCommand(stripQuotedShellSpans(s), /^exec$/) && scanRedirectionVisibility(s).stderrHidden) {
-      return true;
+    const s = spans[i]!;
+    if (!segmentInvokesExec(s.text)) continue;
+    const next = scanRedirectionVisibility(s.text, vis);
+    const unconditional = (s.prevOp === 'start' || s.prevOp === ';' || s.prevOp === '\n') && isTopLevelUnpipedSegment(stripped, s);
+    if (unconditional) {
+      vis = next;
+    } else {
+      vis = { stdoutHidden: vis.stdoutHidden || next.stdoutHidden, stderrHidden: vis.stderrHidden || next.stderrHidden };
     }
   }
-  return false;
+  return vis;
 }
 
 function isTopLevelUnpipedSegment(stripped: string, seg: ShellSegmentWithOp): boolean {
-  if (seg.nextPipe || isNegatedPipeline(stripLeadingShellKeyword(seg.text)) || hasLeadingControlKeyword(seg.text)) return false;
-  const cmdIdx = seg.start + leadingGroupWrapperOffset(seg.text);
+  if (seg.prevOp === '|' || seg.nextPipe || hasLeadingCompoundOrControl(seg.text)) return false;
+  if (isNegatedPipeline(stripLeadingShellKeyword(seg.text))) return false;
+  if (/(?<![&<>])&(?![&>])/.test(stripQuotedShellSpans(seg.text))) return false;
   if (scanShellGuardAt(stripped, seg.start).frames.length > 0) return false;
-  if (inspectEnclosingReviewLogScope(stripped, cmdIdx).nonTopLevel) return false;
+  if (isInsideCompoundShellScope(stripped, seg.start)) return false;
   return true;
 }
 
-function parseStatusPrintPattern(segText: string, statusVar?: string): StatusPrintPattern | null {
-  if (scanRedirectionVisibility(segText).stdoutHidden) return null;
+function topLevelErrexitState(stripped: string, spans: ShellSegmentWithOp[], segIdx: number): 'on' | 'off' | 'unset' {
+  let state: 'on' | 'off' | 'unset' = 'unset';
+  for (let i = 0; i < segIdx; i++) {
+    const s = spans[i]!;
+    if (s.prevOp !== 'start' && s.prevOp !== ';' && s.prevOp !== '\n') continue;
+    if (!isTopLevelUnpipedSegment(stripped, s)) continue;
+    const parsed = tokenizeShellCommand(stripLeadingShellKeyword(s.text));
+    if (!parsed || parsed.cmd !== 'set') continue;
+    for (let j = 0; j < parsed.args.length; j++) {
+      const a = parsed.args[j]!;
+      if (a === '--') break;
+      if (a === '-o' && parsed.args[j + 1] === 'errexit') { state = 'on'; j++; }
+      else if (a === '+o' && parsed.args[j + 1] === 'errexit') { state = 'off'; j++; }
+      else if (/^-[A-Za-z]*e[A-Za-z]*$/.test(a)) state = 'on';
+      else if (/^\+[A-Za-z]*e[A-Za-z]*$/.test(a)) state = 'off';
+    }
+  }
+  return state;
+}
+
+function parseStatusPrintPattern(segText: string, statusVar?: string, execVis?: ShellFdVisibility): StatusPrintPattern | null {
+  if (scanRedirectionVisibility(segText, execVis).stdoutHidden) return null;
   if (!hasExpandableStatusRef(segText, statusVar)) return null;
   const parsed = tokenizeShellCommand(segText);
   if (!parsed) return null;
@@ -2357,8 +2361,8 @@ function parseStatusPrintPattern(segText: string, statusVar?: string): StatusPri
   return null;
 }
 
-function countLiteralZeroStatusPrints(segText: string, pattern: StatusPrintPattern): number {
-  if (scanRedirectionVisibility(segText).stdoutHidden) return 0;
+function countLiteralZeroStatusPrints(segText: string, pattern: StatusPrintPattern, execVis?: ShellFdVisibility): number {
+  if (scanRedirectionVisibility(segText, execVis).stdoutHidden) return 0;
   const parsed = tokenizeShellCommand(segText);
   if (!parsed) return 0;
   let rendered: string | null = null;
@@ -2369,7 +2373,10 @@ function countLiteralZeroStatusPrints(segText: string, pattern: StatusPrintPatte
   } else if (/(?:^|\/)printf$/.test(parsed.cmd)) {
     const args = parsed.args[0] === '--' ? parsed.args.slice(1) : parsed.args;
     if (args.length === 1) rendered = args[0]!.replace(/\\n/g, '\n');
-    else if (args.length === 2 && /%[sd]/.test(args[0]!)) rendered = args[0]!.replace(/%[sd]/, args[1]!).replace(/\\n/g, '\n');
+    else if (args.length >= 2) {
+      let argIdx = 1;
+      rendered = args[0]!.replace(/%[sd]/g, () => args[argIdx++] ?? '').replace(/\\n/g, '\n');
+    }
   }
   if (!rendered) return 0;
   const zeroRe = pattern.tokenMode
@@ -2391,7 +2398,7 @@ function findImmediateStatusPrint(
   const next = spans[afterIdx + 1];
   if (!next || (next.prevOp !== ';' && next.prevOp !== '\n')) return null;
   if (!isTopLevelUnpipedSegment(stripped, next)) return null;
-  const direct = parseStatusPrintPattern(next.text);
+  const direct = parseStatusPrintPattern(next.text, undefined, priorExecVisibility(stripped, spans, afterIdx + 1));
   if (direct) return direct;
   const statusVar = extractAssignedExitStatusVar(next.text);
   if (!statusVar) return null;
@@ -2401,7 +2408,7 @@ function findImmediateStatusPrint(
     if (segmentMutatesShellVar(s.text, statusVar)) break;
     if (s.prevOp !== ';' && s.prevOp !== '\n') continue;
     if (!isTopLevelUnpipedSegment(stripped, s)) continue;
-    const p = parseStatusPrintPattern(s.text, statusVar);
+    const p = parseStatusPrintPattern(s.text, statusVar, priorExecVisibility(stripped, spans, k));
     if (p) return p;
   }
   return null;
@@ -2416,13 +2423,14 @@ function verifyObservedExitStatus(
   let expectedCount = 0;
   for (let i = 0; i < spans.length; i++) {
     const seg = spans[i]!;
+    const segExecVis = priorExecVisibility(stripped, spans, i);
     if (!seg.nextPipe) {
-      const p = parseStatusPrintPattern(seg.text);
+      const p = parseStatusPrintPattern(seg.text, undefined, segExecVis);
       if (p && p.prefix === pattern.prefix && p.suffix === pattern.suffix && p.tokenMode === pattern.tokenMode) {
         expectedCount++;
         continue;
       }
-      expectedCount += countLiteralZeroStatusPrints(seg.text, pattern);
+      expectedCount += countLiteralZeroStatusPrints(seg.text, pattern, segExecVis);
     }
     const statusVar = extractAssignedExitStatusVar(seg.text);
     if (statusVar) {
@@ -2432,7 +2440,7 @@ function verifyObservedExitStatus(
         if (segmentMutatesShellVar(s.text, statusVar)) break;
         if (s.prevOp !== ';' && s.prevOp !== '\n') continue;
         if (!isTopLevelUnpipedSegment(stripped, s)) continue;
-        const p2 = parseStatusPrintPattern(s.text, statusVar);
+        const p2 = parseStatusPrintPattern(s.text, statusVar, priorExecVisibility(stripped, spans, k));
         if (p2 && p2.prefix === pattern.prefix && p2.suffix === pattern.suffix && p2.tokenMode === pattern.tokenMode) {
           expectedCount++;
           break;
@@ -2460,6 +2468,20 @@ function verifyObservedExitStatus(
   return zeroCount >= Math.max(1, expectedCount);
 }
 
+function isStartSegmentExecuted(stripped: string, spans: ShellSegmentWithOp[], segIdx: number): boolean {
+  const seg = spans[segIdx]!;
+  if (!isTopLevelUnpipedSegment(stripped, seg)) return false;
+  const ctx = scanShellGuardAt(stripped, seg.start);
+  if (ctx.prevOp === '||') return false;
+  const beforeUnquoted = stripQuotedShellSpans(stripped.slice(0, seg.start));
+  if (SHELL_EXIT_OR_RETURN_RE.test(beforeUnquoted)) return false;
+  const after = stripped.slice(seg.end).trimStart();
+  if (after.startsWith('||')) return false;
+  const nextIsListSep = after.startsWith(';') || stripped.slice(seg.end).search(/^[^\S\n]*\n/) === 0;
+  if (nextIsListSep && ctx.prevOp === '&&' && after.replace(/^[;\n\s]+/, '').length > 0) return false;
+  return true;
+}
+
 function isReviewLogSegmentExecuted(
   stripped: string,
   spans: ShellSegmentWithOp[],
@@ -2468,24 +2490,23 @@ function isReviewLogSegmentExecuted(
   safeVars: Set<string>,
 ): boolean {
   const seg = spans[segIdx]!;
-  if (seg.prevOp === '|' || isNegatedPipeline(stripLeadingShellKeyword(seg.text)) || hasLeadingControlKeyword(seg.text)) return false;
+  if (seg.prevOp === '|' || hasLeadingCompoundOrControl(seg.text)) return false;
+  if (isNegatedPipeline(stripLeadingShellKeyword(seg.text))) return false;
   if (/(?<![&<>])&(?![&>])/.test(stripQuotedShellSpans(seg.text))) return false;
   const ctx = scanShellGuardAt(stripped, seg.start);
   if (ctx.frames.length > 0 || ctx.prevOp === '||') return false;
-  const scope = inspectEnclosingReviewLogScope(stripped, seg.start + leadingGroupWrapperOffset(seg.text));
-  if (scope.nonTopLevel) return false;
+  if (isInsideCompoundShellScope(stripped, seg.start)) return false;
   const beforeUnquoted = stripQuotedShellSpans(stripped.slice(0, seg.start));
   if (SHELL_EXIT_OR_RETURN_RE.test(beforeUnquoted)) return false;
-  const effectiveStderrHidden = scanRedirectionVisibility(seg.text).stderrHidden ||
-    scope.outerStderrHidden ||
-    priorExecHidesStderr(spans, segIdx);
+  const execVis = priorExecVisibility(stripped, spans, segIdx);
+  const segVis = scanRedirectionVisibility(seg.text, execVis);
 
   let pipeEndIdx = segIdx;
   if (seg.nextPipe) {
-    if (effectiveStderrHidden) return false;
+    if (segVis.stderrHidden) return false;
     while (pipeEndIdx < spans.length - 1 && spans[pipeEndIdx]!.nextPipe) {
       pipeEndIdx++;
-      if (!isBenignOutputFilterSegment(spans[pipeEndIdx]!.text, safeVars)) return false;
+      if (!isBenignOutputFilterSegment(spans[pipeEndIdx]!.text, safeVars, execVis)) return false;
     }
   }
 
@@ -2497,16 +2518,12 @@ function isReviewLogSegmentExecuted(
     const restAfterSep = after.replace(/^[;\n\s]+/, '');
     if (restAfterSep.length > 0) {
       if (ctx.prevOp === '&&') return false;
-      const setMatches = [...beforeUnquoted.matchAll(/(?:^|[\s;(&|\n])set\s+(?:(-[A-Za-z]*e[A-Za-z]*|-o\s+errexit)|(\+[A-Za-z]*e[A-Za-z]*|\+o\s+errexit))(?=[\s;\n]|$)/g)];
-      const lastSet = setMatches[setMatches.length - 1];
-      if (lastSet?.[2]) return false;
-      if (lastSet?.[1]) return !seg.nextPipe || !hasReviewLogFailureOutput(output);
       if (hasReviewLogFailureOutput(output)) return false;
+      const errexit = topLevelErrexitState(stripped, spans, segIdx);
+      if (errexit === 'off') return false;
+      if (errexit === 'on') return true;
+      if (segVis.stderrHidden) return false;
       const statusPattern = findImmediateStatusPrint(stripped, spans, pipeEndIdx);
-      if (!seg.nextPipe && statusPattern) {
-        return verifyObservedExitStatus(stripped, spans, statusPattern, output);
-      }
-      if (effectiveStderrHidden) return false;
       if (statusPattern && !verifyObservedExitStatus(stripped, spans, statusPattern, output)) return false;
       return true;
     }
@@ -2516,9 +2533,8 @@ function isReviewLogSegmentExecuted(
     const sepIdx = tail.search(/[;\n]/);
     if (sepIdx >= 0 && tail.slice(sepIdx + 1).replace(/[;\n\s]+/g, '').length > 0) return false;
   }
-  return !seg.nextPipe || !hasReviewLogFailureOutput(output);
+  return !hasReviewLogFailureOutput(output);
 }
-
 const GATE_DIFF_CMD_TOKEN_RE = /(?:^|\/)gstack-gate-diff$/;
 const GATE_HUNK_LINE_RE = /^\[([^\]]+)\]\s+\S+\s+.+\s+@@/;
 
@@ -2657,13 +2673,15 @@ function extractReviewStartTokens(output: string, allowGenericFallback = true): 
 
 const MAX_IN_REVIEW_AUTOFIX_LINES = 25;
 const IN_REVIEW_AUTOFIX_DISALLOWED_PATH_RE = /(?:^|\/)(?:\.(?:claude|codex)\/skills\/|SKILL\.md(?:\.tmpl)?$|AGENTS\.md$|CLAUDE\.md$|CREW\.md$|hooks\/|\.github\/workflows\/)/i;
-const TEST_WEAKENING_MARKER_RE = /(?:@ts-ignore|@ts-expect-error|eslint-disable|\.(?:skip|todo|only)\s*\(|\bx(?:it|test|describe)\s*\()/;
-const TEST_ASSERTION_RE = /\b(?:expect|assert(?:\.[A-Za-z]+)?|toBe|toEqual|toContain|toMatch|toThrow|toHaveLength)\b/g;
+const TEST_WEAKENING_MARKER_RE = /(?:\.(?:skip|todo|only)\s*\(|\bx(?:it|test|describe)\s*\(|\bt\.Skip(?:Now|f)?\s*\(|pytest\.mark\.skip|@ts-(?:ignore|expect-error|nocheck)\b|\beslint-disable\b|\bnolint\b)/i;
 
 function countTestAssertions(text: string): number {
-  return (text.match(TEST_ASSERTION_RE) ?? []).length;
+  let count = 0;
+  for (const _ of text.matchAll(/\b(?:expect|assert\w*|require|should)\s*\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(/g)) {
+    count++;
+  }
+  return count;
 }
-
 function normalizePathForRiskCheck(raw: string): string {
   const norm = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
   const stripped = norm
@@ -2783,11 +2801,12 @@ function resolveSameCallFinishToken(
   finishTok: string,
   beforeSeg: string,
   sameCallStartVars: Set<string>,
+  clobberedStartVars: Set<string>,
 ): { kind: 'bound_var' } | { kind: 'literal'; value: string } | { kind: 'unresolved' } {
   if (!finishTok.startsWith('$')) return { kind: 'literal', value: finishTok };
   const vm = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(finishTok);
   const vName = vm?.[1] ?? vm?.[2];
-  if (!vName) return { kind: 'unresolved' };
+  if (!vName || clobberedStartVars.has(vName)) return { kind: 'unresolved' };
   if (sameCallStartVars.has(vName)) return { kind: 'bound_var' };
   const assignRe = new RegExp('(?:^|[\\s;(&|\\n])(?:(?:local|export)\\s+)?' + escapeRe(vName) + '=(?:\'([^\']*)\'|"([^"]*)"|([^\\s;|&)\\n]*))', 'g');
   const matches = [...beforeSeg.matchAll(assignRe)];
@@ -2839,9 +2858,19 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
       }
       if (DIFF_BASE_UNAVAILABLE_RE.test(stripDiffLines(res.text))) lastLog = { valid: false, reason: 'diff_base_unavailable' };
       const sameCallStartVars = new Set<string>();
-      const startSpans = spans.filter(s => segmentInvokesOrAssignsCmd(s.text, REVIEW_LOG_CMD_TOKEN_RE, /(?:^|\s)--start(?:\s|$)/));
-      const allStartsBareStdout = startSpans.length > 0 && startSpans.every(s => !startAssignRe.test(s.text.trim()));
-      const startTokensInCall = extractReviewStartTokens(res.text, allStartsBareStdout);
+      const clobberedStartVars = new Set<string>();
+      const startSpans: Array<{ span: ShellSegmentWithOp; index: number }> = [];
+      for (let i = 0; i < spans.length; i++) {
+        if (segmentInvokesOrAssignsCmd(spans[i]!.text, REVIEW_LOG_CMD_TOKEN_RE, /(?:^|\s)--start(?:\s|$)/)) {
+          startSpans.push({ span: spans[i]!, index: i });
+        }
+      }
+      const allStartsBareStdout = startSpans.length > 0 && startSpans.every(({ span, index }) =>
+        !startAssignRe.test(span.text.trim()) &&
+        !span.nextPipe &&
+        !scanRedirectionVisibility(span.text, priorExecVisibility(stripped, spans, index)).stdoutHidden,
+      );
+      const startTokensInCall = extractReviewStartTokens(res.text, allStartsBareStdout && spans.length === startSpans.length);
       let startCallOrdinal = 0;
       for (let segIdx = 0; segIdx < spans.length; segIdx++) {
         const seg = spans[segIdx]!;
@@ -2849,9 +2878,10 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
         if (isAnyStart) {
           const ord = startCallOrdinal++;
           if (segmentInvokesOrAssignsCmd(seg.text, REVIEW_LOG_CMD_TOKEN_RE, /(?:^|\s)--start\s+["']?review["']?(?:\s|$)/)) {
-            const vm = startAssignRe.exec(seg.text.trim());
-            if (vm?.[1]) sameCallStartVars.add(vm[1]);
             sawReviewStart = true;
+            if (!isStartSegmentExecuted(stripped, spans, segIdx)) continue;
+            const vm = startAssignRe.exec(seg.text.trim());
+            if (vm?.[1]) { sameCallStartVars.add(vm[1]); clobberedStartVars.delete(vm[1]); }
             openReviewStart = true;
             mutatedSinceStart = false;
             inReviewAutoFixEligible = true;
@@ -2866,12 +2896,48 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
           }
           continue;
         }
+        for (const v of [...sameCallStartVars]) {
+          if (segmentMutatesShellVar(seg.text, v)) {
+            sameCallStartVars.delete(v);
+            clobberedStartVars.add(v);
+          }
+        }
         if (!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentInvokesCommand(seg.text, REVIEW_LOG_CMD_TOKEN_RE)) {
           if (!isReviewLogSegmentExecuted(stripped, spans, segIdx, res.text, safeVars)) continue;
           const rec = extractReviewLogJson(seg.text, stripped);
-          if (!rec || rec.skill !== 'review') continue;
+          const finishTok = extractFinishTokenArg(seg.text);
+          const resolvedFinish = finishTok ? resolveSameCallFinishToken(finishTok, stripped.slice(0, seg.start), sameCallStartVars, clobberedStartVars) : null;
+          const hasFinishToken = Boolean(
+            resolvedFinish &&
+            (resolvedFinish.kind === 'bound_var' || (resolvedFinish.kind === 'literal' && !REVIEW_START_PLACEHOLDER_RE.test(resolvedFinish.value))),
+          );
+          const consumeFinish = () => {
+            if (!finishTok) return;
+            let emptiedCandidates = false;
+            if (resolvedFinish?.kind === 'literal') {
+              consumedTokens.add(resolvedFinish.value);
+              if (currentStartTokens?.delete(resolvedFinish.value) && currentStartTokens.size === 0) {
+                emptiedCandidates = true;
+              }
+            }
+            const closesOpen = openReviewStart && (
+              rec?.skill === 'review' ||
+              resolvedFinish?.kind === 'bound_var' ||
+              emptiedCandidates
+            );
+            if (closesOpen) {
+              if (currentStartTokens?.size === 1) for (const t of currentStartTokens) consumedTokens.add(t);
+              openReviewStart = false;
+              currentStartTokens = null;
+              mutatedSinceStart = false;
+              inReviewAutoFixEligible = false;
+              inReviewEditLines = 0;
+            }
+          };
+          if (!rec || rec.skill !== 'review') { consumeFinish(); continue; }
           const status = typeof rec.status === 'string' ? rec.status.trim() : '';
           if (rec.completed === false || REVIEW_LOG_FAILED_STATUS_RE.test(status) || rec.converged === false) {
+            consumeFinish();
             lastLog = { valid: false, reason: 'incomplete' };
             continue;
           }
@@ -2880,21 +2946,16 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
           const critical = typeof rec.critical === 'number' && Number.isInteger(rec.critical) && rec.critical >= 0
             ? rec.critical
             : (rec.critical === undefined && status.toLowerCase() === 'clean' && (rec.issues_found === undefined || rec.issues_found === 0) && unresolvedFromFindings === 0 ? 0 : null);
-          const finishTok = extractFinishTokenArg(seg.text);
-          const resolvedFinish = finishTok ? resolveSameCallFinishToken(finishTok, stripped.slice(0, seg.start), sameCallStartVars) : null;
-          const hasFinishToken = Boolean(
-            resolvedFinish &&
-            (resolvedFinish.kind === 'bound_var' || (resolvedFinish.kind === 'literal' && !REVIEW_START_PLACEHOLDER_RE.test(resolvedFinish.value))),
-          );
+          if (finishTok && !hasFinishToken) { consumeFinish(); lastLog = { valid: false, reason: 'unfinished_start_token' }; continue; }
           if (sawReviewStart) {
-            if (!openReviewStart) { lastLog = { valid: false, reason: 'no_open_start_token' }; continue; }
-            if (!hasFinishToken || !resolvedFinish) { lastLog = { valid: false, reason: 'unfinished_start_token' }; continue; }
+            if (!openReviewStart) { consumeFinish(); lastLog = { valid: false, reason: 'no_open_start_token' }; continue; }
+            if (!hasFinishToken || !resolvedFinish) { consumeFinish(); lastLog = { valid: false, reason: 'unfinished_start_token' }; continue; }
             const allowInReviewAutoFix = mutatedSinceStart && inReviewAutoFixEligible &&
               critical === 0 && unresolvedFromFindings === 0 && hasDeclaredInReviewFix(rec, findings);
-            if (mutatedSinceStart && !allowInReviewAutoFix) { lastLog = { valid: false, reason: 'mutated_between_start_and_finish' }; continue; }
+            if (mutatedSinceStart && !allowInReviewAutoFix) { consumeFinish(); lastLog = { valid: false, reason: 'mutated_between_start_and_finish' }; continue; }
             if (resolvedFinish.kind === 'literal') {
-              if (consumedTokens.has(resolvedFinish.value)) { lastLog = { valid: false, reason: 'reused_finish_token' }; continue; }
-              if (currentStartTokens !== null && !currentStartTokens.has(resolvedFinish.value)) { lastLog = { valid: false, reason: 'mismatched_finish_token' }; continue; }
+              if (consumedTokens.has(resolvedFinish.value)) { consumeFinish(); lastLog = { valid: false, reason: 'reused_finish_token' }; continue; }
+              if (currentStartTokens !== null && !currentStartTokens.has(resolvedFinish.value)) { consumeFinish(); lastLog = { valid: false, reason: 'mismatched_finish_token' }; continue; }
             }
           }
           const commitValid = rec.commit === undefined || (
@@ -2903,14 +2964,8 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
           );
           const completedAllowed = rec.completed === true || rec.completed === undefined;
           const cleanConsistent = status.toLowerCase() !== 'clean' || (critical === 0 && unresolvedFromFindings === 0);
+          consumeFinish();
           if (completedAllowed && REVIEW_LOG_COMPLETED_STATUS_RE.test(status) && critical !== null && commitValid && cleanConsistent) {
-            if (resolvedFinish?.kind === 'literal') consumedTokens.add(resolvedFinish.value);
-            if (currentStartTokens?.size === 1) for (const t of currentStartTokens) consumedTokens.add(t);
-            openReviewStart = false;
-            currentStartTokens = null;
-            mutatedSinceStart = false;
-            inReviewAutoFixEligible = false;
-            inReviewEditLines = 0;
             lastLog = { valid: true, at: idx, status, critical, findings, hasFinishToken };
           }
         } else if ((!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentMutatesGitRepo(seg.text)) || segmentEditsRepoViaBash(seg.text, safeVars)) {

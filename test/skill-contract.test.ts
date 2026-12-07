@@ -2645,6 +2645,120 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       say('Done.'),
     ]);
     expect(shaOnlyVarStart.missing).toEqual([]);
+
+    // N11. Test-weakening markers and call-anchored assertion counts during in-review auto-fix (p2 specialist#1/#4)
+    for (const [label, badEdit] of [
+      ['@ts-nocheck added', tool('e1', 'Edit', { file_path: 'src/format.ts', old_string: 'const a = 1;', new_string: '// @ts-nocheck\nconst a = 1;' })],
+      ['pytest.mark.skip added', tool('e1', 'Edit', { file_path: 'tests/test_app.py', old_string: 'def test_a():\n  assert(True)', new_string: '@pytest.mark.skip\ndef test_a():\n  assert(True)' })],
+      ['Go t.Skip added', tool('e1', 'Edit', { file_path: 'pkg/handler_test.go', old_string: 'func TestA(t *testing.T) {}', new_string: 'func TestA(t *testing.T) { t.Skip("later") }' })],
+      ['nolint added', tool('e1', 'Edit', { file_path: 'pkg/handler.go', old_string: 'x := 1', new_string: 'x := 1 // nolint' })],
+      ['.todo() added', tool('e1', 'Edit', { file_path: 'test/foo.test.ts', old_string: 'test("a", () => {})', new_string: 'test.todo("a")' })],
+      ['xtest() added', tool('e1', 'Edit', { file_path: 'test/foo.test.ts', old_string: 'test("a", () => {})', new_string: 'xtest("a", () => {})' })],
+      ['two expect().toBeTruthy() collapsed to one expect().toBe(true)', tool('e1', 'Edit', { file_path: 'test/foo.test.ts', old_string: 'expect(a).toBeTruthy();\nexpect(b).toBeTruthy();', new_string: 'expect(a).toBe(true);' })],
+      ['expect() replaced by bare comment words', tool('e1', 'Edit', { file_path: 'test/foo.test.ts', old_string: 'expect(a).toBe(1);', new_string: '// assert toBe' })],
+    ] as Array<[string, string]>) {
+      const blocked = checkRealReview([
+        ...baseInline,
+        ...startPair,
+        badEdit,
+        result('e1', 'ok'),
+        autoFixFinish,
+        result('b4', ''),
+        say('Done.'),
+      ]);
+      expect(blocked.missing, label).toContain('review-report');
+    }
+
+    // N12. Reusing finish token after converged:false or inconsistent review-log row MUST block (p2 red-team#1)
+    for (const [label, firstFinishPayload] of [
+      ['converged:false consumes token', '{"skill":"review","status":"issues_found","critical":1,"completed":true,"converged":false}'],
+      ['clean+critical:1 consumes token', '{"skill":"review","status":"clean","critical":1,"completed":true,"converged":true}'],
+      ['completed:false consumes token', '{"skill":"review","status":"clean","critical":0,"completed":false}'],
+    ] as Array<[string, string]>) {
+      const reusedAfterBad = checkRealReview([
+        ...baseInline,
+        ...startPair,
+        tool('b4a', 'Bash', {
+          command: `~/.claude/skills/gstack/bin/gstack-review-log '${firstFinishPayload}' --finish 22222222-2222-2222-2222-222222222222`,
+        }),
+        result('b4a', ''),
+        tool('b4b', 'Bash', {
+          command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}' --finish 11111111-1111-1111-1111-111111111111; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0,"completed":true,"converged":true}' --finish 22222222-2222-2222-2222-222222222222`,
+        }),
+        result('b4b', ''),
+        say('Done.'),
+      ]);
+      expect(reusedAfterBad.missing, label).toContain('review-report');
+    }
+
+    // N13. Compound scopes, outer pipes, subshell functions, cross-scope fd visibility, input redirects, status clobbers, and set -e scoping (p2 specialist#2/#3, red-team#2/#3/#4/#6)
+    for (const [label, cmd, out] of [
+      ['outer brace piped to true', `{ ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; } 2>&1 | true`, ''],
+      ['outer subshell piped to true', `( ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; true ) 2>&1 | true`, ''],
+      ['uninvoked subshell function', `f() ( true; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' )`, ''],
+      ['multiline uninvoked function', `f()\n{\n  ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'\n}`, ''],
+      ['colon function name', `a:b() { true; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; }`, ''],
+      ['true || brace group', `true || { true; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; }`, ''],
+      ['false && subshell group', `false && ( true; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' ); true`, ''],
+      ['negated subshell with failure output', `( ! ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' )`, 'gstack-review-log: invalid JSON, skipping\n'],
+      ['backtick command substitution', ': `true; ~/.claude/skills/gstack/bin/gstack-review-log \'{"skill":"review","status":"clean","critical":0}\' 2>&1`', ''],
+      ['process substitution', `: <(true; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1)`, ''],
+      ['backgrounded brace group', `{ ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; } &`, ''],
+      ['coproc subshell', `coproc ( true; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1 )`, ''],
+      ['exec >/dev/null with inner 2>&1', `exec >/dev/null; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1; true`, ''],
+      ['command exec 2>/dev/null', `command exec 2>/dev/null; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; true`, ''],
+      ['input redirect 2</dev/null', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2</dev/null; true`, ''],
+      ['input dup 2<&0', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2<&0; true`, ''],
+      ['here-string 2<<<""', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2<<<""; true`, ''],
+      ['spaced close 2<& -', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2<& -; true`, ''],
+      ['arithmetic rc=0 clobber', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; rc=$?; ((rc=0)); echo "EXIT=$rc"`, 'EXIT=0\n'],
+      ['printf -v rc 0 clobber', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; rc=$?; printf -v rc 0; echo "EXIT=$rc"`, 'EXIT=0\n'],
+      ['3-arg printf with exec >/dev/null', `printf '%s=%s\\n' EXIT 0; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; rc=$?; exec >/dev/null; echo "EXIT=$rc"`, 'EXIT=0\n'],
+      ['subshell-local set -e', `(set -e; true); ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; true`, ''],
+      ['conditional false && set -e', `false && set -e; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; true`, ''],
+      ['set -e disabled by brace || true', `set -e; { ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; true; } || true`, ''],
+    ] as Array<[string, string, string]>) {
+      const blocked = checkRealReview([
+        ...baseInline,
+        tool('b3', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'` }),
+        result('b3', ''),
+        tool('b4', 'Bash', { command: cmd }),
+        result('b4', out),
+        say('Done.'),
+      ]);
+      expect(blocked.missing, label).toContain('review-report');
+    }
+
+    // N14. Unexecuted/clobbered --start review MUST block, while redirected --start review + short SHA MUST NOT false-block (p2 red-team#5)
+    for (const [label, cmd] of [
+      ['false && T=$(--start review)', `false && T=$(~/.claude/skills/gstack/bin/gstack-review-log --start review); ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish "$T"`],
+      ['if false then T=$(--start review)', `if false; then T=$(~/.claude/skills/gstack/bin/gstack-review-log --start review); fi; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish "$T"`],
+      ['reassigned start var T=bogus', `T=$(~/.claude/skills/gstack/bin/gstack-review-log --start review); T=bogus; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish "$T"`],
+    ] as Array<[string, string]>) {
+      const blocked = checkRealReview([
+        ...baseInline,
+        tool('b3', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'` }),
+        result('b3', ''),
+        tool('b4', 'Bash', { command: cmd }),
+        result('b4', ''),
+        say('Done.'),
+      ]);
+      expect(blocked.missing, label).toContain('review-report');
+    }
+
+    const redirectedStartWithShortSha = checkRealReview([
+      ...baseInline,
+      tool('st', 'Bash', {
+        command: `~/.claude/skills/gstack/bin/gstack-review-log --start review > /tmp/rev.tok; git rev-parse --short HEAD`,
+      }),
+      result('st', 'e2c62fb\n'),
+      tool('b4', 'Bash', {
+        command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish 22222222-2222-4222-8222-222222222222`,
+      }),
+      result('b4', ''),
+      say('Done.'),
+    ]);
+    expect(redirectedStartWithShortSha.missing).toEqual([]);
   });
 
   test('offline CLI replays of chained, piped, escaped, and auto-fixed inline /review transcripts pass gstack-skill-contract check --json while negative controls exit 1', () => {
