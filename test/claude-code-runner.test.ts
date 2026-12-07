@@ -566,6 +566,50 @@ describe('Claude Code verbose event arrays', () => {
       session_id: 's-auth-field',
     }, [padding]), '', 1);
     expect([authFieldOnly.status, authFieldOnly.error?.code, authFieldOnly.session_id]).toEqual(['unavailable', 'authentication', 's-auth-field']);
+
+    const sdkErrorsBudget = parseClaudeCodeResult(verboseEvents({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: ['API Error: 402 Payment Required {"error":{"message":"API key allowance exhausted"}}'],
+      session_id: 's-sdk-402',
+    }, [padding]), '', 0);
+    expect([sdkErrorsBudget.status, sdkErrorsBudget.error?.code, sdkErrorsBudget.session_id]).toEqual(['unavailable', 'budget', 's-sdk-402']);
+    expect(sdkErrorsBudget.stderr).toContain('402 Payment Required');
+
+    const sdkErrorsQuota = parseClaudeCodeResult(verboseEvents({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: ['Claude AI usage limit reached|1763600000'],
+      session_id: 's-sdk-quota',
+    }, [padding]), '', 1);
+    expect([sdkErrorsQuota.status, sdkErrorsQuota.error?.code, sdkErrorsQuota.session_id]).toEqual(['unavailable', 'budget', 's-sdk-quota']);
+
+    const sdkErrorsGeneric = parseClaudeCodeResult(verboseEvents({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: ['Upstream rate queue exhausted'],
+      session_id: 's-sdk-generic',
+    }, [padding]), '', 0);
+    expect([sdkErrorsGeneric.status, sdkErrorsGeneric.error?.code, sdkErrorsGeneric.session_id]).toEqual(['error', 'provider-error', 's-sdk-generic']);
+    expect(sdkErrorsGeneric.error?.message).toContain('Upstream rate queue exhausted');
+  });
+
+  test('does not scan rejected JSON array stdout on non-zero exit for budget or auth phrases', () => {
+    const truncatedTranscript = JSON.stringify([
+      { type: 'system', subtype: 'init', session_id: 's-trunc' },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'API Error: 402 Payment Required and unauthorized access' }] } },
+    ]);
+    const parsed = parseClaudeCodeResult(truncatedTranscript, '', 1);
+    expect(parsed.status).toBe('error');
+    expect(parsed.error?.code).toBe('exit');
+    expect(parsed.exit_code).toBe(1);
+    expect(parsed.error?.message).not.toContain('402 Payment Required');
+
+    const withStderrAuth = parseClaudeCodeResult(truncatedTranscript, 'Not logged in. Please run claude /login.', 1);
+    expect([withStderrAuth.status, withStderrAuth.error?.code]).toEqual(['unavailable', 'authentication']);
   });
 
   test('ignores auth or budget words in earlier verbose events when classifying a final result failure', () => {

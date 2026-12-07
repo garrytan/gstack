@@ -133,14 +133,18 @@ export function parseClaudeCodeResult(stdout: string, stderr: string, exitCode: 
   const extracted = raw === undefined ? undefined : extractResultObject(raw);
   const obj = extracted?.obj;
   const response = typeof obj?.result === 'string' ? obj.result : typeof obj?.response === 'string' ? obj.response : '';
+  const errorMessages = Array.isArray(obj?.errors)
+    ? obj.errors.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).join('\n')
+    : '';
+  const errorDetail = [response.trim() ? response : '', errorMessages].filter(Boolean).join('\n');
   const errorSubtype = typeof obj?.subtype === 'string' && obj.subtype.startsWith('error');
   const actualFailure = exitCode !== 0 || !obj || Boolean(obj.is_error) || errorSubtype || !response.trim();
-  const skipRawArrayStdout = !obj && Array.isArray(raw) && exitCode === 0;
+  const skipRawArrayStdout = !obj && Array.isArray(raw);
+  const diagnosticOutput = obj ? [response, errorMessages].filter(Boolean).join('\n') : skipRawArrayStdout ? '' : stdout.slice(0, 4096);
   const failureText = actualFailure
-    ? `${diagnostic}\n${response}\n${obj ? JSON.stringify(obj).slice(0, 4096) : skipRawArrayStdout ? '' : stdout.slice(0, 4096)}`
+    ? `${diagnostic}\n${diagnosticOutput}\n${obj ? JSON.stringify(obj).slice(0, 4096) : ''}`
     : '';
-  const budgetSource = obj ? response : skipRawArrayStdout ? '' : stdout.slice(0, 4096);
-  const budget = actualFailure ? `${diagnostic}\n${budgetSource}`.split(/\r?\n/).map(line => line.trim()).find(line => BUDGET_FAILURE.test(line) || QUOTA_FAILURE.test(line)) : undefined;
+  const budget = actualFailure ? `${diagnostic}\n${diagnosticOutput}`.split(/\r?\n/).map(line => line.trim()).find(line => BUDGET_FAILURE.test(line) || QUOTA_FAILURE.test(line)) : undefined;
   let result: ClaudeCodeResult;
   if (budget) {
     const cause = BUDGET_FAILURE.test(budget) ? 'its budget is used up (HTTP 402, payment required)' : 'its usage limit or quota is used up';
@@ -148,13 +152,13 @@ export function parseClaudeCodeResult(stdout: string, stderr: string, exitCode: 
   } else if (actualFailure && /\b(?:authentication(?:[_ ](?:failed|error))?|unauthorized|not authenticated|invalid (?:x-)?api[- ]key|login required|please (?:run .*login|log in)|not logged in)\b/i.test(failureText)) {
     result = failure('authentication', 'Claude Code authentication failed. Run claude interactively in this execution context to authenticate.', true);
   } else if (exitCode !== 0) {
-    result = failure('exit', `Claude Code exited with ${exitCode === null ? 'a signal' : `code ${exitCode}`}.${response ? ` ${response.slice(0, 4096)}` : ''}`);
+    result = failure('exit', `Claude Code exited with ${exitCode === null ? 'a signal' : `code ${exitCode}`}.${errorDetail ? ` ${errorDetail.slice(0, 4096)}` : ''}`);
   } else if (raw === undefined) {
     result = failure('invalid-json', 'Claude Code returned invalid JSON. Check the CLI installation and diagnostic output.');
   } else if (!obj) {
     result = failure('invalid-response', extracted?.reason ?? 'Claude Code returned JSON that is not an object or event array.');
   } else if (obj.is_error || errorSubtype) {
-    result = failure('provider-error', `Claude Code reported an error.${response ? ` ${response.slice(0, 4096)}` : ''}`);
+    result = failure('provider-error', `Claude Code reported an error.${errorDetail ? ` ${errorDetail.slice(0, 4096)}` : ''}`);
   } else if (!response.trim()) {
     result = failure('empty-response', 'Claude Code returned no response text.');
   } else {
