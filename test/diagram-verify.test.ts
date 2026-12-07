@@ -31,6 +31,7 @@ import {
   VERIFY_EVAL_MAX_INLINE,
   VERIFY_EXIT_CODES,
   verifySvgFile,
+  verifySvgTargets,
   WINDOW_SVG_READ_EXPR,
   type VerifyDiagramReport,
 } from '../lib/diagram-verify';
@@ -1169,5 +1170,79 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
     const rWrongNs = await runOracle(wrongNs);
     expect(rWrongNs.status).toBe('error');
     expect(rWrongNs.reason).toBe('invalid_svg');
-  }, 30_000);
+
+    // 5. Rotated curved/polygonal shapes use exact transformed extrema (not 4-corner getBBox).
+    const rotatedCircleNestedOk =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">' +
+      '<svg x="20" y="20" width="100" height="100" overflow="hidden">' +
+      '<circle cx="50" cy="50" r="44" transform="rotate(45 50 50)" fill="#0ea5e9" />' +
+      '</svg></svg>';
+    const rRotCircNested = await runOracle(rotatedCircleNestedOk);
+    expect(rRotCircNested.status, JSON.stringify(rRotCircNested.defects)).toBe('pass');
+
+    const rotatedCircleRootOk =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">' +
+      '<circle cx="50" cy="50" r="44" transform="rotate(45 50 50)" fill="#0ea5e9" />' +
+      '</svg>';
+    const rRotCircRoot = await runOracle(rotatedCircleRootOk);
+    expect(rRotCircRoot.status, JSON.stringify(rRotCircRoot.defects)).toBe('pass');
+
+    const rotatedCircleOverflow =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">' +
+      '<svg x="20" y="20" width="100" height="100" overflow="hidden">' +
+      '<circle cx="50" cy="50" r="54" transform="rotate(45 50 50)" fill="#ef4444" />' +
+      '</svg></svg>';
+    const rRotCircBad = await runOracle(rotatedCircleOverflow);
+    expect(rRotCircBad.status).toBe('fail');
+    expect(rRotCircBad.defects.some((d) => d.code === 'out-of-viewbox')).toBe(true);
+
+    const rotatedEllipseAndPolyOk =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">' +
+      '<svg x="20" y="20" width="100" height="100" overflow="hidden">' +
+      '<ellipse cx="50" cy="50" rx="44" ry="20" transform="rotate(45 50 50)" fill="#22c55e" />' +
+      '<polygon points="50,6 94,50 50,94 6,50" transform="rotate(45 50 50)" fill="#f59e0b" />' +
+      '</svg></svg>';
+    const rRotEllPoly = await runOracle(rotatedEllipseAndPolyOk);
+    expect(rRotEllPoly.status, JSON.stringify(rRotEllPoly.defects)).toBe('pass');
+
+    // 6. Nested <svg> sizing matches Chromium rendering (width/height attributes govern clipping, not CSS overrides).
+    const nestedCssShrink =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">' +
+      '<svg width="100" height="100" style="width:30px;height:30px;overflow:hidden">' +
+      '<rect x="40" y="5" width="10" height="10" fill="#0ea5e9" />' +
+      '</svg></svg>';
+    expect((await runOracle(nestedCssShrink)).status).toBe('pass');
+
+    const nestedCssGrow =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">' +
+      '<svg width="30" height="30" style="width:100px;height:100px;overflow:hidden">' +
+      '<rect x="40" y="5" width="10" height="10" fill="#ef4444" />' +
+      '</svg></svg>';
+    expect((await runOracle(nestedCssGrow)).status).toBe('fail');
+
+    // 7. Single-dimension SVG with viewBox honors the same too_large pixel cap as explicit width+height.
+    const singleDimHuge =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="5000" viewBox="0 0 100 100">' +
+      '<rect x="10" y="10" width="50" height="50" fill="#0ea5e9" />' +
+      '</svg>';
+    const rHuge = await runOracle(singleDimHuge);
+    expect(rHuge.status).toBe('skipped');
+    expect(rHuge.reason).toBe('too_large');
+    expect(rHuge.rasterPixels).toBe(25_000_000);
+
+    // 8. Null-namespace <svg> (missing xmlns) returns invalid_svg cleanly without crashing a batch.
+    const noXmlns = '<svg width="200" height="100"><rect x="10" y="10" width="50" height="50" fill="#ef4444" /></svg>';
+    const rNoXmlns = await runOracle(noXmlns);
+    expect(rNoXmlns.status).toBe('error');
+    expect(rNoXmlns.reason).toBe('invalid_svg');
+
+    const batchRes = await verifySvgTargets([
+      { target: 'no-xmlns.svg', svg: noXmlns },
+      { target: 'clean.svg', svg: prefixedClean },
+    ]);
+    expect(batchRes.summary.status).toBe('error');
+    expect(batchRes.summary.targets).toHaveLength(2);
+    expect(batchRes.summary.targets[0]?.report.reason).toBe('invalid_svg');
+    expect(batchRes.summary.targets[1]?.report.status).toBe('pass');
+  }, 45_000);
 });

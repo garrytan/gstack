@@ -299,6 +299,159 @@ function nestedSvgViewportMatrix(ns: SVGSVGElement, vw: number, vh: number): Mat
   return invVb ? mulMat2d(nsCtm, invVb) : null;
 }
 
+interface Bounds2D {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+function projectPoints(pts: ReadonlyArray<readonly [number, number]>, m: Mat2D): Bounds2D {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [px, py] of pts) {
+    const x = m.a * px + m.c * py + m.e;
+    const y = m.b * px + m.d * py + m.f;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function transformedShapeBounds(el: Element, m: Mat2D): Bounds2D | null {
+  const tag = el.localName.toLowerCase();
+  if (tag === "circle") {
+    const c = el as SVGCircleElement;
+    const r = c.r?.baseVal?.value;
+    if (!Number.isFinite(r) || r < 0) return null;
+    const cx = c.cx?.baseVal?.value ?? 0;
+    const cy = c.cy?.baseVal?.value ?? 0;
+    const ux = m.a * cx + m.c * cy + m.e;
+    const uy = m.b * cx + m.d * cy + m.f;
+    const hx = Math.hypot(m.a * r, m.c * r);
+    const hy = Math.hypot(m.b * r, m.d * r);
+    return { minX: ux - hx, maxX: ux + hx, minY: uy - hy, maxY: uy + hy };
+  }
+  if (tag === "ellipse") {
+    const e = el as SVGEllipseElement;
+    const rx = e.rx?.baseVal?.value;
+    const ry = e.ry?.baseVal?.value;
+    if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx < 0 || ry < 0) return null;
+    const cx = e.cx?.baseVal?.value ?? 0;
+    const cy = e.cy?.baseVal?.value ?? 0;
+    const ux = m.a * cx + m.c * cy + m.e;
+    const uy = m.b * cx + m.d * cy + m.f;
+    const hx = Math.hypot(m.a * rx, m.c * ry);
+    const hy = Math.hypot(m.b * rx, m.d * ry);
+    return { minX: ux - hx, maxX: ux + hx, minY: uy - hy, maxY: uy + hy };
+  }
+  if (tag === "rect") {
+    const r = el as SVGRectElement;
+    const w = r.width?.baseVal?.value;
+    const h = r.height?.baseVal?.value;
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 0 || h < 0) return null;
+    const x = r.x?.baseVal?.value ?? 0;
+    const y = r.y?.baseVal?.value ?? 0;
+    const rawRx = r.rx?.baseVal?.value ?? 0;
+    const rawRy = r.ry?.baseVal?.value ?? 0;
+    let effRx = rawRx > 0 ? rawRx : !el.hasAttribute("rx") && rawRy > 0 ? rawRy : 0;
+    let effRy = rawRy > 0 ? rawRy : !el.hasAttribute("ry") && rawRx > 0 ? rawRx : 0;
+    if (effRx <= 0 || effRy <= 0) {
+      effRx = 0;
+      effRy = 0;
+    } else {
+      effRx = Math.min(effRx, w / 2);
+      effRy = Math.min(effRy, h / 2);
+    }
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const ix = w / 2 - effRx;
+    const iy = h / 2 - effRy;
+    const ux = m.a * cx + m.c * cy + m.e;
+    const uy = m.b * cx + m.d * cy + m.f;
+    const hx = Math.abs(m.a) * ix + Math.abs(m.c) * iy + Math.hypot(m.a * effRx, m.c * effRy);
+    const hy = Math.abs(m.b) * ix + Math.abs(m.d) * iy + Math.hypot(m.b * effRx, m.d * effRy);
+    return { minX: ux - hx, maxX: ux + hx, minY: uy - hy, maxY: uy + hy };
+  }
+  if (tag === "line") {
+    const l = el as SVGLineElement;
+    const x1 = l.x1?.baseVal?.value;
+    const y1 = l.y1?.baseVal?.value;
+    const x2 = l.x2?.baseVal?.value;
+    const y2 = l.y2?.baseVal?.value;
+    if (![x1, y1, x2, y2].every(Number.isFinite)) return null;
+    return projectPoints([[x1, y1], [x2, y2]], m);
+  }
+  if (tag === "polygon" || tag === "polyline") {
+    const p = el as SVGPolygonElement;
+    const list = p.points;
+    if (!list || list.length === 0) return null;
+    const pts: Array<[number, number]> = [];
+    for (let i = 0; i < list.length; i++) {
+      const pt = list.getItem(i);
+      pts.push([pt.x, pt.y]);
+    }
+    return projectPoints(pts, m);
+  }
+  if (tag === "path" && (Math.abs(m.b) > 1e-6 || Math.abs(m.c) > 1e-6)) {
+    const pathEl = el as SVGPathElement;
+    if (typeof pathEl.getTotalLength === "function" && typeof pathEl.getPointAtLength === "function") {
+      try {
+        const len = pathEl.getTotalLength();
+        if (Number.isFinite(len) && len > 0) {
+          const steps = Math.min(512, Math.max(64, Math.ceil(len / 2)));
+          const pts: Array<[number, number]> = [];
+          for (let i = 0; i <= steps; i++) {
+            const pt = pathEl.getPointAtLength((i / steps) * len);
+            pts.push([pt.x, pt.y]);
+          }
+          return projectPoints(pts, m);
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function elementBoundsInTarget(el: Element, elRect: ClipRectBox, toTarget: Mat2D | null, fallbackMat: Mat2D): Bounds2D {
+  if (toTarget) {
+    const exact = transformedShapeBounds(el, toTarget);
+    if (exact) return exact;
+    const gfx = el as SVGGraphicsElement;
+    if (el.localName.toLowerCase() !== "foreignobject" && typeof gfx.getBBox === "function") {
+      try {
+        const bb = gfx.getBBox();
+        return projectPoints(
+          [
+            [bb.x, bb.y],
+            [bb.x + bb.width, bb.y],
+            [bb.x, bb.y + bb.height],
+            [bb.x + bb.width, bb.y + bb.height],
+          ],
+          toTarget,
+        );
+      } catch {
+        // fall through to screen-rect projection
+      }
+    }
+  }
+  return projectPoints(
+    [
+      [elRect.left, elRect.top],
+      [elRect.right, elRect.top],
+      [elRect.left, elRect.bottom],
+      [elRect.right, elRect.bottom],
+    ],
+    fallbackMat,
+  );
+}
+
 /**
  * Compute overflow (in screen pixels) of `el` past the root `svgRect` and every
  * clipping nested `<svg>` ancestor in each nested viewport's own local frame,
@@ -310,10 +463,35 @@ export function computeViewportOverflow(
   svgRect: ClipRectBox,
   elRect: ClipRectBox,
 ): { dL: number; dT: number; dR: number; dB: number } {
-  let dL = svgRect.left - elRect.left;
-  let dT = svgRect.top - elRect.top;
-  let dR = elRect.right - svgRect.right;
-  let dB = elRect.bottom - svgRect.bottom;
+  let rootMinX = elRect.left;
+  let rootMaxX = elRect.right;
+  let rootMinY = elRect.top;
+  let rootMaxY = elRect.bottom;
+  const gfx = el as SVGGraphicsElement;
+  let elCtm: Mat2D | null = null;
+  if (el.localName.toLowerCase() !== "foreignobject" && typeof gfx.getScreenCTM === "function") {
+    try {
+      const raw = gfx.getScreenCTM();
+      if (raw) {
+        elCtm = { a: raw.a, b: raw.b, c: raw.c, d: raw.d, e: raw.e, f: raw.f };
+        if (Math.abs(elCtm.b) > 1e-6 || Math.abs(elCtm.c) > 1e-6) {
+          const exactRoot = transformedShapeBounds(el, elCtm);
+          if (exactRoot) {
+            rootMinX = exactRoot.minX;
+            rootMaxX = exactRoot.maxX;
+            rootMinY = exactRoot.minY;
+            rootMaxY = exactRoot.maxY;
+          }
+        }
+      }
+    } catch {
+      elCtm = null;
+    }
+  }
+  let dL = svgRect.left - rootMinX;
+  let dT = svgRect.top - rootMinY;
+  let dR = rootMaxX - svgRect.right;
+  let dB = rootMaxY - svgRect.bottom;
 
   let cur: Element | null = el.parentElement;
   while (cur && cur !== svg) {
@@ -333,46 +511,17 @@ export function computeViewportOverflow(
             const vpMat = nestedSvgViewportMatrix(ns, vw, vh);
             const invVp = vpMat ? invMat2d(vpMat) : null;
             if (vpMat && invVp) {
-              let corners: Array<[number, number]> | null = null;
-              const gfx = el as SVGGraphicsElement;
-              if (el.localName.toLowerCase() !== "foreignobject" && typeof gfx.getBBox === "function" && typeof gfx.getScreenCTM === "function") {
-                try {
-                  const bb = gfx.getBBox();
-                  const elCtm = gfx.getScreenCTM();
-                  if (elCtm) {
-                    const toVp = mulMat2d(invVp, { a: elCtm.a, b: elCtm.b, c: elCtm.c, d: elCtm.d, e: elCtm.e, f: elCtm.f });
-                    corners = [
-                      [bb.x, bb.y],
-                      [bb.x + bb.width, bb.y],
-                      [bb.x, bb.y + bb.height],
-                      [bb.x + bb.width, bb.y + bb.height],
-                    ].map(([px, py]) => [toVp.a * px + toVp.c * py + toVp.e, toVp.b * px + toVp.d * py + toVp.f]);
-                  }
-                } catch {
-                  corners = null;
-                }
-              }
-              if (!corners) {
-                corners = [
-                  [elRect.left, elRect.top],
-                  [elRect.right, elRect.top],
-                  [elRect.left, elRect.bottom],
-                  [elRect.right, elRect.bottom],
-                ].map(([px, py]) => [invVp.a * px + invVp.c * py + invVp.e, invVp.b * px + invVp.d * py + invVp.f]);
-              }
-              const minX = Math.min(...corners.map((p) => p[0]));
-              const maxX = Math.max(...corners.map((p) => p[0]));
-              const minY = Math.min(...corners.map((p) => p[1]));
-              const maxY = Math.max(...corners.map((p) => p[1]));
+              const toVp = elCtm ? mulMat2d(invVp, elCtm) : null;
+              const bounds = elementBoundsInTarget(el, elRect, toVp, invVp);
               const scaleX = Math.hypot(vpMat.a, vpMat.b);
               const scaleY = Math.hypot(vpMat.c, vpMat.d);
               if (clipsX) {
-                dL = Math.max(dL, (0 - minX) * scaleX);
-                dR = Math.max(dR, (maxX - vw) * scaleX);
+                dL = Math.max(dL, (0 - bounds.minX) * scaleX);
+                dR = Math.max(dR, (bounds.maxX - vw) * scaleX);
               }
               if (clipsY) {
-                dT = Math.max(dT, (0 - minY) * scaleY);
-                dB = Math.max(dB, (maxY - vh) * scaleY);
+                dT = Math.max(dT, (0 - bounds.minY) * scaleY);
+                dB = Math.max(dB, (bounds.maxY - vh) * scaleY);
               }
             }
           }

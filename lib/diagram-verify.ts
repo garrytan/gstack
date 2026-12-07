@@ -61,7 +61,8 @@ export interface VerifyDiagramReport {
     | 'canvas_unavailable'
     | 'clip_check_unavailable'
     | 'missing_verifier'
-    | 'parse_error';
+    | 'parse_error'
+    | 'verify_exception';
   viewBox: { x: number; y: number; width: number; height: number };
   rasterPixels: number;
   maxPixels: number;
@@ -167,8 +168,12 @@ export function buildFetchTargetsVerifyEvalExpression(
     '  if (!Array.isArray(items) || items.length === 0) return JSON.stringify({ error: "no_verify_targets" });',
     '  const targets = [];',
     '  for (const item of items) {',
-    `    const report = await window.__verifyDiagram(item.svg, ${optsJson});`,
-    '    targets.push({ target: item.target, report });',
+    '    try {',
+    `      const report = await window.__verifyDiagram(item.svg, ${optsJson});`,
+    '      targets.push({ target: item.target, report });',
+    '    } catch {',
+    `      targets.push({ target: item.target, report: { status: "error", reason: "verify_exception", viewBox: { x: 0, y: 0, width: 0, height: 0 }, rasterPixels: 0, maxPixels: ${JSON.stringify(options.maxPixels ?? DEFAULT_MAX_PIXELS)}, durationMs: 0, defects: [], metrics: { elementsChecked: 0, nodesChecked: 0, textsChecked: 0, clustersChecked: 0, clipReleasePixels: 0, clipReleaseRan: false } } });`,
+    '    }',
     '  }',
     '  return JSON.stringify({ targets });',
     '})()',

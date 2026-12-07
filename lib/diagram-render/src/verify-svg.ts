@@ -559,7 +559,7 @@ export async function verifyDiagramSvg(
   const isSvgRoot =
     !!root &&
     root.localName.toLowerCase() === "svg" &&
-    (root.namespaceURI === null || root.namespaceURI === SVG_NS);
+    root.namespaceURI === SVG_NS;
   if (parsed.querySelector("parsererror") || !isSvgRoot) {
     return makeEarlyReport("error", "invalid_svg", zeroVb, 0, maxPixels, started);
   }
@@ -583,11 +583,13 @@ export async function verifyDiagramSvg(
 
   const intrinsicPixels = Math.round(vb.width * vb.height);
   const explicitPixels = explicitWidth && explicitHeight ? Math.round(explicitWidth * explicitHeight) : 0;
+  const viewportPixels = Math.round(vpWidth * vpHeight);
   const targetPixels =
     options.targetWidthPx && options.targetWidthPx > 0
       ? Math.round(options.targetWidthPx * Math.round(options.targetWidthPx * (vpHeight / vpWidth)))
       : 0;
-  const rasterPixels = Math.max(intrinsicPixels, explicitPixels, targetPixels);
+  const rawRasterPixels = Math.max(intrinsicPixels, explicitPixels, viewportPixels, targetPixels);
+  const rasterPixels = Number.isFinite(rawRasterPixels) ? rawRasterPixels : Number.MAX_SAFE_INTEGER;
   if (rasterPixels > maxPixels) {
     return makeEarlyReport("skipped", "too_large", vb, rasterPixels, maxPixels, started);
   }
