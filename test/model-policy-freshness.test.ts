@@ -110,6 +110,12 @@ describe('official recommendation and lifecycle structures', () => {
     expect(statusMapped.lifecycle?.find(row => row.modelId === 'gpt-5.3-codex')?.state).toBe('removed');
     const duplicateMerged = parseOfficialSource('openai-lifecycle', (openaiTables + '| **Dec 1, 2026** | `gpt-5.3-codex` | `gpt-6.2-sol` | Jun 1, 2026 |\n').replace('| `gpt-5.3-codex` | Deprecated |', '| `gpt-5.3-codex` | Shutdown |'));
     expect(duplicateMerged.lifecycle?.filter(row => row.modelId === 'gpt-5.3-codex')).toEqual([{ modelId: 'gpt-5.3-codex', state: 'removed', deadline: '2026-12-01', supportFloor: null }]);
+    const reorderedStatus = parseOfficialSource('openai-lifecycle', '# Deprecations\n\n## Upcoming deprecations\n\n| Shutdown date | Affected model or feature | Listed replacement | Status |\n| --- | --- | --- | --- |\n| **Apr 1, 2027** | `gpt-5.3-codex` | `gpt-6.2-sol` | Shutdown |\n');
+    expect(reorderedStatus.lifecycle).toEqual([{ modelId: 'gpt-5.3-codex', state: 'removed', deadline: '2027-04-01', supportFloor: null }]);
+    const featureOnlyMixedUpcoming = parseOfficialSource('openai-lifecycle', '# Deprecations\n\n## Upcoming deprecations\n\n| Shutdown date | Affected model or feature | Listed replacement |\n| --- | --- | --- |\n| **Apr 1, 2027** | Videos API | None |\n\n## Past deprecations\n\n| Shutdown date | Affected model or feature | Listed replacement |\n| --- | --- | --- |\n| **Dec 1, 2026** | `gpt-image-1-mini` | `gpt-image-2.6-sunburst` |\n');
+    expect(featureOnlyMixedUpcoming.lifecycle).toEqual([{ modelId: 'gpt-image-1-mini', state: 'deprecated', deadline: '2026-12-01', supportFloor: null }]);
+    const multiParagraphIntro = openaiIntro.replace("If you're not sure where to start, ", 'Overview note:\n\n');
+    expect(parseOfficialSource('openai-models', multiParagraphIntro).recommendations).toEqual({ frontier: 'gpt-6.2-astra', smart: 'gpt-6.2-sol' });
 
     const observation = freshnessObservation('200', '2026-12-07T12:00:00.000Z', {
       'anthropic-models': anthropicLatest,
@@ -159,6 +165,8 @@ describe('official recommendation and lifecycle structures', () => {
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('**Dec 11, 2026**', '**Dec 11, 2026'))).toThrow('malformed-lifecycle-date');
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('**Dec 11, 2026**', '**Dec 11, 2026** tentative'))).toThrow('malformed-lifecycle-date');
     expect(() => parseOfficialSource('openai-lifecycle', '# Deprecations\n\n## Upcoming deprecations\n\n| Shutdown date | Affected model | Status | Recommended replacement |\n| --- | --- | --- | --- |\n')).toThrow('missing-deprecation-tables');
+    expect(() => parseOfficialSource('openai-lifecycle', '# Deprecations\n\n## Upcoming deprecations\n\nWe are retiring gpt-6.2-astra on Apr 1, 2027.\n\n## Past deprecations\n\n| Shutdown date | Affected model or feature | Listed replacement |\n| --- | --- | --- |\n| **Dec 1, 2026** | `gpt-image-1-mini` | `gpt-image-2.6-sunburst` |\n')).toThrow('missing-deprecation-tables');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('`gpt-5.3-codex`', '`gpt-5.3-codex` (replaced by `gpt-6.2-sol`)'))).toThrow('unrecognized-deprecated-model-cell');
   });
 });
 
