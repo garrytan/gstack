@@ -337,6 +337,9 @@ describe('parity with the measured prototype', () => {
     'lib/owner-brief-choice.ts': 'GST-4437: lib/autoplan-gate.ts (answer), lib/captain-brief.ts and lib/owner-brief.ts import it (the gate choice id and letters), so it reaches every consumer of gstack-autoplan and gstack-owner-brief',
     'lib/choice-page.ts': 'GST-4437: lib/owner-brief-choice.ts, lib/autoplan-gate.ts, lib/captain-brief.ts and bin/gstack-choice-page import it (choice ids, reply reading, the page), so it reaches every consumer of the gate answer and the owner brief',
     'lib/default-base.ts': 'GST-511/GST-774: lib/ship-policy.ts (resolveBaseBranch), lib/gate-diff/git.ts, lib/pregate/context.ts, lib/ship-receipt-depth.ts and the review-plan, gate-diff, pregate, docs-candidate and diff-scope bins import or run it, so it reaches every consumer of those readers',
+    'lib/hook-payload.ts': 'hosts/claude/hooks/destructive-guard-hook.ts and freeze-precheck.ts import it (the payload fields handed to check-careful.sh and check-freeze.sh), so it reaches every consumer of those hooks',
+    'lib/careful-prefilter.ts': 'hosts/claude/hooks/destructive-guard-hook.ts imports it (plain read-only commands answered without check-careful.sh), so it reaches every consumer of that hook and of the Codex hook that wraps it',
+    'lib/freeze-path.ts': 'hosts/codex/hooks/codex-freeze-hook.ts and hosts/claude/hooks/freeze-precheck.ts import it (the path resolver moved out of the Codex hook), so it reaches every consumer of the freeze hooks',
   };
 
   test('the shipped map equals or is a reviewed superset of the prototype map on this checkout', () => {
