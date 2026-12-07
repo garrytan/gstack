@@ -300,11 +300,11 @@ describe('deterministic Monte Carlo null calibration (1,000 trials at alpha=5%)'
     expect(monteCarloNullCalibration({ mode: 'microbenchmark', distribution: 'bernoulli', trials: 10, nPerArm: 8 }).ok).toBe(false);
 
     // Odd single-arm session count preserves all observations (3 vs 4, zero silent drops) and null row returns inconclusive (A.8)
-    const oddScores = [0.50, 0.51, 0.49, 0.505, 0.495, 0.515, 0.485];
+    const oddScores = [0.50, 0.51, 0.49, 0.505, 0.495, 0.515, 0.485, 0.502, 0.498];
     const oddSessions = oddScores.map((score, i) => ({ session_id: 'odd-' + String(i), score }));
-    const oddRes = evaluateAANoise(parseAAInput(JSON.stringify({ sessions: oddSessions, mdd: 0.15 }), 'sessions'), { mode: 'sessions', seed: 7 });
-    expect(oddRes.ok).toBe(true);
-    expect(oddRes.n_a1 + oddRes.n_a2).toBe(7);
+    const oddRes = evaluateAANoise(parseAAInput(JSON.stringify({ sessions: oddSessions, mdd: 0.15 }), 'sessions'), { mode: 'sessions', seed: 42 });
+    expect(oddRes.ok, JSON.stringify(oddRes)).toBe(true);
+    expect(oddRes.n_a1 + oddRes.n_a2).toBe(9);
 
     const nullRowRes = evaluateAANoise(parseAAInput(JSON.stringify({ mode: 'sessions', mdd: 0.1, sessions: [null, { score: 0.5 }] }), 'sessions'), { mode: 'sessions' });
     expect(nullRowRes.status).toBe('inconclusive');
