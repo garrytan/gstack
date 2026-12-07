@@ -71,21 +71,23 @@ for_skill=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --scope)
-      [ $# -ge 2 ] || die_usage "--scope requires a value (user or org)"
+      [ $# -ge 2 ] && [ -n "$2" ] || die_usage "--scope requires a value (user or org)"
       scope="$2"
       shift 2
       ;;
     --scope=*)
       scope="${1#--scope=}"
+      [ -n "$scope" ] || die_usage "--scope requires a value (user or org)"
       shift
       ;;
     --drive)
-      [ $# -ge 2 ] || die_usage "--drive requires a directory path"
+      [ $# -ge 2 ] && [ -n "$2" ] || die_usage "--drive requires a non-empty directory path"
       drive_arg="$2"
       shift 2
       ;;
     --drive=*)
       drive_arg="${1#--drive=}"
+      [ -n "$drive_arg" ] || die_usage "--drive requires a non-empty directory path"
       shift
       ;;
     --merge-on-green)
@@ -101,12 +103,13 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --for)
-      [ $# -ge 2 ] || die_usage "--for requires a skill name"
+      [ $# -ge 2 ] && [ -n "$2" ] || die_usage "--for requires a non-empty skill name"
       for_skill="$2"
       shift 2
       ;;
     --for=*)
       for_skill="${1#--for=}"
+      [ -n "$for_skill" ] || die_usage "--for requires a non-empty skill name"
       shift
       ;;
     -h|--help)
@@ -187,33 +190,93 @@ skill_src="$script_dir/skill/gstack"
 [ -f "$skill_src/scripts/install.sh" ] || die "missing skill installer: $skill_src/scripts/install.sh"
 
 tmp_block=""
+tmp_snap=""
+tmp_rendered=""
 tmp_agents=""
+tmp_copy=""
 tmp_check_log=""
 tmp_verify_log=""
 
 cleanup() {
   local rc=$?
   if [ -n "$tmp_block" ]; then rm -f "$tmp_block"; fi
+  if [ -n "$tmp_snap" ]; then rm -f "$tmp_snap"; fi
+  if [ -n "$tmp_rendered" ]; then rm -f "$tmp_rendered"; fi
   if [ -n "$tmp_agents" ]; then rm -f "$tmp_agents"; fi
+  if [ -n "$tmp_copy" ]; then rm -f "$tmp_copy"; fi
   if [ -n "$tmp_check_log" ]; then rm -f "$tmp_check_log"; fi
   if [ -n "$tmp_verify_log" ]; then rm -f "$tmp_verify_log"; fi
   return "$rc"
 }
 trap cleanup EXIT
 
+# Ensure every path component under $drive is a real directory (never a symlink)
+# and resolves strictly inside $drive.
+ensure_real_drive_dir() {
+  local rel_dir="$1"
+  local cur="$drive"
+  local part
+  local old_ifs="$IFS"
+  IFS='/'
+  for part in $rel_dir; do
+    [ -n "$part" ] || continue
+    [ "$part" != "." ] || continue
+    [ "$part" != ".." ] || die "refusing parent traversal in destination path: $rel_dir"
+    cur="$cur/$part"
+    if [ -L "$cur" ]; then
+      IFS="$old_ifs"
+      die "refusing symlink destination directory inside Drive: $cur"
+    fi
+    if [ -e "$cur" ] && [ ! -d "$cur" ]; then
+      IFS="$old_ifs"
+      die "expected directory but found non-directory inside Drive: $cur"
+    fi
+    if [ ! -d "$cur" ]; then
+      mkdir "$cur"
+    fi
+  done
+  IFS="$old_ifs"
+  local resolved
+  resolved="$(cd "$cur" && pwd -P)"
+  case "$resolved" in
+    "$drive"|"$drive"/*) ;;
+    *) die "destination directory escapes Drive root: $cur -> $resolved" ;;
+  esac
+}
+
 # 1. Install tracked files from capy/skill/gstack/ into <drive>/skills/gstack/
-#    without clobbering preferences.yaml.
+#    without clobbering preferences.yaml or following destination symlinks.
+ensure_real_drive_dir "skills/gstack/scripts"
 skill_dest="$drive/skills/gstack"
-mkdir -p "$skill_dest/scripts"
 
 copy_skill_file() {
   local rel="$1"
   [ "$rel" != "preferences.yaml" ] || return 0
+  case "$rel" in
+    /*|*../*|*/..|..) die "refusing unsafe relative skill path: $rel" ;;
+  esac
   [ -f "$skill_src/$rel" ] || return 0
+  local rel_dir
+  rel_dir="$(dirname "$rel")"
+  if [ "$rel_dir" = "." ]; then
+    ensure_real_drive_dir "skills/gstack"
+  else
+    ensure_real_drive_dir "skills/gstack/$rel_dir"
+  fi
+  local dest_file="$skill_dest/$rel"
   local dest_dir
-  dest_dir="$(dirname "$skill_dest/$rel")"
-  mkdir -p "$dest_dir"
-  cp "$skill_src/$rel" "$skill_dest/$rel"
+  dest_dir="$(dirname "$dest_file")"
+  if [ -L "$dest_file" ]; then
+    die "refusing symlink destination file inside Drive: $dest_file"
+  fi
+  tmp_copy="$(mktemp "$dest_dir/.gstack-copy.XXXXXX")"
+  cp "$skill_src/$rel" "$tmp_copy"
+  chmod 0644 "$tmp_copy"
+  if [ -L "$dest_file" ]; then
+    die "refusing symlink destination file inside Drive: $dest_file"
+  fi
+  mv -f "$tmp_copy" "$dest_file"
+  tmp_copy=""
 }
 
 copied_any=0
@@ -243,6 +306,9 @@ done
 chmod +x "$skill_dest/scripts/install.sh"
 
 prefs_file="$skill_dest/preferences.yaml"
+if [ -L "$prefs_file" ]; then
+  die "refusing symlink preferences file inside Drive: $prefs_file"
+fi
 if [ ! -e "$prefs_file" ]; then
   cat <<'PREFS' > "$prefs_file"
 # gstack preferences for Capy (preserved across bootstrap and upgrade runs)
@@ -256,8 +322,9 @@ if [ ! -e "$prefs_file" ]; then
 PREFS
 fi
 
-# 2. Build the starter AGENTS.md block and idempotently update <drive>/AGENTS.md.
-tmp_block="$(mktemp "$drive/.gstack-bootstrap-block.XXXXXX")"
+# 2. Build the starter AGENTS.md block and idempotently update <drive>/AGENTS.md
+#    from a single snapshot while preserving any existing file mode.
+tmp_block="$(mktemp "${TMPDIR:-/tmp}/gstack-bootstrap-block.XXXXXX")"
 if [ "$merge_on_green" -eq 1 ]; then
   merge_policy_line='- **Merge policy (merge-on-green opted in):** Once `/gstack-ship` produces a verified receipt at the final head and every required check passes at that exact head, the Captain or designated merge owner may merge on green without re-asking. Individual worker lanes still stop at `READY` and hand off to the merge owner.'
 else
@@ -273,19 +340,29 @@ At the start of each session on a Capy cloud machine, load the \`gstack\` skill 
 Read \`factory.md\` once per session for the Software Factory workflow rules (plan new functionality with \`/autoplan\` including a zero-LLM baseline check, run \`/gstack-ship\` to a verified receipt before calling a PR ready, use a different provider model family for outside-voice reviews and eval judges, and keep plain Markdown \`notes/\` + your 10-line Owner Card up to date).
 
 $merge_policy_line
-- **Work autonomously, ask plainly:** Keep working on scoped tasks without asking whether to continue; stop only for a product decision, spend over cap, access, or credentials. Never rotate keys automatically or expose secrets.
+- **Work autonomously, ask plainly:** Keep working on scoped tasks without asking whether to continue; stop only for a product decision, spend over your stated cap (or before starting paid cloud resources or paid evals when no cap is set), access, or credentials. Never rotate keys automatically or expose secrets.
 $MARKER_END
 BLOCK
 
 agents_file="$drive/AGENTS.md"
-tmp_agents="$(mktemp "$drive/.AGENTS.md.tmp.XXXXXX")"
+if [ -L "$agents_file" ]; then
+  die "refusing symlink AGENTS.md inside Drive: $agents_file"
+fi
 
 if [ ! -e "$agents_file" ]; then
+  tmp_agents="$(mktemp "$drive/.AGENTS.md.tmp.XXXXXX")"
   cp "$tmp_block" "$tmp_agents"
   chmod 0644 "$tmp_agents"
+  if [ -e "$agents_file" ] || [ -L "$agents_file" ]; then
+    die "AGENTS.md appeared concurrently during update; re-run bootstrap"
+  fi
   mv "$tmp_agents" "$agents_file"
   tmp_agents=""
 else
+  tmp_snap="$(mktemp "${TMPDIR:-/tmp}/gstack-bootstrap-snap.XXXXXX")"
+  tmp_rendered="$(mktemp "${TMPDIR:-/tmp}/gstack-bootstrap-render.XXXXXX")"
+  cp -p "$agents_file" "$tmp_snap"
+
   marker_scan="$(
     MARKER_START="$MARKER_START" MARKER_END="$MARKER_END" awk '
       BEGIN { sc = 0; ec = 0; sl = 0; el = 0 }
@@ -293,22 +370,22 @@ else
       line == ENVIRON["MARKER_START"] { sc++; if (sl == 0) sl = NR }
       line == ENVIRON["MARKER_END"] { ec++; el = NR }
       END { printf "%d %d %d %d\n", sc, ec, sl, el }
-    ' "$agents_file"
+    ' "$tmp_snap"
   )"
   read -r start_count end_count start_line end_line <<< "$marker_scan"
 
   if [ "$start_count" -eq 0 ] && [ "$end_count" -eq 0 ]; then
-    if [ -s "$agents_file" ]; then
-      cp "$agents_file" "$tmp_agents"
-      if [ -n "$(tail -c 1 "$agents_file" | tr -d '\n')" ]; then
-        printf '\n' >> "$tmp_agents"
+    if [ -s "$tmp_snap" ]; then
+      cp "$tmp_snap" "$tmp_rendered"
+      if [ -n "$(tail -c 1 "$tmp_snap" | tr -d '\n')" ]; then
+        printf '\n' >> "$tmp_rendered"
       fi
-      if [ -n "$(tail -n 1 "$agents_file")" ]; then
-        printf '\n' >> "$tmp_agents"
+      if [ -n "$(tail -n 1 "$tmp_snap")" ]; then
+        printf '\n' >> "$tmp_rendered"
       fi
-      cat "$tmp_block" >> "$tmp_agents"
+      cat "$tmp_block" >> "$tmp_rendered"
     else
-      cp "$tmp_block" "$tmp_agents"
+      cp "$tmp_block" "$tmp_rendered"
     fi
   elif [ "$start_count" -eq 1 ] && [ "$end_count" -eq 1 ] && [ "$start_line" -lt "$end_line" ]; then
     BOOTSTRAP_BLOCK_FILE="$tmp_block" awk -v s="$start_line" -v e="$end_line" '
@@ -319,12 +396,17 @@ else
         close(bf)
       }
       NR > e { print }
-    ' "$agents_file" > "$tmp_agents"
+    ' "$tmp_snap" > "$tmp_rendered"
   else
     die "malformed bootstrap markers in $agents_file (found $start_count start and $end_count end markers; fix or remove them and re-run)"
   fi
 
-  chmod 0644 "$tmp_agents"
+  tmp_agents="$(mktemp "$drive/.AGENTS.md.tmp.XXXXXX")"
+  cp -p "$tmp_snap" "$tmp_agents"
+  cat "$tmp_rendered" > "$tmp_agents"
+  if [ -L "$agents_file" ] || ! cmp -s "$tmp_snap" "$agents_file"; then
+    die "AGENTS.md changed concurrently during update; re-run bootstrap"
+  fi
   mv "$tmp_agents" "$agents_file"
   tmp_agents=""
 fi
@@ -334,12 +416,17 @@ install_script="$skill_dest/scripts/install.sh"
 if [ "$skip_check" -eq 0 ]; then
   if [ "$check_only" -eq 1 ]; then
     check_for="${for_skill:-none}"
+    if [ "$check_for" = "none" ]; then
+      ok_pattern='^gstack: ok not-needed for=none'
+    else
+      ok_pattern='^gstack: ok [0-9]'
+    fi
     tmp_check_log="$(mktemp "${TMPDIR:-/tmp}/gstack-capy-bootstrap-check.XXXXXX")"
     rc=0
     bash "$install_script" --check --for "$check_for" > "$tmp_check_log" 2>&1 || rc=$?
     cat "$tmp_check_log"
-    if [ "$rc" -ne 0 ] || ! grep -q '^gstack: ok ' "$tmp_check_log"; then
-      die "install.sh --check --for $check_for did not return gstack: ok (exit $rc)"
+    if [ "$rc" -ne 0 ] || ! grep -q "$ok_pattern" "$tmp_check_log"; then
+      die "install.sh --check --for $check_for did not return expected gstack: ok trailer (exit $rc)"
     fi
   else
     check_args=(--check)
@@ -348,13 +435,18 @@ if [ "$skip_check" -eq 0 ]; then
       check_args+=(--for "$for_skill")
       install_args+=(--for "$for_skill")
     fi
+    if [ "$for_skill" = "none" ]; then
+      ok_pattern='^gstack: ok not-needed for=none'
+    else
+      ok_pattern='^gstack: ok [0-9]'
+    fi
 
     tmp_check_log="$(mktemp "${TMPDIR:-/tmp}/gstack-capy-bootstrap-check.XXXXXX")"
     rc=0
     bash "$install_script" "${check_args[@]}" > "$tmp_check_log" 2>&1 || rc=$?
     cat "$tmp_check_log"
 
-    if [ "$rc" -eq 0 ] && grep -q '^gstack: ok ' "$tmp_check_log"; then
+    if [ "$rc" -eq 0 ] && grep -q "$ok_pattern" "$tmp_check_log"; then
       :
     elif [ "$for_skill" != "none" ] && grep -q '^gstack: fail not-installed' "$tmp_check_log"; then
       bash "$install_script" ${install_args[@]+"${install_args[@]}"}
@@ -362,19 +454,30 @@ if [ "$skip_check" -eq 0 ]; then
       rc2=0
       bash "$install_script" "${check_args[@]}" > "$tmp_verify_log" 2>&1 || rc2=$?
       cat "$tmp_verify_log"
-      if [ "$rc2" -ne 0 ] || ! grep -q '^gstack: ok ' "$tmp_verify_log"; then
+      if [ "$rc2" -ne 0 ] || ! grep -q "$ok_pattern" "$tmp_verify_log"; then
         die "install.sh --check still failed after install (exit $rc2)"
       fi
     else
-      die "install.sh --check did not return gstack: ok (exit $rc)"
+      die "install.sh --check did not return expected gstack: ok trailer (exit $rc)"
     fi
   fi
 fi
 
-# 4. Crisp machine- and human-readable summary + exact next steps.
+# 4. Crisp machine- and human-readable summary + exact shell-quoted next steps.
 merge_label="no"
 if [ "$merge_on_green" -eq 1 ]; then
   merge_label="yes"
+fi
+
+rerun_cmd="bash $(printf '%q' "$script_dir/bootstrap.sh") --scope $(printf '%q' "$scope") --drive $(printf '%q' "$drive")"
+if [ -n "$for_skill" ]; then
+  rerun_cmd="$rerun_cmd --for $(printf '%q' "$for_skill")"
+fi
+if [ "$check_only" -eq 1 ]; then
+  rerun_cmd="$rerun_cmd --check-only"
+fi
+if [ "$skip_check" -eq 1 ]; then
+  rerun_cmd="$rerun_cmd --skip-check"
 fi
 
 printf 'CAPY_BOOTSTRAP: ok drive=%s scope=%s merge_on_green=%s\n' "$drive" "$scope" "$merge_label"
@@ -382,8 +485,8 @@ printf 'Installed skill: %s\n' "$skill_dest"
 printf 'Updated AGENTS.md: %s\n' "$agents_file"
 printf 'Next steps for your Capy agent:\n'
 if [ "$merge_on_green" -eq 1 ]; then
-  printf '1. Confirm autonomous merge-on-green is active (opted in via --merge-on-green; re-run without --merge-on-green anytime to restore safe ask-before-merge).\n'
+  printf '1. Confirm autonomous merge-on-green is active (opted in via --merge-on-green; re-run: %s anytime to restore safe ask-before-merge).\n' "$rerun_cmd"
 else
-  printf '1. Ask the user ONE short question: do they want to opt into autonomous merge-on-green once required checks pass? (Default is safe ask-before-merge; if yes, re-run: bash %s/bootstrap.sh --merge-on-green)\n' "$script_dir"
+  printf '1. Ask the user ONE short question: do they want to opt into autonomous merge-on-green once required checks pass? (Default is safe ask-before-merge; if yes, re-run: %s --merge-on-green)\n' "$rerun_cmd"
 fi
 printf '2. Offer to create a Captain for their primary repository with a starter CREW.md (templates live in captain/templates/ with /captain; see crew/docs/recommended-harness.md).\n'

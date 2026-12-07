@@ -256,20 +256,98 @@ describe('capy/bootstrap.sh', () => {
     expect(fs.readFileSync(agentsPath, 'utf8')).toBe(broken);
   });
 
-  test('replaces marked block idempotently when AGENTS.md uses CRLF line endings', () => {
+  test('replaces marked block idempotently across repeated runs when AGENTS.md uses CRLF line endings', () => {
     const drive = mkTemp('gstack-drive-crlf-');
     const agentsPath = path.join(drive, 'AGENTS.md');
     const crlfDoc = `# Header\r\n\r\n${MARKER_START}\r\nold block\r\n${MARKER_END}\r\n\r\n# Footer\r\n`;
     fs.writeFileSync(agentsPath, crlfDoc, 'utf8');
 
+    const first = runBootstrap(['--drive', drive, '--skip-check']);
+    expect(first.status).toBe(0);
+    const afterFirst = fs.readFileSync(agentsPath, 'utf8');
+    expect(afterFirst.split(MARKER_START).length - 1).toBe(1);
+    expect(afterFirst.split(MARKER_END).length - 1).toBe(1);
+    expect(afterFirst).toContain('# Header');
+    expect(afterFirst).toContain('# Footer');
+    expect(afterFirst).not.toContain('old block');
+
+    const second = runBootstrap(['--drive', drive, '--skip-check']);
+    expect(second.status).toBe(0);
+    expect(fs.readFileSync(agentsPath, 'utf8')).toBe(afterFirst);
+  });
+
+  test('re-run hint preserves --scope, --drive, and active flags', () => {
+    const home = mkTemp('gstack-capy-hint-');
+    const userDrive = path.join(home, '.capy', 'drive', 'user-solo');
+    const orgDrive = path.join(home, '.capy', 'drive', 'org-acme');
+    fs.mkdirSync(userDrive, { recursive: true });
+    fs.mkdirSync(orgDrive, { recursive: true });
+
+    const r = runBootstrap(['--scope', 'org', '--for', 'ship', '--skip-check'], { home });
+    expect(r.status).toBe(0);
+    const realOrg = fs.realpathSync(orgDrive);
+    expect(r.stdout).toContain(`--scope org --drive ${realOrg} --for ship --skip-check --merge-on-green`);
+  });
+
+  test('rejects explicit empty --drive and --for without falling back to default Drive', () => {
+    const home = mkTemp('gstack-capy-emptyarg-');
+    const userDrive = path.join(home, '.capy', 'drive', 'user-solo');
+    fs.mkdirSync(userDrive, { recursive: true });
+
+    const emptyDrive = runBootstrap(['--drive', '', '--skip-check'], { home });
+    expect(emptyDrive.status).toBe(2);
+    expect(emptyDrive.stderr).toContain('--drive requires a non-empty directory path');
+    expect(fs.existsSync(path.join(userDrive, 'AGENTS.md'))).toBe(false);
+
+    const emptyEqDrive = runBootstrap(['--drive=', '--skip-check'], { home });
+    expect(emptyEqDrive.status).toBe(2);
+    expect(fs.existsSync(path.join(userDrive, 'AGENTS.md'))).toBe(false);
+
+    const emptyFor = runBootstrap(['--for=', '--skip-check'], { home });
+    expect(emptyFor.status).toBe(2);
+    expect(emptyFor.stderr).toContain('--for requires a non-empty skill name');
+  });
+
+  test('refuses symlink destination directories, files, preferences.yaml, and AGENTS.md', () => {
+    const outside = mkTemp('gstack-capy-outside-');
+    const drive1 = mkTemp('gstack-drive-symdir-');
+    fs.mkdirSync(path.join(drive1, 'skills'), { recursive: true });
+    fs.symlinkSync(outside, path.join(drive1, 'skills', 'gstack'));
+    const rDir = runBootstrap(['--drive', drive1, '--skip-check']);
+    expect(rDir.status).toBe(1);
+    expect(rDir.stderr).toContain('refusing symlink destination directory');
+    expect(fs.existsSync(path.join(outside, 'SKILL.md'))).toBe(false);
+
+    const drive2 = mkTemp('gstack-drive-symfile-');
+    const skillDir2 = path.join(drive2, 'skills', 'gstack');
+    fs.mkdirSync(skillDir2, { recursive: true });
+    const prefs2 = path.join(skillDir2, 'preferences.yaml');
+    fs.writeFileSync(prefs2, 'agent_model: opus\n', 'utf8');
+    fs.symlinkSync(prefs2, path.join(skillDir2, 'SKILL.md'));
+    const rFile = runBootstrap(['--drive', drive2, '--skip-check']);
+    expect(rFile.status).toBe(1);
+    expect(rFile.stderr).toContain('refusing symlink destination file');
+    expect(fs.readFileSync(prefs2, 'utf8')).toBe('agent_model: opus\n');
+
+    const drive3 = mkTemp('gstack-drive-symagents-');
+    const outsideAgents = path.join(outside, 'AGENTS.md');
+    fs.writeFileSync(outsideAgents, '# Keep private\n', 'utf8');
+    fs.symlinkSync(outsideAgents, path.join(drive3, 'AGENTS.md'));
+    const rAgents = runBootstrap(['--drive', drive3, '--skip-check']);
+    expect(rAgents.status).toBe(1);
+    expect(rAgents.stderr).toContain('refusing symlink AGENTS.md');
+    expect(fs.readFileSync(outsideAgents, 'utf8')).toBe('# Keep private\n');
+  });
+
+  test('preserves existing AGENTS.md file mode (e.g. 0600) on update', () => {
+    const drive = mkTemp('gstack-drive-mode-');
+    const agentsPath = path.join(drive, 'AGENTS.md');
+    fs.writeFileSync(agentsPath, '# Private instructions\n', { mode: 0o600 });
+    fs.chmodSync(agentsPath, 0o600);
+
     const r = runBootstrap(['--drive', drive, '--skip-check']);
     expect(r.status).toBe(0);
-    const updated = fs.readFileSync(agentsPath, 'utf8');
-    expect(updated.split(MARKER_START).length - 1).toBe(1);
-    expect(updated.split(MARKER_END).length - 1).toBe(1);
-    expect(updated).toContain('# Header');
-    expect(updated).toContain('# Footer');
-    expect(updated).not.toContain('old block');
+    expect(fs.statSync(agentsPath).mode & 0o777).toBe(0o600);
   });
 
   test('install fallback runs when --check reports not-installed, re-verifies gstack: ok, and skips install on --check-only', () => {
