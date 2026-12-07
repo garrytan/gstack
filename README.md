@@ -55,6 +55,16 @@ Or add the [Claude Code plugin](docs/claude-plugin.md) with `/plugin marketplace
 
 For **OpenAI Codex CLI** (full support), clone gstack and run `./setup --host codex` (or run `~/.claude/skills/gstack/setup --host codex` if you already installed for Claude Code), then invoke skills with `$` mentions such as `$review`, `$gstack-ship`, and `$office-hours`. Other agents live in [docs/hosts.md](docs/hosts.md).
 
+### Using gstack in Capy (Software Factory)
+
+In a fresh [Capy](https://capy.ai) thread, tell Capy `load gstack` (pointing it at `github.com/garrytan/gstack`) or run the one-shot bootstrapper directly:
+
+```bash
+git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh
+```
+
+This auto-detects your Capy Drive (`~/.capy/drive/user-*/`, or pass `--scope org` / `--drive <path>`), installs `capy/skill/gstack/` into `<drive>/skills/gstack/` without overwriting an existing `preferences.yaml`, writes an idempotent starter `AGENTS.md` loader (safe ask-before-merge by default; opt in to autonomous merge-on-green with `--merge-on-green`), and runs `install.sh` to verify `gstack: ok` on the current machine. Full factory guide: [capy/README.md](capy/README.md) · [crew/docs/recommended-harness.md](crew/docs/recommended-harness.md).
+
 **What `./setup` changes on your machine:**
 - **Skills linked by default:** links the Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade` into `~/.claude/skills/` and compiles gstack's local tools inside `~/.claude/skills/gstack/`. Add opt-in packs anytime with `~/.claude/skills/gstack/setup --pack <name>` or `--pack full` ([packs](docs/skills.md#default-install-core-10-and-opt-in-packs)).
 - **Light footprint:** Core-10 currently loads ~2,185 tokens of passive frontmatter at session start (~2,256 tokens including `/gstack-upgrade`, cutting passive overhead by 74% compared with all 62 shipped top-level skills; live CI-checked table in [docs/context-bill.md](docs/context-bill.md)).

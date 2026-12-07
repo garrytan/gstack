@@ -43,16 +43,26 @@ flowchart LR
 
 ### 1. The user-scope gstack skill (Capy)
 
-Copy `capy/skill/gstack/` from a gstack checkout into the person's user-scope
-Drive as `skills/gstack/` (SKILL.md, `captain.md`, `scripts/install.sh`).
-Add to the user-scope `AGENTS.md`:
+Run the one-shot bootstrapper from a fresh Capy thread (no manual copying or
+hand-pasting `AGENTS.md` needed):
 
-> At the start of each session on a Capy cloud machine, load the user-scoped
-> `gstack` skill and perform its installation check before starting work. If
-> the check fails, follow the skill's session-start steps. Treat a session with
-> no `gstack: ok` line from this machine as having no gstack: run no gstack
-> workflow, claim none works, and report any blocker. Repeat this check on each
-> separate task machine.
+```bash
+git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh
+```
+
+`capy/bootstrap.sh` auto-detects `~/.capy/drive/user-*/` (pass `--scope org`
+for an org Drive or `--drive <path>` when multiple drives exist), installs all
+tracked files from `capy/skill/gstack/` (`SKILL.md`, `captain.md`,
+`factory.md`, `lane-card.md`, `scripts/install.sh` with `+x`) into
+`<drive>/skills/gstack/` without clobbering an existing `preferences.yaml`,
+and idempotently inserts a marked starter block
+(`<!-- gstack-capy-bootstrap:start -->` / `<!-- gstack-capy-bootstrap:end -->`)
+into `<drive>/AGENTS.md`. By default the starter block enforces safe
+ask-before-merge; pass `--merge-on-green` only when opting in to autonomous
+merge-on-green. It then runs `scripts/install.sh --check` (installing gstack
+on the machine first if absent, unless `--check-only` or `--skip-check` is
+passed) and prints `CAPY_BOOTSTRAP: ok ...` along with the next steps to ask
+about merge-on-green and set up a Captain.
 
 What that buys you: every thread runs `bash scripts/install.sh --check
 [--for <skill>]` first and reports exactly one trailer, `gstack: ok <revision>
