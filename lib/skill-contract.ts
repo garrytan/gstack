@@ -2431,7 +2431,7 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
           const cleanConsistent = status.toLowerCase() !== 'clean' || (critical === 0 && unresolvedFromFindings === 0);
           if ((rec.completed === undefined || rec.completed === true) && REVIEW_LOG_COMPLETED_STATUS_RE.test(status) && typeof critical === 'number' && Number.isInteger(critical) && critical >= 0 && commitValid && cleanConsistent) {
             const token = resolvedFinish?.kind === 'literal' && resolvedFinish.value === currentStartToken ? currentStartToken : null;
-            const reportsIssue = findings.length > 0 || [rec.issues_found, rec.auto_fixed, rec.fixed].some(n => typeof n === 'number' && n >= 1);
+            const reportsIssue = findings.length > 0 || [rec.issues_found, rec.auto_fixed, rec.fixed, rec.informational, rec.critical].some(n => typeof n === 'number' && Number.isFinite(n) && n >= 1);
             if (resolvedFinish?.kind === 'literal') consumedTokens.add(resolvedFinish.value);
             if (currentStartToken !== null) consumedTokens.add(currentStartToken);
             currentStartToken = null;

@@ -328,7 +328,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // A /review finish that consumed its own start also fingerprints the checkout as it stands now, so the Stop hook can
   // tell later whether anything changed after the review was logged (lib/review-finish-proof.ts). A pass that changed
   // the files and reports no issue gets no fingerprint: it reviewed something other than what it left behind.
-  const reportsIssue = (Array.isArray(rec.findings) && rec.findings.length > 0) || [rec.issues_found, rec.auto_fixed, rec.fixed].some(n => typeof n === 'number' && n >= 1);
+  const reportsIssue = (Array.isArray(rec.findings) && rec.findings.length > 0) || [rec.issues_found, rec.auto_fixed, rec.fixed, rec.informational, rec.critical].some(n => typeof n === 'number' && Number.isFinite(n) && n >= 1);
   if (start && rec.skill === 'review' && env.GSTACK_REVIEW_STATE_ROOT && (start.wtree === end || reportsIssue)) {
     const finish = recordFinishProof({ token, skill: rec.skill, repo: env.GSTACK_REVIEW_REPO!, stateRoot: env.GSTACK_REVIEW_STATE_ROOT,
       transientDirs: env.GSTACK_REVIEW_WTREE_OBJECTS ? [env.GSTACK_REVIEW_WTREE_OBJECTS] : [], env });

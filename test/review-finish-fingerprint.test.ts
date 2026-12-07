@@ -266,17 +266,55 @@ describe('fixes made between --start and --finish are part of what the finish re
     expect(late.detail).toContain('changed after gstack-review-log --finish recorded the review');
   });
 
+  test('informational >= 1 and critical >= 1 each record a finish fingerprint and pass Stop-hook verification', () => {
+    const INFO_ONLY = '{"skill":"review","status":"clean","mode":"single-pass-inline","critical":0,"informational":1,"commit":"6727b2f3"}';
+    const CRIT_ONLY = '{"skill":"review","status":"issues_found","critical":1,"informational":0}';
+
+    const fInfo = fixture();
+    const infoToken = logger(fInfo, ['--start', 'review']);
+    fInfo.write('src/retry.test.ts', 'expect(1).toBe(1);\n');
+    logger(fInfo, [INFO_ONLY, '--finish', infoToken]);
+    const infoRow = lastRow(fInfo);
+    expect(infoRow.review_binding.state).toBe('changed');
+    expect(infoRow.finish_wtree.worktree_sha256).toBe(print(fInfo));
+    expect(fs.existsSync(proofFile(fInfo, infoToken))).toBe(true);
+    const infoFixes = [[tool('w1', 'Write', { file_path: path.join(fInfo.repo, 'src/retry.test.ts'), content: 'x' }), result('w1', 'written')]];
+    expect(check(session(fInfo, infoToken, INFO_ONLY, { inPass: infoFixes }), verifier(fInfo)).missing).toEqual([]);
+    expect(reviewReport(session(fInfo, infoToken, INFO_ONLY, { inPass: infoFixes }), verifier(fInfo)).detail).toContain('fingerprint match');
+    expect(check(session(fInfo, infoToken, INFO_ONLY, { inPass: infoFixes })).missing).toEqual([]);
+    fInfo.write('src/retry.test.ts', 'expect(1).toBe(2);\n');
+    expect(reviewReport(session(fInfo, infoToken, INFO_ONLY, { inPass: infoFixes }), verifier(fInfo)).status).toBe('missing');
+
+    const fCrit = fixture();
+    const critToken = logger(fCrit, ['--start', 'review']);
+    fCrit.write('src/app.ts', 'export const retries = 8;\n');
+    logger(fCrit, [CRIT_ONLY, '--finish', critToken]);
+    const critRow = lastRow(fCrit);
+    expect(critRow.review_binding.state).toBe('changed');
+    expect(critRow.finish_wtree.worktree_sha256).toBe(print(fCrit));
+    expect(fs.existsSync(proofFile(fCrit, critToken))).toBe(true);
+    const gateStep = bash('g1', B + '/gstack-review-precision gate --repo . --format text', '{"acceptedBlockers":[{"path":"src/app.ts","line":1}]}\n');
+    const critSteps = [edit('e1', path.join(fCrit.repo, 'src/app.ts')), gateStep];
+    expect(check(session(fCrit, critToken, CRIT_ONLY, { inPass: critSteps }), verifier(fCrit)).missing).toEqual([]);
+    expect(reviewReport(session(fCrit, critToken, CRIT_ONLY, { inPass: critSteps }), verifier(fCrit)).detail).toContain('fingerprint match');
+    expect(check(session(fCrit, critToken, CRIT_ONLY, { inPass: critSteps })).missing).toEqual([]);
+    fCrit.write('src/app.ts', 'export const retries = 9;\n');
+    expect(reviewReport(session(fCrit, critToken, CRIT_ONLY, { inPass: critSteps }), verifier(fCrit)).status).toBe('missing');
+  });
+
   test('a pass that changes a file and reports nothing records no fingerprint, so the transcript reading refuses it', () => {
-    const f = fixture();
-    const token = logger(f, ['--start', 'review']);
-    f.write('src/app.ts', 'export const retries = 6;\n');
-    logger(f, [CLEAN, '--finish', token]);
-    expect(lastRow(f).review_binding.state).toBe('changed');
-    expect(lastRow(f).finish_wtree).toBeUndefined();
-    expect(fs.existsSync(proofFile(f, token))).toBe(false);
-    const lines = session(f, token, CLEAN, { inPass: [edit('e1', path.join(f.repo, 'src/app.ts'))] });
-    expect(check(lines, verifier(f)).missing).toEqual(['review-report']);
-    expect(reviewReport(session(f, token, CLEAN), verifier(f)).detail).not.toContain('fingerprint match');
+    for (const record of [CLEAN, '{"skill":"review","status":"clean","critical":0,"informational":0}']) {
+      const f = fixture();
+      const token = logger(f, ['--start', 'review']);
+      f.write('src/app.ts', 'export const retries = 6;\n');
+      logger(f, [record, '--finish', token]);
+      expect(lastRow(f).review_binding.state).toBe('changed');
+      expect(lastRow(f).finish_wtree).toBeUndefined();
+      expect(fs.existsSync(proofFile(f, token))).toBe(false);
+      const lines = session(f, token, record, { inPass: [edit('e1', path.join(f.repo, 'src/app.ts'))] });
+      expect(check(lines, verifier(f)).missing).toEqual(['review-report']);
+      expect(reviewReport(session(f, token, record), verifier(f)).detail).not.toContain('fingerprint match');
+    }
   });
 });
 

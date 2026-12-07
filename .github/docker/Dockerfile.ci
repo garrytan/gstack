@@ -5,29 +5,119 @@ FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Switch apt sources to Hetzner's public mirror.
-# Ubicloud runners (Hetzner FSN1-DC21) hit reliable connection timeouts to
-# archive.ubuntu.com:80 — observed 90+ second outages on multiple builds.
-# Hetzner's mirror is publicly accessible from any cloud and route-local for
-# Ubicloud, so this fixes both reliability and latency. Ubuntu 24.04 uses
-# the deb822 sources format at /etc/apt/sources.list.d/ubuntu.sources.
+# Preserve upstream Ubuntu sources and prepare Hetzner's public mirror.
+# Ubicloud runners (Hetzner FSN1-DC21) hit connection timeouts to
+# archive.ubuntu.com:80 (90+ second outages on multiple builds), while
+# mirror.hetzner.com is route-local there; conversely mirror.hetzner.com also
+# hits intermittent connection timeouts across consecutive CI runs. Keeping
+# both deb822 sources files under /etc/apt/mirrors/ (outside sources.list.d/ so
+# apt never warns on backup extensions) lets ci-apt-retry try Hetzner first,
+# rotate to upstream archive.ubuntu.com / security.ubuntu.com on failure (and
+# alternate across retries), and keep whichever mirror succeeds active for
+# subsequent layers.
 #
 # Using HTTP (not HTTPS) intentionally: the base ubuntu:24.04 image ships
 # without ca-certificates, so HTTPS apt fails with "No system certificates
 # available." Apt's security model verifies via GPG-signed Release files,
 # not TLS, so HTTP here is no weaker than the upstream defaults.
-RUN sed -i \
-    -e 's|http://archive.ubuntu.com/ubuntu|http://mirror.hetzner.com/ubuntu/packages|g' \
-    -e 's|http://security.ubuntu.com/ubuntu|http://mirror.hetzner.com/ubuntu/packages|g' \
-    /etc/apt/sources.list.d/ubuntu.sources
+RUN mkdir -p /etc/apt/mirrors \
+    && cp /etc/apt/sources.list.d/ubuntu.sources /etc/apt/mirrors/ubuntu.sources.orig \
+    && sed \
+      -e 's|http://archive.ubuntu.com/ubuntu|http://mirror.hetzner.com/ubuntu/packages|g' \
+      -e 's|http://security.ubuntu.com/ubuntu|http://mirror.hetzner.com/ubuntu/packages|g' \
+      /etc/apt/mirrors/ubuntu.sources.orig > /etc/apt/mirrors/ubuntu.sources.hetzner \
+    && grep -Fq 'http://mirror.hetzner.com/ubuntu/packages' /etc/apt/mirrors/ubuntu.sources.hetzner \
+    && cp /etc/apt/mirrors/ubuntu.sources.hetzner /etc/apt/sources.list.d/ubuntu.sources
 
-# Also make apt itself resilient — per-package retries + generous timeouts.
-# Hetzner's mirror is reliable but individual packages can still blip; the
-# retry config means a single failed fetch doesn't nuke the whole build.
-RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' \
+# Bound per-request timeouts and retries so a dead mirror fails over quickly
+# instead of burning minutes per attempt, and treat any failed index fetch as
+# fatal so apt-get update never silently exits 0 on a timed-out mirror.
+RUN printf 'Acquire::Retries "2";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAPT::Update::Error-Mode "any";\n' \
     > /etc/apt/apt.conf.d/80-retries
 
-# System deps (retry apt-get update + install as a unit — even Hetzner can blip).
+# Retry helper for every apt layer: bounds index update and package download
+# time per mirror (using --download-only before dpkg install so dpkg is never
+# interrupted mid-unpack), alternates between mirror.hetzner.com and upstream
+# archive.ubuntu.com / security.ubuntu.com on failure, clears stale apt lists
+# before switching mirrors, keeps the working mirror sticky for later layers,
+# and exits non-zero if every attempt fails.
+RUN printf '%s\n' \
+      '#!/bin/sh' \
+      'set -eu' \
+      'do_update=0' \
+      'if [ "${1:-}" = "--update" ]; then' \
+      '  do_update=1' \
+      '  shift' \
+      'fi' \
+      'if [ "$#" -eq 0 ]; then' \
+      '  echo "ci-apt-retry: missing command" >&2' \
+      '  exit 2' \
+      'fi' \
+      'sources="${APT_SOURCES_FILE:-/etc/apt/sources.list.d/ubuntu.sources}"' \
+      'mirrors_dir="${APT_MIRRORS_DIR:-/etc/apt/mirrors}"' \
+      'lists_dir="${APT_LISTS_DIR:-/var/lib/apt/lists}"' \
+      'apt_bin="${APT_GET_BIN:-apt-get}"' \
+      'timeout_bin="${APT_TIMEOUT_BIN:-timeout}"' \
+      'update_timeout="${APT_UPDATE_TIMEOUT:-120}"' \
+      'download_timeout="${APT_DOWNLOAD_TIMEOUT:-240}"' \
+      'max_attempts="${APT_MAX_ATTEMPTS:-4}"' \
+      'retry_sleep="${APT_RETRY_SLEEP:-5}"' \
+      'run_bounded() {' \
+      '  limit="$1"' \
+      '  shift' \
+      '  if [ "$limit" -gt 0 ] && command -v "$timeout_bin" >/dev/null 2>&1; then' \
+      '    "$timeout_bin" -k 10 "$limit" "$@"' \
+      '  else' \
+      '    "$@"' \
+      '  fi' \
+      '}' \
+      'attempt=1' \
+      'while [ "$attempt" -le "$max_attempts" ]; do' \
+      '  status=0' \
+      '  if [ "$do_update" = "1" ]; then' \
+      '    run_bounded "$update_timeout" "$apt_bin" update || status=$?' \
+      '  fi' \
+      '  if [ "$status" -eq 0 ] && [ "$do_update" = "1" ] && [ "${2:-}" = "install" ]; then' \
+      '    case "$1" in' \
+      '      apt-get|*/apt-get|"$apt_bin")' \
+      '        run_bounded "$download_timeout" "$@" --download-only || status=$?' \
+      '        ;;' \
+      '    esac' \
+      '  fi' \
+      '  if [ "$status" -eq 0 ]; then' \
+      '    "$@" || status=$?' \
+      '  fi' \
+      '  if [ "$status" -eq 0 ]; then' \
+      '    exit 0' \
+      '  fi' \
+      '  echo "ci-apt-retry: attempt ${attempt}/${max_attempts} failed (exit ${status})" >&2' \
+      '  if [ "$attempt" -ge "$max_attempts" ]; then' \
+      '    exit "$status"' \
+      '  fi' \
+      '  if [ -n "$lists_dir" ] && [ -d "$lists_dir" ]; then' \
+      '    resolved_lists=$(cd "$lists_dir" 2>/dev/null && pwd -P) || resolved_lists=""' \
+      '    case "$resolved_lists" in' \
+      '      */lists) rm -rf "${resolved_lists:?}"/* ;;' \
+      '    esac' \
+      '  fi' \
+      '  if grep -Fq "mirror.hetzner.com" "$sources" 2>/dev/null; then' \
+      '    cp "$mirrors_dir/ubuntu.sources.orig" "$sources"' \
+      '    echo "ci-apt-retry: switched apt mirror to upstream archive.ubuntu.com / security.ubuntu.com" >&2' \
+      '  else' \
+      '    cp "$mirrors_dir/ubuntu.sources.hetzner" "$sources"' \
+      '    echo "ci-apt-retry: switched apt mirror to mirror.hetzner.com" >&2' \
+      '  fi' \
+      '  attempt=$((attempt + 1))' \
+      '  if [ "$retry_sleep" -gt 0 ]; then' \
+      '    sleep "$retry_sleep"' \
+      '  fi' \
+      'done' \
+      'exit 1' \
+      > /usr/local/bin/ci-apt-retry \
+    && chmod 0755 /usr/local/bin/ci-apt-retry \
+    && command -v timeout
+
+# System deps (retry apt-get update + install as a unit with mirror fallback).
 # Includes xz-utils so the Node.js .tar.xz download below can decompress.
 # python3: bin/gstack-jsonl-merge, gstack-brain-sync, gstack-detach, and other
 #   bash bins shell out to it (macOS ships python3; the base image doesn't).
@@ -35,11 +125,8 @@ RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https:
 # poppler-utils: make-pdf's e2e gates hard-require pdftotext/pdffonts/pdfinfo in CI.
 # zsh: the sourced-helper guard sources every skill helper under bash and zsh
 #   (macOS's default shell) and fails under CI=true when zsh is missing.
-RUN for i in 1 2 3; do \
-      apt-get update && apt-get install -y --no-install-recommends \
-        git curl unzip xz-utils ca-certificates jq bc gpg python3 python3-venv file poppler-utils gcc libc6-dev zsh && break || \
-      (echo "apt retry $i/3 after failure"; sleep 10); \
-    done \
+RUN ci-apt-retry --update apt-get install -y --no-install-recommends \
+        git curl unzip xz-utils ca-certificates jq bc gpg python3 python3-venv file poppler-utils gcc libc6-dev zsh \
     && rm -rf /var/lib/apt/lists/*
 
 # Git >= 2.44 for --no-lazy-fetch. bin/gstack-safe-git puts it on every
@@ -53,11 +140,8 @@ RUN curl --retry 5 --retry-delay 5 --retry-connrefused -fsSL \
     | gpg --dearmor -o /usr/share/keyrings/git-core-ppa.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/git-core-ppa.gpg] https://ppa.launchpadcontent.net/git-core/ppa/ubuntu noble main" \
     > /etc/apt/sources.list.d/git-core-ppa.list \
-    && for i in 1 2 3; do \
-      apt-get update && apt-get install -y --no-install-recommends git && break || \
-      (echo "apt retry $i/3 after failure"; sleep 10); \
-    done \
-    && rm -rf /var/lib/apt/lists/* \
+    && ci-apt-retry --update apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/git-core-ppa.list \
     && git --no-lazy-fetch --version
 
 # Partial clone: the eval jobs check out with `filter: blob:none` and read
@@ -84,11 +168,8 @@ RUN curl --retry 5 --retry-delay 5 --retry-connrefused -fsSL https://cli.github.
     | gpg --dearmor -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
     | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
-    && for i in 1 2 3; do \
-         apt-get update && apt-get install -y --no-install-recommends gh && break || \
-         (echo "gh install retry $i/3"; sleep 10); \
-       done \
-    && rm -rf /var/lib/apt/lists/*
+    && ci-apt-retry --update apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/github-cli.list
 
 # Node.js 22 LTS (needed for claude CLI).
 # Install from the official nodejs.org tarball instead of NodeSource's apt setup.
@@ -168,7 +249,8 @@ RUN npm i -g --prefix=/opt/codex @openai/codex@0.172.0 \
     && ! command -v codex
 
 # Playwright system deps (Chromium) — needed for browse E2E tests
-RUN npx playwright install-deps chromium
+RUN ci-apt-retry --update npx playwright install-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 
 # Linux has neither Helvetica nor Arial. make-pdf's print CSS stacks fall back
 # to Liberation Sans (metric-compatible Arial clone, SIL OFL 1.1) so PDFs don't
@@ -182,10 +264,7 @@ RUN npx playwright install-deps chromium
 # common production --headed path goes untested.
 # fonts-noto-color-emoji: the make-pdf emoji render gate needs a color-emoji
 # fallback font (mirrors make-pdf-gate.yml's Ubuntu setup step).
-RUN for i in 1 2 3; do \
-      apt-get update && apt-get install -y --no-install-recommends fonts-liberation fonts-noto-color-emoji fontconfig xvfb x11-utils && break || \
-      (echo "fonts-liberation install retry $i/3"; sleep 10); \
-    done \
+RUN ci-apt-retry --update apt-get install -y --no-install-recommends fonts-liberation fonts-noto-color-emoji fontconfig xvfb x11-utils \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
@@ -194,10 +273,7 @@ RUN for i in 1 2 3; do \
 # that flow end to end. The image had none, so every trial stopped at
 # FFMPEG_MISSING (#3687). The build fails if the packaged ffmpeg ever lacks a
 # filter or encoder the checks and exports use.
-RUN for i in 1 2 3; do \
-      apt-get update && apt-get install -y --no-install-recommends ffmpeg && break || \
-      (echo "ffmpeg install retry $i/3"; sleep 10); \
-    done \
+RUN ci-apt-retry --update apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && command -v ffprobe \
     && filters="$(ffmpeg -hide_banner -filters)" && encoders="$(ffmpeg -hide_banner -encoders)" \

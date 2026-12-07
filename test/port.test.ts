@@ -1398,7 +1398,12 @@ test('parses valid json', () => {
     const realMutants = [
       { id: 'runtime-syntax', file: 'crates/parser.ts', find: '{"v":42}', replace: '{bad json' },
       ...(process.platform !== 'win32'
-        ? [{ id: 'native-segv', file: 'crates/parser.ts', find: 'return JSON.parse(\'{"v":42}\').v;', replace: 'process.kill(process.pid, "SIGSEGV"); return 0;' }]
+        ? [{
+            id: 'native-segv',
+            file: 'crates/parser.ts',
+            find: 'return JSON.parse(\'{"v":42}\').v;',
+            replace: 'if (process.platform === "linux") { try { const { dlopen, FFIType } = require("bun:ffi"); dlopen("libc.so.6", { prctl: { args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64], returns: FFIType.i32 } }).symbols.prctl(4, 0, 0, 0, 0); } catch {} } process.kill(process.pid, "SIGSEGV"); return 0;',
+          }]
         : []),
     ];
     writeFileRel(realRepo.repo, '.gstack/mutants.json', JSON.stringify({ mutants: realMutants }));

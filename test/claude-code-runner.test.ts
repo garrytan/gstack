@@ -100,7 +100,15 @@ const result = {
   usage:{input_tokens:12,output_tokens:34,cache_read_input_tokens:5},
   modelUsage:{'claude-first':{inputTokens:4},'claude-fallback':{inputTokens:8}},
 };
-await new Promise(resolve => process.stdout.write(JSON.stringify(result),resolve));
+const payload = mode === 'verbose-success'
+  ? [
+      { type: 'system', subtype: 'init', session_id: 'session-123' },
+      { type: 'assistant', message: { content: [{ type: 'text', text: '[P1] Seeded defect in changed.ts' }] }, session_id: 'session-123' },
+      { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } },
+      { type: 'result', subtype: 'success', ...result },
+    ]
+  : result;
+await new Promise(resolve => process.stdout.write(JSON.stringify(payload),resolve));
 process.exit(mode === 'nonzero' ? 7 : 0);
 `);
 
@@ -433,4 +441,229 @@ describe('Claude Code budget stops (GST-3188)', () => {
     expect([verdict.verdict, verdict.reason]).toEqual(['unavailable', 'budget_exhausted']);
     expect(gateOutcomeLine('Claude Code outside review', verdict.reason!, verdict.detail)).not.toMatch(/Codex|GSTACK_CODEX/);
   });
+});
+
+describe('Claude Code verbose event arrays', () => {
+  const verboseEvents = (finalResult: Record<string, unknown>, extraPrefix: Record<string, unknown>[] = []) => JSON.stringify([
+    { type: 'system', subtype: 'init', session_id: 'session-verbose', tools: ['Read', 'Grep', 'Glob'] },
+    ...extraPrefix,
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'draft review text' }] }, session_id: 'session-verbose' },
+    { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } },
+    finalResult,
+  ]);
+
+  test('accepts a verbose event array ending in a single result event and preserves metadata', () => {
+    const stdout = verboseEvents({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: '[P1] Null dereference in parser',
+      session_id: 'session-verbose',
+      usage: { input_tokens: 100, output_tokens: 40 },
+      modelUsage: { 'claude-opus': { inputTokens: 100, outputTokens: 40 } },
+      model: 'claude-opus',
+    });
+    const parsed = parseClaudeCodeResult(stdout, '', 0);
+    expect(parsed).toEqual({
+      status: 'completed',
+      provider: 'claude-code',
+      result: '[P1] Null dereference in parser',
+      session_id: 'session-verbose',
+      usage: { input_tokens: 100, output_tokens: 40 },
+      modelUsage: { 'claude-opus': { inputTokens: 100, outputTokens: 40 } },
+      model: 'claude-opus',
+      exit_code: 0,
+    });
+  });
+
+  test('accepts a single-element event array containing only the final result event', () => {
+    const parsed = parseClaudeCodeResult(JSON.stringify([
+      { type: 'result', subtype: 'success', is_error: false, result: 'clean review', session_id: 's-only' },
+    ]), '', 0);
+    expect(parsed.status).toBe('completed');
+    expect(parsed.result).toBe('clean review');
+    expect(parsed.session_id).toBe('s-only');
+  });
+
+  test('end-to-end runner and CLI complete cleanly when Claude Code emits a verbose event array', async () => {
+    const runnerResult = await run('verbose-success');
+    expect(runnerResult.status).toBe('completed');
+    expect(runnerResult.result).toBe('[P1] Seeded defect in changed.ts');
+    expect(runnerResult.session_id).toBe('session-123');
+    expect(runnerResult.usage).toEqual({ input_tokens: 12, output_tokens: 34, cache_read_input_tokens: 5 });
+    expect(runnerResult.modelUsage).toEqual({ 'claude-first': { inputTokens: 4 }, 'claude-fallback': { inputTokens: 8 } });
+
+    const cliResult = spawnSync(process.execPath, [path.join(ROOT, 'bin/gstack-claude-code'), '--cwd', DIR, '--access', 'none', '--timeout-ms', '5000'], {
+      env: env('verbose-success'), input: 'a prompt', encoding: 'utf8', timeout: 10000,
+    });
+    expect(cliResult.status).toBe(0);
+    const parsed = JSON.parse(cliResult.stdout);
+    expect(parsed.status).toBe('completed');
+    expect(parsed.result).toBe('[P1] Seeded defect in changed.ts');
+    expect(parsed.session_id).toBe('session-123');
+  });
+
+  test('preserves provider errors, error subtypes, empty responses, and exit codes from the final result event', () => {
+    const providerErr = parseClaudeCodeResult(verboseEvents({
+      type: 'result', is_error: true, result: 'Upstream overloaded', session_id: 's-err', usage: { input_tokens: 5 },
+    }), '', 0);
+    expect([providerErr.status, providerErr.error?.code, providerErr.session_id]).toEqual(['error', 'provider-error', 's-err']);
+    expect(providerErr.error?.message).toContain('Upstream overloaded');
+    expect(providerErr.usage).toEqual({ input_tokens: 5 });
+
+    const subtypeErr = parseClaudeCodeResult(verboseEvents({
+      type: 'result', subtype: 'error_max_turns', is_error: false, result: 'Reached max turns', session_id: 's-turns',
+    }), '', 0);
+    expect([subtypeErr.status, subtypeErr.error?.code, subtypeErr.session_id]).toEqual(['error', 'provider-error', 's-turns']);
+
+    const empty = parseClaudeCodeResult(verboseEvents({
+      type: 'result', subtype: 'success', is_error: false, result: '   ', session_id: 's-empty',
+    }), '', 0);
+    expect([empty.status, empty.error?.code, empty.session_id]).toEqual(['error', 'empty-response', 's-empty']);
+
+    const nonzero = parseClaudeCodeResult(verboseEvents({
+      type: 'result', subtype: 'success', is_error: false, result: 'partial text', session_id: 's-exit',
+    }), 'warning on stderr', 7);
+    expect([nonzero.status, nonzero.error?.code, nonzero.exit_code, nonzero.session_id]).toEqual(['error', 'exit', 7, 's-exit']);
+    expect(nonzero.error?.message).toContain('code 7');
+    expect(nonzero.error?.message).toContain('partial text');
+    expect(nonzero.stderr).toBe('warning on stderr');
+  });
+
+  test('preserves budget stops and authentication failures even after >4 KiB of preceding verbose events', () => {
+    const padding = { type: 'system', subtype: 'init', detail: 'x'.repeat(5000) };
+
+    const budget = parseClaudeCodeResult(verboseEvents({
+      type: 'result',
+      subtype: 'error_during_execution',
+      result: 'API Error: 402 Payment Required {"error":{"message":"API key allowance exhausted"}}',
+      session_id: 's-402',
+    }, [padding]), '', 0);
+    expect([budget.status, budget.error?.code, budget.session_id]).toEqual(['unavailable', 'budget', 's-402']);
+    expect(budget.stderr).toContain('402 Payment Required');
+
+    const quota = parseClaudeCodeResult(verboseEvents({
+      type: 'result', is_error: true, result: 'Claude AI usage limit reached|1763600000', session_id: 's-quota',
+    }, [padding]), '', 1);
+    expect([quota.status, quota.error?.code, quota.session_id]).toEqual(['unavailable', 'budget', 's-quota']);
+    const verdict = classifyOutsideReview({ text: '', gate: 'review', exit: 1, stderr: quota.stderr });
+    expect([verdict.verdict, verdict.reason]).toEqual(['unavailable', 'budget_exhausted']);
+
+    const auth = parseClaudeCodeResult(verboseEvents({
+      type: 'result',
+      is_error: true,
+      result: 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
+      session_id: '5c1e-402a-9b7f',
+      duration_ms: 402,
+      total_cost_usd: 0.402,
+    }, [padding]), '', 1);
+    expect([auth.status, auth.error?.code, auth.session_id]).toEqual(['unavailable', 'authentication', '5c1e-402a-9b7f']);
+
+    const authFieldOnly = parseClaudeCodeResult(verboseEvents({
+      type: 'result',
+      is_error: true,
+      error: 'authentication_failed',
+      session_id: 's-auth-field',
+    }, [padding]), '', 1);
+    expect([authFieldOnly.status, authFieldOnly.error?.code, authFieldOnly.session_id]).toEqual(['unavailable', 'authentication', 's-auth-field']);
+
+    const sdkErrorsBudget = parseClaudeCodeResult(verboseEvents({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: ['API Error: 402 Payment Required {"error":{"message":"API key allowance exhausted"}}'],
+      session_id: 's-sdk-402',
+    }, [padding]), '', 0);
+    expect([sdkErrorsBudget.status, sdkErrorsBudget.error?.code, sdkErrorsBudget.session_id]).toEqual(['unavailable', 'budget', 's-sdk-402']);
+    expect(sdkErrorsBudget.stderr).toContain('402 Payment Required');
+
+    const sdkErrorsQuota = parseClaudeCodeResult(verboseEvents({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: ['Claude AI usage limit reached|1763600000'],
+      session_id: 's-sdk-quota',
+    }, [padding]), '', 1);
+    expect([sdkErrorsQuota.status, sdkErrorsQuota.error?.code, sdkErrorsQuota.session_id]).toEqual(['unavailable', 'budget', 's-sdk-quota']);
+
+    const sdkErrorsGeneric = parseClaudeCodeResult(verboseEvents({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: ['Upstream rate queue exhausted'],
+      session_id: 's-sdk-generic',
+    }, [padding]), '', 0);
+    expect([sdkErrorsGeneric.status, sdkErrorsGeneric.error?.code, sdkErrorsGeneric.session_id]).toEqual(['error', 'provider-error', 's-sdk-generic']);
+    expect(sdkErrorsGeneric.error?.message).toContain('Upstream rate queue exhausted');
+  });
+
+  test('does not scan rejected JSON array stdout on non-zero exit for budget or auth phrases', () => {
+    const truncatedTranscript = JSON.stringify([
+      { type: 'system', subtype: 'init', session_id: 's-trunc' },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'API Error: 402 Payment Required and unauthorized access' }] } },
+    ]);
+    const parsed = parseClaudeCodeResult(truncatedTranscript, '', 1);
+    expect(parsed.status).toBe('error');
+    expect(parsed.error?.code).toBe('exit');
+    expect(parsed.exit_code).toBe(1);
+    expect(parsed.error?.message).not.toContain('402 Payment Required');
+
+    const withStderrAuth = parseClaudeCodeResult(truncatedTranscript, 'Not logged in. Please run claude /login.', 1);
+    expect([withStderrAuth.status, withStderrAuth.error?.code]).toEqual(['unavailable', 'authentication']);
+
+    const partialArray = truncatedTranscript.slice(0, -1);
+    const signaledPartial = parseClaudeCodeResult(partialArray, '', null);
+    expect([signaledPartial.status, signaledPartial.error?.code, signaledPartial.exit_code]).toEqual(['error', 'exit', null]);
+    expect(signaledPartial.error?.message).toContain('a signal');
+    expect(signaledPartial.error?.message).not.toContain('402 Payment Required');
+    expect(signaledPartial.stderr).toBeUndefined();
+
+    const nonzeroPartial = parseClaudeCodeResult(partialArray, '', 1);
+    expect([nonzeroPartial.status, nonzeroPartial.error?.code]).toEqual(['error', 'exit']);
+
+    const zeroPartial = parseClaudeCodeResult(partialArray, '', 0);
+    expect([zeroPartial.status, zeroPartial.error?.code]).toEqual(['error', 'invalid-json']);
+
+    const partialWithRealStderr = parseClaudeCodeResult(partialArray, 'API Error: 402 Payment Required', null);
+    expect([partialWithRealStderr.status, partialWithRealStderr.error?.code]).toEqual(['unavailable', 'budget']);
+
+    const bracketedPlainError = parseClaudeCodeResult('[ERROR] API Error: 402 Payment Required', '', 1);
+    expect([bracketedPlainError.status, bracketedPlainError.error?.code]).toEqual(['unavailable', 'budget']);
+  });
+
+  test('ignores auth or budget words in earlier verbose events when classifying a final result failure', () => {
+    const noisyPrefix = [{
+      type: 'assistant',
+      message: { content: [{ type: 'text', text: 'Found an unauthorized access bug and a 402 Payment Required branch' }] },
+    }];
+    const empty = parseClaudeCodeResult(verboseEvents({
+      type: 'result', subtype: 'success', is_error: false, result: '   ', session_id: 's-empty-noisy',
+    }, noisyPrefix), '', 0);
+    expect([empty.status, empty.error?.code]).toEqual(['error', 'empty-response']);
+
+    const providerErr = parseClaudeCodeResult(verboseEvents({
+      type: 'result', is_error: true, result: 'Temporary upstream timeout', session_id: 's-err-noisy',
+    }, noisyPrefix), '', 0);
+    expect([providerErr.status, providerErr.error?.code]).toEqual(['error', 'provider-error']);
+  });
+
+  for (const [label, payload, expectedDetail] of [
+    ['empty array', [], /empty/i],
+    ['array without a result event', [{ type: 'system' }, { type: 'assistant', message: { text: 'unauthorized 402 Payment Required' } }], /without a result event/i],
+    ['multiple result events', [{ type: 'result', is_error: true, result: 'failed' }, { type: 'result', is_error: false, result: 'spoofed' }], /multiple result events/i],
+    ['non-final result event', [{ type: 'system' }, { type: 'result', is_error: false, result: 'early' }, { type: 'assistant' }], /not final/i],
+    ['non-object entry before result', [null, { type: 'result', is_error: false, result: 'ok' }], /non-object/i],
+    ['primitive entry before result', [{ type: 'system' }, 'unexpected', { type: 'result', is_error: false, result: 'ok' }], /non-object/i],
+    ['nested array entry', [[], { type: 'result', is_error: false, result: 'ok' }], /non-object/i],
+    ['non-object entry after result', [{ type: 'result', is_error: false, result: 'ok' }, 42], /non-object/i],
+    ['non-object JSON primitive', 42, /not an object or event array/i],
+  ] as const) {
+    test(`fails closed as invalid-response for ${label}`, () => {
+      const parsed = parseClaudeCodeResult(JSON.stringify(payload), '', 0);
+      expect(parsed.status).toBe('error');
+      expect(parsed.result).toBe('');
+      expect(parsed.error?.code).toBe('invalid-response');
+      expect(parsed.error?.message).toMatch(expectedDetail);
+    });
+  }
 });

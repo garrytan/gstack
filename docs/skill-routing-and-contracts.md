@@ -158,7 +158,7 @@ The fingerprint (`lib/worktree-fingerprint.ts`) covers HEAD and the branch it po
 
 **From the transcript (`check`, `report`, and the hook when there is no record).** The checker reads each later command for a repository edit: a file-edit tool outside the agent state folders, a mutating `git` command, and common shell writes, moves, copies and deletes outside temp and state paths. It cannot see an arbitrary script or formatter, and it cannot tell a scratch file under `/tmp` from a checkout under `/tmp`. Three rules keep it from flagging harmless commands:
 
-- Edits between `--start review` and its `--finish` belong to the pass when the record reports an issue (`issues_found`, `auto_fixed` or `fixed` of 1 or more, or a listed finding). Edits after the finish, and edits in a pass that reports nothing, still count.
+- Edits between `--start review` and its `--finish` belong to the pass when the record lists a finding or reports a finite count of 1 or more in `issues_found`, `auto_fixed`, `fixed`, `informational`, or `critical`. Edits after the finish, and edits in a pass that reports nothing, still count.
 - `git reset` counts only when it could move HEAD or rewrite files. Bare, `HEAD`, paths after `--`, and a path this run passed to `git add -N` do not.
 - `sed -i` counts unless every file it names is a scratch or state file and each script is one plain substitution with no option beyond `-i`, `-e`, `-E`, `-r`, `-n`.
 
