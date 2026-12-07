@@ -420,6 +420,16 @@ function transformedShapeBounds(el: Element, m: Mat2D): Bounds2D | null {
 }
 
 function elementBoundsInTarget(el: Element, elRect: ClipRectBox, toTarget: Mat2D | null, fallbackMat: Mat2D): Bounds2D {
+  const screenFallback = () =>
+    projectPoints(
+      [
+        [elRect.left, elRect.top],
+        [elRect.right, elRect.top],
+        [elRect.left, elRect.bottom],
+        [elRect.right, elRect.bottom],
+      ],
+      fallbackMat,
+    );
   if (toTarget) {
     const exact = transformedShapeBounds(el, toTarget);
     if (exact) return exact;
@@ -437,19 +447,11 @@ function elementBoundsInTarget(el: Element, elRect: ClipRectBox, toTarget: Mat2D
           toTarget,
         );
       } catch {
-        // fall through to screen-rect projection
+        return screenFallback();
       }
     }
   }
-  return projectPoints(
-    [
-      [elRect.left, elRect.top],
-      [elRect.right, elRect.top],
-      [elRect.left, elRect.bottom],
-      [elRect.right, elRect.bottom],
-    ],
-    fallbackMat,
-  );
+  return screenFallback();
 }
 
 /**

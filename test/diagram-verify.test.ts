@@ -1170,6 +1170,15 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
     const rWrongNs = await runOracle(wrongNs);
     expect(rWrongNs.status).toBe('error');
     expect(rWrongNs.reason).toBe('invalid_svg');
+  }, 30_000);
+
+  test('rotated shapes, Chromium nested SVG sizing parity, single-dimension raster cap, and null-namespace batch isolation', async () => {
+    const prefixedClean = [
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 240 100" width="240" height="100">',
+      '  <s:rect x="10" y="10" width="220" height="80" fill="#eef" stroke="#333" />',
+      '  <s:text x="120" y="55" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">Prefixed OK</s:text>',
+      '</s:svg>',
+    ].join('');
 
     // 5. Rotated curved/polygonal shapes use exact transformed extrema (not 4-corner getBBox).
     const rotatedCircleNestedOk =
@@ -1244,5 +1253,5 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
     expect(batchRes.summary.targets).toHaveLength(2);
     expect(batchRes.summary.targets[0]?.report.reason).toBe('invalid_svg');
     expect(batchRes.summary.targets[1]?.report.status).toBe('pass');
-  }, 45_000);
+  }, 30_000);
 });
