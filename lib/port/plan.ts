@@ -633,8 +633,16 @@ export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineC
       binary_source_allow_globs: loaded.config.paths.binary_source_allow_globs ?? [],
     },
     ...(loaded.config.plan_hints ? { plan_hints: loaded.config.plan_hints } : {}),
-    ...(loaded.memberMap.some((m) => m.strict)
-      ? { strict_members: loaded.memberMap.filter((m) => m.strict).map((m) => ({ id: m.id, paths: [...m.paths].sort() })) }
+    ...(loaded.memberMap.length > 0
+      ? {
+          member_map: loaded.memberMap.map((m) => ({
+            id: m.id,
+            paths: [...m.paths].sort(),
+            depends_on: [...(m.depends_on ?? [])].sort(),
+            strict: Boolean(m.strict),
+            parity_files: [...(m.parity_files ?? [])].sort(),
+          })),
+        }
       : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');

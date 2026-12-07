@@ -1296,6 +1296,178 @@ describe('edges_cmd exact topological / SCC planning + verification', () => {
     expect(loaded[0]!.hf).toBeNull();
   });
 
+  test('preserves whole-file co_land edges targeting unchanged declaration lines above changed bodies', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'decl-line-edges.mjs', [
+      "console.log(JSON.stringify({ from: { path: 'src/a.toy', line: 1 }, to: { path: 'src/b.toy', line: 1 }, kind: 'co_land', bidirectional: true }));",
+    ].join('\n'));
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/a.toy', 'fn alpha() {\n  return 1;\n}\n');
+    write(repo, 'src/b.toy', 'fn beta() {\n  return 1;\n}\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 4 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'decl-line-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    // Line 1 (declaration) is unchanged; only line 2 (body) changed in both files.
+    write(repo, 'src/a.toy', 'fn alpha() {\n  return 10;\n}\n');
+    write(repo, 'src/b.toy', 'fn beta() {\n  return 20;\n}\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    // Both files fit together in cap 4; co_land on unchanged line 1 must land them in the same slice.
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    const slices = r.json().result!.slices;
+    const aIdx = slices.findIndex((s) => s.files.includes('src/a.toy'));
+    const bIdx = slices.findIndex((s) => s.files.includes('src/b.toy'));
+    expect(aIdx).toBeGreaterThanOrEqual(0);
+    expect(aIdx).toBe(bIdx);
+
+    // At cap 1, the 2-line co_land cycle must fail closed with PORT_SLICE_SCC_OVERSIZED (proving edge was not dropped).
+    const rCap = runPort(repo, state, ['plan', '--trust', 'worktree', '--cap', '1', '--allow-repo-commands', '--json']);
+    expect(rCap.status).not.toBe(0);
+    expect(rCap.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+  });
+
+  test('refuses to create or overwrite --write plan file when edges_cmd fails with PORT_SLICE_SCC_OVERSIZED', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'cycle-edges.mjs', [
+      "console.log(JSON.stringify({ from: { path: 'src/x.toy' }, to: { path: 'src/y.toy' }, kind: 'co_land', bidirectional: true }));",
+    ].join('\n'));
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/x.toy', 'x0a\nx0b\nx0c\n');
+    write(repo, 'src/y.toy', 'y0a\ny0b\ny0c\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 4 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'cycle-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/x.toy', 'x1a\nx1b\nx1c\n');
+    write(repo, 'src/y.toy', 'y1a\ny1b\ny1c\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    // Draft mode: must leave no file when destination does not exist, and report oversized_sccs in error payload.
+    const freshOut = path.join(state, 'must-not-exist.json');
+    const rDraft = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--write', freshOut, '--json']);
+    expect(rDraft.status).not.toBe(0);
+    expect(rDraft.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+    expect(fs.existsSync(freshOut)).toBe(false);
+
+    // Draft mode with pre-existing destination: must keep existing file untouched byte-for-byte.
+    const sentinel = '{"keep":"prior-valid-plan"}\n';
+    const existingOut = path.join(state, 'existing-valid.json');
+    fs.writeFileSync(existingOut, sentinel);
+    const rDraftKeep = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--write', existingOut, '--json']);
+    expect(rDraftKeep.status).not.toBe(0);
+    expect(rDraftKeep.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+    expect(fs.readFileSync(existingOut, 'utf8')).toBe(sentinel);
+
+    // Verified mode: also leaves destination untouched on PORT_SLICE_SCC_OVERSIZED.
+    const rVerifyKeep = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--write', existingOut, '--json']);
+    expect(rVerifyKeep.status).not.toBe(0);
+    expect(rVerifyKeep.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+    expect(fs.readFileSync(existingOut, 'utf8')).toBe(sentinel);
+  });
+
+  test('hashes full member_map paths and depends_on in computeVerifyConfigSha so --verify-resume rejects stale member deps', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/aaa/a.toy', 'a0\n');
+    write(repo, 'src/zzz/b.toy', 'b0\n');
+    write(repo, '.gstack/member-map.json', JSON.stringify([
+      { id: 'alpha', paths: ['src/aaa/**'], depends_on: [] },
+      { id: 'beta', paths: ['src/zzz/**'], depends_on: [] },
+    ], null, 2) + '\n');
+    writeConfig(repo, {
+      member_map_file: '.gstack/member-map.json',
+      limits: { cap_source_lines: 2 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/aaa/a.toy', 'a1\n');
+    write(repo, 'src/zzz/b.toy', 'b1\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const planPath = path.join(state, 'member-deps-plan.json');
+    const r1 = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--write', planPath, '--json']);
+    expect(r1.status).toBe(0);
+
+    // Mutate only non-strict member_map.depends_on in worktree without changing git pins or file inventory.
+    write(repo, '.gstack/member-map.json', JSON.stringify([
+      { id: 'alpha', paths: ['src/aaa/**'], depends_on: ['beta'] },
+      { id: 'beta', paths: ['src/zzz/**'], depends_on: [] },
+    ], null, 2) + '\n');
+    const rResume = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--verify-resume', planPath, '--allow-repo-commands', '--json']);
+    expect(rResume.status).not.toBe(0);
+    expect(rResume.json().error?.code).toBe('PORT_USAGE');
+  });
+
+  test('glues delimiter-kind replacements ({ to [) and keeps multiline double-quoted and raw strings uncut', () => {
+    // Delimiter-kind mismatch at identical depth: changing { ... } to [ ... ] around unchanged entries must glue opener & closer.
+    const fromObj = [
+      'const items = {',
+      '  ...one,',
+      '  ...two,',
+      '  ...three,',
+      '  ...four,',
+      '  ...five,',
+      '};',
+      '',
+    ].join('\n');
+    const toArr = [
+      'const items = [',
+      '  ...one,',
+      '  ...two,',
+      '  ...three,',
+      '  ...four,',
+      '  ...five,',
+      '];',
+      '',
+    ].join('\n');
+    const delimCut = cutChunks(fromObj, toArr, 'added');
+    expect(delimCut.hunks.length).toBe(2);
+    expect(delimCut.glued[1]).toBe(true);
+    expect(delimCut.regionOf[0]).toBe(delimCut.regionOf[1]);
+
+    // Ordinary multiline double-quoted string literal (e.g. multi-line &str) must never split into statement chunks.
+    const multilineDouble = [
+      'const MSG: &str = "line one',
+      'line two',
+      'line three";',
+      '',
+    ].join('\n');
+    const mlCut = cutChunks('', multilineDouble, 'added');
+    expect(mlCut.hunks.length).toBe(1);
+    expect(statementChunks(multilineDouble)).toEqual([multilineDouble]);
+
+    // Raw #-delimited multiline string literal must also stay whole.
+    const rawMulti = [
+      'const RAW: &str = r#"line "one"',
+      'line two',
+      'line three"#;',
+      '',
+    ].join('\n');
+    const rawCut = cutChunks('', rawMulti, 'added');
+    expect(rawCut.hunks.length).toBe(1);
+    expect(statementChunks(rawMulti)).toEqual([rawMulti]);
+  });
+
   test('PR 3 planner modules stay 100% language-, tool-, and repository-agnostic', () => {
     const mods = ['text-cut', 'edges-cmd', 'verify-read', 'verify-atoms', 'verify-slices', 'verify-edges', 'verify-edges-repair'];
     const forbidden = /\b(?:tsc|tsgo|cargo|rustc|typescript|javascript|python|golang|node_modules)\b|\.(?:tsx?|jsx?|rs|py|go)['"`/)]/i;

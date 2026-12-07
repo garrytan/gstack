@@ -12,7 +12,7 @@ import { runEdgesCmd } from './edges-cmd';
 import { registerCleanupHook } from './exec';
 import { createPrivateWorktree, diffNumstatAndRaw, listTreeEntries, matchesAnyGlob } from './git';
 import { computeVerifyConfigSha, filterMigrationEntries, isCountedSourcePath, matchMemberForFile } from './plan';
-import { PortError, type CommandSpec, type PlanResult, type PlanVerifySummary } from './types';
+import { PortError, type CommandSpec, type OversizedScc, type PlanResult, type PlanVerifySummary } from './types';
 import type { PlanPostContext, VerifyPlanOpts } from './verify';
 import {
   applyRefinement,
@@ -296,7 +296,25 @@ function tailSlices(run: EdgeRun): SliceWork[] {
   return out;
 }
 
-function snapshot(run: EdgeRun): PlanResult {
+function toOversizedSccs(groups: readonly Atom[][], cap: number): OversizedScc[] {
+  return groups.map((g) => {
+    const members = [...new Set(g.map(keyOf))].sort();
+    const from = members[0] ?? 'unknown';
+    const to = members[1] ?? from;
+    return {
+      members,
+      source_lines: linesOf(g),
+      cap_source_lines: cap,
+      cycle_break: {
+        from,
+        to,
+        suggestion: 'split or decouple the exact-edge cycle so each slice fits within cap ' + cap,
+      },
+    };
+  });
+}
+
+function snapshot(run: EdgeRun, oversizedGroups?: readonly Atom[][]): PlanResult {
   const slices = buildSpecs(run.prior, [...run.done, ...tailSlices(run)], {
     cutMode: run.post.cutMode,
     mergeBase: run.post.mergeBase,
@@ -310,13 +328,14 @@ function snapshot(run: EdgeRun): PlanResult {
   const verified = slices.filter((s) => s.verification === 'verified').length;
   const overCapWarn = overCapSlicesWarning(slices, run.cap);
   const warnings = overCapWarn ? [...(run.plan.warnings ?? []), overCapWarn] : (run.plan.warnings ?? []);
+  const oversizedSccs = oversizedGroups && oversizedGroups.length > 0 ? toOversizedSccs(oversizedGroups, run.cap) : [];
   if (!run.verify) {
     return {
       ...run.plan,
       dep_order: 'full',
       slices,
       oversized_units: [],
-      oversized_sccs: [],
+      oversized_sccs: oversizedSccs,
       missing_parity_slices: missingParitySlices,
       plan_status: 'draft',
       ...(warnings.length > 0 ? { warnings } : {}),
@@ -336,7 +355,7 @@ function snapshot(run: EdgeRun): PlanResult {
     ...run.plan,
     dep_order: 'full',
     slices,
-    ...(allVerified ? { oversized_units: [], oversized_sccs: [] } : {}),
+    ...(allVerified ? { oversized_units: [], oversized_sccs: [] } : oversizedSccs.length > 0 ? { oversized_sccs: oversizedSccs } : {}),
     missing_parity_slices: missingParitySlices,
     plan_status: allVerified ? 'verified' : slices.length > 0 ? 'partial' : 'draft',
     verify: summary,
@@ -496,7 +515,7 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
         throw new PortError(
           'PORT_SLICE_SCC_OVERSIZED',
           oversized.length + ' dependency cycle(s) exceed cap ' + run.cap + ' source lines (largest ' + linesOf(oversized[0]!) + ' lines across ' + new Set(oversized[0]!.map((a) => a.file.path)).size + ' file(s))',
-          { gateResult: snapshot(run) },
+          { gateResult: snapshot(run, oversized) },
         );
       }
       const picked = packReady(run, graph);
@@ -527,7 +546,7 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
         throw new PortError(
           'PORT_SLICE_SCC_OVERSIZED',
           stuck.length + ' dependency cycle(s) exceed cap ' + run.cap + ' source lines (largest ' + linesOf(stuck[0]!) + ' lines across ' + largestFiles + ' file(s))',
-          { gateResult: snapshot(run) },
+          { gateResult: snapshot(run, stuck) },
         );
       }
       return;

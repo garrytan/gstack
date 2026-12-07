@@ -388,17 +388,23 @@ function resolveEndpointAtoms(
     if (ep.line !== undefined && side === 'trunk' && file.entry.status === 'D') return [];
     return atoms;
   }
-  if (ep.line === undefined) {
-    if (ep.member) {
-      const ownerMap = chunkOwner.get(file)!;
-      const hit = new Set<Atom>();
-      for (const [id, atom] of ownerMap) {
-        const s = chunkSymbols(file, id);
-        if (s.defs.has(ep.member) || s.oldDefs.has(ep.member) || s.locals.has(ep.member) || s.tokens.has(ep.member)) hit.add(atom);
-      }
-      if (hit.size > 0) return [...hit];
-    }
+  if (atoms.length === 1 && atoms[0]!.level === 0) {
+    if (ep.line !== undefined && side === 'base' && file.entry.status === 'A') return [];
     return atoms;
+  }
+  const matchMember = (): Atom[] => {
+    if (!ep.member) return [];
+    const ownerMap = chunkOwner.get(file)!;
+    const hit = new Set<Atom>();
+    for (const [id, atom] of ownerMap) {
+      const s = chunkSymbols(file, id);
+      if (s.defs.has(ep.member) || s.oldDefs.has(ep.member) || s.locals.has(ep.member) || s.tokens.has(ep.member)) hit.add(atom);
+    }
+    return [...hit];
+  };
+  if (ep.line === undefined) {
+    const byMember = matchMember();
+    return byMember.length > 0 ? byMember : atoms;
   }
   let idx = lineIndexes.get(file);
   if (!idx) {
@@ -408,10 +414,13 @@ function resolveEndpointAtoms(
   const map = side === 'trunk' ? idx.trunk : idx.base;
   const maxLine = side === 'trunk' ? idx.maxTrunk : idx.maxBase;
   const lo = ep.line;
-  if (lo > maxLine || map.size === 0) return [];
+  if (lo > maxLine || map.size === 0) return matchMember();
   const hi = Math.min(ep.end_line ?? ep.line, maxLine);
-  if (hi < lo) return [];
-  if (lo === hi) return map.get(lo) ?? [];
+  if (hi < lo) return matchMember();
+  if (lo === hi) {
+    const direct = map.get(lo);
+    return direct && direct.length > 0 ? direct : matchMember();
+  }
   const hit = new Set<Atom>();
   if (hi - lo <= map.size) {
     for (let ln = lo; ln <= hi; ln += 1) {
@@ -422,7 +431,7 @@ function resolveEndpointAtoms(
       if (ln >= lo && ln <= hi) for (const a of list) hit.add(a);
     }
   }
-  return [...hit];
+  return hit.size > 0 ? [...hit] : matchMember();
 }
 
 function addIntraFileStructuralEdges(

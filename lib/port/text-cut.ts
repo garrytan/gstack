@@ -50,6 +50,7 @@ export interface ChunkSpan {
 
 export interface LineStates {
   depth: number[];
+  stack: string[];
   code: boolean[];
   sound: boolean;
 }
@@ -76,6 +77,8 @@ function usableName(word: string): boolean {
   return word.length >= MIN_NAME && !STOP_WORDS.has(word) && !/^[0-9_$]+$/.test(word);
 }
 
+const CLOSE_TO_OPEN: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
 function depthDelta(line: string): number {
   let d = 0;
   for (const ch of line) {
@@ -85,17 +88,54 @@ function depthDelta(line: string): number {
   return d;
 }
 
+function advanceStack(open: string[], line: string): boolean {
+  let ok = true;
+  for (const ch of line) {
+    if (ch === '(' || ch === '[' || ch === '{') {
+      open.push(ch);
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      if (open.length === 0 || open[open.length - 1] !== CLOSE_TO_OPEN[ch]) ok = false;
+      else open.pop();
+    }
+  }
+  return ok;
+}
+
+function scanRawQuoted(text: string, i: number): { quoteAt: number; end: number } | null {
+  const n = text.length;
+  if (i > 0 && /[A-Za-z0-9_$]/.test(text[i - 1]!)) return null;
+  let k = i;
+  if ((text[k] === 'b' || text[k] === 'c') && text[k + 1] === 'r') k += 2;
+  else if (text[k] === 'r') k += 1;
+  else return null;
+  let hashes = 0;
+  while (k < n && text[k] === '#') {
+    hashes += 1;
+    k += 1;
+  }
+  if (text[k] !== '"') return null;
+  const quoteAt = k;
+  const close = '"' + '#'.repeat(hashes);
+  const found = text.indexOf(close, quoteAt + 1);
+  return found < 0 ? null : { quoteAt, end: found + close.length };
+}
+
 function isLifetimeQuote(text: string, i: number): boolean {
   if (text[i] !== "'" || i + 1 >= text.length) return false;
-  const prev = i > 0 ? text[i - 1] : '';
-  if (prev !== '&' && prev !== '<' && prev !== ',' && prev !== '+' && prev !== ' ' && prev !== '(') return false;
   if (!/[A-Za-z_]/.test(text[i + 1]!)) return false;
   let k = i + 2;
   while (k < text.length && /[A-Za-z0-9_]/.test(text[k]!)) k += 1;
   if (text[k] === "'") return false;
-  const next = text[k] ?? '';
+  const prev = i > 0 ? text[i - 1]! : '';
   if (prev === '&' || prev === '<') return true;
-  return next === '>' || next === ',' || next === '+' || next === ':' || next === ')';
+  let p = i - 1;
+  while (p >= 0 && (text[p] === ' ' || text[p] === '\t')) p -= 1;
+  const prevSig = p >= 0 ? text[p]! : '';
+  const next = text[k] ?? '';
+  if (prevSig === '&' || prevSig === '<' || prevSig === '+') return true;
+  if (prevSig === ':') return next === '>' || next === ',' || next === '+' || next === ')' || next === ' ' || next === '{';
+  if (prevSig === ',') return next === '>' || next === ',' || next === '+' || (next === ':' && /^:[ \t]*'[A-Za-z_]/.test(text.slice(k, k + 24)));
+  return false;
 }
 
 function scanTripleQuote(text: string, i: number, quote: string): number {
@@ -225,6 +265,15 @@ export function scrubNoise(text: string, spans?: Array<[number, number]>): strin
       i += 1;
       continue;
     }
+    if (ch === 'r' || ch === 'b' || ch === 'c') {
+      const raw = scanRawQuoted(text, i);
+      if (raw) {
+        spans?.push([raw.quoteAt, raw.end - 1]);
+        out += text.slice(i, raw.quoteAt + 1) + text.slice(raw.quoteAt + 1, raw.end - 1).replace(/[^\n]/g, ' ') + text[raw.end - 1]!;
+        i = raw.end;
+        continue;
+      }
+    }
     if (ch === '"' || ch === "'") {
       if (ch === "'" && isLifetimeQuote(text, i)) {
         out += ch;
@@ -233,14 +282,28 @@ export function scrubNoise(text: string, spans?: Array<[number, number]>): strin
       }
       let j = i + 1;
       while (j < n && text[j] !== ch && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
-      if (j >= n || text[j] !== ch) {
-        out += ch;
-        i += 1;
+      if (j < n && text[j] === ch) {
+        spans?.push([i, j]);
+        out += ch + text.slice(i + 1, j).replace(/[^\n]/g, ' ') + ch;
+        i = j + 1;
         continue;
       }
-      spans?.push([i, j]);
-      out += ch + text.slice(i + 1, j).replace(/[^\n]/g, ' ') + ch;
-      i = j + 1;
+      if (ch === '"' && j < n && text[j] === '\n') {
+        const prev = i > 0 ? text[i - 1]! : '';
+        if (prev !== '/' && prev !== "'" && prev !== '`') {
+          let k = j + 1;
+          while (k < n && text[k] !== '"') k += text[k] === '\\' ? 2 : 1;
+          const after = k + 1 < n ? text[k + 1]! : '';
+          if (k < n && text[k] === '"' && (!after || /[\s;,\)\]}.:+?|&=!<>/]/.test(after))) {
+            spans?.push([i, k]);
+            out += ch + text.slice(i + 1, k).replace(/[^\n]/g, ' ') + ch;
+            i = k + 1;
+            continue;
+          }
+        }
+      }
+      out += ch;
+      i += 1;
       continue;
     }
     out += ch;
@@ -276,14 +339,16 @@ export function lineStates(text: string): LineStates {
   const spans: Array<[number, number]> = [];
   const scrubbed = scrubNoise(text, spans).split('\n');
   const depth: number[] = [];
+  const stack: string[] = [];
   const code: boolean[] = [];
-  let open = 0;
-  let low = 0;
+  const open: string[] = [];
+  let sound = true;
   for (const line of scrubbed) {
-    depth.push(open);
-    open += depthDelta(line);
-    low = Math.min(low, open);
+    depth.push(open.length);
+    stack.push(open.join(''));
+    if (!advanceStack(open, line)) sound = false;
   }
+  if (open.length !== 0) sound = false;
   spans.sort((a, b) => a[0] - b[0]);
   let at = 0;
   let span = 0;
@@ -292,7 +357,7 @@ export function lineStates(text: string): LineStates {
     code.push(!(span < spans.length && spans[span]![0] < at && spans[span]![1] >= at));
     at += line.length + 1;
   }
-  return { depth, code, sound: open === 0 && low >= 0 };
+  return { depth, stack, code, sound };
 }
 
 export function enclosingNames(text: string): string[] {
@@ -416,22 +481,21 @@ export function statementChunks(block: string, mayCut?: (line: number) => boolea
     off += line.length + 1;
   }
   const cuts: number[] = [];
-  let depth = 0;
-  let minDepth = 0;
+  const open: string[] = [];
+  let sound = true;
   let sawCode = false;
   for (let i = 0; i < lines.length; i += 1) {
     const code = scrubbed[i]!;
     const blank = code.trim() === '';
-    if (!blank && sawCode && depth === 0 && inCode[i] && indentWidth(code) === floor && !/^[ \t]*[)\]}.,?:|&+*=]/.test(code) && (mayCut?.(i) ?? true)) {
+    if (!blank && sawCode && open.length === 0 && inCode[i] && indentWidth(code) === floor && !/^[ \t]*[)\]}.,?:|&+*=]/.test(code) && (mayCut?.(i) ?? true)) {
       let at = i;
       while (at > 0 && inCode[at] && scrubbed[at - 1]!.trim() === '' && lines[at - 1]!.trim() !== '') at -= 1;
       if (at > (cuts[cuts.length - 1] ?? 0) && inCode[at]) cuts.push(at);
     }
     if (!blank) sawCode = true;
-    depth += depthDelta(code);
-    minDepth = Math.min(minDepth, depth);
+    if (!advanceStack(open, code)) sound = false;
   }
-  if (depth !== 0 || minDepth < 0 || cuts.length === 0) return [block];
+  if (!sound || open.length !== 0 || cuts.length === 0) return [block];
   const out: string[] = [];
   let from = 0;
   for (const cut of [...cuts, lines.length]) {
@@ -465,11 +529,11 @@ export function cutChunks(fromText: string, toText: string, lineMode: LineCountM
 
   const cutIn = (state: LineStates, start: number) => (line: number): boolean =>
     state.sound && state.code[start] !== false && state.code[start + line] === true &&
-    (state.depth[start + line] ?? 0) <= MAX_CUT_DEPTH && state.depth[start + line] === state.depth[start];
+    (state.depth[start + line] ?? 0) <= MAX_CUT_DEPTH && (state.stack[start + line] ?? '') === (state.stack[start] ?? '');
   const same = (a: number, b: number): boolean =>
-    (before.code[a] ?? true) === (after.code[b] ?? true) && (before.depth[a] ?? 0) === (after.depth[b] ?? 0);
+    (before.code[a] ?? true) === (after.code[b] ?? true) && (before.stack[a] ?? '') === (after.stack[b] ?? '');
   const neutral = (state: LineStates, at: number, len: number): boolean =>
-    state.sound && state.code[at] !== false && state.code[at + len] !== false && (state.depth[at] ?? 0) === (state.depth[at + len] ?? 0);
+    state.sound && state.code[at] !== false && state.code[at + len] !== false && (state.stack[at] ?? '') === (state.stack[at + len] ?? '');
 
   const flush = (): void => {
     if (!run) return;
