@@ -662,16 +662,39 @@ export function tryJointSplitScc(ctx: JointSplitContext, comp: readonly string[]
   const built = buildJointGraph(ctx, comp);
   if (!built) return false;
   const groups = orderNodeGroups([...built.graph.nodes.keys()], built.deps);
+  if (groups.length < 2) return false;
+  let totalNodeLines = 0;
+  let maxGroupLines = 0;
+  for (const g of groups) {
+    const gl = g.reduce((s, k) => s + built.graph.nodes.get(k)!.lines, 0);
+    totalNodeLines += gl;
+    if (gl > maxGroupLines) maxGroupLines = gl;
+  }
+  const minTarget = Math.max(1, maxGroupLines);
+  if (minTarget > ctx.cap) return false;
   let target = ctx.cap;
-  for (let attempt = 0; attempt < 4 && target > 0; attempt++) {
+  for (let attempt = 0; attempt < 16 && target >= minTarget; attempt++) {
     const batches = renderJointBatches(ctx, built.graph, groups, target);
-    if (!batches) return false;
+    if (!batches) {
+      let next: number;
+      if (target >= totalNodeLines) {
+        next = totalNodeLines - 1;
+      } else {
+        const shrunk = Math.min(target - 1, Math.floor(target * 0.95));
+        next = shrunk < minTarget && target > minTarget ? minTarget : shrunk;
+      }
+      if (next < minTarget || next <= 0 || next >= target) return false;
+      target = next;
+      continue;
+    }
     const over = Math.max(...batches.map((b) => b.lines - ctx.cap));
     if (over <= 0) {
       applyJointBatches(ctx, comp, batches);
       return true;
     }
-    target -= over;
+    const next = target - over;
+    if (next < minTarget || next <= 0) return false;
+    target = next;
   }
   return false;
 }

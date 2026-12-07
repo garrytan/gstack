@@ -282,6 +282,7 @@ function computeSliceLandingProgress(
   baseTree: ReadonlyMap<string, TreeEntry>,
   trunkTree: ReadonlyMap<string, TreeEntry>,
   saved?: SavedPlan,
+  capOverride?: number,
 ): {
   ok: boolean;
   progress: StatusSliceProgress[];
@@ -292,7 +293,7 @@ function computeSliceLandingProgress(
   const landedPartLinesByPath = new Map<string, number>();
   const outcome = saved
     ? { ok: true, slices: saved.slices, warnings: [] as string[], planError: undefined }
-    : computeStaticPlannedSlices({ repoRoot, loaded, mergeBase, trunkSha, diffEntries, trunkTree });
+    : computeStaticPlannedSlices({ repoRoot, loaded, mergeBase, trunkSha, diffEntries, trunkTree, capOverride });
   if (!outcome.ok) {
     return { ok: false, progress: [], landedPartLinesByPath, planError: outcome.planError, warnings: outcome.warnings };
   }
@@ -360,6 +361,7 @@ function computeSliceLandingProgress(
 export interface RunStatusOpts {
   repoRoot: string;
   loaded: LoadedPortConfig;
+  capOverride?: number;
   nowIso?: string;
   openPrsFile?: string;
   openSourceMode?: 'auto' | 'local_branches' | 'none';
@@ -437,19 +439,23 @@ export function runStatus(opts: RunStatusOpts): StatusResult {
       `no common merge-base found between ${loaded.baseRef} (${loaded.baseSha.slice(0, 12)}) and ${loaded.trunkRef} (${trunkSha.slice(0, 12)}); fetch full history before running status`,
     );
   }
+  if (opts.capOverride !== undefined && (!Number.isInteger(opts.capOverride) || opts.capOverride <= 0)) {
+    throw new PortError('PORT_USAGE', '--cap requires a positive integer >= 1');
+  }
+  const cap = opts.capOverride ?? loaded.limits.cap_source_lines;
   const mergeBase = mergeBases[0]!;
   const baseTree = listTreeEntries(repoRoot, loaded.baseSha);
   const trunkTree = listTreeEntries(repoRoot, trunkSha);
   const diffEntries = diffNumstatAndRaw(repoRoot, mergeBase, trunkSha);
-  const saved = opts.planPath ? loadSavedPlan(opts.planPath, { mergeBase, trunkSha, cap: loaded.limits.cap_source_lines, verifyConfigSha: computeVerifyConfigSha(loaded, loaded.limits.line_count_mode), lineMode: loaded.limits.line_count_mode }) : undefined;
-  const slicePlan = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree, saved);
+  const saved = opts.planPath ? loadSavedPlan(opts.planPath, { mergeBase, trunkSha, cap, verifyConfigSha: computeVerifyConfigSha(loaded, loaded.limits.line_count_mode), lineMode: loaded.limits.line_count_mode }) : undefined;
+  const slicePlan = computeSliceLandingProgress(repoRoot, loaded, mergeBase, trunkSha, diffEntries, baseTree, trunkTree, saved, cap);
   const { gap, distinctSourceLines } = computeRemainingGap(repoRoot, loaded, diffEntries, baseTree, trunkTree, slicePlan.landedPartLinesByPath);
   const sliceProgress = slicePlan.progress;
   const slicesPlanned = slicePlan.ok ? sliceProgress.length : null;
   const slicesLanded = slicePlan.ok ? sliceProgress.filter((s) => s.landed).length : null;
   const totalGapSourceLines = distinctSourceLines;
   const estimatedByLines = totalGapSourceLines > 0
-    ? Math.ceil(totalGapSourceLines / loaded.limits.cap_source_lines)
+    ? Math.ceil(totalGapSourceLines / cap)
     : 0;
   const unlandedSlices = slicePlan.ok
     ? Math.max(estimatedByLines, (slicesPlanned ?? 0) - (slicesLanded ?? 0))

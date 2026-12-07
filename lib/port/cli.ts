@@ -101,7 +101,7 @@ Commands:
   plan [--base <ref>] [--trunk <ref>] [--cap <n>] [--write <path>] [--allow-repo-commands]
        [--verify [--verify-resume <plan.json>] [--max-verify-runs <n>]]
   check-slice [--base <ref>] [--head <ref>] [--run-parity] [--allow-repo-commands] [--receipt <path>]
-  status [--base <ref>] [--trunk <ref>] [--now <ISO>] [--open-prs-file <path>] [--plan <plan.json>] [--strict-warnings]
+  status [--base <ref>] [--trunk <ref>] [--cap <n>] [--now <ISO>] [--open-prs-file <path>] [--plan <plan.json>] [--strict-warnings]
   sync [--base <ref>] [--trunk <ref>] [--dry-run] [--allow-repo-commands] [--push] [--materialize-conflicts]
   audit [--head <ref>] [--allow-repo-commands] [--mutants-file <path>] [--mutant <id>] [--list] [--order forward|reverse] [--resume [<id>]] [--cleanup]
   parity [--head <ref>] [--today <YYYY-MM-DD>] --allow-repo-commands
@@ -124,6 +124,12 @@ function parseIntFlag(flag: string, value: string | undefined): number {
     throw new PortError('PORT_USAGE', `${flag} requires a positive integer value`);
   }
   return Number.parseInt(value, 10);
+}
+
+function parsePositiveIntFlag(flag: string, value: string | undefined): number {
+  const n = parseIntFlag(flag, value);
+  if (n <= 0) throw new PortError('PORT_USAGE', `${flag} requires a positive integer >= 1`);
+  return n;
 }
 
 function parseCliArgs(argv: readonly string[]): ParsedArgs {
@@ -195,7 +201,7 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
       case '--run-parity': out.runParity = true; break;
       case '--parity-files': out.parityFiles.push(...next().split(',').map((s) => s.trim()).filter(Boolean)); break;
       case '--receipt': out.receipt = next(); break;
-      case '--cap': out.cap = parseIntFlag(arg, next()); break;
+      case '--cap': out.cap = parsePositiveIntFlag(arg, next()); break;
       case '--line-count-mode': {
         const v = next();
         if (v !== 'changed' && v !== 'added') throw new PortError('PORT_USAGE', '--line-count-mode must be "changed" or "added"');
@@ -477,7 +483,7 @@ async function dispatchLoadedCommand(
   }
   if (command === 'status') {
     const res = runStatus({
-      repoRoot, loaded, nowIso: args.now, openPrsFile: args.openPrsFile, openSourceMode: args.openSource, strictWarnings: args.strictWarnings, planPath: args.planPath,
+      repoRoot, loaded, capOverride: args.cap, nowIso: args.now, openPrsFile: args.openPrsFile, openSourceMode: args.openSource, strictWarnings: args.strictWarnings, planPath: args.planPath,
     });
     return emitSuccess({
       args, command, status: res.overall_status, configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),

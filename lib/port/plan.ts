@@ -469,9 +469,10 @@ export function computeStaticPlannedSlices(opts: {
   trunkSha: string;
   diffEntries: readonly GitDiffEntry[];
   trunkTree: ReadonlyMap<string, TreeEntry>;
+  capOverride?: number;
 }): StaticPlanOutcome {
   const { repoRoot, loaded, mergeBase, trunkSha, diffEntries, trunkTree } = opts;
-  const cap = loaded.limits.cap_source_lines;
+  const cap = opts.capOverride ?? loaded.limits.cap_source_lines;
   const lineMode = loaded.limits.line_count_mode;
   const ciParityGlobs = loaded.config.ci_parity?.globs ?? [];
   const allCiParityFiles = ciParityGlobs.length > 0
@@ -715,11 +716,22 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     ...(depRes.warnings.length > 0 ? { warnings: depRes.warnings } : {}),
   };
 
-  const staticOk = uncountableSources.length === 0 && mixedStrictSccs.length === 0 && oversizedSccs.length === 0 && oversizedUnits.length === 0;
+  if (uncountableSources.length > 0) throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', 'uncountable binary source file(s): ' + uncountableSources.join(', '), { gateResult: result });
+  if (mixedStrictSccs.length > 0) {
+    const desc = mixedStrictSccs.map((s) => '[' + s.members.join(', ') + '] (break ' + s.cycle_break.from + ' -> ' + s.cycle_break.to + ')').join('; ');
+    throw new PortError('PORT_SLICE_STRICT_MIXED', 'dependency cycle(s) cross the strict/non-strict boundary: ' + desc, { gateResult: result });
+  }
+  if (oversizedSccs.length > 0) throw new PortError('PORT_SLICE_SCC_OVERSIZED', oversizedSccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines', { gateResult: result });
+  if (oversizedUnits.length > 0) throw new PortError('PORT_SLICE_OVERSIZED', oversizedUnits.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap, { gateResult: result });
+
+  const hasOverCapPlan = (p: PlanResult): boolean =>
+    p.oversized_sccs.length > 0 || p.oversized_units.length > 0 || p.slices.some((s) => s.source_lines > p.cap_source_lines);
   const checkpoint = (p: PlanResult): void => {
-    if (opts.writePath) p.written_path = writePlanFile(opts.writePath, p, { publicSafe: opts.publicSafe, repoRoot });
+    if (opts.writePath && !hasOverCapPlan(p)) {
+      p.written_path = writePlanFile(opts.writePath, p, { publicSafe: opts.publicSafe, repoRoot });
+    }
   };
-  if (staticOk && opts.resumePlanPath) {
+  if (opts.resumePlanPath) {
     result.slices = loadResumeSlices(opts.resumePlanPath, {
       mergeBase,
       trunkSha,
@@ -730,7 +742,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
       trunkTree,
     });
   }
-  if (staticOk && opts.postProcess) {
+  if (opts.postProcess) {
     try {
       result = await opts.postProcess(result, { repoRoot, loaded, mergeBase, trunkSha, diffEntries, cutMode, trunkTree }, checkpoint);
     } catch (err) {
@@ -740,15 +752,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
     missingParitySlices = computeMissingParitySlices(result.slices, loaded, isCountedSourcePath);
     result.missing_parity_slices = missingParitySlices;
   }
-  checkpoint(result);
-
-  if (uncountableSources.length > 0) throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', 'uncountable binary source file(s): ' + uncountableSources.join(', '), { gateResult: result });
-  if (mixedStrictSccs.length > 0) {
-    const desc = mixedStrictSccs.map((s) => '[' + s.members.join(', ') + '] (break ' + s.cycle_break.from + ' -> ' + s.cycle_break.to + ')').join('; ');
-    throw new PortError('PORT_SLICE_STRICT_MIXED', 'dependency cycle(s) cross the strict/non-strict boundary: ' + desc, { gateResult: result });
-  }
-  if (oversizedSccs.length > 0) throw new PortError('PORT_SLICE_SCC_OVERSIZED', oversizedSccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines', { gateResult: result });
-  if (oversizedUnits.length > 0) throw new PortError('PORT_SLICE_OVERSIZED', oversizedUnits.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap, { gateResult: result });
   if (missingParitySlices.length > 0) throw new PortError('PORT_SLICE_MISSING_PARITY', 'slice(s) missing CI-run parity files: ' + missingParitySlices.join(', '), { gateResult: result });
+  checkpoint(result);
   return result;
 }
