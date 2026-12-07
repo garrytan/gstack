@@ -17,6 +17,7 @@ import * as path from 'node:path';
 import { ROOT, SMALL_PLAN, autoplan, env, journal, readRun } from './helpers/autoplan-run-fixture';
 import { capyRunner } from './helpers/autoplan-capy';
 import { captureDraft } from '../lib/autoplan-lean';
+import { ZERO_LLM_BASELINE, writePrompts, type Phase } from '../lib/autoplan-prompts';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-lean-'));
 afterAll(() => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -529,5 +530,72 @@ describe('draft capture base on a PR-branch clone (GST-1241)', () => {
     expect(main.draft.base).toBe('origin/main');
     expect(main.draft.files).toEqual(['lib/worker.ts']);
     expect(main.diff).toContain('+export const retry = (n: number) => Math.min(30_000, 500 * 2 ** n);');
+  });
+});
+
+describe('zero-LLM deterministic baseline check in unattended CEO prompts', () => {
+  const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
+
+  test('matches the interactive /autoplan Phase 1 CEO wording verbatim', () => {
+    const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'ceo-phase.md.tmpl'), 'utf8');
+    const match = /^- (Zero-LLM baseline:[\s\S]*?)(?=\n- |\n\n)/m.exec(tmpl);
+    expect(match).not.toBeNull();
+    const interactiveLine = match![1]!.replace(/\s+/g, ' ').trim();
+    expect(ZERO_LLM_BASELINE).toBe(interactiveLine);
+  });
+
+  test('appears once in --kind feature and Capy-default lean CEO lens prompts', () => {
+    const cwd = repo('zero-llm-feature', false);
+    const featureOut = path.join(TMP, 'zero-llm-feature', 'run');
+    const feature = run(['next', '--kind', 'feature', '--base', 'main', '--out', featureOut, '--plan', plan('zero-llm-feature'), '--no-ui'], cwd);
+    expect(feature.status, feature.stderr).toBe(0);
+    const featurePrompt = fs.readFileSync(path.join(featureOut, 'eng-native-prompt.md'), 'utf8');
+    expect(occurrences(featurePrompt, ZERO_LLM_BASELINE)).toBe(1);
+    expect(featurePrompt.indexOf(ZERO_LLM_BASELINE)).toBeGreaterThan(featurePrompt.indexOf('### CEO lens'));
+    expect(featurePrompt.indexOf(ZERO_LLM_BASELINE)).toBeLessThan(featurePrompt.indexOf('### Eng lens'));
+
+    const capy = capyRunner({ leanDefault: true });
+    try {
+      const capyOut = path.join(TMP, 'zero-llm-capy', 'run');
+      const capyRes = capy.ap(['next', '--out', capyOut, '--plan', plan('zero-llm-capy'), '--no-ui', '--no-dx', '--base', 'HEAD']);
+      expect(capyRes.status, capyRes.stderr).toBe(0);
+      const capyPrompt = fs.readFileSync(path.join(capyOut, 'eng-native-prompt.md'), 'utf8');
+      const beforeDraft = capyPrompt.slice(0, capyPrompt.indexOf('DRAFT CODE'));
+      expect(occurrences(beforeDraft, ZERO_LLM_BASELINE)).toBe(1);
+      expect(beforeDraft.indexOf(ZERO_LLM_BASELINE)).toBeGreaterThan(beforeDraft.indexOf('### CEO lens'));
+      expect(beforeDraft.indexOf(ZERO_LLM_BASELINE)).toBeLessThan(beforeDraft.indexOf('### Eng lens'));
+    } finally {
+      capy.cleanup();
+    }
+  });
+
+  test('appears once in both native and external CEO prompts on --full and --ceo-only runs', () => {
+    for (const [label, extra] of [['full', ['--full']], ['ceo-only', ['--ceo-only']]] as const) {
+      const out = path.join(TMP, `zero-llm-${label}`, 'run');
+      const res = run(['next', ...extra, '--out', out, '--plan', plan(`zero-llm-${label}`), ...(label === 'full' ? ['--no-ui', '--no-dx'] : [])], ROOT);
+      expect(res.status, res.stderr).toBe(0);
+      const nativePrompt = fs.readFileSync(path.join(out, 'ceo-native-prompt.md'), 'utf8');
+      const outsidePrompt = fs.readFileSync(path.join(out, 'ceo-outside-prompt.md'), 'utf8');
+      expect(occurrences(nativePrompt, ZERO_LLM_BASELINE), `${label} native`).toBe(1);
+      expect(occurrences(outsidePrompt, ZERO_LLM_BASELINE), `${label} outside`).toBe(1);
+    }
+  });
+
+  test('does not repeat in non-CEO phases on --full runs and keeps --kind fix exempt', () => {
+    const out = path.join(TMP, 'zero-llm-non-ceo');
+    fs.mkdirSync(out, { recursive: true });
+    const snapshotPath = path.join(out, 'plan.md');
+    fs.writeFileSync(snapshotPath, '# Plan\nAdd a deterministic parser.\n');
+    for (const phase of ['design', 'dx', 'eng'] as Phase[]) {
+      const prompts = writePrompts({ phase, snapshot: { nativePrompt: `review ${phase}\n`, snapshotPath, sha256: 'a'.repeat(64) }, outDir: out, priorConsensus: [] });
+      expect(fs.readFileSync(prompts.native, 'utf8')).not.toContain(ZERO_LLM_BASELINE);
+      expect(fs.readFileSync(prompts.outside, 'utf8')).not.toContain(ZERO_LLM_BASELINE);
+    }
+
+    const fixOut = path.join(TMP, 'zero-llm-fix', 'run');
+    const fix = run(['next', '--kind', 'fix', '--out', fixOut], ROOT);
+    expect(fix.status).toBe(0);
+    expect(fix.stdout).toContain('GSTACK_RESULT: skill=autoplan status=skipped run=-');
+    expect(fs.existsSync(fixOut)).toBe(false);
   });
 });
