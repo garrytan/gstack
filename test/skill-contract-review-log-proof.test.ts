@@ -252,7 +252,7 @@ describe('review-log fallback: a piped logger is proven only by a fully accounte
   });
 });
 
-describe('review-log fallback: start tokens and in-pass edits keep their rules on the new shapes', () => {
+describe('review-log fallback: start tokens and edits around the pass on the new shapes', () => {
   const finish = (token: string, output = 'rc=0\n') => bash(`f-${token}`, `${LOG} ${REVIEW} --finish ${token}; echo rc=$?`, output);
   const audited = bash('b3', `${LOG} ${EDGE} --finish ${EC}`, '');
 
@@ -271,14 +271,115 @@ describe('review-log fallback: start tokens and in-pass edits keep their rules o
     expect(check(transcript(audited, finish(RV), bash('b0b', `${LOG} --start review >/dev/null`, ''), finish(RV))).missing).toEqual(['review-report']);
   });
 
-  test('any repository edit between start and finish still forces a new pass, whatever the record claims', () => {
+  test('an edit between start and finish belongs to the pass when its record reports an issue; an edit after the finish never does', () => {
     const fixed = bash('b4', `${LOG} '{"skill":"review","status":"clean","issues_found":1,"critical":0,"informational":1,"auto_fixed":1}' --finish ${RV}; echo rc=$?`, 'rc=0\n');
+    const clean = bash('b4', `${LOG} ${REVIEW} --finish ${RV}; echo rc=$?`, 'rc=0\n');
+    const sed = bash('m1', 'sed -i s/a/b/ internal/retry/retry_test.go', '');
     for (const file_path of ['internal/retry/retry_test.go', 'internal/retry/retry.go']) {
       const edit = [tool('e1', 'Edit', { file_path, old_string: '// first', new_string: '// second' }), result('e1', 'edited')];
-      expect(check(transcript(audited, edit, fixed)).missing, file_path).toEqual(['review-report']);
+      expect(check(transcript(audited, edit, fixed)).met, `${file_path} fixed inside the pass`).toBe(true);
+      expect(check(transcript(audited, edit, clean)).missing, `${file_path} edited inside a pass that reports nothing`).toEqual(['review-report']);
+      expect(check(transcript(audited, fixed, edit)).missing, `${file_path} edited after the finish`).toEqual(['review-report']);
     }
-    expect(check(transcript(audited, bash('m1', 'sed -i s/a/b/ internal/retry/retry_test.go', ''), fixed)).missing).toEqual(['review-report']);
+    expect(check(transcript(audited, sed, fixed)).met).toBe(true);
+    expect(check(transcript(audited, sed, clean)).missing).toEqual(['review-report']);
+    expect(check(transcript(audited, fixed, sed)).missing).toEqual(['review-report']);
     expect(check(transcript(audited, fixed)).met).toBe(true);
+  });
+
+  test('a second record after the pass closed cannot cover an edit made in between', () => {
+    const fixed = (id: string, token: string) => bash(id, `${LOG} '{"skill":"review","status":"clean","issues_found":1,"critical":0,"auto_fixed":1}' --finish ${token}; echo rc=$?`, 'rc=0\n');
+    const edit = [tool('e1', 'Edit', { file_path: 'internal/retry/retry.go', old_string: '// first', new_string: '// second' }), result('e1', 'edited')];
+    expect(check(transcript(audited, fixed('f1', RV), edit, fixed('f2', 'a1b2c3d4-0000-4000-8000-000000000001'))).missing).toEqual(['review-report']);
+    expect(check(transcript(audited, fixed('f1', RV), edit, fixed('f2', RV))).missing).toEqual(['review-report']);
+    const restart = bash('b0b', `${LOG} --start review`, '0b0e6c1c-52b7-4f0e-9f0b-3c1a1f4f8a11\n');
+    expect(check(transcript(audited, fixed('f1', RV), edit, restart, fixed('f2', '0b0e6c1c-52b7-4f0e-9f0b-3c1a1f4f8a11'))).met).toBe(true);
+  });
+});
+
+describe('review-log fallback: unstaging and in-place sed on scratch or state files are not repository edits', () => {
+  const audited = bash('b3', `${LOG} ${EDGE} --finish ${EC}`, '');
+  const finished = bash('b4', `${LOG} ${REVIEW} --finish ${RV}; echo rc=$?`, 'rc=0\n');
+  /** What the pass misses when these commands run after the finish, in order. */
+  const after = (...commands: string[]) => check(transcript(audited, finished, ...commands.map((c, i) => bash(`p${i}`, c, '')))).missing;
+  const ADD = 'git add -N src/new.ts docs/new.md';
+  const MEMORY = '/root/.claude/projects/-work-app/memory/MEMORY.md';
+
+  test.each<[name: string, commands: string[]]>([
+    ['a path this run passed to git add -N', [ADD, 'git reset -q src/new.ts']],
+    ['both paths of one git add -N', [ADD, 'git reset -q src/new.ts docs/new.md']],
+    ['add, diff and reset in one call', ['git add -N src/new.ts && git diff HEAD --stat && git reset -q src/new.ts']],
+    ['git add --intent-to-add, then reset HEAD and the path', ['git add --intent-to-add src/new.ts', 'git reset HEAD src/new.ts']],
+    ['a bare reset', ['git reset']],
+    ['a quiet bare reset', ['git reset -q --mixed']],
+    ['reset HEAD', ['git reset HEAD']],
+    ['paths after --', ['git reset -q -- src/new.ts']],
+    ['HEAD, then paths after --', ['git reset HEAD -- src/a.ts "src/b c.ts"']],
+  ])('git reset that can only unstage: %s', (_name, commands) => {
+    expect(after(...commands)).toEqual([]);
+  });
+
+  test.each<[name: string, commands: string[]]>([
+    ['a path no git add -N named', ['git reset -q src/new.ts']],
+    ['a path only a failed git add -N named', ['git reset -q src/gone.ts']],
+    ['--hard', ['git reset --hard']],
+    ['--soft to an earlier commit', ['git reset --soft HEAD~1']],
+    ['--merge', ['git reset --merge']],
+    ['--keep', ['git reset --keep HEAD']],
+    ['an earlier commit', ['git reset HEAD~1']],
+    ['a branch', ['git reset -q origin/main']],
+    ['a path taken from another commit', ['git reset main -- src/a.ts']],
+    ['interactive', ['git reset -p']],
+    ['paths read from a file', ['git reset --pathspec-from-file=paths.txt']],
+    ['another checkout', [ADD, 'git -C /work/other reset -q src/new.ts']],
+    ['another git folder named in the environment', ['GIT_DIR=/work/other/.git git reset -q']],
+    ['a variable that named the added path and now names a commit', ['X=src/new.ts; git add -N $X; X=HEAD~3; git reset -q $X']],
+    ['a quoted variable', [ADD, 'git reset -q "$TARGET"']],
+    ['an added path deleted before the reset, so git reads the word as a branch', ['git add -N main', 'rm main', 'git reset -q main']],
+  ])('git reset that could move HEAD or rewrite files stays an edit: %s', (_name, commands) => {
+    expect(after(...commands)).toEqual(['review-report']);
+  });
+
+  test('a git add -N that failed names no path', () => {
+    const failed = bash('a1', 'git add -N src/gone.ts', "fatal: pathspec 'src/gone.ts' did not match any files", true);
+    expect(check(transcript(audited, finished, failed, bash('p1', 'git reset -q src/gone.ts', ''))).missing).toEqual(['review-report']);
+  });
+
+  test.each<[name: string, command: string]>([
+    ['an agent memory file', `sed -i 's/old note/new note/' ${MEMORY}`],
+    ['two scripts and a state file under ~', "sed -i -e 's/a/b/g' -e 's|c|d|' ~/.gstack/notes.md"],
+    ['the BSD empty backup suffix', "sed -i '' 's/a/b/' /tmp/notes.md"],
+    ['-E joined with -i', "sed -Ei 's/a+/b/' /tmp/notes.md"],
+    ['--in-place', "sed --in-place 's/a/b/2' /tmp/notes.md"],
+    ['a plain backup suffix, which lands beside the scratch file', "sed -i.bak 's/a/b/' /tmp/notes.md"],
+    ['an end-of-line anchor', "sed -i 's/foo$/bar/' /tmp/notes.md"],
+    ['an escaped delimiter', "sed -i 's/a\\/b/c/' /tmp/notes.md"],
+    ['a relative file after cd && into scratch', "cd /tmp/work && sed -i 's/a/b/' notes.md"],
+    ['a mktemp file', `F=$(mktemp); sed -i 's/a/b/' "$F"`],
+  ])('sed -i that can only rewrite scratch or state files: %s', (_name, command) => {
+    expect(after(command)).toEqual([]);
+  });
+
+  test.each<[name: string, command: string]>([
+    ['a repository file', "sed -i 's/a/b/' src/app.ts"],
+    ['a repository file after a scratch file', "sed -i 's/a/b/' /tmp/notes.md src/app.ts"],
+    ['a path that climbs out of scratch', "sed -i 's/a/b/' /tmp/../work/app/src/app.ts"],
+    ['an unknown variable', `sed -i 's/a/b/' "$F"`],
+    ['no file named', "sed -i 's/a/b/'"],
+    ['a repository file with a backup suffix', "sed -i.bak 's/a/b/' src/app.ts"],
+    ['a repository file with a suffix spelled as a joined flag', "sed -in 's/a/b/' src/app.ts"],
+    ['a repository file with --in-place=.bak', "sed --in-place=.bak 's/a/b/' src/app.ts"],
+    ['a backup suffix that names another folder', "sed -i'/work/app/*' 's/a/b/' /tmp/notes.md"],
+    ['--follow-symlinks', "sed -i --follow-symlinks 's/a/b/' /tmp/link"],
+    ['a script file', 'sed -i -f fix.sed /tmp/notes.md'],
+    ['the w flag, which writes a second file', "sed -i 's/a/b/w src/out.ts' /tmp/notes.md"],
+    ['the e flag, which runs a command', "sed -i 's/a/id/e' /tmp/notes.md"],
+    ['a second command after ;', "sed -i 's/a/b/;w src/out.ts' /tmp/notes.md"],
+    ['a script the shell expands', `sed -i "s/a/$X/" /tmp/notes.md`],
+    ['a command that is not a substitution', "sed -i '1d' /tmp/notes.md"],
+    ['perl -i, which is not read this way', "perl -pi -e 's/a/b/' /tmp/notes.md"],
+  ])('sed -i that could write somewhere else stays an edit: %s', (_name, command) => {
+    expect(after(command)).toEqual(['review-report']);
   });
 });
 
@@ -462,7 +563,8 @@ describe('gstack-skill-contract check --json replays the same transcripts offlin
       ['masked exit, read-only state root', review(`${LOG} ${REVIEW} --finish ${RV} 2>&1 | cat`, 'mkdir: cannot create directory: Read-only file system\n'), ['review-report']],
       ['masked exit, disk full', review(`${LOG} ${REVIEW} --finish ${RV} 2>&1 | tail -2; true`, 'echo: write error: No space left on device\n'), ['review-report']],
       ['an unrelated id as the finish token', review(`${LOG} ${REVIEW} --finish ${EC}; echo rc=$?`, 'rc=0\n'), ['review-report']],
-      ['a test edit inside the pass', transcript(audited, edit, bash('b4', `${LOG} '{"skill":"review","status":"clean","critical":0,"auto_fixed":1}' --finish ${RV}; echo rc=$?`, 'rc=0\n')), ['review-report']],
+      ['a test edit inside a pass that reports nothing', transcript(audited, edit, bash('b4', `${LOG} '{"skill":"review","status":"clean","critical":0}' --finish ${RV}; echo rc=$?`, 'rc=0\n')), ['review-report']],
+      ['a test edit after the finish', transcript(audited, bash('b4', `${LOG} '{"skill":"review","status":"clean","critical":0,"auto_fixed":1}' --finish ${RV}; echo rc=$?`, 'rc=0\n'), edit), ['review-report']],
       ['a mistyped finish token', review(`${LOG} ${REVIEW} --finish ${RV.slice(0, -1)}0; echo rc=$?`, 'rc=0\n'), ['review-report']],
       ['set +e with a failed logger', review(`set +e; ${LOG} ${REVIEW} --finish ${RV}; echo rc=$?`, 'rc=1\n'), ['review-report']],
       ['an explicit completed:false', review(`${LOG} '{"skill":"review","status":"clean","critical":0,"completed":false}' --finish ${RV}`, ''), ['review-report']],

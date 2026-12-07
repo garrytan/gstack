@@ -36,7 +36,7 @@ contract:
 
 Finish only when each of these exists (contract v1):
 
-- `specialists-dispatched`: the specialist selection printed (`Dispatching N specialists:` ...), then one Agent dispatch per specialist it names (none when a small diff skips them), plus `cross-cutting` when Bash prints `DIFF_LINES: N` over 200.
+- `specialists-dispatched`: unless inline (below), the specialist selection printed (`Dispatching N specialists:` ...), then one Agent dispatch per specialist it names (none when a small diff skips them), plus `cross-cutting` when `DIFF_LINES: N` > 200.
 - `edge-case-audit`: an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and `PROD_DIFF_LINES: N` < 100, `DIFF_LINES: N` < 500).
 - `outside-voice`: Step 4.8's `gstack-outside-voice --pass edge-case` status, or a non-ready `CODEX_MODE:`.
 - `review-report`: a `Pre-Landing Review` with Gate edits filled in (`none: <why>` where the skill's own stop rule leaves one empty); run `gstack-review-precision gate` if CRITICAL >= 1.
