@@ -202,6 +202,7 @@ gate, file, archive, or spawn from this summary:
 - **End every message with your questions.** Last thing the user reads.
 - **Call out assumptions explicitly.** "I'm assuming this only affects the admin
   role — is that right?"
+- **Check the converse on one-way rules:** On "only when X" / "if X then Y" rules, ask if the reverse holds: when X is true, must Y happen, or would doing nothing vacuously satisfy the rule? Raise a question + vacuous counterexample if underspecified; skip and never rewrite to iff when other gates or one-way discretion are explicit.
 - **Reference specific code when you can.** Don't ask "does this touch the
   database?" — look at the code and ask "this needs a new column on `orders` —
   or is a separate table better?"

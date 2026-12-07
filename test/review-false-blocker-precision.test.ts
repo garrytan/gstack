@@ -5,17 +5,23 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { ALL_HOST_CONFIGS } from '../hosts';
+import { generateReviewInlineOutsidePreflight } from '../scripts/resolvers/outside-voice';
+import { HOST_PATHS } from '../scripts/resolvers/types';
+import { checkContract, parseContract, type Transcript } from '../lib/skill-contract';
+import { readFrontmatter } from '../lib/skill-route';
 import {
   ALWAYS_BLOCKING_VERIFIED_CLASSES,
   defaultRepoReader,
   detectBannedBlockerClass,
+  detectStateMachineInDiff,
   evaluateBlockerGate,
-
   extractAnchors,
   formatAnchor,
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_EXAMPLE,
   GATE_JSONL_SCHEMA_HINT,
+  isDocOnlyPath,
+  isPureDocsDiff,
   isTestPath,
   measureDiffLineSplit,
   normalizeRepoPath,
@@ -2788,5 +2794,666 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     const fullWorkflowDoc = fs.readFileSync(path.join(ROOT, 'review/sections/full-workflow.md'), 'utf8');
     expect(fullWorkflowDoc).toContain('gstack-review-precision gate');
     expect(fullWorkflowDoc).toContain('caller_guard_checked: true');
+  });
+
+  test('auth-scoped role, entitlements, and Info.plist paths route to multi-agent without explicit --scope flags', () => {
+    for (const p of ['app/models/user_role.rb', 'ios/App.entitlements', 'ios/Info.plist', 'ios/App-Info.plist', 'ios/PrivacyInfo.xcprivacy']) {
+      const direct = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 20, prodDiffLines: 20, testDiffLines: 0 });
+      expect(direct.smallLowRisk, p).toBe(false);
+      expect(direct.reviewMode, p).toBe('multi-agent');
+      expect(direct.highRiskTriggers, p).toContain('auth/security');
+
+      const cli = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(cli.status, p).toBe(0);
+      const parsed = JSON.parse(cli.stdout);
+      expect(parsed.smallLowRisk, p).toBe(false);
+      expect(parsed.reviewMode, p).toBe('multi-agent');
+      expect(parsed.highRiskTriggers, p).toContain('auth/security');
+    }
+  });
+
+  test('pure-docs stay inline while agent-prompt Markdown and mixed diffs preserve high-risk triggers', () => {
+    expect(isDocOnlyPath('./docs/auth.md')).toBe(true);
+    expect(isDocOnlyPath('docs\\auth.md')).toBe(true);
+    expect(isDocOnlyPath('README.md')).toBe(true);
+    expect(isDocOnlyPath('docs/auth.ts')).toBe(false);
+    expect(isDocOnlyPath('review/references/blocker-gate.md')).toBe(false);
+    expect(isDocOnlyPath('review/gate-integrity.md')).toBe(false);
+    expect(isDocOnlyPath('ship/DRIVER.md')).toBe(false);
+    expect(isDocOnlyPath('AGENTS.md')).toBe(false);
+    expect(isDocOnlyPath('docs/mobile/Info.plist')).toBe(false);
+    expect(isDocOnlyPath('docs/sample/App.entitlements')).toBe(false);
+    expect(isDocOnlyPath('docs/sample/PrivacyInfo.xcprivacy')).toBe(false);
+    expect(isDocOnlyPath('docs/api/login.php')).toBe(false);
+    expect(isDocOnlyPath('docs/bin/deploy')).toBe(false);
+    expect(isDocOnlyPath('docs/images/arch.png')).toBe(true);
+    expect(isPureDocsDiff(['./docs/auth.md', 'docs/api/openapi.md'])).toBe(true);
+    expect(isPureDocsDiff(['docs/api/login.php'])).toBe(false);
+
+    // Unknown executable extensions under docs/ must NOT be treated as pure prose
+    const phpDoc = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/api/login.php'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(phpDoc.status).toBe(0);
+    expect(JSON.parse(phpDoc.stdout)).toMatchObject({
+      smallLowRisk: false,
+      reviewMode: 'multi-agent',
+      highRiskTriggers: ['api'],
+    });
+    expect(isPureDocsDiff(['review/references/blocker-gate.md'])).toBe(false);
+    expect(isPureDocsDiff(['docs/mobile/Info.plist'])).toBe(false);
+
+    // Machine-consumed Apple permission configs under docs/ must stay multi-agent (never pure-docs inline)
+    for (const p of ['docs/mobile/Info.plist', 'docs/sample/App.entitlements', 'docs/sample/PrivacyInfo.xcprivacy']) {
+      const appleDoc = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(appleDoc.status, p).toBe(0);
+      expect(JSON.parse(appleDoc.stdout), p).toMatchObject({
+        smallLowRisk: false,
+        reviewMode: 'multi-agent',
+        highRiskTriggers: ['auth/security'],
+      });
+    }
+
+    for (const p of ['docs/auth.md', './docs/auth.md', 'docs/migrations/notes.md', 'docs/api/openapi.md', 'docs/role-guide.md', 'docs/session-notes.md']) {
+      const cli = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(cli.status, p).toBe(0);
+      const parsed = JSON.parse(cli.stdout);
+      expect(parsed.smallLowRisk, p).toBe(true);
+      expect(parsed.reviewMode, p).toBe('single-pass-inline');
+      expect(parsed.edgeCaseAuditMode, p).toBe('inline');
+      expect(parsed.highRiskTriggers, p).toEqual([]);
+      expect(parsed.selected, p).toEqual([]);
+    }
+
+    // Agent-prompt Markdown (alone or mixed with code) must keep money/gate/concurrency high-risk routing
+    for (const pathsArg of ['review/references/blocker-gate.md', 'review/references/blocker-gate.md,src/util.ts']) {
+      const promptDiff = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', pathsArg],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(promptDiff.status, pathsArg).toBe(0);
+      expect(JSON.parse(promptDiff.stdout), pathsArg).toMatchObject({
+        smallLowRisk: false,
+        reviewMode: 'multi-agent',
+        highRiskTriggers: ['money/gate/concurrency'],
+      });
+    }
+
+    // Mixed non-pure-docs diff retains base !pureDocs path-trigger behavior
+    const mixed = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.md,src/utils/slug.ts'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(mixed.status).toBe(0);
+    expect(JSON.parse(mixed.stdout)).toMatchObject({
+      smallLowRisk: false,
+      reviewMode: 'multi-agent',
+      highRiskTriggers: ['auth/security'],
+    });
+
+    const docsCode = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.ts'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(docsCode.status).toBe(0);
+    expect(JSON.parse(docsCode.stdout)).toMatchObject({
+      smallLowRisk: false,
+      reviewMode: 'multi-agent',
+      highRiskTriggers: ['auth/security'],
+    });
+
+    const explicit = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.md', '--scope', 'SCOPE_AUTH=true'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(explicit.status).toBe(0);
+    expect(JSON.parse(explicit.stdout)).toMatchObject({
+      smallLowRisk: false,
+      reviewMode: 'multi-agent',
+      highRiskTriggers: ['auth/security'],
+    });
+  });
+
+  test('select --diff-base detects state-machine additions, guard deletions, untracked code, and unscanned oversized/unreadable files', () => {
+    const repo = makeTempRepo({
+      'src/items.ts': [
+        'export const count = (xs: string[]) => xs.length;',
+        'export function processItem(p: { status: string }) {',
+        "  if (p.status !== 'pending') throw new Error('cannot approve a non-pending proposal');",
+        "  return 'ok';",
+        '}',
+        '',
+      ].join('\n'),
+      'docs/proposals.md': '# Proposals\n',
+    });
+    const gitExec = (gArgs: string[]) => {
+      const r = spawnSync('git', gArgs, {
+        cwd: repo,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' },
+      });
+      expect(r.status, gArgs.join(' ') + ': ' + r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    gitExec(['init']);
+    gitExec(['add', '.']);
+    gitExec(['commit', '-m', 'seed']);
+    const baseSha = gitExec(['rev-parse', 'HEAD']);
+
+    fs.writeFileSync(path.join(repo, 'docs/proposals.md'), '# Proposals\nA pending proposal can be approved or rejected.\n');
+    expect(detectStateMachineInDiff(repo, baseSha)).toBe('false');
+    const docsSelect = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(docsSelect.status).toBe(0);
+    expect(JSON.parse(docsSelect.stdout)).toMatchObject({ smallLowRisk: true, reviewMode: 'single-pass-inline' });
+
+    // Deleting a state-machine transition guard triggers state-machines even with zero added lines
+    gitExec(['checkout', '--', 'docs/proposals.md']);
+    fs.writeFileSync(
+      path.join(repo, 'src/items.ts'),
+      [
+        'export const count = (xs: string[]) => xs.length;',
+        'export function processItem(p: { status: string }) {',
+        "  return 'ok';",
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(detectStateMachineInDiff(repo, baseSha)).toBe('true');
+    const deletedGuardSelect = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(deletedGuardSelect.status).toBe(0);
+    const deletedGuardParsed = JSON.parse(deletedGuardSelect.stdout);
+    expect(deletedGuardParsed.smallLowRisk).toBe(false);
+    expect(deletedGuardParsed.reviewMode).toBe('multi-agent');
+    expect(deletedGuardParsed.highRiskTriggers).toContain('state-machine');
+    expect(deletedGuardParsed.selected.map((s: { name: string }) => s.name)).toContain('state-machines');
+
+    // Adding state-machine code triggers state-machines; explicit SCOPE_STATE_MACHINE=false overrides
+    fs.writeFileSync(
+      path.join(repo, 'src/items.ts'),
+      'export const count = (xs: string[]) => xs.length;\nexport function approveProposal(proposal: { pending: boolean }) { return proposal.pending ? "approved" : "rejected"; }\n',
+    );
+    expect(detectStateMachineInDiff(repo, baseSha)).toBe('true');
+    const trackedSelect = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(trackedSelect.status).toBe(0);
+    const trackedParsed = JSON.parse(trackedSelect.stdout);
+    expect(trackedParsed.smallLowRisk).toBe(false);
+    expect(trackedParsed.reviewMode).toBe('multi-agent');
+    expect(trackedParsed.highRiskTriggers).toContain('state-machine');
+    expect(trackedParsed.selected.map((s: { name: string }) => s.name)).toContain('state-machines');
+
+    const overrideSelect = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--scope', 'SCOPE_STATE_MACHINE=false'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(overrideSelect.status).toBe(0);
+    expect(JSON.parse(overrideSelect.stdout)).toMatchObject({ smallLowRisk: true, reviewMode: 'single-pass-inline' });
+
+    // Untracked code with state-machine transition triggers state-machines
+    gitExec(['checkout', '--', 'src/items.ts']);
+    fs.writeFileSync(
+      path.join(repo, 'src/new_items.ts'),
+      'export function releaseHold(hold: { pending: boolean }) { return hold.pending ? "released" : "dropped"; }\n',
+    );
+    expect(detectStateMachineInDiff(repo, baseSha)).toBe('true');
+    const untrackedSelect = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(untrackedSelect.status).toBe(0);
+    const untrackedParsed = JSON.parse(untrackedSelect.stdout);
+    expect(untrackedParsed.smallLowRisk).toBe(false);
+    expect(untrackedParsed.reviewMode).toBe('multi-agent');
+    expect(untrackedParsed.highRiskTriggers).toContain('state-machine');
+
+    // Oversized (>4 MiB) untracked code returns 'unknown' and conservatively selects state-machines
+    fs.rmSync(path.join(repo, 'src/new_items.ts'), { force: true });
+    const hugeCode = path.join(repo, 'src/huge_items.ts');
+    fs.writeFileSync(
+      hugeCode,
+      'export function approveProposal(p: { pending: boolean }) { return p.pending; }\n' + '// ' + 'x'.repeat(4 * 1024 * 1024 + 64) + '\n',
+    );
+    try {
+      expect(detectStateMachineInDiff(repo, baseSha)).toBe('unknown');
+      const hugeSelect = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--markers'],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(hugeSelect.status).toBe(0);
+      expect(hugeSelect.stdout).toContain('SCOPE_STATE_MACHINE=unknown');
+      const hugeJsonLine = hugeSelect.stdout.trim().split('\n').at(-1)!;
+      const hugeParsed = JSON.parse(hugeJsonLine);
+      expect(hugeParsed.smallLowRisk).toBe(false);
+      expect(hugeParsed.reviewMode).toBe('multi-agent');
+      expect(hugeParsed.highRiskTriggers).toContain('state-machine');
+      expect(hugeParsed.selected.map((s: { name: string }) => s.name)).toContain('state-machines');
+    } finally {
+      fs.rmSync(hugeCode, { force: true });
+    }
+
+    // E2E test-only files stay consistent with isTestPath (no state-machine false trigger)
+    fs.mkdirSync(path.join(repo, 'e2e'), { recursive: true });
+    const e2eFile = path.join(repo, 'e2e/items.ts');
+    fs.writeFileSync(e2eFile, 'export const approved = "pending";\n');
+    try {
+      expect(detectStateMachineInDiff(repo, baseSha)).toBe('false');
+      const e2eSelect = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--markers'],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(e2eSelect.status).toBe(0);
+      expect(e2eSelect.stdout).toContain('SCOPE_STATE_MACHINE=false');
+      expect(JSON.parse(e2eSelect.stdout.trim().split('\n').at(-1)!)).toMatchObject({
+        smallLowRisk: true,
+        reviewMode: 'single-pass-inline',
+      });
+    } finally {
+      fs.rmSync(e2eFile, { force: true });
+    }
+
+    // Hunk lines starting with ++ / -- must not corrupt file headers in changedDiffLines
+    fs.writeFileSync(
+      path.join(repo, 'src/items.ts'),
+      [
+        'export const count = (xs: string[]) => xs.length;',
+        '++ docs/fake.md',
+        'export function approveProposal(proposal: { pending: boolean }) { return proposal.pending ? "approved" : "rejected"; }',
+        '',
+      ].join('\n'),
+    );
+    expect(detectStateMachineInDiff(repo, baseSha)).toBe('true');
+    gitExec(['checkout', '--', 'src/items.ts']);
+
+    // Oversized (>4 MiB) untracked doc does not falsely return 'unknown'
+    const hugeDoc = path.join(repo, 'docs/huge.md');
+    fs.writeFileSync(hugeDoc, '# Notes\n' + 'x'.repeat(4 * 1024 * 1024 + 64) + '\n');
+    try {
+      expect(detectStateMachineInDiff(repo, baseSha)).toBe('false');
+    } finally {
+      fs.rmSync(hugeDoc, { force: true });
+    }
+
+    if (process.platform !== 'win32' && (typeof process.geteuid !== 'function' || process.geteuid() !== 0)) {
+      const unreadable = path.join(repo, 'src/unreadable.ts');
+      fs.writeFileSync(unreadable, 'export const ok = 1;\n', { mode: 0o000 });
+      try {
+        expect(detectStateMachineInDiff(repo, baseSha)).toBe('unknown');
+        const unreadSelect = spawnSync(
+          process.execPath,
+          [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+          { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+        );
+        expect(unreadSelect.status).toBe(0);
+        expect(JSON.parse(unreadSelect.stdout).selected.map((s: { name: string }) => s.name)).toContain('state-machines');
+      } finally {
+        fs.chmodSync(unreadable, 0o600);
+        fs.rmSync(unreadable, { force: true });
+      }
+    }
+  });
+
+  test('inline /review fast path executes preflight cleanly on Claude and Codex and satisfies real checkContract end to end', () => {
+    const claudeDoc = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
+    const codexDoc = fs.readFileSync(path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
+
+    expect(Buffer.byteLength(claudeDoc)).toBeLessThanOrEqual(10_020);
+
+    const claudePreflight = generateReviewInlineOutsidePreflight({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'claude',
+      paths: HOST_PATHS.claude,
+    });
+    const codexPreflight = generateReviewInlineOutsidePreflight({
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: 'codex',
+      paths: HOST_PATHS.codex,
+    });
+    expect(claudePreflight).toContain('gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host claude');
+    expect(codexPreflight).not.toContain('gstack-codex-probe');
+    expect(codexPreflight).toContain('gstack-review-precision preflight --host codex');
+    expect(codexPreflight).toContain('Claude Code outside voice');
+
+    expect(claudeDoc).toContain('gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host claude');
+    expect(claudeDoc).toContain('gstack-review-precision select --diff-base "$DIFF_BASE" --markers');
+
+    expect(codexDoc).not.toContain('gstack-codex-probe');
+    expect(codexDoc).toContain('gstack-review-precision preflight --host codex');
+    expect(codexDoc).toContain('Claude Code outside voice');
+
+    for (const doc of [claudeDoc, codexDoc]) {
+      expect(doc).toContain('"full review"');
+      expect(doc).toContain('"structured review"');
+      expect(doc).toContain('"P1 gate"');
+      expect(doc).toContain('--deep');
+      expect(doc).toContain('--all-specialists');
+
+      const startIdx = doc.indexOf('gstack-review-log --start review');
+      const selectIdx = doc.indexOf('gstack-review-precision select --diff-base');
+      const finishIdx = doc.indexOf('--finish');
+      expect(startIdx).toBeGreaterThan(-1);
+      expect(selectIdx).toBeGreaterThan(startIdx);
+      expect(finishIdx).toBeGreaterThan(selectIdx);
+      expect(doc).toContain('`main`/`master`');
+      expect(doc).toContain('before reading diff/code');
+      expect(doc).toContain('git diff "$DIFF_BASE"');
+      expect(doc).toContain('each file from `git ls-files --others --exclude-standard`');
+      expect(doc).toContain('skip `full-workflow.md`');
+      expect(doc).toContain('keep 4.7 smoke');
+      expect(doc).toContain('references/blocker-gate.md');
+      expect(doc).toContain('references/secondary-flows.md');
+      expect(doc).toContain('skip `STOP` reads');
+    }
+
+    // 1. Execute real preflight CLI for both Claude and Codex hosts
+    const disabledRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-review-preflight-disabled-'));
+    const enabledRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-review-preflight-enabled-'));
+    tempDirs.push(disabledRoot, enabledRoot);
+    fs.writeFileSync(path.join(disabledRoot, 'config.yaml'), 'codex_reviews: disabled\n', 'utf8');
+    fs.writeFileSync(path.join(enabledRoot, 'config.yaml'), 'codex_reviews: enabled\n', 'utf8');
+
+    const baseCleanEnv = {
+      ...process.env,
+      GSTACK_NO_VOICE: '',
+      CODEX_MODE: '',
+      CLAUDECODE: '',
+      CODEX_THREAD_ID: '',
+      CODEX_SANDBOX: '',
+      GSTACK_ACTIVE_HOST: '',
+      GSTACK_CLAUDE_BIN: '',
+      CLAUDE_BIN: '',
+      GSTACK_HOME: '',
+      GSTACK_STATE_DIR: '',
+      CLAUDE_PLUGIN_DATA: '',
+    };
+    const precisionBin = path.join(ROOT, 'bin/gstack-review-precision');
+    const probeBin = path.join(ROOT, 'bin/gstack-codex-probe');
+
+    const claudeDisabled = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'claude'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: disabledRoot },
+    });
+    expect(claudeDisabled.status).toBe(0);
+    expect(claudeDisabled.stdout.trim()).toBe('CODEX_MODE: disabled');
+
+    const claudeUnderCodex = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'claude'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, GSTACK_ACTIVE_HOST: 'codex' },
+    });
+    expect(claudeUnderCodex.status).toBe(0);
+    expect(claudeUnderCodex.stdout.trim()).toBe('CODEX_MODE: under_codex');
+
+    const claudeMissingCli = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'claude'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, PATH: enabledRoot },
+    });
+    expect(claudeMissingCli.status).toBe(0);
+    expect(claudeMissingCli.stdout.trim()).toBe('CODEX_MODE: not_installed');
+
+    const codexDisabled = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: disabledRoot },
+    });
+    expect(codexDisabled.status).toBe(0);
+    expect(codexDisabled.stdout.trim()).toBe('CODEX_MODE: disabled');
+
+    const codexUnderClaude = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, CLAUDECODE: '1' },
+    });
+    expect(codexUnderClaude.status).toBe(0);
+    expect(codexUnderClaude.stdout.trim()).toBe('CODEX_MODE: under_current_harness');
+
+    const codexMissingClaude = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, PATH: enabledRoot },
+    });
+    expect(codexMissingClaude.status).toBe(0);
+    expect(codexMissingClaude.stdout.trim()).toBe('CODEX_MODE: not_installed');
+
+    const codexStaleAbs = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, GSTACK_CLAUDE_BIN: path.join(enabledRoot, 'missing-claude') },
+    });
+    expect(codexStaleAbs.status).toBe(0);
+    expect(codexStaleAbs.stdout.trim()).toBe('CODEX_MODE: not_installed');
+
+    const codexDirOverride = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, GSTACK_CLAUDE_BIN: enabledRoot },
+    });
+    expect(codexDirOverride.status).toBe(0);
+    expect(codexDirOverride.stdout.trim()).toBe('CODEX_MODE: not_installed');
+
+    if (process.platform !== 'win32') {
+      const nonExec = path.join(enabledRoot, 'non-exec-claude');
+      fs.writeFileSync(nonExec, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      const codexNonExec = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, GSTACK_CLAUDE_BIN: nonExec },
+      });
+      expect(codexNonExec.status).toBe(0);
+      expect(codexNonExec.stdout.trim()).toBe('CODEX_MODE: not_installed');
+    }
+
+    const codexReadyClaude = spawnSync(process.execPath, [...bunIsolationArgs(), precisionBin, 'preflight', '--host', 'codex'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot, GSTACK_CLAUDE_BIN: process.execPath },
+    });
+    expect(codexReadyClaude.status).toBe(0);
+    expect(codexReadyClaude.stdout.trim()).toBe('CODEX_MODE: ready');
+
+    // Execute the exact rendered Claude fallback shell command against shipped bin/gstack-codex-probe + bin/gstack-review-precision
+    let claudePreflightOut = 'CODEX_MODE: disabled\n';
+    const claudePreflightCmd = `"${probeBin}" preflight --native-review 2>/dev/null || "${precisionBin}" preflight --host claude`;
+    if (process.platform !== 'win32') {
+      const shellPreflight = spawnSync('bash', ['-c', claudePreflightCmd], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...baseCleanEnv, GSTACK_STATE_ROOT: disabledRoot },
+      });
+      expect(shellPreflight.status, shellPreflight.stderr).toBe(0);
+      expect(shellPreflight.stdout.trim()).toBe('CODEX_MODE: disabled');
+      claudePreflightOut = shellPreflight.stdout;
+    }
+
+    // 2. End-to-end replay through the real skill-contract checker (Claude + Codex)
+    const parsedContract = parseContract(readFrontmatter(path.join(ROOT, 'review/SKILL.md')) ?? '');
+    expect(parsedContract && 'contract' in parsedContract).toBe(true);
+    if (!parsedContract || !('contract' in parsedContract)) throw new Error('expected contract');
+    const contract = parsedContract.contract;
+
+    const repo = makeTempRepo({
+      'src/format.ts': 'export const fmt = (s: string) => s.trim();\n',
+      'test/format.test.ts': 'export const ok = true;\n',
+    });
+    const gitExec = (gArgs: string[]) => {
+      const r = spawnSync('git', gArgs, {
+        cwd: repo,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' },
+      });
+      expect(r.status, gArgs.join(' ') + ': ' + r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    gitExec(['init']);
+    gitExec(['add', '.']);
+    gitExec(['commit', '-m', 'seed']);
+    const baseSha = gitExec(['rev-parse', 'HEAD']);
+
+    const scenarios: Array<{ name: string; write: () => void; expectInline: boolean }> = [
+      {
+        name: '15L small low-risk diff',
+        write: () => {
+          fs.writeFileSync(
+            path.join(repo, 'src/format.ts'),
+            'export const fmt = (s: string) => s.trim();\n' + Array.from({ length: 14 }, (_, i) => `export const helper${i} = (v: string) => v.trim();`).join('\n') + '\n',
+          );
+        },
+        expectInline: true,
+      },
+      {
+        name: '75L low-risk diff',
+        write: () => {
+          fs.writeFileSync(
+            path.join(repo, 'src/format.ts'),
+            'export const fmt = (s: string) => s.trim();\n' + Array.from({ length: 74 }, (_, i) => `export const helper${i} = (v: string) => v.trim();`).join('\n') + '\n',
+          );
+        },
+        expectInline: true,
+      },
+      {
+        name: '320L test-heavy low-risk diff',
+        write: () => {
+          fs.writeFileSync(
+            path.join(repo, 'src/format.ts'),
+            'export const fmt = (s: string) => s.trim();\n' + Array.from({ length: 24 }, (_, i) => `export const helper${i} = (v: string) => v.trim();`).join('\n') + '\n',
+          );
+          fs.writeFileSync(
+            path.join(repo, 'test/format.test.ts'),
+            'export const ok = true;\n' + Array.from({ length: 294 }, (_, i) => `export const case${i} = ${i};`).join('\n') + '\n',
+          );
+        },
+        expectInline: true,
+      },
+      {
+        name: '15L state-machine diff (negative control)',
+        write: () => {
+          fs.writeFileSync(
+            path.join(repo, 'src/format.ts'),
+            'export function approveProposal(p: { pending: boolean }) { return p.pending ? "approved" : "rejected"; }\n',
+          );
+        },
+        expectInline: false,
+      },
+    ];
+
+    for (const sc of scenarios) {
+      gitExec(['checkout', '--', 'src/format.ts', 'test/format.test.ts']);
+      sc.write();
+      const selectRes = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), precisionBin, 'select', '--diff-base', baseSha, '--repo', repo, '--markers'],
+        { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(selectRes.status, sc.name).toBe(0);
+      expect(selectRes.stdout, sc.name).toContain('DIFF_LINES:');
+      expect(selectRes.stdout, sc.name).toContain('PROD_DIFF_LINES:');
+      expect(selectRes.stdout, sc.name).toContain('SCOPE_STATE_MACHINE=');
+
+      const claudeTranscript: Transcript = {
+        sessionId: 'inline-replay-claude',
+        events: [
+          { kind: 'prompt', line: 1, text: 'review my changes' },
+          { kind: 'tool_use', line: 2, id: 'u1', name: 'Skill', input: { skill: 'review' } },
+          { kind: 'tool_result', line: 3, id: 'u1', text: 'loaded', isError: false },
+          { kind: 'tool_use', line: 4, id: 'u2', name: 'Bash', input: { command: `"${precisionBin}" select --diff-base ${baseSha} --markers` } },
+          { kind: 'tool_result', line: 5, id: 'u2', text: selectRes.stdout, isError: false },
+          { kind: 'tool_use', line: 6, id: 'u3', name: 'Bash', input: { command: claudePreflightCmd } },
+          { kind: 'tool_result', line: 7, id: 'u3', text: claudePreflightOut, isError: false },
+          {
+            kind: 'text',
+            line: 8,
+            text: 'EDGE-CASE AUDIT (inline): No findings.\n\nPre-Landing Review: No issues found.\nGate edits: none detected',
+          },
+        ],
+      };
+      const claudeCheck = checkContract(claudeTranscript, 'review', contract, { env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot } });
+      if (sc.expectInline) {
+        expect(claudeCheck.items.map((i) => [i.id, i.status]), sc.name).toEqual([
+          ['specialists-dispatched', 'met'],
+          ['edge-case-audit', 'met'],
+          ['outside-voice', 'met'],
+          ['review-report', 'met'],
+        ]);
+      } else {
+        expect(claudeCheck.items.find((i) => i.id === 'specialists-dispatched')?.status, sc.name).toBe('missing');
+        expect(claudeCheck.items.find((i) => i.id === 'edge-case-audit')?.status, sc.name).toBe('missing');
+      }
+
+      const codexTranscript: Transcript = {
+        sessionId: 'inline-replay-codex',
+        format: 'codex',
+        events: [
+          { kind: 'prompt', line: 1, text: 'review my changes' },
+          { kind: 'load', line: 2, skill: 'review', via: 'read' },
+          { kind: 'tool_use', line: 3, id: 'c1', name: 'Bash', input: { command: `"${precisionBin}" select --diff-base ${baseSha} --markers` } },
+          { kind: 'tool_result', line: 4, id: 'c1', text: selectRes.stdout, isError: false },
+          { kind: 'tool_use', line: 5, id: 'c2', name: 'Bash', input: { command: `"${precisionBin}" preflight --host codex` } },
+          { kind: 'tool_result', line: 6, id: 'c2', text: codexDisabled.stdout, isError: false },
+          {
+            kind: 'text',
+            line: 7,
+            text: 'EDGE-CASE AUDIT (inline): No findings.\n\nPre-Landing Review: No issues found.\nGate edits: none detected',
+          },
+        ],
+      };
+      const codexCheck = checkContract(codexTranscript, 'review', contract, { env: { ...baseCleanEnv, GSTACK_STATE_ROOT: enabledRoot } });
+      if (sc.expectInline) {
+        expect(codexCheck.items.map((i) => [i.id, i.status]), sc.name).toEqual([
+          ['edge-case-audit', 'met'],
+          ['review-report', 'met'],
+        ]);
+      } else {
+        expect(codexCheck.items.find((i) => i.id === 'edge-case-audit')?.status, sc.name).toBe('missing');
+      }
+    }
   });
 });

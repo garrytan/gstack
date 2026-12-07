@@ -165,6 +165,8 @@ const REQUIRED_KEYS = [
   'EUREKA_LOG',
   'FRICTION_SOURCES',
   'FRICTION',
+  'SECOND_LOOK_REVERTS',
+  'SECOND_LOOK_FOLLOWUPS_48H',
   'RETRO_METRICS_END',
 ] as const;
 
@@ -242,6 +244,12 @@ describe('gstack-retro-metrics behavior', () => {
     const hours = out.match(/^HOURS: (.*)$/m)![1];
     expect(hours).toContain('09=');
     expect(hours).toContain('10=');
+    // Changes worth a second look: 0 explicit linked reverts; app.ts touched again 25h later (auth.ts untouched).
+    expect(out).toMatch(/^SECOND_LOOK_REVERTS: 0$/m);
+    expect(out).toMatch(/^SECOND_LOOK_FOLLOWUPS_48H: 1\/2 \(50%\) settled commits \(unsettled=1 within 48h of ref tip; clues only, not defects\)$/m);
+    const todayOut = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00', '--today', '2026-03-16']);
+    expect(todayOut).toMatch(/^SECOND_LOOK_FOLLOWUPS_48H: 1\/3 \(33%\) settled commits \(unsettled=0; clues only, not defects\)$/m);
+    expect(out).toMatch(/^SECOND_LOOK_FOLLOWUP_FILE: 1\|app\.ts\|\w+->\w+\(25\.0h\)$/m);
   });
 
   test('--until bounds the window (compare mode prior window)', () => {
@@ -317,7 +325,7 @@ describe('gstack-retro-metrics behavior', () => {
     }
   });
 
-  test('a failing bun prints FRICTION: unavailable and the script still ends ok', () => {
+  test('a failing bun prints FRICTION and SECOND_LOOK unavailable and the script still ends ok', () => {
     const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-fakebun-'));
     fs.writeFileSync(path.join(fakeBin, 'bun'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     try {
@@ -325,10 +333,23 @@ describe('gstack-retro-metrics behavior', () => {
         encoding: 'utf-8', cwd: repoDir, env: { ...hermeticEnv(), PATH: `${fakeBin}:${process.env.PATH}` }, timeout: 30_000,
       });
       expect(out).toMatch(/^FRICTION: unavailable \(friction helper failed\)$/m);
+      expect(out).toMatch(/^SECOND_LOOK_REVERTS: unavailable \(second-look helper failed\)$/m);
+      expect(out).toMatch(/^SECOND_LOOK_FOLLOWUPS_48H: unavailable \(second-look helper failed\)$/m);
       expect(out).toMatch(/^RETRO_METRICS_END: ok$/m);
     } finally {
       fs.rmSync(fakeBin, { recursive: true, force: true });
     }
+  });
+
+  test('retro skill docs frame Changes worth a second look as clues without defect-rate or guessed token claims', () => {
+    const skill = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md'), 'utf-8');
+    const report = fs.readFileSync(path.join(ROOT, 'retro', 'sections', 'report-format.md'), 'utf-8');
+    expect(skill).toContain('Changes worth a second look');
+    expect(skill).toContain('SECOND_LOOK_REVERTS');
+    expect(skill).toContain('SECOND_LOOK_FOLLOWUPS_48H');
+    expect(report).toContain('Changes worth a second look');
+    expect(skill.toLowerCase()).not.toContain('first-pass defect rate');
+    expect(report.toLowerCase()).not.toContain('first-pass defect rate');
   });
 
   test('zero-commit window still emits the full labeled surface', () => {

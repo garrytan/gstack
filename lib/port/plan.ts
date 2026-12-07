@@ -470,9 +470,10 @@ export function computeStaticPlannedSlices(opts: {
   trunkSha: string;
   diffEntries: readonly GitDiffEntry[];
   trunkTree: ReadonlyMap<string, TreeEntry>;
+  capOverride?: number;
 }): StaticPlanOutcome {
   const { repoRoot, loaded, mergeBase, trunkSha, diffEntries, trunkTree } = opts;
-  const cap = loaded.limits.cap_source_lines;
+  const cap = opts.capOverride ?? loaded.limits.cap_source_lines;
   const lineMode = loaded.limits.line_count_mode;
   const ciParityGlobs = loaded.config.ci_parity?.globs ?? [];
   const allCiParityFiles = ciParityGlobs.length > 0
@@ -658,8 +659,12 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   );
   const effectiveEdgesCmd = opts.edgesCmdOverride ?? loaded.config.commands?.edges_cmd;
   const runViaEdgesCmd = Boolean(effectiveEdgesCmd && opts.allowRepoCommands && opts.postProcess);
+  const hasOverCapPlan = (p: PlanResult): boolean =>
+    p.oversized_sccs.length > 0 || p.oversized_units.length > 0 || p.slices.some((s) => s.source_lines > p.cap_source_lines);
   const checkpoint = (p: PlanResult): void => {
-    if (opts.writePath) p.written_path = writePlanFile(opts.writePath, p, { publicSafe: opts.publicSafe, repoRoot });
+    if (opts.writePath && !hasOverCapPlan(p)) {
+      p.written_path = writePlanFile(opts.writePath, p, { publicSafe: opts.publicSafe, repoRoot });
+    }
   };
   let result: PlanResult;
   if (runViaEdgesCmd) {
@@ -688,11 +693,18 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
       uncountable_sources: uncountableSources.sort(), ...(planWarnings.length > 0 ? { warnings: planWarnings } : {}),
     };
   }
-  const canProcess = uncountableSources.length === 0 && (runViaEdgesCmd || ((result.mixed_strict_sccs?.length ?? 0) === 0 && result.oversized_sccs.length === 0 && result.oversized_units.length === 0));
-  if (canProcess && opts.resumePlanPath) {
+  if (uncountableSources.length > 0) throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', 'uncountable binary source file(s): ' + uncountableSources.join(', '), { gateResult: result });
+  if ((result.mixed_strict_sccs?.length ?? 0) > 0) {
+    const desc = result.mixed_strict_sccs!.map((s) => '[' + s.members.join(', ') + '] (break ' + s.cycle_break.from + ' -> ' + s.cycle_break.to + ')').join('; ');
+    throw new PortError('PORT_SLICE_STRICT_MIXED', 'dependency cycle(s) cross the strict/non-strict boundary: ' + desc, { gateResult: result });
+  }
+  if (result.oversized_sccs.length > 0) throw new PortError('PORT_SLICE_SCC_OVERSIZED', result.oversized_sccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines', { gateResult: result });
+  if (result.oversized_units.length > 0) throw new PortError('PORT_SLICE_OVERSIZED', result.oversized_units.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap, { gateResult: result });
+
+  if (opts.resumePlanPath) {
     result.slices = loadResumeSlices(opts.resumePlanPath, { mergeBase, trunkSha, cap, lineMode, verifyConfigSha: computeVerifyConfigSha(loaded, lineMode, effectiveEdgesCmd), expectedSlices: result.slices, trunkTree });
   }
-  if (canProcess && opts.postProcess) {
+  if (opts.postProcess) {
     try {
       result = await opts.postProcess(result, { repoRoot, loaded, mergeBase, trunkSha, diffEntries, cutMode, trunkTree }, checkpoint);
     } catch (err) {
@@ -702,15 +714,7 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   }
   const missingParitySlices = computeMissingParitySlices(result.slices, loaded, isCountedSourcePath);
   result.missing_parity_slices = missingParitySlices;
-  checkpoint(result);
-
-  if (uncountableSources.length > 0) throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', 'uncountable binary source file(s): ' + uncountableSources.join(', '), { gateResult: result });
-  if ((result.mixed_strict_sccs?.length ?? 0) > 0) {
-    const desc = result.mixed_strict_sccs!.map((s) => '[' + s.members.join(', ') + '] (break ' + s.cycle_break.from + ' -> ' + s.cycle_break.to + ')').join('; ');
-    throw new PortError('PORT_SLICE_STRICT_MIXED', 'dependency cycle(s) cross the strict/non-strict boundary: ' + desc, { gateResult: result });
-  }
-  if (result.oversized_sccs.length > 0) throw new PortError('PORT_SLICE_SCC_OVERSIZED', result.oversized_sccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines', { gateResult: result });
-  if (result.oversized_units.length > 0) throw new PortError('PORT_SLICE_OVERSIZED', result.oversized_units.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap, { gateResult: result });
   if (missingParitySlices.length > 0) throw new PortError('PORT_SLICE_MISSING_PARITY', 'slice(s) missing CI-run parity files: ' + missingParitySlices.join(', '), { gateResult: result });
+  checkpoint(result);
   return result;
 }

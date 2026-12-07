@@ -111,7 +111,7 @@ export async function runPregate(ctx: PregateContext, o: RunOptions): Promise<Pr
     schema_version: 1, tree: ctx.wtree, head: ctx.head, base: `${ctx.baseRef}@${ctx.baseSha.slice(0, 12)}`, generated_at: new Date().toISOString(),
     policy: ctx.configLabel, ...(ctx.configDigest ? { policy_digest: ctx.configDigest } : {}), ...(ctx.absentUserPolicy ? { policy_user_path: ctx.absentUserPolicy } : {}), registry: ctx.registryLabel, run: o.run, scratch: ctx.scratch,
     stage1_ms: o.stage === 'tests' ? undefined : clocks.preflight, stage2_ms: o.stage === 'preflight' || o.stage === 'guards' ? undefined : clocks.tests,
-    checks: checks.map(c => { const { remote: _r, ...rest } = c; return rest; }),
+    checks: checks.map(c => { const { remote: _r, logRange: _lr, ...rest } = c; return rest; }),
     requires_remote: remote,
   };
   file.verdict = verdictOf(file);

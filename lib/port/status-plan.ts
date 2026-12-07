@@ -41,7 +41,15 @@ export function loadSavedPlan(planPath: string, expect: { mergeBase: string; tru
     throw new PortError('PORT_USAGE', '--plan must be a plan file written by gstack-port plan --write');
   }
   if (plan.cap_source_lines !== expect.cap) {
-    throw new PortError('PORT_USAGE', '--plan was made with cap ' + String(plan.cap_source_lines) + ' but the cap in force is ' + expect.cap + '; make the plan again');
+    const validPlanCap =
+      typeof plan.cap_source_lines === 'number' && Number.isInteger(plan.cap_source_lines) && plan.cap_source_lines > 0;
+    const fixOverride = validPlanCap
+      ? 'pass --cap ' + plan.cap_source_lines + ' to match the saved plan, or re-run gstack-port plan with cap ' + expect.cap
+      : 're-run gstack-port plan --write to regenerate the plan file';
+    const detail = validPlanCap
+      ? '--plan was made with cap ' + plan.cap_source_lines + ' but the cap in force is ' + expect.cap + '; pass --cap ' + plan.cap_source_lines + ' or make the plan again'
+      : '--plan has invalid cap_source_lines (' + String(plan.cap_source_lines) + '); expected cap ' + expect.cap;
+    throw new PortError('PORT_USAGE', detail, { fixOverride });
   }
   const slices = plan.slices;
   const overCapSlices: OverCapSlice[] = [];

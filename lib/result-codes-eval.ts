@@ -69,4 +69,34 @@ export const EVAL_RESULT_CODES = {
     summary: 'the pilot was given the same arm identity twice, so two arms would share one set of attempts',
     fix: 'give each arm its own identity, <model> or <model>#<loadout> (for example claude-opus-5-5#no-gstack beside claude-opus-5-5); nothing was reserved',
   },
+  EVAL_SELFTEST_FAILED: {
+    anchor: 'eval-selftest-failed', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the keyless grader selftest failed: the grader accepted a known-broken fixture, rejected a known-gold fixture, read a stale score file, or the preregistration lacks a passing selftest receipt',
+    fix: 'fix the grader so it passes every known-gold control and rejects every known-broken control with a fresh score, then rerun `gstack-eval-plan selftest` before spending API budget',
+  },
+  EVAL_SELFTEST_INCONCLUSIVE: {
+    anchor: 'eval-selftest-inconclusive', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the keyless grader selftest was inconclusive: the grader crashed (non-1 exit or signal), timed out, wrote partial output, or a control fixture path was missing',
+    fix: 'fix the grader command, timeout, output format or missing fixture path and rerun `gstack-eval-plan selftest`; a crash or timeout is never counted as catching a broken fixture',
+  },
+  EVAL_AA_FAILED: {
+    anchor: 'eval-aa-failed', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the A/A noise-floor preflight failed: identical arms showed a statistically significant difference (false win), repeated same-arm jitter met or exceeded the pre-declared MDD (underpowered), or the preregistration lacks a passing A/A receipt',
+    fix: 'fix harness bias or non-stationarity for a false win, or increase sample size or reduce measurement noise until noise_floor < mdd, then rerun `gstack-eval-plan aa-noise`',
+  },
+  EVAL_AA_INCONCLUSIVE: {
+    anchor: 'eval-aa-inconclusive', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the A/A noise-floor preflight was inconclusive: too few independent samples or interleaved pairs, duplicate session IDs (fixed-output reshuffling), or incomplete input',
+    fix: 'collect enough independent fresh sessions (or interleaved microbenchmark pairs) with distinct session IDs and rerun `gstack-eval-plan aa-noise`',
+  },
+  EVAL_GRADER_TAMPERED: {
+    anchor: 'eval-grader-tampered', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the materialized read-only grader snapshot failed SHA-256 or read-only integrity verification (modified, missing, or unlisted file, unexpected symlink, writable mode, or manifest mismatch)',
+    fix: 'stop scoring immediately, inspect every GRADER_VIOLATION line, and re-materialize from a clean trusted revision with `gstack-eval-plan verify-grader --materialize` before resuming',
+  },
+  EVAL_GRADER_LOCK_INVALID: {
+    anchor: 'eval-grader-lock-invalid', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the grader lockfile or materialize input is invalid (empty glob match, escaping or broken symlink, path outside root, non-empty output directory, or malformed lock JSON)',
+    fix: 'fix the --files patterns or target path and regenerate the lockfile with `gstack-eval-plan verify-grader --materialize`',
+  },
 } as const satisfies Record<string, ResultCode>;

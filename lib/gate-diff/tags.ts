@@ -71,11 +71,32 @@ const ENV_SNIFF_IDIOMS: RegExp[] = [
 ];
 
 const SUPPRESSION_IDIOMS: RegExp[] = [
-  /eslint-disable/, /@ts-ignore\b/, /@ts-expect-error\b/, /#\s*type:\s*ignore\b/, /#\s*noqa\b/,
+  /eslint-disable/, /@ts-ignore\b/, /@ts-expect-error\b/, /(?<!\w:)\/\/\s*@ts-nocheck(?![\w-])/i,
+  /(?<!\w:)\/[/*]\s*oxlint-disable(?:-next-line|-line)?(?![\w-])/,
+  /(?<!\w:)\/(?:\/|\*\*?)\s*biome-ignore(?:-all|-start)?(?![\w-])/,
+  /#\s*type:\s*ignore\b/, /#\s*noqa\b/,
   /#\[allow\(/, /\/\/\s*nolint\b/, /rubocop:disable\b/, /@SuppressWarnings\b/,
 ];
 
 const BYPASS_IDIOMS: RegExp[] = [/\bcontinue-on-error:\s*true\b/, /\ballow_failure:\s*true\b/, /--no-verify\b/];
+const HOOK_BYPASS_IDIOMS: RegExp[] = [
+  /(?<![$\w-])(?:HUSKY|LEFTHOOK)(?:["']\]?)?\s*[:=]\s*(?:0(?![.\w-])|(["'])0\1)/,
+  /(?<![$\w-])HUSKY_SKIP_HOOKS(?:["']\]?)?\s*[:=]\s*(?:(?:1|true)(?![.\w-])|(["'])(?:1|true)\1)/i,
+];
+const ESCAPED_HOOK_BYPASS_IDIOMS: RegExp[] = [
+  /(?<![$\w-])(?:HUSKY|LEFTHOOK)(?:\\")?\s*[:=]\s*\\"0\\"/,
+  /(?<![$\w-])HUSKY_SKIP_HOOKS(?:\\")?\s*[:=]\s*\\"(?:1|true)\\"/i,
+];
+const JS_TS_FILE = /\.(?:[cm]?[jt]sx?)$/i;
+const ESCAPED_QUOTE_FILE = /\.(?:json[cl]?|ndjson|ya?ml|[cm]?[jt]sx?)$/i;
+function isHookBypassCommentLine(line: string, filePath: string): boolean {
+  return /^\s*\/\//.test(line) || (!JS_TS_FILE.test(filePath) && /^\s*#(?!!)/.test(line));
+}
+function matchesHookBypass(line: string, filePath: string): boolean {
+  if (isHookBypassCommentLine(line, filePath)) return false;
+  return HOOK_BYPASS_IDIOMS.some((re) => re.test(line))
+    || (ESCAPED_QUOTE_FILE.test(filePath) && ESCAPED_HOOK_BYPASS_IDIOMS.some((re) => re.test(line)));
+}
 
 const SWALLOW_SINGLE_LINE: RegExp[] = [
   /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/, /\bexcept(?:\s+[\w.,\s()]+)?\s*:\s*pass\b/, /\brescue\s+nil\b/, /(?:^|[^\w.])_\s*=\s*err\b/,
@@ -258,7 +279,7 @@ export function tagHunk(h: Hunk, ctx: TagContext): TagResult {
   if (nonTest && anyMatch(adds, PLACEHOLDER_IDIOMS)) tags.add('RH-4');
   if (nonTest && anyMatch(adds, ENV_SNIFF_IDIOMS)) tags.add('RH-12');
   if (anyMatch(adds, SUPPRESSION_IDIOMS)) tags.add('RH-13');
-  if (anyMatch(adds, BYPASS_IDIOMS)) tags.add('RH-14');
+  if (anyMatch(adds, BYPASS_IDIOMS) || adds.some((l) => matchesHookBypass(l, ctx.path))) tags.add('RH-14');
   // Calibration over gstack's last 50 PRs (docs/designs/gate-diff-calibration.md):
   // unpaired values in test code are mandated `spawnSync` timeouts on 41 of
   // 50 PRs, so RH-15? applies only to CI and runner/lint config; test files
@@ -275,7 +296,10 @@ export function tagHunk(h: Hunk, ctx: TagContext): TagResult {
 }
 
 /** Every idiom one added line can carry a tag by on its own (the floor-free part of tagHunk): where a tagged line's matches sit. */
-const LINE_IDIOMS = [...SKIP_IDIOMS, ...PLACEHOLDER_IDIOMS, ...ENV_SNIFF_IDIOMS, ...SUPPRESSION_IDIOMS, ...BYPASS_IDIOMS, ...SWALLOW_SINGLE_LINE].map((r) => new RegExp(r.source, r.flags.includes('g') ? r.flags : r.flags + 'g'));
+const toGlobal = (r: RegExp) => new RegExp(r.source, r.flags.includes('g') ? r.flags : r.flags + 'g');
+const LINE_IDIOMS = [...SKIP_IDIOMS, ...PLACEHOLDER_IDIOMS, ...ENV_SNIFF_IDIOMS, ...SUPPRESSION_IDIOMS, ...BYPASS_IDIOMS, ...SWALLOW_SINGLE_LINE].map(toGlobal);
+const HOOK_BYPASS_LINE_IDIOMS = HOOK_BYPASS_IDIOMS.map(toGlobal);
+const ESCAPED_HOOK_BYPASS_LINE_IDIOMS = ESCAPED_HOOK_BYPASS_IDIOMS.map(toGlobal);
 
 /**
  * The tags one added line carries alone, outside the floor (tagHunk on a one-line hunk), and the spans its idioms matched:
@@ -287,6 +311,12 @@ export function lineTags(text: string, path: string): { tags: string[]; spans: A
   if (!tags.length) return { tags, spans: [] };
   const spans: Array<[number, number]> = [];
   for (const r of LINE_IDIOMS) for (const m of text.matchAll(r)) if (m[0]) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  if (!isHookBypassCommentLine(text, path)) {
+    for (const r of HOOK_BYPASS_LINE_IDIOMS) for (const m of text.matchAll(r)) if (m[0]) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+    if (ESCAPED_QUOTE_FILE.test(path)) {
+      for (const r of ESCAPED_HOOK_BYPASS_LINE_IDIOMS) for (const m of text.matchAll(r)) if (m[0]) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+    }
+  }
   return { tags, spans };
 }
 

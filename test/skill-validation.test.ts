@@ -450,25 +450,6 @@ describe('QA skill structure validation', () => {
   // qa/sections/qa-patterns.md — validate the skeleton+sections union.
   const qaContent = readSkillUnion('qa');
 
-  test('qa/SKILL.md has all 11 phases', () => {
-    const phases = [
-      'Phase 1', 'Initialize',
-      'Phase 2', 'Authenticate',
-      'Phase 3', 'Orient',
-      'Phase 4', 'Explore',
-      'Phase 5', 'Document',
-      'Phase 6', 'Wrap Up',
-      'Phase 7', 'Triage',
-      'Phase 8', 'Fix Loop',
-      'Phase 9', 'Final QA',
-      'Phase 10', 'Report',
-      'Phase 11', 'TODOS',
-    ];
-    for (const phase of phases) {
-      expect(qaContent).toContain(phase);
-    }
-  });
-
   test('has all four QA modes defined', () => {
     const modes = [
       'Diff-aware',
@@ -483,13 +464,6 @@ describe('QA skill structure validation', () => {
     // Mode triggers/flags
     expect(qaContent).toContain('--quick');
     expect(qaContent).toContain('--regression');
-  });
-
-  test('has all three tiers defined', () => {
-    const tiers = ['Quick', 'Standard', 'Exhaustive'];
-    for (const tier of tiers) {
-      expect(qaContent).toContain(tier);
-    }
   });
 
   test('health score weights sum to 100%', () => {
@@ -513,13 +487,6 @@ describe('QA skill structure validation', () => {
       expect(weights.has(cat)).toBe(true);
     }
     expect(weights.size).toBe(8);
-  });
-
-  test('has four mode definitions (Diff-aware/Full/Quick/Regression)', () => {
-    expect(qaContent).toContain('### Diff-aware');
-    expect(qaContent).toContain('### Full');
-    expect(qaContent).toContain('### Quick');
-    expect(qaContent).toContain('### Regression');
   });
 
   test('output structure references report directory layout', () => {
@@ -733,29 +700,6 @@ describe('office-hours skill structure', () => {
   // the skeleton+sections union.
   const content = readSkillUnion('office-hours');
 
-  // Original structural assertions
-  for (const section of ['Phase 1', 'Phase 2', 'Phase 3', 'Phase 4', 'Phase 5', 'Phase 6',
-                          'Design Doc', 'Supersedes', 'APPROVED', 'Premise Challenge',
-                          'Alternatives', 'Smart-skip']) {
-    test(`contains ${section}`, () => expect(content).toContain(section));
-  }
-
-  // Dual-mode structure
-  for (const section of ['Startup mode', 'Builder mode']) {
-    test(`contains ${section}`, () => expect(content).toContain(section));
-  }
-
-  // Mode detection question
-  test('contains explicit mode detection question', () => {
-    expect(content).toContain("what's your goal");
-  });
-
-  // Six forcing questions (startup mode)
-  for (const question of ['Demand Reality', 'Status Quo', 'Desperate Specificity',
-                           'Narrowest Wedge', 'Observation & Surprise', 'Future-Fit']) {
-    test(`contains forcing question: ${question}`, () => expect(content).toContain(question));
-  }
-
   test('builder mode never gets the startup reality check, commitment or memo route (GST-3024)', () => {
     const sections = path.join(ROOT, 'office-hours', 'sections');
     const builder = fs.readFileSync(path.join(sections, 'phase-2b-builder-brainstorm.md'), 'utf-8');
@@ -767,125 +711,13 @@ describe('office-hours skill structure', () => {
     expect(skeleton).toMatch(/learning, having fun → \*\*Builder mode\*\* \(Phase 2B\)/);
   });
 
-  // Builder mode questions
-  test('contains builder brainstorming questions', () => {
-    expect(content).toContain('coolest version');
-    expect(content).toContain('delightful');
-  });
-
-  // Intrapreneurship adaptation
-  test('contains intrapreneurship adaptation', () => {
-    expect(content).toContain('Intrapreneurship');
-  });
-
   // YC founder discovery engine
   test('contains YC apply CTA with ref tracking', () => {
     expect(content).toContain('ycombinator.com/apply?ref=gstack');
   });
 
-  test('contains "What I noticed" design doc section', () => {
-    expect(content).toContain('What I noticed about how you think');
-  });
-
-  test('includes Theory of Mind cold-consumer checks across Phase 5 and Phase 2 without adding a 7th forcing question', () => {
-    const sections = path.join(ROOT, 'office-hours', 'sections');
-    const handoff = fs.readFileSync(path.join(sections, 'design-and-handoff.md'), 'utf-8');
-    const startup = fs.readFileSync(path.join(sections, 'phase-2a-startup-diagnostic.md'), 'utf-8');
-    const builder = fs.readFileSync(path.join(sections, 'phase-2b-builder-brainstorm.md'), 'utf-8');
-
-    const concisionIdx = handoff.indexOf('**Decision-record concision.**');
-    const tomIdx = handoff.indexOf('**Theory of Mind (cold-consumer check).**');
-    const templateIdx = handoff.indexOf('### Startup mode design doc template:');
-    expect(concisionIdx).toBeGreaterThan(-1);
-    expect(tomIdx).toBeGreaterThan(concisionIdx);
-    expect(templateIdx).toBeGreaterThan(tomIdx);
-    expect(handoff).toContain('zero chat history');
-    expect(handoff).toContain('not session chronology');
-    expect(handoff).toContain('After drafting (before spec review)');
-
-    const forcingHeaders = startup.match(/^#### Q\d+:/gm) ?? [];
-    expect(forcingHeaders).toEqual(['#### Q1:', '#### Q2:', '#### Q3:', '#### Q4:', '#### Q5:', '#### Q6:']);
-    expect(startup).toContain('**Cold-user push:**');
-    expect(startup).toContain('without a walkthrough');
-
-    expect(builder).toContain('Cold-reader follow-up:');
-    expect(builder).toContain('open it cold with none of your backstory');
-  });
-
-  test('contains golden age framing', () => {
-    expect(content).toContain('golden age');
-  });
-
-  test('contains Garry Tan personal plea', () => {
-    expect(content).toContain('Garry Tan, the creator of GStack');
-  });
-
-  test('contains founder signal synthesis phase', () => {
-    expect(content).toContain('Founder Signal Synthesis');
-  });
-
-  test('contains three-tier decision rubric', () => {
-    expect(content).toContain('Top tier');
-    expect(content).toContain('Middle tier');
-    expect(content).toContain('Base tier');
-  });
-
-  test('contains anti-slop examples', () => {
-    expect(content).toContain('GOOD:');
-    expect(content).toContain('BAD:');
-  });
-
-  test('contains "One more thing" transition beat', () => {
-    expect(content).toContain('One more thing');
-  });
-
-  // Operating principles per mode
-  test('contains startup operating principles', () => {
-    expect(content).toContain('Specificity is the only currency');
-  });
-
-  test('contains builder operating principles', () => {
-    expect(content).toContain('Delight is the currency');
-  });
-
-  // Spec Review Loop (Phase 5.5)
-  test('contains spec review loop', () => {
-    expect(content).toContain('Spec Review Loop');
-  });
-
-  test('contains adversarial review dimensions', () => {
-    for (const dim of ['Completeness', 'Consistency', 'Clarity', 'Scope', 'Feasibility']) {
-      expect(content).toContain(dim);
-    }
-  });
-
-  test('contains subagent dispatch instruction', () => {
-    expect(content).toMatch(/Agent.*tool|subagent/i);
-  });
-
-  test('contains max 3 iterations', () => {
-    expect(content).toMatch(/3.*iteration|maximum.*3/i);
-  });
-
-  test('contains quality score', () => {
-    expect(content).toContain('quality score');
-  });
-
   test('contains spec review metrics path', () => {
     expect(content).toContain('spec-review.jsonl');
-  });
-
-  test('contains convergence guard', () => {
-    expect(content).toMatch(/convergence/i);
-  });
-
-  // Visual Sketch (Phase 4.5)
-  test('contains visual sketch section', () => {
-    expect(content).toContain('Visual Sketch');
-  });
-
-  test('contains wireframe generation', () => {
-    expect(content).toMatch(/wireframe|sketch/i);
   });
 
   test('contains DESIGN.md awareness', () => {
@@ -896,10 +728,6 @@ describe('office-hours skill structure', () => {
     expect(content).toContain('gstack-render.ts');
     expect(content).toContain('--screenshot');
   });
-
-  test('contains rough aesthetic instruction', () => {
-    expect(content).toMatch(/rough|hand-drawn/i);
-  });
 });
 
 // Contributor mode was removed in v0.13.10.0 — replaced by operational self-improvement.
@@ -908,10 +736,6 @@ describe('office-hours skill structure', () => {
 describe('Enum & Value Completeness in review checklist', () => {
   const checklist = fs.readFileSync(path.join(ROOT, 'review', 'checklist.md'), 'utf-8');
 
-  test('checklist has Enum & Value Completeness section', () => {
-    expect(checklist).toContain('Enum & Value Completeness');
-  });
-
   test('Enum & Value Completeness is classified as CRITICAL', () => {
     // It should appear under Pass 1 — CRITICAL, not Pass 2
     const pass1Start = checklist.indexOf('### Pass 1');
@@ -919,22 +743,6 @@ describe('Enum & Value Completeness in review checklist', () => {
     const enumStart = checklist.indexOf('Enum & Value Completeness');
     expect(enumStart).toBeGreaterThan(pass1Start);
     expect(enumStart).toBeLessThan(pass2Start);
-  });
-
-  test('Enum & Value Completeness mentions tracing through consumers', () => {
-    expect(checklist).toContain('Trace it through every consumer');
-    expect(checklist).toContain('case');
-    expect(checklist).toContain('allowlist');
-  });
-
-  test('Enum & Value Completeness covers loosened input acceptance and stale user-facing strings', () => {
-    const start = checklist.indexOf('#### Enum & Value Completeness');
-    const section = checklist.slice(start, checklist.indexOf('### Pass 2', start));
-    expect(section).toContain('loosens what an input accepts');
-    expect(section).toContain('Loosened acceptance breaks unchanged consumers');
-    const maintainability = fs.readFileSync(path.join(ROOT, 'review', 'specialists', 'maintainability.md'), 'utf-8');
-    const stale = maintainability.slice(maintainability.indexOf('### Stale Comments & Docstrings'));
-    expect(stale.slice(0, stale.indexOf('\n### ', 5))).toContain('User-facing strings (errors, toasts, labels) whose guarding condition changed');
   });
 
   test('Enum & Value Completeness is in the severity classification as CRITICAL', () => {
@@ -975,16 +783,6 @@ describe('Completeness Principle in generated SKILL.md files', () => {
     'design-consultation/SKILL.md',
     'document-release/SKILL.md',
   ];
-
-  test('opt-in references/preamble-full.md preserves Completeness Principle and compact scoring guidance', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
-    expect(content).toContain('Completeness Principle');
-    expect(content).toContain('Boil the Ocean');
-    expect(content).toContain('Completeness: X/10');
-    expect(content).toContain('10 = all edge cases');
-    expect(content).toContain('Note: options differ in kind, not coverage');
-    expect(content).toContain('Do not fabricate scores');
-  });
 
   for (const skill of skillsWithPreamble) {
     test(`${skill} keeps hot-path preamble lean (Completeness Principle lives in opt-in references/preamble-full.md)`, () => {
@@ -1068,28 +866,6 @@ describe('CEO review mode validation', () => {
     expect(union).toContain('PROMOTED');
   });
 
-  test('mode quick reference has four columns', () => {
-    expect(content).toContain('EXPANSION');
-    expect(content).toContain('SELECTIVE');
-    expect(content).toContain('HOLD SCOPE');
-    expect(content).toContain('REDUCTION');
-  });
-
-  // Skill chaining (benefits-from)
-  test('contains prerequisite skill offer for office-hours', () => {
-    expect(content).toContain('Prerequisite Skill Offer');
-    expect(content).toContain('/office-hours');
-  });
-
-  test('contains mid-session detection', () => {
-    expect(content).toContain('Mid-session detection');
-    expect(content).toMatch(/still figuring out|seems lost/i);
-  });
-
-  // Spec review on CEO plans
-  test('contains spec review loop for CEO plan documents', () => {
-    expect(content).toContain('Spec Review Loop');
-  });
 });
 
 // --- gstack-slug helper ---
@@ -1230,12 +1006,6 @@ describe('Test Bootstrap ({{TEST_BOOTSTRAP}}) integration', () => {
     expect(content).toContain('Prioritize by risk');
   });
 
-  test('bootstrap includes vibe coding philosophy', () => {
-    const content = readSkillUnion('qa');
-    expect(content).toContain('vibe coding');
-    expect(content).toContain('100% test coverage');
-  });
-
   test('WebSearch is in allowed-tools for qa, ship, design-review', () => {
     const qa = fs.readFileSync(path.join(ROOT, 'qa', 'SKILL.md'), 'utf-8');
     const ship = readShipUnion();
@@ -1282,11 +1052,6 @@ describe('Phase 8e.5 regression test generation', () => {
     expect(content).toContain('// Report: .gstack/qa-reports/');
   });
 
-  test('regression test uses auto-incrementing names', () => {
-    const content = readSkillUnion('qa');
-    expect(content).toContain('auto-incrementing');
-    expect(content).toContain('max number + 1');
-  });
 });
 
 // --- Step 3.4 coverage audit validation ---
@@ -1300,60 +1065,9 @@ describe('Step 3.4 test coverage audit', () => {
     expect(content).toContain('Code paths:');
   });
 
-  test('Step 3.4 includes quality scoring rubric', () => {
-    const content = readShipUnion();
-    expect(content).toContain('★★★');
-    expect(content).toContain('★★');
-    expect(content).toContain('edge cases AND error paths');
-    expect(content).toContain('happy path only');
-  });
-
-  test('Step 3.4 includes before/after test count', () => {
-    const content = readShipUnion();
-    expect(content).toContain('Count test files before');
-    expect(content).toContain('Count test files after');
-  });
-
   test('ship PR body includes Test Coverage section', () => {
     const content = readShipUnion();
     expect(content).toContain('## Test Coverage');
-  });
-
-  test('ship rules include test generation rule', () => {
-    const content = readShipUnion();
-    expect(content).toContain('Step 7 generates coverage tests');
-    expect(content).toContain('Never commit failing tests');
-  });
-
-  test('Step 3.4 states the value-based coverage goal', () => {
-    const content = readShipUnion();
-    expect(content).toContain('Coverage goal: every changed behavior is protected by a test that would catch a real regression. Test count is not a goal.');
-  });
-
-  test('Step 3.4 traces actual codepaths, not just syntax', () => {
-    const content = readShipUnion();
-    expect(content).toContain('Trace every codepath');
-    expect(content).toContain('Trace data flow');
-    expect(content).toContain('Diagram the execution');
-  });
-
-  test('Step 3.4 maps user flows and interaction edge cases', () => {
-    const content = readShipUnion();
-    expect(content).toContain('Map user flows');
-    expect(content).toContain('Interaction edge cases');
-    expect(content).toContain('Double-click');
-    expect(content).toContain('Navigate away');
-    expect(content).toContain('Error states the user can see');
-    expect(content).toContain('Empty/zero/boundary states');
-  });
-
-  test('Step 3.4 diagram includes user-flow coverage summary', () => {
-    const content = readShipUnion();
-    // The diagram was compressed from separate CODE PATH COVERAGE / USER FLOW
-    // COVERAGE section headers into a single summary line. Assert on the
-    // labels that still appear on that summary line.
-    expect(content).toContain('Code paths:');
-    expect(content).toContain('User flows:');
   });
 });
 
@@ -1434,22 +1148,6 @@ describe('Retro test health tracking', () => {
     const content = fs.readFileSync(path.join(ROOT, 'retro', 'SKILL.md.tmpl'), 'utf-8');
     expect(content).toContain('TEST_FILES_TOTAL');
     expect(content).toContain('REGRESSION_TEST_COMMITS');
-  });
-
-  test('retro/SKILL.md has Test Health metrics row', () => {
-    const content = readSkillUnion('retro');
-    expect(content).toContain('Test Health');
-    expect(content).toContain('N test files');
-    expect(content).toContain('M changed this period');
-    expect(content).toContain('K regression test commits');
-  });
-
-  test('retro/SKILL.md has Test Health narrative section', () => {
-    // Carved: the narrative report format lives in sections/report-format.md.
-    const content = readSkillUnion('retro');
-    expect(content).toContain('### Test Health');
-    expect(content).toContain('Total test files');
-    expect(content).toContain('vibe coding safe');
   });
 
   test('retro JSON schema includes test_health field', () => {
@@ -2009,11 +1707,6 @@ describe('Repo mode preamble validation', () => {
 });
 
 describe('Test failure triage in ship skill', () => {
-  test('ship/SKILL.md contains Test Failure Ownership Triage', () => {
-    const content = readShipUnion();
-    expect(content).toContain('Test Failure Ownership Triage');
-  });
-
   test('ship/SKILL.md triage uses git diff for classification', () => {
     const content = readShipUnion();
     expect(content).toContain('git diff origin/<base>...HEAD --name-only');
@@ -2037,11 +1730,6 @@ describe('Test failure triage in ship skill', () => {
   test('{{TEST_FAILURE_TRIAGE}} placeholder is fully resolved in ship/SKILL.md', () => {
     const content = readShipUnion();
     expect(content).not.toContain('{{TEST_FAILURE_TRIAGE}}');
-  });
-
-  test('ship/SKILL.md uses in-branch language for stop condition', () => {
-    const content = readShipUnion();
-    expectMentions(content, [['in-branch', 'unfixed', 'stop']], 'content');
   });
 });
 

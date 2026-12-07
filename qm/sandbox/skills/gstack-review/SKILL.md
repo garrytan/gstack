@@ -111,4 +111,4 @@ handling code you rely on, and name the test file and method for coverage claims
 Verify claims or flag them as unknown; "this looks fine" is not evidence.
 
 ## Important Rules
-- Verify every `path:line` on disk; `NO FINDINGS` beats false blockers. Never commit/push/PR.
+- Verify `path:line`; `NO FINDINGS` beats false blockers. No commit/push/PR.

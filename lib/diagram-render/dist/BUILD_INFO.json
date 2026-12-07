@@ -1,9 +1,9 @@
 {
   "name": "gstack-diagram-render",
-  "sha256": "c2d37f9f924baae2a146bc109bf9b4c308d89f49e08b1c35793edc310b579444",
-  "srcSha256": "17d8921086e091252425c63f06cab01b4626d8e0fa9fe8738267e1ac4ade52e8",
-  "bytes": 7884979,
-  "bunVersion": "1.4.2",
+  "sha256": "0833652bfe75d91b2d5f50b410598b9c89b706fc84eda8cf80e15d4345b58475",
+  "srcSha256": "58d9f10c6cf956d6ef66ac61da81eb8fd9887e62ecdf2ddcb5030d001b26f83a",
+  "bytes": 7918362,
+  "bunVersion": "1.4.4",
   "deps": {
     "@excalidraw/excalidraw": "0.18.1",
     "@excalidraw/mermaid-to-excalidraw": "2.2.2",

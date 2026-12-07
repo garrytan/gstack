@@ -13,6 +13,7 @@ export interface CssDecl {
   prop: string;
   value: string;
   line: number;
+  important?: boolean;
 }
 
 export interface CssRule {
@@ -154,8 +155,12 @@ export function parseCss(source: string, file: string, lineOffset = 0): CssRule[
       const idx = part.indexOf(':');
       if (idx > 0) {
         const prop = part.slice(0, idx).trim().toLowerCase();
-        const value = part.slice(idx + 1).trim().replace(/!important\s*$/i, '').trim();
-        if (prop && value && /^-{0,2}[a-z]/.test(prop) && !/[{}]/.test(prop)) decls.push({ prop, value, line: lineOf(s + off + idx) });
+        const rawVal = part.slice(idx + 1).trim();
+        const important = /!\s*important\s*$/i.test(rawVal);
+        const value = rawVal.replace(/!\s*important\s*$/i, '').trim();
+        if (prop && value && /^-{0,2}[a-z]/.test(prop) && !/[{}]/.test(prop)) {
+          decls.push(important ? { prop, value, line: lineOf(s + off + idx), important: true } : { prop, value, line: lineOf(s + off + idx) });
+        }
       }
       off += part.length + 1;
     }

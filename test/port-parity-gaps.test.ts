@@ -2353,4 +2353,132 @@ describe('verify deferral progress, bounded partial plans, and file_parts orderi
     expect(nonEmpty).toHaveLength(1);
     expect(nonEmpty[0]!.items.map((it) => it.part!.part_index)).toEqual([1, 2, 3]);
   });
+
+  test('joint SCC split shrinks target when first pack collapses to one batch, and plan --write leaves no file on over-cap failure', () => {
+    const { repo, state } = newRepo();
+    write(repo, 'src/base.ts', 'export const base = 1;\n');
+    writeConfig(repo, { limits: { cap_source_lines: 5000 } });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(
+      repo,
+      'src/alpha.ts',
+      [
+        "import { betaA, betaB } from './beta';",
+        'export function alphaA(): number { return 1; }',
+        'export function alphaB(): number { return betaA() + 1; }',
+        'export function alphaC(): number { return betaB() + 1; }',
+        'export const alphaD = alphaA();',
+      ].join('\n') + '\n',
+    );
+    write(
+      repo,
+      'src/beta.ts',
+      [
+        "import { alphaA, alphaB } from './alpha';",
+        'export function betaA(): number { return 2; }',
+        'export function betaB(): number { return alphaA() + 2; }',
+        'export function betaC(): number { return alphaB() + 2; }',
+        'export const betaD = betaA();',
+      ].join('\n') + '\n',
+    );
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    for (const cap of [7, 8, 9, 10]) {
+      const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--cap', String(cap), '--json']);
+      const body = r.json() as any;
+      expect({ cap, status: r.status, ok: body.ok }).toEqual({ cap, status: 0, ok: true });
+      expect(body.result.slices.every((s: any) => s.source_lines <= cap)).toBe(true);
+    }
+
+    // Irreducible over-cap SCC fails with PORT_SLICE_SCC_OVERSIZED and --write leaves no file on disk
+    const { repo: rBig, state: sBig } = newRepo();
+    write(rBig, 'src/base.ts', 'export const base = 1;\n');
+    writeConfig(rBig, { limits: { cap_source_lines: 5000 } });
+    commitAll(rBig, 'base');
+    git(rBig, ['checkout', '-q', '-b', 'trunk']);
+    write(
+      rBig,
+      'src/a.ts',
+      [
+        "import { b } from './b';",
+        'export function a(x: number): number {',
+        '  const v1 = x + 1;',
+        '  const v2 = v1 + 2;',
+        '  return x > 0 ? b(v2 - 1) : v2;',
+        '}',
+      ].join('\n') + '\n',
+    );
+    write(
+      rBig,
+      'src/b.ts',
+      [
+        "import { a } from './a';",
+        'export function b(x: number): number {',
+        '  const v1 = x + 1;',
+        '  const v2 = v1 + 2;',
+        '  return x > 0 ? a(v2 - 1) : v2;',
+        '}',
+      ].join('\n') + '\n',
+    );
+    commitAll(rBig, 'trunk');
+    git(rBig, ['checkout', '-q', 'main']);
+
+    const outDir = makeTempDir('gstack-port-no-overcap-write-');
+    const outPath = path.join(outDir, 'overcap-plan.json');
+    const failRes = runPort(rBig, sBig, ['plan', '--trust', 'worktree', '--cap', '8', '--write', outPath, '--json']);
+    const failBody = failRes.json() as any;
+    expect(failRes.status).toBe(1);
+    expect(failBody.ok).toBe(false);
+    expect(failBody.error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+    expect(failBody.result?.written_path).toBeUndefined();
+    expect(fs.existsSync(outPath)).toBe(false);
+  });
+
+  test('status --cap matches plans created with plan --cap and cap mismatch recommends --cap instead of --override-base', () => {
+    const { repo, state } = newRepo();
+    write(repo, 'src/base.ts', 'export const base = 1;\n');
+    writeConfig(repo, { limits: { cap_source_lines: 5000 } });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/f1.ts', 'export const a1 = 1;\nexport const a2 = 2;\nexport const a3 = 3;\n');
+    write(repo, 'src/f2.ts', 'export const b1 = 1;\nexport const b2 = 2;\nexport const b3 = 3;\n');
+    write(repo, 'src/f3.ts', 'export const c1 = 1;\nexport const c2 = 2;\nexport const c3 = 3;\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const outDir = makeTempDir('gstack-port-status-cap-');
+    const planPath = path.join(outDir, 'p3.json');
+    const planRes = runPort(repo, state, ['plan', '--trust', 'worktree', '--cap', '3', '--write', planPath, '--json']);
+    expect(planRes.status).toBe(0);
+    expect(planRes.json().result!.slices).toHaveLength(3);
+
+    const okStatus = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--cap', '3', '--plan', planPath, '--json']);
+    expect(okStatus.status).toBe(0);
+    const okBody = okStatus.json() as any;
+    expect(okBody.ok).toBe(true);
+    expect(okBody.result.plan_source).toBe('plan_file');
+    expect(okBody.result.slices_planned).toBe(3);
+
+    const mismatchJson = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', planPath, '--json']);
+    expect(mismatchJson.status).toBe(2);
+    const misBody = mismatchJson.json() as any;
+    expect(misBody.error?.code).toBe('PORT_USAGE');
+    expect(misBody.error?.fix).toContain('--cap 3');
+    expect(misBody.error?.fix).not.toContain('--override-base');
+
+    const mismatchText = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--plan', planPath]);
+    expect(mismatchText.status).toBe(2);
+    expect(mismatchText.stderr).toContain('--cap 3');
+    expect(mismatchText.stderr).not.toContain('--override-base');
+
+    const staticCap = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--cap', '3', '--json']);
+    expect(staticCap.status).toBe(0);
+    expect(staticCap.json().result!.slices_planned).toBe(3);
+
+    const badCap = runPort(repo, state, ['status', '--trust', 'worktree', '--open-source', 'none', '--cap', '0', '--json']);
+    expect(badCap.status).toBe(2);
+    expect(badCap.json().error?.code).toBe('PORT_USAGE');
+  });
 });
