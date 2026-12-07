@@ -55,7 +55,7 @@ CURSOR=0
 if [ -f "$CURSOR_FILE" ]; then
   CURSOR="$(cat "$CURSOR_FILE" 2>/dev/null | tr -d ' \n\r\t')"
   # Validate: must be a non-negative integer
-  case "$CURSOR" in *[!0-9]*) CURSOR=0 ;; esac
+  case "$CURSOR" in ""|*[!0-9]*) CURSOR=0 ;; esac
 fi
 
 # Safety: if cursor exceeds file length, reset
@@ -69,8 +69,7 @@ fi
 
 # ─── Read unsent lines ───────────────────────────────────────
 SKIP=$(( CURSOR + 1 ))
-UNSENT="$(tail -n "+$SKIP" "$JSONL_FILE" 2>/dev/null || true)"
-[ -z "$UNSENT" ] && exit 0
+MAX_LINES=$(( TOTAL_LINES - CURSOR ))
 
 # ─── Strip local-only fields and build batch ─────────────────
 # Edge function expects raw JSONL field names (v, ts, sessions) —
@@ -78,25 +77,39 @@ UNSENT="$(tail -n "+$SKIP" "$JSONL_FILE" 2>/dev/null || true)"
 BATCH="["
 FIRST=true
 COUNT=0
+READ=0
 
-while IFS= read -r LINE; do
+while [ "$READ" -lt "$MAX_LINES" ] && IFS= read -r LINE; do
+  READ=$(( READ + 1 ))
   # Skip empty or malformed lines
   [ -z "$LINE" ] && continue
-  echo "$LINE" | grep -q '^{' || continue
+  case "$LINE" in '{'*) ;; *) continue ;; esac
 
   # Strip local-only fields (keep v, ts, sessions as-is for edge function).
   # jq del() is structural — a value containing an escaped quote (repo names,
   # branch names) can't smuggle the field past a regex or corrupt the strip.
   # The sed path stays only as a jq-less fallback.
   if command -v jq >/dev/null 2>&1; then
+    JQ_RC=0
     if [ "$TIER" = "anonymous" ]; then
-      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo, .installation_id)' 2>/dev/null)" || CLEAN=""
+      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo, .installation_id)' 2>/dev/null)" || JQ_RC=$?
     else
-      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo)' 2>/dev/null)" || CLEAN=""
+      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo)' 2>/dev/null)" || JQ_RC=$?
     fi
-    # A line jq can't parse is malformed telemetry — drop it rather than
-    # forwarding bytes the strip never touched.
-    [ -z "$CLEAN" ] && continue
+    # Exit 4 (jq <=1.6) or 5 (jq 1.7+) is a JSON parse error — drop the
+    # malformed line and advance past it. Any other failure (e.g. SIGKILL/OOM
+    # 137, SIGTERM 143, I/O error 2) or empty output is an operational failure:
+    # stop before counting this line so only the sanitized prefix is sent.
+    if [ "$JQ_RC" -ne 0 ]; then
+      case "$JQ_RC" in
+        4|5) continue ;;
+        *) READ=$(( READ - 1 )); break ;;
+      esac
+    fi
+    if [ -z "$CLEAN" ]; then
+      READ=$(( READ - 1 ))
+      break
+    fi
   else
     CLEAN="$(echo "$LINE" | sed \
       -e 's/,"_repo_slug":"[^"]*"//g' \
@@ -109,7 +122,10 @@ while IFS= read -r LINE; do
 
   # Ingest refuses a body over 50,000 bytes (413) and the cursor would never
   # move, so each POST stays under 45,000 bytes (LC_ALL=C: ${#} counts bytes).
-  [ "$COUNT" -gt 0 ] && [ "$(LC_ALL=C; echo $(( ${#BATCH} + ${#CLEAN} + 2 )))" -gt 45000 ] && break
+  if [ "$COUNT" -gt 0 ] && [ "$(LC_ALL=C; echo $(( ${#BATCH} + ${#CLEAN} + 2 )))" -gt 45000 ]; then
+    READ=$(( READ - 1 ))
+    break
+  fi
 
   if [ "$FIRST" = "true" ]; then
     FIRST=false
@@ -121,7 +137,7 @@ while IFS= read -r LINE; do
 
   # Batch size limit
   [ "$COUNT" -ge 100 ] && break
-done <<< "$UNSENT"
+done < <(tail -n "+$SKIP" "$JSONL_FILE" 2>/dev/null || true)
 
 BATCH="$BATCH]"
 
@@ -166,8 +182,9 @@ fi
 case "$HTTP_CODE" in
   2*)
     # Parse inserted count from response — only advance if events were actually inserted.
-    # Advance by SENT count (not inserted count) because we can't map inserted back to
-    # source lines. If inserted==0, something is systemically wrong — don't advance.
+    # Advance by lines consumed (READ), including skipped blank/malformed lines, because
+    # .last-sync-line indexes file lines rather than batch events. If inserted==0,
+    # something is systemically wrong — don't advance.
     INSERTED="$(grep -o '"inserted":[0-9]*' "$RESP_FILE" 2>/dev/null | grep -o '[0-9]*' || echo "0")"
     # Check for upsert errors (installation tracking failures) — log but don't block cursor advance
     UPSERT_ERRORS="$(grep -o '"upsertErrors"' "$RESP_FILE" 2>/dev/null || true)"
@@ -175,7 +192,7 @@ case "$HTTP_CODE" in
       echo "[gstack-telemetry-sync] Warning: installation upsert errors in response" >&2
     fi
     if [ "${INSERTED:-0}" -gt 0 ] 2>/dev/null; then
-      NEW_CURSOR=$(( CURSOR + COUNT ))
+      NEW_CURSOR=$(( CURSOR + READ ))
       echo "$NEW_CURSOR" > "$CURSOR_FILE" 2>/dev/null || true
     fi
     ;;
