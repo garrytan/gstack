@@ -20,7 +20,7 @@
 #
 # Usage:
 #   gstack-retro-metrics --base <default-branch> --since <git-since-expr> \
-#                        [--until <git-until-expr>]
+#                        [--until <git-until-expr>] [--today <YYYY-MM-DD>]
 #
 #   --base   the detected default branch (from BASE_BRANCH_DETECT). The script
 #            prefers origin/<base>, falls back to the local <base> (local-only
@@ -28,6 +28,8 @@
 #   --since  midnight-aligned ISO date ("2026-03-11T00:00:00") or a relative
 #            expression ("24 hours ago"). Default: "7 days ago".
 #   --until  optional window end (compare mode's prior window).
+#   --today  optional session date ("YYYY-MM-DD") when fetch succeeded; sets a
+#            local-midnight lower bound for 48h follow-up settlement.
 #
 #   gstack-retro-metrics --history [--next <YYYY-MM-DD>]
 #
@@ -47,11 +49,13 @@ GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v 
 BASE=""
 SINCE="7 days ago"
 UNTIL=""
+TODAY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --base)  BASE="$2"; shift 2 || break ;;
     --since) SINCE="$2"; shift 2 || break ;;
     --until) UNTIL="$2"; shift 2 || break ;;
+    --today) TODAY="$2"; shift 2 || break ;;
     --history) HISTORY=1; shift ;;
     --next)  NEXT_DATE="$2"; shift 2 || break ;;
     *) shift ;;
@@ -495,6 +499,41 @@ else
   case "$_FR_OUT" in
     *FRICTION:*) printf '%s\n' "$_FR_OUT" ;;
     *) echo "FRICTION: unavailable (friction helper failed)" ;;
+  esac
+fi
+
+# ── Changes worth a second look (explicit linked reverts + 48h follow-ups) ──
+# lib/retro-second-look.ts reuses lib/bug-mine-classify.ts revert patterns and
+# separates verified linked reverts from unlabeled 48h same-file production
+# follow-ups. Any failure prints unavailable and still reaches RETRO_METRICS_END.
+_SL_LIB="$_SCRIPT_DIR/../lib/retro-second-look.ts"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && _SL_LIB="$(cygpath -m "$_SL_LIB")" ;;
+esac
+_SL_MIN_OBS=""
+if [ -n "$TODAY" ]; then
+  case "$TODAY" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
+      _SL_MIN_OBS=$(git rev-parse "--until=${TODAY}T00:00:00" 2>/dev/null | sed -n 's/^--min-age=//p' | head -1)
+      ;;
+  esac
+fi
+if [ -z "$_FR_SINCE" ] || { [ -n "$UNTIL" ] && [ -z "$_FR_UNTIL" ]; } || { [ -n "$TODAY" ] && [ -z "$_SL_MIN_OBS" ]; }; then
+  echo "SECOND_LOOK_REVERTS: unavailable (window bounds did not resolve)"
+  echo "SECOND_LOOK_FOLLOWUPS_48H: unavailable (window bounds did not resolve)"
+elif ! command -v bun >/dev/null 2>&1; then
+  echo "SECOND_LOOK_REVERTS: unavailable (bun not found)"
+  echo "SECOND_LOOK_FOLLOWUPS_48H: unavailable (bun not found)"
+else
+  _SL_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_SL_LIB" \
+    --ref "$REF" \
+    --since-epoch "$_FR_SINCE" --until-epoch "$_FR_UNTIL" --min-obs-epoch "$_SL_MIN_OBS" 2>/dev/null) || _SL_OUT=""
+  case "$_SL_OUT" in
+    *SECOND_LOOK_REVERTS:*SECOND_LOOK_FOLLOWUPS_48H:*) printf '%s\n' "$_SL_OUT" ;;
+    *)
+      echo "SECOND_LOOK_REVERTS: unavailable (second-look helper failed)"
+      echo "SECOND_LOOK_FOLLOWUPS_48H: unavailable (second-look helper failed)"
+      ;;
   esac
 fi
 
