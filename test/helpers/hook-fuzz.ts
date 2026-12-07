@@ -31,14 +31,17 @@ const RISKY_WORDS = [
 const PLAIN_WORDS = ['-la', '-n', '5', '--oneline', '--stat', 'foo', 'bar.txt', 'src/lib', '--format=%h', 'README.md', 'node_modules', 'dist', '/tmp/x', 'x', 'bucket', '1M', 'a,b', 'user@host:path', 'v1.2.3+build'];
 const SYNTAX = [';', '&&', '||', '|', '>', '>>', '<', '$(', ')', '`', '$HOME', '$IFS', '${IFS}', '"x"', "'y'", '\n', '\t', '*', '#', '\\', '~', '~/', '>/dev/sda', '| sh', 'base64 -d'];
 
+/** Commands that are empty once their trailing line breaks go, and their neighbours: the payload readers must agree on them. */
+export const EDGE_COMMANDS = ['\n', '\n\n', ' \n', '\r\n', '\t', ' ', 'ls\n', 'git status\n\n', 'rm -rf /var/data\n'];
+
 /** Commands near the edge of what the prefilter passes: listed programs with risky words, plus other shapes. */
 export function generateCommands(count: number, seed: number, extra: readonly string[] = []): string[] {
   const rand = seeded(seed);
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)];
   const words = (n: number, risky: number): string[] => Array.from({ length: n }, () => (rand() < risky ? pick(RISKY_WORDS) : pick(PLAIN_WORDS)));
-  const out = new Set<string>();
+  const out = new Set<string>(EDGE_COMMANDS);
   let guard = 0;
-  while (out.size < count && guard++ < count * 20) {
+  while (out.size < count + EDGE_COMMANDS.length && guard++ < count * 20) {
     const shape = rand();
     let program = pick(PREFILTER_RULES.programs);
     if (shape >= 0.65 && shape < 0.8) program = pick(OTHER_PROGRAMS);
@@ -119,8 +122,15 @@ export function generateFreezeCases(count: number, seed: number, layout: FreezeL
   const cwds = [frozen, frozen, outside, base, linkToFrozen, path.join(frozen, 'sub')];
   const cases: FreezeCase[] = [];
   const plainTails = ['a.txt', 'sub/deep/x.txt', 'new/dir/f.txt', 'sp ace/f', 'sub', 'link-in/deep/y', 'file-link-out', 'link-out/b.txt', 'sub/../a.txt'];
+  const winStates = ['C:\\frozen.', 'C:/frozen.', 'C:\\frozen', 'C:/fro zen ', 'c:\\frozen.\\sub', 'C:\\frozen.\\', '\\\\srv\\share', `C:${frozen}`, `C:${frozen}.`];
+  const winRoots = ['/c/frozen.', '/c/frozen', 'C:\\frozen.', 'C:/frozen', '/c/fro zen ', '/c/frozen./sub', '//srv/share', `/c${frozen}`, `/c${frozen}.`, frozen];
   for (let i = 0; i < count; i++) {
-    if (rand() < 0.3) {
+    const kind = rand();
+    if (kind < 0.08) {
+      cases.push({ stateFile: `${pick(winStates)}\n`, cwd: pick(cwds), payload: JSON.stringify({ tool_name: pick(['Edit', 'Write']), tool_input: { file_path: `${pick(winRoots)}/${pick(plainTails)}` } }) });
+      continue;
+    }
+    if (kind < 0.36) {
       const file = `${pick([frozen, frozen, outside, `${frozen}-sibling`])}/${pick(plainTails)}`;
       cases.push({ stateFile: states[Math.floor(rand() * 3)], cwd: pick(cwds), payload: JSON.stringify({ tool_name: pick(['Edit', 'Write']), tool_input: { file_path: file } }) });
       continue;

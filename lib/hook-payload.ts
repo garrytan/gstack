@@ -64,6 +64,7 @@ export function hookFields(payload: HookPayload, fields: readonly string[]): Hoo
   const tool = payload.toolName.replace(/\n/g, ' ');
   const cwd = payload.cwd.replace(/\n/g, ' ');
   if (field === 'command') value = value.replace(/\n+$/, '');
+  if (field && !value) return null;
   for (const s of [tool, cwd, value]) if (!s.isWellFormed() || s.includes('\0')) return null;
   return { field, value, frame: `${HOOK_FIELDS_MAGIC} ${fields.join(' ')}\n${tool}\n${cwd}\n${field}\n${value}.` };
 }

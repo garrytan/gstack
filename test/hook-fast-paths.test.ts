@@ -17,10 +17,11 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { ASK_NOTE } from '../hosts/claude/hooks/destructive-guard-hook.ts';
 import { freezePrecheck, plainlyInside } from '../hosts/claude/hooks/freeze-precheck.ts';
-import { CHECK_CAREFUL_SHA256, PREFILTER_RULES, carefulFastAllow, commandIsPlainReadOnly } from '../lib/careful-prefilter';
+import { CHECK_CAREFUL_SHA256, HOOK_EXTRACT_SHA256, PREFILTER_RULES, carefulFastAllow, commandIsPlainReadOnly, shellReadsFrames } from '../lib/careful-prefilter';
 import { HOOK_FIELDS_FLAG, hookFields, parseHookPayload } from '../lib/hook-payload';
-import { PREFILTER_MUTANTS, generateCommands, generateFreezeCases, makeFreezeLayout, type FreezeLayout } from './helpers/hook-fuzz';
+import { EDGE_COMMANDS, PREFILTER_MUTANTS, generateCommands, generateFreezeCases, makeFreezeLayout, type FreezeLayout } from './helpers/hook-fuzz';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const ORACLE_ROOT = process.env.GSTACK_HOOK_FUZZ_ORACLE ? path.resolve(process.env.GSTACK_HOOK_FUZZ_ORACLE) : ROOT;
@@ -187,6 +188,37 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     }
   });
 
+  test('the fields frame goes only to the pair of scripts it was checked against; any other pair reads the JSON itself', () => {
+    const actual = createHash('sha256').update(fs.readFileSync(EXTRACT)).digest('hex');
+    if (actual !== HOOK_EXTRACT_SHA256) {
+      throw new Error(`careful/bin/hook-extract.sh changed (sha256 ${actual}), so the hook no longer hands check-careful.sh the parsed fields. Check that its frame reader still reads what lib/hook-payload.ts writes, then set HOOK_EXTRACT_SHA256 in lib/careful-prefilter.ts to that value.`);
+    }
+    const python = Bun.which('python3');
+    const tree = (touched?: string) => {
+      const root = fs.mkdtempSync(path.join(base, 'pair-'));
+      for (const dir of ['hosts/claude/hooks', 'careful/bin', 'bin']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+      for (const rel of ['hosts/claude/hooks/destructive-guard-hook', 'hosts/claude/hooks/destructive-guard-hook.ts', 'hosts/claude/hooks/spawn-bin.ts', 'bin/gstack-state-root.sh', ...fs.readdirSync(path.join(ROOT, 'careful/bin')).map(f => `careful/bin/${f}`)]) {
+        fs.copyFileSync(path.join(ROOT, rel), path.join(root, rel));
+      }
+      fs.symlinkSync(path.join(ROOT, 'lib'), path.join(root, 'lib'));
+      if (touched) fs.appendFileSync(path.join(root, touched), '\n# a local edit\n');
+      return root;
+    };
+    for (const touched of [undefined, 'careful/bin/hook-extract.sh', 'careful/bin/check-careful.sh']) {
+      const root = tree(touched);
+      expect({ touched, frames: shellReadsFrames(root) }).toEqual({ touched, frames: touched === undefined });
+      const counted = fs.mkdtempSync(path.join(base, 'counted-python-'));
+      const started = path.join(counted, 'started');
+      if (python) fs.writeFileSync(path.join(counted, 'python3'), `#!/bin/sh\necho x >> '${started}'\nexec '${python}' "$@"\n`, { mode: 0o755 });
+      const e = env(state, { GSTACK_SESSION_KIND: 'interactive', PATH: `${counted}:${process.env.PATH ?? ''}` });
+      for (const [command, want] of [['rm -rf /var/data', 'ask'], ['rm -rf /', 'deny'], ['git status | head', 'allow']] as const) {
+        const r = runSync(['bash', path.join(root, 'hosts/claude/hooks/destructive-guard-hook')], bashPayload(command), repo, e);
+        expect({ touched, command, verdict: verdict(r.out), parsed: !r.out.includes('Could not parse') }).toEqual({ touched, command, verdict: want, parsed: true });
+      }
+      if (python) expect({ touched, pythonStarted: fs.existsSync(started) }).toEqual({ touched, pythonStarted: touched !== undefined });
+    }
+  }, 60_000);
+
   test('passes plain read-only commands and nothing with syntax, another program or a scanned word', () => {
     const passed = ['git status', 'git diff --stat main', 'git log --oneline -n 5', 'ls -la src/lib', 'cat README.md', 'grep -rn TODO src', 'pwd', 'wc -l package.json', 'git  status', 'rg --files lib', 'echo done'];
     const refused = [
@@ -234,8 +266,11 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
   });
 
   test('the hook prints check-careful.sh\'s own answer for passed and checked commands alike', () => {
-    for (const command of ['git status', 'ls -la', 'git status | head', 'rm -rf /', 'ls rm -rf /']) {
-      expect(runSync(['bash', SHIM], bashPayload(command)).out).toBe(runSync(['bash', CHECK], bashPayload(command)).out);
+    for (const command of ['git status', 'ls -la', 'git status | head', 'rm -rf /', 'ls rm -rf /', ...EDGE_COMMANDS]) {
+      const direct = runSync(['bash', CHECK], bashPayload(command));
+      expect(direct.code).toBe(0);
+      expect(direct.out.trim()).not.toBe('');
+      expect({ command, out: runSync(['bash', SHIM], bashPayload(command), repo, env(state, { GSTACK_SESSION_KIND: 'interactive' })).out.replace(` ${ASK_NOTE}`, '') }).toEqual({ command, out: direct.out });
     }
     const rules = fs.mkdtempSync(path.join(base, 'rules-'));
     fs.writeFileSync(path.join(rules, 'careful-patterns.txt'), '^git status$\n');
@@ -348,6 +383,15 @@ describe.skipIf(!POSIX)('freeze helper', () => {
     expect(verdict(runSync(['bash', FREEZE], edit('/etc/hosts'), frozen, env).out)).toBe('deny');
     expect(fs.existsSync(started)).toBe(false);
     expect(fs.readFileSync(FREEZE, 'utf8').split('\n').filter(line => !/^\s*#/.test(line)).join('\n')).not.toMatch(/\.ts\b/);
+  });
+
+  test('a boundary saved in a Windows shape never takes the shortcut: the shell walk answers as it did', () => {
+    const answers = (root: string, boundary: string, file: string) => runSync(['bash', path.join(root, 'freeze', 'bin', 'check-freeze.sh')], edit(file), layout.frozen, { PATH: process.env.PATH ?? '', HOME: layout.base, GSTACK_STATE_ROOT: stateWith(`${boundary}\n`) });
+    for (const [boundary, file] of [['C:\\frozen.', '/c/frozen./a.txt'], ['C:/frozen.', '/c/frozen./a.txt'], ['C:\\a b .\\x', '/c/a b ./x/f'], ['C:\\frozen', '/c/frozen/a.txt'], ['C:\\frozen', '/c/frozen./a.txt']]) {
+      const without = answers(shellOnly, boundary, file);
+      expect({ boundary, file, ...answers(ROOT, boundary, file) }).toEqual({ boundary, file, ...without });
+      if (boundary.includes('.')) expect({ boundary, file, verdict: verdict(without.out) }).toEqual({ boundary, file, verdict: 'deny' });
+    }
   });
 
   test('a helper that lies cannot open the boundary, and a broken one leaves the shell walk in charge', () => {

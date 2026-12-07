@@ -144,12 +144,13 @@ esac
 # no decision. Its fields are used only when they arrive complete, and its
 # "inside" only for a path this script also reads as inside; a missing bun, a
 # failed run or any other output leaves the python3 reader and the path walk
-# below to decide, as before. Windows bash always takes the walk.
+# below to decide, as before. Windows bash and a Windows-shaped boundary always
+# take the walk: the helper reads paths as POSIX paths only.
 _FREEZE_PRE=""
 _FREEZE_FRAME=""
 _FREEZE_PRE_NL=$'\n'
 _FREEZE_PRE_BIN="$_HOOK_DIR/../../hosts/claude/hooks/freeze-precheck"
-if [ "$GSTACK_HOOK_IS_WINDOWS" != 1 ] && [ -x "$_FREEZE_PRE_BIN" ] && command -v bun >/dev/null 2>&1; then
+if [ "$GSTACK_HOOK_IS_WINDOWS" != 1 ] && [ "$FREEZE_DIR_WIN" != 1 ] && [ -x "$_FREEZE_PRE_BIN" ] && command -v bun >/dev/null 2>&1; then
   if _FREEZE_OUT=$("$_FREEZE_PRE_BIN" "$FREEZE_DIR" <<< "$INPUT" 2>/dev/null); then
     case "$_FREEZE_OUT" in
       "gstack-freeze-pre-v1 inside$_FREEZE_PRE_NL"*) _FREEZE_PRE=inside; _FREEZE_FRAME="${_FREEZE_OUT#*"$_FREEZE_PRE_NL"}" ;;

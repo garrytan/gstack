@@ -25,7 +25,7 @@
  * Docs: docs/skill-routing-and-contracts.md#destructive-command-check.
  */
 import * as path from 'path';
-import { carefulFastAllow } from '../../../lib/careful-prefilter';
+import { carefulFastAllow, shellReadsFrames } from '../../../lib/careful-prefilter';
 import { HOOK_FIELDS_FLAG, hookFields, parseHookPayload } from '../../../lib/hook-payload';
 import { readSkillSwitch } from '../../../lib/skill-route';
 import { resolveStateRoot } from '../../../lib/state-root';
@@ -50,7 +50,7 @@ export async function carefulDecision(input?: string | Uint8Array): Promise<Care
     const payload = input === undefined ? null : parseHookPayload(typeof input === 'string' ? new TextEncoder().encode(input) : input);
     if (payload) {
       if (carefulFastAllow(payload, GSTACK_ROOT)) return { decision: {} };
-      const fields = hookFields(payload, ['command']);
+      const fields = shellReadsFrames(GSTACK_ROOT) ? hookFields(payload, ['command']) : null;
       if (fields) { args = [HOOK_FIELDS_FLAG]; stdin = fields.frame; }
     }
   } catch {

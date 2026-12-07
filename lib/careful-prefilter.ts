@@ -56,6 +56,13 @@ export const PREFILTER_RULES: PrefilterRules = {
  */
 export const CHECK_CAREFUL_SHA256 = '0cfe43087922a77542edb33dd935dffe3aaaa9376b143e09ebc49b729342d38f';
 
+/**
+ * sha256 of the careful/bin/hook-extract.sh whose reader takes the fields frame (lib/hook-payload.ts). The hook hands
+ * check-careful.sh a frame only when both installed scripts are these two; any other pair (an upgrade in progress, a
+ * local edit, an older release) gets the JSON and reads it as before. After changing hook-extract.sh, update this value.
+ */
+export const HOOK_EXTRACT_SHA256 = 'ec85a9cc0c55cb62991e01c31d4f771934b385a9f325e08d1d6d4bd93fc3575b';
+
 const MAX_COMMAND_LENGTH = 1024;
 const MAX_PROJECT_DIRS = 256;
 const ROOT_VARS = ['GSTACK_STATE_ROOT', 'GSTACK_HOME', 'GSTACK_STATE_DIR', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_PLUGIN_ROOT', 'HOME'];
@@ -103,6 +110,19 @@ export function noProjectRules(env: NodeJS.ProcessEnv): boolean {
   return projects.every((name) => name !== 'careful-patterns.txt' && missing(`${root}/projects/${name}/careful-patterns.txt`));
 }
 
+function digestOf(gstackRoot: string, rel: string): string {
+  try {
+    return new Bun.CryptoHasher('sha256').update(fs.readFileSync(path.join(gstackRoot, rel))).digest('hex');
+  } catch {
+    return '';
+  }
+}
+
+/** True when the installed check-careful.sh and hook-extract.sh are the pair that reads the fields frame. */
+export function shellReadsFrames(gstackRoot: string): boolean {
+  return digestOf(gstackRoot, 'careful/bin/check-careful.sh') === CHECK_CAREFUL_SHA256 && digestOf(gstackRoot, 'careful/bin/hook-extract.sh') === HOOK_EXTRACT_SHA256;
+}
+
 /**
  * True when check-careful.sh is the script these rules were checked against and would start and read this payload:
  * its helpers are in place and its tools are on PATH (without them it asks about every command).
@@ -111,13 +131,7 @@ export function shellCheckCanRun(gstackRoot: string, env: NodeJS.ProcessEnv = pr
   const isFile = (rel: string) => {
     try { return fs.statSync(path.join(gstackRoot, rel)).isFile(); } catch { return false; }
   };
-  let digest = '';
-  try {
-    digest = new Bun.CryptoHasher('sha256').update(fs.readFileSync(path.join(gstackRoot, 'careful/bin/check-careful.sh'))).digest('hex');
-  } catch {
-    return false;
-  }
-  if (digest !== CHECK_CAREFUL_SHA256 || !isFile('careful/bin/hook-extract.sh') || !isFile('bin/gstack-state-root.sh')) return false;
+  if (digestOf(gstackRoot, 'careful/bin/check-careful.sh') !== CHECK_CAREFUL_SHA256 || !isFile('careful/bin/hook-extract.sh') || !isFile('bin/gstack-state-root.sh')) return false;
   const onPath = (tool: string) => Bun.which(tool, { PATH: env.PATH ?? '' }) !== null;
   return SHELL_TOOLS.every(onPath) && (onPath('python3') || onPath('node'));
 }
