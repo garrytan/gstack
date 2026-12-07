@@ -13,6 +13,9 @@ announcement. Dispatching a reviewer never completes its step.
   The user decides there; never stop mid-pipeline.
 - List each part the plan adds to gstack (skill, step, instruction, check, default) with its
   evidence or owned, dated test plan; a missing one is a finding.
+- Zero-LLM baseline: for any LLM step, answer "What does a deterministic (zero-LLM)
+  baseline get, and what measured delta justifies LLM latency and tokens?" with evidence
+  or a test plan (else note "no LLM step"); a missing answer is a finding.
 - Alternatives: pick highest completeness (P1). If tied, pick simplest (P5).
   If top 2 are close → mark TASTE DECISION.
 - Scope expansion: in blast radius + <1d CC → approve (P2). Outside → defer to TODOS.md (P3).

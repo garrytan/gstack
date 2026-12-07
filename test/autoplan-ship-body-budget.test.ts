@@ -162,4 +162,48 @@ describe('Core-10 Wave 2b body budget (autoplan & ship <=2,000 core tokens)', ()
     expect(row.sources.some((s: string) => s.includes('gstack-evals #273'))).toBe(true);
     expect(row.r48?.verdict).toBe('FIX-METHOD');
   });
+
+  test('autoplan requires the zero-LLM deterministic baseline check in Phase 1 and excludes new LLM calls from the small-feature fast-path on Claude and Codex', () => {
+    const BASELINE_BULLET =
+      '- Zero-LLM baseline: for any LLM step, answer "What does a deterministic (zero-LLM)\n' +
+      '  baseline get, and what measured delta justifies LLM latency and tokens?" with evidence\n' +
+      '  or a test plan (else note "no LLM step"); a missing answer is a finding.';
+
+    const skillDocs = [
+      { label: 'template', text: fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md.tmpl'), 'utf8') },
+      { label: 'claude', text: fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md'), 'utf8') },
+      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/SKILL.md'), 'utf8') },
+    ];
+    for (const { label, text } of skillDocs) {
+      const gateStart = text.indexOf('## Scope gate (small-feature check)');
+      const principlesStart = text.indexOf('## The 6 Decision Principles & Classification');
+      expect(gateStart, `${label}: missing Scope gate heading`).toBeGreaterThan(-1);
+      expect(principlesStart, `${label}: missing Decision Principles heading`).toBeGreaterThan(gateStart);
+      const gateBlock = text.slice(gateStart, principlesStart);
+      expect(gateBlock, `${label}: small-feature scope gate must exclude new LLM calls`).toContain('new LLM calls');
+    }
+
+    const ceoDocs = [
+      { label: 'template', text: fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'ceo-phase.md.tmpl'), 'utf8') },
+      { label: 'claude', text: fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'ceo-phase.md'), 'utf8') },
+      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/sections/ceo-phase.md'), 'utf8') },
+    ];
+
+    for (const { label, text } of ceoDocs) {
+      const overrideStart = text.indexOf('**Override rules:**');
+      const checklistStart = text.indexOf('**Required execution checklist (CEO):**');
+      expect(overrideStart, `${label}: missing Override rules heading`).toBeGreaterThan(-1);
+      expect(checklistStart, `${label}: missing Required execution checklist heading`).toBeGreaterThan(overrideStart);
+
+      const overrideBlock = text.slice(overrideStart, checklistStart);
+      expect(overrideBlock, `${label}: missing zero-LLM baseline bullet`).toContain(BASELINE_BULLET);
+
+      const gstackPartsIdx = overrideBlock.indexOf('- List each part the plan adds to gstack');
+      const baselineIdx = overrideBlock.indexOf(BASELINE_BULLET);
+      const alternativesIdx = overrideBlock.indexOf('- Alternatives:');
+      expect(gstackPartsIdx, `${label}: missing gstack-parts bullet`).toBeGreaterThan(-1);
+      expect(baselineIdx, `${label}: zero-LLM bullet should follow gstack-parts bullet`).toBeGreaterThan(gstackPartsIdx);
+      expect(alternativesIdx, `${label}: zero-LLM bullet should precede Alternatives bullet`).toBeGreaterThan(baselineIdx);
+    }
+  });
 });
