@@ -163,18 +163,13 @@ const runCheck = (exec: boolean): BuiltEntryResult[] | { error: string } => {
         policy_sha: builtTargetPolicySha(t), runtime_version: builtRuntimeVersion(),
         cached: false, detail: `${touched} changed in the working tree; commit your changes before verifying`,
       });
-    } else if (!git(root, ['cat-file', '-e', `${targetRev}:${t.artifact}`]).ok && (headRev || !fs.existsSync(path.join(root, t.artifact)))) {
-      cleanTargets.push({ target: t, rev: mergeBase });
     } else {
-      cleanTargets.push({ target: t, rev: targetRev });
+      cleanTargets.push(t);
     }
   }
-  const headTargets = cleanTargets.filter(x => x.rev === targetRev).map(x => x.target);
-  const baseTargets = cleanTargets.filter(x => x.rev !== targetRev).map(x => x.target);
   return [
     ...dirtyResults,
-    ...(headTargets.length ? resolveBuilt({ root, rev: targetRev, targets: headTargets, exec, cacheRoot }) : []),
-    ...(baseTargets.length ? resolveBuilt({ root, rev: mergeBase, targets: baseTargets, exec, cacheRoot }) : []),
+    ...(cleanTargets.length ? resolveBuilt({ root, rev: targetRev, targets: cleanTargets, exec, cacheRoot }) : []),
   ].sort((a, b) => (a.artifact < b.artifact ? -1 : a.artifact > b.artifact ? 1 : 0));
 };
 

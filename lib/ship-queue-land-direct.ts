@@ -213,11 +213,12 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   rebuildFromNotes(root, ctx.remote ?? 'origin');
   if (release) lines.push(`RELEASE: v${release.version} folds ${release.fragments.length} fragment(s) and changes nothing but the stamp, so it needs no /ship receipt or READY note`);
   else {
-    if (!o.dryRun && o.allowRepoCommands && policy.review_built) {
+    let accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
+    if (accepted.failure?.code === 'RECEIPT_INVALID' && accepted.failure.message.includes('BUILT_NOT_CACHED') && !o.dryRun && o.allowRepoCommands && policy.review_built) {
       const warmed = warmBuiltCacheForPin({ root, policy, mergeBase, head: o.pin, cacheRoot: builtCacheRoot(resolveStateRoot()) });
       if (warmed) lines.push(...builtExcludeLines(warmed, ctx.base));
+      accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
     }
-    const accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
     lines.push(...accepted.lines);
     if (accepted.failure) return fail(lines, accepted.failure);
     const readyNote = loadReady(keys, o.pr, o.pin);

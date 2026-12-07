@@ -1822,22 +1822,30 @@ reproduce it:
   inputsTreeSha, policySha, runtimeVersion)`. Run `gstack-built-verify --base
   <base> [--head <rev>] --allow-repo-commands` (or pass `--allow-repo-commands`
   to `gstack-review-plan` or `gstack-ship-queue land`) to populate the cache.
-- **Isolated staging, throwaway HOME, and byte-for-byte proof.** Verification
-  extracts only the declared `inputs` from git (never the live working tree;
-  symlinks and submodules fail closed) into a temporary directory (`0700`), runs
-  `command` under a scrubbed environment with a throwaway `HOME` and `TMPDIR`
-  inside staging (no host tokens, SSH/gh config, or access to the verdict cache)
-  and kills its entire process group on exit or timeout. It checks that the
-  rebuilt output is a plain file inside staging with no symlink traversal, and
-  compares its SHA-256 against the committed artifact blob (mode `100644`
-  required). Any mismatch or uncommitted working-tree edit keeps the artifact in
-  review.
+- **Isolated staging, scrubbed environment, and byte-for-byte proof.**
+  Verification extracts only the declared `inputs` from git (never the live
+  working tree; symlinks, submodules, and oversized blobs fail closed) into a
+  temporary directory (`0700`). Under `--allow-repo-commands`, `command` runs
+  as your OS user with no filesystem or network sandbox (the same trust boundary
+  as `gstack-pregate` and `land.merged_checks`): host tokens are stripped from
+  the environment, `HOME`/`TMPDIR`/XDG variables point inside staging, the
+  child process group is killed on exit or timeout, log output is capped, and
+  any modification to the verdict cache during execution fails the build. It
+  checks that the rebuilt output is a plain file inside staging with no symlink
+  traversal and matches the committed artifact blob SHA-256 (mode `100644`
+  required). Configure `review_built` only for trusted, deterministic build
+  commands — prefer offline or lockfile-pinned inputs because network fetches
+  pull code outside the diff. Any mismatch, deletion, or uncommitted
+  working-tree edit keeps the artifact in review.
 - **All inputs and security guards stay active.** Any `input` or `manifest`
-  matched by `review_exclude_paths` refuses the entire `review_built` selection
-  so readers always see every build input. A verified built artifact bypasses
-  only the `SOURCE` extension rule and `named-by-code` for its own path;
-  secrets scanning, `secretValueLine`, `gate-tagged`, `.gstack/` / `.github/`,
-  executables, symlinks, and agent prose checks stay active.
+  matched by `review_exclude_paths` refuses `review_built` and forces protected
+  inputs, manifests, and unverified targets to stay in review (even for data
+  extensions such as `.csv` or `.json`). A declared `manifest` is checked for
+  presence and mode `100644`, stays in full review, and its blob SHA is bound
+  into the cache key. A verified built artifact bypasses only the `SOURCE`
+  extension rule and `named-by-code` for its own path; secrets scanning,
+  `secretValueLine`, `gate-tagged`, `.gstack/` / `.github/`, executables,
+  symlinks, and agent prose checks stay active.
 
 <a id="readers"></a>
 ## `readers`: what reviewers may not fetch or open

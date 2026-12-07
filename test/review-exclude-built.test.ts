@@ -7,14 +7,17 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { builtCacheRoot, warmBuiltCacheForPin } from '../lib/review-built';
 import { disclosureLine, reviewExclude } from '../lib/review-exclude';
 import { collectCommit } from '../lib/review-collect';
+import { landDirect } from '../lib/ship-queue-land-direct';
 import { excludeMismatch, receiptReviewAtHead } from '../lib/ship-receipt-depth';
 import { REVIEW_BUILT_KEY_VERSION } from '../lib/ship-policy';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
+import { shippedBody } from './helpers/ship-queue-train-fixture';
 
 setDefaultTimeout(120_000);
 const repos: FixtureRepo[] = [];
@@ -191,35 +194,88 @@ describe('review_exclude_paths with review_built', () => {
     expect(dirty.built_selection.failed[0].detail).toContain('changed in the working tree');
   });
 
-  test('deleting a verified built artifact excludes the deletion by verifying mergeBase; deleting a tampered base keeps it', () => {
+  test('deleting a review_built artifact always stays in review (never hidden by base rebuild)', () => {
     const f = makeFixture();
     f.repo.git('rm', '-q', 'lib/bundle/dist/bundle.html');
-    f.repo.git('commit', '-q', '-m', 'delete verified bundle');
+    f.repo.git('commit', '-q', '-m', 'delete bundle');
 
-    const delOk = JSON.parse(f.plan(['--allow-repo-commands', '--json']).out).review_exclude;
-    expect(delOk.excluded).toBe(1);
-    expect(delOk.content.built).toBe(1);
+    const text = f.plan(['--allow-repo-commands']);
+    expect(text.status, text.err).toBe(EXIT.ok);
+    expect(text.out).toContain('REVIEW_BUILT_KEPT: absent-local lib/bundle/dist/bundle.html');
+    const del = JSON.parse(f.plan(['--allow-repo-commands', '--json']).out).review_exclude;
+    expect(del.excluded).toBe(0);
+    expect(del.kept_files).toEqual([{ path: 'lib/bundle/dist/bundle.html', reason: 'code' }]);
+  });
 
-    // Tampered artifact on base: deleting it must stay in review.
-    const fBad = makeFixture();
-    const badBase = makeFixtureRepo({
-      prefix: 'gstack-bx-delbad-',
+  test('non-SOURCE (.csv) failed built target and protected data inputs stay kept even under broad data globs', () => {
+    const csvScript = [
+      "const fs = require('node:fs');",
+      "const raw = fs.readFileSync('in.csv', 'utf8');",
+      "fs.writeFileSync('out.csv', 'id,val\n' + raw.trim() + '\n');",
+    ].join('\n') + '\n';
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-bx-csv-',
       baseFiles: {
-        '.gstack/ship-policy.json': makePolicy(),
-        'lib/bundle/src/app.js': 'window.VERSION = "1.0.0";\n',
-        'lib/bundle/scripts/build.js': BUILD_SCRIPT,
-        'lib/bundle/dist/bundle.html': '<!doctype html><html><body>hand-written</body></html>\n',
-        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: 'deadbeef' }) + '\n',
+        '.gstack/ship-policy.json': JSON.stringify({
+          review_exclude_paths: ['data/**'],
+          review_built: {
+            targets: [{
+              artifact: 'data/out.csv',
+              cwd: 'data',
+              command: 'node ../scripts/gen.js',
+              inputs: ['data/in.csv', 'scripts/gen.js'],
+            }],
+          },
+          min_gstack_version: REVIEW_BUILT_KEY_VERSION,
+        }, null, 2) + '\n',
+        'scripts/gen.js': csvScript,
+        'data/in.csv': '1,a\n',
+        'data/out.csv': 'id,val\n1,a\n',
       },
     });
-    repos.push(badBase);
-    badBase.git('checkout', '-q', '-b', 'feat');
-    badBase.git('rm', '-q', 'lib/bundle/dist/bundle.html');
-    badBase.git('commit', '-q', '-m', 'delete tampered base bundle');
-    const delBad = JSON.parse(runBin(badBase, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--allow-repo-commands', '--json']).out).review_exclude;
-    expect(delBad.excluded).toBe(0);
-    expect(delBad.kept_files).toEqual([{ path: 'lib/bundle/dist/bundle.html', reason: 'code' }]);
-    void fBad;
+    repos.push(repo);
+    repo.git('checkout', '-q', '-b', 'feat');
+    commit(repo, { 'data/in.csv': '2,b\n', 'data/out.csv': 'id,val\n999,tampered\n' }, 'tamper csv + edit input');
+
+    // Both data/in.csv (protected input) and data/out.csv (tampered target) MUST stay kept as code, never dropped as data.
+    const r = runBin(repo, 'gstack-review-plan', ['--base', 'main', '--allow-repo-commands', '--json']);
+    expect(r.status, r.err).toBe(EXIT.ok);
+    const j = JSON.parse(r.out).review_exclude;
+    expect(j.excluded).toBe(0);
+    expect(j.kept_files).toEqual([
+      { path: 'data/in.csv', reason: 'code' },
+      { path: 'data/out.csv', reason: 'code' },
+    ]);
+
+    // Separate repo where only out.csv matches review_exclude_paths (input is outside): tampered out.csv still stays kept as code!
+    const repo2 = makeFixtureRepo({
+      prefix: 'gstack-bx-csv2-',
+      baseFiles: {
+        '.gstack/ship-policy.json': JSON.stringify({
+          review_exclude_paths: ['out/*.csv'],
+          review_built: {
+            targets: [{
+              artifact: 'out/report.csv',
+              cwd: '.',
+              command: 'node scripts/gen.js',
+              inputs: ['src/in.csv', 'scripts/gen.js'],
+            }],
+          },
+          min_gstack_version: REVIEW_BUILT_KEY_VERSION,
+        }, null, 2) + '\n',
+        'scripts/gen.js': "const fs = require('node:fs'); fs.mkdirSync('out', { recursive: true }); fs.writeFileSync('out/report.csv', 'h\n' + fs.readFileSync('src/in.csv', 'utf8'));\n",
+        'src/in.csv': '1,a\n',
+        'out/report.csv': 'h\n1,a\n',
+      },
+    });
+    repos.push(repo2);
+    repo2.git('checkout', '-q', '-b', 'feat');
+    commit(repo2, { 'src/in.csv': '2,b\n', 'out/report.csv': 'h\ntampered\n' }, 'tamper non-source csv output');
+    const r2 = runBin(repo2, 'gstack-review-plan', ['--base', 'main', '--allow-repo-commands', '--json']);
+    expect(r2.status, r2.err).toBe(EXIT.ok);
+    const j2 = JSON.parse(r2.out).review_exclude;
+    expect(j2.excluded).toBe(0);
+    expect(j2.kept_files).toEqual([{ path: 'out/report.csv', reason: 'code' }]);
   });
 
   test('gate-tagged verified built artifact stays kept as gate-tagged', () => {
@@ -321,6 +377,96 @@ describe('review_exclude_paths with review_built', () => {
       expect(warmX.state).toBe('active');
       expect(excludeMismatch(warmX, { review_exclude: { digest: recA.digest, source: recA.source } } as never, pin, 'origin/main')).toBeNull();
     } finally {
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevState;
+    }
+  });
+
+  test('landDirect warms built-cache only on BUILT_NOT_CACHED with --allow-repo-commands (not --dry-run, not stricter receipts)', () => {
+    const markerFile = path.join(os.tmpdir(), `gstack-land-built-marker-${process.pid}-${Date.now()}.txt`);
+    const trackedScript = `require('node:fs').appendFileSync(${JSON.stringify(markerFile)}, 'ran');\n` + BUILD_SCRIPT;
+    const initSrc = 'window.VERSION = "1.0.0";\n';
+    const initHtml = renderHtml(initSrc);
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-bx-land-',
+      baseFiles: {
+        '.gstack/ship-policy.json': JSON.stringify({
+          merge: 'direct',
+          changelog_fragments: { dir: 'changelog.d' },
+          review_exclude_paths: ['lib/bundle/dist/bundle.html'],
+          review_built: { targets: [TARGET] },
+          min_gstack_version: REVIEW_BUILT_KEY_VERSION,
+        }, null, 2) + '\n',
+        'lib/bundle/src/app.js': initSrc,
+        'lib/bundle/scripts/build.js': trackedScript,
+        'lib/bundle/dist/bundle.html': initHtml,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(initHtml) }) + '\n',
+      },
+    });
+    repos.push(repo);
+    repo.git('checkout', '-q', '-b', 'feat');
+    const nextSrc = 'window.VERSION = "2.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    commit(repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'bump bundle');
+    const pin = repo.git('rev-parse', 'HEAD');
+    // Compute both digests: (1) excluded (verified built) and (2) stricter kept (without --allow-repo-commands).
+    const keptPlan = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--json']).out).review_exclude;
+    expect(keptPlan.excluded).toBe(0);
+    const exclPlan = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--allow-repo-commands', '--json']).out).review_exclude;
+    expect(exclPlan.excluded).toBe(1);
+    try { fs.rmSync(markerFile, { force: true }); } catch {}
+
+    const receiptBody = (rec: Record<string, unknown>) => shippedBody('99', pin, {
+      review_depth: { depth: 'full', class: 'code', base: 'main', registry: null, reasons: ['runtime=10'], runtime_lines: 10, rules: 'r', gate_scan: { tagged: 0, head: pin } },
+      review_exclude: rec as never,
+    });
+
+    const mkCtx = (body: string) => ({
+      repoRoot: repo.work,
+      base: 'main',
+      gh: () => ({
+        ok: true,
+        out: JSON.stringify({
+          state: 'OPEN', baseRefName: 'main', headRefName: 'feat', headRefOid: pin,
+          isCrossRepository: false, body, title: 'Bump bundle', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', mergeCommit: null,
+        }),
+        err: '',
+      }),
+    });
+
+    const coldRoot = path.join(repo.root, 'cold-lander');
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = coldRoot;
+    try {
+      // 1. Without --allow-repo-commands: refuses BUILT_NOT_CACHED and NEVER runs build.
+      const noFlag = landDirect(mkCtx(receiptBody(exclPlan)), { pr: '99', pin, allowRepoCommands: false });
+      expect(noFlag.ok).toBe(false);
+      expect(noFlag.failure?.code).toBe('RECEIPT_INVALID');
+      expect(noFlag.failure?.message).toContain('BUILT_NOT_CACHED');
+      expect(fs.existsSync(markerFile)).toBe(false);
+
+      // 2. Under --dry-run even with --allow-repo-commands: refuses BUILT_NOT_CACHED and NEVER runs build.
+      const dry = landDirect(mkCtx(receiptBody(exclPlan)), { pr: '99', pin, dryRun: true, allowRepoCommands: true });
+      expect(dry.ok).toBe(false);
+      expect(dry.failure?.message).toContain('BUILT_NOT_CACHED');
+      expect(fs.existsSync(markerFile)).toBe(false);
+
+      // 3. Stricter receipt (artifact kept): land --allow-repo-commands passes pinAcceptance offline without running build!
+      const stricter = landDirect(mkCtx(receiptBody(keptPlan)), { pr: '99', pin, allowRepoCommands: true });
+      expect(stricter.failure?.code).toBe('QUEUE_NOT_READY'); // passed pinAcceptance, stopped at missing READY note
+      expect(fs.existsSync(markerFile)).toBe(false);
+
+      // 4. Excluded receipt on cold state root with --allow-repo-commands: warms cache, emits REVIEW_BUILT verified=1, passes pinAcceptance!
+      const warmed = landDirect(mkCtx(receiptBody(exclPlan)), { pr: '99', pin, allowRepoCommands: true });
+      expect(warmed.lines.join('\n')).toContain('REVIEW_BUILT: verified=1');
+      expect(warmed.failure?.code, warmed.failure?.message).toBe('QUEUE_NOT_READY'); // passed pinAcceptance, stopped at missing READY note
+      expect(fs.existsSync(markerFile)).toBe(true);
+    } finally {
+      try { fs.rmSync(markerFile, { force: true }); } catch {}
       if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
       else process.env.GSTACK_STATE_ROOT = prevState;
     }

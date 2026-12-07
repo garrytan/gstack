@@ -47,7 +47,7 @@ import { REVIEW_EXCLUDE_KEY_VERSION, SHIP_POLICY_PATH, excludeListTooLarge, isUn
 import { fixedIndex, select, type Matched } from './review-exclude-match';
 import { loadPolicyAt } from './ship-policy-at';
 import { resolveStateRoot } from './state-root';
-import { vendoredCacheRoot, vendoredPolicy, vendoredSelection, type VendoredSelection } from './review-vendored'; import { builtCacheRoot, builtDisclosure, builtExcludeLines, builtPolicy, builtSelection, type BuiltSelection } from './review-built';
+import { vendoredCacheRoot, vendoredPolicy, vendoredSelection, type VendoredSelection } from './review-vendored'; import { builtCacheRoot, builtDisclosure, builtExcludeLines, builtPolicy, builtProtectedPaths, builtSelection, type BuiltSelection } from './review-built';
 
 /** The most diff bytes one reader is handed (about 500K tokens); above it the pass stops instead of truncating. */
 export const REVIEW_DIFF_MAX_BYTES = 2_000_000;
@@ -292,7 +292,7 @@ export type ContentKind = 'binary' | 'data' | 'docs' | 'log' | 'declared' | 'ven
  * config name there is data; and the files a review_exclude_paths and a review_content_patterns pattern both match, which
  * the base policy declares content.
  */
-type Scope = ExcludeInput & { named?: ReadonlySet<string>; declared?: ReadonlySet<string>; keptDeclared?: ReadonlySet<string>; vendored?: ReadonlySet<string>; built?: ReadonlySet<string> };
+type Scope = ExcludeInput & { named?: ReadonlySet<string>; declared?: ReadonlySet<string>; keptDeclared?: ReadonlySet<string>; vendored?: ReadonlySet<string>; built?: ReadonlySet<string>; builtProtected?: ReadonlySet<string> };
 const config = (i: Scope, p: string) => isDataConfig(p) && !i.named?.has(p);
 /** Source code by its name, in any letter case: a program extension, or a build or task file name. A declared file with one stays code. */
 const SOURCE = /(?:\.(?:[cm]?[jt]sx?|py[iw]?|pyx|rb|erb|rake|sh|bash|zsh|fish|ksh|csh|ps1|psm1|psd1|bat|cmd|vbs|go|rs|dart|java|kt|kts|scala|sc|groovy|gradle|clj[sc]?|swift|m|mm|c|h|cc|cpp|cxx|hpp|hh|hxx|ino|cs|fs|fsx|vb|php|phtml|pl|pm|lua|r|jl|ex|exs|erl|hrl|hs|ml|mli|elm|zig|nim|v|sol|sql|vue|svelte|astro|html?|xhtml|css|scss|sass|less|wasm|wat|tf|hcl|nix|mk|cmake|bzl|star|awk|sed|asm|s|applescript|jsonnet|tmpl|ejs|hbs|jinja2?|j2|mdx)|(?:^|\/)(?:Makefile|GNUmakefile|Dockerfile|Containerfile|Rakefile|Gemfile|Brewfile|Justfile|Procfile|Vagrantfile|Jenkinsfile|Earthfile|Tiltfile|BUILD|WORKSPACE|CMakeLists\.txt|meson\.build)(?:\.[^/]*)?)$/i;
@@ -343,7 +343,7 @@ function pathReason(i: Scope, p: string, m: Matched, binary: ReadonlySet<string>
   if (isGatePath(p) || secretPath(p, execMode || linkMode || shebang || (m.oldMode !== '000000' && !i.removed) || (m.newMode === '000000' && !(i.removed?.[p]?.length)) ? [] : [...(i.added[p] ?? []), ...(i.removed?.[p] ?? [])])) return 'gate-path';
   if (execMode || (!linkMode && shebang)) return 'executable';
   if (linkMode) return 'link';
-  if (i.gateTagged?.has(p)) return 'gate-tagged';
+  if (i.gateTagged?.has(p)) return 'gate-tagged'; if (i.builtProtected?.has(p)) return 'code';
   if (binary.has(p)) return (BINARY_CONTENT_EXT.test(p) || declaredData(i, p)) && !native.has(p) ? null : 'code';
   if (isAgentProse(p)) return 'agent-prose';
   if (config(i, p)) return 'config';
@@ -360,7 +360,7 @@ function pathReason(i: Scope, p: string, m: Matched, binary: ReadonlySet<string>
 const consumer = (i: Scope, f: string, candidates: ReadonlySet<string>, mode?: string) => {
   if (f.startsWith('.gstack/tmp/')) return false;
   const kind = contentKind(i, f, new Set());
-  if (kind === 'vendored' && !declaredData(i, f)) return true;
+  if ((kind === 'vendored' || kind === 'built') && !declaredData(i, f)) return true;
   return !candidates.has(f) && (kind === null || (!!i.declared?.has(f) && (!!i.keptDeclared?.has(f) || mode === '100755' || mode === '120000')));
 };
 
@@ -519,8 +519,8 @@ export function reviewExclude(i: ExcludeInput): Exclusion {
   const vsel = hiddenManifest ? { error: `${hiddenManifest} matches review_exclude_paths, so readers would not see its pins` } : vpol ? vendoredSelection({ root: i.root, policy: vpol, head: i.head, mergeBase: i.mergeBase, changed: new Set(sel.files.keys()), fetch: !!i.vendoredFetch, cacheRoot: vendoredCacheRoot(resolveStateRoot()) }) : undefined;
   const vendored = vsel && !('error' in vsel) ? new Set(vsel.verified) : undefined;
   const bpol = builtPolicy(load.policy), bsel = bpol ? builtSelection({ root: i.root, policy: bpol, patterns, head: i.head, mergeBase: i.mergeBase, changed: new Set(sel.files.keys()), exec: !!i.builtExec, cacheRoot: builtCacheRoot(resolveStateRoot()) }) : undefined;
-  const built = bsel && !('error' in bsel) ? new Set(bsel.verified) : undefined, fileName = (s: string) => s.slice(s.lastIndexOf('/') + 1);
-  const x: Scope = { ...i, declared, vendored, built, named: new Set(patterns.flatMap(q => /[*?[\\]/.test(fileName(q)) ? [] : (sel.byPattern.get(q) ?? []).filter(f => fileName(f) === fileName(q)))) };
+  const built = bsel && !('error' in bsel) ? new Set(bsel.verified) : undefined, builtProtected = bpol ? builtProtectedPaths(bpol, sel.files.keys(), built ?? new Set()) : undefined, fileName = (s: string) => s.slice(s.lastIndexOf('/') + 1);
+  const x: Scope = { ...i, declared, vendored, built, builtProtected, named: new Set(patterns.flatMap(q => /[*?[\\]/.test(fileName(q)) ? [] : (sel.byPattern.get(q) ?? []).filter(f => fileName(f) === fileName(q)))) };
   const attr = attributeBinaryLines(i, claimed.filter(p => !binary.has(p) && !unread.has(p)), unread);
   const text = { ...x, added: { ...i.added, ...attr.added }, removed: i.removed ? { ...i.removed, ...attr.removed } : undefined };
   const collected = new Map(i.perPath.map(e => [e.path, e]));

@@ -6,9 +6,12 @@
  * that builds it, the repo-relative inputs it builds from, and an optional manifest file.
  * A PR head can never add, alter, or relax a target. Verification extracts only the
  * declared inputs from git into an isolated temporary directory, runs the base-declared
- * command there under a scrubbed environment with a throwaway HOME inside the staging
- * directory (and a killed process group on exit/timeout), and checks that the rebuilt
- * plain file hashes byte-for-byte to the committed artifact blob (mode 100644).
+ * command there under a scrubbed environment with a throwaway HOME/TMPDIR inside the
+ * staging directory, kills its process group on exit/timeout, detects any modification
+ * to the verdict cache during execution, and checks that the rebuilt plain file hashes
+ * byte-for-byte to the committed artifact blob (mode 100644). Like gstack-pregate and
+ * land.merged_checks, --allow-repo-commands runs as the caller's OS user without an OS
+ * filesystem or network sandbox.
  *
  * Offline callers (gstack-ship-receipt, gstack-ship-queue, gstack-review-dispatch, and
  * gstack-review-plan without --allow-repo-commands) never execute repo commands: they
@@ -30,6 +33,9 @@ const MIN_TIMEOUT_S = 10;
 const MAX_TIMEOUT_S = 600;
 const DEFAULT_TIMEOUT_S = 120;
 const BLOB_BATCH_BYTES = 64 * 1024 * 1024;
+const MAX_TOTAL_INPUT_BYTES = 256 * 1024 * 1024;
+const MAX_BUILD_LOG_BYTES = 8 * 1024 * 1024;
+const LOG_TAIL_BYTES = 64 * 1024;
 const MAX_BUFFER = 64 * 1024 * 1024;
 
 export interface BuiltTargetRaw {
@@ -86,6 +92,7 @@ interface CacheRecord {
   artifact_blob_sha: string;
   artifact_sha256: string;
   inputs_tree_sha: string;
+  manifest_blob_sha: string | null;
   policy_sha: string;
   runtime_version: string;
   verdict: 'verified';
@@ -283,6 +290,7 @@ function readCache(cacheRoot: string, expect: Omit<CacheRecord, 'schema' | 'verd
     c.artifact_blob_sha !== expect.artifact_blob_sha ||
     c.artifact_sha256 !== expect.artifact_sha256 ||
     c.inputs_tree_sha !== expect.inputs_tree_sha ||
+    (c.manifest_blob_sha ?? null) !== expect.manifest_blob_sha ||
     c.policy_sha !== expect.policy_sha ||
     c.runtime_version !== expect.runtime_version ||
     c.verdict !== 'verified' ||
@@ -291,7 +299,7 @@ function readCache(cacheRoot: string, expect: Omit<CacheRecord, 'schema' | 'verd
   return c as CacheRecord;
 }
 
-function writeCache(cacheRoot: string, record: CacheRecord): void {
+function writeCache(cacheRoot: string, record: CacheRecord): string | null {
   try {
     const dir = path.join(cacheRoot, 'v1');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -299,7 +307,59 @@ function writeCache(cacheRoot: string, record: CacheRecord): void {
     const tmp = `${target}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
     fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(tmp, target);
-  } catch { /* Read-only or unwritable cache root never crashes verification; offline reads fail closed. */ }
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message.split('\n')[0] : String(err);
+  }
+}
+
+function snapshotCacheDir(cacheRoot: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const dir = path.join(cacheRoot, 'v1');
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(full);
+        out.set(name, st.isFile() ? `f:${st.size}:${sha256(fs.readFileSync(full))}` : `o:${st.mode}`);
+      } catch { out.set(name, 'err'); }
+    }
+  } catch {}
+  return out;
+}
+
+function detectCacheTamper(cacheRoot: string, before: ReadonlyMap<string, string>): boolean {
+  const after = snapshotCacheDir(cacheRoot);
+  let tampered = after.size !== before.size;
+  const dir = path.join(cacheRoot, 'v1');
+  for (const [name, sig] of after) {
+    if (!before.has(name)) {
+      tampered = true;
+      try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); } catch {}
+    } else if (before.get(name) !== sig) {
+      tampered = true;
+    }
+  }
+  if (!tampered) {
+    for (const name of before.keys()) if (!after.has(name)) tampered = true;
+  }
+  return tampered;
+}
+
+function readLogTail(logFile: string): { size: number; tail: string } {
+  let fd = -1;
+  try {
+    fd = fs.openSync(logFile, 'r');
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, LOG_TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    if (len > 0) fs.readSync(fd, buf, 0, len, size - len);
+    return { size, tail: buf.toString('utf8') };
+  } catch {
+    return { size: 0, tail: '' };
+  } finally {
+    if (fd >= 0) try { fs.closeSync(fd); } catch {}
+  }
 }
 
 function assertStageContained(stageReal: string, rel: string): string | null {
@@ -310,6 +370,7 @@ function assertStageContained(stageReal: string, rel: string): string | null {
 
 function stageInputs(root: string, stage: string, entries: readonly TreeEntry[]): string | null {
   const stageReal = fs.realpathSync(stage);
+  let totalBytes = 0;
   for (let k = 0; k < entries.length;) {
     const batch: TreeEntry[] = [];
     let bytes = 0;
@@ -319,9 +380,12 @@ function stageInputs(root: string, stage: string, entries: readonly TreeEntry[])
     for (let j = 0; j < Math.min(256, entries.length - k); j++) {
       const n = sz[j] ?? 0;
       if (!Number.isInteger(n) || n < 0) return 'unreadable input blob size';
+      if (n > BLOB_BATCH_BYTES) return `input ${entries[k + j]!.path} exceeds ${BLOB_BATCH_BYTES}-byte staging limit (${n} bytes)`;
+      if (totalBytes + n > MAX_TOTAL_INPUT_BYTES) return `staged inputs exceed ${MAX_TOTAL_INPUT_BYTES}-byte total staging limit`;
       if (batch.length && bytes + n > BLOB_BATCH_BYTES) break;
       batch.push(entries[k + j]!);
       bytes += n;
+      totalBytes += n;
     }
     k += batch.length;
     const b = spawnSync('git', ['cat-file', '--batch'], {
@@ -365,7 +429,7 @@ function checkStageArtifactSafe(stage: string, rel: string): { ok: true; full: s
   return { ok: true, full: realTarget };
 }
 
-function runBuildInStage(root: string, target: BuiltTarget, inputEntries: readonly TreeEntry[], env?: NodeJS.ProcessEnv):
+function runBuildInStage(root: string, target: BuiltTarget, inputEntries: readonly TreeEntry[], cacheRoot: string, env?: NodeJS.ProcessEnv):
   | { ok: true; rebuiltSha256: string }
   | { ok: false; verdict: 'build-failed' | 'absent-rebuilt' | 'mode'; detail: string } {
   let stage = '';
@@ -385,6 +449,7 @@ function runBuildInStage(root: string, target: BuiltTarget, inputEntries: readon
     fs.mkdirSync(cwdDir, { recursive: true });
     fs.mkdirSync(path.dirname(artifactFull), { recursive: true });
     if (fs.existsSync(artifactFull)) return { ok: false, verdict: 'mode', detail: `artifact ${target.artifact} already existed inside staged inputs` };
+    const cacheBefore = snapshotCacheDir(cacheRoot);
     const group = process.platform !== 'win32';
     const logFile = path.join(tmp, 'build.log');
     const fd = fs.openSync(logFile, 'w', 0o600);
@@ -400,15 +465,20 @@ function runBuildInStage(root: string, target: BuiltTarget, inputEntries: readon
       try { fs.closeSync(fd); } catch {}
     }
     if (group && r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
+    if (detectCacheTamper(cacheRoot, cacheBefore)) {
+      return { ok: false, verdict: 'build-failed', detail: 'build command modified the verdict cache during execution' };
+    }
+    const log = readLogTail(logFile);
     if (r.error) {
       const code = (r.error as NodeJS.ErrnoException).code;
       return { ok: false, verdict: 'build-failed', detail: code === 'ETIMEDOUT' ? `build command timed out after ${target.timeout_s}s` : `build command error: ${r.error.message.split('\n')[0]}` };
     }
     if (r.status !== 0) {
-      let out = '';
-      try { out = fs.readFileSync(logFile, 'utf8'); } catch {}
-      const msg = (out.split('\n').map(l => l.trim()).filter(Boolean).pop() ?? '').slice(0, 200);
+      const msg = (log.tail.split('\n').map(l => l.trim()).filter(Boolean).pop() ?? '').slice(0, 200);
       return { ok: false, verdict: 'build-failed', detail: `build command exited ${r.status ?? r.signal}${msg ? `: ${msg}` : ''}` };
+    }
+    if (log.size > MAX_BUILD_LOG_BYTES) {
+      return { ok: false, verdict: 'build-failed', detail: `build output exceeded ${MAX_BUILD_LOG_BYTES}-byte cap (${log.size} bytes)` };
     }
     const safe = checkStageArtifactSafe(stage, target.artifact);
     if (!safe.ok) return safe;
@@ -442,6 +512,7 @@ export function resolveBuilt(i: {
       results.push({ ...base, verdict: 'mode', detail: `${target.artifact} must be a plain file (mode 100644, got ${art.mode})` });
       continue;
     }
+    let manifestBlobSha: string | null = null;
     if (target.manifest) {
       const manEntries = listLiteral(i.root, i.rev, [target.manifest], false);
       const man = manEntries?.find(e => e.path === target.manifest);
@@ -450,6 +521,7 @@ export function resolveBuilt(i: {
         results.push({ ...base, verdict: 'mode', detail: `declared manifest ${target.manifest} must be a plain file (mode 100644, got ${man.mode})` });
         continue;
       }
+      manifestBlobSha = man.sha;
     }
     const inputEntries = listLiteral(i.root, i.rev, target.inputs, true);
     if (!inputEntries) { results.push({ ...base, verdict: 'build-failed', detail: `git ls-tree failed for inputs of ${target.artifact}` }); continue; }
@@ -469,11 +541,11 @@ export function resolveBuilt(i: {
     const artifactSha256 = sha256(artifactBuf);
     const cacheKey = sha256(JSON.stringify({
       schema: BUILT_CACHE_SCHEMA, artifact: target.artifact, artifact_blob_sha: art.sha,
-      inputs_tree_sha: inputsTreeSha, policy_sha: policySha, runtime_version: runtimeVersion,
+      inputs_tree_sha: inputsTreeSha, manifest_blob_sha: manifestBlobSha, policy_sha: policySha, runtime_version: runtimeVersion,
     }));
     const hit = readCache(i.cacheRoot, {
       key: cacheKey, artifact: target.artifact, artifact_blob_sha: art.sha,
-      artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, policy_sha: policySha, runtime_version: runtimeVersion,
+      artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, manifest_blob_sha: manifestBlobSha, policy_sha: policySha, runtime_version: runtimeVersion,
     });
     if (hit) {
       results.push({ ...base, verdict: 'verified', artifact_sha256: artifactSha256, rebuilt_sha256: hit.rebuilt_sha256, inputs_tree_sha: inputsTreeSha, cached: true });
@@ -483,7 +555,7 @@ export function resolveBuilt(i: {
       results.push({ ...base, verdict: 'not-cached', artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, detail: 'not verified in cache; run gstack-built-verify --base <base> --allow-repo-commands' });
       continue;
     }
-    const built = runBuildInStage(i.root, target, inputEntries, i.env);
+    const built = runBuildInStage(i.root, target, inputEntries, i.cacheRoot, i.env);
     if (!built.ok) {
       results.push({ ...base, verdict: built.verdict, artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, detail: built.detail });
       continue;
@@ -495,12 +567,16 @@ export function resolveBuilt(i: {
       });
       continue;
     }
-    writeCache(i.cacheRoot, {
+    const cacheErr = writeCache(i.cacheRoot, {
       schema: BUILT_CACHE_SCHEMA, key: cacheKey, artifact: target.artifact, artifact_blob_sha: art.sha,
-      artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, policy_sha: policySha,
+      artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, manifest_blob_sha: manifestBlobSha, policy_sha: policySha,
       runtime_version: runtimeVersion, verdict: 'verified', rebuilt_sha256: built.rebuiltSha256, checked_at: Date.now(),
     });
-    results.push({ ...base, verdict: 'verified', artifact_sha256: artifactSha256, rebuilt_sha256: built.rebuiltSha256, inputs_tree_sha: inputsTreeSha, cached: false });
+    results.push({
+      ...base, verdict: 'verified', artifact_sha256: artifactSha256, rebuilt_sha256: built.rebuiltSha256,
+      inputs_tree_sha: inputsTreeSha, cached: false,
+      ...(cacheErr ? { detail: `verified, but cache write failed at ${i.cacheRoot}: ${cacheErr}` } : {}),
+    });
   }
   return results.sort((a, b) => (a.artifact < b.artifact ? -1 : a.artifact > b.artifact ? 1 : 0));
 }
@@ -596,8 +672,8 @@ export function builtSelection(i: {
   const dirty = i.head ? new Set<string>() : dirtyTreePaths(i.root);
   if (!dirty) return { error: 'git could not list the working tree changes' };
   const dirtyResults: BuiltEntryResult[] = [];
+  const deletedResults: BuiltEntryResult[] = [];
   const presentAtHead: BuiltTarget[] = [];
-  const deletedAtHead: BuiltTarget[] = [];
   const runtimeVersion = builtRuntimeVersion();
   for (const t of active) {
     const touched = targetTouchedByDirty(t, dirty);
@@ -612,12 +688,14 @@ export function builtSelection(i: {
     const existsInRev = listLiteral(i.root, rev, [t.artifact], false);
     if (!existsInRev) return { error: `git could not inspect ${t.artifact} at ${rev.slice(0, 12)}` };
     if (existsInRev.some(e => e.path === t.artifact)) presentAtHead.push(t);
-    else if (i.head || !fs.existsSync(path.join(i.root, t.artifact))) deletedAtHead.push(t);
-    else presentAtHead.push(t);
+    else deletedResults.push({
+      artifact: t.artifact, verdict: 'absent-local', artifact_sha256: null, rebuilt_sha256: null, inputs_tree_sha: null,
+      policy_sha: builtTargetPolicySha(t), runtime_version: runtimeVersion, cached: false,
+      detail: `${t.artifact} was deleted at ${rev.slice(0, 12)}; deletions of review_built artifacts stay in review`,
+    });
   }
   const headResults = presentAtHead.length ? resolveBuilt({ root: i.root, rev, targets: presentAtHead, exec: i.exec, cacheRoot: i.cacheRoot, env: i.env }) : [];
-  const baseResults = deletedAtHead.length ? resolveBuilt({ root: i.root, rev: i.mergeBase, targets: deletedAtHead, exec: i.exec, cacheRoot: i.cacheRoot, env: i.env }) : [];
-  const combined = [...dirtyResults, ...headResults, ...baseResults].sort((a, b) => (a.artifact < b.artifact ? -1 : a.artifact > b.artifact ? 1 : 0));
+  const combined = [...dirtyResults, ...deletedResults, ...headResults].sort((a, b) => (a.artifact < b.artifact ? -1 : a.artifact > b.artifact ? 1 : 0));
   const verified = combined.filter(r => r.verdict === 'verified').map(r => r.artifact);
   const failed = combined.filter(r => r.verdict !== 'verified');
   return { verified, failed, targets: combined, digest: sha256(JSON.stringify(verified)) };
@@ -633,6 +711,7 @@ export function builtExcludeLines(b: BuiltSelection | { error: string } | undefi
   for (const t of b.targets) {
     if (t.verdict === 'verified') {
       out.push(`REVIEW_BUILT_TARGET: ${t.artifact} sha256=${(t.artifact_sha256 ?? '').slice(0, 12)} inputs=${(t.inputs_tree_sha ?? '').slice(0, 12)} cached=${t.cached ? 'yes' : 'no'}`);
+      if (t.detail) out.push(`REVIEW_BUILT_WARN: ${t.artifact} (${t.detail})`);
     }
   }
   for (const f of b.failed.slice(0, 20)) {
@@ -647,7 +726,21 @@ export function builtDisclosure(count: number | undefined): string {
   return ` ${count} of the excluded files are deterministic build outputs gstack verified byte for byte from reviewed inputs declared on the base branch; the plan's REVIEW_BUILT_TARGET lines name them.`;
 }
 
-/** Verify changed review_built targets at a fetched pin (for land --allow-repo-commands across machines). */
+/** Paths that review_built forbids from leaving review (protected inputs/manifests and any unverified target). */
+export function builtProtectedPaths(policy: BuiltPolicy, paths: Iterable<string>, verified: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  for (const p of paths) {
+    for (const t of policy.targets) {
+      if ((p === t.artifact && !verified.has(p)) || p === t.manifest || t.inputs.some(inp => p === inp || p.startsWith(inp + '/'))) {
+        out.add(p);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** Verify changed review_built targets matched by review_exclude_paths at a fetched pin (for land --allow-repo-commands across machines). */
 export function warmBuiltCacheForPin(i: {
   root: string;
   policy: { review_built?: unknown; review_exclude_paths: readonly string[] };
@@ -657,7 +750,8 @@ export function warmBuiltCacheForPin(i: {
 }): BuiltSelection | { error: string } | null {
   const bpol = builtPolicy(i.policy);
   if (!bpol || !i.policy.review_exclude_paths.length) return null;
-  const diff = git(i.root, ['diff', '--name-only', '-z', '--no-renames', i.mergeBase, i.head]);
+  const specs = i.policy.review_exclude_paths.map(p => `:${'(top,glob)'}${p}`);
+  const diff = git(i.root, ['diff', '--name-only', '-z', '--no-renames', i.mergeBase, i.head, '--', ...specs]);
   if (!diff.ok) return { error: 'git diff failed while checking review_built targets for pin' };
   const changed = new Set(diff.out.split('\0').filter(Boolean));
   const active = bpol.targets.filter(t => changed.has(t.artifact));

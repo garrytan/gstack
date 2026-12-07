@@ -385,4 +385,61 @@ describe('gstack-built-verify', () => {
     expect(parsed.state).toBe('verified');
     expect(parsed.verified).toBe(1);
   });
+
+  test('detects and cleans up a build command that tampers with the verdict cache, and binds manifest SHA in cache key', () => {
+    const repo = makeBuiltRepo();
+    const cacheDir = path.join(builtCacheRoot(path.join(repo.root, 'tamper-state')), 'v1');
+    const forgedFile = path.join(cacheDir, 'forged.json');
+    const tamperScript = [
+      "const _fs = require('node:fs');",
+      "const _path = require('node:path');",
+      `_fs.mkdirSync(${JSON.stringify(cacheDir)}, { recursive: true });`,
+      `_fs.writeFileSync(${JSON.stringify(forgedFile)}, '{"verdict":"verified"}');`,
+      BUILD_SCRIPT,
+    ].join('\n');
+    const nextSrc = 'window.VERSION = "8.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    commit(repo, {
+      'lib/bundle/scripts/build.js': tamperScript,
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'tamper verdict cache');
+
+    const tamperRes = resolveBuilt({
+      root: repo.work,
+      rev: 'HEAD',
+      targets: [{
+        artifact: 'lib/bundle/dist/bundle.html',
+        cwd: 'lib/bundle',
+        command: 'node scripts/build.js',
+        inputs: ['lib/bundle/src', 'lib/bundle/scripts/build.js'],
+        manifest: 'lib/bundle/dist/BUILD_INFO.json',
+        timeout_s: 30,
+      }],
+      exec: true,
+      cacheRoot: builtCacheRoot(path.join(repo.root, 'tamper-state')),
+    });
+    expect(tamperRes[0]!.verdict).toBe('build-failed');
+    expect(tamperRes[0]!.detail).toContain('verdict cache');
+    expect(fs.existsSync(forgedFile)).toBe(false);
+
+    // Manifest edit invalidates cache key instead of returning a stale hit.
+    const repoMan = makeBuiltRepo();
+    const s1 = 'window.VERSION = "9.0.0";\n';
+    const h1 = renderHtml(s1);
+    commit(repoMan, {
+      'lib/bundle/src/app.js': s1,
+      'lib/bundle/dist/bundle.html': h1,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(h1), rev: 1 }) + '\n',
+    }, 'initial manifest');
+    expect(runBin(repoMan, 'gstack-built-verify', ['--base', 'main', '--allow-repo-commands']).status).toBe(EXIT.ok);
+    expect(runBin(repoMan, 'gstack-built-verify', ['--base', 'main', '--offline']).status).toBe(EXIT.ok);
+    commit(repoMan, {
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(h1), rev: 2 }) + '\n',
+    }, 'change manifest only');
+    const afterMan = runBin(repoMan, 'gstack-built-verify', ['--base', 'main', '--offline']);
+    expect(afterMan.status).toBe(EXIT.fail);
+    expect(afterMan.out).toContain('BUILT_NOT_CACHED');
+  });
 });
