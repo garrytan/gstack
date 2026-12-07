@@ -114,8 +114,8 @@ const TEST_BASENAME_RE =
 const NON_FIX_CONVENTIONAL_RE =
   /^(?:feat|docs|chore|style|ci|build|perf|test|refactor|wip)(?:\([^)]+\))?!?:\s/i;
 const CONVENTIONAL_FIX_RE = /^fix(?:\([^)]+\))?!?:\s/i;
-const REVERT_SUBJECT_RE = /^revert\b/i;
-const REVERT_BODY_RE = /\bthis reverts commit [0-9a-f]{7,64}\b/i;
+export const REVERT_SUBJECT_RE = /^revert\b/i;
+export const REVERT_BODY_RE = /\bthis reverts commit [0-9a-f]{7,64}\b/i;
 const RELEASE_BUMP_RE = /^(?:v?\d+\.\d+\.\d+\b|bump version\b|release\s+v?\d+\.\d+)/i;
 
 const EXPLICIT_BUG_WORD_RE =

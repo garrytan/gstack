@@ -1,0 +1,1 @@
+- **`/retro` now surfaces "Changes worth a second look"** via `bin/gstack-retro-metrics`, keeping verified linked reverts separate from unlabeled 48-hour same-file production follow-ups (framed strictly as clues rather than defects, with `unavailable` reported whenever history or the 48-hour observation window is incomplete).
