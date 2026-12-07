@@ -994,7 +994,14 @@ function inlineEdgeCaseAuditRan(run: TranscriptEvent[], texts: string[]): boolea
     for (const seg of splitShellSegmentsWithOps(stripped)) {
       if (PRECISION_GATE_ECHO_SEG_RE.test(seg.text) || !REVIEW_LOG_SEG_RE.test(seg.text)) continue;
       const rec = extractReviewLogJson(seg.text, stripped.slice(0, seg.start));
-      if (!rec || rec.skill !== 'edge-case-audit' || rec.source !== 'in-host') continue;
+      if (!rec) {
+        // A payload that does not parse (a number spliced from a shell variable) is matched on its literal fields.
+        if (!/"skill"\s*:\s*"edge-case-audit"/.test(seg.text) || !/"source"\s*:\s*"in-host"/.test(seg.text)) continue;
+        if (/"completed"\s*:\s*false\b/.test(seg.text) || /"status"\s*:\s*"(?:unavailable|incomplete|failed|error|skipped)"/i.test(seg.text)) lastLogState = 'failed';
+        else if (/"completed"\s*:\s*true\b/.test(seg.text) || /"status"\s*:\s*"(?:clean|issues_found|passed)"/i.test(seg.text)) lastLogState = 'completed';
+        continue;
+      }
+      if (rec.skill !== 'edge-case-audit' || rec.source !== 'in-host') continue;
       const status = typeof rec.status === 'string' ? rec.status.trim() : '';
       if (rec.completed === false || REVIEW_LOG_FAILED_STATUS_RE.test(status)) lastLogState = 'failed';
       else if (rec.completed === true || REVIEW_LOG_COMPLETED_STATUS_RE.test(status)) lastLogState = 'completed';
@@ -1956,7 +1963,7 @@ function segmentEditsRepoViaBash(rawSeg: string, vars: Set<string>): boolean {
 }
 
 const STATUS_PRINT_RE = /^echo[ \t]+(?:"([\w =:.-]*)\$\?([\w =:.-]*)"|([\w=:.-]*)\$\?([\w=:.-]*))$/;
-const MERGED_FILTER_RE = /^(?:(?:tail|head)[ \t]+-(?:n[ \t]*)?[1-9]\d*|cat)$/;
+const MERGED_FILTER_RE = /^(?:(?:tail|head)[ \t]+-(?:n[ \t]*)?(?:[2-9]|[1-9]\d+)|cat)$/;
 const SILENT_OUTPUT_LINE_RE = /^(?:\s*|\(Bash completed with no output\)|review-log: (?:sync skipped \(unattended session\)|settled budget reservations \S+))$/;
 const NOT_STRAIGHT_LINE_RE = /(?:^|[\s;(&|\n])(?:exec|trap|exit|return|if|case|while|until|for|do)(?=$|[\s;)\n&|])|(?<!\$)[({]/;
 
@@ -1964,7 +1971,9 @@ const NOT_STRAIGHT_LINE_RE = /(?:^|[\s;(&|\n])(?:exec|trap|exit|return|if|case|w
  * Positive proof that a logger exited 0 when the Bash result cannot show its status. Either the very next statement
  * prints `$?` itself and the output carries 0 on that statement's line (`; echo rc=$?`), or the logger's merged output
  * (`2>&1`) runs through a bare tail/head/cat and the call printed nothing but the logger's own success notices:
- * gstack-review-log names every refusal on stderr. A status line counts only in a straight-line command where every
+ * gstack-review-log names every refusal on stderr. The filter must keep two lines or more, all a successful finish
+ * prints, so it cannot cut off a warning. A logger that follows `&&` or `||`, on its line or across a line break, is
+ * never proven here. A status line counts only in a straight-line command where every
  * print of that label runs once, unredirected, so each output line belongs to exactly one print. An output line this
  * does not recognise is never proof.
  */
@@ -1974,7 +1983,8 @@ function reviewLogExitObserved(stripped: string, spans: ShellSegmentWithOp[], id
   const flat = stripQuotedShellSpans(stripped);
   const bare = flat.slice(seg.start, seg.end);
   const scope = seg.nextPipe ? flat.slice(0, seg.start) : flat;
-  if (!next || seg.prevOp === '&&' || /^[!({]/.test(seg.text) || /(?:^|[^<>&])&(?![>&])/.test(bare) || NOT_STRAIGHT_LINE_RE.test(scope)) return false;
+  const guarded = /(?:&&|\|\|)[\s\\]*$/.test(flat.slice(0, seg.start));
+  if (!next || guarded || /^[!({]/.test(seg.text) || /(?:^|[^<>&])&(?![>&])/.test(bare) || NOT_STRAIGHT_LINE_RE.test(scope)) return false;
   const lines = output.split(/\r?\n/);
   if (seg.nextPipe) {
     return /\s2>&1$/.test(bare) && (bare.match(/[<>]/g) ?? []).length === 1 && !next.nextPipe && MERGED_FILTER_RE.test(next.text) &&

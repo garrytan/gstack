@@ -101,6 +101,10 @@ describe('review-log fallback: the shapes headless /review runs use', () => {
     expect(review('incomplete', 'clean').missing).toEqual(['review-report']);
     // The documented template splices a timestamp and a commit into the payload.
     expect(audit(`${LOG} '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"clean","source":"in-host","commit":"'"$(git rev-parse --short HEAD)"'","completed":true,"converged":true}' --finish ${EC}`).met).toBe(true);
+    // A number spliced from a shell variable leaves the payload unparseable; its literal fields still decide.
+    const spliced = (status: string) => `N=0; ${LOG} '{"skill":"edge-case-audit","source":"in-host","status":"${status}","issues_found":'"$N"'}' --finish ${EC}`;
+    expect(audit(spliced('clean')).met).toBe(true);
+    expect(audit(spliced('failed')).missing).toEqual(['edge-case-audit']);
     // A comment or a heredoc body is not a logger call.
     expect(audit(`# ${LOG} ${EDGE}\ntrue`).missing).toEqual(['edge-case-audit']);
     expect(audit(`cat <<'EOF'\n${LOG} ${EDGE}\nEOF`).missing).toEqual(['edge-case-audit']);
@@ -163,6 +167,8 @@ describe('review-log fallback: an exit status print is proof only when it is the
     ['an ERR trap that exits 0 before the status print', '; echo rc=$?', 'rc=0\n', "echo rc=0; trap 'exit 0' ERR; "],
     ['a loop that never runs', '; echo rc=$?\ndone', 'rc=0\n', 'echo rc=0; while false; do\n'],
     ['a function that is never called', '; echo rc=$?\n}', 'rc=0\n', 'echo rc=0; f() {\n'],
+    ['a logger skipped by || before a line break', '; echo rc=$?', 'rc=0\n', 'true ||\n'],
+    ['a logger behind && before a line break', '; echo rc=$?', 'rc=0\n', 'true &&\n'],
   ];
   test.each(forged)('blocked: %s', (_why, tail, output, head = '') => {
     expect(chained(tail, output, head).missing).toEqual(['review-report']);
@@ -182,10 +188,16 @@ describe('review-log fallback: a piped logger is proven only by a fully accounte
   const piped = (pipe: string, output: string, head = '') => reviewOnly(`${head}${LOG} ${REVIEW} --finish ${RV}${pipe}`, output);
 
   test('merged stderr through a bare tail, head or cat with nothing but success notices passes', () => {
-    for (const pipe of [' 2>&1|tail -2', ' 2>&1 | tail -n 2; true', ' 2>&1 | tail -n5 || true', ' 2>&1 | head -3', ' 2>&1 | head -n 1', ' 2>&1 | cat']) {
+    for (const pipe of [' 2>&1|tail -2', ' 2>&1 | tail -n 2; true', ' 2>&1 | tail -n5 || true', ' 2>&1 | head -3', ' 2>&1 | head -n 2', ' 2>&1 | cat']) {
       for (const output of ['', '\n', NO_OUTPUT, `${NOTICE}\n`, `review-log: settled budget reservations r-1,r-2\n${NOTICE}\n`]) {
         expect(piped(pipe, output).met, `${pipe} -> ${JSON.stringify(output)}`).toBe(true);
       }
+    }
+  });
+
+  test('a filter that keeps one line could cut off a warning, so it proves nothing', () => {
+    for (const pipe of [' 2>&1 | tail -1', ' 2>&1|tail -n 1', ' 2>&1 | head -1', ' 2>&1 | head -n1; true']) {
+      for (const output of ['', `${NOTICE}\n`]) expect(piped(pipe, output).missing, pipe).toEqual(['review-report']);
     }
   });
 
@@ -233,6 +245,8 @@ describe('review-log fallback: a piped logger is proven only by a fully accounte
     ['after exit', 'exit 0; '],
     ['after stdout is closed', 'exec >/dev/null 2>&1; '],
     ['in a subshell', '( '],
+    ['skipped by || before a line break', 'true ||\n'],
+    ['skipped by a silent failed && before a line break', 'cd /nowhere 2>/dev/null &&\n'],
   ])('blocked on silent output: a logger %s', (_why, head) => {
     expect(piped(' 2>&1 | tail -2; true', '', head).missing).toEqual(['review-report']);
   });
