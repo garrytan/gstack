@@ -55,10 +55,8 @@ import {
   type TierSummary,
   type TreeScanData,
 } from "./agent-prose-bill-diff";
-import {
-  buildBackingIndex,
-  detectProseOnlyInvariants,
-} from "./agent-prose-invariants";
+import { buildBackingIndex, detectProseOnlyInvariants } from "./agent-prose-invariants";
+import { isCaseInsensitiveFs } from "./agent-prose-invariants-backing";
 import {
   PROSE_BILL_USAGE,
   renderInvariantIssueDrafts,
@@ -577,6 +575,7 @@ function finalizeFsScan(
     const backingIndex = buildBackingIndex(walkedFiles, readBackingText, {
       ...(backingLimits.maxBackingBytes !== undefined ? { maxTotalBytes: backingLimits.maxBackingBytes } : {}),
       ...(backingLimits.maxBackingFiles !== undefined ? { maxFiles: backingLimits.maxBackingFiles } : {}),
+      ignoreCase: isCaseInsensitiveFs(rootReal),
       onWarning: (w) => warnings.push(w),
       onTruncated: (r) => backingTruncatedReasons.push(r),
     });
@@ -663,7 +662,7 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
       throw new ProseBillUsageError(`invalid --diff ref '${options.diffRef}'`);
     }
     try {
-      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs, options.maxBaseReadBytes, checkInvariants);
+      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs, options.maxBaseReadBytes, checkInvariants, { maxBackingBytes: options.maxBackingBytes, maxBackingFiles: options.maxBackingFiles });
       diff = computeProseDiff(options.diffRef, base.baseSha, base.data, summary, scan.findings.length);
       for (const w of base.data.warnings) scan.warnings.push(`[diff base] ${w}`);
       for (const t of base.data.truncatedReasons) scan.truncatedReasons.push(`[diff base] ${t}`);

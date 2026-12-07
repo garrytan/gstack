@@ -6,7 +6,9 @@
  * linter configs, .gitignore) from coincidental path or command mentions.
  * Zero third-party npm dependencies, zero network calls, strictly read-only.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
+import { candidateTemplatePaths } from "./agent-prose-invariants-extract";
 
 export type BackingSourceKind = "hook" | "test" | "ci" | "linter-config" | "gitignore";
 
@@ -48,6 +50,7 @@ export interface BackingIndex {
   workflowCommandsLower: string;
   tsconfigStrict: boolean;
   gitignoreFiles: GitignoreFile[];
+  gitignoreIgnoreCase: boolean;
 }
 
 export interface BackingLookupOptions {
@@ -69,6 +72,107 @@ const ENFORCEMENT_PATH_RE =
 /** True when a repo-relative path is eligible for inline enforcement citations. */
 export function isCitableEnforcementPath(relPosix: string): boolean {
   return ENFORCEMENT_PATH_RE.test(relPosix.replace(/\\/g, "/"));
+}
+
+/** Extract candidate inline-cited enforcement paths from enforcement-bearing paragraphs. */
+export function extractCitedEnforcementPaths(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const block of text.split(/\r?\n\s*\r?\n/)) {
+    if (!ENFORCEMENT_CITE_VERB_RE.test(block)) continue;
+    const backticks = [...block.matchAll(/`([^`\r\n]{3,160})`/g)].map((m) => m[1]!.trim());
+    const links = [...block.matchAll(/\]\(([^)\s#]+)/g)].map((m) => m[1]!.trim());
+    for (const raw of [...backticks, ...links]) {
+      const cleaned = raw.replace(/^\.\//, "").split("#", 1)[0]!;
+      if (!cleaned || seen.has(cleaned) || !ENFORCEMENT_PATH_RE.test(cleaned)) continue;
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+/** Collect deduplicated .tmpl and inline-cited enforcement paths referenced by active scanned docs. */
+export function collectReferencedAuxPaths(
+  docs: ReadonlyArray<{ path: string; text: string; tier: string; deduplicated?: boolean }>,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (p: string) => {
+    if (!p || seen.has(p)) return;
+    seen.add(p);
+    out.push(p);
+  };
+  for (const doc of docs) {
+    if (doc.deduplicated || doc.tier === "reference-doc") continue;
+    for (const tmpl of candidateTemplatePaths(doc.path, doc.text)) add(tmpl);
+    for (const cited of extractCitedEnforcementPaths(doc.text)) add(cited);
+  }
+  return out;
+}
+
+/** Deduplicate, filter, and priority-sort candidate repository backing-evidence paths. */
+export function selectBackingPaths(walkedFiles: Iterable<string>): string[] {
+  const seen = new Set<string>();
+  const candidates: Array<{ path: string; priority: number }> = [];
+  for (const rel of walkedFiles) {
+    if (seen.has(rel)) continue;
+    const cls = classifyBackingPath(rel);
+    if (!cls) continue;
+    seen.add(rel);
+    candidates.push({ path: rel, priority: cls.priority });
+  }
+  candidates.sort((a, b) => a.priority - b.priority || a.path.localeCompare(b.path));
+  return candidates.map((c) => c.path);
+}
+
+/** Probe whether the filesystem hosting dirPath is case-insensitive, strictly read-only. */
+export function isCaseInsensitiveFs(dirPath: string): boolean {
+  const flipAsciiCase = (name: string): string =>
+    name.replace(/[a-zA-Z]/g, (ch) => (ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase()));
+
+  const probeDir = (dir: string, names: string[], knownEntries: Set<string>): boolean | null => {
+    for (const name of names) {
+      if (!/[a-zA-Z]/.test(name)) continue;
+      const flipped = flipAsciiCase(name);
+      if (flipped === name) continue;
+      if (knownEntries.has(flipped)) return false;
+      let origStat: fs.Stats;
+      try {
+        origStat = fs.lstatSync(path.join(dir, name));
+      } catch {
+        continue;
+      }
+      try {
+        const flipStat = fs.lstatSync(path.join(dir, flipped));
+        return origStat.ino === 0 || (origStat.dev === flipStat.dev && origStat.ino === flipStat.ino);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+        continue;
+      }
+    }
+    return null;
+  };
+
+  try {
+    const entries = fs.readdirSync(dirPath);
+    const probed = probeDir(dirPath, entries, new Set(entries));
+    if (probed !== null) return probed;
+  } catch {
+    // fall through to parent/platform fallback
+  }
+  const base = path.basename(dirPath);
+  const parent = path.dirname(dirPath);
+  if (parent && parent !== dirPath && /[a-zA-Z]/.test(base)) {
+    try {
+      const siblings = fs.readdirSync(parent);
+      const probed = probeDir(parent, [base], new Set(siblings));
+      if (probed !== null) return probed;
+    } catch {
+      // fall through to platform default
+    }
+  }
+  return process.platform === "win32" || process.platform === "darwin";
 }
 
 const BACKING_TEST_NAME_RE =
@@ -114,6 +218,20 @@ export function hasTokenBounded(haystack: string, token: string): boolean {
     return new RegExp(`${left}${escaped}${right}`).test(haystack);
   } catch {
     return haystack.includes(low);
+  }
+}
+
+/** Command-token boundary match for CI workflow run lines (prevents "npm test" matching "npm test:smoke"). */
+export function hasWorkflowCommand(workflowCommandsLower: string, command: string): boolean {
+  const low = command.toLowerCase().trim();
+  if (!low) return false;
+  const escaped = escapeRegex(low).replace(/\s+/g, "[ \t]+");
+  const left = '(?:^|[ \t;|&(!`\'"])';
+  const right = '(?:$|[ \t\r;|&)`\'"<>])';
+  try {
+    return new RegExp(`${left}${escaped}${right}`, "m").test(workflowCommandsLower);
+  } catch {
+    return false;
   }
 }
 
@@ -175,6 +293,7 @@ export interface BuildBackingIndexOptions {
   maxFiles?: number;
   maxTotalBytes?: number;
   maxFileBytes?: number;
+  ignoreCase?: boolean;
   onWarning?: (msg: string) => void;
   onTruncated?: (reason: string) => void;
 }
@@ -244,13 +363,18 @@ function parseGitignoreFile(relPosix: string, text: string): GitignoreFile {
   return { dir: normDir, rules };
 }
 
-function globToRegex(pat: string): RegExp {
+function globToRegex(pat: string, ignoreCase: boolean): RegExp {
   const escaped = escapeRegex(pat).replace(/\\\*/g, "[^/]*").replace(/\\\?/g, "[^/]");
-  return new RegExp(`^${escaped}$`, "i");
+  return new RegExp(`^${escaped}$`, ignoreCase ? "i" : "");
 }
 
-function matchesGitignoreRule(relToDir: string, isDirToken: boolean, rule: GitignoreRule): boolean {
-  const re = globToRegex(rule.pattern);
+function matchesGitignoreRule(
+  relToDir: string,
+  isDirToken: boolean,
+  rule: GitignoreRule,
+  ignoreCase: boolean,
+): boolean {
+  const re = globToRegex(rule.pattern, ignoreCase);
   const parts = relToDir.split("/");
   if (rule.dirOnly) {
     // Matches the directory itself or any ancestor directory of a file path
@@ -265,7 +389,11 @@ function matchesGitignoreRule(relToDir: string, isDirToken: boolean, rule: Gitig
   return parts.some((seg) => re.test(seg));
 }
 
-function isPathGitignored(rawToken: string, gitignoreFiles: GitignoreFile[]): boolean {
+function isPathGitignored(
+  rawToken: string,
+  gitignoreFiles: GitignoreFile[],
+  ignoreCase: boolean = false,
+): boolean {
   const norm = rawToken.replace(/\\/g, "/").replace(/^\.\//, "");
   const isDirToken = norm.endsWith("/");
   const clean = norm.replace(/\/+$/, "");
@@ -273,11 +401,16 @@ function isPathGitignored(rawToken: string, gitignoreFiles: GitignoreFile[]): bo
 
   let ignored = false;
   for (const gf of gitignoreFiles) {
-    if (gf.dir !== "" && clean !== gf.dir && !clean.startsWith(`${gf.dir}/`)) continue;
-    const relToDir = gf.dir === "" ? clean : clean.slice(gf.dir.length + 1);
+    let relToDir = clean;
+    if (gf.dir !== "") {
+      const cleanCmp = ignoreCase ? clean.toLowerCase() : clean;
+      const dirCmp = ignoreCase ? gf.dir.toLowerCase() : gf.dir;
+      if (!cleanCmp.startsWith(`${dirCmp}/`)) continue;
+      relToDir = cleanCmp.slice(dirCmp.length + 1);
+    }
     if (!relToDir) continue;
     for (const rule of gf.rules) {
-      if (matchesGitignoreRule(relToDir, isDirToken, rule)) {
+      if (matchesGitignoreRule(relToDir, isDirToken, rule, ignoreCase)) {
         ignored = !rule.negated;
       }
     }
@@ -375,6 +508,7 @@ export function buildBackingIndex(
     workflowCommandsLower: workflowCmdChunks.join("\n"),
     tsconfigStrict,
     gitignoreFiles,
+    gitignoreIgnoreCase: Boolean(opts.ignoreCase),
   };
 }
 
@@ -553,7 +687,7 @@ function matchesCiOrConfigBacking(candidate: BackingCandidate, index: BackingInd
       candidate.category === "command-ban" &&
       candidate.polarity === "require" &&
       low.length >= 6 &&
-      index.workflowCommandsLower.includes(low)
+      hasWorkflowCommand(index.workflowCommandsLower, low)
     ) {
       return ".github/workflows";
     }
@@ -564,8 +698,8 @@ function matchesCiOrConfigBacking(candidate: BackingCandidate, index: BackingInd
     candidate.tokens.some((t) => /skill\.md$/i.test(t)) &&
     /\b(?:edit|hand-?edit|modify)\b/i.test(candidate.clause) &&
     !/\bcopy\b/i.test(candidate.clause) &&
-    index.workflowCommandsLower.includes("gen:skill-docs") &&
-    index.workflowCommandsLower.includes("--dry-run")
+    hasWorkflowCommand(index.workflowCommandsLower, "gen:skill-docs") &&
+    hasWorkflowCommand(index.workflowCommandsLower, "--dry-run")
   ) {
     return ".github/workflows (gen:skill-docs --dry-run)";
   }
@@ -590,14 +724,13 @@ function matchesCiOrConfigBacking(candidate: BackingCandidate, index: BackingInd
 
   if (
     candidate.category === "file-path" &&
+    candidate.polarity === "ban" &&
+    candidate.tokens.length > 0 &&
     /\b(?:commit|track|stage)\b/i.test(candidate.clause) &&
-    !/git\s+add\s+-f|force-?add/i.test(candidate.clause)
+    !/git\s+add\s+-f|force-?add/i.test(candidate.clause) &&
+    candidate.tokens.every((tok) => isPathGitignored(tok, index.gitignoreFiles, index.gitignoreIgnoreCase))
   ) {
-    for (const tok of candidate.tokens) {
-      if (isPathGitignored(tok, index.gitignoreFiles)) {
-        return ".gitignore";
-      }
-    }
+    return ".gitignore";
   }
 
   return null;

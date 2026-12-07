@@ -14,7 +14,9 @@ import {
   renderProseBillText,
 } from "../lib/agent-prose-bill";
 import { renderInvariantIssueDrafts } from "../lib/agent-prose-bill-format";
-import { analyzeProseUnit, extractProseUnits } from "../lib/agent-prose-invariants";
+import { collectDocsFromGitRef } from "../lib/agent-prose-bill-diff";
+import { analyzeProseUnit, analyzeProseUnitAll, buildBackingIndex, extractProseUnits, findBackingEvidence } from "../lib/agent-prose-invariants";
+import { hasWorkflowCommand, isCaseInsensitiveFs } from "../lib/agent-prose-invariants-backing";
 import { bunIsolationArgs } from "../lib/bun-isolation";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
@@ -380,6 +382,7 @@ describe("CLI advisory default, --gate, --no-invariants, --issue-drafts, securit
       "lib/agent-prose-bill.ts",
       "lib/agent-prose-bill-checks.ts",
       "lib/agent-prose-bill-diff.ts",
+      "lib/agent-prose-bill-git.ts",
       "lib/agent-prose-bill-format.ts",
       "lib/agent-prose-invariants.ts",
       "lib/agent-prose-invariants-extract.ts",
@@ -622,5 +625,287 @@ describe("CLI advisory default, --gate, --no-invariants, --issue-drafts, securit
       expect(hit.sourceFile).toBe(`${hit.file}.tmpl`);
       expect(hit.sourceOrigin === "template" || hit.sourceOrigin === "placeholder").toBe(true);
     }
+  });
+});
+
+describe("backing soundness edge cases (--gate and --diff)", () => {
+  test("gitignore backing requires ban polarity and every named path token", () => {
+    const partialRepo = makeTempDir("gstack-prose-gi-partial-");
+    writeFile(partialRepo, ".gitignore", ".env.local\n");
+    writeFile(partialRepo, "AGENTS.md", "- Never commit `.env.local` or `.secrets.json` to git.\n");
+    const partialInv = buildProseBill({ repo: partialRepo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(partialInv.length).toBe(1);
+    expect(partialInv[0]!.mechanicalTokens).toContain(".secrets.json");
+
+    writeFile(partialRepo, ".gitignore", ".env.local\n.secrets.json\n");
+    const fullInv = buildProseBill({ repo: partialRepo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(fullInv).toEqual([]);
+
+    writeFile(partialRepo, ".gitignore", ".env.local\n.secrets.json\n!.secrets.json\n");
+    const negatedInv = buildProseBill({ repo: partialRepo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(negatedInv.length).toBe(1);
+
+    const mandateRepo = makeTempDir("gstack-prose-gi-mandate-");
+    writeFile(mandateRepo, ".gitignore", "package-lock.json\n");
+    writeFile(mandateRepo, "AGENTS.md", "- Always commit `package-lock.json` with dependency updates.\n");
+    const mandateInv = buildProseBill({ repo: mandateRepo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(mandateInv.length).toBe(1);
+    expect(mandateInv[0]!.mechanicalTokens).toContain("package-lock.json");
+  });
+
+  test("gitignore glob matching respects filesystem case sensitivity", () => {
+    const files: Record<string, string> = {
+      ".gitignore": ".ENV.LOCAL\n",
+      "Docs/.gitignore": ".env\n",
+    };
+    const readMem = (rel: string) => files[rel] ?? null;
+    const sensitive = buildBackingIndex(Object.keys(files), readMem, { ignoreCase: false });
+    const insensitive = buildBackingIndex(Object.keys(files), readMem, { ignoreCase: true });
+    const envCandidate = {
+      category: "file-path" as const,
+      polarity: "ban" as const,
+      clause: "Never commit .env.local to git.",
+      tokens: [".env.local"],
+    };
+    const docsEnvCandidate = {
+      category: "file-path" as const,
+      polarity: "ban" as const,
+      clause: "Never commit docs/.env to git.",
+      tokens: ["docs/.env"],
+    };
+    const noopLookup = (backingIndex: typeof sensitive) => ({
+      backingIndex,
+      pathExists: () => false,
+      readText: () => null,
+    });
+    expect(findBackingEvidence(envCandidate, envCandidate.clause, undefined, noopLookup(sensitive))).toBeNull();
+    expect(findBackingEvidence(docsEnvCandidate, docsEnvCandidate.clause, undefined, noopLookup(sensitive))).toBeNull();
+    expect(findBackingEvidence(envCandidate, envCandidate.clause, undefined, noopLookup(insensitive))).toBe(".gitignore");
+    expect(findBackingEvidence(docsEnvCandidate, docsEnvCandidate.clause, undefined, noopLookup(insensitive))).toBe(".gitignore");
+
+    const repo = makeTempDir("gstack-prose-gi-case-");
+    const runGit = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: repo, encoding: "utf8", timeout: 15_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+    };
+    runGit(["init", "-q", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    writeFile(repo, ".gitignore", ".ENV.LOCAL\n");
+    writeFile(repo, "AGENTS.md", "- Never commit `.env.local` to git.\n");
+    runGit(["add", "."]);
+    runGit(["commit", "-q", "-m", "case sensitive gitignore"]);
+
+    const fsIsCaseInsensitive = fs.existsSync(path.join(repo, "agents.md"));
+    expect(isCaseInsensitiveFs(fs.realpathSync(repo))).toBe(fsIsCaseInsensitive);
+    const rep = buildProseBill({ repo, diffRef: "HEAD" });
+    const inv = rep.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(inv.length).toBe(fsIsCaseInsensitive ? 0 : 1);
+    expect(rep.diff?.findingsDelta.delta).toBe(0);
+  });
+
+  test("analyzeProseUnitAll returns both bans and mandates in mixed sentences", () => {
+    const repo = makeTempDir("gstack-prose-mixed-");
+    writeFile(repo, ".gitignore", ".env\npackage-lock.json\n");
+    writeFile(
+      repo,
+      "AGENTS.md",
+      [
+        "# Rules",
+        "- Never commit `.env`; Always pass `--frozen-lockfile`.",
+        "- Always pass `--strict-mode`; Never commit `.env`.",
+        "- Never commit `.env`; Always commit `package-lock.json`.",
+      ].join("\n") + "\n",
+    );
+
+    const units = extractProseUnits("- Never commit `.env`; Always pass `--frozen-lockfile`.");
+    const candidates = analyzeProseUnitAll(units[0]!);
+    expect(candidates.some((c) => c.polarity === "ban" && c.tokens.includes(".env"))).toBe(true);
+    expect(candidates.some((c) => c.polarity === "require" && c.tokens.includes("--frozen-lockfile"))).toBe(true);
+
+    const inv = buildProseBill({ repo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(inv.some((f) => f.mechanicalTokens?.includes(".env"))).toBe(false);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("--frozen-lockfile"))).toBe(true);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("--strict-mode"))).toBe(true);
+    expect(inv.some((f) => f.mechanicalTokens?.includes("package-lock.json"))).toBe(true);
+  });
+
+  test("CI workflow run checks enforce command-token boundaries", () => {
+    const repo = makeTempDir("gstack-prose-ci-boundary-");
+    writeFile(
+      repo,
+      "AGENTS.md",
+      [
+        "# Rules",
+        "- Always run `npm test` before pushing.",
+        "- Always run `bun run typecheck` before pushing.",
+      ].join("\n") + "\n",
+    );
+    writeFile(
+      repo,
+      ".github/workflows/ci.yml",
+      [
+        "name: ci",
+        "on: push",
+        "jobs:",
+        "  check:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: npm test:smoke",
+        "      - run: pnpm test",
+        "      - run: bun run typecheck:test",
+        "      - run: |",
+        "          npm",
+        "          test",
+      ].join("\n") + "\n",
+    );
+
+    const unbacked = buildProseBill({ repo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(unbacked.some((f) => f.mechanicalTokens?.includes("npm test"))).toBe(true);
+    expect(unbacked.some((f) => f.mechanicalTokens?.includes("bun run typecheck"))).toBe(true);
+
+    writeFile(
+      repo,
+      ".github/workflows/ci.yml",
+      [
+        "name: ci",
+        "on: push",
+        "jobs:",
+        "  check:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: npm test -- --ci && bun run typecheck",
+      ].join("\n") + "\n",
+    );
+    const backed = buildProseBill({ repo }).findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(backed).toEqual([]);
+
+    // Direct boundary unit checks
+    expect(hasWorkflowCommand("npm test:smoke", "npm test")).toBe(false);
+    expect(hasWorkflowCommand("npm test-smoke", "npm test")).toBe(false);
+    expect(hasWorkflowCommand("npm test_smoke", "npm test")).toBe(false);
+    expect(hasWorkflowCommand("npm test/smoke", "npm test")).toBe(false);
+    expect(hasWorkflowCommand("$npm test", "npm test")).toBe(false);
+    expect(hasWorkflowCommand("pnpm test", "npm test")).toBe(false);
+    expect(hasWorkflowCommand("npm\ntest", "npm test")).toBe(false);
+    expect(hasWorkflowCommand("npm test", "npm test")).toBe(true);
+    expect(hasWorkflowCommand("ci=1 npm test -- --watch=false", "npm test")).toBe(true);
+    expect(hasWorkflowCommand("$(npm test)", "npm test")).toBe(true);
+    expect(hasWorkflowCommand("npm run lint && npm test; echo done", "npm test")).toBe(true);
+  });
+
+  test("--diff base scan follows contained file symlinks and blocks escaped backing symlinks", () => {
+    if (IS_WIN) return;
+    const repo = makeTempDir("gstack-prose-diff-sym-");
+    const outside = makeTempDir("gstack-prose-diff-outside-");
+    const runGit = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: repo, encoding: "utf8", timeout: 15_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+    };
+    runGit(["init", "-q", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+
+    writeFile(repo, "shared/secret-flag-check.ts", 'import fs from "node:fs";\nconst s = fs.readFileSync("a.sh", "utf8");\nexpect(s).not.toContain("--secret-flag");\n');
+    writeFile(repo, "shared/chained-flag-check.ts", 'import fs from "node:fs";\nconst s = fs.readFileSync("b.sh", "utf8");\nexpect(s).not.toContain("--chained-flag");\n');
+    writeFile(repo, "shared/hooks/pre-commit", '#!/bin/sh\nif echo "$@" | grep -q -- "--hook-banned"; then\n  echo "FORBIDDEN"\n  exit 1\nfi\n');
+    writeFile(repo, "config/repo.gitignore", ".env.local\n");
+    writeFile(repo, "shared/push-guard.ts", 'export function guard() { throw new Error("FORBIDDEN"); }\n');
+    writeFile(repo, "templates/alpha.tmpl", "# Alpha\nIntro\nNever run `fly deploy` manually.\n");
+    writeFile(repo, "alpha/SKILL.md", "<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n# Alpha\nNever run `fly deploy` manually.\n");
+    writeFile(
+      repo,
+      "AGENTS.md",
+      [
+        "# Rules",
+        "- Never pass `--secret-flag` in CI scripts.",
+        "- Never pass `--chained-flag` in CI scripts.",
+        "- Never pass `--hook-banned` in CI scripts.",
+        "- Never commit `.env.local` to git.",
+        "- Never run `git push --force` on main; `lib/push-guard.ts` rejects it.",
+      ].join("\n") + "\n",
+    );
+    fs.mkdirSync(path.join(repo, "test"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "lib"), { recursive: true });
+    fs.symlinkSync("../shared/secret-flag-check.ts", path.join(repo, "test", "secret-flag-ratchet.test.ts"));
+    fs.symlinkSync("../shared/chained-flag-check.ts", path.join(repo, "test", "mid-link.ts"));
+    fs.symlinkSync("./mid-link.ts", path.join(repo, "test", "chained-ratchet.test.ts"));
+    fs.symlinkSync("shared/hooks", path.join(repo, ".githooks"));
+    fs.symlinkSync("config/repo.gitignore", path.join(repo, ".gitignore"));
+    fs.symlinkSync("../shared/push-guard.ts", path.join(repo, "lib", "push-guard.ts"));
+    fs.symlinkSync("../templates/alpha.tmpl", path.join(repo, "alpha", "SKILL.md.tmpl"));
+
+    runGit(["add", "."]);
+    runGit(["commit", "-q", "-m", "contained symlink backing"]);
+
+    const rep = buildProseBill({ repo, diffRef: "HEAD" });
+    expect(rep.diff?.findingsDelta).toEqual({ base: 1, head: 1, delta: 0 });
+    const baseScan = collectDocsFromGitRef(fs.realpathSync(repo), "HEAD", false, undefined, true);
+    const baseInv = baseScan.data.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(baseInv.length).toBe(1);
+    expect(baseInv[0]!.mechanicalTokens).toContain("fly deploy");
+    expect(baseInv[0]!.sourceFile).toBe("alpha/SKILL.md.tmpl");
+    expect(baseInv[0]!.sourceLine).toBe(3);
+
+    // Negative security control: escaped backing symlink in base must not suppress findings
+    writeFile(outside, "evil-ratchet.test.ts", 'import fs from "node:fs";\nconst s = fs.readFileSync("a.sh", "utf8");\nexpect(s).not.toContain("fly deploy");\n');
+    fs.symlinkSync(path.join(outside, "evil-ratchet.test.ts"), path.join(repo, "test", "evil-ratchet.test.ts"));
+    runGit(["add", "test/evil-ratchet.test.ts"]);
+    runGit(["commit", "-q", "-m", "add escaped backing symlink"]);
+
+    const escBase = collectDocsFromGitRef(fs.realpathSync(repo), "HEAD", false, undefined, true);
+    const escBaseInv = escBase.data.findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT");
+    expect(escBaseInv.some((f) => f.mechanicalTokens?.includes("fly deploy"))).toBe(true);
+    expect(escBase.data.findings.some((f) => f.code === "SYMLINK_ESCAPE" && f.file === "test/evil-ratchet.test.ts")).toBe(true);
+  });
+
+  test("--diff base scan only prefetches referenced auxiliary paths, never unreferenced tracked files", () => {
+    const repo = makeTempDir("gstack-prose-diff-lazy-");
+    const runGit = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: repo, encoding: "utf8", timeout: 15_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+      return (r.stdout ?? "").trim();
+    };
+    runGit(["init", "-q", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+
+    writeFile(
+      repo,
+      "AGENTS.md",
+      [
+        "# Rules",
+        "- Never pass `--secret-flag` in CI scripts.",
+        "- Never run `git push --force` on main; `lib/referenced-guard.ts` rejects it.",
+      ].join("\n") + "\n",
+    );
+    writeFile(
+      repo,
+      "test/secret-flag-ratchet.test.ts",
+      'import fs from "node:fs";\nconst s = fs.readFileSync("ci.sh", "utf8");\nexpect(s).not.toContain("--secret-flag");\n',
+    );
+    writeFile(repo, "lib/referenced-guard.ts", 'export function guard() { throw new Error("FORBIDDEN"); }\n');
+    writeFile(repo, "templates/unreferenced.tmpl", "unused template content\n" + "x".repeat(600));
+    writeFile(repo, "test/helpers/unreferenced.ts", "export const big = " + JSON.stringify("y".repeat(600)) + ";\n");
+    writeFile(repo, "lib/unreferenced-guard.ts", "export const guard = " + JSON.stringify("z".repeat(600)) + ";\n");
+    runGit(["add", "."]);
+    runGit(["commit", "-q", "-m", "base with referenced and unreferenced paths"]);
+
+    // 1) Small backing byte cap must not trip on unreferenced .tmpl / test/helpers / lib/*guard* files
+    const capped = buildProseBill({ repo, diffRef: "HEAD", gate: true, maxBackingBytes: 400 });
+    expect(capped.truncated).toBe(false);
+    expect(capped.ok).toBe(true);
+    expect(capped.diff?.findingsDelta).toEqual({ base: 0, head: 0, delta: 0 });
+
+    // 2) Delete loose git objects for unreferenced files: --diff must never call cat-file on them
+    for (const rel of ["templates/unreferenced.tmpl", "test/helpers/unreferenced.ts", "lib/unreferenced-guard.ts"]) {
+      const oid = runGit(["rev-parse", `HEAD:${rel}`]);
+      const objPath = path.join(repo, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+      fs.unlinkSync(objPath);
+    }
+    const lazyRep = buildProseBill({ repo, diffRef: "HEAD", gate: true });
+    expect(lazyRep.truncated).toBe(false);
+    expect(lazyRep.ok).toBe(true);
+    expect(lazyRep.diff?.findingsDelta).toEqual({ base: 0, head: 0, delta: 0 });
   });
 });

@@ -544,7 +544,7 @@ export function analyzeProseUnitAll(unit: ProseUnit): CandidateInvariant[] {
     if (hit.polarity === "ban") bans.push(hit);
     else mandates.push(hit);
   }
-  return bans.length > 0 ? bans : mandates;
+  return [...bans, ...mandates];
 }
 
 /** Analyze a single extracted prose unit and return its primary mechanical invariant candidate (if any). */
