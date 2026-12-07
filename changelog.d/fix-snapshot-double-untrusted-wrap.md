@@ -1,0 +1,1 @@
+- Fixed `$B snapshot` wrapping its output in untrusted-content markers twice. Root snapshots now emit a single `BEGIN/END UNTRUSTED EXTERNAL CONTENT` envelope without escaped inner markers, and scoped snapshots keep their trusted `@ref` list outside the single untrusted envelope while still running content filters and warnings (#5162). Reported by @Simba3696.
