@@ -19,7 +19,6 @@ import { chromium, type Browser, type Page } from 'playwright';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   buildFetchTargetsVerifyEvalExpression,
-  buildStandaloneVerifyEvalExpression,
   computeMedian,
   DEFAULT_MAX_PIXELS,
   exitCodeForVerifySummary,
@@ -31,6 +30,7 @@ import {
   resolveDiagramBundlePath,
   VERIFY_EVAL_MAX_INLINE,
   VERIFY_EXIT_CODES,
+  verifySvgFile,
   WINDOW_SVG_READ_EXPR,
   type VerifyDiagramReport,
 } from '../lib/diagram-verify';
@@ -174,18 +174,35 @@ describe('lib/diagram-verify host contract', () => {
     expect(formatVerifyHumanLines(injected).length).toBe(2);
   });
 
-  test('expression builders handle UTF-8 payloads and empty-target guards', () => {
+  test('expression builders handle staged targets.json and empty-target guards', () => {
     expect(WINDOW_SVG_READ_EXPR).toContain('window.__svg');
     expect(WINDOW_SVG_READ_EXPR).not.toContain('await');
 
     const batch = buildFetchTargetsVerifyEvalExpression('targets.json', { maxPixels: 16_000_000, targetWidthPx: 1200 });
     expect(batch).toContain('window.__verifyDiagram');
+    expect(batch).toContain('targets.json');
     expect(batch).toContain('16000000');
     expect(batch).toContain('no_verify_targets');
+  });
 
-    const standalone = buildStandaloneVerifyEvalExpression('<svg><text>日本語</text></svg>', 'jp.svg');
-    expect(standalone).toContain('TextDecoder("utf-8")');
-    expect(standalone).toContain('jp.svg');
+  test('verifySvgFile returns structured exit-2 error on directories and missing files without throwing', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'diagram-verify-fs-'));
+    try {
+      const dirAsSvg = path.join(tmpDir, 'folder.svg');
+      fs.mkdirSync(dirAsSvg);
+      const dirRes = await verifySvgFile(dirAsSvg);
+      expect(dirRes.summary.status).toBe('error');
+      expect(dirRes.summary.reason).toBe('svg_read_failed');
+      expect(dirRes.summary.exitCode).toBe(2);
+      expect(dirRes.renderError).toContain('not a regular file');
+
+      const missingRes = await verifySvgFile(path.join(tmpDir, 'missing.svg'));
+      expect(missingRes.summary.status).toBe('error');
+      expect(missingRes.summary.reason).toBe('svg_not_found');
+      expect(missingRes.summary.exitCode).toBe(2);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   test('CLI argument guards and runtime errors under --verify exit 2 (never 1)', () => {
@@ -225,6 +242,24 @@ describe('lib/diagram-verify host contract', () => {
       const rDup = runGuard([html, '--verify', '--eval', '1', '--out', dupSvg, '--eval', '2', '--out', dupSvg]);
       expect(rDup.status).toBe(2);
       expect(rDup.stderr).toContain('duplicate --out path under --verify');
+
+      // Standalone .svg + steps under --verify must be refused before browser navigation (exit 2).
+      const svgFile = path.join(tmpDir, 'diagram.svg');
+      fs.writeFileSync(svgFile, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"/>');
+      const upperSvg = path.join(tmpDir, 'DIAGRAM.SVG');
+      fs.writeFileSync(upperSvg, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"/>');
+      const noBrowseEnv = { GSTACK_SKIP_ASIDE: '1', GSTACK_BROWSE_BIN: path.join(tmpDir, 'missing-browse'), BROWSE_BIN: undefined };
+      for (const args of [
+        [svgFile, '--verify', '--screenshot', path.join(tmpDir, 'shot.png')],
+        [svgFile, '--verify', '--pdf', path.join(tmpDir, 'doc.pdf')],
+        [svgFile, '--verify', '--eval', '1'],
+        [upperSvg, '--verify', '--screenshot', path.join(tmpDir, 'shot2.png')],
+      ]) {
+        const rSvgSteps = runGuard(args, noBrowseEnv);
+        expect(rSvgSteps.status).toBe(2);
+        expect(rSvgSteps.stdout).toBe('');
+        expect(rSvgSteps.stderr).toContain('standalone .svg --verify does not accept');
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -718,5 +753,349 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
     expect(bigCleanSvg.length).toBeGreaterThan(260_000);
     const rBig = await runOracle(bigCleanSvg);
     expect(rBig.status).toBe('pass');
+  }, 30_000);
+
+  test('small standalone SVG uses staged targets.json (zero SVG bytes in CLI argv), fallback temp dirs clean up on non-zero exits, and FS errors exit 2', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'diagram-verify-hardening-'));
+    try {
+      const argvLogPath = path.join(tmp, 'argv.log');
+      const capturedTargetsPath = path.join(tmp, 'captured-targets.json');
+      const fallbackDirLogPath = path.join(tmp, 'fallback-dir.log');
+      const fakeBrowse = path.join(tmp, 'fake-browse');
+      const fakeScript = [
+        '#!/usr/bin/env -S bun --no-env-file --config=/dev/null',
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'const args = process.argv.slice(2);',
+        'fs.appendFileSync(process.env.FAKE_ARGV_LOG, JSON.stringify(args) + "\\n");',
+        'const cmd = args[0];',
+        'if (process.env.FAKE_FAIL_CMD && cmd === process.env.FAKE_FAIL_CMD) { console.error("forced fail " + cmd); process.exit(1); }',
+        'if (cmd === "newtab") { console.log(JSON.stringify({ tabId: 11 })); process.exit(0); }',
+        'if (cmd === "goto") { fs.writeFileSync(process.env.FAKE_LAST_URL, args[1] ?? ""); process.exit(0); }',
+        'if (cmd === "viewport" || cmd === "closetab") process.exit(0);',
+        'if (cmd === "js") {',
+        '  const expr = args[1] ?? "";',
+        '  const outIdx = args.indexOf("--out");',
+        '  if (expr === "JSON.stringify(window.__gstackErrs || [])") { console.log("[]"); process.exit(0); }',
+        '  if (expr.startsWith("(() => { try { return !!(")) { console.log("true"); process.exit(0); }',
+        '  if (expr.startsWith("(() => { window.__gstackErrs")) { console.log("undefined"); process.exit(0); }',
+        '  if (outIdx >= 0 && args[outIdx + 1]) {',
+        '    const outPath = args[outIdx + 1];',
+        '    if (expr.includes("typeof window.__svg")) {',
+        '      const rdir = path.join(process.env.TMPDIR || "/tmp", "gstack-render");',
+        '      const fb = fs.existsSync(rdir) ? fs.readdirSync(rdir).filter((n) => n.startsWith("verify-fallback-")) : [];',
+        '      fs.writeFileSync(process.env.FAKE_FALLBACK_DIR_LOG, fb.map((n) => path.join(rdir, n)).join("\\n"));',
+        '      fs.writeFileSync(outPath, process.env.FAKE_WINDOW_SVG ?? "");',
+        '      process.exit(0);',
+        '    }',
+        '    if (expr.includes("__verifyDiagram")) {',
+        '      const gotoUrl = fs.existsSync(process.env.FAKE_LAST_URL) ? fs.readFileSync(process.env.FAKE_LAST_URL, "utf8").trim() : "";',
+        '      if (gotoUrl && process.env.FAKE_CAPTURE_TARGETS) {',
+        '        const targetUrl = new URL("targets.json", gotoUrl).href;',
+        '        fetch(targetUrl).then((r) => r.text()).then((t) => {',
+        '          fs.writeFileSync(process.env.FAKE_CAPTURE_TARGETS, t);',
+        '          fs.writeFileSync(outPath, process.env.FAKE_VERIFY_PAYLOAD ?? "{}");',
+        '          process.exit(0);',
+        '        }).catch(() => { fs.writeFileSync(outPath, process.env.FAKE_VERIFY_PAYLOAD ?? "{}"); process.exit(0); });',
+        '      } else {',
+        '        fs.writeFileSync(outPath, process.env.FAKE_VERIFY_PAYLOAD ?? "{}");',
+        '        process.exit(0);',
+        '      }',
+        '    } else {',
+        '      fs.writeFileSync(outPath, "<svg/>");',
+        '      process.exit(0);',
+        '    }',
+        '  } else {',
+        '    console.log("ok");',
+        '    process.exit(0);',
+        '  }',
+        '} else {',
+        '  process.exit(2);',
+        '}',
+      ].join('\n');
+      fs.writeFileSync(fakeBrowse, fakeScript, { mode: 0o755 });
+      const lastUrlPath = path.join(tmp, 'last-url.txt');
+
+      const runFake = (args: string[], extraEnv: Record<string, string | undefined> = {}) => {
+        fs.rmSync(argvLogPath, { force: true });
+        fs.rmSync(capturedTargetsPath, { force: true });
+        fs.rmSync(fallbackDirLogPath, { force: true });
+        fs.rmSync(lastUrlPath, { force: true });
+        return spawnSync(process.execPath, [...bunIsolationArgs(), RENDER_CLI, ...args], {
+          encoding: 'utf8',
+          timeout: 30_000,
+          env: {
+            ...process.env,
+            GSTACK_SKIP_ASIDE: '1',
+            GSTACK_BROWSE_BIN: fakeBrowse,
+            BROWSE_BIN: undefined,
+            FAKE_ARGV_LOG: argvLogPath,
+            FAKE_LAST_URL: lastUrlPath,
+            FAKE_CAPTURE_TARGETS: capturedTargetsPath,
+            FAKE_FALLBACK_DIR_LOG: fallbackDirLogPath,
+            ...extraEnv,
+          },
+        });
+      };
+
+      // 1. Small <=16 KB SVG must stage targets.json and never embed SVG text or base64 in CLI argv.
+      const secretMarker = 'CONFIDENTIAL_DIAGRAM_TOKEN_98765';
+      const smallSvgPath = path.join(tmp, 'small.svg');
+      const smallSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="50">${secretMarker} 日本語</text></svg>`;
+      expect(Buffer.byteLength(smallSvg, 'utf8')).toBeLessThan(16_000);
+      fs.writeFileSync(smallSvgPath, smallSvg, 'utf8');
+      const rSmall = runFake([smallSvgPath, '--verify'], {
+        FAKE_VERIFY_PAYLOAD: JSON.stringify({ targets: [{ target: smallSvgPath, report: makeReport({ status: 'pass' }) }] }),
+      });
+      expect(rSmall.status).toBe(0);
+      const argvText = fs.readFileSync(argvLogPath, 'utf8');
+      expect(argvText).toContain('targets.json');
+      expect(argvText).not.toContain('atob(');
+      expect(argvText).not.toContain(secretMarker);
+      expect(argvText).not.toContain(Buffer.from(secretMarker, 'utf8').toString('base64'));
+      const captured = JSON.parse(fs.readFileSync(capturedTargetsPath, 'utf8')) as Array<{ target: string; svg: string }>;
+      expect(captured).toHaveLength(1);
+      expect(captured[0].svg).toContain(secretMarker);
+      expect(captured[0].svg).toContain('日本語');
+
+      // 2. Fallback temp dir must be cleaned up on verify failure (exit 1), verify error (exit 2), and render failure (exit 2).
+      const htmlPath = path.join(tmp, 'doc.html');
+      fs.writeFileSync(htmlPath, '<!doctype html><div id="done">ok</div>');
+
+      const isolatedTmp = path.join(tmp, 'fallback-tmp');
+      fs.mkdirSync(isolatedTmp);
+      const renderDir = path.join(isolatedTmp, 'gstack-render');
+      const remainingFallbacks = () =>
+        fs.existsSync(renderDir) ? fs.readdirSync(renderDir).filter((n) => n.startsWith('verify-fallback-')) : [];
+
+      const rFail = runFake([htmlPath, '--verify', '--eval', '1 + 1'], {
+        TMPDIR: isolatedTmp,
+        FAKE_WINDOW_SVG: smallSvg,
+        FAKE_VERIFY_PAYLOAD: JSON.stringify({
+          targets: [{ target: 'window.__svg', report: makeReport({ status: 'fail', defects: [{ code: 'text-overflow', severity: 'high', message: 'overflow' }] }) }],
+        }),
+      });
+      expect(rFail.status).toBe(1);
+      const failFallbackDir = fs.readFileSync(fallbackDirLogPath, 'utf8').trim();
+      expect(path.basename(failFallbackDir)).toStartWith('verify-fallback-');
+      expect(fs.existsSync(failFallbackDir)).toBe(false);
+      expect(remainingFallbacks()).toEqual([]);
+
+      const rEmpty = runFake([htmlPath, '--verify', '--eval', '1 + 1'], { TMPDIR: isolatedTmp, FAKE_WINDOW_SVG: '' });
+      expect(rEmpty.status).toBe(2);
+      const emptyFallbackDir = fs.readFileSync(fallbackDirLogPath, 'utf8').trim();
+      expect(path.basename(emptyFallbackDir)).toStartWith('verify-fallback-');
+      expect(fs.existsSync(emptyFallbackDir)).toBe(false);
+      expect(remainingFallbacks()).toEqual([]);
+
+      const rGotoFail = runFake([htmlPath, '--verify', '--eval', '1 + 1'], { FAKE_FAIL_CMD: 'goto', TMPDIR: isolatedTmp });
+      expect(rGotoFail.status).toBe(2);
+      expect(remainingFallbacks()).toEqual([]);
+
+      // 3. Directory passed as standalone .svg exits 2 (never uncaught exit 1) without invoking browse.
+      const dirSvg = path.join(tmp, 'dir.svg');
+      fs.mkdirSync(dirSvg);
+      const rDir = runFake([dirSvg, '--verify']);
+      expect(rDir.status).toBe(2);
+      expect(rDir.stdout).toContain('VERIFY status=error reason=svg_read_failed');
+      expect(rDir.stderr).toContain('ERROR:');
+      expect(fs.existsSync(argvLogPath)).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('incremental 100-item collision cap stops early on dense synthetic overlapping texts and boxes', async () => {
+    const texts: string[] = [];
+    for (let k = 0; k < 400; k++) {
+      texts.push(`<text x="20" y="50" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">HostileText${k}</text>`);
+    }
+    const textHostile = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100" width="300" height="100">${texts.join('')}</svg>`;
+    const rText = await runOracle(textHostile);
+    expect(rText.status).toBe('fail');
+    expect(rText.defects.length).toBe(100);
+    expect(rText.metrics.totalDefects ?? 0).toBeGreaterThan(100);
+    expect(rText.metrics.truncatedDefects ?? 0).toBeGreaterThan(0);
+
+    const boxes: string[] = [];
+    for (let k = 0; k < 250; k++) {
+      boxes.push(`<rect data-node="1" id="b${k}" x="20" y="20" width="80" height="40" fill="#eef" stroke="#111" />`);
+    }
+    const boxHostile = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100" width="300" height="100">${boxes.join('')}</svg>`;
+    const rBox = await runOracle(boxHostile);
+    expect(rBox.status).toBe('fail');
+    expect(rBox.defects.length).toBe(100);
+    expect(rBox.metrics.totalDefects ?? 0).toBeGreaterThan(100);
+    expect(rBox.metrics.truncatedDefects ?? 0).toBeGreaterThan(0);
+
+    // Below-cap collisions report exact count with no truncation.
+    const tenTexts = Array.from({ length: 10 }, (_, k) =>
+      `<text x="20" y="50" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">Pair${k}</text>`,
+    ).join('');
+    const rTen = await runOracle(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100" width="300" height="100">${tenTexts}</svg>`);
+    expect(rTen.status).toBe('fail');
+    expect(rTen.defects.length).toBe(45);
+    expect(rTen.metrics.truncatedDefects).toBeUndefined();
+  }, 30_000);
+
+  test('nested clipped text-only groups release inner clip-paths without false positives when clean', async () => {
+    const nestedClipped = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120" width="320" height="120">',
+      '  <defs>',
+      '    <clipPath id="outerC"><rect x="0" y="0" width="300" height="100" /></clipPath>',
+      '    <clipPath id="innerC"><rect x="20" y="20" width="55" height="40" /></clipPath>',
+      '  </defs>',
+      '  <g clip-path="url(#outerC)">',
+      '    <g clip-path="url(#innerC)">',
+      '      <text x="24" y="46" font-family="Helvetica, Arial, sans-serif" font-size="16" fill="#111">LongNestedClippedLabelText</text>',
+      '    </g>',
+      '  </g>',
+      '</svg>',
+    ].join('');
+    const rNested = await runOracle(nestedClipped);
+    expect(rNested.status).toBe('fail');
+    expect(rNested.defects.some((d) => d.code === 'clipped-overflow')).toBe(true);
+
+    const nestedClean = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120" width="320" height="120">',
+      '  <defs>',
+      '    <clipPath id="outerOk"><rect x="0" y="0" width="300" height="100" /></clipPath>',
+      '    <clipPath id="innerOk"><rect x="20" y="20" width="240" height="60" /></clipPath>',
+      '  </defs>',
+      '  <g clip-path="url(#outerOk)">',
+      '    <g clip-path="url(#innerOk)">',
+      '      <text x="140" y="55" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#111">Fits Both Clips</text>',
+      '    </g>',
+      '  </g>',
+      '</svg>',
+    ].join('');
+    const rClean = await runOracle(nestedClean);
+    expect(rClean.status, JSON.stringify(rClean.defects)).toBe('pass');
+    expect(rClean.metrics.clipReleasePixels).toBe(0);
+  }, 30_000);
+
+  test('shared <g> containing multiple rect.actor / rect.note boxes matches each text only to its own box', async () => {
+    const sharedClean = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 150" width="420" height="150">',
+      '  <g>',
+      '    <rect class="actor" x="20" y="20" width="120" height="44" fill="#eef" stroke="#333" />',
+      '    <text x="80" y="47" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">Alice</text>',
+      '    <rect class="actor" x="260" y="20" width="120" height="44" fill="#eef" stroke="#333" />',
+      '    <text x="320" y="47" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">Bob</text>',
+      '    <rect class="note" x="140" y="90" width="140" height="36" fill="#fef9c3" stroke="#ca8a04" />',
+      '    <text x="210" y="113" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111">Synced note</text>',
+      '    <text x="200" y="47" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#475569">ping</text>',
+      '  </g>',
+      '</svg>',
+    ].join('');
+    const rClean = await runOracle(sharedClean);
+    expect(rClean.status, JSON.stringify(rClean.defects)).toBe('pass');
+    expect(rClean.defects).toEqual([]);
+
+    const sharedOverflow = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 120" width="460" height="120">',
+      '  <g>',
+      '    <rect id="actorA" class="actor" x="60" y="25" width="90" height="44" fill="#eef" stroke="#333" />',
+      '    <text x="105" y="52" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">AliceOverflowingActorLabel</text>',
+      '    <rect id="actorB" class="actor" x="310" y="25" width="110" height="44" fill="#eef" stroke="#333" />',
+      '    <text x="365" y="52" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">Bob</text>',
+      '  </g>',
+      '</svg>',
+    ].join('');
+    const rOver = await runOracle(sharedOverflow);
+    expect(rOver.status).toBe('fail');
+    const actorDefects = rOver.defects.filter((d) => d.code === 'text-overflow');
+    expect(actorDefects.some((d) => d.element === 'rect#actorA')).toBe(true);
+    expect(actorDefects.some((d) => d.element === 'rect#actorB')).toBe(false);
+  }, 30_000);
+
+  test('edge cases: xMidYMid slice crop, white stroke on transparent canvas, nested 30x30 <svg> crop, and s:svg prefix', async () => {
+    // 1. xMidYMid slice with non-square aspect ratio (100x100 viewport over 200x100 viewBox crops x=10 text).
+    const slicedBad = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="100" height="100" preserveAspectRatio="xMidYMid slice">',
+      '  <text x="8" y="55" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">SlicedOff</text>',
+      '</svg>',
+    ].join('');
+    const rSliceBad = await runOracle(slicedBad);
+    expect(rSliceBad.status).toBe('fail');
+    expect(rSliceBad.defects.some((d) => d.code === 'out-of-viewbox' || d.code === 'clipped-overflow')).toBe(true);
+
+    const slicedClean = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="100" height="100" preserveAspectRatio="xMidYMid slice">',
+      '  <rect x="60" y="20" width="80" height="60" fill="#eef" stroke="#333" />',
+      '  <text x="100" y="55" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111">Safe</text>',
+      '</svg>',
+    ].join('');
+    const rSliceClean = await runOracle(slicedClean);
+    expect(rSliceClean.status, JSON.stringify(rSliceClean.defects)).toBe('pass');
+
+    // 2. White stroke clipped outside viewBox on transparent canvas (no background rect).
+    const whiteClipped = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">',
+      '  <path d="M 100 50 L 245 50" stroke="#ffffff" stroke-width="8" fill="none" />',
+      '</svg>',
+    ].join('');
+    const rWhiteBad = await runOracle(whiteClipped);
+    expect(rWhiteBad.status).toBe('fail');
+    expect(rWhiteBad.defects.some((d) => d.code === 'clipped-overflow')).toBe(true);
+    expect(rWhiteBad.metrics.clipReleasePixels).toBeGreaterThanOrEqual(8);
+
+    const whiteClean = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">',
+      '  <path d="M 40 50 L 160 50" stroke="#ffffff" stroke-width="6" fill="none" />',
+      '</svg>',
+    ].join('');
+    const rWhiteClean = await runOracle(whiteClean);
+    expect(rWhiteClean.status, JSON.stringify(rWhiteClean.defects)).toBe('pass');
+    expect(rWhiteClean.metrics.clipReleasePixels).toBe(0);
+
+    // 3. Nested 30x30 <svg> cropping an oversized child shape vs clean nested <svg>.
+    const nestedCropBad = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">',
+      '  <svg x="10" y="10" width="30" height="30" viewBox="0 0 30 30">',
+      '    <rect x="0" y="0" width="80" height="20" fill="#cc0000" />',
+      '  </svg>',
+      '</svg>',
+    ].join('');
+    const rNestedBad = await runOracle(nestedCropBad);
+    expect(rNestedBad.status).toBe('fail');
+    expect(rNestedBad.defects.some((d) => d.code === 'out-of-viewbox')).toBe(true);
+
+    const nestedCropClean = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">',
+      '  <svg x="10" y="10" width="30" height="30" viewBox="0 0 30 30">',
+      '    <rect x="2" y="2" width="26" height="26" fill="#0ea5e9" />',
+      '  </svg>',
+      '  <svg x="60" y="10" width="30" height="30" overflow="visible">',
+      '    <rect x="0" y="0" width="80" height="20" fill="#10b981" />',
+      '  </svg>',
+      '</svg>',
+    ].join('');
+    const rNestedClean = await runOracle(nestedCropClean);
+    expect(rNestedClean.status, JSON.stringify(rNestedClean.defects)).toBe('pass');
+
+    // 4. Namespace-prefixed <s:svg> root (clean, defective, and non-SVG namespace error).
+    const prefixedClean = [
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 240 100" width="240" height="100">',
+      '  <s:rect x="10" y="10" width="220" height="80" fill="#eef" stroke="#333" />',
+      '  <s:text x="120" y="55" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">Prefixed OK</s:text>',
+      '</s:svg>',
+    ].join('');
+    const rPrefClean = await runOracle(prefixedClean);
+    expect(rPrefClean.status, JSON.stringify(rPrefClean.defects)).toBe('pass');
+
+    const prefixedBad = [
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">',
+      '  <s:rect x="10" y="10" width="250" height="80" fill="#eef" stroke="#333" />',
+      '</s:svg>',
+    ].join('');
+    const rPrefBad = await runOracle(prefixedBad);
+    expect(rPrefBad.status).toBe('fail');
+    expect(rPrefBad.defects.some((d) => d.code === 'out-of-viewbox')).toBe(true);
+
+    const wrongNs = '<x:svg xmlns:x="http://example.com/ns" viewBox="0 0 100 100" width="100" height="100" />';
+    const rWrongNs = await runOracle(wrongNs);
+    expect(rWrongNs.status).toBe('error');
+    expect(rWrongNs.reason).toBe('invalid_svg');
   }, 30_000);
 });

@@ -116,7 +116,6 @@ export const VERIFY_EXIT_CODES = {
 } as const;
 
 export const DEFAULT_MAX_PIXELS = 16_000_000;
-const INLINE_SVG_LIMIT_BYTES = 16_000;
 export const VERIFY_EVAL_MAX_INLINE = 256_000;
 export const WINDOW_SVG_READ_EXPR = '(() => (typeof window.__svg === "string" ? window.__svg : ""))()';
 
@@ -142,32 +141,6 @@ function cleanOptions(options: VerifyDiagramOptions): VerifyDiagramOptions {
   if (options.releasePadPx !== undefined) out.releasePadPx = options.releasePadPx;
   if (options.tolerancePx !== undefined) out.tolerancePx = options.tolerancePx;
   return out;
-}
-
-/**
- * Build an in-page expression to verify a single inline SVG string (base64-encoded
- * UTF-8 to avoid quote/newline/template-literal hazards).
- */
-export function buildStandaloneVerifyEvalExpression(
-  svgText: string,
-  targetLabel: string,
-  options: VerifyDiagramOptions = {},
-): string {
-  const b64 = Buffer.from(svgText, 'utf8').toString('base64');
-  const optsJson = JSON.stringify(cleanOptions(options));
-  return [
-    '(async () => {',
-    '  if (typeof window.__verifyDiagram !== "function") {',
-    '    return JSON.stringify({ error: "missing_verifier" });',
-    '  }',
-    `  const bin = atob(${JSON.stringify(b64)});`,
-    '  const bytes = new Uint8Array(bin.length);',
-    '  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);',
-    '  const svg = new TextDecoder("utf-8").decode(bytes);',
-    `  const report = await window.__verifyDiagram(svg, ${optsJson});`,
-    `  return JSON.stringify({ targets: [{ target: ${JSON.stringify(targetLabel)}, report }] });`,
-    '})()',
-  ].join(' ');
 }
 
 /**
@@ -411,38 +384,28 @@ export async function verifySvgTargets(
     };
   }
 
-  const singleInline =
-    rawTargets.length === 1 &&
-    Buffer.byteLength(rawTargets[0].svg, 'utf8') <= INLINE_SVG_LIMIT_BYTES;
-  const stageDir = fs.mkdtempSync(path.join(renderTmpDir(), 'verify-'));
-  const reportOutPath = path.join(stageDir, 'verify-report.json');
+  let stageDir: string | null = null;
+  let resEngine: RenderEngine | null = null;
 
   try {
-    let htmlFile = bundle;
-    let serveRoot = path.dirname(bundle);
-    let expr: string;
-
-    if (singleInline) {
-      expr = buildStandaloneVerifyEvalExpression(rawTargets[0].svg, rawTargets[0].target, options);
-    } else {
-      htmlFile = path.join(stageDir, 'diagram-render.html');
-      const targetsFile = path.join(stageDir, 'targets.json');
-      linkOrCopy(bundle, htmlFile);
-      fs.writeFileSync(targetsFile, JSON.stringify(rawTargets), 'utf8');
-      serveRoot = stageDir;
-      expr = buildFetchTargetsVerifyEvalExpression('targets.json', options);
-    }
+    stageDir = fs.mkdtempSync(path.join(renderTmpDir(), 'verify-'));
+    const reportOutPath = path.join(stageDir, 'verify-report.json');
+    const htmlFile = path.join(stageDir, 'diagram-render.html');
+    const targetsFile = path.join(stageDir, 'targets.json');
+    linkOrCopy(bundle, htmlFile);
+    fs.writeFileSync(targetsFile, JSON.stringify(rawTargets), { encoding: 'utf8', mode: 0o600 });
+    const expr = buildFetchTargetsVerifyEvalExpression('targets.json', options);
 
     const spec: RenderSpec = {
       file: htmlFile,
-      serveRoot,
+      serveRoot: stageDir,
       waitFor: { selector: '#done', timeoutMs: Math.min(options.timeoutMs ?? 60_000, 30_000) },
       timeoutMs: options.timeoutMs ?? 60_000,
       steps: [{ kind: 'eval', expression: expr, out: reportOutPath }],
     };
 
     const res = await render(spec);
-    const resEngine = res.engine ?? null;
+    resEngine = res.engine ?? null;
     if (!res.ok) {
       return {
         summary: makeErrorSummary(resEngine, 'render_failed'),
@@ -453,8 +416,15 @@ export async function verifySvgTargets(
     const rawPayload = fs.existsSync(reportOutPath) ? fs.readFileSync(reportOutPath, 'utf8') : res.evals[0];
     const summary = parseVerifyPayload(rawPayload, resEngine);
     return { summary, engine: resEngine };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      summary: makeErrorSummary(resEngine, 'verify_io_error'),
+      engine: resEngine,
+      renderError: `diagram verification I/O error: ${msg}`,
+    };
   } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true });
+    if (stageDir) fs.rmSync(stageDir, { recursive: true, force: true });
   }
 }
 
@@ -467,9 +437,36 @@ export async function verifySvgFile(
   options: VerifyFileOptions = {},
 ): Promise<{ summary: VerifySummary; engine: RenderEngine | null; renderError?: string }> {
   const absSvg = path.resolve(svgPath);
-  if (!fs.existsSync(absSvg)) {
-    return { summary: makeErrorSummary(null, 'svg_not_found'), engine: null, renderError: `SVG file not found: ${absSvg}` };
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(absSvg);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    const reason = code === 'ENOENT' ? 'svg_not_found' : 'svg_read_failed';
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      summary: makeErrorSummary(null, reason),
+      engine: null,
+      renderError: code === 'ENOENT' ? `SVG file not found: ${absSvg}` : `failed to read SVG file ${absSvg}: ${msg}`,
+    };
   }
-  const svgText = fs.readFileSync(absSvg, 'utf8');
+  if (!stat.isFile()) {
+    return {
+      summary: makeErrorSummary(null, 'svg_read_failed'),
+      engine: null,
+      renderError: `SVG path is not a regular file: ${absSvg}`,
+    };
+  }
+  let svgText: string;
+  try {
+    svgText = fs.readFileSync(absSvg, 'utf8');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      summary: makeErrorSummary(null, 'svg_read_failed'),
+      engine: null,
+      renderError: `failed to read SVG file ${absSvg}: ${msg}`,
+    };
+  }
   return verifySvgTargets([{ target: absSvg, svg: svgText }], options);
 }
