@@ -170,4 +170,42 @@ describe.skipIf(process.platform === 'win32')('gstack-telemetry-sync batch size'
     expect(sent[0]).toBeGreaterThan(40_000);
     expect(sent[0]).toBeLessThanOrEqual(45_000);
   });
+
+  // A skipped (malformed) line must still move the cursor, or the batch's last event is sent again next run.
+  const recordingCurl = [
+    '#!/bin/sh', 'out=; body=; prev=',
+    'for a in "$@"; do [ "$prev" = -o ] && out="$a"; case "$a" in @*) body="${a#@}" ;; esac; prev="$a"; done',
+    'cat "$body" >> "$SENT"; echo >> "$SENT"',
+    `printf '{"inserted":%s}' "$(grep -o '"session_id"' "$body" | wc -l | tr -d ' ')" > "$out"`,
+    'printf 200', '',
+  ].join('\n');
+  function syncUntilIdle(lines: string[], runs: number): { batches: string[][]; cursorAfterFirst: string } {
+    fs.writeFileSync(path.join(tmp, 'bin', 'curl'), recordingCurl, { mode: 0o755 });
+    fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'analytics', 'skill-usage.jsonl'), lines.join('\n') + '\n');
+    const sentLog = path.join(tmp, 'sent');
+    let cursorAfterFirst = '';
+    for (let i = 0; i < runs; i++) {
+      fs.rmSync(path.join(tmp, 'analytics', '.last-sync-time'), { force: true });
+      run('gstack-telemetry-sync', [], { SENT: sentLog });
+      if (i === 0) cursorAfterFirst = fs.readFileSync(path.join(tmp, 'analytics', '.last-sync-line'), 'utf-8').trim();
+    }
+    const batches = fs.readFileSync(sentLog, 'utf-8').trim().split('\n').map(l => JSON.parse(l).map((e: any) => e.session_id));
+    return { batches, cursorAfterFirst };
+  }
+  const ev = (id: string, pad = '') => JSON.stringify({ v: 1, ts: '2026-12-07T00:00:00Z', event_type: 'skill_run', skill: 'qa', session_id: id, outcome: 'success', source: 'live', error_message: pad || null });
+
+  test('a malformed line before the events moves the cursor past it, so no event is sent twice', () => {
+    const { batches, cursorAfterFirst } = syncUntilIdle(['not-json', ev('a'), ev('b')], 2);
+    expect(batches).toEqual([['a', 'b']]);
+    expect(cursorAfterFirst).toBe('3');
+  });
+
+  test('a batch cut at the size limit resumes at the first unsent event: every event sent exactly once', () => {
+    const ids = Array.from({ length: 120 }, (_, i) => `id-${i}`);
+    const { batches, cursorAfterFirst } = syncUntilIdle(['partial-write', ...ids.map(id => ev(id, 'x'.repeat(900)))], 6);
+    expect(batches.length).toBeGreaterThan(1);
+    expect(cursorAfterFirst).toBe(String(1 + batches[0].length));
+    expect(batches.flat()).toEqual(ids);
+  });
 });

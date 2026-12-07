@@ -78,8 +78,10 @@ UNSENT="$(tail -n "+$SKIP" "$JSONL_FILE" 2>/dev/null || true)"
 BATCH="["
 FIRST=true
 COUNT=0
+READ=0 # lines consumed, skipped ones included: the cursor counts lines, not events
 
 while IFS= read -r LINE; do
+  READ=$(( READ + 1 ))
   # Skip empty or malformed lines
   [ -z "$LINE" ] && continue
   echo "$LINE" | grep -q '^{' || continue
@@ -109,7 +111,7 @@ while IFS= read -r LINE; do
 
   # Ingest refuses a body over 50,000 bytes (413) and the cursor would never
   # move, so each POST stays under 45,000 bytes (LC_ALL=C: ${#} counts bytes).
-  [ "$COUNT" -gt 0 ] && [ "$(LC_ALL=C; echo $(( ${#BATCH} + ${#CLEAN} + 2 )))" -gt 45000 ] && break
+  [ "$COUNT" -gt 0 ] && [ "$(LC_ALL=C; echo $(( ${#BATCH} + ${#CLEAN} + 2 )))" -gt 45000 ] && { READ=$(( READ - 1 )); break; }
 
   if [ "$FIRST" = "true" ]; then
     FIRST=false
@@ -175,7 +177,7 @@ case "$HTTP_CODE" in
       echo "[gstack-telemetry-sync] Warning: installation upsert errors in response" >&2
     fi
     if [ "${INSERTED:-0}" -gt 0 ] 2>/dev/null; then
-      NEW_CURSOR=$(( CURSOR + COUNT ))
+      NEW_CURSOR=$(( CURSOR + READ ))
       echo "$NEW_CURSOR" > "$CURSOR_FILE" 2>/dev/null || true
     fi
     ;;
