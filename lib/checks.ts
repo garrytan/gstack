@@ -32,7 +32,7 @@ import { buildContext, defaultUserConfigPath, describeRefusal, withFingerprint }
 import { selectLanes } from './pregate/lane-selection';
 import { lanesCheck } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
-import { readRange, supervise } from './pregate/supervise';
+import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
 import { resolveBaseBranch } from './ship-policy';
 
@@ -46,6 +46,7 @@ export interface Ledger { tree: string; set: string; basis: string; at: string; 
 export const TESTS = 'tests';
 export const MAX_LOCAL_TESTS = 300;
 export const MAX_FAIL_LINES = 40;
+export const QUICK_RED_LINES = 10;
 
 const read = (file: string): string | null => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -273,7 +274,7 @@ export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' 
 }
 
 /** deadline (epoch ms) bounds the whole run: each check gets the time left, and one that cannot start before it is a TIMEOUT. */
-export interface RunOptions { root: string; only?: string[]; timeoutMs: number; deadline?: number; env?: NodeJS.ProcessEnv }
+export interface RunOptions { root: string; only?: string[]; timeoutMs: number; deadline?: number; maxFailLines?: number; env?: NodeJS.ProcessEnv }
 export interface Loaded { ctx: PregateContext; checks: Check[]; set: string }
 const basisOf = (ctx: PregateContext) => sha256(JSON.stringify([ctx.baseRef, ctx.baseSha, ctx.configLabel, ctx.configDigest ?? '']));
 
@@ -286,26 +287,49 @@ export function load(root: string, base: string | undefined, timeoutMs: number, 
   return { ctx: loaded.ctx, checks, set: commandSet(root, checks, loaded.ctx.config) };
 }
 
-async function runCommand(ctx: PregateContext, check: Check, dir: string, timeoutMs: number): Promise<Outcome> {
+
+
+async function runCommand(ctx: PregateContext, check: Check, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
   const log = path.join(dir, `${check.name}.log`);
   fs.writeFileSync(log, '', { mode: 0o600 });
   const r = await supervise({ command: check.command, cwd: ctx.repoRoot, env: { ...ctx.env, CI: ctx.env.CI ?? '1' }, log, deadline: Date.now() + timeoutMs, stallMs: ctx.stallTimeoutMs, label: check.name, progress: () => {} });
-  const output = readRange(log, r.start, r.end);
-  const base = { name: check.name, ms: r.ms, log, lines: output.trim().split('\n').filter(Boolean).slice(-MAX_FAIL_LINES) };
+  if (r.outcome === 'exited' && r.exit === 0) return { name: check.name, ms: r.ms, log, verdict: 'PASS', detail: 'exit 0', lines: [] };
+  const base = { name: check.name, ms: r.ms, log, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
   if (r.outcome === 'timeout' || r.outcome === 'stalled') return { ...base, verdict: 'TIMEOUT', detail: r.outcome === 'stalled' ? `no output for ${ctx.stallTimeoutMs / 1000} s` : `over ${timeoutMs / 1000} s` };
   if (r.outcome === 'spawn-failed') return { ...base, verdict: 'ENV', detail: r.error ?? 'could not start' };
-  if (r.exit === 0) return { ...base, verdict: 'PASS', detail: 'exit 0', lines: [] };
-  const env = classifyCommandEnvironment(check.command, output, r.exit, ctx.env);
-  return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail: `exit ${r.exit}` };
+  const env = classifyCommandEnvironment(check.command, readRange(log, r.start, r.end), r.exit, ctx.env);
+  const detail = r.exit === null ? `killed by ${r.signal ?? 'a signal'}` : `exit ${r.exit}`;
+  return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail };
 }
 
-async function runTests(ctx: PregateContext): Promise<Outcome> {
+function extractLanesContext(lines: string[] | undefined): string[] {
+  if (!lines?.length) return [];
+  const out: string[] = [];
+  let inStarter = false;
+  for (const line of lines) {
+    if (line.startsWith('PREGATE_STARTER: begin ')) inStarter = true;
+    if (inStarter) {
+      out.push(line);
+      if (line === 'PREGATE_STARTER: end') inStarter = false;
+      continue;
+    }
+    if (line.startsWith('no policy:') || line.startsWith('not run:') || line.startsWith('requires-remote ') || line.startsWith('environment: ')) out.push(line);
+  }
+  return out;
+}
+
+async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
   const started = Date.now();
   const sel = selectLanes(ctx);
   if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: Date.now() - started, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
   const r = await withFingerprint(ctx, 'lanes', 'tests', () => lanesCheck.run(ctx));
   const v = testVerdict(r);
-  return { name: TESTS, ms: Date.now() - started, ...v, lines: v.verdict === 'PASS' ? [] : (r.lines ?? []).slice(-MAX_FAIL_LINES) };
+  const hasRawLog = v.verdict !== 'PASS' && Boolean(r.log && r.logRange);
+  const context = hasRawLog && maxFailLines > QUICK_RED_LINES ? extractLanesContext(r.lines) : [];
+  const excerptBudget = context.length ? Math.max(QUICK_RED_LINES, maxFailLines - context.length) : maxFailLines;
+  const excerpt = hasRawLog ? readFailureExcerpt(r.log!, r.logRange!.start, r.logRange!.end, excerptBudget) : [];
+  const lines = v.verdict === 'PASS' ? [] : excerpt.length ? [...excerpt, ...context] : boundFailureLines(r.lines ?? [], maxFailLines);
+  return { name: TESTS, ms: Date.now() - started, ...v, ...(r.log ? { log: r.log } : {}), lines };
 }
 
 /** No declared check, no pregate policy and no test the no-policy selection finds: there is nothing to run, and nothing executes to find that out. */
@@ -321,9 +345,10 @@ export async function runChecks(l: Loaded, o: RunOptions): Promise<{ outcomes: O
   fs.mkdirSync(dir, { recursive: true });
   const outcomes: Outcome[] = [];
   const left = () => Math.min(o.timeoutMs, (o.deadline ?? Infinity) - Date.now());
+  const maxFailLines = o.maxFailLines ?? MAX_FAIL_LINES;
   const spent = (name: string): Outcome => ({ name, verdict: 'TIMEOUT', ms: 0, detail: 'not started: the run\'s time budget ran out', lines: [] });
-  for (const check of l.checks) if (want(check.name)) outcomes.push(left() > 0 ? await runCommand(l.ctx, check, dir, left()) : spent(check.name));
-  if (want(TESTS)) outcomes.push(left() > 0 ? await runTests({ ...l.ctx, timeoutMs: Math.min(l.ctx.timeoutMs, left()) }) : spent(TESTS));
+  for (const check of l.checks) if (want(check.name)) outcomes.push(left() > 0 ? await runCommand(l.ctx, check, dir, left(), maxFailLines) : spent(check.name));
+  if (want(TESTS)) outcomes.push(left() > 0 ? await runTests({ ...l.ctx, timeoutMs: Math.min(l.ctx.timeoutMs, left()) }, maxFailLines) : spent(TESTS));
   const after = wtreeFingerprint({ cwd: o.root, env: o.env });
   const moved = 'error' in after || after.tree !== l.ctx.wtree;
   const final = moved ? outcomes.map(x => (x.verdict === 'PASS' ? { ...x, verdict: 'INCOMPLETE' as Verdict, detail: 'the working tree changed during the run; rerun' } : x)) : outcomes;

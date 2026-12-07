@@ -1,0 +1,522 @@
+/**
+ * Static interactive-control and hydration extractor for the redesign-kept
+ * guard (lib/design-lint/redesign-kept.ts). Parses HTML and component files
+ * (.jsx .tsx .vue .svelte .astro) via lib/design-lint/html.ts with zero
+ * third-party dependencies.
+ */
+import { getAttr, hasAttr, innerOf, parseDoc, plainText, treeOf, type Doc, type Tag } from './html';
+
+export type ControlKind = 'form' | 'submit' | 'button' | 'nav-link' | 'link' | 'input';
+
+export interface ControlOutcome {
+  href?: string;
+  action?: string;
+  method?: string;
+  handler?: string;
+  fields?: string[];
+  formRef?: string;
+  inputType?: string;
+  nameValue?: string;
+  target?: string;
+  stableId?: string;
+  entityKey?: string;
+  explicitWire?: boolean;
+}
+
+export interface ControlRecord {
+  index: number;
+  line: number;
+  kind: ControlKind;
+  label: string;
+  rawLabel: string;
+  landmark: string;
+  context: string;
+  outcome: ControlOutcome;
+  operational: boolean;
+  brokenReason?: string;
+}
+
+export interface PageSnapshot {
+  source: string;
+  pageOrigin?: string;
+  controls: ControlRecord[];
+  visibleTextLen: number;
+  hasEmptyMountShell: boolean;
+  hasLoadingPlaceholder: boolean;
+  ariaBusy: boolean;
+}
+
+const SKIP_CONTAINERS = new Set(['script', 'style', 'noscript', 'template', 'head', 'title']);
+const LANDMARKS = new Set(['nav', 'header', 'footer', 'aside', 'main', 'form', 'dialog', 'section', 'article']);
+const ROW_CONTAINERS = new Set(['tr', 'li', 'article', 'fieldset']);
+const MOUNT_ID_RE = /^(?:root|app|__next|__nuxt|svelte|sveltekit|mount|main-app|app-root|react-root)$/i;
+const LOADING_TEXT_RE = /^(?:loading|please\s+wait|initializing|starting|fetching|redirecting|enable\s+javascript|you\s+need\s+to\s+enable\s+javascript(?:\s+to\s+run\s+this\s+app)?)[.\s!…]*$/i;
+const DEAD_HREF_RE = /^(?:#!?|javascript:.*)$/i;
+const ROW_CLASS_RE = /\b(?:row|item|card|plan|tier|order|user|member|product|entry|tile)\b/i;
+const SKIP_LINK_RE = /^skip\s+to\s+(?:main|content|navigation)/i;
+const EMPTY_INPUT_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
+const ENTER_INPUT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'number', 'password']);
+
+export const normText = (s: string): string => s.replace(/\s+/g, ' ').trim().toLowerCase();
+
+export function originOf(url: string | null | undefined): string | undefined {
+  if (!url || !/^https?:\/\//i.test(url.trim())) return undefined;
+  try { return new URL(url.trim()).origin.toLowerCase(); } catch { return undefined; }
+}
+
+/**
+ * Normalize a link or form destination while preserving URL semantics:
+ * - Resolves relative URLs against baseOrigin (or a synthetic local base).
+ * - Preserves protocol-relative URLs (//host/path) as external host destinations.
+ * - Strips origin ONLY when the URL is relative, matches baseOrigin, or is loopback.
+ * - Lowercases scheme and host only; keeps path, query keys/values, and hash case-sensitive.
+ */
+export function normalizeHref(raw: string | null | undefined, baseOrigin?: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || DEAD_HREF_RE.test(trimmed)) return null;
+  if (/^(?:mailto|tel):/i.test(trimmed)) {
+    const colon = trimmed.indexOf(':');
+    return trimmed.slice(0, colon).toLowerCase() + trimmed.slice(colon);
+  }
+  if (trimmed.startsWith('#')) return trimmed;
+  try {
+    const isProtoRel = trimmed.startsWith('//');
+    const isAbs = /^https?:\/\//i.test(trimmed) || isProtoRel;
+    const base = baseOrigin && /^https?:\/\//i.test(baseOrigin) ? baseOrigin : 'http://local.gstack';
+    const candidate = isProtoRel ? `${new URL(base).protocol}${trimmed}` : trimmed;
+    const u = new URL(candidate, base);
+    const cleanPath = u.pathname.replace(/\/+$/, '') || '/';
+    const keptParams: string[] = [];
+    u.searchParams.forEach((v, k) => {
+      if (!/^utm_/i.test(k)) keptParams.push(`${k}=${v}`);
+    });
+    keptParams.sort();
+    const qs = keptParams.length ? `?${keptParams.join('&')}` : '';
+    const hash = u.hash || '';
+    const host = u.host.toLowerCase();
+    const baseHost = new URL(base).host.toLowerCase();
+    const isLoopback = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?$/i.test(host);
+    const sameOrigin = !isAbs || (baseOrigin ? u.origin.toLowerCase() === baseOrigin.toLowerCase() : host === baseHost) || isLoopback;
+    if (!sameOrigin) return `${host}${cleanPath}${qs}${hash}`;
+    return `${cleanPath}${qs}${hash}`;
+  } catch {
+    return trimmed.replace(/^\.\//, '/').replace(/\/+$/, '') || '/';
+  }
+}
+
+function normalizeHandler(raw: string | null | undefined): { handler?: string; entityKey?: string } {
+  if (!raw) return {};
+  const cleaned = raw.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return {};
+  const m = /\(\s*['"]?([a-zA-Z0-9_-]+)['"]?\s*\)/.exec(cleaned);
+  return { handler: cleaned.slice(0, 80), entityKey: m ? m[1].toLowerCase() : undefined };
+}
+
+function isHiddenOrInert(doc: Doc, parent: ArrayLike<number>, idx: number): boolean {
+  for (let cur = idx; cur >= 0; cur = parent[cur]) {
+    const t = doc.tags[cur];
+    if (t.name === 'template') {
+      if (doc.kind === 'vue' && parent[cur] < 0) continue;
+      return true;
+    }
+    if (SKIP_CONTAINERS.has(t.name)) return true;
+    if (hasAttr(t.attrs, 'hidden') || hasAttr(t.attrs, 'inert')) return true;
+    if ((getAttr(t.attrs, 'aria-hidden') ?? '').trim().toLowerCase() === 'true') return true;
+    if (t.name === 'dialog' && !hasAttr(t.attrs, 'open')) return true;
+    const style = (getAttr(t.attrs, 'style') ?? '').toLowerCase();
+    if (/\bdisplay\s*:\s*none\b|\bvisibility\s*:\s*hidden\b/.test(style)) return true;
+  }
+  return false;
+}
+
+function rawTagOpen(doc: Doc, t: Tag): string {
+  return doc.kind !== 'html' ? doc.raw.slice(t.pos, t.end) : '';
+}
+
+function hasFrameworkHandler(doc: Doc, t: Tag, kind: 'click' | 'submit'): string | null {
+  const htmlAttr = getAttr(t.attrs, kind === 'click' ? 'onclick' : 'onsubmit');
+  if (htmlAttr && htmlAttr.trim()) return htmlAttr.trim();
+  const raw = rawTagOpen(doc, t);
+  if (!raw) return null;
+  const re = kind === 'click'
+    ? /(?:^|\s)(?:onClick|@click|v-on:click|on:click)(?:\.[a-z]+)*\s*=\s*(?:\{([^}]*)\}|"([^"]*)"|'([^']*)')/i
+    : /(?:^|\s)(?:onSubmit|@submit|v-on:submit|on:submit)(?:\.[a-z]+)*\s*=\s*(?:\{([^}]*)\}|"([^"]*)"|'([^']*)')/i;
+  const m = re.exec(raw);
+  return m ? ((m[1] ?? m[2] ?? m[3] ?? 'handler').trim() || 'handler') : null;
+}
+
+function isDisabledAttr(doc: Doc, t: Tag): boolean {
+  if (hasAttr(t.attrs, 'disabled')) {
+    const v = getAttr(t.attrs, 'disabled')?.trim().toLowerCase();
+    if (v !== 'false') return true;
+  }
+  if ((getAttr(t.attrs, 'aria-disabled') ?? '').trim().toLowerCase() === 'true') return true;
+  const raw = rawTagOpen(doc, t);
+  return !!(raw && /(?:^|\s)disabled\s*=\s*\{\s*true\s*\}/.test(raw));
+}
+
+function isDisabledControl(doc: Doc, parent: ArrayLike<number>, idx: number): boolean {
+  if (isDisabledAttr(doc, doc.tags[idx])) return true;
+  let insideLegend = false;
+  for (let p = parent[idx]; p >= 0; p = parent[p]) {
+    const t = doc.tags[p];
+    if (t.name === 'legend') insideLegend = true;
+    if (t.name === 'fieldset' && !insideLegend && isDisabledAttr(doc, t)) return true;
+    if (t.name === 'fieldset') insideLegend = false;
+  }
+  return false;
+}
+
+function stripAriaHidden(html: string): string {
+  return html.replace(/<([a-z][a-z0-9-]*)\b[^>]*\baria-hidden\s*=\s*(?:"true"|'true'|true)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+}
+
+function visibleInnerLabel(doc: Doc, idx: number): string {
+  const inn = innerOf(doc, idx);
+  if (!inn) return '';
+  const visible = plainText(stripAriaHidden(inn.inner)).trim();
+  if (visible) return visible;
+  const alt = /<img\b[^>]*\balt\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(inn.inner);
+  if (alt) return (alt[1] ?? alt[2] ?? '').trim();
+  const svgTitle = /<title\b[^>]*>([^<]+)<\/title>/i.exec(inn.inner);
+  return svgTitle ? svgTitle[1].trim() : '';
+}
+
+interface StaticIndexes {
+  idText: Map<string, string>;
+  labelFor: Map<string, string>;
+  scriptBoundIds: Set<string>;
+  baseOrigin?: string;
+}
+
+function buildStaticIndexes(doc: Doc, parent: ArrayLike<number>, explicitOrigin?: string): StaticIndexes {
+  const idText = new Map<string, string>();
+  const labelFor = new Map<string, string>();
+  let baseOrigin = explicitOrigin;
+  for (let i = 0; i < doc.tags.length; i++) {
+    const t = doc.tags[i];
+    if (t.close) continue;
+    if (t.name === 'base' && !baseOrigin) {
+      baseOrigin = originOf(getAttr(t.attrs, 'href'));
+    }
+    if (isHiddenOrInert(doc, parent, i)) continue;
+    const id = getAttr(t.attrs, 'id')?.trim();
+    if (id && !idText.has(id)) {
+      const txt = visibleInnerLabel(doc, i);
+      if (txt) idText.set(id, txt);
+    }
+    if (t.name === 'label') {
+      const f = getAttr(t.attrs, 'for')?.trim();
+      if (f) {
+        const txt = visibleInnerLabel(doc, i);
+        if (txt) labelFor.set(f, txt);
+      }
+    }
+  }
+  const scriptBoundIds = new Set<string>();
+  for (const m of (doc.scripts || '').matchAll(/(?:getElementById\(\s*['"]([^'"]+)['"]\)|querySelector(?:All)?\(\s*['"]#([a-zA-Z0-9_-]+)['"]\))/g)) {
+    const hit = m[1] || m[2];
+    if (hit) scriptBoundIds.add(hit);
+  }
+  return { idText, labelFor, scriptBoundIds, baseOrigin };
+}
+
+function accessibleLabelOf(doc: Doc, parent: ArrayLike<number>, idx: number, idText: Map<string, string>, labelFor: Map<string, string>): string {
+  const t = doc.tags[idx];
+  const labelledBy = getAttr(t.attrs, 'aria-labelledby')?.trim();
+  if (labelledBy) {
+    const joined = labelledBy.split(/\s+/).map((id) => idText.get(id) ?? '').filter(Boolean).join(' ').trim();
+    if (joined) return joined;
+  }
+  const ariaLabel = getAttr(t.attrs, 'aria-label')?.trim();
+  if (ariaLabel) return ariaLabel;
+  if (t.name === 'input') {
+    const type = (getAttr(t.attrs, 'type') ?? 'text').trim().toLowerCase();
+    if (type === 'submit' || type === 'button' || type === 'reset') {
+      return getAttr(t.attrs, 'value')?.trim() || (type === 'submit' ? 'Submit' : type === 'reset' ? 'Reset' : '');
+    }
+  }
+  if (t.name === 'input' || t.name === 'select' || t.name === 'textarea') {
+    const id = getAttr(t.attrs, 'id')?.trim();
+    if (id && labelFor.has(id)) return labelFor.get(id)!;
+    for (let p = parent[idx]; p >= 0; p = parent[p]) {
+      if (doc.tags[p].name === 'label') {
+        const txt = visibleInnerLabel(doc, p);
+        if (txt) return txt;
+        break;
+      }
+    }
+    return getAttr(t.attrs, 'placeholder')?.trim() || getAttr(t.attrs, 'title')?.trim() || getAttr(t.attrs, 'name')?.trim() || '';
+  }
+  return visibleInnerLabel(doc, idx) || getAttr(t.attrs, 'title')?.trim() || getAttr(t.attrs, 'name')?.trim() || '';
+}
+
+function landmarkOf(doc: Doc, parent: ArrayLike<number>, idx: number): string {
+  for (let p = parent[idx]; p >= 0; p = parent[p]) {
+    const t = doc.tags[p];
+    const role = (getAttr(t.attrs, 'role') ?? '').trim().toLowerCase();
+    if (role === 'navigation') return 'nav';
+    if (role === 'search' || role === 'form') return 'form';
+    if (role === 'dialog' || role === 'alertdialog') return 'dialog';
+    if (LANDMARKS.has(t.name)) return t.name;
+  }
+  return 'body';
+}
+
+function contextOf(doc: Doc, parent: ArrayLike<number>, idx: number, ownLabel: string): string {
+  for (let p = parent[idx]; p >= 0; p = parent[p]) {
+    const t = doc.tags[p];
+    const cls = getAttr(t.attrs, 'class') ?? '';
+    if (!ROW_CONTAINERS.has(t.name) && !(t.name === 'div' && ROW_CLASS_RE.test(cls))) continue;
+    const inn = innerOf(doc, p);
+    if (!inn) continue;
+    const stripped = inn.inner.replace(/<(?:button|a)\b[^>]*>[\s\S]*?<\/(?:button|a)>/gi, ' ');
+    const txt = normText(plainText(stripped));
+    if (txt && txt !== ownLabel) return txt.slice(0, 60);
+  }
+  return '';
+}
+
+function ancestorFormIndex(doc: Doc, parent: ArrayLike<number>, idx: number, formIdToIdx: Map<string, number>): number {
+  const explicit = getAttr(doc.tags[idx].attrs, 'form')?.trim();
+  if (explicit && formIdToIdx.has(explicit)) return formIdToIdx.get(explicit)!;
+  for (let p = parent[idx]; p >= 0; p = parent[p]) if (doc.tags[p].name === 'form') return p;
+  return -1;
+}
+
+function bodyVisibleText(doc: Doc): string {
+  let s = doc.masked
+    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, ' ')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ');
+  if (doc.kind !== 'vue') s = s.replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, ' ');
+  return plainText(s).trim();
+}
+
+function detectHydrationSignals(doc: Doc, parent: ArrayLike<number>, visibleText: string): {
+  hasEmptyMountShell: boolean;
+  hasLoadingPlaceholder: boolean;
+  ariaBusy: boolean;
+} {
+  let hasEmptyMountShell = false;
+  let ariaBusy = false;
+  let hasSkeletonMarker = false;
+  for (let i = 0; i < doc.tags.length; i++) {
+    const t = doc.tags[i];
+    if (t.close || SKIP_CONTAINERS.has(t.name)) continue;
+    const id = getAttr(t.attrs, 'id')?.trim() ?? '';
+    const cls = getAttr(t.attrs, 'class') ?? '';
+    const role = (getAttr(t.attrs, 'role') ?? '').trim().toLowerCase();
+    if ((getAttr(t.attrs, 'aria-busy') ?? '').trim().toLowerCase() === 'true') {
+      if (t.name === 'body' || t.name === 'main' || MOUNT_ID_RE.test(id) || parent[i] <= 1) ariaBusy = true;
+    }
+    if (/\b(?:skeleton|spinner|loading-shell|shimmer)\b/i.test(cls) || hasAttr(t.attrs, 'data-skeleton') || role === 'progressbar') {
+      hasSkeletonMarker = true;
+    }
+    if (MOUNT_ID_RE.test(id) || t.name === 'app-root') {
+      const inn = innerOf(doc, i);
+      const innerTxt = inn ? plainText(inn.inner).trim() : '';
+      if (!innerTxt || LOADING_TEXT_RE.test(innerTxt)) hasEmptyMountShell = true;
+    }
+  }
+  const hasLoadingPlaceholder = LOADING_TEXT_RE.test(visibleText) || (hasSkeletonMarker && visibleText.length < 80);
+  return { hasEmptyMountShell, hasLoadingPlaceholder, ariaBusy };
+}
+
+interface FormAccum {
+  tagIdx: number;
+  line: number;
+  action: string | null;
+  method: string;
+  handler: string | null;
+  label: string;
+  landmark: string;
+  fields: Set<string>;
+  enterInputs: number;
+  totalFieldControls: number;
+  hasOperationalSubmit: boolean;
+  hasDisabledSubmit: boolean;
+  submitMethods: Set<string>;
+  stableId?: string;
+}
+
+function fieldKeyOf(t: Tag): string | null {
+  const type = t.name === 'input' ? (getAttr(t.attrs, 'type') ?? 'text').trim().toLowerCase() : t.name;
+  if (t.name === 'input' && EMPTY_INPUT_TYPES.has(type)) return null;
+  const name = (getAttr(t.attrs, 'name') ?? getAttr(t.attrs, 'id') ?? getAttr(t.attrs, 'aria-label') ?? '').trim().toLowerCase();
+  return name ? name.replace(/\[\]$/, '') : type;
+}
+
+function collectForms(doc: Doc, parent: ArrayLike<number>, idx: StaticIndexes): { formIdToIdx: Map<string, number>; forms: Map<number, FormAccum> } {
+  const formIdToIdx = new Map<string, number>();
+  const forms = new Map<number, FormAccum>();
+  for (let i = 0; i < doc.tags.length; i++) {
+    const t = doc.tags[i];
+    if (t.close || t.name !== 'form' || isHiddenOrInert(doc, parent, i)) continue;
+    const id = getAttr(t.attrs, 'id')?.trim();
+    if (id) formIdToIdx.set(id, i);
+    const action = normalizeHref(getAttr(t.attrs, 'action'), idx.baseOrigin);
+    const method = (getAttr(t.attrs, 'method') ?? 'get').trim().toLowerCase();
+    const handler = hasFrameworkHandler(doc, t, 'submit');
+    const rawLbl = accessibleLabelOf(doc, parent, i, idx.idText, idx.labelFor);
+    forms.set(i, {
+      tagIdx: i, line: t.line, action, method, handler,
+      label: rawLbl || (action ? `form ${action}` : 'form'),
+      landmark: landmarkOf(doc, parent, i),
+      fields: new Set<string>(), enterInputs: 0, totalFieldControls: 0,
+      hasOperationalSubmit: !!handler, hasDisabledSubmit: false, submitMethods: new Set<string>(),
+      stableId: id || getAttr(t.attrs, 'data-testid')?.trim() || undefined,
+    });
+  }
+  return { formIdToIdx, forms };
+}
+
+function extractTagControl(
+  doc: Doc,
+  parent: ArrayLike<number>,
+  i: number,
+  forms: Map<number, FormAccum>,
+  formIdToIdx: Map<string, number>,
+  idx: StaticIndexes,
+): Omit<ControlRecord, 'index'> | null {
+  const t = doc.tags[i];
+  const role = (getAttr(t.attrs, 'role') ?? '').trim().toLowerCase();
+  const formIdx = ancestorFormIndex(doc, parent, i, formIdToIdx);
+  const form = formIdx >= 0 ? forms.get(formIdx) : undefined;
+  const disabled = isDisabledControl(doc, parent, i);
+  const landmark = landmarkOf(doc, parent, i);
+  const idAttr = getAttr(t.attrs, 'id')?.trim();
+  const dataId = (getAttr(t.attrs, 'data-id') ?? getAttr(t.attrs, 'data-item-id') ?? getAttr(t.attrs, 'data-row-id') ?? getAttr(t.attrs, 'data-order-id'))?.trim().toLowerCase();
+  const dataAction = getAttr(t.attrs, 'data-action')?.trim().toLowerCase();
+  const ariaControls = (getAttr(t.attrs, 'aria-controls') ?? getAttr(t.attrs, 'popovertarget') ?? getAttr(t.attrs, 'data-target'))?.trim().toLowerCase();
+  const stableId = (getAttr(t.attrs, 'data-testid') ?? idAttr ?? dataAction)?.trim().toLowerCase();
+
+  if (t.name === 'a' || role === 'link') {
+    const rawLbl = accessibleLabelOf(doc, parent, i, idx.idText, idx.labelFor);
+    const label = normText(rawLbl);
+    const rawHref = getAttr(t.attrs, 'href');
+    if (SKIP_LINK_RE.test(label) && rawHref && /^#[a-z]/i.test(rawHref.trim())) return null;
+    const href = normalizeHref(rawHref, idx.baseOrigin);
+    const click = normalizeHandler(hasFrameworkHandler(doc, t, 'click'));
+    const inNav = landmark === 'nav' || landmark === 'header';
+    const operational = !disabled && (href !== null || !!click.handler);
+    const brokenReason = disabled ? 'link is disabled' : !operational ? `link has dead destination (${rawHref ?? 'missing href'})` : undefined;
+    return {
+      line: t.line, kind: inNav ? 'nav-link' : 'link', label, rawLabel: rawLbl || rawHref || 'link',
+      landmark, context: contextOf(doc, parent, i, label),
+      outcome: { href: href ?? undefined, handler: click.handler, stableId, entityKey: dataId ?? click.entityKey, explicitWire: true },
+      operational, brokenReason,
+    };
+  }
+
+  if (t.name === 'button' || role === 'button' || (t.name === 'input' && /^(?:submit|button|reset)$/i.test(getAttr(t.attrs, 'type') ?? ''))) {
+    const rawLbl = accessibleLabelOf(doc, parent, i, idx.idText, idx.labelFor);
+    const label = normText(rawLbl);
+    const explicitType = (getAttr(t.attrs, 'type') ?? '').trim().toLowerCase();
+    const isSubmit = t.name === 'input'
+      ? explicitType === 'submit'
+      : explicitType === 'submit' || (!explicitType && form !== undefined && t.name === 'button');
+    const formAction = normalizeHref(getAttr(t.attrs, 'formaction'), idx.baseOrigin);
+    const formMethod = getAttr(t.attrs, 'formmethod')?.trim().toLowerCase();
+    const effectiveMethod = formMethod || form?.method;
+    const click = normalizeHandler(hasFrameworkHandler(doc, t, 'click'));
+    const btnName = getAttr(t.attrs, 'name')?.trim().toLowerCase();
+    const btnVal = getAttr(t.attrs, 'value')?.trim().toLowerCase();
+    const nameValue = btnName && btnVal ? `${btnName}=${btnVal}` : undefined;
+    const hasKeyboardRole = t.name === 'button' || t.name === 'input'
+      || (hasAttr(t.attrs, 'tabindex') && !/^-\d+$/.test((getAttr(t.attrs, 'tabindex') ?? '').trim()));
+    const explicitWire = !!(click.handler || formAction || ariaControls || dataAction || isSubmit || explicitType === 'reset' || (idAttr && idx.scriptBoundIds.has(idAttr)));
+
+    if (isSubmit && form) {
+      if (!disabled) { form.hasOperationalSubmit = true; form.submitMethods.add(effectiveMethod ?? form.method); }
+      else form.hasDisabledSubmit = true;
+    }
+    const unattachedSubmit = isSubmit && !form && !formAction && !click.handler;
+    const operational = !disabled && hasKeyboardRole && !unattachedSubmit;
+    const brokenReason = disabled ? 'control is disabled'
+      : !hasKeyboardRole ? 'custom role="button" lacks keyboard tabindex'
+      : unattachedSubmit ? 'submit button is not attached to a form'
+      : undefined;
+    return {
+      line: t.line, kind: isSubmit ? 'submit' : 'button', label, rawLabel: rawLbl || 'button',
+      landmark, context: contextOf(doc, parent, i, label),
+      outcome: {
+        action: formAction ?? (isSubmit ? form?.action : undefined) ?? undefined, method: isSubmit ? effectiveMethod : undefined, handler: click.handler,
+        formRef: form ? (form.action ?? form.stableId ?? `form@${form.line}`) : undefined,
+        inputType: explicitType || (isSubmit ? 'submit' : 'button'),
+        nameValue, target: ariaControls, stableId, entityKey: dataId ?? click.entityKey, explicitWire,
+      },
+      operational, brokenReason,
+    };
+  }
+
+  if (t.name === 'input' || t.name === 'select' || t.name === 'textarea') {
+    const fKey = fieldKeyOf(t);
+    const inputType = t.name === 'input' ? (getAttr(t.attrs, 'type') ?? 'text').trim().toLowerCase() : t.name;
+    if (form) {
+      if (!disabled && fKey) {
+        form.fields.add(fKey);
+        form.totalFieldControls++;
+        if (t.name === 'input' && ENTER_INPUT_TYPES.has(inputType)) form.enterInputs++;
+      }
+      return null;
+    }
+    if (!fKey) return null;
+    const rawLbl = accessibleLabelOf(doc, parent, i, idx.idText, idx.labelFor);
+    const label = normText(rawLbl);
+    return {
+      line: t.line, kind: 'input', label, rawLabel: rawLbl || fKey,
+      landmark, context: contextOf(doc, parent, i, label),
+      outcome: { inputType, stableId: stableId ?? fKey, entityKey: dataId },
+      operational: !disabled, brokenReason: disabled ? 'input control is disabled' : undefined,
+    };
+  }
+  return null;
+}
+
+/** Extract interactive tasks/controls and hydration signals from a static HTML or component document. */
+export function extractStaticSnapshot(file: string, raw: string, baseOrigin?: string): PageSnapshot {
+  const doc = parseDoc(file, raw);
+  const { parent } = treeOf(doc);
+  const indexes = buildStaticIndexes(doc, parent, baseOrigin ?? originOf(file));
+  const visibleText = bodyVisibleText(doc);
+  const hydration = detectHydrationSignals(doc, parent, visibleText);
+  const { formIdToIdx, forms } = collectForms(doc, parent, indexes);
+
+  const controls: ControlRecord[] = [];
+  for (let i = 0; i < doc.tags.length; i++) {
+    const t = doc.tags[i];
+    if (t.close || isHiddenOrInert(doc, parent, i)) continue;
+    const rec = extractTagControl(doc, parent, i, forms, formIdToIdx, indexes);
+    if (rec) controls.push({ ...rec, index: controls.length });
+  }
+  for (const f of forms.values()) {
+    const implicitEnterSubmit = !f.hasOperationalSubmit && !f.hasDisabledSubmit && !!f.action && f.enterInputs === 1 && f.totalFieldControls === 1;
+    const operational = f.hasOperationalSubmit || implicitEnterSubmit;
+    const effectiveMethod = f.submitMethods.size === 1 ? [...f.submitMethods][0] : f.method;
+    const brokenReason = !operational
+      ? (f.hasDisabledSubmit ? 'form submit button is disabled' : 'form has no operational submit button or submit handler')
+      : undefined;
+    controls.push({
+      index: controls.length, line: f.line, kind: 'form', label: normText(f.label), rawLabel: f.label,
+      landmark: f.landmark, context: '',
+      outcome: {
+        action: f.action ?? undefined, method: effectiveMethod, handler: f.handler ?? undefined,
+        fields: [...f.fields].sort(), stableId: f.stableId, explicitWire: true,
+      },
+      operational, brokenReason,
+    });
+  }
+  return { source: file, pageOrigin: indexes.baseOrigin, controls, visibleTextLen: visibleText.length, ...hydration };
+}
+
+/** Check whether a page snapshot is blank or an unhydrated SPA shell (returns reason when inconclusive). */
+export function checkHydration(snap: PageSnapshot, role: 'before' | 'after'): string | null {
+  if (snap.ariaBusy) return `${role} page is still loading (aria-busy="true")`;
+  if (snap.hasEmptyMountShell) return `${role} page has an unhydrated mount shell`;
+  if (snap.controls.length > 0) return null;
+  if (snap.hasLoadingPlaceholder) return `${role} page shows only a loading or skeleton placeholder with 0 interactive controls`;
+  if (snap.visibleTextLen === 0) return `${role} page has a blank DOM (0 visible characters, 0 interactive controls)`;
+  if (snap.visibleTextLen < 20) return `${role} page appears unhydrated (${snap.visibleTextLen} visible characters, 0 interactive controls)`;
+  return null;
+}

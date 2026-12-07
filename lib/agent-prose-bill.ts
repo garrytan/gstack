@@ -55,9 +55,21 @@ import {
   type TierSummary,
   type TreeScanData,
 } from "./agent-prose-bill-diff";
+import {
+  buildBackingIndex,
+  detectProseOnlyInvariants,
+} from "./agent-prose-invariants";
+import {
+  PROSE_BILL_USAGE,
+  renderInvariantIssueDrafts,
+  renderProseBillMarkdown,
+  renderProseBillText,
+} from "./agent-prose-bill-format";
 
 export type { BloatFinding, BloatFindingCode, BloatSeverity, ProseTier } from "./agent-prose-bill-checks";
 export type { ProseDiffFileRow, ProseDiffSummary, ProseDiffTierRow, ProseFileEntry, TierSummary };
+export type { InvariantCategory, EnforcementMechanism, TemplateAttribution } from "./agent-prose-invariants";
+export { renderInvariantIssueDrafts, renderProseBillMarkdown, renderProseBillText };
 
 export class ProseBillUsageError extends Error {
   constructor(message: string) {
@@ -79,9 +91,15 @@ export interface ProseBillOptions {
   budgetTokens?: number;
   budgetBytes?: number;
   diffRef?: string;
+  /** Run advisory W102 prose-only-invariant detection (default: true). */
+  checkInvariants?: boolean;
+  /** Fail with exit 1 when unbacked prose-only invariants exist (or scan truncated). */
+  gate?: boolean;
   /** Optional cap overrides for tests exercising truncated scans. */
   maxWalkEntries?: number;
   maxBaseReadBytes?: number;
+  maxBackingBytes?: number;
+  maxBackingFiles?: number;
 }
 
 export interface BudgetCheckResult {
@@ -90,6 +108,12 @@ export interface BudgetCheckResult {
   actualTokens: number;
   maxBytes?: number;
   actualBytes: number;
+  violations: string[];
+}
+
+export interface InvariantGateResult {
+  passed: boolean;
+  count: number;
   violations: string[];
 }
 
@@ -107,6 +131,7 @@ export interface ProseBillReport {
   findings: BloatFinding[];
   warnings: string[];
   budget?: BudgetCheckResult;
+  invariantGate?: InvariantGateResult;
   diff?: ProseDiffSummary;
   ok: boolean;
 }
@@ -114,26 +139,7 @@ export interface ProseBillReport {
 const DEFAULT_MAX_WALK_ENTRIES = 50_000;
 const HAS_PROC_SELF_FD = process.platform === "linux" && fs.existsSync("/proc/self/fd");
 
-const USAGE = `Usage: gstack-prose-bill [options] [repo-dir]
-
-Measure a repository's agent instruction prose footprint across load tiers
-(always-on, scoped, on-demand, optional reference-doc), detect static bloat,
-and enforce always-on token or byte budgets in CI.
-
-Options:
-  --repo <dir>         Target repository directory (default: current working directory)
-  --include-docs       Also bill docs/adr/**, docs/architecture/**, and root-linked specs as reference-doc
-  --json               Output machine-readable JSON
-  --markdown           Output Markdown summary tables
-  --budget <tokens>    Exit 1 if always-on estimated tokens exceed <tokens> (or scan is truncated)
-  --budget-bytes <n>   Exit 1 if always-on bytes exceed <n> (or scan is truncated)
-  --diff <base-ref>    Compare live working tree against a tracked git ref (offline, read-only)
-  -h, --help           Show this help text
-
-Exit codes:
-  0  Report generated (and within budget if --budget / --budget-bytes was set)
-  1  Always-on prose exceeded budget, scan truncated under budget, or --diff git ref failed
-  2  Usage error (invalid flag, non-integer budget, or missing/non-directory repo path)`;
+const USAGE = PROSE_BILL_USAGE;
 
 /** True when candidate path is inside (or equal to) rootReal. */
 export function isInsideRoot(rootReal: string, candidate: string): boolean {
@@ -267,7 +273,10 @@ function readSafeUtf8(
   budget: { bytesRead: number },
   onWarning: (msg: string) => void,
   onTruncated: (reason: string) => void,
+  limits: { maxFileBytes?: number; maxTotalBytes?: number } = {},
 ): { text: string; bytes: number } | null {
+  const maxFile = limits.maxFileBytes ?? MAX_FILE_BYTES;
+  const maxTotal = limits.maxTotalBytes ?? MAX_TOTAL_BYTES;
   if (!isInsideRoot(rootReal, realPath)) return null;
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
   let fd = -1;
@@ -283,14 +292,14 @@ function readSafeUtf8(
         return null;
       }
     }
-    if (st.size > MAX_FILE_BYTES) {
-      const msg = `Skipped ${relPosix}: file exceeds ${MAX_FILE_BYTES} byte cap.`;
+    if (st.size > maxFile) {
+      const msg = `Skipped ${relPosix}: file exceeds ${maxFile} byte cap.`;
       onWarning(msg);
       onTruncated(msg);
       return null;
     }
-    if (budget.bytesRead + st.size > MAX_TOTAL_BYTES) {
-      const msg = `Skipped ${relPosix}: scan reached ${MAX_TOTAL_BYTES} byte cap.`;
+    if (budget.bytesRead + st.size > maxTotal) {
+      const msg = `Skipped ${relPosix}: scan reached ${maxTotal} byte cap.`;
       onWarning(msg);
       onTruncated(msg);
       return null;
@@ -364,7 +373,18 @@ function collectRootLinkedDocsFromFs(
   }
 }
 
-function collectDocsFromFs(rootReal: string, includeDocs: boolean, maxWalkEntries: number): TreeScanData {
+interface BackingLimits {
+  maxBackingBytes?: number;
+  maxBackingFiles?: number;
+}
+
+function collectDocsFromFs(
+  rootReal: string,
+  includeDocs: boolean,
+  maxWalkEntries: number,
+  checkInvariants: boolean,
+  backingLimits: BackingLimits = {},
+): TreeScanData {
   const docs: ScannedDoc[] = [];
   const escapeFindings: BloatFinding[] = [];
   const warnings: string[] = [];
@@ -500,17 +520,75 @@ function collectDocsFromFs(rootReal: string, includeDocs: boolean, maxWalkEntrie
 
   walk(rootReal, "", 0, new Set([rootReal]));
   if (includeDocs) collectRootLinkedDocsFromFs(rootReal, docs, seenPaths, budget, onEscape, onWarning, onTruncated);
+  return finalizeFsScan(rootReal, docs, walkedFiles, escapeFindings, warnings, truncatedReasons, checkInvariants, backingLimits);
+}
+
+function finalizeFsScan(
+  rootReal: string,
+  docs: ScannedDoc[],
+  walkedFiles: string[],
+  escapeFindings: BloatFinding[],
+  warnings: string[],
+  truncatedReasons: string[],
+  checkInvariants: boolean,
+  backingLimits: BackingLimits,
+): TreeScanData {
   const deduped = markSymlinkDeduplication(docs);
   const hasSuffix = (suffix: string) => walkedFiles.some((f) => f.endsWith(`/${suffix}`));
+  const backingTruncatedReasons: string[] = [];
+  const auxBudget = { bytesRead: 0 };
+  const auxCache = new Map<string, string | null>();
   const readRootText = (relPosix: string): string | null => {
+    if (auxCache.has(relPosix)) return auxCache.get(relPosix)!;
     const abs = path.resolve(rootReal, ...relPosix.split("/"));
     const inspected = inspectPathWithinRoot(rootReal, abs, relPosix, () => {}, () => {});
-    if (inspected.kind !== "file") return null;
-    const read = readSafeUtf8(inspected.realPath, rootReal, relPosix, { bytesRead: 0 }, () => {}, () => {});
-    return read ? read.text : null;
+    if (inspected.kind !== "file") { auxCache.set(relPosix, null); return null; }
+    const read = readSafeUtf8(
+      inspected.realPath, rootReal, relPosix, auxBudget,
+      (w) => warnings.push(w), (r) => backingTruncatedReasons.push(r),
+    );
+    const val = read ? read.text : null;
+    auxCache.set(relPosix, val);
+    return val;
   };
-  const bloat = runStaticBloatChecks(deduped, (rel) => pathExistsInsideRoot(rootReal, rel), readRootText, hasSuffix);
-  return { docs: deduped, findings: sortFindings([...escapeFindings, ...bloat]), warnings, truncatedReasons };
+  const pathExists = (rel: string) => pathExistsInsideRoot(rootReal, rel);
+  const bloat = runStaticBloatChecks(deduped, pathExists, readRootText, hasSuffix);
+  let invariants: BloatFinding[] = [];
+  if (checkInvariants) {
+    const backingBudget = { bytesRead: 0 };
+    const readBackingText = (relPosix: string, maxFileBytes: number, remainingBytes: number): string | null => {
+      const abs = path.resolve(rootReal, ...relPosix.split("/"));
+      const inspected = inspectPathWithinRoot(rootReal, abs, relPosix, () => {}, (w) => {
+        warnings.push(w);
+        backingTruncatedReasons.push(w);
+      });
+      if (inspected.kind !== "file") return null;
+      const read = readSafeUtf8(
+        inspected.realPath,
+        rootReal,
+        relPosix,
+        backingBudget,
+        (w) => warnings.push(w),
+        (r) => backingTruncatedReasons.push(r),
+        { maxFileBytes, maxTotalBytes: backingBudget.bytesRead + remainingBytes },
+      );
+      return read ? read.text : null;
+    };
+    const backingIndex = buildBackingIndex(walkedFiles, readBackingText, {
+      ...(backingLimits.maxBackingBytes !== undefined ? { maxTotalBytes: backingLimits.maxBackingBytes } : {}),
+      ...(backingLimits.maxBackingFiles !== undefined ? { maxFiles: backingLimits.maxBackingFiles } : {}),
+      onWarning: (w) => warnings.push(w),
+      onTruncated: (r) => backingTruncatedReasons.push(r),
+    });
+    invariants = detectProseOnlyInvariants(deduped, { backingIndex, pathExists, readText: readRootText });
+  }
+  return {
+    docs: deduped,
+    findings: sortFindings([...escapeFindings, ...bloat, ...invariants]),
+    warnings,
+    truncatedReasons,
+    backingTruncatedReasons,
+  };
 }
 
 function evaluateBudget(
@@ -546,12 +624,37 @@ function evaluateBudget(
   };
 }
 
+function evaluateInvariantGate(
+  findings: BloatFinding[],
+  truncatedReasons: string[],
+  gate: boolean,
+): InvariantGateResult | undefined {
+  if (!gate) return undefined;
+  const count = findings.filter((f) => f.code === "PROSE_ONLY_INVARIANT").length;
+  const violations: string[] = [];
+  if (truncatedReasons.length > 0) {
+    violations.push(`scan incomplete (unbacked invariants may be missed): ${truncatedReasons.slice(0, 3).join("; ")}`);
+  }
+  if (count > 0) {
+    violations.push(`found ${count} unbacked prose-only invariant${count === 1 ? "" : "s"} (W102)`);
+  }
+  return { passed: violations.length === 0, count, violations };
+}
+
 /** Build the complete deterministic prose bill report for a target repository. */
 export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport {
   const rootReal = resolveTargetRoot(options.repo ?? process.cwd());
   const includeDocs = Boolean(options.includeDocs);
+  const checkInvariants = options.checkInvariants !== false;
+  const gate = Boolean(options.gate);
+  if (gate && !checkInvariants) {
+    throw new ProseBillUsageError("--gate and --no-invariants cannot be used together");
+  }
   const maxWalkEntries = options.maxWalkEntries ?? DEFAULT_MAX_WALK_ENTRIES;
-  const scan = collectDocsFromFs(rootReal, includeDocs, maxWalkEntries);
+  const scan = collectDocsFromFs(rootReal, includeDocs, maxWalkEntries, checkInvariants, {
+    maxBackingBytes: options.maxBackingBytes,
+    maxBackingFiles: options.maxBackingFiles,
+  });
   const summary = summarizeTree(scan.docs);
 
   let diff: ProseDiffSummary | undefined;
@@ -560,10 +663,13 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
       throw new ProseBillUsageError(`invalid --diff ref '${options.diffRef}'`);
     }
     try {
-      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs, options.maxBaseReadBytes);
+      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs, options.maxBaseReadBytes, checkInvariants);
       diff = computeProseDiff(options.diffRef, base.baseSha, base.data, summary, scan.findings.length);
       for (const w of base.data.warnings) scan.warnings.push(`[diff base] ${w}`);
       for (const t of base.data.truncatedReasons) scan.truncatedReasons.push(`[diff base] ${t}`);
+      for (const t of base.data.backingTruncatedReasons ?? []) {
+        (scan.backingTruncatedReasons ??= []).push(`[diff base] ${t}`);
+      }
       for (const ignored of findGitignoredFiles(rootReal, summary.files)) {
         scan.warnings.push(
           `Billed head file '${ignored}' is gitignored and absent from tracked git ref '${options.diffRef}'.`,
@@ -573,13 +679,16 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
       throw new ProseBillError(err instanceof Error ? err.message : String(err));
     }
   }
+  const backingTrunc = scan.backingTruncatedReasons ?? [];
+  const allTrunc = [...scan.truncatedReasons, ...backingTrunc];
   const budget = evaluateBudget(summary.tiers["always-on"], scan.truncatedReasons, options.budgetTokens, options.budgetBytes);
+  const invariantGate = evaluateInvariantGate(scan.findings, allTrunc, gate);
 
   return {
     schemaVersion: 1,
     repo: rootReal,
     includeDocs,
-    truncated: scan.truncatedReasons.length > 0,
+    truncated: allTrunc.length > 0,
     tokenDivisor: TOKEN_DIVISOR,
     tokenEstimateErrorPct: TOKEN_ESTIMATE_ERROR_PCT,
     reReadTurns: RE_READ_TURNS,
@@ -589,135 +698,10 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
     findings: scan.findings,
     warnings: scan.warnings,
     ...(budget ? { budget } : {}),
+    ...(invariantGate ? { invariantGate } : {}),
     ...(diff ? { diff } : {}),
-    ok: budget ? budget.passed : true,
+    ok: (budget ? budget.passed : true) && (invariantGate ? invariantGate.passed : true),
   };
-}
-
-function fmtSigned(n: number): string {
-  return n > 0 ? `+${n}` : String(n);
-}
-
-function fmtBytes(n: number): string {
-  return n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
-}
-
-/** Render a concise plain-text report suitable for terminals and CI logs. */
-export function renderProseBillText(report: ProseBillReport): string {
-  const lines: string[] = [
-    `Agent Prose Bill — ${report.repo}`,
-    `Estimate: bytes / ${report.tokenDivisor} (±${report.tokenEstimateErrorPct}% worst single file; bytes are exact)` +
-      (report.includeDocs ? " · --include-docs enabled" : ""),
-    "",
-    "Tier            Files   Lines      Bytes  Est.Tok   10-turn   25-turn",
-    "--------------  -----  ------  ---------  -------  --------  --------",
-  ];
-  for (const tier of ALL_TIERS) {
-    if (tier === "reference-doc" && !report.includeDocs && report.tiers[tier].files === 0) continue;
-    const t = report.tiers[tier];
-    lines.push(
-      `${tier.padEnd(14)}  ${String(t.files).padStart(5)}  ${String(t.lines).padStart(6)}  ${fmtBytes(t.bytes).padStart(9)}  ${String(t.tokens).padStart(7)}  ${String(t.reRead10).padStart(8)}  ${String(t.reRead25).padStart(8)}`,
-    );
-  }
-  const tot = report.totals;
-  lines.push(
-    "--------------  -----  ------  ---------  -------  --------  --------",
-    `${"total".padEnd(14)}  ${String(tot.files).padStart(5)}  ${String(tot.lines).padStart(6)}  ${fmtBytes(tot.bytes).padStart(9)}  ${String(tot.tokens).padStart(7)}  ${String(tot.reRead10).padStart(8)}  ${String(tot.reRead25).padStart(8)}`,
-  );
-
-  if (report.files.length > 0) {
-    lines.push("", "Files (sorted by tokens desc):");
-    const sorted = [...report.files].sort((a, b) => b.tokens - a.tokens || a.path.localeCompare(b.path));
-    for (const f of sorted.slice(0, 25)) {
-      const note = f.symlinkTarget
-        ? ` [symlink -> ${f.symlinkTarget}${f.deduplicated ? ", deduped" : ""}]`
-        : f.exemptFromSingleTaskAblation
-          ? " [on-demand]"
-          : "";
-      lines.push(`  [${f.tier.padEnd(13)}] ${f.path} — ${fmtBytes(f.bytes)}, ${f.lines}L, ~${f.tokens} tok${note}`);
-    }
-    if (sorted.length > 25) lines.push(`  … and ${sorted.length - 25} more files (use --json for full list)`);
-  }
-
-  if (report.findings.length > 0) {
-    lines.push("", `Static bloat findings (${report.findings.length}):`);
-    for (const f of report.findings) {
-      lines.push(`  [${f.code}] ${f.message}`, `    fix: ${f.suggestion}`);
-    }
-  } else {
-    lines.push("", "Static bloat findings: none");
-  }
-
-  if (report.warnings.length > 0) {
-    lines.push("", `Warnings (${report.warnings.length}):`);
-    for (const w of report.warnings) lines.push(`  - ${w}`);
-  }
-
-  if (report.diff) {
-    lines.push("", `Diff vs ${report.diff.baseRef} (${report.diff.baseSha.slice(0, 8)}):`);
-    for (const tier of ALL_TIERS) {
-      const d = report.diff.tiers[tier];
-      if (d.baseFiles === 0 && d.headFiles === 0) continue;
-      lines.push(
-        `  ${tier.padEnd(14)} ${fmtSigned(d.deltaBytes)} B (${fmtSigned(d.deltaTokens)} tok, ${fmtSigned(d.deltaFiles)} files)`,
-      );
-    }
-    for (const row of report.diff.files.slice(0, 15)) {
-      lines.push(`  ${row.status.padEnd(8)} [${row.tier}] ${row.path} (${fmtSigned(row.deltaBytes)} B, ${fmtSigned(row.deltaTokens)} tok)`);
-    }
-  }
-
-  if (report.budget) {
-    lines.push("");
-    if (report.budget.passed) {
-      lines.push(`Budget: PASS (always-on ${report.budget.actualTokens} tok / ${report.budget.actualBytes} B)`);
-    } else {
-      lines.push("Budget: FAIL", ...report.budget.violations.map((v) => `  - ${v}`));
-    }
-  }
-  return lines.join("\n") + "\n";
-}
-
-/** Render Markdown summary tables suitable for PR comments or docs. */
-export function renderProseBillMarkdown(report: ProseBillReport): string {
-  const lines: string[] = [
-    "## Agent Prose Bill",
-    "",
-    "| Tier | Files | Lines | Bytes | Est. tokens | 10-turn re-read | 25-turn re-read |",
-    "|---|---:|---:|---:|---:|---:|---:|",
-  ];
-  for (const tier of ALL_TIERS) {
-    if (tier === "reference-doc" && !report.includeDocs && report.tiers[tier].files === 0) continue;
-    const t = report.tiers[tier];
-    lines.push(`| \`${tier}\` | ${t.files} | ${t.lines} | ${fmtBytes(t.bytes)} | ~${t.tokens} | ~${t.reRead10} | ~${t.reRead25} |`);
-  }
-  const tot = report.totals;
-  lines.push(`| **Total** | **${tot.files}** | **${tot.lines}** | **${fmtBytes(tot.bytes)}** | **~${tot.tokens}** | **~${tot.reRead10}** | **~${tot.reRead25}** |`);
-
-  if (report.findings.length > 0) {
-    lines.push("", `### Static bloat findings (${report.findings.length})`, "");
-    for (const f of report.findings) {
-      lines.push(`- **\`${f.code}\`**: ${f.message} *Fix:* ${f.suggestion}`);
-    }
-  }
-  if (report.warnings.length > 0) {
-    lines.push("", `### Warnings (${report.warnings.length})`, "");
-    for (const w of report.warnings) lines.push(`- ${w}`);
-  }
-  if (report.diff) {
-    lines.push("", `### Diff vs \`${report.diff.baseRef}\` (\`${report.diff.baseSha.slice(0, 8)}\`)`, "");
-    lines.push("| Tier | Base | Head | Delta bytes | Delta tokens |");
-    lines.push("|---|---:|---:|---:|---:|");
-    for (const tier of ALL_TIERS) {
-      const d = report.diff.tiers[tier];
-      if (d.baseFiles === 0 && d.headFiles === 0) continue;
-      lines.push(`| \`${tier}\` | ~${d.baseTokens} tok | ~${d.headTokens} tok | ${fmtSigned(d.deltaBytes)} B | ${fmtSigned(d.deltaTokens)} tok |`);
-    }
-  }
-  if (report.budget) {
-    lines.push("", report.budget.passed ? "**Budget:** PASS" : `**Budget:** FAIL — ${report.budget.violations.join("; ")}`);
-  }
-  return lines.join("\n") + "\n";
 }
 
 function parsePositiveInt(flag: string, raw: string | undefined): number {
@@ -740,6 +724,9 @@ export function proseBillMain(argv: string[]): number {
   let budgetTokens: number | undefined;
   let budgetBytes: number | undefined;
   let diffRef: string | undefined;
+  let checkInvariants = true;
+  let gate = false;
+  let issueDrafts = false;
   let endOfFlags = false;
 
   try {
@@ -754,6 +741,9 @@ export function proseBillMain(argv: string[]): number {
         if (arg === "--include-docs") { includeDocs = true; continue; }
         if (arg === "--json") { json = true; continue; }
         if (arg === "--markdown") { markdown = true; continue; }
+        if (arg === "--gate") { gate = true; continue; }
+        if (arg === "--issue-drafts") { issueDrafts = true; continue; }
+        if (arg === "--no-invariants") { checkInvariants = false; continue; }
         if (arg === "--repo") {
           const val = argv[++i];
           if (!val) throw new ProseBillUsageError("--repo requires a directory path");
@@ -778,13 +768,19 @@ export function proseBillMain(argv: string[]): number {
     if (json && markdown) {
       throw new ProseBillUsageError("--json and --markdown cannot be used together");
     }
+    if (issueDrafts && !checkInvariants) {
+      throw new ProseBillUsageError("--issue-drafts and --no-invariants cannot be used together");
+    }
+    if (json && issueDrafts) {
+      throw new ProseBillUsageError("--json and --issue-drafts cannot be used together (JSON already includes structured PROSE_ONLY_INVARIANT findings)");
+    }
 
-    const report = buildProseBill({ repo, includeDocs, budgetTokens, budgetBytes, diffRef });
+    const report = buildProseBill({ repo, includeDocs, budgetTokens, budgetBytes, diffRef, checkInvariants, gate });
     const out = json
       ? JSON.stringify(report, null, 2) + "\n"
       : markdown
-        ? renderProseBillMarkdown(report)
-        : renderProseBillText(report);
+        ? renderProseBillMarkdown(report, { issueDrafts })
+        : renderProseBillText(report, { issueDrafts });
     process.stdout.write(out);
     return report.ok ? 0 : 1;
   } catch (err) {

@@ -3,8 +3,8 @@
  * gstack-checks — the build-and-verify loop's checks for /build-check, and /health's tool detection. Logic: lib/checks.ts.
  */
 import { spawnSync } from 'node:child_process';
-import { cancelActive } from '../lib/pregate/supervise';
-import { MAX_FAIL_LINES, TESTS, healthDimensions, isTrusted, ledgerPath, load, nothingToRun, quickLine, readLedger, recordTrust, runChecks, status, type Loaded } from '../lib/checks';
+import { boundFailureLines, cancelActive } from '../lib/pregate/supervise';
+import { MAX_FAIL_LINES, QUICK_RED_LINES, TESTS, healthDimensions, isTrusted, ledgerPath, load, nothingToRun, quickLine, readLedger, recordTrust, runChecks, status, type Loaded } from '../lib/checks';
 
 const USAGE = `Usage: gstack-checks <detect|trust|run|status|quick> [options]
 
@@ -46,8 +46,6 @@ function loadOrRefuse(root: string, args: string[], timeoutMs: number): Loaded |
   return l;
 }
 
-const QUICK_RED_LINES = 10;
-
 async function quick(root: string | null, args: string[], timeoutMs: number): Promise<number> {
   const deadline = Date.now() + timeoutMs;
   const skip = (why: string) => { process.stdout.write(`VERIFY skipped: ${why}\n`); return 0; };
@@ -61,9 +59,9 @@ async function quick(root: string | null, args: string[], timeoutMs: number): Pr
   if (nothingToRun(l)) return skip('the repo declares no checks or tests');
   if (!isTrusted(root, l.set)) return skip("the repo's check commands are not trusted yet; type /build-check once to review them");
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { cancelActive(); process.exit(signal === 'SIGINT' ? 130 : 143); });
-  const { outcomes } = await runChecks(l, { root, timeoutMs, deadline });
+  const { outcomes } = await runChecks(l, { root, timeoutMs, deadline, maxFailLines: QUICK_RED_LINES });
   const { line, red } = quickLine(outcomes);
-  for (const o of red) for (const text of o.lines.slice(-QUICK_RED_LINES)) process.stdout.write(`  | ${text}\n`);
+  for (const o of red) for (const text of (o.lines.length > QUICK_RED_LINES ? boundFailureLines(o.lines, QUICK_RED_LINES) : o.lines)) process.stdout.write(`  | ${text}\n`);
   process.stdout.write(line + '\n');
   return red.length ? 1 : 0;
 }
@@ -119,10 +117,10 @@ async function main(argv: string[]): Promise<number> {
   const unknown = (only ?? []).filter(n => n !== TESTS && !l.checks.some(c => c.name === n));
   if (unknown.length) { process.stderr.write(`gstack-checks: unknown check(s) ${unknown.join(', ')}; known: ${[...l.checks.map(c => c.name), TESTS].join(', ')}\n`); return 64; }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { cancelActive(); process.exit(signal === 'SIGINT' ? 130 : 143); });
-  const { outcomes, ledger } = await runChecks(l, { root, only, timeoutMs: timeoutS * 1000 });
+  const { outcomes, ledger } = await runChecks(l, { root, only, timeoutMs: timeoutS * 1000, maxFailLines: MAX_FAIL_LINES });
   for (const o of outcomes) {
     process.stdout.write(`CHECK ${o.name} ${o.verdict} ${(o.ms / 1000).toFixed(1)}s${o.verdict === 'PASS' ? '' : `  ${o.detail}`}\n`);
-    if (o.verdict !== 'PASS') { for (const line of o.lines.slice(-MAX_FAIL_LINES)) process.stdout.write(`  | ${line}\n`); if (o.log) process.stdout.write(`  log: ${o.log}\n`); }
+    if (o.verdict !== 'PASS') { for (const line of (o.lines.length > MAX_FAIL_LINES ? boundFailureLines(o.lines, MAX_FAIL_LINES) : o.lines)) process.stdout.write(`  | ${line}\n`); if (o.log) process.stdout.write(`  log: ${o.log}\n`); }
   }
   if (ledger.notCovered.length) process.stdout.write(`NOT_COVERED ${ledger.notCovered.join(' ')} (platform lanes /ship's pregate owns)\n`);
   if (outcomes.every(o => o.verdict === 'PASS')) return 0;
