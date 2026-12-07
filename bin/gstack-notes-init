@@ -56,9 +56,9 @@ _publish_new_file() {
   tmp="$(mktemp "$dir/.gstack-notes-init.XXXXXX")" || return 2
   if ! "$gen" > "$tmp" || ! chmod 600 "$tmp"; then rm -f "$tmp"; return 2; fi
   if ln "$tmp" "$target" 2>/dev/null; then rm -f "$tmp"; return 0; fi
-  if [ -e "$target" ] || [ -L "$target" ]; then rm -f "$tmp"; return 1; fi
-  if mv "$tmp" "$target" 2>/dev/null; then return 0; fi
-  rm -f "$tmp"; return 2
+  rm -f "$tmp"
+  if [ -e "$target" ] || [ -L "$target" ]; then return 1; fi
+  return 2
 }
 
 _write_owner_card() {
@@ -76,12 +76,10 @@ _write_notes_dir() {
   if [ -e "$notes_dir" ] || [ -L "$notes_dir" ]; then return 0; fi
   if [ -e "$parent" ] && [ ! -d "$parent" ]; then echo "gstack-notes-init: parent is not a directory: $parent" >&2; return 1; fi
   mkdir -p "$notes_dir"
-  chmod 700 "$notes_dir" 2>/dev/null || true
   _publish_new_file "$notes_dir" "$readme" _notes_readme_template || rc=$?
   if [ "$rc" -eq 0 ]; then
     if [ "$kind" = "user" ]; then _CREATED_USER_NOTES=1; else _CREATED_PROJECT_NOTES=1; fi
   elif [ "$rc" -ne 1 ]; then
-    rmdir "$notes_dir" 2>/dev/null || true
     echo "gstack-notes-init: failed to create $readme" >&2; return 1
   fi
 }

@@ -1386,7 +1386,8 @@ EOF
   if [ "$_rf_disabled" != " " ]; then
     echo "  disabled skills (not registered on any host):$_rf_disabled"
   fi
-  if [ "$_RF_FAILED" -eq 0 ]; then _setup_run_notes_init || _RF_FAILED=1; fi
+  if [ "$_RF_FAILED" -eq 0 ]; then _setup_run_notes_init || _RF_FAILED=1
+  elif [ "$INIT_NOTES_SET" -eq 1 ]; then echo "  project notes not initialized because a refresh failed; run ./setup --init-notes $INIT_NOTES_DIR" >&2; fi
   _setup_ready_line < "$_RF_SUMMARY"
   rm -f "$_RF_SUMMARY"
   exit "$_RF_FAILED"

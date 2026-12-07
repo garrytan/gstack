@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { canRevokeWrites } from './helpers/fs-caps';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, runSetup } from './helpers/install-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -190,17 +191,25 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-notes-init', () => {
     expect(fs.existsSync(stateRoot)).toBe(false);
   });
 
-  test('propagates write failure and leaves zero partial files or leftover temp files', () => {
+  test.skipIf(!canRevokeWrites())('propagates write failure and leaves zero partial files or leftover temp files', () => {
     const tmp = mkTemp('gstack-notes-ro-');
     const stateRoot = path.join(tmp, 'ro-state');
+    const roProj = path.join(tmp, 'ro-proj');
     fs.mkdirSync(stateRoot, { mode: 0o500 });
+    fs.mkdirSync(roProj, { mode: 0o500 });
     try {
       const r = runNotesInit([], { HOME: tmp, GSTACK_HOME: stateRoot });
       expect(r.status).not.toBe(0);
       expect(fs.existsSync(path.join(stateRoot, 'owner.md'))).toBe(false);
       expect(fs.readdirSync(stateRoot)).toEqual([]);
+
+      const writableState = path.join(tmp, 'ok-state');
+      const rProj = runNotesInit(['--project', roProj], { HOME: tmp, GSTACK_HOME: writableState });
+      expect(rProj.status).not.toBe(0);
+      expect(fs.existsSync(path.join(roProj, 'notes'))).toBe(false);
     } finally {
       fs.chmodSync(stateRoot, 0o700);
+      fs.chmodSync(roProj, 0o700);
     }
   });
 
