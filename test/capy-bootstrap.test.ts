@@ -256,6 +256,22 @@ describe('capy/bootstrap.sh', () => {
     expect(fs.readFileSync(agentsPath, 'utf8')).toBe(broken);
   });
 
+  test('replaces marked block idempotently when AGENTS.md uses CRLF line endings', () => {
+    const drive = mkTemp('gstack-drive-crlf-');
+    const agentsPath = path.join(drive, 'AGENTS.md');
+    const crlfDoc = `# Header\r\n\r\n${MARKER_START}\r\nold block\r\n${MARKER_END}\r\n\r\n# Footer\r\n`;
+    fs.writeFileSync(agentsPath, crlfDoc, 'utf8');
+
+    const r = runBootstrap(['--drive', drive, '--skip-check']);
+    expect(r.status).toBe(0);
+    const updated = fs.readFileSync(agentsPath, 'utf8');
+    expect(updated.split(MARKER_START).length - 1).toBe(1);
+    expect(updated.split(MARKER_END).length - 1).toBe(1);
+    expect(updated).toContain('# Header');
+    expect(updated).toContain('# Footer');
+    expect(updated).not.toContain('old block');
+  });
+
   test('install fallback runs when --check reports not-installed, re-verifies gstack: ok, and skips install on --check-only', () => {
     const drive = mkTemp('gstack-drive-flow-');
     const stateDir = mkTemp('gstack-stub-state-');

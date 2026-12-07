@@ -14,7 +14,8 @@
 #   --drive <path>        Explicit Capy Drive directory (overrides GSTACK_CAPY_DRIVE_DIR)
 #   --merge-on-green      Opt in to autonomous merge-on-green in starter AGENTS.md
 #                         (default: safe ask-before-merge)
-#   --check-only          Skip machine install fallback; run install.sh --check only
+#   --check-only          Skip machine install fallback; run install.sh --check
+#                         (defaults to --for none unless --for is given)
 #   --skip-check          Skip running install.sh altogether (Drive setup only)
 #   --for <skill>         Forward --for <skill> to install.sh (e.g. ship, autoplan, none)
 #   -h, --help            Show this help message and exit
@@ -22,6 +23,7 @@
 # Environment:
 #   GSTACK_CAPY_DRIVE_DIR Explicit Drive directory override (overridden by --drive)
 set -euo pipefail
+BASH_COMPAT=50
 
 MARKER_START="<!-- gstack-capy-bootstrap:start -->"
 MARKER_END="<!-- gstack-capy-bootstrap:end -->"
@@ -37,7 +39,8 @@ Options:
   --drive <path>        Explicit Capy Drive directory (overrides GSTACK_CAPY_DRIVE_DIR)
   --merge-on-green      Opt in to autonomous merge-on-green in starter AGENTS.md
                         (default: safe ask-before-merge)
-  --check-only          Skip machine install step; run install.sh --check only
+  --check-only          Skip machine install step; run install.sh --check
+                        (defaults to --for none unless --for is given)
   --skip-check          Skip running install.sh altogether (Drive setup only)
   --for <skill>         Forward --for <skill> to install.sh (e.g. ship, autoplan, none)
   -h, --help            Show this help message and exit
@@ -286,8 +289,9 @@ else
   marker_scan="$(
     MARKER_START="$MARKER_START" MARKER_END="$MARKER_END" awk '
       BEGIN { sc = 0; ec = 0; sl = 0; el = 0 }
-      $0 == ENVIRON["MARKER_START"] { sc++; if (sl == 0) sl = NR }
-      $0 == ENVIRON["MARKER_END"] { ec++; el = NR }
+      { line = $0; sub(/\r$/, "", line) }
+      line == ENVIRON["MARKER_START"] { sc++; if (sl == 0) sl = NR }
+      line == ENVIRON["MARKER_END"] { ec++; el = NR }
       END { printf "%d %d %d %d\n", sc, ec, sl, el }
     ' "$agents_file"
   )"
@@ -380,6 +384,6 @@ printf 'Next steps for your Capy agent:\n'
 if [ "$merge_on_green" -eq 1 ]; then
   printf '1. Confirm autonomous merge-on-green is active (opted in via --merge-on-green; re-run without --merge-on-green anytime to restore safe ask-before-merge).\n'
 else
-  printf '1. Ask the user ONE short question: do they want to opt into autonomous merge-on-green once required checks pass? (Default is safe ask-before-merge; if yes, re-run with --merge-on-green.)\n'
+  printf '1. Ask the user ONE short question: do they want to opt into autonomous merge-on-green once required checks pass? (Default is safe ask-before-merge; if yes, re-run: bash %s/bootstrap.sh --merge-on-green)\n' "$script_dir"
 fi
 printf '2. Offer to create a Captain for their primary repository with a starter CREW.md (templates live in captain/templates/ with /captain; see crew/docs/recommended-harness.md).\n'
