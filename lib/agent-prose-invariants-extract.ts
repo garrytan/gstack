@@ -224,7 +224,9 @@ export function splitClauses(sentence: string, clauseTriggerRe: RegExp): string[
       }
     }
   }
-  for (const part of masked.split(/\s*(?:;|\s+[—–]\s+|\s+--\s+)\s*/)) {
+  const splitRe =
+    /\s*(?:;|\s+[—–]\s+|\s+--\s+|,?\s+(?:but|yet)\s+(?=(?:never|do\s+not|don['’]t|must\s+not|must\s+never|shall\s+not|always|must(?:\s+always)?|shall)\b)|,\s+and\s+(?=(?:never|do\s+not|don['’]t|must\s+not|must\s+never|shall\s+not|always|must(?:\s+always)?|shall)\b))\s*/i;
+  for (const part of masked.split(splitRe)) {
     const t = part.trim();
     if (t.length >= 10) clauses.push(restoreMasks(t, codes, quotes));
   }
@@ -288,6 +290,22 @@ function findUniquePlaceholderByAnchors(
   return undefined;
 }
 
+/** Return repo-relative candidate .tmpl paths referenced by a scanned Markdown doc. */
+export function candidateTemplatePaths(docPath: string, docText: string): string[] {
+  const dir = path.posix.dirname(docPath);
+  const candidates: string[] = [];
+  const headerMatch = /<!--\s*AUTO-GENERATED\s+from\s+([^\s—>]+)/i.exec(docText.slice(0, 4000));
+  if (headerMatch?.[1]) {
+    const target = headerMatch[1].trim();
+    candidates.push(path.posix.normalize(dir === "." ? target : path.posix.join(dir, target)));
+  }
+  if (docPath.endsWith(".md")) {
+    const sibling = `${docPath}.tmpl`;
+    if (!candidates.includes(sibling)) candidates.push(sibling);
+  }
+  return candidates.filter((c) => c.endsWith(".tmpl") && !c.startsWith("../"));
+}
+
 /** Map a generated SKILL.md hit back to its .tmpl source file and 1-based source line. */
 export function resolveTemplateSource(
   docPath: string,
@@ -298,20 +316,7 @@ export function resolveTemplateSource(
   readText: (relPosix: string) => string | null,
   docLine?: number,
 ): TemplateAttribution | undefined {
-  const dir = path.posix.dirname(docPath);
-  const candidates: string[] = [];
-
-  const headerMatch = /<!--\s*AUTO-GENERATED\s+from\s+([^\s—>]+)/i.exec(docText.slice(0, 4000));
-  if (headerMatch?.[1]) {
-    const target = headerMatch[1].trim();
-    candidates.push(path.posix.normalize(dir === "." ? target : path.posix.join(dir, target)));
-  }
-  if (docPath.endsWith(".md")) {
-    const sibling = `${docPath}.tmpl`;
-    if (!candidates.includes(sibling)) candidates.push(sibling);
-  }
-
-  const tmplPath = candidates.find((c) => c.endsWith(".tmpl") && !c.startsWith("../") && pathExists(c));
+  const tmplPath = candidateTemplatePaths(docPath, docText).find((c) => pathExists(c));
   if (!tmplPath) return undefined;
 
   const tmplText = readText(tmplPath);

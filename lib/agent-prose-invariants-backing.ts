@@ -7,6 +7,15 @@
  * Zero third-party npm dependencies, zero network calls, strictly read-only.
  */
 import * as path from "node:path";
+import {
+  isCaseInsensitiveFs,
+  isPathGitignored,
+  parseGitignoreFile,
+  type GitignoreFile,
+  type GitignoreRule,
+} from "./agent-prose-bill-git";
+
+export { isCaseInsensitiveFs, type GitignoreFile, type GitignoreRule };
 
 export type BackingSourceKind = "hook" | "test" | "ci" | "linter-config" | "gitignore";
 
@@ -30,24 +39,13 @@ export interface BackingEntry {
   isGuardOrLintTest: boolean;
 }
 
-export interface GitignoreRule {
-  pattern: string;
-  negated: boolean;
-  dirOnly: boolean;
-  anchored: boolean;
-}
-
-export interface GitignoreFile {
-  dir: string;
-  rules: GitignoreRule[];
-}
-
 export interface BackingIndex {
   entries: BackingEntry[];
   workflowJobs: Set<string>;
   workflowCommandsLower: string;
   tsconfigStrict: boolean;
   gitignoreFiles: GitignoreFile[];
+  gitignoreIgnoreCase: boolean;
 }
 
 export interface BackingLookupOptions {
@@ -70,6 +68,41 @@ const ENFORCEMENT_PATH_RE =
 export function isCitableEnforcementPath(relPosix: string): boolean {
   return ENFORCEMENT_PATH_RE.test(relPosix.replace(/\\/g, "/"));
 }
+
+/** Extract candidate inline-cited enforcement paths from enforcement-bearing paragraphs. */
+export function extractCitedEnforcementPaths(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const block of text.split(/\r?\n\s*\r?\n/)) {
+    if (!ENFORCEMENT_CITE_VERB_RE.test(block)) continue;
+    const backticks = [...block.matchAll(/`([^`\r\n]{3,160})`/g)].map((m) => m[1]!.trim());
+    const links = [...block.matchAll(/\]\(([^)\s#]+)/g)].map((m) => m[1]!.trim());
+    for (const raw of [...backticks, ...links]) {
+      const cleaned = raw.replace(/^\.\//, "").split("#", 1)[0]!;
+      if (!cleaned || seen.has(cleaned) || !ENFORCEMENT_PATH_RE.test(cleaned)) continue;
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+/** Deduplicate, filter, and priority-sort candidate repository backing-evidence paths. */
+export function selectBackingPaths(walkedFiles: Iterable<string>): string[] {
+  const seen = new Set<string>();
+  const candidates: Array<{ path: string; priority: number }> = [];
+  for (const rel of walkedFiles) {
+    if (seen.has(rel)) continue;
+    const cls = classifyBackingPath(rel);
+    if (!cls) continue;
+    seen.add(rel);
+    candidates.push({ path: rel, priority: cls.priority });
+  }
+  candidates.sort((a, b) => a.priority - b.priority || a.path.localeCompare(b.path));
+  return candidates.map((c) => c.path);
+}
+
+
 
 const BACKING_TEST_NAME_RE =
   /(?:ratchet|tripwire|guard|lint|isolation|budget|sync|freshness|parity|alignment|wiring|contract|policy|security|conformance|anchor|invocation|schema|forbidden|ban|no-legacy|version|changelog|fragment|gen-skill|route|server|redact|egress|careful|freeze|harness|recovery|pipeline|argv|readonly|seeding|sink|fixture)/i;
@@ -115,6 +148,135 @@ export function hasTokenBounded(haystack: string, token: string): boolean {
   } catch {
     return haystack.includes(low);
   }
+}
+
+interface ParsedWorkflowCommand {
+  exec: string;
+  execBase: string;
+  rest: string;
+}
+
+function splitShellSegments(script: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let inSingle = false;
+  let inDouble = false;
+  const push = (end: number) => {
+    const seg = script.slice(start, end).trim();
+    if (seg) out.push(seg);
+  };
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i]!;
+    if (ch === "\\" && !inSingle) { i++; continue; }
+    if (ch === "'" && !inDouble) { inSingle = !inSingle; continue; }
+    if (ch === '"' && !inSingle) { inDouble = !inDouble; continue; }
+    if (!inSingle && ch === "$" && script[i + 1] === "(") {
+      let depth = 1;
+      let j = i + 2;
+      let s = false;
+      let d = false;
+      for (; j < script.length && depth > 0; j++) {
+        const c = script[j]!;
+        if (c === "\\" && !s) { j++; continue; }
+        if (c === "'" && !d) s = !s;
+        else if (c === '"' && !s) d = !d;
+        else if (!s && !d) {
+          if (c === "(") depth++;
+          else if (c === ")") depth--;
+        }
+      }
+      if (depth === 0) {
+        out.push(...splitShellSegments(script.slice(i + 2, j - 1)));
+        i = j - 1;
+      }
+      continue;
+    }
+    if (!inSingle && !inDouble && (ch === "\n" || ch === ";" || ch === "&" || ch === "|" || ch === "(" || ch === ")" || ch === "`")) {
+      push(i);
+      start = i + 1;
+    }
+  }
+  push(script.length);
+  return out;
+}
+
+function extractExecutedCommands(script: string, depth: number = 0): ParsedWorkflowCommand[] {
+  if (depth > 3) return [];
+  const cmds: ParsedWorkflowCommand[] = [];
+  for (const rawSeg of splitShellSegments(script)) {
+    let s = rawSeg.trim();
+    for (let guard = 0; guard < 16 && s; guard++) {
+      const kw = /^(?:!|if|then|else|elif|do|time)\s+/.exec(s);
+      if (kw) { s = s.slice(kw[0].length).trimStart(); continue; }
+      const envAssign = /^[a-z_][a-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/.exec(s);
+      if (envAssign) { s = s.slice(envAssign[0].length).trimStart(); continue; }
+      const envWrap = /^(?:\/\S*\/)?env\s+(?:-(?:u|c|s)\s+\S+\s+|-[a-z0-9-]+\s+|--\s+)*/.exec(s);
+      if (envWrap) { s = s.slice(envWrap[0].length).trimStart(); continue; }
+      const sudoWrap = /^(?:\/\S*\/)?sudo\s+(?:-(?:u|g)\s+\S+\s+|-[a-z-]+\s+|--\s+)*/.exec(s);
+      if (sudoWrap) { s = s.slice(sudoWrap[0].length).trimStart(); continue; }
+      const execWrap = /^(?:\/\S*\/)?exec\s+(?:-a\s+\S+\s+|-[cl]\s+|--\s+)*/.exec(s);
+      if (execWrap) { s = s.slice(execWrap[0].length).trimStart(); continue; }
+      const simpleWrap = /^(?:\/\S*\/)?(?:command|nohup|xvfb-run)\s+(?:-[a-z-]+\s+|--\s+)*/.exec(s);
+      if (simpleWrap) { s = s.slice(simpleWrap[0].length).trimStart(); continue; }
+      const timeoutWrap = /^(?:\/\S*\/)?timeout\s+(?:-(?:s|k)\s+\S+\s+|-[a-z-]+(?:=\S+)?\s+)*\S+\s+/.exec(s);
+      if (timeoutWrap) { s = s.slice(timeoutWrap[0].length).trimStart(); continue; }
+      const niceWrap = /^(?:\/\S*\/)?nice\s+(?:-n\s+\S+\s+|-\d+\s+)?/.exec(s);
+      if (niceWrap) { s = s.slice(niceWrap[0].length).trimStart(); continue; }
+      break;
+    }
+    if (!s) continue;
+    const tokM = /^(?:"([^"]+)"|'([^']+)'|(\S+))(.*)$/.exec(s);
+    if (!tokM) continue;
+    const exec = (tokM[1] ?? tokM[2] ?? tokM[3] ?? "").trim();
+    const rest = (tokM[4] ?? "").trimStart();
+    if (!exec) continue;
+    const execBase = exec.includes("/") ? path.posix.basename(exec) : exec;
+    cmds.push({ exec, execBase, rest });
+    if (execBase === "sh" || execBase === "bash" || execBase === "zsh") {
+      const cMatch = /^(?:-[a-z]*o\s+\S+\s+|-[a-z]+\s+)*-c\s+(?:"((?:\\.|[^"])*)"|'([^']*)')/.exec(rest);
+      const inner = cMatch?.[1]?.replace(/\\(["\\])/g, "$1") ?? cMatch?.[2];
+      if (inner) cmds.push(...extractExecutedCommands(inner, depth + 1));
+    }
+  }
+  return cmds;
+}
+
+/** Match an executed command and its argument tokens on CI workflow run lines. */
+export function hasWorkflowCommand(workflowCommandsLower: string, command: string): boolean {
+  const parts = command.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return false;
+  const [cmdExec, ...cmdArgs] = parts;
+  const normCmdExec = cmdExec!.replace(/^\.\//, "");
+  const cmdHasSlash = cmdExec!.includes("/");
+  let argRe: RegExp | null = null;
+  if (cmdArgs.length > 0) {
+    const last = cmdArgs[cmdArgs.length - 1]!;
+    const right = last.startsWith("-") ? '(?:$|[ \t\r=;|&)`\'"<>])' : '(?:$|[ \t\r;|&)`\'"<>])';
+    try {
+      argRe = new RegExp(`^${cmdArgs.map(escapeRegex).join("[ \t]+")}${right}`);
+    } catch {
+      return false;
+    }
+  }
+  for (const seg of extractExecutedCommands(workflowCommandsLower)) {
+    const execMatch = cmdHasSlash ? seg.exec.replace(/^\.\//, "") === normCmdExec : seg.execBase === cmdExec;
+    if (!execMatch) continue;
+    if (!argRe || argRe.test(seg.rest)) return true;
+  }
+  return false;
+}
+
+function hasWorkflowExecWithArgs(workflowCommandsLower: string, requiredArgs: string[]): boolean {
+  const res = requiredArgs.map((tok) => {
+    const low = tok.toLowerCase();
+    const right = low.startsWith("-") ? '(?:$|[ \t\r=;|&)`\'"<>])' : '(?:$|[ \t\r;|&)`\'"<>])';
+    return new RegExp(`(?:^|[ \t])${escapeRegex(low)}${right}`);
+  });
+  for (const seg of extractExecutedCommands(workflowCommandsLower)) {
+    if (seg.execBase === "echo" || seg.execBase === "printf") continue;
+    if (res.every((re) => re.test(seg.rest))) return true;
+  }
+  return false;
 }
 
 function ensureCodeLines(entry: BackingEntry): { codeOnlyLower: string; codeLinesLower: string[] } {
@@ -175,6 +337,7 @@ export interface BuildBackingIndexOptions {
   maxFiles?: number;
   maxTotalBytes?: number;
   maxFileBytes?: number;
+  ignoreCase?: boolean;
   onWarning?: (msg: string) => void;
   onTruncated?: (reason: string) => void;
 }
@@ -218,71 +381,16 @@ function extractWorkflowRunCommands(yamlText: string): string {
       inRunBlock = true;
       blockIndent = raw.indexOf("run");
     } else if (val) {
-      out.push(val.toLowerCase());
+      const unwrapped =
+        val.length >= 2 && val[0] === "'" && val[val.length - 1] === "'"
+          ? val.slice(1, -1).replace(/''/g, "'")
+          : val.length >= 2 && val[0] === '"' && val[val.length - 1] === '"'
+            ? val.slice(1, -1).replace(/\\(["\\])/g, "$1")
+            : val;
+      out.push(unwrapped.toLowerCase());
     }
   }
   return out.join("\n");
-}
-
-function parseGitignoreFile(relPosix: string, text: string): GitignoreFile {
-  const dir = path.posix.dirname(relPosix);
-  const normDir = dir === "." ? "" : dir;
-  const rules: GitignoreRule[] = [];
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const negated = line.startsWith("!");
-    let pat = negated ? line.slice(1) : line;
-    if (!pat) continue;
-    const dirOnly = pat.endsWith("/");
-    if (dirOnly) pat = pat.replace(/\/+$/, "");
-    const anchored = pat.startsWith("/") || pat.includes("/");
-    pat = pat.replace(/^\/+/, "");
-    if (!pat) continue;
-    rules.push({ pattern: pat, negated, dirOnly, anchored });
-  }
-  return { dir: normDir, rules };
-}
-
-function globToRegex(pat: string): RegExp {
-  const escaped = escapeRegex(pat).replace(/\\\*/g, "[^/]*").replace(/\\\?/g, "[^/]");
-  return new RegExp(`^${escaped}$`, "i");
-}
-
-function matchesGitignoreRule(relToDir: string, isDirToken: boolean, rule: GitignoreRule): boolean {
-  const re = globToRegex(rule.pattern);
-  const parts = relToDir.split("/");
-  if (rule.dirOnly) {
-    // Matches the directory itself or any ancestor directory of a file path
-    const limit = isDirToken ? parts.length : parts.length - 1;
-    for (let i = 0; i < limit; i++) {
-      const prefix = parts.slice(0, i + 1).join("/");
-      if (rule.anchored ? re.test(prefix) : re.test(parts[i]!)) return true;
-    }
-    return false;
-  }
-  if (rule.anchored) return re.test(relToDir);
-  return parts.some((seg) => re.test(seg));
-}
-
-function isPathGitignored(rawToken: string, gitignoreFiles: GitignoreFile[]): boolean {
-  const norm = rawToken.replace(/\\/g, "/").replace(/^\.\//, "");
-  const isDirToken = norm.endsWith("/");
-  const clean = norm.replace(/\/+$/, "");
-  if (!clean) return false;
-
-  let ignored = false;
-  for (const gf of gitignoreFiles) {
-    if (gf.dir !== "" && clean !== gf.dir && !clean.startsWith(`${gf.dir}/`)) continue;
-    const relToDir = gf.dir === "" ? clean : clean.slice(gf.dir.length + 1);
-    if (!relToDir) continue;
-    for (const rule of gf.rules) {
-      if (matchesGitignoreRule(relToDir, isDirToken, rule)) {
-        ignored = !rule.negated;
-      }
-    }
-  }
-  return ignored;
 }
 
 /** Build a bounded, strictly read-only index of repository hooks, enforcement tests, CI, and configs. */
@@ -375,6 +483,7 @@ export function buildBackingIndex(
     workflowCommandsLower: workflowCmdChunks.join("\n"),
     tsconfigStrict,
     gitignoreFiles,
+    gitignoreIgnoreCase: Boolean(opts.ignoreCase),
   };
 }
 
@@ -553,7 +662,7 @@ function matchesCiOrConfigBacking(candidate: BackingCandidate, index: BackingInd
       candidate.category === "command-ban" &&
       candidate.polarity === "require" &&
       low.length >= 6 &&
-      index.workflowCommandsLower.includes(low)
+      hasWorkflowCommand(index.workflowCommandsLower, low)
     ) {
       return ".github/workflows";
     }
@@ -564,8 +673,7 @@ function matchesCiOrConfigBacking(candidate: BackingCandidate, index: BackingInd
     candidate.tokens.some((t) => /skill\.md$/i.test(t)) &&
     /\b(?:edit|hand-?edit|modify)\b/i.test(candidate.clause) &&
     !/\bcopy\b/i.test(candidate.clause) &&
-    index.workflowCommandsLower.includes("gen:skill-docs") &&
-    index.workflowCommandsLower.includes("--dry-run")
+    hasWorkflowExecWithArgs(index.workflowCommandsLower, ["gen:skill-docs", "--dry-run"])
   ) {
     return ".github/workflows (gen:skill-docs --dry-run)";
   }
@@ -590,14 +698,13 @@ function matchesCiOrConfigBacking(candidate: BackingCandidate, index: BackingInd
 
   if (
     candidate.category === "file-path" &&
+    candidate.polarity === "ban" &&
+    candidate.tokens.length > 0 &&
     /\b(?:commit|track|stage)\b/i.test(candidate.clause) &&
-    !/git\s+add\s+-f|force-?add/i.test(candidate.clause)
+    !/git\s+add\s+-f|force-?add/i.test(candidate.clause) &&
+    candidate.tokens.every((tok) => isPathGitignored(tok, index.gitignoreFiles, index.gitignoreIgnoreCase))
   ) {
-    for (const tok of candidate.tokens) {
-      if (isPathGitignored(tok, index.gitignoreFiles)) {
-        return ".gitignore";
-      }
-    }
+    return ".gitignore";
   }
 
   return null;

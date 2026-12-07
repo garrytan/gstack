@@ -17,6 +17,7 @@
  */
 import type { BloatFinding, ScannedDoc } from "./agent-prose-bill-checks";
 import {
+  candidateTemplatePaths,
   extractProseUnits,
   maskCodeAndQuotes,
   resolveTemplateSource,
@@ -28,6 +29,7 @@ import {
 import {
   buildBackingIndex,
   escapeRegex,
+  extractCitedEnforcementPaths,
   findBackingEvidence,
   type BackingEntry,
   type BackingIndex,
@@ -215,12 +217,12 @@ function extractUnbacktickedTargets(scope: string): {
   return { commands, paths, flags, formats };
 }
 
-function dedupeTokens(list: string[]): string[] {
+function dedupeTokens(list: string[], caseSensitive: boolean = false): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of list) {
     const trimmed = item.trim();
-    const key = trimmed.toLowerCase();
+    const key = caseSensitive ? trimmed : trimmed.toLowerCase();
     if (!trimmed || seen.has(key)) continue;
     seen.add(key);
     out.push(trimmed);
@@ -451,7 +453,7 @@ function classifyCandidate(
       category: "file-path",
       polarity: isBan ? "ban" : "require",
       clause: displayClause,
-      tokens: dedupeTokens(nonDocRefPaths),
+      tokens: dedupeTokens(nonDocRefPaths, true),
       ...compOpt,
       mechanism: /\b(?:commit|stage|add)\b/i.test(activeScope) ? "pre-tool-hook" : "unit-test-ratchet",
       line,
@@ -538,13 +540,14 @@ export function analyzeProseUnitAll(unit: ProseUnit): CandidateInvariant[] {
   for (const clause of splitClauses(effectiveText, CLAUSE_TRIGGER_RE)) {
     const hit = evaluateClause(clause, effectiveText, unit.line, unit.endLine);
     if (!hit) continue;
-    const key = `${hit.category}:${hit.tokens.join(",").toLowerCase()}`;
+    const tokKey = hit.category === "file-path" ? hit.tokens.join(",") : hit.tokens.join(",").toLowerCase();
+    const key = `${hit.category}:${hit.polarity}:${tokKey}`;
     if (seen.has(key)) continue;
     seen.add(key);
     if (hit.polarity === "ban") bans.push(hit);
     else mandates.push(hit);
   }
-  return bans.length > 0 ? bans : mandates;
+  return [...bans, ...mandates];
 }
 
 /** Analyze a single extracted prose unit and return its primary mechanical invariant candidate (if any). */
@@ -571,6 +574,37 @@ function buildSuggestion(
   return `File an issue to enforce this ${candidate.category} rule with ${mechLabel[candidate.mechanism]}, then shorten ${editTarget} to a pointer.`;
 }
 
+/** Collect deduplicated .tmpl and inline-cited enforcement paths referenced by evaluated invariant candidates. */
+export function collectReferencedAuxPaths(docs: ScannedDoc[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (p: string) => {
+    if (!p || seen.has(p)) return;
+    seen.add(p);
+    out.push(p);
+  };
+  for (const doc of docs) {
+    if (doc.deduplicated || doc.tier === "reference-doc") continue;
+    const units = extractProseUnits(doc.text);
+    let docHasCandidate = false;
+    for (let uIdx = 0; uIdx < units.length; uIdx++) {
+      const unit = units[uIdx]!;
+      if (analyzeProseUnitAll(unit).length === 0) continue;
+      docHasCandidate = true;
+      const nextUnit = units[uIdx + 1];
+      const nextSamePara = nextUnit && nextUnit.paragraph === unit.paragraph ? nextUnit.text : undefined;
+      for (const cited of extractCitedEnforcementPaths(unit.text)) add(cited);
+      if (nextSamePara) {
+        for (const cited of extractCitedEnforcementPaths(nextSamePara)) add(cited);
+      }
+    }
+    if (docHasCandidate) {
+      for (const tmpl of candidateTemplatePaths(doc.path, doc.text)) add(tmpl);
+    }
+  }
+  return out;
+}
+
 /** Run the advisory W102 prose-only-invariant pass across scanned instruction docs. */
 export function detectProseOnlyInvariants(
   docs: ScannedDoc[],
@@ -594,7 +628,8 @@ export function detectProseOnlyInvariants(
           candidate.companionTokens = dedupeTokens([...(candidate.companionTokens ?? []), ...docSafeWrappers]);
         }
 
-        const dedupKey = `${candidate.category}:${candidate.tokens.join(",").toLowerCase()}:${candidate.line}`;
+        const tokKey = candidate.category === "file-path" ? candidate.tokens.join(",") : candidate.tokens.join(",").toLowerCase();
+        const dedupKey = `${candidate.category}:${candidate.polarity}:${tokKey}:${candidate.line}`;
         if (seenInDoc.has(dedupKey)) continue;
         if (findBackingEvidence(candidate, unit.text, nextSamePara, opts)) continue;
         seenInDoc.add(dedupKey);

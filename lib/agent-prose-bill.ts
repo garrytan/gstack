@@ -55,10 +55,8 @@ import {
   type TierSummary,
   type TreeScanData,
 } from "./agent-prose-bill-diff";
-import {
-  buildBackingIndex,
-  detectProseOnlyInvariants,
-} from "./agent-prose-invariants";
+import { resolveGitignoreIgnoreCase } from "./agent-prose-bill-git";
+import { buildBackingIndex, detectProseOnlyInvariants } from "./agent-prose-invariants";
 import {
   PROSE_BILL_USAGE,
   renderInvariantIssueDrafts,
@@ -563,6 +561,7 @@ function finalizeFsScan(
         backingTruncatedReasons.push(w);
       });
       if (inspected.kind !== "file") return null;
+      if (path.posix.basename(relPosix).toLowerCase() === ".gitignore" && inspected.symlinkTarget !== undefined) return null;
       const read = readSafeUtf8(
         inspected.realPath,
         rootReal,
@@ -577,6 +576,7 @@ function finalizeFsScan(
     const backingIndex = buildBackingIndex(walkedFiles, readBackingText, {
       ...(backingLimits.maxBackingBytes !== undefined ? { maxTotalBytes: backingLimits.maxBackingBytes } : {}),
       ...(backingLimits.maxBackingFiles !== undefined ? { maxFiles: backingLimits.maxBackingFiles } : {}),
+      ignoreCase: resolveGitignoreIgnoreCase(rootReal),
       onWarning: (w) => warnings.push(w),
       onTruncated: (r) => backingTruncatedReasons.push(r),
     });
@@ -663,7 +663,7 @@ export function buildProseBill(options: ProseBillOptions = {}): ProseBillReport 
       throw new ProseBillUsageError(`invalid --diff ref '${options.diffRef}'`);
     }
     try {
-      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs, options.maxBaseReadBytes, checkInvariants);
+      const base = collectDocsFromGitRef(rootReal, options.diffRef, includeDocs, options.maxBaseReadBytes, checkInvariants, { maxBackingBytes: options.maxBackingBytes, maxBackingFiles: options.maxBackingFiles });
       diff = computeProseDiff(options.diffRef, base.baseSha, base.data, summary, scan.findings.length);
       for (const w of base.data.warnings) scan.warnings.push(`[diff base] ${w}`);
       for (const t of base.data.truncatedReasons) scan.truncatedReasons.push(`[diff base] ${t}`);
