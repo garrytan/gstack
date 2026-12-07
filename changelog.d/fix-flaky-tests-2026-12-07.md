@@ -1,1 +1,1 @@
-- Speed up diff risk scanning, wait for forced Chromium shutdown to complete before returning, register signal handlers before spawning test runners in `gstack-flaky`, and fix five timing races in the test suite.
+- Wait for forced Chromium shutdown to complete before returning, register signal handlers before spawning test runners in `gstack-flaky`, and fix six timing and load-sensitivity races in the test suite.
