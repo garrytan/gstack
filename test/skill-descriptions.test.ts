@@ -162,18 +162,18 @@ describe('contract-done-means renderer', () => {
     expect(out).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "defensive-security and chaos engineer".');
   });
 
-  test('a contract with an inline single-pass limit states it on the specialists line as well as the dispatch line', () => {
-    const inline = renderDoneMeans(parseSkillContract({
-      version: 1,
-      items: [
-        { id: 'specialists-dispatched', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:', large_diff: { marker: 'DIFF_LINES: N', over: 200, names: ['cross-cutting'] } },
-        { id: 'edge-case-audit', kind: 'agent_dispatch', match: 'defensive-security and chaos engineer', inline_under: { marker: 'PROD_DIFF_LINES: N', under: 100, total_marker: 'DIFF_LINES: N', total_under: 500 } },
-      ],
-    }, 'fixture/SKILL.md.tmpl'), HOST_PATHS.claude.binDir, true);
-    const limits = 'low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500)';
-    expect(inline).toContain('plus ' + BT + 'cross-cutting' + BT + ' when Bash prints ' + BT + 'DIFF_LINES: N' + BT + ' over 200 (or no specialists at all, inline single-pass, when ' + limits + '.');
-    expect(inline).toContain('its prompt including "defensive-security and chaos engineer" (or inline single-pass when ' + limits + '.');
-    expect(readFileSync(join(ROOT, 'review', 'SKILL.md'), 'utf8')).toContain('(or no specialists at all, inline single-pass, when ' + limits + '.');
+  test('a contract with an inline single-pass limit says so on the specialists line, which the dispatch line below spells out', () => {
+    const specialists = { id: 'specialists-dispatched', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:', large_diff: { marker: 'DIFF_LINES: N', over: 200, names: ['cross-cutting'] } };
+    const audit = { id: 'edge-case-audit', kind: 'agent_dispatch', match: 'defensive-security and chaos engineer', inline_under: { marker: 'PROD_DIFF_LINES: N', under: 100, total_marker: 'DIFF_LINES: N', total_under: 500 } };
+    const render = (items: unknown[]) => renderDoneMeans(parseSkillContract({ version: 1, items }, 'fixture/SKILL.md.tmpl'), HOST_PATHS.claude.binDir, true);
+    const selection = 'the specialist selection printed (' + BT + 'Dispatching N specialists:' + BT + ' ...)';
+    const inline = render([specialists, audit]);
+    expect(inline).toContain('- ' + BT + 'specialists-dispatched' + BT + ': unless inline (below), ' + selection);
+    expect(inline).toContain('plus ' + BT + 'cross-cutting' + BT + ' when ' + BT + 'DIFF_LINES: N' + BT + ' > 200.');
+    expect(inline).toContain('(or inline single-pass when low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500).');
+    expect(render([audit, specialists])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
+    expect(render([specialists, { ...audit, inline_under: undefined }])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
+    expect(readFileSync(join(ROOT, 'review', 'SKILL.md'), 'utf8')).toContain('- ' + BT + 'specialists-dispatched' + BT + ': unless inline (below), ' + selection);
   });
 
   test('points to check and waive in the routing-and-contracts doc, never the off switch', () => {
