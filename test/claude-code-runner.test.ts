@@ -434,3 +434,44 @@ describe('Claude Code budget stops (GST-3188)', () => {
     expect(gateOutcomeLine('Claude Code outside review', verdict.reason!, verdict.detail)).not.toMatch(/Codex|GSTACK_CODEX/);
   });
 });
+
+describe('Claude Code verbose event arrays', () => {
+  // With `"verbose": true` in any settings layer, `claude -p --output-format json`
+  // prints the session's events instead of one result object (seen on 2.1.337).
+  const metadata = {
+    session_id: 'synthetic-session',
+    usage: { input_tokens: 12, output_tokens: 7 },
+    modelUsage: { 'example-model': { inputTokens: 12 } },
+    model: 'example-model',
+  };
+  const events = (terminal: Record<string, unknown>) => [
+    { type: 'system', subtype: 'init' },
+    { type: 'assistant', message: { content: [] } },
+    { type: 'rate_limit_event' },
+    terminal,
+  ];
+  const parse = (value: unknown, exitCode = 0) => parseClaudeCodeResult(JSON.stringify(value), '', exitCode);
+
+  test('a successful event array completes with the final result and its metadata', () => {
+    const result = parse(events({ type: 'result', subtype: 'success', is_error: false, result: 'Review complete.', ...metadata }));
+    expect(result).toMatchObject({ status: 'completed', result: 'Review complete.', ...metadata, exit_code: 0 });
+  });
+
+  test('a failing final result still fails, and a budget stop is still a budget stop', () => {
+    const provider = parse(events({ type: 'result', subtype: 'success', is_error: true, result: 'Provider failed.' }));
+    expect([provider.status, provider.error?.code]).toEqual(['error', 'provider-error']);
+    expect(parse(events({ type: 'result', result: '  ' })).error?.code).toBe('empty-response');
+    expect(parse(events({ type: 'result', result: 'Review complete.' }), 1).error?.code).toBe('exit');
+    const budget = parse(events({ type: 'result', subtype: 'error_during_execution', result: 'API Error: 402 Payment Required' }));
+    expect([budget.status, budget.error?.code]).toEqual(['unavailable', 'budget']);
+  });
+
+  test('an array without exactly one final result event is not a completion', () => {
+    const terminal = { type: 'result', result: 'Review complete.' };
+    for (const input of [[], [{ type: 'system' }], [terminal, terminal], [terminal, { type: 'system' }],
+      [null, terminal], ['event', terminal], [[], terminal]]) {
+      const result = parse(input);
+      expect([result.status, result.error?.code]).toEqual(['error', 'invalid-response']);
+    }
+  });
+});

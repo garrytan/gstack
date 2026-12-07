@@ -54,6 +54,18 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * A `verbose` setting (user, project or --settings) turns `--output-format json`
+ * into the session's event array. Only one `result` event, last in the array,
+ * establishes completion; an earlier success must not conceal an unfinished or
+ * ambiguous response.
+ */
+function finalResultEvent(raw: unknown): Record<string, unknown> | undefined {
+  if (!Array.isArray(raw) || !raw.every(isObject)) return undefined;
+  const results = raw.filter(event => event.type === 'result');
+  return results.length === 1 && results[0] === raw.at(-1) ? results[0] : undefined;
+}
+
 /** Keep argument construction separate so wrappers never interpolate a prompt. */
 export function claudeCodeArgs(options: Pick<ClaudeCodeOptions, 'access' | 'resume' | 'selection'>, command: ClaudeCommand, env: NodeJS.ProcessEnv = process.env): string[] {
   const args = [
@@ -96,7 +108,7 @@ export function parseClaudeCodeResult(stdout: string, stderr: string, exitCode: 
   const diagnostic = stderr.trim().slice(0, 16 * 1024);
   let raw: unknown;
   try { raw = JSON.parse(stdout); } catch { /* Classified below, after CLI failure. */ }
-  const obj = isObject(raw) ? raw : undefined;
+  const obj = isObject(raw) ? raw : finalResultEvent(raw);
   const response = typeof obj?.result === 'string' ? obj.result : typeof obj?.response === 'string' ? obj.response : '';
   const errorSubtype = typeof obj?.subtype === 'string' && obj.subtype.startsWith('error');
   const actualFailure = exitCode !== 0 || !obj || Boolean(obj.is_error) || errorSubtype || !response.trim();
@@ -113,7 +125,9 @@ export function parseClaudeCodeResult(stdout: string, stderr: string, exitCode: 
   } else if (raw === undefined) {
     result = failure('invalid-json', 'Claude Code returned invalid JSON. Check the CLI installation and diagnostic output.');
   } else if (!obj) {
-    result = failure('invalid-response', 'Claude Code returned JSON that is not an object.');
+    result = failure('invalid-response', Array.isArray(raw)
+      ? 'Claude Code returned an event array that does not end in its one result event.'
+      : 'Claude Code returned JSON that is not an object.');
   } else if (obj.is_error || errorSubtype) {
     result = failure('provider-error', `Claude Code reported an error.${response ? ` ${response.slice(0, 4096)}` : ''}`);
   } else if (!response.trim()) {
