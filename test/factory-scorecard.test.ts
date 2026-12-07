@@ -447,8 +447,14 @@ describe('factory-scorecard: self-plumbing PR share', () => {
     fs.writeFileSync(path.join(dirUncosted, 'bisect-prefix.json'), JSON.stringify({
       schema: 1, kind: 'train-bisect-prefix', cost_usd: null, panels: [{ case: 'a', cost_usd: null }],
     }));
+    const dirExplicitNull = scratch();
+    fs.writeFileSync(path.join(dirExplicitNull, 'bisect-prefix.json'), JSON.stringify({
+      schema: 1, kind: 'train-bisect-prefix', cost_usd: null, panels: [{ case: 'a', cost_usd: 1.5 }, { case: 'b', cost_usd: null }],
+    }));
     expect(bisectCost([dirA, dirB])).toBe(3.9);
     expect(bisectCost([dirUncosted])).toBeNull();
+    expect(bisectCost([dirExplicitNull])).toBeNull();
+    expect(bisectCost([dirA, dirExplicitNull])).toBeNull();
     const fx = fixture();
     // Run 9004 has no report-verdict artifact in recorded fixture; give it two bisect prefix artifacts.
     (fx.artifacts ??= {})['9004'] = {
@@ -459,10 +465,19 @@ describe('factory-scorecard: self-plumbing PR share', () => {
         'bisect-prefix.json': JSON.stringify({ schema: 1, kind: 'train-bisect-prefix', cost_usd: 2.25, panels: [{ case: 'x', cost_usd: 2.25 }] }),
       },
     };
+    // Combined verdict + bisect artifacts in one run sum both instead of dropping bisect spend.
+    (fx.artifacts ??= {})['9001'] = {
+      ...(fx.artifacts['9001'] ?? {}),
+      'gstack-release-record-bisect-cccccccccccc': {
+        'bisect-prefix.json': JSON.stringify({ schema: 1, kind: 'train-bisect-prefix', cost_usd: 1.5, panels: [{ case: 'x', cost_usd: 1.5 }] }),
+      },
+    };
     const card = collectScorecard(fixtureSource(fx, scratch()), options());
     const run9004 = card.gates.find(g => g.id === 9004)!;
     expect(run9004.costUsd).toBe(4);
     expect(run9004.costSource).toBe('artifact');
+    const run9001 = card.gates.find(g => g.id === 9001)!;
+    expect(run9001.costUsd).toBe(32);
   });
 
   test('zero merged PRs prints n/a; an unreadable files list or merged-PR list marks the row unavailable', () => {

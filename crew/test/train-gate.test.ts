@@ -376,8 +376,18 @@ describe('bisect: one executor per prefix, one trial per case', () => {
     fs.mkdirSync(emptyDir, { recursive: true });
     expect(evalDirCostUsd(emptyDir, 'timeline-event-flow')).toBe(0);
     expect(evalDirCostUsd(emptyDir, 'case-a')).toBeNull();
+    expect(sumKnownCosts([])).toBeNull();
     expect(sumKnownCosts([null, undefined])).toBeNull();
-    expect(sumKnownCosts([1.105, 0.25, null])).toBe(1.36);
+    expect(sumKnownCosts([1.105, 0.25, null])).toBeNull();
+    expect(sumKnownCosts([1.105, 0.25])).toBe(1.36);
+    const mixedDir = path.join(scratch, 'mixed-eval');
+    const knownSub = path.join(mixedDir, 'known');
+    const unknownSub = path.join(mixedDir, 'unknown');
+    fs.mkdirSync(knownSub, { recursive: true });
+    fs.mkdirSync(unknownSub, { recursive: true });
+    fs.writeFileSync(path.join(knownSub, 'e2e-20261207.json'), JSON.stringify({ tests: [{ name: 'case-a', cost_usd: 1.5 }] }));
+    fs.writeFileSync(path.join(unknownSub, 'e2e-20261207.json'), JSON.stringify({ tests: [{ name: 'case-a', cost_known: false }] }));
+    expect(evalDirCostUsd(mixedDir, 'case-a')).toBeNull();
   });
 });
 

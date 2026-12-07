@@ -67,8 +67,8 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --root "$GITHUB_WORKSPACE" \
             --days 7 \
-            --max-list-calls 500 \
-            --max-job-calls 400 \
+            --max-list-calls 300 \
+            --max-job-calls 250 \
             --deadline-s 600 \
             --public-safe \
             --fail-on none \

@@ -89,7 +89,7 @@ const SHORT_FAMILY_ALIASES: ReadonlyMap<string, ModelFamily> = new Map<string, M
   ['hydrogen', 'google'],
 ]);
 
-/** Family from a model id (`openai/gpt-6.2-astra`, `claude-opus-5-5`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`); `unknown` when no rule matches. */
+/** Family from a model id (`openai/gpt-6.2-astra`, `claude-opus-5-5`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching (does not rewrite raw API model IDs); `unknown` when no rule matches. */
 export function modelFamily(model: string | undefined | null): ModelFamily {
   const id = (model ?? '').trim().toLowerCase();
   if (!id) return 'unknown';

@@ -287,17 +287,15 @@ export function bisectMatrix(plan: BisectPlan): { slices: number[]; timeouts: nu
 
 export type CaseRunner = (id: string, kind: string, evalDir: string) => Promise<{ status: string; redClass: string | null; costUsd?: number | null }>;
 
-/** Sum finite numeric USD entries (rounded to cents); null when none is known. */
+/** Sum finite numeric USD entries (rounded to cents); null when empty or any entry is unknown. */
 export function sumKnownCosts(costs: Array<number | null | undefined>): number | null {
+  if (!costs.length) return null;
   let total = 0;
-  let sawKnown = false;
   for (const c of costs) {
-    if (typeof c === 'number' && Number.isFinite(c)) {
-      total += c;
-      sawKnown = true;
-    }
+    if (typeof c !== 'number' || !Number.isFinite(c)) return null;
+    total += c;
   }
-  return sawKnown ? Math.round(total * 100) / 100 : null;
+  return Math.round(total * 100) / 100;
 }
 
 /** Sum API cost left by a bisect trial under its isolated evalDir (finalized/partial eval JSON + session ledger); null when unknown. */
@@ -330,7 +328,7 @@ export function evalDirCostUsd(evalDir: string, caseId: string): number | null {
     total += cost.cost_usd;
   }
   if (!sawKnown && !sawUnknown) return MODEL_FREE_CASES.has(caseId) ? 0 : null;
-  if (sawUnknown && total === 0) return null;
+  if (sawUnknown) return null;
   return Math.round(total * 100) / 100;
 }
 
@@ -362,7 +360,7 @@ export async function runBisectPrefix(plan: BisectPlan, index: number, o: { root
     const rerun = verdict.status === 'FAIL' && verdict.redClass === 'VERDICT' ? await run(`${dir}.rerun`) : null;
     const flaky = rerun?.status === 'PASS';
     const final = flaky ? rerun! : verdict;
-    const panelCost = sumKnownCosts([verdict.costUsd, rerun?.costUsd]);
+    const panelCost = sumKnownCosts(rerun ? [verdict.costUsd, rerun.costUsd] : [verdict.costUsd]);
     panels.push({ case: c.id, kind: c.kind, status: final.status, red_class: final.redClass, cost_usd: panelCost,
       ...(flaky ? { flaky: { first: `prefix ${sha.slice(0, 12)} slice ${index}`, rerun: `prefix ${sha.slice(0, 12)} slice ${index} rerun` } } : {}) });
     const costLabel = panelCost === null ? 'unknown' : `$${panelCost.toFixed(2)}`;

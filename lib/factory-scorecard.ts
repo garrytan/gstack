@@ -314,27 +314,32 @@ export function verdictCost(dirs: string[]): number | null {
   return null;
 }
 
-/** Cost summed across bisect prefix artifacts (bisect-prefix.json .cost_usd or panel .cost_usd), null when absent or uncosted. */
+/** Cost summed across bisect prefix artifacts (bisect-prefix.json .cost_usd, or legacy panel .cost_usd when .cost_usd is omitted); null when absent or any prefix/panel cost is unknown. */
 export function bisectCost(dirs: string[]): number | null {
   let total = 0;
   let sawKnown = false;
+  let sawUnknown = false;
   for (const file of dirs.flatMap(dir => filesUnder(dir, base => base === 'bisect-prefix.json'))) {
     try {
       const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (typeof rec?.cost_usd === 'number' && Number.isFinite(rec.cost_usd)) {
         total += rec.cost_usd;
         sawKnown = true;
-      } else if (Array.isArray(rec?.panels)) {
+      } else if (rec && Object.prototype.hasOwnProperty.call(rec, 'cost_usd')) {
+        sawUnknown = true;
+      } else if (Array.isArray(rec?.panels) && rec.panels.length > 0) {
         for (const panel of rec.panels) {
           if (typeof panel?.cost_usd === 'number' && Number.isFinite(panel.cost_usd)) {
             total += panel.cost_usd;
             sawKnown = true;
+          } else {
+            sawUnknown = true;
           }
         }
       }
     } catch { /* unreadable: no cost from this file */ }
   }
-  return sawKnown ? Math.round(total * 100) / 100 : null;
+  return sawKnown && !sawUnknown ? Math.round(total * 100) / 100 : null;
 }
 
 /** gate-flake records (one per case that failed once and passed its rerun) and their known rerun spend. */
@@ -384,7 +389,9 @@ export function readGateRuns(source: ScorecardSource, o: ScorecardOptions, w: Sc
         const dirs = source.artifactDirs(gate.id, name => /^(report-verdict|flake-records)-a\d+$/.test(name) || /-bisect-[0-9a-f]{12}$/.test(name));
         const named = (prefix: string) => [...dirs].filter(([name]) => name.startsWith(prefix)).map(([, dir]) => dir);
         const bisectDirs = [...dirs].filter(([name]) => /-bisect-[0-9a-f]{12}$/.test(name)).map(([, dir]) => dir);
-        gate.costUsd = verdictCost(named('report-verdict-')) ?? bisectCost(bisectDirs);
+        const vCost = verdictCost(named('report-verdict-'));
+        const bCost = bisectCost(bisectDirs);
+        gate.costUsd = vCost !== null && bCost !== null ? Math.round((vCost + bCost) * 100) / 100 : vCost ?? bCost;
         if (gate.costUsd !== null) gate.costSource = 'artifact';
         const flakes = flakeRecords(named('flake-records-'));
         gate.flakes = flakes.flakes;

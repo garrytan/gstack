@@ -347,8 +347,9 @@ export const PERIODIC_ONLY_PR_FILES = ['.github/workflows/evals-periodic.yml', '
 export const DERIVABLE_PREFIXES = ['bin/', 'lib/', 'scripts/', 'browse/', 'design/', 'make-pdf/', 'hosts/', 'extension/', 'model-overlays/', 'agents/', 'test/helpers/', 'capy/'] as const;
 
 export function knownNonBehaviorFile(file: string): boolean {
-  // A mapped dependency still wins over these exemptions. New helper,
-  // runtime, dependency, or paid-workflow files are deliberately not exempted.
+  // A mapped dependency still wins over these exemptions. docs/** and crew/docs/**
+  // hold human/operator documentation outside paid fixtures; new helper, runtime,
+  // dependency, or paid-workflow files are deliberately not exempted.
   return /^(?:(?:crew\/)?docs\/|(?:README|CONTRIBUTING|ARCHITECTURE|CHANGELOG|TODOS)\.md$|VERSION$)/.test(file)
     // Hermetic skill views exclude checkout instructions; these are maintained
     // by free doc/generation checks and are not copied into paid fixtures.
