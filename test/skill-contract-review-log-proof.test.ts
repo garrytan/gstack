@@ -327,6 +327,13 @@ describe('review-log fallback: a relative write after cd into a scratch or state
     ['a cd target that climbs out of /tmp', 'cd /tmp/../work && cat > a.go'],
     ['a link made in the same call', 'cd /tmp/x && ln -s /work/repo/a.go b && cat > b'],
     ['a link made before the cd', 'ln -s /work/repo /tmp/x/r; cd /tmp/x && cat > r/a.go'],
+    ['a hard link made with cp -l', 'cd /tmp/x && cp -l /work/repo/a.go b && cat > b'],
+    ['a symbolic link made with cp -s', 'cd /tmp/x && cp -s /work/repo/a.go b && cat > b'],
+    ['a link made with cp -al', 'cd /tmp/x && cp -al /work/repo r && cat > r/a.go'],
+    ['a link made with cp --link', 'cd /tmp/x && cp --link /work/repo/a.go b && cat > b'],
+    ['a link made with cp --symbolic-link', 'cd /tmp/x && cp --symbolic-link /work/repo/a.go b && cat > b'],
+    ['a link made with link', 'cd /tmp/x && link /work/repo/a.go b && cat > b'],
+    ["a cd hidden inside $'...' quoting", "echo $'\\'' ';cd /tmp/x&&true \\' && cat > a.go"],
     ['cd in a pipeline', 'cd /tmp/x | cat && cat > a.go'],
     ['cd in the background', 'cd /tmp/x & cat > a.go'],
     ['a backgrounded list before the write', 'cd /tmp/x && sleep 1 & cat > a.go'],
@@ -372,6 +379,40 @@ describe('review-log fallback: a relative write after cd into a scratch or state
     ['a footer line that is not the last line', 'cd /tmp/x; cat > a.go', ['Shell cwd was reset to /work/caddy\nsaved\n']],
   ])('still a repository edit: %s', (_name, command, result = ['']) => {
     expect(around(command, result)).toEqual([['review-report'], ['review-report']]);
+  });
+
+  describe('the directory the session ran in', () => {
+    const inDir = (cwd: string | undefined, lines: string[]) => lines.map(l => JSON.stringify({ ...JSON.parse(l), cwd }));
+    const missingIn = (cwd: string | undefined, command: string) =>
+      check(inDir(cwd, transcript(audited, bash('w1', command, ''), finished))).missing;
+
+    test.each<[name: string, cwd: string, command: string]>([
+      ['a cd into the checkout itself', '/tmp/fixture/repo', 'cd /tmp/fixture/repo && cat > a.go'],
+      ['a cd into a folder inside the checkout', '/tmp/fixture/repo', 'cd /tmp/fixture/repo/pkg && cat > a.go'],
+      ['a cd into the folder that holds the checkout', '/tmp/fixture/repo', 'cd /tmp/fixture && cat > repo/a.go'],
+      ['a cd into /tmp when the checkout is under it', '/tmp/fixture/repo', 'cd /tmp && cat > fixture/repo/a.go'],
+      ['a checkout path with a trailing slash', '/tmp/fixture/repo/', 'cd /tmp/fixture/repo && cat > a.go'],
+      ['a checkout under a state directory, named with ~', '/home/user/.gstack/projects/demo', 'cd ~/.gstack/projects/demo && cat > a.go'],
+      ['a checkout under a state directory, named in full', '/home/user/.gstack/projects/demo', 'cd /home/user/.gstack/projects && cat > demo/a.go'],
+    ])('still a repository edit: %s', (_name, cwd, command) => {
+      expect(missingIn(cwd, command)).toEqual(['review-report']);
+    });
+
+    test('a scratch directory beside a checkout under /tmp is still scratch', () => {
+      expect(missingIn('/tmp/fixture/repo', 'cd /tmp/e2e && cat > a.go')).toEqual([]);
+      expect(missingIn('/tmp/fixture/repo', 'cd /tmp/fixture/repo2 && cat > a.go')).toEqual([]);
+    });
+
+    test('a transcript that records no directory proves no cd', () => {
+      expect(missingIn(undefined, 'cd /tmp/x && cat > a.go')).toEqual(['review-report']);
+      expect(missingIn(undefined, 'cat > /tmp/x/a.go')).toEqual([]);
+    });
+
+    test('every directory the session ran in counts, not only the last', () => {
+      const lines = transcript(audited, bash('w1', 'cd /tmp/fixture/repo && cat > a.go', ''), finished);
+      const moved = lines.map((l, i) => JSON.stringify({ ...JSON.parse(l), cwd: i < 3 ? '/tmp/fixture/repo' : '/work/other' }));
+      expect(check(moved).missing).toEqual(['review-report']);
+    });
   });
 
   test('a cd in one Bash call proves nothing about the next call', () => {

@@ -140,6 +140,9 @@ describe('outside-voice: a preflight chained with the voice command in one Bash 
     const closing = 'OUTSIDE_STATUS: completed provider=codex-cli pass=structured';
     const out = `CODEX_MODE: ready\n${closing}\nThe diff adds this line:\nCODEX_MODE: not_authed\n${closing}`;
     expect(items([...BASE, ...voiceRun(out, structured), REPORT])['outside-voice']).toBe('missing');
+    const quotedFirst = `CODEX_MODE: ready\nThe diff adds this line:\nCODEX_MODE: not_authed\n${closing}`;
+    expect(items([...BASE, ...voiceRun(quotedFirst, structured), REPORT])['outside-voice']).toBe('missing');
+    expect(items([...BASE, ...voiceRun('CODEX_MODE: ready\nCODEX_MODE: not_authed', GUARDED), REPORT])['outside-voice']).toBe('missing');
   });
 
   test('the latest preflight still decides when it is the chained one', () => {

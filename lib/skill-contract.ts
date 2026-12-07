@@ -233,7 +233,7 @@ export function itemSummary(item: ContractItem): string {
 
 export type TranscriptEvent =
   | { kind: 'prompt' | 'meta' | 'text'; line: number; text: string }
-  | { kind: 'tool_use'; line: number; id: string; name: string; input: Record<string, any> }
+  | { kind: 'tool_use'; line: number; id: string; name: string; input: Record<string, any>; cwd?: string }
   | { kind: 'tool_result'; line: number; id: string; text: string; isError: boolean }
   /** Codex only: the model read, or Codex injected, a gstack-* SKILL.md (lib/codex-rollout.ts). */
   | { kind: 'load'; line: number; skill: string; via: 'read' | 'injected' };
@@ -287,7 +287,7 @@ export function parseTranscript(text: string, opts: { includeSidechain?: boolean
       if (rec.type === 'assistant') {
         if (block.type === 'text' && typeof block.text === 'string') events.push({ kind: 'text', line, text: block.text });
         if (block.type === 'tool_use' && typeof block.name === 'string') {
-          events.push({ kind: 'tool_use', line, id: String(block.id ?? ''), name: block.name, input: isObject(block.input) ? block.input : {} });
+          events.push({ kind: 'tool_use', line, id: String(block.id ?? ''), name: block.name, input: isObject(block.input) ? block.input : {}, ...(typeof rec.cwd === 'string' ? { cwd: rec.cwd } : {}) });
         }
       } else if (block.type === 'tool_result') {
         events.push({ kind: 'tool_result', line, id: String(block.tool_use_id ?? ''), text: blockText(block.content), isError: block.is_error === true });
@@ -1969,9 +1969,11 @@ const SILENT_OUTPUT_LINE_RE = /^(?:\s*|\(Bash completed with no output\)|review-
 const NOT_STRAIGHT_LINE_RE = /(?:^|[\s;(&|\n])(?:exec|trap|exit|return|if|case|while|until|for|do)(?=$|[\s;)\n&|])|(?<!\$)[({]/;
 const SAFE_CD_RE = /^cd[ \t]+(?:--[ \t]+)?(?:(["']?)(\/[\w.\/-]*)\1|(~\/[\w.\/-]*))$/;
 const RELATIVE_TARGET_RE = /^(?:\.\/)?(?!\.\.?(?:\/|$))[\w.-]+(?:\/(?!\.\.?(?:\/|$))[\w.-]+)*\/?$/;
-const CWD_OPAQUE_CMD_RE = /^(?:pushd|popd|chdir|eval|source|\.|alias|enable|builtin|command|time|coproc|noglob|nocorrect|emulate|repeat|-)$|(?:^|\/)ln$|^[^\/]*[$`*?[]/;
+const CWD_OPAQUE_CMD_RE = /^(?:pushd|popd|chdir|eval|source|\.|alias|enable|builtin|command|time|coproc|noglob|nocorrect|emulate|repeat|-)$|(?:^|\/)(?:ln|link)$|^[^\/]*[$`*?[]/;
+const LINKING_CP_ARG_RE = /^-[^-]*[ls]|^--(?:link|symbolic-link)(?:=|$)/;
 const BACKGROUND_RE = /(?:^|[^<>&])&(?![>&])/;
 const SHELL_CWD_RESET_RE = /(?:^|\n)Shell cwd was reset to [^\n]+\s*$/;
+const homeRelativeDir = (p: string) => `${p}/`.replace(/\/+$/, '/').replace(/^(?:\/(?:home|Users)\/[^/]+|\/root)\//, '~/');
 
 /**
  * For each segment of one Bash call, the scratch or state directory the shell is proven to be in when that segment
@@ -1981,27 +1983,32 @@ const SHELL_CWD_RESET_RE = /(?:^|\n)Shell cwd was reset to [^\n]+\s*$/;
  * nothing but the host's cwd-reset footer, so a failed cd would have shown its error. `||`, a backgrounded list and
  * any other cd end it. Whatever can move the shell or rerun earlier text some other way ends it for the rest of the
  * call: a loop, branch, group, subshell, command substitution, function, job backgrounded mid-list, eval, source,
- * pushd, popd, a command word built from a variable or glob, or a link made in the call. Every call starts unproven.
+ * pushd, popd, `$'...'` quoting, a command word built from a variable or glob, or a link made with ln, link or
+ * cp -l/-s. A directory that holds, or sits inside, a directory the session ran in (sessionDirs, from the
+ * transcript's cwd) is never proven, so a checkout under /tmp stays a repository; with none recorded nothing is.
+ * Every call starts unproven.
  */
-function provenSafeCwds(stripped: string, spans: ShellSegmentWithOp[], silent: boolean): Array<string | null> {
+function provenSafeCwds(stripped: string, spans: ShellSegmentWithOp[], silent: boolean, sessionDirs: string[]): Array<string | null> {
   const whole = stripQuotedShellSpans(stripped);
   let cwd: string | null = null;
   let sticky = false;
-  let dead = false;
+  let dead = sessionDirs.length === 0;
   return spans.map(seg => {
     const text = seg.text.replace(/\\\r?\n/g, '').trim();
     const flat = stripQuotedShellSpans(text);
-    const cmd = tokenizeShellCommand(text)?.cmd ?? '';
+    const parsed = tokenizeShellCommand(text);
+    const cmd = parsed?.cmd ?? '';
     const op = /(&&|\|\||\|)\s*$/.exec(whole.slice(0, seg.start))?.[1] ?? seg.prevOp;
     const chained = op === '&&' || op === '|';
     const tail = /(?:^|[^<>&])&\s*$/.test(flat);
-    dead ||= NOT_STRAIGHT_LINE_RE.test(flat) || /[(`]/.test(flat) || BACKGROUND_RE.test(tail ? flat.replace(/&\s*$/, '') : flat) || CWD_OPAQUE_CMD_RE.test(cmd);
+    dead ||= NOT_STRAIGHT_LINE_RE.test(flat) || /[(`]/.test(flat) || text.includes("$'") || BACKGROUND_RE.test(tail ? flat.replace(/&\s*$/, '') : flat) ||
+      CWD_OPAQUE_CMD_RE.test(cmd) || (/(?:^|\/)cp$/.test(cmd) && parsed!.args.some(a => LINKING_CP_ARG_RE.test(a)));
     if (dead || !(chained || (sticky && op !== '||'))) { cwd = null; sticky = false; }
     const at = cwd;
     if (cmd === 'cd') {
       const m = dead || seg.nextPipe || op === '|' || op === '||' ? null : SAFE_CD_RE.exec(text);
-      const dir = m ? (m[2] ?? m[3]!).replace(/\/+$/, '') + '/' : '';
-      cwd = SAFE_REDIRECT_TARGET_RE.test(dir) && !/\/\.{0,2}\//.test(dir) ? dir : null;
+      const dir = m ? homeRelativeDir(m[2] ?? m[3]!) : '';
+      cwd = SAFE_REDIRECT_TARGET_RE.test(dir) && !/\/\.{0,2}\//.test(dir) && !sessionDirs.some(d => d.startsWith(dir) || dir.startsWith(d)) ? dir : null;
       sticky = cwd !== null && silent && !chained;
     }
     if (tail) { cwd = null; sticky = false; }
@@ -2251,6 +2258,7 @@ function resolveSameCallFinishToken(
 function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, codex: boolean): ItemCheck | null {
   const results = new Map<string, ToolResult>();
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
+  const sessionDirs = [...new Set(run.flatMap(e => (isToolUse(e) && e.cwd ? [homeRelativeDir(e.cwd)] : [])))];
   type LoggedReview =
     | { valid: true; at: number; status: string; critical: number; findings: Array<Record<string, unknown>>; hasFinishToken: boolean }
     | { valid: false; reason: string };
@@ -2275,7 +2283,7 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
       const safeVars = extractSafeTempVars(stripped);
       const spans = splitShellSegmentsWithOps(stripped);
       const silent = !!res && !res.isError && res.text.replace(SHELL_CWD_RESET_RE, '').split(/\r?\n/).every(l => SILENT_OUTPUT_LINE_RE.test(l));
-      const cwds = provenSafeCwds(stripped, spans, silent);
+      const cwds = provenSafeCwds(stripped, spans, silent, sessionDirs);
       if (!res || res.isError) {
         if (spans.some((s, i) => (!PRECISION_GATE_ECHO_SEG_RE.test(s.text) && segmentMutatesGitRepo(s.text)) || segmentEditsRepoViaBash(s.text, safeVars, cwds[i]))) {
           recordRepoMutation(idx, 'stale_after_bash_mutation');
@@ -2612,7 +2620,7 @@ function checkItem(
             if (line) return { met: true, detail: `Bash printed "${line.slice(0, 160)}"`, fix: '' };
           }
         }
-        if (r.command.includes(DEFAULT_MATCHERS.codexProbeCommand)) lastMode = probeModes(r).at(-1) ?? lastMode;
+        if (r.command.includes(DEFAULT_MATCHERS.codexProbeCommand)) lastMode = probeModes(r).at(r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand) ? 0 : -1) ?? lastMode;
       }
       if (lastMode && skip.test(lastMode)) return { met: true, detail: `Bash printed "${lastMode.slice(0, 160)}"`, fix: '' };
       return {
