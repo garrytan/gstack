@@ -2759,6 +2759,75 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       say('Done.'),
     ]);
     expect(redirectedStartWithShortSha.missing).toEqual([]);
+
+    // N15. Pass 3 findings: status-echo tamper without 2>/dev/null, pipe stdin/cat-n, command-position [[ and }, errexit/exec/&&-bg, start-token guards, and payload-var scoping (p3 red-team#1..#6, specialist#1)
+    for (const [label, cmd, out] of [
+      ['RC=0 clobber WITHOUT 2>/dev/null', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; RC=$?; RC=0; echo "rc=$RC"`, 'rc=0\n'],
+      ['unset RC clobber WITHOUT 2>/dev/null', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; RC=$?; unset RC; echo "rc=$RC"`, 'rc=0\n'],
+      ['((RC=0)) clobber WITHOUT 2>/dev/null', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; RC=$?; ((RC=0)); echo "rc=$RC"`, 'rc=0\n'],
+      ['printf -v RC 0 clobber WITHOUT 2>/dev/null', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; RC=$?; printf -v RC 0; echo "rc=$RC"`, 'rc=0\n'],
+      ['hidden status echo >/dev/null WITHOUT 2>/dev/null', `echo rc=0; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo rc=$? >/dev/null`, 'rc=0\n'],
+      ['multi-$? unparseable echo WITHOUT 2>/dev/null', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo "exit=$? status=$?"`, 'exit=1 status=1\n'],
+      ['literal echo rc=0 masking missing status WITHOUT 2>/dev/null', `echo rc=0; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo rc=$?`, 'rc=0\n'],
+      ['pipe filter cat </dev/null', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1 | cat </dev/null`, ''],
+      ['pipe filter tail -n 5 </dev/null', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1 | tail -n 5 </dev/null`, ''],
+      ['pipe filter head -n 5 <<<""', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1 | head -n 5 <<<""`, ''],
+      ['pipe filter cat -n prefixes line numbers', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>&1 | cat -n`, '     1\tUsage: gstack-review-log\n'],
+      ['argument-position [[ does not blind loop scope', `echo [[\nwhile false; do\n  ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'\ndone`, ''],
+      ['argument-position [[ does not blind 2>/dev/null', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --findings [[ 2>/dev/null; echo ok`, 'ok\n'],
+      ['argument-position } does not pop brace group', `f() {\n  echo }\n  ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'\n}`, ''],
+      ['conditional set +e disables errexit', `set -e; true && set +e; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; echo ok`, 'ok\n'],
+      ['grouped set +e disables errexit', `set -e; { set +e; }; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; echo ok`, 'ok\n'],
+      ['builtin set +e disables errexit', `set -e; builtin set +e; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; echo ok`, 'ok\n'],
+      ['shopt -u -o errexit disables errexit', `set -e; shopt -u -o errexit; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null; echo ok`, 'ok\n'],
+      ['backgrounded && tail', `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' 2>/dev/null && echo ok &`, ''],
+      ['if exec 2>/dev/null hides stderr', `if exec 2>/dev/null; then :; fi; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo ok`, 'ok\n'],
+      ['time exec 2>/dev/null hides stderr', `time exec 2>/dev/null; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}'; echo ok`, 'ok\n'],
+      ['post-log payload var reassignment cannot spoof failed log', `P='{"skill":"review","status":"failed","critical":3,"completed":false}'; ~/.claude/skills/gstack/bin/gstack-review-log "$P"; P='{"skill":"review","status":"clean","critical":0,"completed":true}'`, ''],
+    ] as Array<[string, string, string]>) {
+      const blocked = checkRealReview([
+        ...baseInline,
+        tool('b3', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'` }),
+        result('b3', ''),
+        tool('b4', 'Bash', { command: cmd }),
+        result('b4', out),
+        say('Done.'),
+      ]);
+      expect(blocked.missing, label).toContain('review-report');
+    }
+
+    // Start-token execution, clobber, and unset negative controls (p3 red-team#2, specialist#1)
+    for (const [label, cmd, out] of [
+      ['failed --start with Usage output', `~/.claude/skills/gstack/bin/gstack-review-log --start review --badflag; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish 22222222-2222-4222-8222-222222222222`, 'Usage: gstack-review-log\n'],
+      ['failed --start && echo ok; true', `~/.claude/skills/gstack/bin/gstack-review-log --start review --badflag && echo ok; true; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish 22222222-2222-4222-8222-222222222222`, ''],
+      ['cmdsub --start with inner 2>/dev/null', `T=$(~/.claude/skills/gstack/bin/gstack-review-log --start review --badflag 2>/dev/null); ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish "$T"`, ''],
+      ['stale start var reused across second --start review', `T=$(~/.claude/skills/gstack/bin/gstack-review-log --start review); echo x > lib/auth.ts; ~/.claude/skills/gstack/bin/gstack-review-log --start review; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish "$T"`, ''],
+      ['start var unset before --finish', `T=$(~/.claude/skills/gstack/bin/gstack-review-log --start review); unset T; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish "$T"`, ''],
+      ['start var ((T=0)) before --finish', `T=$(~/.claude/skills/gstack/bin/gstack-review-log --start review); ((T=0)); ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish "$T"`, ''],
+      ['start var printf -v T 0 before --finish', `T=$(~/.claude/skills/gstack/bin/gstack-review-log --start review); printf -v T 0; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish "$T"`, ''],
+      ['literal finish var unset before --finish', `T=22222222-2222-4222-8222-222222222222; unset T; ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"review","status":"clean","critical":0}' --finish "$T"`, ''],
+    ] as Array<[string, string, string]>) {
+      const blocked = checkRealReview([
+        ...baseInline,
+        tool('b3', 'Bash', { command: `~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","source":"in-host","status":"clean"}'` }),
+        result('b3', ''),
+        tool('b4', 'Bash', { command: cmd }),
+        result('b4', out),
+        say('Done.'),
+      ]);
+      expect(blocked.missing, label).toContain('review-report');
+    }
+
+    // Benign argument-position '{' and reused payload variable across edge-case-audit + review MUST pass (p3 red-team#4, #6)
+    const benignArgBraceAndReusedVar = checkRealReview([
+      ...baseInline,
+      tool('b4', 'Bash', {
+        command: `echo {; PAYLOAD='{"skill":"edge-case-audit","source":"in-host","status":"clean"}'; ~/.claude/skills/gstack/bin/gstack-review-log "$PAYLOAD"; PAYLOAD='{"skill":"review","status":"clean","critical":0}'; ~/.claude/skills/gstack/bin/gstack-review-log "$PAYLOAD"`,
+      }),
+      result('b4', '{\n'),
+      say('Done.'),
+    ]);
+    expect(benignArgBraceAndReusedVar.missing).toEqual([]);
   });
 
   test('offline CLI replays of chained, piped, escaped, and auto-fixed inline /review transcripts pass gstack-skill-contract check --json while negative controls exit 1', () => {
