@@ -27,6 +27,7 @@ import {
   type SliceSpec,
   type TreeEntry,
 } from './types';
+import { planWithEdgesCmd } from './verify-edges';
 import { codeIdentifiers, hunkAtLine, hunkTokens, loadHunkFile, renderHunkFile, synthFilePart, type HunkFile } from './verify-hunks';
 import {
   applyPlanHints,
@@ -76,6 +77,7 @@ export interface VerifyPlanOpts {
   allowRepoCommands: boolean;
   maxOutputBytes: number;
   maxRuns?: number;
+  edgesCmd?: CommandSpec;
   onProgress?: (plan: PlanResult) => void;
   log?: (line: string) => void;
 }
@@ -494,6 +496,9 @@ function namedItems(ctx: Ctx, output: string, items: readonly VerifyItem[]): { d
 function splitIntoRegions(ctx: Ctx, index: number, filePath: string): number {
   const pending = ctx.work.slice(index).flatMap((s) => s.items.filter((it) => it.path === filePath));
   const li = ctx.info.get(filePath);
+  const diffEntry = ctx.post.diffEntries.find((e) => e.path === filePath);
+  // Whole-new-file rule: keep newly added files intact unless a single added file exceeds the cap.
+  if (diffEntry?.status === 'A' && (li?.lines ?? 0) <= ctx.cap) return 0;
   if (!li?.counted || li.renamedFrom !== undefined || pending.length === 0 || pending.some((it) => (it.kind !== 'file' && it.kind !== 'part') || it.strict || it.group !== undefined)) return 0;
   const hf = loadHunkFile(ctx.wt, filePath, ctx.lastTree, ctx.post.trunkSha, ctx.plan.line_count_mode);
   if (!hf) return 0;
@@ -736,6 +741,10 @@ async function runLoop(ctx: Ctx): Promise<void> {
 export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, opts: VerifyPlanOpts): Promise<PlanResult> {
   const commands = post.loaded.config.commands;
   if (opts.verify && !commands?.verify_cmd) throw new PortError('PORT_CONFIG_INVALID', 'plan --verify needs commands.verify_cmd in .gstack/port.json');
+  const effectiveEdgesCmd = opts.edgesCmd ?? commands?.edges_cmd;
+  if (effectiveEdgesCmd && (opts.verify || opts.allowRepoCommands)) {
+    return planWithEdgesCmd(plan, post, opts, effectiveEdgesCmd, Boolean(opts.edgesCmd));
+  }
   const hints = post.loaded.config.plan_hints;
   if (!opts.verify && !hints) return plan;
   const cap = plan.cap_source_lines;

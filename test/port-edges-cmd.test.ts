@@ -1,0 +1,820 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import { parseEdgesCmdFlag, parseEdgesJsonl } from '../lib/port/edges-cmd';
+import { cutChunks, indentUnit, lineStates, scrubNoise, statementChunks } from '../lib/port/text-cut';
+import { splitIntoHunks } from '../lib/port/verify-hunks';
+import { spawnSync } from '../lib/spawn-sync';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const PORT_BIN = path.join(ROOT, 'bin', 'gstack-port');
+const TSC_JS = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+const BUN = process.execPath;
+setDefaultTimeout(240_000);
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = 'gstack-port-edges-'): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    try {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+});
+
+const GIT_ID = {
+  GIT_AUTHOR_NAME: 'Port Test',
+  GIT_AUTHOR_EMAIL: 'port-test@example.com',
+  GIT_COMMITTER_NAME: 'Port Test',
+  GIT_COMMITTER_EMAIL: 'port-test@example.com',
+  GIT_TERMINAL_PROMPT: '0',
+};
+
+function git(cwd: string, args: string[], input?: string): string {
+  const r = spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...process.env, ...GIT_ID },
+    ...(input === undefined ? {} : { input }),
+  });
+  if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+  return r.stdout.trim();
+}
+
+function write(repo: string, rel: string, content: string): void {
+  const full = path.join(repo, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+}
+
+function commitAll(repo: string, msg: string): string {
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-q', '--allow-empty', '-m', msg]);
+  return git(repo, ['rev-parse', 'HEAD']);
+}
+
+interface PlanSlice {
+  id: string;
+  files: string[];
+  deleted_files: string[];
+  file_parts?: Array<{ path: string; part_index: number; total_parts: number; lines: number; patch: string }>;
+  source_lines: number;
+  excluded_lines: number;
+  verification: string;
+  ready_to_cut?: boolean;
+  verified_tree?: string;
+  strict: boolean;
+}
+
+interface PortRun {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  json: () => {
+    ok: boolean;
+    status?: string;
+    first_unverified_slice?: string;
+    verified_slices?: number;
+    total_slices?: number;
+    refs: { trunk_sha: string };
+    result?: Record<string, any> & { slices: PlanSlice[] };
+    error?: { code: string; detail?: string };
+  };
+}
+
+function runPort(repo: string, stateRoot: string, args: string[], extraEnv: Record<string, string> = {}): PortRun {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...GIT_ID, GSTACK_STATE_ROOT: stateRoot, GSTACK_HOME: stateRoot, ...extraEnv };
+  for (const key of ['CI', 'GITHUB_ACTIONS', 'GITHUB_BASE_REF', 'GITHUB_EVENT_NAME', 'GSTACK_PORT_CI_EVENT']) {
+    if (!(key in extraEnv)) delete env[key];
+  }
+  const r = spawnSync(BUN, [...bunIsolationArgs(), PORT_BIN, ...args], { cwd: repo, encoding: 'utf8', timeout: 180_000, env });
+  const stdout = r.stdout ?? '';
+  return { status: r.status, stdout, stderr: r.stderr ?? '', json: () => JSON.parse(stdout) };
+}
+
+function newRepo(): { repo: string; state: string; tools: string } {
+  const repo = makeTempDir('gstack-port-edges-repo-');
+  const state = makeTempDir('gstack-port-edges-state-');
+  const tools = makeTempDir('gstack-port-edges-tools-');
+  git(repo, ['init', '-q', '-b', 'main']);
+  return { repo, state, tools };
+}
+
+function writeConfig(repo: string, extra: Record<string, unknown>): void {
+  write(
+    repo,
+    '.gstack/port.json',
+    JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'trunk',
+      paths: { port_paths: ['src/**'], test_globs: ['test/**'] },
+      ...extra,
+    }),
+  );
+}
+
+function landSlices(repo: string, mergeBase: string, trunkSha: string, slices: readonly PlanSlice[]): string[] {
+  const holder = makeTempDir('gstack-port-edges-land-');
+  const wt = path.join(holder, 'wt');
+  git(holder, ['clone', '-q', '-c', 'core.autocrlf=false', repo, wt]);
+  git(wt, ['checkout', '-q', '--detach', mergeBase]);
+  const trees: string[] = [];
+  for (const slice of slices) {
+    for (const f of slice.deleted_files) git(wt, ['rm', '-q', '-f', '--ignore-unmatch', '--', f]);
+    for (const f of slice.files) git(wt, ['checkout', trunkSha, '--', f]);
+    for (const part of [...(slice.file_parts ?? [])].sort((a, b) => a.path.localeCompare(b.path) || a.part_index - b.part_index)) {
+      git(wt, ['apply', '--index', '--whitespace=nowarn', '-'], part.patch);
+    }
+    trees.push(git(wt, ['write-tree']));
+  }
+  return trees;
+}
+
+describe('generic text-cutting fixes', () => {
+  test('Fix 1: block-comment leading-space lines never distort indentUnit', () => {
+    const withJsDoc = [
+      'export interface Store {',
+      '  /**',
+      '   * First doc line.',
+      '   * Second doc line.',
+      '   * Third doc line.',
+      '   * Fourth doc line.',
+      '   * Fifth doc line.',
+      '   */',
+      '  readOne(id: string): string;',
+      '/*',
+      ' * 1-space lead line A',
+      ' * 1-space lead line B',
+      ' * 1-space lead line C',
+      ' * 1-space lead line D',
+      ' * 1-space lead line E',
+      ' * 1-space lead line F',
+      ' */',
+      '  writeOne(id: string): void;',
+      '}',
+      '',
+    ].join('\n');
+    expect(indentUnit(withJsDoc)).toBe(2);
+    const fourSpace = [
+      '/*',
+      ' * line 1',
+      ' * line 2',
+      ' * line 3',
+      ' * line 4',
+      ' */',
+      'class Widget:',
+      '    def run(self):',
+      '        return 1',
+      '',
+    ].join('\n');
+    expect(indentUnit(fourSpace)).toBe(4);
+  });
+
+  test('Fix 2: never splits inside block comments, multi-line strings, unbalanced brackets, or mismatched removed/inserted multi-line strings', () => {
+    const fromStr = [
+      'export const A = `line 1',
+      'keep 1',
+      'keep 2',
+      'keep 3',
+      'keep 4',
+      'keep 5',
+      'old end`;',
+      '',
+    ].join('\n');
+    const toStr = [
+      'export const A = `new line 1',
+      'keep 1',
+      'keep 2',
+      'keep 3',
+      'keep 4',
+      'keep 5',
+      'new end`;',
+      '',
+    ].join('\n');
+    const pr2Hunks = splitIntoHunks(fromStr, toStr, 'changed');
+    expect(pr2Hunks.hunks).toHaveLength(1);
+    const pr3Cut = cutChunks(fromStr, toStr, 'changed');
+    expect(pr3Cut.hunks.every((_, i) => i === 0 || pr3Cut.glued[i])).toBe(true);
+
+    const fromOpen = 'export const X = `hello\nworld`;\nexport const Y = 1;\n';
+    const toOpen = 'export const X = `hello\nnew1\nnew2`;\nexport const Y = 2;\n';
+    const cutOpen = cutChunks(fromOpen, toOpen, 'changed');
+    for (let i = 0; i < cutOpen.hunks.length; i += 1) {
+      const partial = cutOpen.segs
+        .map((s) => ('same' in s ? s.same : s.hunk.id <= i ? s.hunk.newText : s.hunk.oldText))
+        .join('');
+      expect(lineStates(partial).sound).toBe(true);
+    }
+
+    const fromComment = '/* start old\nkeep1\nkeep2\nkeep3\nkeep4\nkeep5\nend old */\nexport const ok = 1;\n';
+    const toComment = '/* start new\nkeep1\nkeep2\nkeep3\nkeep4\nkeep5\nend new */\nexport const ok = 1;\n';
+    expect(splitIntoHunks(fromComment, toComment, 'changed').hunks).toHaveLength(1);
+
+    expect(statementChunks('  open({\n    a: 1,\n    b: 2,\n')).toHaveLength(1);
+    expect(scrubNoise("fn f<'a, 'b>(x: &'a str) -> &'b str { x }")).not.toContain('     ');
+  });
+
+  test('Fix 3: whole-new-file rule keeps newly added files intact unless a single added file exceeds the cap', () => {
+    const { repo, state, tools } = newRepo();
+    write(repo, 'tsconfig.json', JSON.stringify({
+      compilerOptions: { target: 'esnext', module: 'esnext', moduleResolution: 'bundler', strict: true, noEmit: true, skipLibCheck: true, types: [], lib: ['esnext'] },
+      include: ['src'],
+    }) + '\n');
+    write(repo, 'src/existing.ts', 'export const existing = 1;\n');
+    fs.writeFileSync(path.join(tools, 'edges.mjs'), 'process.stdout.write("");\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 25 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'edges.mjs')] },
+        verify_cmd: { argv: [BUN, TSC_JS, '--pretty', 'false', '-p', 'tsconfig.json'], timeout_ms: 120_000 },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(
+      repo,
+      'src/added-mod.ts',
+      [
+        'const helper = 1;',
+        'function partA(): number { return helper + 1; }',
+        'function partB(): number { return partA() + 1; }',
+        'export function publicEntry(): number { return partB(); }',
+        '',
+      ].join('\n'),
+    );
+    write(
+      repo,
+      'src/other-mod.ts',
+      [
+        'const helper = 2;',
+        'export function otherEntry(): number { return helper; }',
+        '',
+      ].join('\n'),
+    );
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.slices.flatMap((s) => s.file_parts ?? [])).toEqual([]);
+    expect(plan.slices.flatMap((s) => s.files).sort()).toEqual(['src/added-mod.ts', 'src/other-mod.ts']);
+  });
+});
+
+describe('edges_cmd contract, parsing, and security', () => {
+  test('parses valid JSONL edges including base side, end_line, member, and bidirectional/co_land, and rejects malformed records', () => {
+    const valid = [
+      JSON.stringify({ from: { path: 'src/a.ts', line: 10 }, to: { path: 'src/b.ts', line: 3, end_line: 8, member: 'foo' }, kind: 'value' }),
+      '',
+      JSON.stringify({ from: { path: './src/iface.ts', line: 5 }, to: { path: 'src/table.ts', line: 12 }, kind: 'co_land' }),
+      JSON.stringify({ from: { path: 'src/old.ts', line: 4, side: 'base' }, to: { path: 'src/caller.ts', line: 9, side: 'base' }, kind: 'removes', side: 'base' }),
+    ].join('\n');
+    const edges = parseEdgesJsonl(valid);
+    expect(edges).toHaveLength(3);
+    expect(edges[0]!.to.member).toBe('foo');
+    expect(edges[1]!.bidirectional).toBe(true);
+    expect(edges[1]!.from.path).toBe('src/iface.ts');
+    expect(edges[2]!.side).toBe('base');
+
+    expect(() => parseEdgesJsonl('not json')).toThrow(/not valid JSON/);
+    expect(() => parseEdgesJsonl(JSON.stringify({ from: { path: '../escape.ts' }, to: { path: 'src/a.ts' } }))).toThrow(/safe repo-relative/);
+    expect(() => parseEdgesJsonl(JSON.stringify({ from: { path: 'src/a.ts', line: 0 }, to: { path: 'src/b.ts' } }))).toThrow(/positive integer/);
+    expect(() => parseEdgesJsonl(JSON.stringify({ from: { path: 'src/a.ts' }, to: { path: 'src/b.ts' }, kind: 'bogus' }))).toThrow(/kind/);
+  });
+
+  test('parseEdgesCmdFlag accepts JSON argv array, CommandSpec object, or single executable, and rejects shell strings', () => {
+    expect(parseEdgesCmdFlag('["bun","scripts/edges.ts"]')).toEqual({ argv: ['bun', 'scripts/edges.ts'] });
+    expect(parseEdgesCmdFlag('{"argv":["./edges.sh"],"timeout_ms":5000}')).toEqual({ argv: ['./edges.sh'], timeout_ms: 5000 });
+    expect(parseEdgesCmdFlag('./scripts/edges.sh')).toEqual({ argv: ['./scripts/edges.sh'] });
+    expect(() => parseEdgesCmdFlag('bun scripts/edges.ts')).toThrow(/does not split shell strings/);
+  });
+
+  test('refuses --edges-cmd under --ci, enforces --allow-repo-commands, refuses pull_request_target, and has no cap override', () => {
+    const { repo, state, tools } = newRepo();
+    fs.writeFileSync(path.join(tools, 'edges.mjs'), 'process.stdout.write("");\n');
+    write(repo, 'src/a.ts', 'export const a = 1;\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 20 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'edges.mjs')] },
+        verify_cmd: { argv: [BUN, '-e', 'process.exit(0)'] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.ts', 'export const a = 2;\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const ciFlag = runPort(repo, state, ['plan', '--ci', '--edges-cmd', '["echo"]', '--json']);
+    expect(ciFlag.status).toBe(2);
+    expect(ciFlag.json().error?.detail).toContain('--edges-cmd is refused in CI mode');
+
+    const noConsentDraft = runPort(repo, state, ['plan', '--trust', 'worktree', '--json']);
+    expect(noConsentDraft.status).toBe(0);
+    expect(noConsentDraft.json().result!.dep_order).toBe('partial_no_exec');
+
+    const noConsentVerify = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--json']);
+    expect(noConsentVerify.status).toBe(3);
+    expect(noConsentVerify.json().error?.code).toBe('PORT_COMMANDS_DISABLED');
+
+    const prt = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--json'], { GITHUB_EVENT_NAME: 'pull_request_target' });
+    expect(prt.status).toBe(2);
+    expect(prt.json().error?.code).toBe('PORT_UNSAFE_CI_EVENT');
+
+    const bypass = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-oversized', '--json']);
+    expect(bypass.status).toBe(2);
+  });
+});
+
+describe('edges_cmd exact topological / SCC planning + verification', () => {
+  test('orders a TypeScript hub interface, three implementations, keyed table, and callers at strict cap with plan == check-slice', () => {
+    const { repo, state, tools } = newRepo();
+    const sections = ['alpha', 'beta', 'gamma'] as const;
+    const spacer = (tag: string) => Array.from({ length: 5 }, (_, i) => '  // ' + tag + ' note ' + i).join('\n') + '\n';
+    const makeFiles = (extra: number): Record<string, string> => {
+      const sec = (s: string, fn: (n: string) => string) => spacer(s) + Array.from({ length: extra + 1 }, (_, i) => fn(s + 'Op' + i)).join('');
+      const files: Record<string, string> = {
+        'tsconfig.json': JSON.stringify({
+          compilerOptions: { target: 'esnext', module: 'esnext', moduleResolution: 'bundler', strict: true, noEmit: true, skipLibCheck: true, types: [], lib: ['esnext'] },
+          include: ['src'],
+        }) + '\n',
+        'src/contract.ts': 'export interface Contract {\n' + sections.map((s) => sec(s, (n) => '  ' + n + '(id: string): string;\n')).join('') + '}\n',
+        'src/costs.ts': "import type { Contract } from './contract';\nexport const COSTS: Record<keyof Contract, number> = {\n" + sections.map((s) => sec(s, (n) => '  ' + n + ': ' + n.length + ',\n')).join('') + '};\n',
+      };
+      for (const impl of ['one', 'two', 'three']) {
+        files['src/impl-' + impl + '.ts'] =
+          "import type { Contract } from './contract';\nexport class " + impl[0]!.toUpperCase() + impl.slice(1) + 'Impl implements Contract {\n' +
+          sections.map((s) => sec(s, (n) => '  ' + n + '(id: string): string {\n    return ' + JSON.stringify(impl + ':' + n) + ' + id;\n  }\n')).join('') + '}\n';
+      }
+      files['src/caller.ts'] =
+        "import type { Contract } from './contract';\nexport function runAll(c: Contract): string[] {\n  return [" +
+        sections.flatMap((s) => Array.from({ length: extra + 1 }, (_, i) => 'c.' + s + 'Op' + i + "('x')")).join(', ') +
+        '];\n}\n';
+      return files;
+    };
+
+    const edgesScript = [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      'const trunk = process.env.GSTACK_PORT_TRUNK_WORKTREE;',
+      'const emit = (from, to, kind) => console.log(JSON.stringify({ from, to, kind }));',
+      "const contractLines = fs.readFileSync(path.join(trunk, 'src/contract.ts'), 'utf8').split('\\n');",
+      'const sigLine = new Map();',
+      'contractLines.forEach((l, i) => { const m = /^  ([a-zA-Z0-9_]+)\\(/.exec(l); if (m) sigLine.set(m[1], i + 1); });',
+      "for (const impl of ['one', 'two', 'three']) {",
+      "  const p = 'src/impl-' + impl + '.ts';",
+      "  fs.readFileSync(path.join(trunk, p), 'utf8').split('\\n').forEach((l, i) => {",
+      '    const m = /^  ([a-zA-Z0-9_]+)\\(/.exec(l);',
+      "    if (m && sigLine.has(m[1])) emit({ path: 'src/contract.ts', line: sigLine.get(m[1]) }, { path: p, line: i + 1 }, 'implements');",
+      '  });',
+      '}',
+      "fs.readFileSync(path.join(trunk, 'src/costs.ts'), 'utf8').split('\\n').forEach((l, i) => {",
+      '  const m = /^  ([a-zA-Z0-9_]+):/.exec(l);',
+      '  if (m && sigLine.has(m[1])) {',
+      "    emit({ path: 'src/costs.ts', line: i + 1 }, { path: 'src/contract.ts', line: sigLine.get(m[1]) }, 'type');",
+      "    emit({ path: 'src/contract.ts', line: sigLine.get(m[1]) }, { path: 'src/costs.ts', line: i + 1 }, 'implements');",
+      '  }',
+      '});',
+      "fs.readFileSync(path.join(trunk, 'src/caller.ts'), 'utf8').split('\\n').forEach((l, i) => {",
+      '  for (const m of l.matchAll(/c\\.([a-zA-Z0-9_]+)\\(/g)) {',
+      "    if (sigLine.has(m[1])) emit({ path: 'src/caller.ts', line: i + 1 }, { path: 'src/contract.ts', line: sigLine.get(m[1]) }, 'value');",
+      '  }',
+      '});',
+    ].join('\n');
+    fs.writeFileSync(path.join(tools, 'ts-edges.mjs'), edgesScript);
+
+    for (const [rel, text] of Object.entries(makeFiles(0))) write(repo, rel, text);
+    writeConfig(repo, {
+      limits: { cap_source_lines: 40 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'ts-edges.mjs')] },
+        verify_cmd: { argv: [BUN, TSC_JS, '--pretty', 'false', '-p', 'tsconfig.json'], timeout_ms: 120_000 },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    for (const [rel, text] of Object.entries(makeFiles(5))) write(repo, rel, text);
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const outPath = path.join(makeTempDir(), 'plan.json');
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--write', outPath, '--json']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.dep_order).toBe('full');
+    expect(plan.cap_source_lines).toBe(40);
+    expect(plan.slices.length).toBeGreaterThanOrEqual(4);
+    expect(plan.slices.every((s) => s.verification === 'verified' && s.ready_to_cut === true && s.source_lines <= 40)).toBe(true);
+    expect(plan.slices.reduce((n, s) => n + s.source_lines, 0)).toBe(plan.total_source_lines);
+    expect(plan.verify.runs).toBe(1 + plan.slices.length);
+
+    const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+    expect(trees).toEqual(plan.slices.map((s) => s.verified_tree!));
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+
+    for (const [i, slice] of plan.slices.entries()) {
+      const parent = i === 0 ? mergeBase : git(repo, ['rev-parse', 'refs/heads/land-' + i]);
+      const commit = git(repo, ['commit-tree', slice.verified_tree!, '-p', parent, '-m', slice.id]);
+      git(repo, ['update-ref', 'refs/heads/land-' + (i + 1), commit]);
+      const checked = runPort(repo, state, ['check-slice', '--trust', 'worktree', '--base', parent, '--head', commit, '--override-base', '--json']);
+      expect(checked.status).toBe(0);
+      expect(checked.json().result!.source_lines).toBe(slice.source_lines);
+    }
+
+    const resumed = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--verify-resume', outPath, '--json']);
+    expect(resumed.status).toBe(0);
+    expect(resumed.json().result!.verify.runs).toBe(0);
+
+    const otherEdges = path.join(tools, 'empty-edges.mjs');
+    fs.writeFileSync(otherEdges, 'process.stdout.write("");\n');
+    const badResume = runPort(repo, state, [
+      'plan', '--trust', 'worktree', '--verify', '--allow-repo-commands',
+      '--edges-cmd', JSON.stringify([BUN, otherEdges]),
+      '--verify-resume', outPath, '--json',
+    ]);
+    expect(badResume.status).toBe(2);
+  });
+
+  test('orders a language-agnostic custom syntax + base-side removal via CLI --edges-cmd', () => {
+    const { repo, state, tools } = newRepo();
+    const checker = [
+      "import fs from 'node:fs';",
+      'let bad = 0;',
+      'const defs = new Map();',
+      "for (const f of fs.readdirSync('src')) {",
+      "  const p = 'src/' + f;",
+      "  const lines = fs.readFileSync(p, 'utf8').split('\\n');",
+      '  defs.set(p, new Set(lines.map((l) => /^define (\\w+)$/.exec(l)?.[1]).filter(Boolean)));',
+      '}',
+      "for (const f of fs.readdirSync('src')) {",
+      "  const p = 'src/' + f;",
+      "  fs.readFileSync(p, 'utf8').split('\\n').forEach((l, i) => {",
+      '    const m = /^use (\\S+) (\\w+)$/.exec(l);',
+      "    if (m && !defs.get(m[1])?.has(m[2])) { console.error(p + ':' + (i + 1) + ': error: missing ' + m[2] + ' in ' + m[1]); bad++; }",
+      '  });',
+      '}',
+      'process.exit(bad ? 1 : 0);',
+    ].join('\n');
+    const edges = [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      'const scan = (root) => {',
+      '  const defs = new Map();',
+      '  const uses = [];',
+      "  for (const f of fs.readdirSync(path.join(root, 'src'))) {",
+      "    const p = 'src/' + f;",
+      "    fs.readFileSync(path.join(root, p), 'utf8').split('\\n').forEach((l, i) => {",
+      '      const d = /^define (\\w+)$/.exec(l);',
+      "      if (d) defs.set(p + ':' + d[1], { path: p, line: i + 1 });",
+      '      const u = /^use (\\S+) (\\w+)$/.exec(l);',
+      "      if (u) uses.push({ from: { path: p, line: i + 1 }, target: u[1] + ':' + u[2] });",
+      '    });',
+      '  }',
+      '  return { defs, uses };',
+      '};',
+      'const t = scan(process.env.GSTACK_PORT_TRUNK_WORKTREE);',
+      "for (const u of t.uses) { const d = t.defs.get(u.target); if (d) console.log(JSON.stringify({ from: u.from, to: d, kind: 'value' })); }",
+      'const b = scan(process.env.GSTACK_PORT_BASE_WORKTREE);',
+      'for (const u of b.uses) {',
+      '  if (!t.defs.has(u.target) && b.defs.has(u.target)) {',
+      "    console.log(JSON.stringify({ from: { ...b.defs.get(u.target), side: 'base' }, to: { ...u.from, side: 'base' }, kind: 'removes', side: 'base' }));",
+      '  }',
+      '}',
+    ].join('\n');
+    fs.writeFileSync(path.join(tools, 'toy-check.mjs'), checker);
+    fs.writeFileSync(path.join(tools, 'toy-edges.mjs'), edges);
+
+    const pad = '# keep 1\n# keep 2\n# keep 3\n# keep 4\n# keep 5\n';
+    write(repo, 'src/lib.toy', 'define oldFn\n' + pad);
+    write(repo, 'src/app.toy', 'use src/lib.toy oldFn\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 3 },
+      commands: { verify_cmd: { argv: [BUN, path.join(tools, 'toy-check.mjs')] } },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/lib.toy', pad + 'define newFn\n');
+    write(repo, 'src/app.toy', 'use src/lib.toy newFn\n');
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, [
+      'plan', '--trust', 'worktree', '--verify', '--allow-repo-commands',
+      '--edges-cmd', JSON.stringify([BUN, path.join(tools, 'toy-edges.mjs')]),
+      '--json',
+    ]);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.slices.every((s) => s.source_lines <= 3 && s.verification === 'verified')).toBe(true);
+    const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+  });
+
+  test('fails closed with PORT_SLICE_SCC_OVERSIZED when an irreducible exact-edge cycle exceeds the fixed cap', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'cycle-edges.mjs', [
+      "console.log(JSON.stringify({ from: { path: 'src/a.txt' }, to: { path: 'src/b.txt' }, kind: 'co_land', bidirectional: true }));",
+    ].join('\n'));
+    write(repo, 'src/a.txt', 'a1\na2\n');
+    write(repo, 'src/b.txt', 'b1\nb2\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 4 },
+      commands: { edges_cmd: { argv: [BUN, path.join(tools, 'cycle-edges.mjs')] } },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.txt', 'a1_new\na2_new\n');
+    write(repo, 'src/b.txt', 'b1_new\nb2_new\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    // Without --allow-repo-commands, edges_cmd is never executed and plan warns with dep_order=partial_no_exec.
+    const noExec = runPort(repo, state, ['plan', '--trust', 'worktree', '--json']);
+    expect(noExec.status).toBe(0);
+    expect(noExec.json().result?.dep_order).toBe('partial_no_exec');
+    expect((noExec.json().result?.warnings ?? []).some((w: string) => w.includes('edges_cmd'))).toBe(true);
+
+    // With --allow-repo-commands, the 6-line bidirectional cycle exceeds cap 4 and fails closed.
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(1);
+    expect(r.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+  });
+
+  test('repairs a missing edge omitted by edges_cmd via verify_cmd diagnostics + bisection under strict cap', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'check-order.mjs', [
+      "import fs from 'node:fs';",
+      "const a = fs.readFileSync('src/a.toy', 'utf8');",
+      "const b = fs.readFileSync('src/b.toy', 'utf8');",
+      "if (a.includes('callB') && !b.includes('defB')) {",
+      "  console.error('src/a.toy:1:1: error: defB is not defined');",
+      "  process.exit(1);",
+      "}",
+    ].join('\n'));
+    // Deliberately emits ZERO edges — forces verify_cmd diagnostic repair to discover a.toy -> b.toy!
+    write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    write(repo, 'src/a.toy', 'oldA1\noldA2\n');
+    write(repo, 'src/b.toy', 'oldB1\noldB2\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 4 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'check-order.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.toy', 'callB\nnewA2\n');
+    write(repo, 'src/b.toy', 'defB\nnewB2\n');
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const outPath = path.join(makeTempDir(), 'plan.json');
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--write', outPath, '--json']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.slices.length).toBe(2);
+    expect(plan.slices[0]!.files).toContain('src/b.toy');
+    expect(plan.slices[1]!.files).toContain('src/a.toy');
+    expect(plan.slices.every((s) => s.source_lines <= 4 && s.verification === 'verified')).toBe(true);
+    const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+
+    // --verify-resume reuses the verified slices cleanly when config/refs match.
+    const resumed = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--verify-resume', outPath, '--allow-repo-commands', '--json']);
+    expect(resumed.status).toBe(0);
+    expect(resumed.json().result?.plan_status).toBe('verified');
+    expect(resumed.json().result?.verify?.runs).toBe(0);
+    expect(resumed.json().result?.verify?.verified_slices).toBe(2);
+  });
+
+  test('keeps lifetime quote annotations balanced across generic angle/comma/plus/paren contexts', () => {
+    const base = [
+      "pub struct Holder<'a, T: 'a + Sync> {",
+      "    pub inner: &'a T,",
+      "}",
+      "",
+      "pub fn keep_a<'a>(x: &'a str) -> &'a str { x }",
+      "",
+      "pub fn keep_b<'a, 'b>(a: &'a str, b: &'b str) -> &'a str { a }",
+      "",
+    ].join('\n');
+    const head = [
+      "pub struct Holder<'a, T: 'a + Sync> {",
+      "    pub inner: &'a T,",
+      "}",
+      "",
+      "pub fn keep_a<'a>(x: &'a str) -> &'a str { x }",
+      "",
+      "pub fn added_one<'a>(v: &'a str) -> &'a str {",
+      "    let _tag = ('a', v);",
+      "    v",
+      "}",
+      "",
+      "pub fn keep_b<'a, 'b>(a: &'a str, b: &'b str) -> &'a str { a }",
+      "",
+      "pub fn added_two<'a, 'b: 'a>(x: &'a str, _y: &'b str) -> &'a str {",
+      "    x",
+      "}",
+      "",
+    ].join('\n');
+    const cut = cutChunks(base, head, 'changed');
+    expect(cut.hunks.length).toBe(2);
+    expect(cut.glued.every((g) => !g)).toBe(true);
+  });
+
+  test('supports double --verify-resume across partially-landed file_parts without duplicating files and file_parts', () => {
+    const { repo, state, tools } = newRepo();
+    const pad = Array.from({ length: 6 }, (_, i) => '// keep line ' + i).join('\n') + '\n';
+    const baseText = [
+      'export function baseOne(): number { return 1; }',
+      pad,
+      'export function baseTwo(): number { return 2; }',
+      pad,
+      'export function baseThree(): number { return 3; }',
+      '',
+    ].join('\n');
+    const headText = [
+      'export function baseOne(): number { return 1; }',
+      'export function addedOne(): number { return 10; }',
+      'export function addedOneB(): number { return 11; }',
+      pad,
+      'export function baseTwo(): number { return 2; }',
+      'export function addedTwo(): number { return 20; }',
+      'export function addedTwoB(): number { return 21; }',
+      pad,
+      'export function baseThree(): number { return 3; }',
+      'export function addedThree(): number { return 30; }',
+      'export function addedThreeB(): number { return 31; }',
+      '',
+    ].join('\n');
+    write(tools, 'noop-edges.mjs', "process.stdout.write('');\n");
+    write(tools, 'always-ok.mjs', 'process.exit(0);\n');
+    write(repo, 'src/big.ts', baseText);
+    writeConfig(repo, {
+      limits: { cap_source_lines: 2 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'noop-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'always-ok.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/big.ts', headText);
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const plan1 = path.join(makeTempDir(), 'p1.json');
+    const plan2 = path.join(makeTempDir(), 'p2.json');
+    const plan3 = path.join(makeTempDir(), 'p3.json');
+
+    // Run 1: stop after baseline + 1 verified slice (file_parts landed for chunk 1; remaining chunks sit in unverified tail).
+    const r1 = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--max-verify-runs', '2', '--write', plan1, '--json']);
+    expect(r1.status).toBe(1);
+    const p1 = JSON.parse(fs.readFileSync(plan1, 'utf8'));
+    expect(p1.verify.verified_slices).toBe(1);
+    for (const s of p1.slices) {
+      const partPaths = new Set((s.file_parts ?? []).map((fp: { path: string }) => fp.path));
+      expect(s.files.some((f: string) => partPaths.has(f))).toBe(false);
+    }
+
+    // Run 2: resume from plan1, stop after 1 more verified slice (exercises double-resume across prior file_parts).
+    const r2 = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--verify-resume', plan1, '--allow-repo-commands', '--max-verify-runs', '1', '--write', plan2, '--json']);
+    expect(r2.status).toBe(1);
+    const p2 = JSON.parse(fs.readFileSync(plan2, 'utf8'));
+    expect(p2.verify.verified_slices).toBe(2);
+    for (const s of p2.slices) {
+      const partPaths = new Set((s.file_parts ?? []).map((fp: { path: string }) => fp.path));
+      expect(s.files.some((f: string) => partPaths.has(f))).toBe(false);
+    }
+
+    // Run 3: resume from plan2 and finish to 100% verified with byte-exact final tree.
+    const r3 = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--verify-resume', plan2, '--allow-repo-commands', '--write', plan3, '--json']);
+    expect(r3.status).toBe(0);
+    const p3 = r3.json().result!;
+    expect(p3.plan_status).toBe('verified');
+    expect(p3.slices.every((s) => s.verification === 'verified' && s.source_lines <= 2)).toBe(true);
+    const trees = landSlices(repo, mergeBase, trunkSha, p3.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+  });
+
+  test('bisects smoke_cmd failures in smoke-only mode and certifies the winning prefix with full verify+smoke', () => {
+    const { repo, state, tools } = newRepo();
+    const logPath = path.join(makeTempDir(), 'stage-log.txt');
+    write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    write(tools, 'verify-count.mjs', [
+      "import fs from 'node:fs';",
+      'fs.appendFileSync(' + JSON.stringify(logPath) + ', "verify\\n");',
+      'process.exit(0);',
+    ].join('\n'));
+    // Smoke fails only when bad.toy landed WITHOUT fix.toy (and emits no file diagnostics to force bisection).
+    write(tools, 'smoke-check.mjs', [
+      "import fs from 'node:fs';",
+      'fs.appendFileSync(' + JSON.stringify(logPath) + ', "smoke\\n");',
+      "const bad = fs.readFileSync('src/bad.toy', 'utf8');",
+      "const fix = fs.readFileSync('src/fix.toy', 'utf8');",
+      "if (bad.includes('boom') && !fix.includes('guard')) process.exit(1);",
+      'process.exit(0);',
+    ].join('\n'));
+    write(repo, 'src/a1.toy', 'v0\n');
+    write(repo, 'src/a2.toy', 'v0\n');
+    write(repo, 'src/bad.toy', 'v0\n');
+    write(repo, 'src/fix.toy', 'v0\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 6 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'verify-count.mjs')] },
+        smoke_cmd: { argv: [BUN, path.join(tools, 'smoke-check.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a1.toy', 'v1\n');
+    write(repo, 'src/a2.toy', 'v1\n');
+    write(repo, 'src/bad.toy', 'boom\n');
+    write(repo, 'src/fix.toy', 'guard\n');
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+    const stages = fs.readFileSync(logPath, 'utf8').trim().split('\n');
+    const verifyCount = stages.filter((s) => s === 'verify').length;
+    const smokeCount = stages.filter((s) => s === 'smoke').length;
+    // Smoke-only bisection probes ran smoke without re-running verify, so smokeCount > verifyCount.
+    expect(smokeCount).toBeGreaterThan(verifyCount);
+  });
+
+  test('ties diagnostics in unchanged caller files to pending providers instead of only deferring', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    // Unchanged src/caller.toy calls calleeFn() which requires newHelper from pending src/provider.toy.
+    write(tools, 'unchanged-caller-check.mjs', [
+      "import fs from 'node:fs';",
+      "const callee = fs.readFileSync('src/callee.toy', 'utf8');",
+      "const provider = fs.readFileSync('src/provider.toy', 'utf8');",
+      "if (callee.includes('requireNewHelper') && !provider.includes('function newHelper')) {",
+      "  console.error('src/caller.toy:1:1: error: missing newHelper for calleeFn');",
+      '  process.exit(1);',
+      '}',
+      'process.exit(0);',
+    ].join('\n'));
+    write(repo, 'src/caller.toy', 'calleeFn(ctx)\n');
+    write(repo, 'src/callee.toy', 'export function calleeFn() { return 1; }\n');
+    write(repo, 'src/provider.toy', 'export function oldHelper() { return 1; }\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 2 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'unchanged-caller-check.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/callee.toy', 'export function calleeFn() { return requireNewHelper(); }\n');
+    write(repo, 'src/provider.toy', 'export function newHelper() { return 2; }\n');
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.slices[0]!.files).toContain('src/provider.toy');
+    expect(plan.slices[1]!.files).toContain('src/callee.toy');
+    const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+  });
+
+  test('PR 3 planner modules stay 100% language-, tool-, and repository-agnostic', () => {
+    const mods = ['text-cut', 'edges-cmd', 'verify-read', 'verify-atoms', 'verify-slices', 'verify-edges', 'verify-edges-repair'];
+    const forbidden = /\b(?:tsc|tsgo|cargo|rustc|typescript|javascript|python|golang|node_modules)\b|\.(?:tsx?|jsx?|rs|py|go)['"`/)]/i;
+    for (const mod of mods) {
+      const source = fs.readFileSync(path.join(ROOT, 'lib', 'port', mod + '.ts'), 'utf8').replace(/^import .*$/gm, '');
+      expect({ mod, hit: forbidden.exec(source)?.[0] ?? null }).toEqual({ mod, hit: null });
+    }
+  });
+});

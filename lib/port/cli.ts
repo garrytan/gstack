@@ -9,6 +9,7 @@ import { runCheckSlice } from './check-slice';
 import { resolveMaxOutputBytes } from './exec';
 import { runGaps, type ScopedLabelApproval } from './gaps';
 import { runParity } from './parity';
+import { parseEdgesCmdFlag } from './edges-cmd';
 import { postProcessPlan } from './verify';
 import { resolveRepoRoot } from './git';
 import { runPlan } from './plan';
@@ -84,6 +85,7 @@ interface ParsedArgs {
   verify: boolean;
   verifyResume?: string;
   maxVerifyRuns?: number;
+  edgesCmd?: import('./types').CommandSpec;
   today?: string;
   fromFile?: string;
   initBaseline: boolean;
@@ -99,7 +101,7 @@ Commands:
   init-config [--detect] [--base <ref>] [--trunk <ref>] [--port-path <glob>] [--force]
   schema [--kind config|mutants|member-map|envelope|plan|status|check-slice|sync|audit]
   plan [--base <ref>] [--trunk <ref>] [--cap <n>] [--write <path>] [--allow-repo-commands]
-       [--verify [--verify-resume <plan.json>] [--max-verify-runs <n>]]
+       [--edges-cmd <json-argv|cmd>] [--verify [--verify-resume <plan.json>] [--max-verify-runs <n>]]
   check-slice [--base <ref>] [--head <ref>] [--run-parity] [--allow-repo-commands] [--receipt <path>]
   status [--base <ref>] [--trunk <ref>] [--now <ISO>] [--open-prs-file <path>] [--plan <plan.json>] [--strict-warnings]
   sync [--base <ref>] [--trunk <ref>] [--dry-run] [--allow-repo-commands] [--push] [--materialize-conflicts]
@@ -207,6 +209,7 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
       case '--verify': out.verify = true; break;
       case '--verify-resume': out.verifyResume = next(); out.verify = true; break;
       case '--max-verify-runs': out.maxVerifyRuns = parseIntFlag(arg, next()); break;
+      case '--edges-cmd': out.edgesCmd = parseEdgesCmdFlag(next()); break;
       case '--today': out.today = next(); break;
       case '--from-file': out.fromFile = next(); break;
       case '--init-baseline': out.initBaseline = true; break;
@@ -421,15 +424,20 @@ async function dispatchLoadedCommand(
   sanOpts: { publicSafe: boolean; repoRoot: string },
 ): Promise<number> {
   if (command === 'plan') {
+    if (args.edgesCmd && loaded.effectiveCi) {
+      throw new PortError('PORT_USAGE', '--edges-cmd is refused in CI mode (declare commands.edges_cmd in base .gstack/port.json)');
+    }
     const res = await runPlan({
       repoRoot, loaded, capOverride: args.cap, lineCountModeOverride: args.lineCountMode,
       allowRepoCommands: args.allowRepoCommands, maxOutputBytesOverride: args.maxOutputBytes,
+      edgesCmdOverride: args.edgesCmd,
       writePath: args.writePath, publicSafe: args.publicSafe, resumePlanPath: args.verifyResume,
       postProcess: (plan, post, writeCheckpoint) => postProcessPlan(plan, post, {
         verify: args.verify,
         allowRepoCommands: args.allowRepoCommands,
         maxOutputBytes: resolveMaxOutputBytes(args.maxOutputBytes, loaded.config.commands?.max_output_bytes),
         maxRuns: args.maxVerifyRuns,
+        edgesCmd: args.edgesCmd,
         onProgress: writeCheckpoint,
         log: (line) => process.stderr.write(sanitizeText(line, sanOpts) + '\n'),
       }),
@@ -647,6 +655,9 @@ export async function portMain(argv: readonly string[]): Promise<number> {
       });
     }
 
+    if (args.edgesCmd && (args.ci || process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true')) {
+      throw new PortError('PORT_USAGE', '--edges-cmd is refused in CI mode (declare commands.edges_cmd in base .gstack/port.json)');
+    }
     loaded = loadPortConfig({
       repoRoot,
       base: args.base,

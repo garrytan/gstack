@@ -93,10 +93,31 @@ export interface CommandSpec {
   bun_config?: string;
 }
 
+export type PortEdgeKind = 'type' | 'value' | 'implements' | 'import' | 'removes' | 'co_land' | 'order';
+
+export interface PortEdgeEndpoint {
+  path: string;
+  line?: number;
+  end_line?: number;
+  member?: string;
+  side?: 'trunk' | 'base';
+}
+
+export interface PortEdgeRecord {
+  /** Dependent endpoint: `from` uses/depends on `to`, so `to` must land before or with `from`. */
+  from: PortEdgeEndpoint;
+  /** Dependency endpoint: must land before or with `from`. */
+  to: PortEdgeEndpoint;
+  kind?: PortEdgeKind;
+  side?: 'trunk' | 'base';
+  bidirectional?: boolean;
+}
+
 export interface PortCommandsConfig {
   setup_cmd?: CommandSpec;
   build_cmd?: CommandSpec;
   deps_cmd?: CommandSpec;
+  edges_cmd?: CommandSpec;
   parity_test_cmd?: CommandSpec;
   gap_cmd?: CommandSpec;
   mutants_cmd?: CommandSpec;

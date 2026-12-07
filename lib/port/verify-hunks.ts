@@ -1,6 +1,7 @@
 import { diffLines } from 'diff';
 import { runGit } from './git';
 import { buildGitUnifiedPatch, computeGitBlobOid, measureDiffPartLines, parsePatchRanges } from './plan-hunk-parse';
+import { lineStates, type LineStates } from './text-cut';
 import type { LineCountMode, SliceFilePart } from './types';
 
 /** One changed region of a file: the text it replaces and the text it brings. */
@@ -44,11 +45,20 @@ export function hunkTokens(h: Hunk): Set<string> {
   return h.tokens;
 }
 
-/** Cuts a change into regions; regions separated by three unchanged lines or fewer stay together. */
+/**
+ * Cuts a change into regions; regions separated by three unchanged lines or fewer stay together,
+ * and cuts are never made inside a comment, string literal, or unbalanced bracket span.
+ */
 export function splitIntoHunks(fromText: string, toText: string, lineMode: LineCountMode): { segs: Seg[]; hunks: Hunk[] } {
   const segs: Seg[] = [];
   const hunks: Hunk[] = [];
-  let cur: { old: string; neu: string } | null = null;
+  const before = lineStates(fromText);
+  const after = lineStates(toText);
+  const neutral = (st: LineStates, at: number, len: number): boolean =>
+    !st.sound || (st.code[at] !== false && st.code[at + len] !== false && (st.depth[at] ?? 0) === (st.depth[at + len] ?? 0));
+  let cur: { old: string; neu: string; oldAt: number; neuAt: number } | null = null;
+  let oldAt = 0;
+  let neuAt = 0;
   const flush = (): void => {
     if (!cur) return;
     const h: Hunk = { id: hunks.length, oldText: cur.old, newText: cur.neu, lines: measureDiffPartLines(cur.old, cur.neu, lineMode) };
@@ -58,18 +68,34 @@ export function splitIntoHunks(fromText: string, toText: string, lineMode: LineC
   };
   const chunks = diffLines(fromText, toText);
   chunks.forEach((ch, i) => {
+    const n = lineCount(ch.value);
     if (ch.added || ch.removed) {
-      cur ??= { old: '', neu: '' };
-      if (ch.added) cur.neu += ch.value;
-      else cur.old += ch.value;
+      cur ??= { old: '', neu: '', oldAt, neuAt };
+      if (ch.added) {
+        cur.neu += ch.value;
+        neuAt += n;
+      } else {
+        cur.old += ch.value;
+        oldAt += n;
+      }
       return;
     }
-    if (cur && i < chunks.length - 1 && lineCount(ch.value) <= JOIN_GAP_LINES) {
+    const boundarySafe =
+      cur === null ||
+      ((before.code[oldAt] !== false && after.code[neuAt] !== false) &&
+        (!before.sound || !after.sound || (before.depth[oldAt] ?? 0) === (after.depth[neuAt] ?? 0)) &&
+        neutral(before, cur.oldAt, lineCount(cur.old)) &&
+        neutral(after, cur.neuAt, lineCount(cur.neu)));
+    if (cur && i < chunks.length - 1 && (n <= JOIN_GAP_LINES || !boundarySafe)) {
       cur.old += ch.value;
       cur.neu += ch.value;
+      oldAt += n;
+      neuAt += n;
       return;
     }
     flush();
+    oldAt += n;
+    neuAt += n;
     segs.push({ same: ch.value });
   });
   flush();

@@ -117,6 +117,7 @@ function configSchema(): Record<string, unknown> {
           max_output_bytes: { type: 'integer', minimum: 1024, maximum: HARD_MAX_OUTPUT_BYTES },
           timeout_ms: { type: 'integer', minimum: 1 },
           build_cache_env: { type: 'object', additionalProperties: { type: 'string' } },
+          edges_cmd: { $ref: '#/$defs/commandSpec' },
           verify_cmd: { $ref: '#/$defs/commandSpec' },
           smoke_cmd: { $ref: '#/$defs/commandSpec' },
           verify_scope: { enum: ['all', 'port_paths'] },

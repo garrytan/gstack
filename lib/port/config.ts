@@ -62,7 +62,7 @@ const ARMS_KEYS = new Set(['reference_arm', 'port_arms']);
 const CI_PARITY_KEYS = new Set(['globs', 'require_per_slice', 'workflow_globs']);
 const MEMBER_KEYS = new Set(['id', 'paths', 'depends_on', 'parity_files', 'strict', 'description']);
 const COMMANDS_KEYS = new Set([
-  'setup_cmd', 'build_cmd', 'deps_cmd', 'parity_test_cmd', 'gap_cmd',
+  'setup_cmd', 'build_cmd', 'deps_cmd', 'edges_cmd', 'parity_test_cmd', 'gap_cmd',
   'mutants_cmd', 'env_passthrough', 'max_output_bytes', 'timeout_ms', 'build_cache_env',
   'verify_cmd', 'smoke_cmd', 'verify_scope',
 ]);
@@ -263,6 +263,7 @@ function validateCommands(raw: unknown, source: string): PortCommandsConfig {
   if (obj.setup_cmd !== undefined) out.setup_cmd = validateCommandSpec(obj.setup_cmd, '/commands/setup_cmd', source);
   if (obj.build_cmd !== undefined) out.build_cmd = validateCommandSpec(obj.build_cmd, '/commands/build_cmd', source);
   if (obj.deps_cmd !== undefined) out.deps_cmd = validateCommandSpec(obj.deps_cmd, '/commands/deps_cmd', source);
+  if (obj.edges_cmd !== undefined) out.edges_cmd = validateCommandSpec(obj.edges_cmd, '/commands/edges_cmd', source);
   if (obj.parity_test_cmd !== undefined) out.parity_test_cmd = validateCommandSpec(obj.parity_test_cmd, '/commands/parity_test_cmd', source);
   if (obj.gap_cmd !== undefined) out.gap_cmd = validateCommandSpec(obj.gap_cmd, '/commands/gap_cmd', source);
   if (obj.mutants_cmd !== undefined) out.mutants_cmd = validateCommandSpec(obj.mutants_cmd, '/commands/mutants_cmd', source);
