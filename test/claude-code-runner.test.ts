@@ -610,6 +610,25 @@ describe('Claude Code verbose event arrays', () => {
 
     const withStderrAuth = parseClaudeCodeResult(truncatedTranscript, 'Not logged in. Please run claude /login.', 1);
     expect([withStderrAuth.status, withStderrAuth.error?.code]).toEqual(['unavailable', 'authentication']);
+
+    const partialArray = truncatedTranscript.slice(0, -1);
+    const signaledPartial = parseClaudeCodeResult(partialArray, '', null);
+    expect([signaledPartial.status, signaledPartial.error?.code, signaledPartial.exit_code]).toEqual(['error', 'exit', null]);
+    expect(signaledPartial.error?.message).toContain('a signal');
+    expect(signaledPartial.error?.message).not.toContain('402 Payment Required');
+    expect(signaledPartial.stderr).toBeUndefined();
+
+    const nonzeroPartial = parseClaudeCodeResult(partialArray, '', 1);
+    expect([nonzeroPartial.status, nonzeroPartial.error?.code]).toEqual(['error', 'exit']);
+
+    const zeroPartial = parseClaudeCodeResult(partialArray, '', 0);
+    expect([zeroPartial.status, zeroPartial.error?.code]).toEqual(['error', 'invalid-json']);
+
+    const partialWithRealStderr = parseClaudeCodeResult(partialArray, 'API Error: 402 Payment Required', null);
+    expect([partialWithRealStderr.status, partialWithRealStderr.error?.code]).toEqual(['unavailable', 'budget']);
+
+    const bracketedPlainError = parseClaudeCodeResult('[ERROR] API Error: 402 Payment Required', '', 1);
+    expect([bracketedPlainError.status, bracketedPlainError.error?.code]).toEqual(['unavailable', 'budget']);
   });
 
   test('ignores auth or budget words in earlier verbose events when classifying a final result failure', () => {

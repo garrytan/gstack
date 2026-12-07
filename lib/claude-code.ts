@@ -139,8 +139,9 @@ export function parseClaudeCodeResult(stdout: string, stderr: string, exitCode: 
   const errorDetail = [response.trim() ? response : '', errorMessages].filter(Boolean).join('\n');
   const errorSubtype = typeof obj?.subtype === 'string' && obj.subtype.startsWith('error');
   const actualFailure = exitCode !== 0 || !obj || Boolean(obj.is_error) || errorSubtype || !response.trim();
-  const skipRawArrayStdout = !obj && Array.isArray(raw);
-  const diagnosticOutput = obj ? [response, errorMessages].filter(Boolean).join('\n') : skipRawArrayStdout ? '' : stdout.slice(0, 4096);
+  const stdoutHead = stdout.slice(0, 4096);
+  const skipRawArrayStdout = !obj && (Array.isArray(raw) || (raw === undefined && /^\s*\[\s*\{/.test(stdoutHead)));
+  const diagnosticOutput = obj ? [response, errorMessages].filter(Boolean).join('\n') : skipRawArrayStdout ? '' : stdoutHead;
   const failureText = actualFailure
     ? `${diagnostic}\n${diagnosticOutput}\n${obj ? JSON.stringify(obj).slice(0, 4096) : ''}`
     : '';
