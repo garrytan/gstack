@@ -17,7 +17,7 @@
 # setup-free-suite.sh, xvfb-run, GSTACK_EXPECT_BINARIES=1, the free retry
 # policy), through test-free-shards.ts --files-from. The wall timeout is the
 # whole minutes the cap buys at the size's list price (UBI_SIZE, default
-# standard-16), at most 45; under 20 (the shortest useful run) it refuses
+# standard-4), at most 45; under 20 (the shortest useful run) it refuses
 # before the VM is created. On the VM it recomputes bin/gstack-wtree
 # after unpack (the tree reported) and checks that the planned set's digest
 # equals the list's before any test runs. Setup rebuilds committed build
@@ -111,7 +111,7 @@ if [ -z "${UBICLOUD_API_KEY:-${UBICLOUD_API_TOKEN:-}}" ]; then
 fi
 
 [ -n "${UBI_OWNER:-}" ] || stop 2 PREGATE_REMOTE_OWNER_REQUIRED "UBI_OWNER is not set: every VM must carry its owner" "nothing created, nothing spent" "rerun with UBI_OWNER=<your thread code>: $rerun"
-size=${UBI_SIZE:-standard-16}
+size=${UBI_SIZE:-standard-4}
 case $size in
   standard-2) ppm=0.00104 ;; standard-4) ppm=0.00208 ;; standard-8) ppm=0.00416 ;;
   standard-16) ppm=0.00831 ;; standard-30) ppm=0.01559 ;; standard-60) ppm=0.03117 ;;

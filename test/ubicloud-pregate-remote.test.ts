@@ -202,11 +202,11 @@ describe('pregate-remote.sh keyed path (stub ubi-runner)', () => {
     expect(r.exit, r.out).toBe(0);
     expect(r.report).toEqual({ tree: f.tree, tests: 2, failed: 0, spent: '0.01' });
     expect(remoteReportProblem(r.report!, f.tree)).toBeNull();
-    expect(r.out).toContain("2 files on one standard-16 VM; worst case $0.38 under the cap $2; the VM is told to stop after 2520s (the cap's 45 min wall minus 3 min for teardown)");
+    expect(r.out).toContain("2 files on one standard-4 VM; worst case $0.10 under the cap $2; the VM is told to stop after 2520s (the cap's 45 min wall minus 3 min for teardown)");
     expect(r.out).toMatch(/phases: create \d+s, setup \d+s, run \d+s, teardown \d+s; total \d+s \(target 600s\)/);
     expect(r.out.trim().split('\n').at(-1)).toMatch(/^PREGATE_REMOTE: /);
     expect(r.calls).toHaveLength(1);
-    for (const arg of ['-s standard-16 ', '--env GSTACK_EXPECT_BINARIES=1', '--env GSTACK_FREE_RETRY_FLAKY=1', '--env GSTACK_FREE_JOBS=2', '-- bash ~/.pregate-run.sh']) expect(r.calls[0]).toContain(arg);
+    for (const arg of ['-s standard-4 ', '--env GSTACK_EXPECT_BINARIES=1', '--env GSTACK_FREE_RETRY_FLAKY=1', '--env GSTACK_FREE_JOBS=2', '-- bash ~/.pregate-run.sh']) expect(r.calls[0]).toContain(arg);
     expect(fs.readFileSync(path.join(f.vm, '.pregate-files.txt'), 'utf8')).toBe('test/alpha.test.ts\ntest/beta.test.ts\n');
   }, 90_000);
 
@@ -250,11 +250,11 @@ describe('pregate-remote.sh keyed path (stub ubi-runner)', () => {
 
   test('the cap refuses before any VM is created, at the price of the size actually used', () => {
     const f = fixture();
-    const low = gate(f, ['test/alpha.test.ts'], { ...KEY, PREGATE_SPEND_CAP_USD: '0.1' });
+    const low = gate(f, ['test/alpha.test.ts'], { ...KEY, PREGATE_SPEND_CAP_USD: '0.04' });
     expect(low.exit).toBe(5);
-    expect(low.out).toContain('PREGATE_REMOTE_CAP_TOO_LOW: worst case $0.17 (20 min x $0.00831/min on standard-16) exceeds the spend cap $0.1');
+    expect(low.out).toContain('PREGATE_REMOTE_CAP_TOO_LOW: worst case $0.05 (20 min x $0.00208/min on standard-4) exceeds the spend cap $0.04');
     expect(low.out).toContain('nothing created, nothing spent');
-    expect(low.out).toContain('rerun with --spend-cap 0.17 or more');
+    expect(low.out).toContain('rerun with --spend-cap 0.05 or more');
     const big = gate(f, ['test/alpha.test.ts'], { ...KEY, PREGATE_SPEND_CAP_USD: '0.5', UBI_SIZE: 'standard-60' });
     expect(big.exit).toBe(5);
     expect(big.out).toContain('worst case $0.63 (20 min x $0.03117/min on standard-60) exceeds the spend cap $0.5');
@@ -274,12 +274,12 @@ describe('pregate-remote.sh keyed path (stub ubi-runner)', () => {
     expect(create.out).toMatch(/VM: eu-central-h1\/(ubirun-stub-\d+-[0-9a-f]{8}-t1); ubi-runner: gone: eu-central-h1\/\1 \(never existed or already destroyed\)/);
     expect(create.out).toMatch(/VM (ubirun-stub-\d+-[0-9a-f]{8}-t1); if this run is killed before its teardown line, rerun the same command to reattach; if the rerun does not reattach to it, or you give up, destroy it with: bash scripts\/ubicloud\/ubi-runner\.sh down \1\n/);
     expect(create.out).toMatch(/log: \S+\/\.context\/pregate-remote\/\S+\/run\.log/);
-    expect(create.out).toContain('spent=0.00 (0 billed min on standard-16)');
+    expect(create.out).toContain('spent=0.00 (0 billed min on standard-4)');
     const setup = gate(fixture(), ['test/alpha.test.ts'], { ...KEY, STUB_SETUP_FAIL: '1' });
     expect(setup.exit, setup.out).toBe(4);
     expect(setup.out).toContain('ubi-runner: setup failed');
     expect(setup.out).toMatch(/; ubi-runner: destroyed eu-central-h1\/ubirun-stub-\d+-[0-9a-f]{8}-t1/);
-    expect(setup.out).toContain('spent=0.01 (1 billed min on standard-16)');
+    expect(setup.out).toContain('spent=0.01 (1 billed min on standard-4)');
     const ssh = gate(fixture(), ['test/alpha.test.ts'], { ...KEY, STUB_FAIL: 'ssh' });
     expect(ssh.exit, ssh.out).toBe(4);
     expect(ssh.out).toContain('infrastructure failure (ubi-runner exit 255): ubi-runner: command exited 255 after 1s');
@@ -307,8 +307,8 @@ describe('pregate-remote.sh keyed path (stub ubi-runner)', () => {
     expect(r.out).not.toContain('if this run is killed before its teardown line');
     expect(r.out.trim().split('\n').at(-1)).toMatch(/^PREGATE_REMOTE: /);
     expect(r.report).toMatchObject({ tree: f.tree, tests: 1, failed: 0 });
-    // Billed from created_at (5 min 10 s before the gate started), not from the reattach: 6 min at $0.00831.
-    expect(r.report!.spent).toBe('0.05');
+    // Billed from created_at (5 min 10 s before the gate started), not from the reattach: 6 min at $0.00208.
+    expect(r.report!.spent).toBe('0.02');
     expect(remoteReportProblem(r.report!, f.tree)).toBeNull();
     const plan = new RegExp(`--key-input pregate-remote tree=${f.tree} plan=[0-9a-f]{64}`);
     expect(r.calls[0]).toMatch(plan);
@@ -316,7 +316,7 @@ describe('pregate-remote.sh keyed path (stub ubi-runner)', () => {
 
     const spent = gate(fixture(), ['test/alpha.test.ts'], { ...KEY, STUB_REATTACH: `ubirun-stub-old:${created - 40 * 60}` });
     expect(spent.exit, spent.out).toBe(5);
-    expect(spent.out).toContain("PREGATE_REMOTE_CAP_SPENT: VM ubirun-stub-old, created 46 min ago for this tree and planned set, has already used the cap's 45 min wall ($0.39 of $2)");
+    expect(spent.out).toContain("PREGATE_REMOTE_CAP_SPENT: VM ubirun-stub-old, created 46 min ago for this tree and planned set, has already used the cap's 45 min wall ($0.10 of $2)");
     expect(spent.out).toContain('nothing reattached; destroy it: bash scripts/ubicloud/ubi-runner.sh down ubirun-stub-old');
     expect(spent.report).toBeNull();
     expect(spent.calls).toEqual([]);
