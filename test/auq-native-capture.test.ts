@@ -671,6 +671,35 @@ fs.writeFileSync(path.join(root,'results.json'),JSON.stringify({results,privateR
       expect(extractAuqRecommendation(briefs.known_bad['empty-inline-recommendation-before-pros-cons']!.question)).toBeNull();
       // Bare choice with no reason after '.' is never fabricated into a because-clause.
       expect(normalizeAuqForJudge('Recommendation: A.').graded).toBe('Recommendation: A.');
+
+      // Inline question Recommendation: must beat a later line-start Recommendation: inside an option description.
+      const optionShadowed = serializeNativeAuq({
+        header: 'Storage',
+        question: 'ELI10: pick the DB. Recommendation: Keep Postgres because it avoids migrating paid accounts. Pros / cons: ✅ safe ❌ older.',
+        options: [
+          { label: 'A) Keep Postgres (recommended)', description: 'Recommendation: Keep.' },
+          { label: 'B) Migrate', description: 'New schema.' },
+        ],
+      });
+      const shadowedNorm = normalizeAuqForJudge(optionShadowed);
+      expect(shadowedNorm.hadLiteralBecause).toBe(true);
+      expect(shadowedNorm.graded.match(/^Recommendation: (.+)$/m)?.[1])
+        .toBe('Keep Postgres because it avoids migrating paid accounts.');
+
+      // Leading ✅ decorating the recommended choice must stay intact, while trailing ✅ pros still split.
+      const decoratedQuestion: NativePlanQuestion = {
+        header: 'Storage',
+        question: 'Recommendation: ✅ Keep Postgres because this avoids migrating paid accounts.',
+        options: [
+          { label: 'A) Keep Postgres (recommended)', description: 'No migration.' },
+          { label: 'B) Migrate', description: 'Requires backfill.' },
+        ],
+      };
+      expect(auqMachineFormatProblems(decoratedQuestion)).toEqual([]);
+      expect(extractAuqRecommendation(decoratedQuestion.question)?.body)
+        .toBe('✅ Keep Postgres because this avoids migrating paid accounts.');
+      expect(extractAuqRecommendation('ELI10: pick. Recommendation: A because fast. ✅ low risk ❌ higher memory')?.body)
+        .toBe('A because fast.');
     });
   });
 }
