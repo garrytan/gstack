@@ -2,13 +2,14 @@
  * hook-payload — reads a PreToolUse hook payload once, in TypeScript, so the shell checks behind a hook wrapper do not
  * start python3 to read the same JSON again (careful/bin/hook-extract.sh, gstack_hook_extract_tool).
  *
- *   stdin bytes -> parseHookPayload -> hookFields -> frame -> check-careful.sh --hook-fields-v1 (or check-freeze.sh)
+ *   stdin bytes -> parseHookPayload -> hookFields -> frame -> check-careful.sh --hook-fields-v1 <frame> (or check-freeze.sh)
  *
  * The frame is the text hook-extract.sh's python reader prints, behind one header line naming the fields it was built
- * for. Only a caller that passes the flag is read as a frame: plain stdin is always read as JSON, so nothing in the
- * payload or the environment can switch readers. Anything the python reader would treat differently (bytes that are
- * not UTF-8, a BOM, a NUL, a lone surrogate, a non-object, deep nesting, an oversized payload) returns null, and the
- * caller sends the original bytes to the shell check unchanged.
+ * for. It travels beside the JSON, never in place of it: check-careful.sh takes it as the argument after its flag and
+ * still gets the JSON on stdin, and reads the JSON whenever the frame does not read as a complete set. Stdin is
+ * always read as JSON, so nothing in the payload or the environment can switch readers. Anything the python reader
+ * would treat differently (bytes that are not UTF-8, a BOM, a NUL, a lone surrogate, a non-object, deep nesting, an
+ * oversized payload) returns null, and the caller sends no frame.
  */
 export const HOOK_FIELDS_FLAG = '--hook-fields-v1';
 export const HOOK_FIELDS_MAGIC = 'gstack-hook-fields-v1';

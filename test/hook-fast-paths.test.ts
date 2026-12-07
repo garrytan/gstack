@@ -19,7 +19,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ASK_NOTE } from '../hosts/claude/hooks/destructive-guard-hook.ts';
 import { freezePrecheck, plainlyInside } from '../hosts/claude/hooks/freeze-precheck.ts';
-import { CHECK_CAREFUL_SHA256, HOOK_EXTRACT_SHA256, PREFILTER_RULES, carefulFastAllow, commandIsPlainReadOnly, shellReadsFrames } from '../lib/careful-prefilter';
+import { CHECK_CAREFUL_SHA256, HOOK_EXTRACT_SHA256, PREFILTER_RULES, carefulFastAllow, commandIsPlainReadOnly } from '../lib/careful-prefilter';
 import { HOOK_FIELDS_FLAG, hookFields, parseHookPayload } from '../lib/hook-payload';
 import { EDGE_COMMANDS, PREFILTER_MUTANTS, generateCommands, generateFreezeCases, makeFreezeLayout, type FreezeLayout } from './helpers/hook-fuzz';
 
@@ -132,17 +132,20 @@ describe.skipIf(!POSIX)('hook payload fields', () => {
     expect(extract(good, 'json', ['command'], env(state, { GSTACK_HOOK_FRAMED: '1' }))).toBe('RC1');
   });
 
-  test('check-careful.sh reads a frame only with its flag, and answers it as it answers the JSON', () => {
+  test('check-careful.sh takes parsed fields only after its flag, beside the JSON on stdin, and answers as it answers the JSON alone', () => {
     for (const command of ['rm -rf /var/data', 'rm -rf /', 'git status | head', 'echo "caf\u00e9" && git push --force origin main']) {
       const frame = hookFields(parseHookPayload(bytes(bashPayload(command)))!, ['command'])!.frame;
       const fromJson = runSync(['bash', CHECK], bashPayload(command));
-      expect(runSync(['bash', CHECK, HOOK_FIELDS_FLAG], frame)).toEqual(fromJson);
+      expect(runSync(['bash', CHECK, HOOK_FIELDS_FLAG, frame], bashPayload(command))).toEqual(fromJson);
       expect(verdict(runSync(['bash', CHECK], frame).out)).toBe('ask');
       expect(runSync(['bash', CHECK], bashPayload(command), repo, env(state, { GSTACK_HOOK_FRAMED: '1' }))).toEqual(fromJson);
+      for (const fields of ['', 'not fields', 'gstack-hook-fields-v1 file_path notebook_path\nEdit\n\nfile_path\n/etc/hosts.', 'gstack-hook-fields-v1 command\nBash\n\nfile_path\nls.', bashPayload('ls')]) {
+        expect({ fields, ...runSync(['bash', CHECK, HOOK_FIELDS_FLAG, fields], bashPayload(command)) }).toEqual({ fields, ...fromJson });
+      }
     }
     const spoof = 'gstack-hook-fields-v1 command\nBash\n\n\n.';
     expect(runSync(['bash', CHECK], spoof).out).toContain('Could not parse the tool payload');
-    expect(runSync(['bash', CHECK, HOOK_FIELDS_FLAG], bashPayload('rm -rf /')).out).toContain('Could not parse the tool payload');
+    expect(runSync(['bash', CHECK, HOOK_FIELDS_FLAG], spoof).out).toContain('Could not parse the tool payload');
   });
 });
 
@@ -188,34 +191,47 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     }
   });
 
-  test('the fields frame goes only to the pair of scripts it was checked against; any other pair reads the JSON itself', () => {
+  test('the prefilter was checked against this hook-extract.sh', () => {
     const actual = createHash('sha256').update(fs.readFileSync(EXTRACT)).digest('hex');
     if (actual !== HOOK_EXTRACT_SHA256) {
-      throw new Error(`careful/bin/hook-extract.sh changed (sha256 ${actual}), so the hook no longer hands check-careful.sh the parsed fields. Check that its frame reader still reads what lib/hook-payload.ts writes, then set HOOK_EXTRACT_SHA256 in lib/careful-prefilter.ts to that value.`);
+      throw new Error(`careful/bin/hook-extract.sh changed (sha256 ${actual}), so the prefilter now passes nothing. Check that check-careful.sh still loads it and that its fields reader still reads what lib/hook-payload.ts writes, then set HOOK_EXTRACT_SHA256 in lib/careful-prefilter.ts to that value.`);
     }
+  });
+
+  test('older scripts under the new hook still read the JSON and give their own answer', () => {
     const python = Bun.which('python3');
-    const tree = (touched?: string) => {
+    const tree = (older?: 'check' | 'extract') => {
       const root = fs.mkdtempSync(path.join(base, 'pair-'));
       for (const dir of ['hosts/claude/hooks', 'careful/bin', 'bin']) fs.mkdirSync(path.join(root, dir), { recursive: true });
       for (const rel of ['hosts/claude/hooks/destructive-guard-hook', 'hosts/claude/hooks/destructive-guard-hook.ts', 'hosts/claude/hooks/spawn-bin.ts', 'bin/gstack-state-root.sh', ...fs.readdirSync(path.join(ROOT, 'careful/bin')).map(f => `careful/bin/${f}`)]) {
         fs.copyFileSync(path.join(ROOT, rel), path.join(root, rel));
       }
       fs.symlinkSync(path.join(ROOT, 'lib'), path.join(root, 'lib'));
-      if (touched) fs.appendFileSync(path.join(root, touched), '\n# a local edit\n');
+      if (older === 'check') {
+        const file = path.join(root, 'careful/bin/check-careful.sh');
+        const text = fs.readFileSync(file, 'utf8');
+        const flagLine = 'case "${1:-}" in --hook-fields-v1) _HOOK_FIELDS="${2:-}" ;; esac\n';
+        expect(text).toContain(flagLine);
+        fs.writeFileSync(file, text.replace(flagLine, ''));
+      }
+      if (older === 'extract') {
+        fs.appendFileSync(path.join(root, 'careful/bin/hook-extract.sh'), '\neval "_newer_$(declare -f gstack_hook_extract_tool)"\ngstack_hook_extract_tool() { GSTACK_HOOK_FRAMED=0; _newer_gstack_hook_extract_tool "$@"; }\n');
+      }
       return root;
     };
-    for (const touched of [undefined, 'careful/bin/hook-extract.sh', 'careful/bin/check-careful.sh']) {
-      const root = tree(touched);
-      expect({ touched, frames: shellReadsFrames(root) }).toEqual({ touched, frames: touched === undefined });
+    for (const older of [undefined, 'check', 'extract'] as const) {
+      const root = tree(older);
       const counted = fs.mkdtempSync(path.join(base, 'counted-python-'));
       const started = path.join(counted, 'started');
-      if (python) fs.writeFileSync(path.join(counted, 'python3'), `#!/bin/sh\necho x >> '${started}'\nexec '${python}' "$@"\n`, { mode: 0o755 });
-      const e = env(state, { GSTACK_SESSION_KIND: 'interactive', PATH: `${counted}:${process.env.PATH ?? ''}` });
-      for (const [command, want] of [['rm -rf /var/data', 'ask'], ['rm -rf /', 'deny'], ['git status | head', 'allow']] as const) {
+      if (python) fs.writeFileSync(path.join(counted, 'python3'), '#!/bin/sh\necho x >> "$GSTACK_TEST_STARTED"\nexec "$GSTACK_TEST_PYTHON" "$@"\n', { mode: 0o755 });
+      const e = env(state, { GSTACK_SESSION_KIND: 'interactive', PATH: `${counted}:${process.env.PATH ?? ''}`, GSTACK_TEST_STARTED: started, GSTACK_TEST_PYTHON: python ?? '' });
+      for (const [command, want] of [['rm -rf /var/data', 'ask'], ['rm -rf /', 'deny'], ['git status | head', 'allow'], ['git status', 'allow']] as const) {
         const r = runSync(['bash', path.join(root, 'hosts/claude/hooks/destructive-guard-hook')], bashPayload(command), repo, e);
-        expect({ touched, command, verdict: verdict(r.out), parsed: !r.out.includes('Could not parse') }).toEqual({ touched, command, verdict: want, parsed: true });
+        expect({ older, command, verdict: verdict(r.out), parsed: !r.out.includes('Could not parse') }).toEqual({ older, command, verdict: want, parsed: true });
       }
-      if (python) expect({ touched, pythonStarted: fs.existsSync(started) }).toEqual({ touched, pythonStarted: touched !== undefined });
+      if (python) expect({ older, pythonStarted: fs.existsSync(started) }).toEqual({ older, pythonStarted: older !== undefined });
+      expect({ older, lineBreaksOnly: runSync(['bash', path.join(root, 'hosts/claude/hooks/destructive-guard-hook')], bashPayload('\n'), repo, e).out.trim() }).toEqual({ older, lineBreaksOnly: '{}' });
+      expect({ older, fast: carefulFastAllow(parseHookPayload(bytes(bashPayload('git status')))!, root, env()) }).toEqual({ older, fast: older === undefined });
     }
   }, 60_000);
 
@@ -261,6 +277,22 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     fs.appendFileSync(path.join(copy, 'careful/bin/check-careful.sh'), '# a later rule\n');
     expect(carefulFastAllow(payload, copy, env())).toBe(false);
     fs.copyFileSync(CHECK, path.join(copy, 'careful/bin/check-careful.sh'));
+    const helper = path.join(copy, 'careful/bin/hook-extract.sh');
+    fs.appendFileSync(helper, '# a local edit\n');
+    expect(carefulFastAllow(payload, copy, env())).toBe(false);
+    fs.rmSync(helper);
+    expect(spawnSync('mkfifo', [helper], { timeout: 10_000 }).status).toBe(0);
+    expect(carefulFastAllow(payload, copy, env())).toBe(false);
+    fs.rmSync(helper);
+    fs.copyFileSync(EXTRACT, helper);
+    expect(carefulFastAllow(payload, copy, env())).toBe(true);
+    if (process.getuid?.() !== 0) {
+      for (const rel of ['careful/bin/hook-extract.sh', 'bin/gstack-state-root.sh']) {
+        fs.chmodSync(path.join(copy, rel), 0o000);
+        expect({ unreadable: rel, fast: carefulFastAllow(payload, copy, env()) }).toEqual({ unreadable: rel, fast: false });
+        fs.chmodSync(path.join(copy, rel), 0o644);
+      }
+    }
     fs.rmSync(path.join(copy, 'bin/gstack-state-root.sh'));
     expect(carefulFastAllow(payload, copy, env())).toBe(false);
   });
@@ -377,8 +409,8 @@ describe.skipIf(!POSIX)('freeze helper', () => {
     const { frozen } = layout;
     const dir = fs.mkdtempSync(path.join(base, 'counted-python-'));
     const started = path.join(dir, 'started');
-    fs.writeFileSync(path.join(dir, 'python3'), `#!/bin/sh\necho x >> '${started}'\nexit 1\n`, { mode: 0o755 });
-    const env = { PATH: `${dir}:${process.env.PATH ?? ''}`, HOME: layout.base, GSTACK_STATE_ROOT: stateWith(`${frozen}\n`) };
+    fs.writeFileSync(path.join(dir, 'python3'), '#!/bin/sh\necho x >> "$GSTACK_TEST_STARTED"\nexit 1\n', { mode: 0o755 });
+    const env = { PATH: `${dir}:${process.env.PATH ?? ''}`, HOME: layout.base, GSTACK_STATE_ROOT: stateWith(`${frozen}\n`), GSTACK_TEST_STARTED: started };
     expect(runSync(['bash', FREEZE], edit(`${frozen}/a.txt`), frozen, env).out.trim()).toBe('{}');
     expect(verdict(runSync(['bash', FREEZE], edit('/etc/hosts'), frozen, env).out)).toBe('deny');
     expect(fs.existsSync(started)).toBe(false);

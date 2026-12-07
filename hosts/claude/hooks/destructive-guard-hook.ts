@@ -25,7 +25,7 @@
  * Docs: docs/skill-routing-and-contracts.md#destructive-command-check.
  */
 import * as path from 'path';
-import { carefulFastAllow, shellReadsFrames } from '../../../lib/careful-prefilter';
+import { carefulFastAllow } from '../../../lib/careful-prefilter';
 import { HOOK_FIELDS_FLAG, hookFields, parseHookPayload } from '../../../lib/hook-payload';
 import { readSkillSwitch } from '../../../lib/skill-route';
 import { resolveStateRoot } from '../../../lib/state-root';
@@ -33,6 +33,8 @@ import { resolveStateRoot } from '../../../lib/state-root';
 export const ASK_NOTE = "(gstack's destructive-command check, on in every session; off: gstack-config set destructive_guard off)";
 const GSTACK_ROOT = path.join(import.meta.dir, '..', '..', '..');
 const CHECK = path.join(GSTACK_ROOT, 'careful', 'bin', 'check-careful.sh');
+/** The parsed fields ride in one argument; a longer command is left for the script to read from the JSON. */
+const MAX_FIELDS_ARG_BYTES = 32768;
 
 export type CarefulDecision = { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
 export type CarefulResult = { decision: CarefulDecision } | { raw: string } | null;
@@ -45,20 +47,18 @@ export type CarefulResult = { decision: CarefulDecision } | { raw: string } | nu
 export async function carefulDecision(input?: string | Uint8Array): Promise<CarefulResult> {
   if (!readSkillSwitch('destructive_guard').on) return null;
   let args: string[] = [];
-  let stdin = input;
   try {
     const payload = input === undefined ? null : parseHookPayload(typeof input === 'string' ? new TextEncoder().encode(input) : input);
     if (payload) {
       if (carefulFastAllow(payload, GSTACK_ROOT)) return { decision: {} };
-      const fields = shellReadsFrames(GSTACK_ROOT) ? hookFields(payload, ['command']) : null;
-      if (fields) { args = [HOOK_FIELDS_FLAG]; stdin = fields.frame; }
+      const fields = process.platform === 'win32' ? null : hookFields(payload, ['command']);
+      if (fields && Buffer.byteLength(fields.frame) <= MAX_FIELDS_ARG_BYTES) args = [HOOK_FIELDS_FLAG, fields.frame];
     }
   } catch {
     args = [];
-    stdin = input;
   }
   const { resolveWindowsBashCached, runScriptSync } = await import('../../../lib/script-invocation');
-  const r = runScriptSync(CHECK, args, { stdio: [stdin === undefined ? 'inherit' : 'pipe', 'pipe', 'inherit'], input: stdin, encoding: 'utf8', timeout: 8000 }, {
+  const r = runScriptSync(CHECK, args, { stdio: [input === undefined ? 'inherit' : 'pipe', 'pipe', 'inherit'], input, encoding: 'utf8', timeout: 8000 }, {
     resolve: () => resolveWindowsBashCached(path.join(resolveStateRoot(), 'cache', 'windows-bash.json')),
   });
   const out = (r.stdout ?? '').trim();
