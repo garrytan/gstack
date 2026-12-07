@@ -1683,6 +1683,8 @@ const GIT_MUTATING_SUBCMDS = new Set([
   'apply', 'am', 'restore', 'rm', 'mv', 'pull', 'switch', 'clean', 'checkout',
 ]);
 const GIT_FLAGS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+const RESET_INDEX_ONLY_FLAGS = new Set(['-q', '--quiet', '--mixed', '--refresh', '--no-refresh', '-N', '--intent-to-add']);
+const SHELL_OR_REVISION_CHARS_RE = /[$`~^@:*?[\]{}\\]/;
 const REVIEW_LOG_CMD_TOKEN_RE = /(?:^|\/)gstack-review-log$/;
 const SAFE_REDIRECT_TARGET_RE = new RegExp(`^(?:\\/dev\\/|\\/(?:tmp|var\\/tmp)\\/|\\$(?:\\{)?TMPDIR\\b|(?:~\\/|\\/(?:home|Users)\\/[^/]+\\/|\\/root\\/)${USER_STATE_DIR_BODY})`);
 const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/;
@@ -1749,7 +1751,35 @@ function tokenizeShellCommand(seg: string): { cmd: string; args: string[] } | nu
   return { cmd: words[0]!, args: words.slice(1) };
 }
 
-function segmentMutatesGitRepo(seg: string): boolean {
+/** The paths a plain `git add -N` names, so a later `git reset <path>` can be read as undoing it. */
+function intentToAddPaths(seg: string): string[] {
+  const parsed = tokenizeShellCommand(seg);
+  if (!parsed || !/(?:^|\/)git$/.test(parsed.cmd) || parsed.args[0] !== 'add') return [];
+  const rest = parsed.args.slice(1);
+  if (!rest.some(a => a === '-N' || a === '--intent-to-add')) return [];
+  return rest.filter(a => a !== '--' && !a.startsWith('-') && !SHELL_OR_REVISION_CHARS_RE.test(a));
+}
+
+/**
+ * A `git reset` that can only unstage: no option that moves HEAD or rewrites files, and nothing git could read as a
+ * revision. Bare, `HEAD`, and anything after `--` qualify; a path before `--` qualifies only when this run passed
+ * that same word to `git add -N`. A variable, glob or revision character in a word before `--` never qualifies.
+ */
+function isIndexOnlyReset(args: string[], intentToAdd: ReadonlySet<string>): boolean {
+  const words: string[] = [];
+  let pathsOnly = false;
+  for (const a of args) {
+    if (pathsOnly) continue;
+    if (a === '--') { pathsOnly = true; continue; }
+    if (a.startsWith('-')) { if (!RESET_INDEX_ONLY_FLAGS.has(a)) return false; continue; }
+    if (SHELL_OR_REVISION_CHARS_RE.test(a)) return false;
+    words.push(a);
+  }
+  const paths = words[0] === 'HEAD' ? words.slice(1) : words;
+  return pathsOnly ? paths.length === 0 : paths.every(p => intentToAdd.has(p));
+}
+
+function segmentMutatesGitRepo(seg: string, intentToAdd: ReadonlySet<string> = new Set()): boolean {
   const parsed = tokenizeShellCommand(seg);
   if (!parsed || !/(?:^|\/)git$/.test(parsed.cmd)) return false;
   let i = 0;
@@ -1761,6 +1791,7 @@ function segmentMutatesGitRepo(seg: string): boolean {
   }
   const sub = parsed.args[i];
   if (!sub) return false;
+  if (sub === 'reset' && i === 0 && !/^[\s({!]*[A-Za-z_][A-Za-z0-9_]*=/.test(seg)) return !isIndexOnlyReset(parsed.args.slice(1), intentToAdd);
   if (sub === 'stash') {
     const next = parsed.args[i + 1];
     return next !== 'list' && next !== 'show';
@@ -1932,11 +1963,51 @@ function collectFileOpOperands(args: string[], optsWithVal: Set<string>): { oper
   return { operands, targetDir };
 }
 
+/** One `s` command with nothing after it but g, p, I, i or a number: it can rewrite its own input and nothing else. */
+function isPlainSubstitution(script: string): boolean {
+  const d = script[1] ?? '';
+  if (script[0] !== 's' || !d || /[\w\s\\]/.test(d) || /[\r\n`]|\$[A-Za-z_{(]/.test(script)) return false;
+  let seen = 1;
+  let i = 2;
+  for (; i < script.length && seen < 3; i++) {
+    if (script[i] === '\\') { i++; continue; }
+    if (script[i] === d) seen++;
+  }
+  return seen === 3 && /^[gpIi0-9]*$/.test(script.slice(i));
+}
+
+/**
+ * The files an in-place sed rewrites, or null when that cannot be read off the command: an option other than
+ * -i, -e, -E, -r, -n (so no script file or --follow-symlinks), a backup suffix that is not a plain word (the backup
+ * then lands beside the file), a script that is not one plain substitution, or no file named.
+ */
+function sedInPlaceFiles(seg: string): string[] | null {
+  const parsed = tokenizeShellCommand(seg);
+  if (!parsed || !/(?:^|\/)sed$/.test(parsed.cmd)) return null;
+  const scripts: string[] = [];
+  const files: string[] = [];
+  let inPlace = false;
+  let endOpts = false;
+  for (let i = 0; i < parsed.args.length; i++) {
+    const a = parsed.args[i]!;
+    if (endOpts || !a.startsWith('-') || a.length === 1) { files.push(a); continue; }
+    if (a === '--') endOpts = true;
+    else if (a === '-e') { if (i + 1 >= parsed.args.length) return null; scripts.push(parsed.args[++i]!); }
+    else if (/^(?:--in-place(?:=[\w.~-]*)?|-[nEr]*i[\w.~-]*)$/.test(a)) { inPlace = true; if (parsed.args[i + 1] === '') i++; }
+    else if (!/^-[nEr]+$/.test(a)) return null;
+  }
+  if (!scripts.length && files.length) scripts.push(files.shift()!);
+  return inPlace && files.length && scripts.length && scripts.every(isPlainSubstitution) ? files : null;
+}
+
 function segmentEditsRepoViaBash(rawSeg: string, vars: Set<string>, cwd: string | null = null): boolean {
   const seg = rawSeg.trim();
   if (!seg) return false;
   const unquoted = stripQuotedShellSpans(seg);
-  if (segmentInvokesCommand(unquoted, /(?:^|\/)sed$/, /(?:^|\s)(?:-[^\s]*i|--in-place)(?:\s|$)/)) return true;
+  if (segmentInvokesCommand(unquoted, /(?:^|\/)sed$/, /(?:^|\s)(?:-[^\s]*i|-[A-Za-z]*i\S*|--in-place\S*)(?:\s|$)/)) {
+    const files = sedInPlaceFiles(seg);
+    if (!files || files.some(f => !isSafeBashTarget(f, vars, cwd))) return true;
+  }
   if (segmentInvokesCommand(unquoted, /(?:^|\/)perl$/, /(?:^|\s)-[^\s]*i(?:\s|$)/)) return true;
   if (segmentInvokesCommand(unquoted, /(?:^|\/)(?:patch|apply_patch)$/)) return true;
   const parsed = tokenizeShellCommand(seg);
@@ -2258,23 +2329,41 @@ function resolveSameCallFinishToken(
   return { kind: 'literal', value: val };
 }
 
-function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, codex: boolean): ItemCheck | null {
+/**
+ * Whether the checkout still holds what a finished review logged. The Stop hook passes one built on
+ * lib/review-finish-proof.ts; token is the start token this run printed and finished with, startedIn the folder the
+ * session was in when the skill began. Offline replays pass none and keep the transcript-only reading.
+ */
+export type FinishVerifier = (token: string, startedIn: string | undefined) => { state: 'unchanged' } | { state: 'changed' | 'unknown'; why: string };
+
+/**
+ * A /review that logged its result but printed no report. The last accepted `gstack-review-log ... --finish` stands in
+ * for the report when nothing in the repository changed after it. With verifyFinish and a fingerprint the logger
+ * recorded for that finish, "changed" is read off the disk: an equal fingerprint is accepted whatever commands ran, and
+ * a different one is refused whatever the commands looked like. Without one, later commands are read for repository
+ * edits (stale); edits between `--start` and `--finish` belong to the pass when its record reports an issue.
+ */
+function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, codex: boolean, verifyFinish?: FinishVerifier): ItemCheck | null {
   const results = new Map<string, ToolResult>();
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
   const sessionDirs = [...new Set(run.flatMap(e => (isToolUse(e) && e.cwd ? [withSlash(e.cwd)] : [])))];
   type LoggedReview =
-    | { valid: true; at: number; status: string; critical: number; findings: Array<Record<string, unknown>>; hasFinishToken: boolean }
+    | { valid: true; at: number; status: string; critical: number; findings: Array<Record<string, unknown>>; hasFinishToken: boolean; token: string | null; passStart: number; stale: string | null }
     | { valid: false; reason: string };
   let lastLog = null as LoggedReview | null;
   let sawReviewStart = false;
   let currentStartToken: string | null = null;
-  let mutatedSinceStart = false;
+  let passOpen = false;
+  let mutatedInPass = false;
+  let mutatedAfterFinish = false;
   let passStartIdx = 0;
   const consumedTokens = new Set<string>();
+  const intentToAdd = new Set<string>();
   const recordRepoMutation = (idx: number, reason: string) => {
+    if (passOpen) { mutatedInPass = true; return; }
     passStartIdx = idx;
-    if (sawReviewStart) mutatedSinceStart = true;
-    if (lastLog?.valid) lastLog = { valid: false, reason };
+    if (sawReviewStart) mutatedAfterFinish = true;
+    if (lastLog?.valid) lastLog.stale ??= reason;
   };
   for (let idx = 0; idx < run.length; idx++) {
     const e = run[idx]!;
@@ -2288,7 +2377,7 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
       const silent = !!res && !res.isError && res.text.replace(SHELL_CWD_RESET_RE, '').split(/\r?\n/).every(l => SILENT_OUTPUT_LINE_RE.test(l));
       const cwds = provenSafeCwds(stripped, spans, silent, sessionDirs);
       if (!res || res.isError) {
-        if (spans.some((s, i) => (!PRECISION_GATE_ECHO_SEG_RE.test(s.text) && segmentMutatesGitRepo(s.text)) || segmentEditsRepoViaBash(s.text, safeVars, cwds[i]))) {
+        if (spans.some((s, i) => (!PRECISION_GATE_ECHO_SEG_RE.test(s.text) && segmentMutatesGitRepo(s.text, intentToAdd)) || segmentEditsRepoViaBash(s.text, safeVars, cwds[i]))) {
           recordRepoMutation(idx, 'stale_after_bash_mutation');
         }
         continue;
@@ -2296,11 +2385,14 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
       if (DIFF_BASE_UNAVAILABLE_RE.test(stripDiffLines(res.text))) lastLog = { valid: false, reason: 'diff_base_unavailable' };
       const sameCallStartVars = new Set<string>();
       for (const [segIdx, seg] of spans.entries()) {
+        for (const added of intentToAddPaths(seg.text)) intentToAdd.add(added);
         if (segmentInvokesOrAssignsCmd(seg.text, REVIEW_LOG_CMD_TOKEN_RE, /(?:^|\s)--start\s+review(?:\s|$)/)) {
           const vm = /^(?:(?:if|elif|then|do|else)\s+)*(?:(?:local|export)\s+)?([A-Za-z_][A-Za-z0-9_]*)=/.exec(seg.text.trim());
           if (vm?.[1]) sameCallStartVars.add(vm[1]);
           sawReviewStart = true;
-          mutatedSinceStart = false;
+          passOpen = true;
+          mutatedInPass = false;
+          mutatedAfterFinish = false;
           passStartIdx = idx;
           currentStartToken = extractReviewStartToken(res.text);
           lastLog = { valid: false, reason: 'superseded_by_new_start' };
@@ -2323,7 +2415,7 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
           );
           if (sawReviewStart) {
             if (!hasFinishToken || !resolvedFinish) { lastLog = { valid: false, reason: 'unfinished_start_token' }; continue; }
-            if (mutatedSinceStart) { lastLog = { valid: false, reason: 'mutated_between_start_and_finish' }; continue; }
+            if (mutatedAfterFinish) { lastLog = { valid: false, reason: 'mutated_after_finish' }; continue; }
             if (resolvedFinish.kind === 'literal') {
               if (consumedTokens.has(resolvedFinish.value)) { lastLog = { valid: false, reason: 'reused_finish_token' }; continue; }
               if (currentStartToken !== null && resolvedFinish.value !== currentStartToken) { lastLog = { valid: false, reason: 'mismatched_finish_token' }; continue; }
@@ -2338,13 +2430,16 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
           const unresolvedFromFindings = findings.filter(isUnresolvedCriticalFindingRecord).length;
           const cleanConsistent = status.toLowerCase() !== 'clean' || (critical === 0 && unresolvedFromFindings === 0);
           if ((rec.completed === undefined || rec.completed === true) && REVIEW_LOG_COMPLETED_STATUS_RE.test(status) && typeof critical === 'number' && Number.isInteger(critical) && critical >= 0 && commitValid && cleanConsistent) {
+            const token = resolvedFinish?.kind === 'literal' && resolvedFinish.value === currentStartToken ? currentStartToken : null;
+            const reportsIssue = findings.length > 0 || [rec.issues_found, rec.auto_fixed, rec.fixed].some(n => typeof n === 'number' && n >= 1);
             if (resolvedFinish?.kind === 'literal') consumedTokens.add(resolvedFinish.value);
             if (currentStartToken !== null) consumedTokens.add(currentStartToken);
             currentStartToken = null;
-            mutatedSinceStart = false;
-            lastLog = { valid: true, at: idx, status, critical, findings, hasFinishToken };
+            lastLog = { valid: true, at: idx, status, critical, findings, hasFinishToken, token, passStart: passStartIdx, stale: mutatedInPass && !reportsIssue ? 'mutated_between_start_and_finish' : null };
+            passOpen = false;
+            mutatedInPass = false;
           }
-        } else if ((!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentMutatesGitRepo(seg.text)) || segmentEditsRepoViaBash(seg.text, safeVars, cwds[segIdx])) {
+        } else if ((!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentMutatesGitRepo(seg.text, intentToAdd)) || segmentEditsRepoViaBash(seg.text, safeVars, cwds[segIdx])) {
           recordRepoMutation(idx, 'stale_after_bash_mutation');
         }
       }
@@ -2353,9 +2448,19 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
     }
   }
   if (!lastLog?.valid) return null;
+  const verdict = lastLog.token && verifyFinish ? verifyFinish(lastLog.token, run.find((e): e is ToolUse => isToolUse(e) && !!e.cwd)?.cwd) : null;
+  if (verdict?.state === 'changed') {
+    return {
+      met: false,
+      detail: `the repository changed after gstack-review-log --finish recorded the review: ${verdict.why}`,
+      fix: item.fix ?? 'print the Pre-Landing Review for the code as it stands now, or run the review again so its record covers the current files',
+    };
+  }
+  const unchanged = verdict?.state === 'unchanged';
+  if (lastLog.stale && !unchanged) return null;
   const effectiveCritical = Math.max(lastLog.critical, lastLog.findings.filter(isUnresolvedCriticalFindingRecord).length);
   const needsPrecisionGate = item.precision_gate === true && effectiveCritical > 0 && !(codex && codexLoadedPrePrecisionSkill(run));
-  if (needsPrecisionGate && !ranPrecisionGateForReviewLog(run.slice(passStartIdx), effectiveCritical, lastLog.findings)) {
+  if (needsPrecisionGate && !ranPrecisionGateForReviewLog(run.slice(lastLog.passStart), effectiveCritical, lastLog.findings)) {
     return {
       met: false,
       detail: 'gstack-review-log reports CRITICAL findings without running gstack-review-precision gate',
@@ -2385,11 +2490,10 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
     };
   }
   const suffix = lastLog.hasFinishToken ? ' with --finish token' : '';
+  const since = unchanged ? 'the checkout unchanged since (fingerprint match)' : 'no later detected repo mutations';
   return {
     met: true,
-    detail: needsPrecisionGate
-      ? `gstack-review-log completion record${suffix} (status=${lastLog.status}, critical=${lastLog.critical}) with no later detected repo mutations and ran gstack-review-precision gate`
-      : `gstack-review-log completion record${suffix} (status=${lastLog.status}, critical=${lastLog.critical}) with no later detected repo mutations`,
+    detail: `gstack-review-log completion record${suffix} (status=${lastLog.status}, critical=${lastLog.critical}) with ${since}${needsPrecisionGate ? ' and ran gstack-review-precision gate' : ''}`,
     fix: '',
   };
 }
@@ -2408,6 +2512,7 @@ function checkItem(
   codex: boolean,
   deepOverride = false,
   contractInlineSpec: { marker: string; under: number; total_marker?: string; total_under?: number } | null = null,
+  verifyFinish?: FinishVerifier,
 ): ItemCheck {
   const texts = run.filter(e => e.kind === 'text').map(e => (e as { text: string }).text);
   const agents = run.filter((e): e is ToolUse => isToolUse(e) && AGENT_TOOLS.test(e.name));
@@ -2419,7 +2524,7 @@ function checkItem(
       const source = [...texts].reverse().find(t => headingRe.test(t));
       if (!source) {
         if (isReviewReportItem(item)) {
-          const logged = checkReviewLogFallback(run, item, codex);
+          const logged = checkReviewLogFallback(run, item, codex, verifyFinish);
           if (logged) return logged;
         }
         return { met: false, detail: `no ${heading} found`, fix: item.fix ?? `print the ${heading} with real values for ${labels.join(', ')}` };
@@ -2752,9 +2857,11 @@ function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad,
 
 /**
  * The contract against one run of the skill: from its load (the last one, or the one at loadLine) to its next load.
- * On a Codex rollout, items of a CODEX_SKIPPED_KINDS kind are left out. Pure of ambient state unless opts.env is passed.
+ * On a Codex rollout, items of a CODEX_SKIPPED_KINDS kind are left out. Pure of ambient state unless opts.env or
+ * opts.verifyFinish is passed; only the Stop hook passes verifyFinish, because it alone runs while the checkout is
+ * still as the session left it.
  */
-export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number; env?: NodeJS.ProcessEnv } = {}): CheckResult {
+export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number; env?: NodeJS.ProcessEnv; verifyFinish?: FinishVerifier } = {}): CheckResult {
   const events = t.events;
   const loads = skillLoads(t).filter(l => sameSkill(l.skill, skill));
   const load = (opts.loadLine === undefined ? loads[loads.length - 1] : loads.find(l => l.line === opts.loadLine)) ?? null;
@@ -2776,7 +2883,7 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const checked = codex ? contract.items.filter(item => !CODEX_SKIPPED_KINDS.includes(item.kind) && !CODEX_HOST_SKIPPED_KINDS.includes(item.kind)) : contract.items;
   const items: ItemResult[] = load ? checked.map(item => {
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
-    const r = checkItem(item, run, codex, deepOverride, contractInlineSpec);
+    const r = checkItem(item, run, codex, deepOverride, contractInlineSpec, opts.verifyFinish);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
     const legacyWaiver = item.id === 'edge-case-audit' ? waived.get('adversarial-pass') : undefined;
     const reason = waived.get(item.id) ?? legacyWaiver ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);
