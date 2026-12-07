@@ -20,7 +20,7 @@ import * as path from 'node:path';
 import { ASK_NOTE } from '../hosts/claude/hooks/destructive-guard-hook.ts';
 import { freezePrecheck, plainlyInside } from '../hosts/claude/hooks/freeze-precheck.ts';
 import { CHECK_CAREFUL_SHA256, HOOK_EXTRACT_SHA256, PREFILTER_RULES, carefulFastAllow, commandIsPlainReadOnly } from '../lib/careful-prefilter';
-import { HOOK_FIELDS_FLAG, hookFields, parseHookPayload } from '../lib/hook-payload';
+import { HOOK_FIELDS_ENV, HOOK_FIELDS_FLAG, hookFields, parseHookPayload } from '../lib/hook-payload';
 import { EDGE_COMMANDS, PREFILTER_MUTANTS, generateCommands, generateFreezeCases, makeFreezeLayout, type FreezeLayout } from './helpers/hook-fuzz';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -136,11 +136,12 @@ describe.skipIf(!POSIX)('hook payload fields', () => {
     for (const command of ['rm -rf /var/data', 'rm -rf /', 'git status | head', 'echo "caf\u00e9" && git push --force origin main']) {
       const frame = hookFields(parseHookPayload(bytes(bashPayload(command)))!, ['command'])!.frame;
       const fromJson = runSync(['bash', CHECK], bashPayload(command));
-      expect(runSync(['bash', CHECK, HOOK_FIELDS_FLAG, frame], bashPayload(command))).toEqual(fromJson);
+      expect(runSync(['bash', CHECK, HOOK_FIELDS_FLAG], bashPayload(command), repo, env(state, { [HOOK_FIELDS_ENV]: frame }))).toEqual(fromJson);
+      expect(runSync(['bash', CHECK], bashPayload(command), repo, env(state, { [HOOK_FIELDS_ENV]: 'gstack-hook-fields-v1 command\nBash\n\ncommand\nls.' }))).toEqual(fromJson);
       expect(verdict(runSync(['bash', CHECK], frame).out)).toBe('ask');
       expect(runSync(['bash', CHECK], bashPayload(command), repo, env(state, { GSTACK_HOOK_FRAMED: '1' }))).toEqual(fromJson);
       for (const fields of ['', 'not fields', 'gstack-hook-fields-v1 file_path notebook_path\nEdit\n\nfile_path\n/etc/hosts.', 'gstack-hook-fields-v1 command\nBash\n\nfile_path\nls.', bashPayload('ls')]) {
-        expect({ fields, ...runSync(['bash', CHECK, HOOK_FIELDS_FLAG, fields], bashPayload(command)) }).toEqual({ fields, ...fromJson });
+        expect({ fields, ...runSync(['bash', CHECK, HOOK_FIELDS_FLAG], bashPayload(command), repo, env(state, { [HOOK_FIELDS_ENV]: fields })) }).toEqual({ fields, ...fromJson });
       }
     }
     const spoof = 'gstack-hook-fields-v1 command\nBash\n\n\n.';
@@ -191,6 +192,26 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     }
   });
 
+  test('the command text never reaches a process argument, and the check unsets the fields before it starts anything', () => {
+    const real = Bun.which('bash')!;
+    const dir = fs.mkdtempSync(path.join(base, 'argv-'));
+    const log = path.join(dir, 'argv.log');
+    fs.writeFileSync(path.join(dir, 'bash'), `#!${real}\nprintf '%s\\0' "$0" "$@" >> "$GSTACK_TEST_ARGV_LOG"\nexec "$GSTACK_TEST_REAL_BASH" "$@"\n`, { mode: 0o755 });
+    const e = env(state, { GSTACK_SESSION_KIND: 'interactive', PATH: `${dir}:${process.env.PATH ?? ''}`, GSTACK_TEST_ARGV_LOG: log, GSTACK_TEST_REAL_BASH: real });
+    for (const command of ['rm -rf /var/data-TOKEN-4f9c2e', 'git push --force origin TOKEN-4f9c2e', 'echo TOKEN-4f9c2e | head']) {
+      const r = runSync(['bash', SHIM], bashPayload(command), repo, e);
+      expect({ command, out: r.out.replace(` ${ASK_NOTE}`, '') }).toEqual({ command, out: runSync(['bash', CHECK], bashPayload(command)).out });
+    }
+    const argv = fs.readFileSync(log, 'utf8');
+    expect(argv).toContain(HOOK_FIELDS_FLAG);
+    expect(argv).not.toContain('TOKEN-4f9c2e');
+    const lines = fs.readFileSync(CHECK, 'utf8').split('\n');
+    const read = lines.findIndex(line => line.includes('_HOOK_FIELDS="${GSTACK_HOOK_FIELDS_V1:-}"'));
+    expect(read).toBeGreaterThan(-1);
+    expect(lines[read + 1]).toBe('unset GSTACK_HOOK_FIELDS_V1');
+    expect(lines.slice(0, read).some(line => /^\s*[^#\s].*\$\(|^\s*(python3|node|git|find)\b/.test(line) && !/^\s*(INPUT=\$\(cat\)|_HOOK_DIR=)/.test(line))).toBe(false);
+  });
+
   test('the prefilter was checked against this hook-extract.sh', () => {
     const actual = createHash('sha256').update(fs.readFileSync(EXTRACT)).digest('hex');
     if (actual !== HOOK_EXTRACT_SHA256) {
@@ -210,7 +231,7 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
       if (older === 'check') {
         const file = path.join(root, 'careful/bin/check-careful.sh');
         const text = fs.readFileSync(file, 'utf8');
-        const flagLine = 'case "${1:-}" in --hook-fields-v1) _HOOK_FIELDS="${2:-}" ;; esac\n';
+        const flagLine = 'case "${1:-}" in --hook-fields-v1) _HOOK_FIELDS="${GSTACK_HOOK_FIELDS_V1:-}" ;; esac\n';
         expect(text).toContain(flagLine);
         fs.writeFileSync(file, text.replace(flagLine, ''));
       }
