@@ -16,8 +16,7 @@
  * payload's session_id stands in for it. Always exits 0; with the switch off it prints nothing.
  * Docs: docs/skill-routing-and-contracts.md#codex.
  */
-import { ASK_NOTE, carefulDecision } from '../../claude/hooks/destructive-guard-hook.ts';
-import { sessionKind } from '../../claude/hooks/spawn-bin';
+import { ASK_NOTE, carefulDecision, type CarefulResult } from '../../claude/hooks/destructive-guard-hook.ts';
 
 export const CODEX_ASK_NOTE = 'Codex hooks cannot ask, so gstack blocked this command: stop and ask the user whether to run it. '
   + 'If they want it, they can run it themselves by typing ! followed by the command in Codex, '
@@ -26,7 +25,7 @@ export const CODEX_ASK_NOTE = 'Codex hooks cannot ask, so gstack blocked this co
 type CodexOutput = { hookSpecificOutput: { hookEventName: 'PreToolUse'; permissionDecision: 'deny'; permissionDecisionReason: string } } | { systemMessage: string };
 
 /** What Codex gets for check-careful.sh's answer in a session of this kind; null prints nothing. */
-export function codexDecision(careful: ReturnType<typeof carefulDecision>, kind: string): CodexOutput | null {
+export function codexDecision(careful: CarefulResult, kind: string): CodexOutput | null {
   if (!careful || 'raw' in careful) return null;
   const o = careful.decision.hookSpecificOutput;
   const reason = (o?.permissionDecisionReason ?? '').trim();
@@ -42,8 +41,9 @@ export function codexDecision(careful: ReturnType<typeof carefulDecision>, kind:
 async function main(): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  const input = Buffer.concat(chunks).toString('utf8');
-  const careful = carefulDecision(input);
+  const bytes = Buffer.concat(chunks);
+  const input = bytes.toString('utf8');
+  const careful = await carefulDecision(bytes);
   if (!careful || 'raw' in careful) return;
   if (careful.decision.hookSpecificOutput?.permissionDecision === 'ask' && !process.env.CODEX_THREAD_ID) {
     try {
@@ -51,7 +51,7 @@ async function main(): Promise<void> {
       if (typeof id === 'string' && id) process.env.CODEX_THREAD_ID = id;
     } catch { /* check-careful.sh already read the payload; no id means no exec signal */ }
   }
-  const kind = careful.decision.hookSpecificOutput?.permissionDecision === 'ask' ? sessionKind(2000) : '';
+  const kind = careful.decision.hookSpecificOutput?.permissionDecision === 'ask' ? (await import('../../claude/hooks/spawn-bin')).sessionKind(2000) : '';
   const out = codexDecision(careful, kind);
   if (out) process.stdout.write(JSON.stringify(out) + '\n');
 }

@@ -27,6 +27,12 @@ if [ ! -f "$_HOOK_HELPER" ] || ! . "$_HOOK_HELPER" 2>/dev/null; then
   exit 0
 fi
 
+# The every-session hook wrapper (hosts/claude/hooks/destructive-guard-hook.ts)
+# parses the payload itself and passes --hook-fields-v1 with the parsed fields
+# on stdin, so this script does not start python3 to read the same JSON again.
+# Only that argument selects the reader: without it stdin is JSON, as before.
+case "${1:-}" in --hook-fields-v1) GSTACK_HOOK_FRAMED=1 ;; *) GSTACK_HOOK_FRAMED=0 ;; esac
+
 # Extract the "command" field value from tool_input with a real JSON parser.
 #
 # The previous extractor was
