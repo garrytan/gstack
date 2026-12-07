@@ -1,0 +1,1 @@
+- `make-pdf` now renders mermaid and excalidraw diagrams in markdown saved with Windows (CRLF) line endings. Before, those diagrams came out as raw code in the PDF with no warning, and the preview note counted zero diagrams. Contributed by @Barack-zero-to-one
