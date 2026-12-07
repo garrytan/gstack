@@ -569,7 +569,7 @@ describe('gstack-checks on a fixture repo', () => {
     expect(offQuick.status).toBe(0);
     expect(offQuick.out).toMatch(/^VERIFY skipped: no origin\/master to compare against .*\(POLICY_SOURCE_UNAVAILABLE\)\n$/);
 
-    // A local tag or branch named origin/master must never spoof refs/remotes/origin/master.
+    // A local tag or branch named origin/master must never spoof refs/remotes/origin/master (offline or online).
     expect(spawnSync('git', ['tag', 'origin/master'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
     const spoofedDefault = runBin(repo, 'gstack-checks', ['detect'], {}, offlineMaster);
     expect(spoofedDefault.status).toBe(3);
@@ -577,6 +577,29 @@ describe('gstack-checks on a fixture repo', () => {
     const spoofedExplicit = runBin(repo, 'gstack-checks', ['detect', '--base', 'master'], {}, offlineMaster);
     expect(spoofedExplicit.status).toBe(3);
     expect(spoofedExplicit.err).toContain('origin/master is not a resolvable commit');
+    expect(spawnSync('git', ['tag', '-d', 'origin/master'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['branch', 'origin/master'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    const spoofedBranchOffline = runBin(repo, 'gstack-checks', ['detect', '--base', 'master'], {}, offlineMaster);
+    expect(spoofedBranchOffline.status).toBe(3);
+    expect(spoofedBranchOffline.err).toContain('origin/master is not a resolvable commit');
+
+    // Also refuse when a spoofing tag or local branch coexists with a real refs/remotes/origin/master.
+    repo.git('tag', 'origin/master', 'HEAD');
+    try {
+      const spoofedOnlineTag = runBin(repo, 'gstack-checks', ['detect']);
+      expect(spoofedOnlineTag.status).toBe(3);
+      expect(spoofedOnlineTag.err).toContain('origin/master is ambiguous with a local tag or branch');
+    } finally {
+      repo.git('tag', '-d', 'origin/master');
+    }
+    repo.git('branch', 'origin/master', 'HEAD');
+    try {
+      const spoofedOnlineBranch = runBin(repo, 'gstack-checks', ['detect']);
+      expect(spoofedOnlineBranch.status).toBe(3);
+      expect(spoofedOnlineBranch.err).toContain('origin/master is ambiguous with a local tag or branch');
+    } finally {
+      repo.git('branch', '-D', 'origin/master');
+    }
 
     // Negative control: offline main-only checkout still references origin/main.
     const offlineMain = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-offline-main-'));

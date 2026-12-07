@@ -309,9 +309,13 @@ export function resolveChecksBase(root: string, explicit?: string, env: NodeJS.P
 export function load(root: string, base: string | undefined, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Loaded | { refused: string } {
   const b = resolveChecksBase(root, base, env);
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
-  const hasRemoteBase = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${b}^{commit}`], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0;
-  if (!hasRemoteBase && (!base || spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `origin/${b}^{commit}`], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0)) {
+  const hasRef = (ref: string) => spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', ref], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0;
+  const hasRemoteBase = hasRef(`refs/remotes/origin/${b}^{commit}`);
+  if (!hasRemoteBase && (!base || hasRef(`origin/${b}^{commit}`))) {
     return { refused: describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, b, 'gstack-checks').line };
+  }
+  if (hasRemoteBase && (hasRef(`refs/tags/origin/${b}^{commit}`) || hasRef(`refs/heads/origin/${b}^{commit}`))) {
+    return { refused: describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is ambiguous with a local tag or branch` }, b, 'gstack-checks').line };
   }
   const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
   if ('refused' in loaded) return { refused: describeRefusal(loaded.refused, b, 'gstack-checks').line };
