@@ -83,15 +83,10 @@ _write_notes_dir() {
   local parent="$1" notes_dir="$1/notes" readme="$1/notes/README.md" kind="$2"
   if [ -e "$notes_dir" ] || [ -L "$notes_dir" ]; then return 0; fi
   if [ -e "$parent" ] && [ ! -d "$parent" ]; then echo "gstack-notes-init: parent is not a directory: $parent" >&2; return 1; fi
-  mkdir -p "$parent"
-  if ! mkdir "$notes_dir" 2>/dev/null; then
-    if [ -e "$notes_dir" ] || [ -L "$notes_dir" ]; then return 0; fi
-    echo "gstack-notes-init: failed to create $notes_dir" >&2; return 1
-  fi
+  mkdir -p "$notes_dir"
   if ( set -C; umask 077; _notes_readme_template > "$readme" ) 2>/dev/null; then
     if [ "$kind" = "user" ]; then _CREATED_USER_NOTES=1; else _CREATED_PROJECT_NOTES=1; fi
-  else
-    rmdir "$notes_dir" 2>/dev/null || true
+  elif [ ! -e "$readme" ] && [ ! -L "$readme" ]; then
     echo "gstack-notes-init: failed to create $readme" >&2; return 1
   fi
 }
