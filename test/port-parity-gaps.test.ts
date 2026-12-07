@@ -8,7 +8,7 @@ import { parseBaselineRows } from '../lib/port/gaps';
 import { compareJsonLexical, tokenizeJson, validateTolerances } from '../lib/port/parity-json';
 import { planVerifyProgress } from '../lib/port/report';
 import { parseDiagnosticPaths, referencedPaths } from '../lib/port/verify';
-import { checkVerifyCommandWarnings, commandRunsTests, isCompileOnlyCommand, VERIFY_NO_TESTS_CODE } from '../lib/port/verify-cmd-check';
+import { checkVerifyCommandWarnings, commandRunsTests, isCompileOnlyCommand, verifyCmdRequiresFullExit, VERIFY_NO_TESTS_CODE } from '../lib/port/verify-cmd-check';
 import { stripBranchName } from '../lib/port/sync';
 import { applyPlanHints, canonicalizeSliceItemParts, markReadiness, placeAtFront, rebuildPlanSlices, spillOverflow, type WorkSlice } from '../lib/port/verify-items';
 import { spawnSync } from '../lib/spawn-sync';
@@ -2672,5 +2672,84 @@ describe('verify deferral progress, bounded partial plans, and file_parts orderi
     const badOpt = runPort(repo, state, VERIFY_ARGS);
     expect(badOpt.status).toBe(2);
     expect(badOpt.json().error?.code).toBe('PORT_CONFIG_INVALID');
+  });
+
+  test('verify_scope port_paths never certifies a slice when out-of-scope compiler errors short-circuit chained tests', () => {
+    expect(verifyCmdRequiresFullExit({ argv: ['sh', '-c', 'bunx tsc --noEmit --pretty false && bun test'] })).toBe(true);
+    expect(verifyCmdRequiresFullExit({ argv: ['sh', '-c', 'tsc --noEmit && cargo check'] })).toBe(true);
+    expect(verifyCmdRequiresFullExit({ argv: ['bun', 'test'] })).toBe(true);
+    expect(verifyCmdRequiresFullExit({ argv: ['bunx', 'tsc', '--noEmit'] })).toBe(false);
+    expect(verifyCmdRequiresFullExit({ argv: ['sh', '-c', 'set -e && cd pkg && bunx tsc --noEmit'] })).toBe(false);
+
+    const { repo, state, tools } = newRepo();
+    const binDir = path.join(tools, 'scope-bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    // Fake tsc fails on an excluded test file whenever src/a.ts has landed
+    fs.writeFileSync(
+      path.join(binDir, 'tsc'),
+      [
+        '#!/bin/sh',
+        'if [ -f src/a.ts ]; then',
+        '  echo "test/excluded.test.ts(1,1): error TS2322: out-of-scope failure" >&2',
+        '  exit 1',
+        'fi',
+        'exit 0',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    // Fake pytest records execution and fails if runtime broken marker exists
+    const ranMarker = path.join(tools, 'pytest-ran.flag');
+    fs.writeFileSync(
+      path.join(binDir, 'pytest'),
+      [
+        '#!/bin/sh',
+        `echo ran >> "${ranMarker}"`,
+        'if [ -f src/a.ts ] && grep -q "BROKEN_RUNTIME" src/a.ts; then',
+        '  echo "FAILED src/a.ts runtime assertion" >&2',
+        '  exit 1',
+        'fi',
+        'exit 0',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    const stubPath = binDir + path.delimiter + (process.env.PATH ?? '/usr/bin:/bin');
+
+    write(repo, 'src/base.ts', 'export const base = 1;\n');
+    write(repo, 'test/excluded.test.ts', 'export const excluded = 1;\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 20 },
+      paths: { port_paths: ['src/**'], test_globs: ['test/**'] },
+      commands: {
+        verify_cmd: { argv: ['sh', '-c', 'tsc --noEmit && pytest'], env: { PATH: stubPath } },
+        verify_scope: 'port_paths',
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.ts', 'export const a = "BROKEN_RUNTIME";\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    // Chained verify_cmd under verify_scope: port_paths must NOT discard the out-of-scope tsc exit when && pytest was skipped
+    const chainedRes = runPort(repo, state, VERIFY_ARGS);
+    expect(chainedRes.status).toBe(1);
+    const cBody = chainedRes.json() as any;
+    expect(cBody.status).toBe('verify_incomplete');
+    expect(cBody.result.slices.every((s: any) => s.verification === 'unverified')).toBe(true);
+
+    // Putting bare tsc in verify_cmd + pytest in smoke_cmd scopes out-of-scope tsc while still failing on smoke_cmd runtime failure
+    writeConfig(repo, {
+      limits: { cap_source_lines: 20 },
+      paths: { port_paths: ['src/**'], test_globs: ['test/**'] },
+      commands: {
+        verify_cmd: { argv: ['tsc', '--noEmit'], env: { PATH: stubPath } },
+        smoke_cmd: { argv: ['pytest'], env: { PATH: stubPath } },
+        verify_scope: 'port_paths',
+      },
+    });
+    const splitFail = runPort(repo, state, VERIFY_ARGS);
+    expect(splitFail.status).toBe(1);
+    expect(fs.existsSync(ranMarker)).toBe(true);
+    expect((splitFail.json() as any).structured_warnings).toBeUndefined();
   });
 });

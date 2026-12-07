@@ -27,7 +27,7 @@ import {
   type SliceSpec,
   type TreeEntry,
 } from './types';
-import { checkVerifyCommandWarnings, formatStructuredWarning } from './verify-cmd-check';
+import { checkVerifyCommandWarnings, formatStructuredWarning, verifyCmdRequiresFullExit } from './verify-cmd-check';
 import { codeIdentifiers, hunkAtLine, hunkTokens, loadHunkFile, renderHunkFile, synthFilePart, type HunkFile } from './verify-hunks';
 import {
   applyPlanHints,
@@ -298,8 +298,9 @@ function compilerErrorPaths(output: string, worktreeDir: string, known: Readonly
 }
 
 function failsInScope(ctx: Ctx, res: AdapterRunResult, output: string): boolean {
-  if ((ctx.post.loaded.config.commands?.verify_scope ?? 'all') === 'all') return true;
-  if (res.signalCode !== null || res.exitCode === null || res.exitCode >= 128) return true;
+  const cmds = ctx.post.loaded.config.commands;
+  if ((cmds?.verify_scope ?? 'all') === 'all' || (cmds?.verify_cmd && verifyCmdRequiresFullExit(cmds.verify_cmd))) return true;
+  if (res.signalCode !== null || res.exitCode === null || res.exitCode >= 128 || res.stdoutTruncated || res.stderrTruncated) return true;
   if (RUNTIME_CRASH_RE.test(output)) return true;
   const anyDiag = parseDiagnosticPaths(output, ctx.wt, ctx.known);
   if ([...anyDiag.keys()].some((p) => isCountedSourcePath(p, ctx.post.loaded.config.paths))) return true;

@@ -520,6 +520,16 @@ export function commandRunsTests(spec: CommandSpec): boolean {
   return extractCommandSegments(spec).some((seg) => classifyCommandTokens(seg) === 'runs_tests');
 }
 
+export function verifyCmdRequiresFullExit(spec: CommandSpec): boolean {
+  let activeCount = 0;
+  for (const seg of extractCommandSegments(spec)) {
+    const kind = classifyCommandTokens(seg);
+    if (kind === 'runs_tests') return true;
+    if (kind !== 'plumbing') activeCount += 1;
+  }
+  return activeCount > 1;
+}
+
 export function formatStructuredWarning(warning: PortStructuredWarning): string {
   return `${warning.code}: ${warning.message}`;
 }
