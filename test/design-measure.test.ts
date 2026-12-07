@@ -1439,6 +1439,7 @@ describe('semantic inkRoles classification in digest.json and digest.md', () => 
       colorScheme: 'light',
       bodyBackground: 'rgb(244, 246, 249)',
       htmlBackground: 'rgb(244, 246, 249)',
+      bodyColor: 'rgb(31, 41, 51)',
       fontsLoaded: ['Inter'],
       fontFaces: [],
       keyframes: [],
@@ -1486,7 +1487,28 @@ describe('semantic inkRoles classification in digest.json and digest.md', () => 
     });
     expect(singleInkDigest.inkRoles).toEqual({ body_ink: '#111827', muted_ink: null });
 
-    // Browser collector script captures computed body color
-    expect(buildDigestBrowserScript()).toContain('bodyColor');
+    // Inactive @media print var (--ink: #555555) never overrides observed screen bodyColor (#111111)
+    const printVarDigest = sanitizeSiteDigest({
+      page: { background: '#ffffff', textChars: 300 },
+      bodyColor: '#111111',
+      vars: ['--ink: #555555'],
+      ink: [{ value: '#111111', weight: 300 }],
+    });
+    expect(printVarDigest.inkRoles).toEqual({ body_ink: '#111111', muted_ink: null });
+
+    // Minority heading ink (#000000 x50) does not override dominant neutral body ink (#666666 x900) without bodyColor/vars
+    const minorityHeadingDigest = sanitizeSiteDigest({
+      page: { background: '#ffffff', textChars: 950 },
+      ink: [
+        { value: '#666666', weight: 900 },
+        { value: '#000000', weight: 50 },
+      ],
+    });
+    expect(minorityHeadingDigest.inkRoles?.body_ink).toBe('#666666');
+
+    // Browser collector script captures computed body color and filters inactive media rules
+    const script = buildDigestBrowserScript();
+    expect(script).toContain('bodyColor');
+    expect(script).toContain('matchMedia');
   });
 });

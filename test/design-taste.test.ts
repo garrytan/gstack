@@ -902,5 +902,32 @@ describe('Pass-1 hardening regressions (measure check & taste-canvas.js)', () =>
     const goodRes = checkDesignArtifact(goodHtml, { digestPath: warmDigest });
     expect(goodRes.ok).toBe(true);
     expect(goodRes.palette.items.find((t) => t.role === 'ink')?.deltaE).toBe(0);
+
+    // body.article class selector binding to muted_ink must still fail
+    const classBodyHtml = path.join(tmpRoot, 'warm-class-body.html');
+    fs.writeFileSync(classBodyHtml, `<!doctype html><html lang="en"><head><style>
+      :root { --bg: #f5f2ec; --ink: #1d1c1a; --ink-muted: #545049; --accent: #1e3a5f; }
+      body.article { background: var(--bg); color: var(--ink-muted); font-family: "Newsreader", serif; padding: 16px; border-radius: 4px; }
+      .cta { background: var(--accent); color: #fff; }
+    </style></head><body class="article"><h1>Atlas</h1><p>Copy</p></body></html>`);
+    const classBodyRes = checkDesignArtifact(classBodyHtml, { digestPath: warmDigest });
+    expect(classBodyRes.ok).toBe(false);
+    expect(classBodyRes.palette.items.find((t) => t.role === 'ink')?.matched).toBe('#545049');
+
+    // !important cascade precedence: muted !important beats later non-important primary color
+    const importantHtml = path.join(tmpRoot, 'warm-important-body.html');
+    fs.writeFileSync(importantHtml, buildPage('#545049 !important', 'body { color: #1d1c1a; }'));
+    const importantRes = checkDesignArtifact(importantHtml, { digestPath: warmDigest });
+    expect(importantRes.ok).toBe(false);
+    expect(importantRes.palette.items.find((t) => t.role === 'ink')?.matched).toBe('#545049');
+
+    // <style media="print"> must NOT reject a valid screen artifact
+    const printStyleHtml = path.join(tmpRoot, 'warm-print-style.html');
+    fs.writeFileSync(
+      printStyleHtml,
+      buildPage('var(--ink)').replace('</head>', '<style media="print">body { color: #545049; }</style></head>'),
+    );
+    const printStyleRes = checkDesignArtifact(printStyleHtml, { digestPath: warmDigest });
+    expect(printStyleRes.ok).toBe(true);
   });
 });

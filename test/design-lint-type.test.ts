@@ -254,5 +254,14 @@ describe('design-lint type: third review cycle', () => {
       '<h1>Ledger</h1><p>Body prose with artificially expanded letter spacing.</p>',
     ));
     expect(byRule(wideProse.findings, 'wide-tracking').map((f) => f.grade)).toEqual(['blocks', 'blocks']);
+
+    // Negative 5: hyphenated classes like .content-eyebrow keep the label-role message rather than body prose
+    const hyphenLabel = lintPage(page(
+      '.content-eyebrow { font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; }',
+      '<span class="content-eyebrow">Release</span><h1>Ledger</h1>',
+    ));
+    const hyphenHits = byRule(hyphenLabel.findings, 'wide-tracking');
+    expect(hyphenHits.map((f) => f.grade)).toEqual(['blocks']);
+    expect(hyphenHits[0].evidence).toContain('in a label role');
   });
 });

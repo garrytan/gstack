@@ -318,5 +318,14 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
     const stepperFail = await runKeptCheck({ before: stepperBeforeUrl, afterPaths: [], afterUrls: [stepperPermDisabledUrl], render: true, engine });
     expect([stepperFail.status, stepperFail.exitCode]).toEqual(['fail', 2]);
     expect(stepperFail.broken).toBeGreaterThanOrEqual(2);
+
+    // Unrelated script toggling export-btn must NOT exempt a disabled stepper button in live DOM mode
+    const stepperUnrelatedUrl = appPage(
+      'kept-stepper-unrelated.html',
+      '.qty { display: flex; gap: 8px }',
+      '<main><div class="qty"><button type="button" id="qty-dec" aria-label="Decrease Quantity" disabled>-</button><span id="qty">1</span><button type="button" id="qty-inc" aria-label="Increase Quantity">+</button></div><button type="button" id="export-btn">Export</button></main><script>const exp = document.getElementById("export-btn"); exp.disabled = false; document.getElementById("qty-inc").addEventListener("click", () => {});</script>',
+    );
+    const unrelatedLive = await runKeptCheck({ before: stepperBeforeUrl, afterPaths: [], afterUrls: [stepperUnrelatedUrl], render: true, engine });
+    expect([unrelatedLive.status, unrelatedLive.exitCode, unrelatedLive.broken]).toEqual(['fail', 2, 1]);
   }, 90_000);
 });

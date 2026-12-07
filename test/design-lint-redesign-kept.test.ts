@@ -1223,5 +1223,39 @@ describe('design-lint redesign-kept: CLI contract and Floor wall invariant', () 
     expect([submitRes.status, submitRes.exitCode]).toEqual(['fail', 2]);
     expect(submitRes.broken).toBeGreaterThanOrEqual(1);
     expect(submitRes.findings.some((f) => f.evidence.includes('Place Order') && f.evidence.includes('disabled'))).toBe(true);
+
+    // Negative 6: unrelated script toggling exportButton/save does NOT exempt an untouched disabled pager button
+    const unrelatedScriptAfter = page(`
+      <nav aria-label="Pagination">
+        <ul>
+          <li><button type="button" id="pg-prev" disabled>Previous</button></li>
+          <li><button type="button" id="pg-next">Next</button></li>
+        </ul>
+      </nav>
+      <button type="button" id="save">Save</button>
+      <script>
+        const exportButton = document.getElementById('save');
+        exportButton.disabled = false;
+        document.getElementById('pg-next').addEventListener('click', () => {});
+      </script>
+    `);
+    const unrelatedRes = compareKept(extractStaticSnapshot('before.html', pagerBefore), extractStaticSnapshot('after.html', unrelatedScriptAfter));
+    expect([unrelatedRes.status, unrelatedRes.exitCode, unrelatedRes.broken]).toEqual(['fail', 2, 1]);
+
+    // Negative 7: custom role="button" lacking tabindex still fails even when boundary-disabled and dynamically toggled
+    const kbBefore = page('<div class="qty-group"><span role="button" tabindex="0" id="qty-dec" aria-label="Decrease Quantity">-</span><span role="button" tabindex="0" id="qty-inc" aria-label="Increase Quantity">+</span></div>');
+    const kbAfter = page(`
+      <div class="qty-group">
+        <span role="button" id="qty-dec" aria-disabled="true" aria-label="Decrease Quantity">-</span>
+        <span role="button" tabindex="0" id="qty-inc" aria-label="Increase Quantity">+</span>
+      </div>
+      <script>
+        const dec = document.getElementById('qty-dec');
+        function sync(q) { dec.setAttribute('aria-disabled', q <= 1 ? 'true' : 'false'); }
+      </script>
+    `);
+    const kbRes = compareKept(extractStaticSnapshot('before.html', kbBefore), extractStaticSnapshot('after.html', kbAfter));
+    expect([kbRes.status, kbRes.exitCode, kbRes.broken]).toEqual(['fail', 2, 1]);
+    expect(kbRes.findings.some((f) => f.evidence.includes('tabindex'))).toBe(true);
   });
 });

@@ -432,7 +432,7 @@ function check67(ctx: LintContext, r: Reporter): void {
   }
 }
 
-const BODY_PROSE_SEL = /^(?:body|p|li|dd|blockquote|article|main)$|\.(?:prose|copy|body|paragraph|content)\b/i;
+const BODY_PROSE_SEL = /^(?:body|p|dd|blockquote|article|main)$|(?:^|[\s>+~,])\.(?:prose|copy|body|body-text|paragraph|article-body|content)(?=$|[\s>+~,:.[#])/i;
 const ID_CODE_SEL = /(?:^|[-_.])(?:sku|code|serial|identifier|datum|vhf|part[-_]?no|asset[-_]?id)(?:[-_]|$)/i;
 const BODY_TRACK_MAX_EM = 0.05;
 const EXTRA_MONO_FACE = /\b(?:inconsolata|hack|menlo|consolas|monaco|cascadia)\b/i;

@@ -165,18 +165,22 @@ export function inferInkRoles(input: InferInkRolesInput): InkRoles {
 
   let bodyInk: string | null = null;
   const validPrimaryVars = primaryVars.filter((h) => !bg || (!colorsClose(h, bg) && contrastRatio(h, bg) >= 3.0));
-  if (validPrimaryVars.length > 0) {
-    bodyInk = validPrimaryVars.find((h) => inReadable(h) || (bodyCol !== null && colorsClose(h, bodyCol)))
-      ?? (inkEntries.length === 0 || (bg !== null && contrastRatio(validPrimaryVars[0], bg) >= 4.5) ? validPrimaryVars[0] : null);
+  const observedPrimaryVar = validPrimaryVars.find((h) => (bodyCol !== null && colorsClose(h, bodyCol)) || inReadable(h));
+  if (observedPrimaryVar) {
+    bodyInk = observedPrimaryVar;
   }
   if (!bodyInk && bodyCol && (!bg || (!colorsClose(bodyCol, bg) && contrastRatio(bodyCol, bg) >= 4.5)) && !isMutedVar(bodyCol)) {
     bodyInk = bodyCol;
+  }
+  if (!bodyInk && validPrimaryVars.length > 0 && (inkEntries.length === 0 || (bg !== null && contrastRatio(validPrimaryVars[0], bg) >= 4.5 && neutral.length === 0))) {
+    bodyInk = validPrimaryVars[0];
   }
   if (!bodyInk && neutral.length > 0) {
     if (bg) {
       const top = neutral[0];
       const topContrast = contrastRatio(top.hex, bg);
-      const strongest = neutral.reduce((best, cur) => (contrastRatio(cur.hex, bg) > contrastRatio(best.hex, bg) ? cur : best), top);
+      const significant = neutral.filter((e) => e.weight >= top.weight * 0.15);
+      const strongest = significant.reduce((best, cur) => (contrastRatio(cur.hex, bg) > contrastRatio(best.hex, bg) ? cur : best), top);
       const strongContrast = contrastRatio(strongest.hex, bg);
       bodyInk = topContrast < 10.0 && strongContrast >= topContrast + 3.0 ? strongest.hex : top.hex;
     } else {
@@ -223,60 +227,274 @@ export function resolveDigestInkRoles(digest: {
   });
 }
 
+export interface BodyElementContext {
+  bodyId?: string | null;
+  bodyClasses?: string[];
+  bodyInlineStyle?: string | null;
+  htmlId?: string | null;
+  htmlClasses?: string[];
+  htmlInlineStyle?: string | null;
+}
+
+interface CascadeRank {
+  important: number;
+  inline: number;
+  specificity: number;
+  order: number;
+}
+
+interface RankedValue {
+  value: string;
+  rank: CascadeRank;
+}
+
+function beatsRank(a: CascadeRank, b: CascadeRank | undefined): boolean {
+  if (!b) return true;
+  if (a.important !== b.important) return a.important > b.important;
+  if (a.inline !== b.inline) return a.inline > b.inline;
+  if (a.specificity !== b.specificity) return a.specificity > b.specificity;
+  return a.order >= b.order;
+}
+
+function isScreenMediaQuery(media: string | null | undefined): boolean {
+  const raw = (media ?? '').trim();
+  if (!raw) return true;
+  for (const branch of raw.split(',')) {
+    const b = branch.trim().toLowerCase();
+    if (!b) continue;
+    const isNegatedPrint = /^not\s+print\b/.test(b);
+    if (!isNegatedPrint && /\b(?:print|speech|braille|embossed|handheld|projection|tty|tv|aural)\b/.test(b)) continue;
+    if (/prefers-color-scheme\s*:\s*dark|forced-colors\s*:\s*active|prefers-contrast\s*:\s*(?:more|high)/.test(b)) continue;
+    return true;
+  }
+  return false;
+}
+
 function stripHtmlCommentsAndScripts(html: string): string {
   const noComments = html.replace(/<!--[\s\S]*?-->/g, ' ');
   return noComments.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ');
 }
 
-function extractInlineStyleColor(styleAttr: string, tokens: Record<string, string>): string | null {
-  let color: string | null = null;
-  for (const m of styleAttr.matchAll(/(?:^|;)\s*color\s*:\s*([^;]+)/gi)) {
-    const resolved = resolveVars(m[1].replace(/!important$/i, '').trim(), tokens);
-    const hex = toSolidHex(resolved);
-    if (hex) color = hex;
-  }
-  return color;
+function readTagAttr(attrs: string, name: string): string | null {
+  const re = new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|\x27([^\x27]*)\x27|([^\\s\"\x27<>`]+))", "i");
+  const m = re.exec(attrs);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? null) : null;
 }
 
-/** Resolve the effective default body text color declared in CSS (and optional inline body style). */
-export function extractBodyInkColorFromCss(cssText: string, bodyInlineStyle?: string | null): string | null {
-  const rules = parseCss(cssText, 'artifact.css');
-  const tokens = buildTokens(rules);
-  let rootCol: string | null = null;
-  let bodyCol: string | null = null;
+function matchCompoundForTag(
+  compound: string,
+  tagName: 'body' | 'html',
+  elId: string | null,
+  elClasses: Set<string>,
+): number | null {
+  const s = compound.trim();
+  if (!s || s === '*') return tagName === 'body' ? 0 : null;
+  if (/:(?:hover|focus|active|visited|target|focus-visible|focus-within)|::/i.test(s)) return null;
+  let rest = s.replace(/:where\([^)]*\)/gi, '');
+  let ids = 0;
+  let classes = 0;
+  let types = 0;
+  let matchedRootPseudo = false;
 
-  for (const rule of rules) {
-    if (rule.keyframes || (rule.media && !/^(?:screen|all)$/i.test(rule.media.trim()))) continue;
-    const sels = rule.selector.split(',').map((s) => s.replace(/\s+/g, ' ').trim());
-    const hitsBody = sels.some((s) => /^(?:html\s*>\s*)?body$/i.test(s));
-    const hitsRoot = sels.some((s) => /^(?:html|:root)$/i.test(s));
-    if (!hitsBody && !hitsRoot) continue;
+  const tagMatch = /^([a-z][a-z0-9-]*)/i.exec(rest);
+  if (tagMatch) {
+    if (tagMatch[1].toLowerCase() !== tagName) return null;
+    types += 1;
+    rest = rest.slice(tagMatch[0].length);
+  }
+  while (rest.length > 0) {
+    if (rest.startsWith(':root')) {
+      if (tagName !== 'html') return null;
+      matchedRootPseudo = true;
+      classes += 1;
+      rest = rest.slice(5);
+      continue;
+    }
+    const idM = /^#([a-zA-Z0-9_-]+)/.exec(rest);
+    if (idM) {
+      if (!elId || idM[1] !== elId) return null;
+      ids += 1;
+      rest = rest.slice(idM[0].length);
+      continue;
+    }
+    const clsM = /^\.([a-zA-Z0-9_-]+)/.exec(rest);
+    if (clsM) {
+      if (!elClasses.has(clsM[1])) return null;
+      classes += 1;
+      rest = rest.slice(clsM[0].length);
+      continue;
+    }
+    return null;
+  }
+  if (tagName === 'html' && types === 0 && !matchedRootPseudo && ids === 0 && classes === 0) return null;
+  if (tagName === 'body' && types === 0 && ids === 0 && classes === 0) return null;
+  return ids * 10000 + classes * 100 + types;
+}
+
+function matchSelectorForBody(
+  sel: string,
+  bodyId: string | null,
+  bodyClasses: Set<string>,
+  htmlId: string | null,
+  htmlClasses: Set<string>,
+): { tier: 'body' | 'root'; specificity: number } | null {
+  const norm = sel.replace(/\s*([>+~])\s*/g, ' $1 ').replace(/\s+/g, ' ').trim();
+  if (!norm || /[+~]/.test(norm)) return null;
+  const parts = norm.split(/\s*>\s*|\s+/).filter(Boolean);
+  if (parts.length === 1) {
+    const bSpec = matchCompoundForTag(parts[0], 'body', bodyId, bodyClasses);
+    if (bSpec !== null) return { tier: 'body', specificity: bSpec };
+    const hSpec = matchCompoundForTag(parts[0], 'html', htmlId, htmlClasses);
+    if (hSpec !== null) return { tier: 'root', specificity: hSpec };
+    return null;
+  }
+  if (parts.length === 2) {
+    const hSpec = matchCompoundForTag(parts[0], 'html', htmlId, htmlClasses);
+    const bSpec = matchCompoundForTag(parts[1], 'body', bodyId, bodyClasses);
+    if (hSpec !== null && bSpec !== null) return { tier: 'body', specificity: hSpec + bSpec };
+  }
+  return null;
+}
+
+function splitImportant(rawVal: string): { value: string; important: number } {
+  const important = /!\s*important\s*$/i.test(rawVal) ? 1 : 0;
+  return { value: rawVal.replace(/!\s*important\s*$/i, '').trim(), important };
+}
+
+function parseInlineDecls(styleAttr: string): Array<{ prop: string; value: string; important: number }> {
+  const out: Array<{ prop: string; value: string; important: number }> = [];
+  for (const part of styleAttr.split(';')) {
+    const colon = part.indexOf(':');
+    if (colon <= 0) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    const { value, important } = splitImportant(part.slice(colon + 1));
+    if (prop && value) out.push({ prop, value, important });
+  }
+  return out;
+}
+
+/** Resolve the effective default body text color declared in CSS (and optional body element context). */
+export function extractBodyInkColorFromCss(
+  cssText: string,
+  bodyContext?: string | BodyElementContext | null,
+): string | null {
+  const ctx: BodyElementContext = typeof bodyContext === 'string'
+    ? { bodyInlineStyle: bodyContext }
+    : (bodyContext ?? {});
+  const bodyId = ctx.bodyId ?? null;
+  const htmlId = ctx.htmlId ?? null;
+  const bodyClasses = new Set(ctx.bodyClasses ?? []);
+  const htmlClasses = new Set(ctx.htmlClasses ?? []);
+
+  const rules = parseCss(cssText, 'artifact.css').filter((r) => !r.keyframes && isScreenMediaQuery(r.media));
+  const fallbackTokens = buildTokens(rules);
+  const rootVarRanks = new Map<string, RankedValue>();
+  const bodyVarRanks = new Map<string, RankedValue>();
+  let bestRoot: RankedValue | undefined;
+  let bestBody: RankedValue | undefined;
+  let order = 0;
+
+  const setRankedVar = (map: Map<string, RankedValue>, prop: string, value: string, rank: CascadeRank) => {
+    const prev = map.get(prop);
+    if (beatsRank(rank, prev?.rank)) map.set(prop, { value, rank });
+  };
+
+  const matchedRules = rules.map((rule) => {
+    let rootSpec = -1;
+    let bodySpec = -1;
+    for (const rawSel of rule.selector.split(',')) {
+      const m = matchSelectorForBody(rawSel, bodyId, bodyClasses, htmlId, htmlClasses);
+      if (!m) continue;
+      if (m.tier === 'body' && m.specificity > bodySpec) bodySpec = m.specificity;
+      if (m.tier === 'root' && m.specificity > rootSpec) rootSpec = m.specificity;
+    }
+    return { rule, rootSpec, bodySpec };
+  }).filter((x) => x.bodySpec >= 0 || x.rootSpec >= 0);
+
+  for (const { rule, rootSpec, bodySpec } of matchedRules) {
     for (const d of rule.decls) {
-      if (d.prop !== 'color') continue;
-      const resolved = resolveVars(d.value.replace(/!important$/i, '').trim(), tokens);
-      const hex = toSolidHex(resolved);
-      if (!hex) continue;
-      if (hitsBody) bodyCol = hex;
-      if (hitsRoot) rootCol = hex;
+      order += 1;
+      if (!d.prop.startsWith('--')) continue;
+      const split = splitImportant(d.value);
+      const value = split.value;
+      const important = d.important ? 1 : split.important;
+      if (bodySpec >= 0) setRankedVar(bodyVarRanks, d.prop, value, { important, inline: 0, specificity: bodySpec, order });
+      if (rootSpec >= 0) setRankedVar(rootVarRanks, d.prop, value, { important, inline: 0, specificity: rootSpec, order });
     }
   }
-  if (bodyInlineStyle) {
-    const inlineHex = extractInlineStyleColor(bodyInlineStyle, tokens);
-    if (inlineHex) bodyCol = inlineHex;
+  for (const [styleAttr, map] of [[ctx.htmlInlineStyle, rootVarRanks], [ctx.bodyInlineStyle, bodyVarRanks]] as const) {
+    if (!styleAttr) continue;
+    for (const d of parseInlineDecls(styleAttr)) {
+      order += 1;
+      if (d.prop.startsWith('--')) setRankedVar(map, d.prop, d.value, { important: d.important, inline: 1, specificity: 0, order });
+    }
   }
-  return bodyCol ?? rootCol ?? null;
+
+  const rootTokens: Record<string, string> = { ...fallbackTokens };
+  for (const [k, v] of rootVarRanks) rootTokens[k] = v.value;
+  const bodyTokens: Record<string, string> = { ...rootTokens };
+  for (const [k, v] of bodyVarRanks) bodyTokens[k] = v.value;
+
+  order = 0;
+  for (const { rule, rootSpec, bodySpec } of matchedRules) {
+    for (const d of rule.decls) {
+      if (d.prop !== 'color') continue;
+      order += 1;
+      const split = splitImportant(d.value);
+      const value = split.value;
+      const important = d.important ? 1 : split.important;
+      if (bodySpec >= 0) {
+        const hex = toSolidHex(resolveVars(value, bodyTokens));
+        const rank: CascadeRank = { important, inline: 0, specificity: bodySpec, order };
+        if (hex && beatsRank(rank, bestBody?.rank)) bestBody = { value: hex, rank };
+      }
+      if (rootSpec >= 0) {
+        const hex = toSolidHex(resolveVars(value, rootTokens));
+        const rank: CascadeRank = { important, inline: 0, specificity: rootSpec, order };
+        if (hex && beatsRank(rank, bestRoot?.rank)) bestRoot = { value: hex, rank };
+      }
+    }
+  }
+  if (ctx.htmlInlineStyle) {
+    for (const d of parseInlineDecls(ctx.htmlInlineStyle)) {
+      if (d.prop !== 'color') continue;
+      order += 1;
+      const hex = toSolidHex(resolveVars(d.value, rootTokens));
+      const rank: CascadeRank = { important: d.important, inline: 1, specificity: 0, order };
+      if (hex && beatsRank(rank, bestRoot?.rank)) bestRoot = { value: hex, rank };
+    }
+  }
+  if (ctx.bodyInlineStyle) {
+    for (const d of parseInlineDecls(ctx.bodyInlineStyle)) {
+      if (d.prop !== 'color') continue;
+      order += 1;
+      const hex = toSolidHex(resolveVars(d.value, bodyTokens));
+      const rank: CascadeRank = { important: d.important, inline: 1, specificity: 0, order };
+      if (hex && beatsRank(rank, bestBody?.rank)) bestBody = { value: hex, rank };
+    }
+  }
+
+  return bestBody?.value ?? bestRoot?.value ?? null;
 }
 
 /** Resolve the effective default body text color declared in an HTML document. */
 export function extractBodyInkColorFromHtml(html: string): string | null {
   const clean = stripHtmlCommentsAndScripts(html);
   const styles: string[] = [];
-  for (const m of clean.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) styles.push(m[1]);
-  const bodyTag = /<body\b([^>]*)>/i.exec(clean);
-  let inlineStyle: string | null = null;
-  if (bodyTag) {
-    const sm = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(bodyTag[1]);
-    if (sm) inlineStyle = sm[1] ?? sm[2] ?? null;
+  for (const m of clean.matchAll(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi)) {
+    const media = readTagAttr(m[1], 'media');
+    if (isScreenMediaQuery(media)) styles.push(m[2]);
   }
-  return extractBodyInkColorFromCss(styles.join('\n'), inlineStyle);
+  const htmlTag = /<html\b([^>]*)>/i.exec(clean);
+  const bodyTag = /<body\b([^>]*)>/i.exec(clean);
+  const htmlAttrs = htmlTag?.[1] ?? '';
+  const bodyAttrs = bodyTag?.[1] ?? '';
+  return extractBodyInkColorFromCss(styles.join('\n'), {
+    htmlId: readTagAttr(htmlAttrs, 'id'),
+    htmlClasses: (readTagAttr(htmlAttrs, 'class') ?? '').split(/\s+/).filter(Boolean),
+    htmlInlineStyle: readTagAttr(htmlAttrs, 'style'),
+    bodyId: readTagAttr(bodyAttrs, 'id'),
+    bodyClasses: (readTagAttr(bodyAttrs, 'class') ?? '').split(/\s+/).filter(Boolean),
+    bodyInlineStyle: readTagAttr(bodyAttrs, 'style'),
+  });
 }

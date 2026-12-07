@@ -12,7 +12,7 @@
  * render-probe-quality.ts.
  */
 import { glGaps, glHero, glHeroSpace, glMarks, glPhotos, glPictures, glSlots, glSpace, glThin, glWide, glWords } from './render-probe-space';
-import { glClickable, glDuplicateNames, glFields, glGrid, glKeptHydration, glKeptSnapshot, glPadding, glProse, glQuality, glRhythm, glStrain } from './render-probe-quality';
+import { glClickable, glDuplicateNames, glFields, glGrid, glKeptHydration, glKeptSnapshot, glKeptStepCheck, glPadding, glProse, glQuality, glRhythm, glStrain } from './render-probe-quality';
 import type { SampleRect } from './render-png';
 
 export interface ProbeAt { tag: string; cls: string; text: string; /** A distinguishing attribute in the open tag, like data-slot="hero" or id="main". */ attr?: string }
@@ -118,7 +118,7 @@ export function glHelpers() {
 
 export type Helpers = ReturnType<typeof glHelpers>;
 
-const PROBE_FNS = { setup: glSetup, layout: glLayout, contrast: glContrast, accent: glAccent, focus: glFocus, occlusion: glOcclusion, hide: glHide, restore: glRestore, hero: glHero, space: glSpace, words: glWords, slots: glSlots, pictures: glPictures, marks: glMarks, photos: glPhotos, heroSpace: glHeroSpace, thin: glThin, gaps: glGaps, wide: glWide, quality: glQuality, rhythm: glRhythm, padding: glPadding, prose: glProse, fields: glFields, strain: glStrain, grid: glGrid, clickable: glClickable, dupNames: glDuplicateNames, kept: glKeptSnapshot, keptHydration: glKeptHydration };
+const PROBE_FNS = { setup: glSetup, layout: glLayout, contrast: glContrast, accent: glAccent, focus: glFocus, occlusion: glOcclusion, hide: glHide, restore: glRestore, hero: glHero, space: glSpace, words: glWords, slots: glSlots, pictures: glPictures, marks: glMarks, photos: glPhotos, heroSpace: glHeroSpace, thin: glThin, gaps: glGaps, wide: glWide, quality: glQuality, rhythm: glRhythm, padding: glPadding, prose: glProse, fields: glFields, strain: glStrain, grid: glGrid, clickable: glClickable, dupNames: glDuplicateNames, kept: glKeptSnapshot, keptHydration: glKeptHydration, keptStepCheck: glKeptStepCheck };
 
 /** Everything installed on window.__gstackLint: the helpers and every measurement, typed from PROBE_FNS so a probe is declared once. */
 export interface Probes extends ProbeFns { H: Helpers }
@@ -174,7 +174,11 @@ export function glLayout(P: Probes, checkFold: boolean): ProbeFinding[] {
       const cs = getComputedStyle(el);
       if (cs.position === 'fixed') return false;
       const r = el.getBoundingClientRect();
-      if (cs.position === 'absolute' && isSkipLink(el) && (r.right <= 0 || r.bottom <= 0)) return false;
+      const skipEl = isSkipLink(el) ? el : el.closest('a[href^="#"]');
+      if (skipEl && isSkipLink(skipEl) && getComputedStyle(skipEl).position === 'absolute') {
+        const sr = skipEl.getBoundingClientRect();
+        if ((sr.right <= 0 || sr.bottom <= 0) && (r.right <= 0 || r.bottom <= 0) && r.left >= sr.left - 2 && r.right <= sr.right + 2) return false;
+      }
       return r.right > vw + 2 || r.left < -2;
     });
     if (spill && sw <= vw + 1) { const r = spill.getBoundingClientRect(); out.push({ rule: 'horizontal-scroll', grade: 'fail', evidence: describe(spill) + ' runs ' + Math.round(Math.max(r.right - vw, -r.left)) + 'px past the 375px screen, hidden only by the page\'s clip', fix: 'stack it below 60rem: drop the desktop column gap, widths and offsets on the phone', at: at(spill) }); }
@@ -453,7 +457,8 @@ export async function glOcclusion(P: Probes): Promise<ProbeFinding[]> {
         const top = document.elementFromPoint(cx, cy);
         if (ghost) (host as HTMLElement).style.removeProperty('pointer-events');
         if (!top || top === host || host.contains(top) || top.contains(host) || pinned(top) || unseen(top)) continue;
-        if (isSkipLink(host) && document.activeElement !== host && /^absolute|fixed$/.test(getComputedStyle(host).position) && top.closest('header, nav')) continue;
+        const skipHost = isSkipLink(host) ? host : host.closest('a[href^="#"]');
+        if (skipHost && isSkipLink(skipHost) && document.activeElement !== skipHost && /^(?:absolute|fixed)$/.test(getComputedStyle(skipHost).position) && top.closest('header, nav')) continue;
         const tr = top.getBoundingClientRect();
         if (!(cx >= tr.left && cx <= tr.right && cy >= tr.top && cy <= tr.bottom)) {
           const clearPseudo = (ps: CSSStyleDeclaration) => /^(none|normal)$/.test(ps.content) || (/^(transparent|rgba\(0, 0, 0, 0\))$/.test(ps.backgroundColor) && ps.backgroundImage === 'none');

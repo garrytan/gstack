@@ -347,6 +347,12 @@ describe('design-lint render: hardening (ship review)', () => {
     expect(offscreenLeftRes.of('horizontal-scroll')).toEqual([]);
     expect(offscreenLeftRes.of('text-occlusion')).toEqual([]);
 
+    // 3b. offscreen-left skip-link wrapping text inside a <span> must also pass at 375px
+    const offscreenSpanPage = offscreenLeftPage.replace('>Skip to main content<', '><span>Skip to main content</span><');
+    const offscreenSpanRes = await measure(offscreenSpanPage);
+    expect(offscreenSpanRes.of('horizontal-scroll')).toEqual([]);
+    expect(offscreenSpanRes.of('text-occlusion')).toEqual([]);
+
     // 4. Negative control: visible text with partial clip-path: inset(10%) covered by an opaque box STILL blocks text-occlusion
     const partialClipOccluded = pageWith(
       `.stage { position: relative; height: 80px; }

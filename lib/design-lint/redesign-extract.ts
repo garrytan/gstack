@@ -174,7 +174,89 @@ function isDisabledControl(doc: Doc, parent: ArrayLike<number>, idx: number): bo
 interface StepDirection { group: 'qty' | 'page' | 'zoom'; side: 'a' | 'b' }
 
 const STEP_GROUP_EXCLUDE = new Set(['body', 'html', 'main', 'form', 'table', 'tbody', 'section', 'article']);
-const DYNAMIC_DISABLED_RE = /\.disabled\s*=(?!=)(?!\s*(?:true\b|['"]true['"]))|(?:remove|toggle)Attribute\s*\(\s*['"](?:aria-)?disabled['"]|setAttribute\s*\(\s*['"]aria-disabled['"]\s*,(?!\s*['"]true['"])|\bariaDisabled\s*=(?!=)(?!\s*['"]true['"])/i;
+const DYNAMIC_DISABLED_RE = /\.\s*(?:disabled\s*=(?!=)(?!\s*(?:true\b|['"]true['"]))|(?:remove|toggle)Attribute\s*\(\s*['"](?:aria-)?disabled['"]|setAttribute\s*\(\s*['"]aria-disabled['"]\s*,(?!\s*['"]true['"])|ariaDisabled\s*=(?!=)(?!\s*['"]true['"]))/gi;
+const GENERIC_BTN_CLASS = new Set(['btn', 'button', 'control', 'ctl', 'icon', 'disabled', 'active', 'primary', 'secondary', 'ghost', 'outline', 'small', 'large', 'sm', 'md', 'lg', 'xs', 'xl']);
+const GENERIC_VAR_RE = /^(?:el|elem|element|btn|button|b|ctrl|control|item|node|target|cur|current|e|t)$/i;
+
+interface DisabledWrite { target: string | null; ident: string | null; isThis: boolean }
+
+function parseDynamicDisabledWrites(scriptText: string): DisabledWrite[] {
+  const varTargets = new Map<string, string>();
+  for (const m of scriptText.matchAll(/(?:const|let|var)\s+([a-zA-Z_$][\w$]*)\s*=\s*[^;\n]*?(?:getElementById\(\s*['"]([^'"]+)['"]\)|querySelector(?:All)?\(\s*['"]([^'"]+)['"]\))/g)) {
+    const v = m[1];
+    const tgt = (m[2] || m[3] || '').trim().toLowerCase();
+    if (v && tgt) varTargets.set(v, tgt);
+  }
+  const out: DisabledWrite[] = [];
+  DYNAMIC_DISABLED_RE.lastIndex = 0;
+  for (let m = DYNAMIC_DISABLED_RE.exec(scriptText); m; m = DYNAMIC_DISABLED_RE.exec(scriptText)) {
+    const before = scriptText.slice(Math.max(0, m.index - 180), m.index);
+    const expr = before.split(/[;{}\r\n,?:]|&&|\|\|/).pop()?.trim() ?? '';
+    const direct = /(?:getElementById\(\s*['"]([^'"]+)['"]\)|querySelector(?:All)?\(\s*['"]([^'"]+)['"]\))\s*$/.exec(expr);
+    if (direct) {
+      out.push({ target: (direct[1] || direct[2] || '').trim().toLowerCase(), ident: null, isThis: false });
+      continue;
+    }
+    const idMatch = /([a-zA-Z_$][\w$]*)(?:\s*\[[^\]]*\])?\s*$/.exec(expr);
+    const ident = idMatch ? idMatch[1] : null;
+    if (ident === 'this') {
+      out.push({ target: null, ident: 'this', isThis: true });
+    } else if (ident && varTargets.has(ident)) {
+      out.push({ target: varTargets.get(ident)!, ident, isThis: false });
+    } else {
+      out.push({ target: null, ident, isThis: false });
+    }
+  }
+  return out;
+}
+
+function tokensForTag(attrs: string, excludeGenericClass: boolean): string[] {
+  const out: string[] = [];
+  for (const k of ['id', 'data-action', 'data-testid', 'aria-controls', 'name']) {
+    const v = getAttr(attrs, k)?.trim().toLowerCase();
+    if (v) out.push(v);
+  }
+  const cls = getAttr(attrs, 'class')?.trim().toLowerCase() ?? '';
+  for (const c of cls.split(/\s+/).filter(Boolean)) {
+    if (!excludeGenericClass || !GENERIC_BTN_CLASS.has(c)) out.push(c);
+  }
+  return out;
+}
+
+function targetMatchesTokens(target: string, ctrlTokens: string[], groupTokens: string[]): boolean {
+  const clean = target.replace(/^[#.]/, '');
+  if (ctrlTokens.some((tok) => tok === clean || target.includes('#' + tok) || target.includes('.' + tok) || target.includes(tok))) return true;
+  if (groupTokens.some((tok) => tok === clean || target.includes(tok))) return true;
+  return false;
+}
+
+function scriptTogglesControl(
+  writes: DisabledWrite[],
+  scriptText: string,
+  ownOnclick: string,
+  ctrlTokens: string[],
+  groupTokens: string[],
+): boolean {
+  if (ownOnclick) {
+    DYNAMIC_DISABLED_RE.lastIndex = 0;
+    if (DYNAMIC_DISABLED_RE.test(ownOnclick)) return true;
+  }
+  const lowerScript = scriptText.toLowerCase();
+  const controlReferenced = ctrlTokens.some((tok) => tok.length >= 2 && lowerScript.includes(tok))
+    || groupTokens.some((tok) => tok.length >= 3 && lowerScript.includes(tok));
+  for (const w of writes) {
+    if (w.isThis) continue;
+    if (w.target) {
+      if (targetMatchesTokens(w.target, ctrlTokens, groupTokens)) return true;
+      continue;
+    }
+    if (!w.ident) continue;
+    const identLower = w.ident.toLowerCase();
+    if (ctrlTokens.some((tok) => tok.length >= 3 && (identLower.includes(tok.replace(/[^a-z0-9]/g, '')) || tok.replace(/[^a-z0-9]/g, '').includes(identLower)))) return true;
+    if (controlReferenced && GENERIC_VAR_RE.test(w.ident)) return true;
+  }
+  return false;
+}
 
 function stepDirectionOf(rawLabel: string, hintText: string): StepDirection | null {
   const sym = rawLabel.trim();
@@ -223,7 +305,8 @@ interface StaticIndexes {
   labelFor: Map<string, string>;
   scriptBoundIds: Set<string>;
   hasExternalScript: boolean;
-  hasDynamicDisabledScript: boolean;
+  scriptText: string;
+  disabledWrites: DisabledWrite[];
   baseOrigin?: string;
 }
 
@@ -264,8 +347,8 @@ function buildStaticIndexes(doc: Doc, parent: ArrayLike<number>, explicitOrigin?
     const hit = m[1] || m[2];
     if (hit) scriptBoundIds.add(hit);
   }
-  const hasDynamicDisabledScript = DYNAMIC_DISABLED_RE.test(scriptText);
-  return { idText, labelFor, scriptBoundIds, hasExternalScript, hasDynamicDisabledScript, baseOrigin };
+  const disabledWrites = parseDynamicDisabledWrites(scriptText);
+  return { idText, labelFor, scriptBoundIds, hasExternalScript, scriptText, disabledWrites, baseOrigin };
 }
 
 function accessibleLabelOf(doc: Doc, parent: ArrayLike<number>, idx: number, idText: Map<string, string>, labelFor: Map<string, string>): string {
@@ -530,7 +613,14 @@ export function extractStaticSnapshot(file: string, raw: string, baseOrigin?: st
   const { formIdToIdx, forms } = collectForms(doc, parent, indexes);
 
   const controls: ControlRecord[] = [];
-  const btnMeta: Array<{ rec: ControlRecord; dir: StepDirection | null; groupRoot: number; disabledByFieldset: boolean }> = [];
+  const btnMeta: Array<{
+    rec: ControlRecord;
+    dir: StepDirection | null;
+    groupRoot: number;
+    disabledByFieldset: boolean;
+    hasKb: boolean;
+    tagIdx: number;
+  }> = [];
   for (let i = 0; i < doc.tags.length; i++) {
     const t = doc.tags[i];
     if (t.close || isHiddenOrInert(doc, parent, i)) continue;
@@ -540,23 +630,35 @@ export function extractStaticSnapshot(file: string, raw: string, baseOrigin?: st
       controls.push(full);
       if (full.kind === 'button') {
         const hint = (getAttr(t.attrs, 'data-action') ?? '') + ' ' + (getAttr(t.attrs, 'id') ?? '') + ' ' + (getAttr(t.attrs, 'aria-label') ?? '');
+        const ti = getAttr(t.attrs, 'tabindex');
+        const hasKb = t.name === 'button' || t.name === 'input' || (ti !== null && !/^-\d+$/.test(ti.trim()));
         btnMeta.push({
           rec: full,
           dir: stepDirectionOf(full.rawLabel, hint),
           groupRoot: stepperGroupRoot(doc, parent, i),
           disabledByFieldset: isDisabledByFieldset(doc, parent, i),
+          hasKb,
+          tagIdx: i,
         });
       }
     }
   }
   for (const b of btnMeta) {
     if (b.rec.operational || b.rec.brokenReason !== 'control is disabled' || b.disabledByFieldset || !b.dir || b.groupRoot < 0) continue;
-    if (!indexes.hasDynamicDisabledScript && !(indexes.hasExternalScript && b.rec.outcome.explicitWire)) continue;
+    const ctrlTokens = tokensForTag(doc.tags[b.tagIdx].attrs, true);
+    const groupTokens = tokensForTag(doc.tags[b.groupRoot].attrs, true);
+    const ownOnclick = getAttr(doc.tags[b.tagIdx].attrs, 'onclick') ?? '';
+    const togglesThis = scriptTogglesControl(indexes.disabledWrites, indexes.scriptText, ownOnclick, ctrlTokens, groupTokens);
+    if (!togglesThis && !(indexes.hasExternalScript && b.rec.outcome.explicitWire)) continue;
     const hasEnabledOpposite = btnMeta.some((o) =>
       o !== b && o.rec.operational && o.groupRoot === b.groupRoot && o.dir !== null
       && o.dir.group === b.dir!.group && o.dir.side !== b.dir!.side,
     );
     if (hasEnabledOpposite) {
+      if (!b.hasKb) {
+        b.rec.brokenReason = 'custom role="button" lacks keyboard tabindex';
+        continue;
+      }
       b.rec.operational = true;
       b.rec.brokenReason = undefined;
     }
