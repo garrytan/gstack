@@ -78,6 +78,7 @@ branch that changes the policy.
 | `review` | `{ panel?, reader_model?, platform?, risk_paths? }` | `{ all, lane, off, [] }` | Who does `/gstack-ship`'s review, read from the base only; see [Who reads](review-policy.md#who-reads-r65-the-base-policys-review-key). `panel`: `all` (today's panel on every class) \| `risk` \| `off` (the opt-in one-reader shapes); `reader_model`: `lane`, `cross-family` or a model id; `platform`: `off` \| `on` (a docs or tests diff with no numeric, results or prereg claims whose PR carries capy-ai[bot]'s review at the exact head skips the readers); `risk_paths`: globs of code paths that count as risk class `policy`. Introduced at 1.94.30.0; needs `min_gstack_version` when set to a non-default value. |
 | `readers` | `{ forbid_fetch?, forbid_paths?, brief_note? }` | `{ [], [], null }` | What `/gstack-ship`'s readers may not reach beyond the fetch rule every brief carries; see [readers](#readers). Read from the base; the head may add `forbid_fetch` entries, never remove one. Needs `min_gstack_version`. |
 | `review_vendored` | `{ upstreams, manifests }` or `null` | `null` | The repositories this repo copies unchanged files from (https URLs, or `{ url, branches }`) and the manifests that pin each copied file to a path at a commit. `gstack-vendored-verify` checks every pinned file is byte-for-byte that upstream file at a commit on the upstream's default branch, a tag, or a branch the base names for that upstream. Under `review_exclude_paths`, a matched file that verifies is vendored content that review can leave out; every other keep rule still applies (see [vendored-code.md](vendored-code.md#what-review-leaves-out)). Read from the base only. Needs `min_gstack_version`. |
+| `review_built` | `{ targets }` or `null` | `null` | Committed deterministic build artifacts that `gstack-built-verify` reproduces inside an isolated staging copy of the declared inputs and verifies byte for byte (mode `100644`). Under `review_exclude_paths`, a verified built artifact can leave the review diff while its inputs, manifest, secrets, gate tags, and policy/agent guards stay in review. Read from the base only; commands run only with `--allow-repo-commands`. See [review_built](#review-built). Needs `min_gstack_version`. |
 | `min_gstack_version` | version or `null` | `null` | The oldest gstack that may read the file; see the compatibility rule above. |
 | `docs` | `{ caps: [{ path, max_bytes }] }` or `null` | `null` | Documentation files with a byte cap. `/gstack-ship` Step 14.5 runs `gstack-ship-receipt docs-caps --base <base>` (the caps come from `origin/<base>`'s policy, never the branch's copy; `--policy <file>` is for a repository bootstrapping its policy) before the verification gate and prints one `DOCS_CAP: <path> <bytes>/<max> ok\|over` line per cap; any `over` (an absent file counts) exits 1 and blocks the ship until the file is trimmed or the cap raised on the base branch (`DOCS_AUDIT_BLOCKED`). At most 64 caps, each path contained. See [the ship receipt](#ship-receipt). Needs `min_gstack_version`. |
 | `train` | `{ gate_workflow, free_workflow, full_gate_check, record_artifact, max_size, fill_hours, screen_selection, trial_reservation_usd, land? }`, `{ gates, land, max_size, fill_hours }` or `null` | `null` | Turns on [merge trains](#run-a-merge-train), read from the base revision only. Every field is required and an unknown field is `POLICY_INVALID`: `max_size` 1 to 6, `fill_hours` above 0 and at most 24, `screen_selection` `gstack-paid` \| `none`, `trial_reservation_usd` above 0 and at most 100. A block with `gates` ([any repository](#train-gates)) takes `max_size` 1 to 5 and needs `min_gstack_version` at least `TRAIN_GATES_KEY_VERSION`. `null` keeps the per-PR queue exactly as it is. Needs `min_gstack_version`. |
@@ -1782,6 +1783,69 @@ fix chosen by where the policy stands; a `git diff` that fails or runs past
 120 seconds stops with
 [`REVIEW_DIFF_UNREADABLE`](../crew/docs/troubleshooting.md#review-diff-unreadable), exit 1.
 There is no override flag: the recovery is a policy PR on the base, or a split.
+
+<a id="review-built"></a>
+## `review_built`: deterministic build artifacts
+
+Since the release that added it (`REVIEW_BUILT_KEY_VERSION` in
+`lib/ship-policy-keys.ts`). Some repositories commit a deterministic build output
+(such as a single-file offline HTML/JS bundle) whose minified diff can exceed the
+2,000,000-byte review ceiling when a dependency bumps. `review_built` lets the
+base branch declare each such artifact alongside the inputs and command that
+reproduce it:
+
+```json
+{
+  "review_exclude_paths": ["lib/bundle/dist/app.html"],
+  "review_built": {
+    "targets": [
+      {
+        "artifact": "lib/bundle/dist/app.html",
+        "cwd": "lib/bundle",
+        "command": "bun install --frozen-lockfile && bun run build",
+        "inputs": ["lib/bundle/package.json", "lib/bundle/bun.lock", "lib/bundle/src", "lib/bundle/scripts"],
+        "manifest": "lib/bundle/dist/BUILD_INFO.json",
+        "timeout_s": 120
+      }
+    ]
+  },
+  "min_gstack_version": "<the release that introduced review_built>"
+}
+```
+
+- **Read from the base only.** A PR branch can never add, alter, or relax a build
+  target; land the `review_built` entry on the base branch in its own PR first.
+- **Explicit execution only.** Offline callers (`gstack-ship-receipt`,
+  `gstack-review-dispatch`, `gstack-ship-queue` without `--allow-repo-commands`,
+  and `gstack-review-plan` without `--allow-repo-commands`) never execute build
+  commands; they read only verified cache entries keyed on `(artifactBlobSha,
+  inputsTreeSha, policySha, runtimeVersion)`. Run `gstack-built-verify --base
+  <base> [--head <rev>] --allow-repo-commands` (or pass `--allow-repo-commands`
+  to `gstack-review-plan` or `gstack-ship-queue land`) to populate the cache.
+- **Isolated staging, scrubbed environment, and byte-for-byte proof.**
+  Verification extracts only the declared `inputs` from git (never the live
+  working tree; symlinks, submodules, and oversized blobs fail closed) into a
+  temporary directory (`0700`). Under `--allow-repo-commands`, `command` runs
+  as your OS user with no filesystem or network sandbox (the same trust boundary
+  as `gstack-pregate` and `land.merged_checks`): host tokens are stripped from
+  the environment, `HOME`/`TMPDIR`/XDG variables point inside staging, the
+  child process group is killed on exit or timeout, log output is capped, and
+  any modification to the verdict cache during execution fails the build. It
+  checks that the rebuilt output is a plain file inside staging with no symlink
+  traversal and matches the committed artifact blob SHA-256 (mode `100644`
+  required). Configure `review_built` only for trusted, deterministic build
+  commands — prefer offline or lockfile-pinned inputs because network fetches
+  pull code outside the diff. Any mismatch, deletion, or uncommitted
+  working-tree edit keeps the artifact in review.
+- **All inputs and security guards stay active.** Any `input` or `manifest`
+  matched by `review_exclude_paths` refuses `review_built` and forces protected
+  inputs, manifests, and unverified targets to stay in review (even for data
+  extensions such as `.csv` or `.json`). A declared `manifest` is checked for
+  presence and mode `100644`, stays in full review, and its blob SHA is bound
+  into the cache key. A verified built artifact bypasses only the `SOURCE`
+  extension rule and `named-by-code` for its own path; secrets scanning,
+  `secretValueLine`, `gate-tagged`, `.gstack/` / `.github/`, executables,
+  symlinks, and agent prose checks stay active.
 
 <a id="readers"></a>
 ## `readers`: what reviewers may not fetch or open

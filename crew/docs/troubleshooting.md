@@ -5365,6 +5365,77 @@ Nothing is checked until it is fixed.
 **Fix.** Fix the field ([the manifest](../../docs/vendored-code.md#the-manifest)), usually
 by rerunning the build that writes it.
 
+## Deterministic built artifacts (gstack-built-verify)
+
+<a id="built-mismatch"></a>
+### `BUILT_MISMATCH`
+
+**Meaning.** A committed artifact declared in the base branch's `review_built`
+does not hash byte-for-byte to an isolated rebuild from its declared inputs, or
+the artifact, manifest, or an input has uncommitted working-tree changes. The
+artifact stays in review.
+
+**Fix.** Rebuild the artifact from its declared inputs, commit all changes, and
+rerun `gstack-built-verify --base <base> --allow-repo-commands`.
+
+<a id="built-absent-local"></a>
+### `BUILT_ABSENT_LOCAL`
+
+**Meaning.** The declared artifact or its declared `manifest` is missing from
+the commit being checked.
+
+**Fix.** Commit the missing artifact or manifest, or update `review_built` on
+the base branch as its own PR.
+
+<a id="built-absent-rebuilt"></a>
+### `BUILT_ABSENT_REBUILT`
+
+**Meaning.** The base-declared `review_built` command exited 0 without writing
+the declared artifact inside the isolated staging directory.
+
+**Fix.** Verify the base-declared command and `inputs` reproduce the artifact at
+its exact repo-relative path inside a clean directory.
+
+<a id="built-absent-inputs"></a>
+### `BUILT_ABSENT_INPUTS`
+
+**Meaning.** One or more paths declared in `review_built.targets[].inputs` did
+not match any committed file at the checked commit.
+
+**Fix.** Restore the missing input or update `review_built` on the base branch
+as its own PR.
+
+<a id="built-mode"></a>
+### `BUILT_MODE`
+
+**Meaning.** A `review_built` artifact, manifest, input, or rebuilt output is a
+symlink, submodule, executable, or resolves outside the staging directory. Only
+plain files (mode `100644`) count as verified built outputs.
+
+**Fix.** Commit the artifact and manifest as plain `100644` files and keep
+symlinks out of declared inputs and build outputs.
+
+<a id="built-failed"></a>
+### `BUILT_FAILED`
+
+**Meaning.** The base-declared `review_built` command exited non-zero or timed
+out inside isolated staging. The artifact stays in review.
+
+**Fix.** Inspect the failure detail, confirm the command runs cleanly with no
+ambient credentials using only the declared inputs, and rerun
+`gstack-built-verify --base <base> --allow-repo-commands`.
+
+<a id="built-not-cached"></a>
+### `BUILT_NOT_CACHED`
+
+**Meaning.** No verified cache entry exists for this `(artifactBlobSha,
+inputsTreeSha, policySha, runtimeVersion)` tuple. Offline callers never run
+repo build commands, so the artifact stays in review.
+
+**Fix.** Run `gstack-built-verify --base <base> [--head <rev>] --allow-repo-commands`
+(or pass `--allow-repo-commands` to `gstack-review-plan` or `gstack-ship-queue land`)
+on this machine first.
+
 ## gstack-decision-trail and gstack-worktree-audit
 
 <a id="decision-trail-start-required"></a>

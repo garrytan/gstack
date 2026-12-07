@@ -380,6 +380,13 @@ gstack_result_anchor() {
     VENDORED_NOT_ALLOWLISTED) printf '%s' 'vendored-not-allowlisted' ;;
     VENDORED_FETCH_FAILED) printf '%s' 'vendored-fetch-failed' ;;
     VENDORED_MANIFEST_INVALID) printf '%s' 'vendored-manifest-invalid' ;;
+    BUILT_MISMATCH) printf '%s' 'built-mismatch' ;;
+    BUILT_ABSENT_LOCAL) printf '%s' 'built-absent-local' ;;
+    BUILT_ABSENT_REBUILT) printf '%s' 'built-absent-rebuilt' ;;
+    BUILT_ABSENT_INPUTS) printf '%s' 'built-absent-inputs' ;;
+    BUILT_MODE) printf '%s' 'built-mode' ;;
+    BUILT_FAILED) printf '%s' 'built-failed' ;;
+    BUILT_NOT_CACHED) printf '%s' 'built-not-cached' ;;
     REVIEW_DIFF_UNREADABLE) printf '%s' 'review-diff-unreadable' ;;
     REVIEW_PLAN_STOPPED) printf '%s' 'review-plan-stopped' ;;
     REVIEW_EXCLUDE_REFERENCE) printf '%s' 'review-exclude-reference' ;;
@@ -841,6 +848,13 @@ gstack_result_doc() {
     VENDORED_NOT_ALLOWLISTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     VENDORED_FETCH_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     VENDORED_MANIFEST_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    BUILT_MISMATCH) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    BUILT_ABSENT_LOCAL) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    BUILT_ABSENT_REBUILT) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    BUILT_ABSENT_INPUTS) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    BUILT_MODE) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    BUILT_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    BUILT_NOT_CACHED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REVIEW_DIFF_UNREADABLE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REVIEW_PLAN_STOPPED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REVIEW_EXCLUDE_REFERENCE) printf '%s' 'crew/docs/troubleshooting.md' ;;
