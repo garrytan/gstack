@@ -345,7 +345,7 @@ describe('ci image apt mirror fallback', () => {
       expect(line, `old silent-exit-0 retry loop must stay removed: ${line}`).not.toContain('for i in 1 2 3');
     }
     const playwrightDepsLine = lines.find((line) => line.includes('playwright install-deps chromium')) ?? '';
-    expect(playwrightDepsLine).toContain('ci-apt-retry npx playwright install-deps chromium');
+    expect(playwrightDepsLine).toContain('ci-apt-retry --update npx playwright install-deps chromium');
   });
 
   test('removes third-party apt source lists after installing their package so Error-Mode=any cannot break later Ubuntu-only layers', () => {
@@ -447,6 +447,7 @@ describe('ci image apt mirror fallback', () => {
         expect(calls).toEqual([
           'hetzner:stale:update',
           'upstream:clean:update',
+          'upstream:clean:install -y git --download-only',
           'upstream:clean:install -y git',
         ]);
         // Working mirror stays active so subsequent layers (Git PPA, gh, fonts, ffmpeg) avoid timing out again.
@@ -458,7 +459,7 @@ describe('ci image apt mirror fallback', () => {
       }
     });
 
-    test('falls back when apt-get update succeeds on Hetzner but apt-get install fails', () => {
+    test('falls back when apt-get update succeeds on Hetzner but download-only fails before dpkg runs', () => {
       const fx = setupFixture(
         'hetzner',
         [
@@ -476,8 +477,9 @@ describe('ci image apt mirror fallback', () => {
         expect(res.status, res.stderr).toBe(0);
         expect(fs.readFileSync(fx.logFile, 'utf-8').trim().split('\n')).toEqual([
           'hetzner:update',
-          'hetzner:install -y ffmpeg',
+          'hetzner:install -y ffmpeg --download-only',
           'upstream:update',
+          'upstream:install -y ffmpeg --download-only',
           'upstream:install -y ffmpeg',
         ]);
       } finally {
@@ -504,9 +506,92 @@ describe('ci image apt mirror fallback', () => {
         expect(fs.readFileSync(fx.logFile, 'utf-8').trim().split('\n')).toEqual([
           'upstream:update',
           'hetzner:update',
+          'hetzner:install -y git --download-only',
           'hetzner:install -y git',
         ]);
         expect(fs.readFileSync(fx.sourcesFile, 'utf-8')).toContain('http://mirror.hetzner.com/ubuntu/packages/');
+      } finally {
+        fx.cleanup();
+      }
+    });
+
+    test('bounds slow-drip mirror acquisition via timeout and falls back without interrupting dpkg', () => {
+      const fx = setupFixture(
+        'hetzner',
+        [
+          'mirror=$(grep -Fq "mirror.hetzner.com" "$TEST_SOURCES" && echo hetzner || echo upstream)',
+          'echo "$mirror:$*" >> "$TEST_LOG"',
+          'if [ "$mirror" = "hetzner" ] && [ "$1" = "install" ]; then sleep 5; fi',
+        ].join('\n'),
+      );
+      try {
+        const fakeTimeout = path.join(fx.dir, 'fake-timeout');
+        const timeoutLog = path.join(fx.dir, 'timeout.log');
+        // Exercise bounded execution portably even on hosts without GNU timeout.
+        fs.writeFileSync(
+          fakeTimeout,
+          [
+            '#!/bin/sh',
+            'set -eu',
+            'echo "timeout:$*" >> "$TEST_TIMEOUT_LOG"',
+            'shift 3',
+            'mirror=$(grep -Fq "mirror.hetzner.com" "$TEST_SOURCES" && echo hetzner || echo upstream)',
+            'if [ "$mirror" = "hetzner" ] && [ "${2:-}" = "install" ]; then exit 124; fi',
+            'exec "$@"',
+          ].join('\n') + '\n',
+          { mode: 0o755 },
+        );
+        const res = spawnSync(fx.scriptPath, ['--update', fx.stubPath, 'install', '-y', 'git'], {
+          env: {
+            ...fx.env,
+            APT_TIMEOUT_BIN: fakeTimeout,
+            APT_UPDATE_TIMEOUT: '120',
+            APT_DOWNLOAD_TIMEOUT: '240',
+            TEST_TIMEOUT_LOG: timeoutLog,
+          },
+          encoding: 'utf-8',
+          timeout: 10_000,
+        });
+        expect(res.status, res.stderr).toBe(0);
+        const timeoutCalls = fs.readFileSync(timeoutLog, 'utf-8').trim().split('\n');
+        expect(timeoutCalls[0]).toContain('timeout:-k 10 120 ');
+        expect(timeoutCalls[1]).toContain('timeout:-k 10 240 ');
+        expect(timeoutCalls[1]).toContain('--download-only');
+        // The final dpkg install call runs unbounded (not wrapped in timeout).
+        expect(timeoutCalls.every((line) => line.endsWith('update') || line.endsWith('--download-only'))).toBe(true);
+        expect(fs.readFileSync(fx.logFile, 'utf-8').trim().split('\n')).toEqual([
+          'hetzner:update',
+          'upstream:update',
+          'upstream:install -y git --download-only',
+          'upstream:install -y git',
+        ]);
+      } finally {
+        fx.cleanup();
+      }
+    });
+
+    test('refuses to wipe APT_LISTS_DIR when its canonical path does not end in /lists', () => {
+      const fx = setupFixture(
+        'hetzner',
+        [
+          'mirror=$(grep -Fq "mirror.hetzner.com" "$TEST_SOURCES" && echo hetzner || echo upstream)',
+          'if [ "$mirror" = "hetzner" ]; then exit 100; fi',
+        ].join('\n'),
+      );
+      try {
+        const unrelated = path.join(fx.dir, 'unrelated');
+        fs.mkdirSync(unrelated, { recursive: true });
+        const keepFile = path.join(unrelated, 'keep.txt');
+        fs.writeFileSync(keepFile, 'keep');
+        const linkPath = path.join(fx.dir, 'symlink-lists');
+        fs.symlinkSync(unrelated, linkPath);
+        const res = spawnSync(fx.scriptPath, ['--update', fx.stubPath, 'install', '-y', 'git'], {
+          env: { ...fx.env, APT_LISTS_DIR: linkPath },
+          encoding: 'utf-8',
+          timeout: 10_000,
+        });
+        expect(res.status, res.stderr).toBe(0);
+        expect(fs.existsSync(keepFile)).toBe(true);
       } finally {
         fx.cleanup();
       }

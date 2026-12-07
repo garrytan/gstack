@@ -35,10 +35,12 @@ RUN mkdir -p /etc/apt/mirrors \
 RUN printf 'Acquire::Retries "2";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAPT::Update::Error-Mode "any";\n' \
     > /etc/apt/apt.conf.d/80-retries
 
-# Retry helper for every apt layer: alternates between mirror.hetzner.com and
-# upstream archive.ubuntu.com / security.ubuntu.com on failure, clears stale
-# /var/lib/apt/lists/* before switching mirrors, keeps the working mirror
-# sticky for later layers, and exits non-zero if every attempt fails.
+# Retry helper for every apt layer: bounds index update and package download
+# time per mirror (using --download-only before dpkg install so dpkg is never
+# interrupted mid-unpack), alternates between mirror.hetzner.com and upstream
+# archive.ubuntu.com / security.ubuntu.com on failure, clears stale apt lists
+# before switching mirrors, keeps the working mirror sticky for later layers,
+# and exits non-zero if every attempt fails.
 RUN printf '%s\n' \
       '#!/bin/sh' \
       'set -eu' \
@@ -55,13 +57,32 @@ RUN printf '%s\n' \
       'mirrors_dir="${APT_MIRRORS_DIR:-/etc/apt/mirrors}"' \
       'lists_dir="${APT_LISTS_DIR:-/var/lib/apt/lists}"' \
       'apt_bin="${APT_GET_BIN:-apt-get}"' \
+      'timeout_bin="${APT_TIMEOUT_BIN:-timeout}"' \
+      'update_timeout="${APT_UPDATE_TIMEOUT:-120}"' \
+      'download_timeout="${APT_DOWNLOAD_TIMEOUT:-240}"' \
       'max_attempts="${APT_MAX_ATTEMPTS:-4}"' \
       'retry_sleep="${APT_RETRY_SLEEP:-5}"' \
+      'run_bounded() {' \
+      '  limit="$1"' \
+      '  shift' \
+      '  if [ "$limit" -gt 0 ] && command -v "$timeout_bin" >/dev/null 2>&1; then' \
+      '    "$timeout_bin" -k 10 "$limit" "$@"' \
+      '  else' \
+      '    "$@"' \
+      '  fi' \
+      '}' \
       'attempt=1' \
       'while [ "$attempt" -le "$max_attempts" ]; do' \
       '  status=0' \
       '  if [ "$do_update" = "1" ]; then' \
-      '    "$apt_bin" update || status=$?' \
+      '    run_bounded "$update_timeout" "$apt_bin" update || status=$?' \
+      '  fi' \
+      '  if [ "$status" -eq 0 ] && [ "$do_update" = "1" ] && [ "${2:-}" = "install" ]; then' \
+      '    case "$1" in' \
+      '      apt-get|*/apt-get|"$apt_bin")' \
+      '        run_bounded "$download_timeout" "$@" --download-only || status=$?' \
+      '        ;;' \
+      '    esac' \
       '  fi' \
       '  if [ "$status" -eq 0 ]; then' \
       '    "$@" || status=$?' \
@@ -73,8 +94,11 @@ RUN printf '%s\n' \
       '  if [ "$attempt" -ge "$max_attempts" ]; then' \
       '    exit "$status"' \
       '  fi' \
-      '  if [ -n "$lists_dir" ] && [ "$lists_dir" != "/" ] && [ -d "$lists_dir" ]; then' \
-      '    rm -rf "${lists_dir:?}"/*' \
+      '  if [ -n "$lists_dir" ] && [ -d "$lists_dir" ]; then' \
+      '    resolved_lists=$(cd "$lists_dir" 2>/dev/null && pwd -P) || resolved_lists=""' \
+      '    case "$resolved_lists" in' \
+      '      */lists) rm -rf "${resolved_lists:?}"/* ;;' \
+      '    esac' \
       '  fi' \
       '  if grep -Fq "mirror.hetzner.com" "$sources" 2>/dev/null; then' \
       '    cp "$mirrors_dir/ubuntu.sources.orig" "$sources"' \
@@ -90,7 +114,8 @@ RUN printf '%s\n' \
       'done' \
       'exit 1' \
       > /usr/local/bin/ci-apt-retry \
-    && chmod 0755 /usr/local/bin/ci-apt-retry
+    && chmod 0755 /usr/local/bin/ci-apt-retry \
+    && command -v timeout
 
 # System deps (retry apt-get update + install as a unit with mirror fallback).
 # Includes xz-utils so the Node.js .tar.xz download below can decompress.
@@ -224,7 +249,7 @@ RUN npm i -g --prefix=/opt/codex @openai/codex@0.172.0 \
     && ! command -v codex
 
 # Playwright system deps (Chromium) — needed for browse E2E tests
-RUN ci-apt-retry npx playwright install-deps chromium \
+RUN ci-apt-retry --update npx playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
 # Linux has neither Helvetica nor Arial. make-pdf's print CSS stacks fall back
