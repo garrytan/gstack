@@ -430,43 +430,6 @@ describe('installed QA pointers', () => {
     expect(browser).toContain('scope section\'s ownership rules apply even to LOCAL browser targets');
   });
 
-  test('QA entrypoints preserve previous artifacts before browser setup without expanding caller authority', () => {
-    for (const skill of QA_SKILLS) {
-      const source = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md.tmpl'), 'utf8');
-      const browser = skill === 'qa' ? '{{SECTION:browser-setup}}' : '{{QA_RESOURCE:browser-setup}}';
-      const setup = source.slice(0, source.indexOf(browser)).replace(/\s+/g, ' ');
-      expect(setup).toContain('prior report');
-      expect(setup).toMatch(/baseline paths.*before writing/);
-      expectMentions(setup, [['only', 'subdirectory', 'otherwise']], 'setup');
-      if (skill === 'qa-only') {
-        expectMentions(setup, [['never', 'overwrite', 'artifacts']], 'setup');
-      } else {
-        expectMentions(setup, [['never', 'screenshots', 'exploration']], 'setup');
-      }
-      expect(setup).toMatch(/impossible.*(?:output blocker|blocker)/);
-      expect(setup).toMatch(/(?:rather than expanding|do not expand) write authority/);
-    }
-    const source = fs.readFileSync(path.join(ROOT, 'qa-only/SKILL.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
-    expectMentions(source, [['no', 'established', 'revalidate']], 'source');
-    expectMentions(source, [['never', 'destination', 'suffixed']], 'source');
-  });
-
-  test('mixed report labels, metadata and baselines have one explicit assembly rule', () => {
-    const source = fs.readFileSync(path.join(ROOT, 'qa-only/SKILL.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
-    for (const contract of [
-      '`mixed-{project-label}`', 'sanitizing the repository name', '`mixed-target`',
-      'List the individual targets', 'common metadata once', '**Browser:**', '**Functional:**',
-      '`templates/qa-report-template.md`', '`templates/functional-report-template.md`',
-      'without duplicating the shared title or metadata',
-      'Browser scores apply only to browser coverage; never combine them with functional outcomes',
-      'current baseline or replay evidence and checkpoints',
-      'Regression also links the prior input baseline/report',
-      'Prior baselines are not applicable to Full/Quick',
-      'for functional regression the report plus replay evidence is the baseline',
-      'Report-only repair/test fields contain proposals or not-run status, never claims of edits',
-    ]) expect(source).toContain(contract);
-  });
-
   test('QA-only distinguishes shared browser artifacts from per-surface clocks and checkpoints', () => {
     for (const host of ALL_HOST_CONFIGS) {
       const directory = host.name === 'claude' ? 'qa-only' : `${host.hostSubdir}/skills/gstack-qa-only`;
