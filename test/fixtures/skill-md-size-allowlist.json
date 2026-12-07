@@ -3,17 +3,17 @@
   "limit": 100000,
   "pins": {
     "agy/gstack-plan-design-review": 100541,
-    "agy/gstack-plan-devex-review": 106690,
+    "agy/gstack-plan-devex-review": 106657,
     "codex/gstack-plan-design-review": 101816,
-    "codex/gstack-plan-devex-review": 105976,
+    "codex/gstack-plan-devex-review": 105943,
     "copilot/gstack-plan-design-review": 100123,
-    "copilot/gstack-plan-devex-review": 106196,
-    "cursor/gstack-plan-devex-review": 105474,
+    "copilot/gstack-plan-devex-review": 106163,
+    "cursor/gstack-plan-devex-review": 105441,
     "factory/gstack-plan-design-review": 102487,
-    "factory/gstack-plan-devex-review": 108825,
-    "gemini/gstack-plan-devex-review": 106032,
-    "kiro/gstack-plan-devex-review": 105350,
-    "opencode/gstack-plan-devex-review": 106030,
-    "slate/gstack-plan-devex-review": 105412
+    "factory/gstack-plan-devex-review": 108792,
+    "gemini/gstack-plan-devex-review": 105999,
+    "kiro/gstack-plan-devex-review": 105317,
+    "opencode/gstack-plan-devex-review": 105997,
+    "slate/gstack-plan-devex-review": 105379
   }
 }
