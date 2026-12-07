@@ -139,6 +139,22 @@ describe('the fingerprint ignores staging that only mirrors the disk, and nothin
     expect(worktreeFingerprint(elsewhere)).toMatchObject({ ok: false });
   });
 
+  test('a record made under one config folder verifies under another, and a change to the ignore file it read is seen', () => {
+    const f = fixture();
+    const [made, other] = [scratch('gstack-finish-xdg-'), scratch('gstack-finish-xdg-')];
+    for (const dir of [made, other]) fs.mkdirSync(path.join(dir, 'git'));
+    fs.writeFileSync(path.join(made, 'git', 'ignore'), '*.log\n');
+    fs.writeFileSync(path.join(other, 'git', 'ignore'), '*.tmp\n');
+    f.write('build.log', 'noise\n');
+    const token = '11111111-2222-4333-8444-555555555555';
+    expect(recordFinishProof({ token, skill: 'review', repo: f.repo, stateRoot: f.state, env: { ...process.env, XDG_CONFIG_HOME: made } })).toBeDefined();
+    const verify = () => verifyFinishProof({ token, skill: 'review', startedIn: f.repo, stateRoot: f.state, env: { ...process.env, XDG_CONFIG_HOME: other } });
+    expect(verify()).toEqual({ state: 'unchanged' });
+    expect(worktreeFingerprint(f.repo, { env: { ...process.env, XDG_CONFIG_HOME: other } })).not.toMatchObject({ sha256: JSON.parse(fs.readFileSync(proofFile(f, token), 'utf8')).worktree_sha256 });
+    fs.writeFileSync(path.join(made, 'git', 'ignore'), '*.log\n*.ts\n');
+    expect(verify().state).toBe('changed');
+  });
+
   test('ignored files and an untracked root .bun folder do not count; a tracked file under .bun does', () => {
     const f = fixture();
     const before = print(f);
@@ -242,13 +258,25 @@ describe('fixes made between --start and --finish are part of what the finish re
     const fixes = [edit('e1', path.join(f.repo, 'src/app.ts')), [tool('w1', 'Write', { file_path: path.join(f.repo, 'src/retry.test.ts'), content: 'x' }), result('w1', 'written')]];
     expect(check(session(f, token, FIXED, { inPass: fixes }), verifier(f)).missing).toEqual([]);
     expect(check(session(f, token, FIXED, { inPass: fixes })).missing).toEqual([]);
-    expect(check(session(f, token, CLEAN, { inPass: fixes }), verifier(f)).missing).toEqual([]);
     expect(check(session(f, token, CLEAN, { inPass: fixes })).missing).toEqual(['review-report']);
 
     f.write('src/app.ts', 'export const retries = 7;\n');
     const late = reviewReport(session(f, token, FIXED, { inPass: fixes }), verifier(f));
     expect(late.status).toBe('missing');
     expect(late.detail).toContain('changed after gstack-review-log --finish recorded the review');
+  });
+
+  test('a pass that changes a file and reports nothing records no fingerprint, so the transcript reading refuses it', () => {
+    const f = fixture();
+    const token = logger(f, ['--start', 'review']);
+    f.write('src/app.ts', 'export const retries = 6;\n');
+    logger(f, [CLEAN, '--finish', token]);
+    expect(lastRow(f).review_binding.state).toBe('changed');
+    expect(lastRow(f).finish_wtree).toBeUndefined();
+    expect(fs.existsSync(proofFile(f, token))).toBe(false);
+    const lines = session(f, token, CLEAN, { inPass: [edit('e1', path.join(f.repo, 'src/app.ts'))] });
+    expect(check(lines, verifier(f)).missing).toEqual(['review-report']);
+    expect(reviewReport(session(f, token, CLEAN), verifier(f)).detail).not.toContain('fingerprint match');
   });
 });
 

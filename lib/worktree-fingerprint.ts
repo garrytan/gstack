@@ -23,7 +23,9 @@
  * untracked .bun/ folder at the root is left out as gstack-wtree does.
  *
  * It never writes to the repository. Every GIT_* variable is dropped before
- * git runs, so the same checkout gives the same answer in any shell. It gives
+ * git runs, and the caller can name the global ignore file (the Stop hook
+ * names the one the finish used), so the same checkout gives the same answer
+ * in any shell. It gives
  * up, rather than guess, on a path that is not UTF-8, on more than
  * FINGERPRINT_LIMITS allows, and when its deadline passes.
  */
@@ -34,19 +36,21 @@ import { spawnSync } from './spawn-sync';
 
 export const FINGERPRINT_LIMITS = { paths: 50_000, bytes: 512 * 1024 * 1024, depth: 3, deadlineMs: 2500 };
 
-export type WorktreeFingerprint = { ok: true; repo_root: string; sha256: string; ms: number } | { ok: false; why: string };
+export type WorktreeFingerprint = { ok: true; repo_root: string; sha256: string; ignore_file: string; ms: number } | { ok: false; why: string };
 export interface FingerprintOptions {
   /** Stop and report failure after this long. Defaults to FINGERPRINT_LIMITS.deadlineMs. */
   deadlineMs?: number;
   /** Folders the caller itself writes to. An untracked path under one makes the fingerprint unusable, so it fails. */
   transientDirs?: string[];
+  /** The global ignore file to read, in place of the one this environment and the checkout's config name. */
+  ignoreFile?: string;
   env?: NodeJS.ProcessEnv;
 }
 
 class Unusable extends Error {}
 type State = unknown[];
 type Listing = Map<string, fs.Dirent> | string | null;
-interface Budget { paths: number; bytes: number; deadline: number; env: NodeJS.ProcessEnv }
+interface Budget { paths: number; bytes: number; deadline: number; env: NodeJS.ProcessEnv; ignoreFile?: string }
 
 const EMPTY_TREE = { sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321' };
 const READ_CHUNK = Buffer.allocUnsafe(1024 * 1024);
@@ -69,7 +73,8 @@ class Checkout {
   git(args: string[], allow: number[] = []): Buffer | null {
     const left = this.budget.deadline - Date.now();
     if (left <= 0) throw new Unusable('timed out');
-    const r = spawnSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', ...args], {
+    const ignore = this.budget.ignoreFile === undefined ? [] : ['-c', 'core.excludesFile=' + this.budget.ignoreFile];
+    const r = spawnSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', ...ignore, ...args], {
       cwd: this.root, env: this.budget.env, timeout: left, maxBuffer: 256 * 1024 * 1024, windowsHide: true,
     });
     if (r.status === 0 && !r.error) return r.stdout as Buffer;
@@ -198,15 +203,19 @@ function stagedElsewhere(repo: Checkout, base: string, format: string, states: M
 
 const GIT_PATHS = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'info/exclude'];
 
-/** Git's in-progress markers and the local ignore files, each as its content hash or null. */
+/** The global ignore file git would read here: the configured one, else the default under the environment's config folder. */
+function globalIgnoreFile(repo: Checkout): string {
+  const configured = repo.line(['config', '--type=path', '--get', 'core.excludesFile'], [1]);
+  const home = repo.budget.env.XDG_CONFIG_HOME || path.join(repo.budget.env.HOME ?? '', '.config');
+  return path.resolve(repo.root, configured || path.join(home, 'git', 'ignore'));
+}
+
+/** Git's in-progress markers and the ignore files, each as its content hash or null. The global ignore file counts by content, not by where it is. */
 function surroundings(repo: Checkout, gitPaths: string[]): State[] {
   const read = (file: string): string | null => {
     try { return fs.statSync(file).isDirectory() ? 'folder' : sha256(fs.readFileSync(file)); } catch { return null; }
   };
-  const configured = repo.line(['config', '--type=path', '--get', 'core.excludesFile'], [1]);
-  const home = repo.budget.env.XDG_CONFIG_HOME || path.join(repo.budget.env.HOME ?? '', '.config');
-  const ignoreFile = path.resolve(repo.root, configured || path.join(home, 'git', 'ignore'));
-  return [...GIT_PATHS.map((name, i) => [name, read(path.resolve(repo.root, gitPaths[i]!))]), ['core.excludesFile', ignoreFile, read(ignoreFile)]];
+  return [...GIT_PATHS.map((name, i) => [name, read(path.resolve(repo.root, gitPaths[i]!))]), ['core.excludesFile', read(repo.budget.ignoreFile!)]];
 }
 
 /** One git call for the checkout's top folder, object format, marker paths, HEAD commit and HEAD ref; a second when HEAD has no commit yet. */
@@ -248,8 +257,10 @@ export function worktreeFingerprint(repoRoot: string, opts: FingerprintOptions =
     const root = fs.realpathSync(repoRoot);
     const transient = (opts.transientDirs ?? []).flatMap(dir => { try { return [fs.realpathSync(dir)]; } catch { return []; } });
     const budget: Budget = { paths: 0, bytes: 0, deadline: started + (opts.deadlineMs ?? FINGERPRINT_LIMITS.deadlineMs), env: gitEnv(opts.env ?? process.env) };
+    const ignoreFile = opts.ignoreFile ?? globalIgnoreFile(new Checkout(root, budget, 0));
+    budget.ignoreFile = ignoreFile;
     const { sha256: digest } = fingerprintCheckout(root, budget, 0, transient);
-    return { ok: true, repo_root: root, sha256: digest, ms: Date.now() - started };
+    return { ok: true, repo_root: root, sha256: digest, ignore_file: ignoreFile, ms: Date.now() - started };
   } catch (e) {
     return { ok: false, why: e instanceof Unusable ? e.message : 'cannot read the checkout (' + errCode(e) + ')' };
   }

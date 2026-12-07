@@ -5,7 +5,8 @@
  * checkout (lib/worktree-fingerprint.ts) and saves the result under the state
  * root, named by the review's start token. The Stop hook calls
  * verifyFinishProof with the token it read from the session, fingerprints the
- * same checkout again and compares.
+ * same checkout again, reading the same global ignore file the finish read,
+ * and compares.
  *
  *   unchanged  the two fingerprints are equal
  *   changed    they differ, the record is damaged or belongs to another
@@ -21,7 +22,7 @@ import * as path from 'node:path';
 import { atomicWriteSync } from './fs-atomic';
 import { worktreeFingerprint } from './worktree-fingerprint';
 
-export interface FinishProof { version: 1; token: string; skill: string; repo_root: string; worktree_sha256: string; finished_at: string }
+export interface FinishProof { version: 1; token: string; skill: string; repo_root: string; worktree_sha256: string; ignore_file: string; finished_at: string }
 export type FinishVerdict = { state: 'unchanged' } | { state: 'changed' | 'unknown'; why: string };
 
 /** A finish records a fingerprint only when it takes at most this long, which leaves the Stop hook room to repeat it. */
@@ -49,7 +50,7 @@ export function recordFinishProof(input: { token: string; skill: string; repo: s
     const dir = proofDir(input.stateRoot);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     prune(dir, Date.now());
-    const proof: FinishProof = { ...row, token: input.token, skill: input.skill, finished_at: new Date().toISOString() };
+    const proof: FinishProof = { ...row, ignore_file: print.ignore_file, token: input.token, skill: input.skill, finished_at: new Date().toISOString() };
     atomicWriteSync(path.join(dir, input.token + '.json'), JSON.stringify(proof) + '\n', { mode: 0o600 });
   } catch {
     return undefined;
@@ -64,7 +65,8 @@ function readProof(file: string): FinishProof | 'missing' | 'damaged' {
   try {
     const p = JSON.parse(text);
     const ok = p !== null && typeof p === 'object' && p.version === 1 && typeof p.token === 'string' && typeof p.skill === 'string' &&
-      typeof p.repo_root === 'string' && path.isAbsolute(p.repo_root) && typeof p.worktree_sha256 === 'string' && /^[0-9a-f]{64}$/.test(p.worktree_sha256);
+      typeof p.repo_root === 'string' && path.isAbsolute(p.repo_root) && typeof p.worktree_sha256 === 'string' && /^[0-9a-f]{64}$/.test(p.worktree_sha256) &&
+      typeof p.ignore_file === 'string' && path.isAbsolute(p.ignore_file);
     return ok ? p as FinishProof : 'damaged';
   } catch { return 'damaged'; }
 }
@@ -85,7 +87,7 @@ export function verifyFinishProof(input: { token: string; skill: string; started
   if (startedIn !== root && !startedIn.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) {
     return { state: 'unknown', why: 'the session did not start inside the reviewed checkout' };
   }
-  const now = worktreeFingerprint(root, { transientDirs: [input.stateRoot], env: input.env });
+  const now = worktreeFingerprint(root, { transientDirs: [input.stateRoot], ignoreFile: proof.ignore_file, env: input.env });
   if (!now.ok) return { state: 'changed', why: 'the checkout could not be fingerprinted again (' + now.why + ')' };
   return now.sha256 === proof.worktree_sha256 ? { state: 'unchanged' } : { state: 'changed', why: 'files, HEAD or staged content differ from what the review logged' };
 }
