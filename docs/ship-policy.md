@@ -1816,18 +1816,22 @@ reproduce it:
 - **Read from the base only.** A PR branch can never add, alter, or relax a build
   target; land the `review_built` entry on the base branch in its own PR first.
 - **Explicit execution only.** Offline callers (`gstack-ship-receipt`,
-  `gstack-ship-queue`, `gstack-review-dispatch`, and `gstack-review-plan`
-  without `--allow-repo-commands`) never execute build commands; they read only
-  verified cache entries keyed on `(artifactBlobSha, inputsTreeSha, policySha,
-  runtimeVersion)`. Run `gstack-built-verify --base <base> --allow-repo-commands`
-  (or pass `--allow-repo-commands` to `gstack-review-plan`) to populate the cache.
-- **Isolated staging and byte-for-byte proof.** Verification extracts only the
-  declared `inputs` from git (never the live working tree; symlinks and
-  submodules fail closed) into a temporary directory, runs `command` under a
-  stripped environment with no credentials, checks that the rebuilt output is a
-  plain file inside staging with no symlink traversal, and compares its SHA-256
-  against the committed artifact blob (mode `100644` required). Any mismatch or
-  uncommitted working-tree edit keeps the artifact in review.
+  `gstack-review-dispatch`, `gstack-ship-queue` without `--allow-repo-commands`,
+  and `gstack-review-plan` without `--allow-repo-commands`) never execute build
+  commands; they read only verified cache entries keyed on `(artifactBlobSha,
+  inputsTreeSha, policySha, runtimeVersion)`. Run `gstack-built-verify --base
+  <base> [--head <rev>] --allow-repo-commands` (or pass `--allow-repo-commands`
+  to `gstack-review-plan` or `gstack-ship-queue land`) to populate the cache.
+- **Isolated staging, throwaway HOME, and byte-for-byte proof.** Verification
+  extracts only the declared `inputs` from git (never the live working tree;
+  symlinks and submodules fail closed) into a temporary directory (`0700`), runs
+  `command` under a scrubbed environment with a throwaway `HOME` and `TMPDIR`
+  inside staging (no host tokens, SSH/gh config, or access to the verdict cache)
+  and kills its entire process group on exit or timeout. It checks that the
+  rebuilt output is a plain file inside staging with no symlink traversal, and
+  compares its SHA-256 against the committed artifact blob (mode `100644`
+  required). Any mismatch or uncommitted working-tree edit keeps the artifact in
+  review.
 - **All inputs and security guards stay active.** Any `input` or `manifest`
   matched by `review_exclude_paths` refuses the entire `review_built` selection
   so readers always see every build input. A verified built artifact bypasses

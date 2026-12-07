@@ -5432,8 +5432,9 @@ ambient credentials using only the declared inputs, and rerun
 inputsTreeSha, policySha, runtimeVersion)` tuple. Offline callers never run
 repo build commands, so the artifact stays in review.
 
-**Fix.** Run `gstack-built-verify --base <base> --allow-repo-commands` (or pass
-`--allow-repo-commands` to `gstack-review-plan`) on this machine first.
+**Fix.** Run `gstack-built-verify --base <base> [--head <rev>] --allow-repo-commands`
+(or pass `--allow-repo-commands` to `gstack-review-plan` or `gstack-ship-queue land`)
+on this machine first.
 
 ## gstack-decision-trail and gstack-worktree-audit
 

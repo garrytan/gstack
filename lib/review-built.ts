@@ -6,8 +6,9 @@
  * that builds it, the repo-relative inputs it builds from, and an optional manifest file.
  * A PR head can never add, alter, or relax a target. Verification extracts only the
  * declared inputs from git into an isolated temporary directory, runs the base-declared
- * command there under a stripped environment with no credentials, and checks that the
- * rebuilt plain file hashes byte-for-byte to the committed artifact blob (mode 100644).
+ * command there under a scrubbed environment with a throwaway HOME inside the staging
+ * directory (and a killed process group on exit/timeout), and checks that the rebuilt
+ * plain file hashes byte-for-byte to the committed artifact blob (mode 100644).
  *
  * Offline callers (gstack-ship-receipt, gstack-ship-queue, gstack-review-dispatch, and
  * gstack-review-plan without --allow-repo-commands) never execute repo commands: they
@@ -95,11 +96,9 @@ interface CacheRecord {
 type PolicyError = { code: 'POLICY_INVALID'; path: string; message: string };
 
 const SAFE_ENV_KEYS = [
-  'PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'TEMP', 'TMP',
-  'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
-  'BUN_INSTALL', 'BUN_INSTALL_CACHE_DIR', 'XDG_CACHE_HOME',
+  'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ',
   'NODE_ENV', 'NO_COLOR', 'CI',
-  'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEPATH', 'HOMEDRIVE',
+  'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'PATHEXT',
 ] as const;
 
 export const BUILT_EXPLANATION = '{ targets: [{ artifact, cwd?, command, inputs, manifest?, timeout_s? }] } or null (default), read from the base branch only: declares committed deterministic build outputs that gstack-built-verify reproduces inside an isolated staging copy of the declared inputs and verifies byte for byte (mode 100644). Under review_exclude_paths, a verified built artifact can leave the review diff while its inputs, manifest, secrets, gate tags, and policy/agent guards stay in review; a head cannot add or alter build rules (docs/ship-policy.md#review-built).';
@@ -222,11 +221,21 @@ function git(root: string, args: string[], input?: string, env?: NodeJS.ProcessE
   return { ok: r.status === 0, status: r.status, out: r.stdout ?? '', err: (r.stderr ?? '').trim() };
 }
 
-function sanitizedBuildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+function sanitizedBuildEnv(env: NodeJS.ProcessEnv = process.env, home: string, tmp: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const k of SAFE_ENV_KEYS) {
     if (env[k] !== undefined) out[k] = env[k];
   }
+  out.HOME = home;
+  out.USERPROFILE = home;
+  out.APPDATA = home;
+  out.LOCALAPPDATA = home;
+  out.XDG_CACHE_HOME = path.join(home, '.cache');
+  out.XDG_CONFIG_HOME = path.join(home, '.config');
+  out.BUN_INSTALL_CACHE_DIR = path.join(home, '.bun-cache');
+  out.TMPDIR = tmp;
+  out.TEMP = tmp;
+  out.TMP = tmp;
   return out;
 }
 
@@ -283,12 +292,14 @@ function readCache(cacheRoot: string, expect: Omit<CacheRecord, 'schema' | 'verd
 }
 
 function writeCache(cacheRoot: string, record: CacheRecord): void {
-  const dir = path.join(cacheRoot, 'v1');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const target = cachePath(cacheRoot, record.key);
-  const tmp = `${target}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
-  fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, target);
+  try {
+    const dir = path.join(cacheRoot, 'v1');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = cachePath(cacheRoot, record.key);
+    const tmp = `${target}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
+    fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, target);
+  } catch { /* Read-only or unwritable cache root never crashes verification; offline reads fail closed. */ }
 }
 
 function assertStageContained(stageReal: string, rel: string): string | null {
@@ -357,35 +368,56 @@ function checkStageArtifactSafe(stage: string, rel: string): { ok: true; full: s
 function runBuildInStage(root: string, target: BuiltTarget, inputEntries: readonly TreeEntry[], env?: NodeJS.ProcessEnv):
   | { ok: true; rebuiltSha256: string }
   | { ok: false; verdict: 'build-failed' | 'absent-rebuilt' | 'mode'; detail: string } {
-  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-built-'));
+  let stage = '';
   try {
+    stage = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-built-'));
     try { fs.chmodSync(stage, 0o700); } catch {}
     const stageErr = stageInputs(root, stage, inputEntries);
     if (stageErr) return { ok: false, verdict: 'build-failed', detail: stageErr };
     const stageReal = fs.realpathSync(stage);
+    const home = path.join(stageReal, '.gstack-built-home');
+    const tmp = path.join(stageReal, '.gstack-built-tmp');
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(tmp, { recursive: true, mode: 0o700 });
     const cwdDir = assertStageContained(stageReal, target.cwd);
     const artifactFull = assertStageContained(stageReal, target.artifact);
     if (!cwdDir || !artifactFull) return { ok: false, verdict: 'mode', detail: 'target cwd or artifact escapes staging directory' };
     fs.mkdirSync(cwdDir, { recursive: true });
     fs.mkdirSync(path.dirname(artifactFull), { recursive: true });
     if (fs.existsSync(artifactFull)) return { ok: false, verdict: 'mode', detail: `artifact ${target.artifact} already existed inside staged inputs` };
-    const shell = process.platform === 'win32' ? ['cmd', '/d', '/s', '/c', target.command] : ['sh', '-c', target.command];
-    const r = spawnSync(shell[0]!, shell.slice(1), {
-      cwd: cwdDir, encoding: 'utf8', timeout: target.timeout_s * 1000, maxBuffer: MAX_BUFFER, env: sanitizedBuildEnv(env),
-    });
+    const group = process.platform !== 'win32';
+    const logFile = path.join(tmp, 'build.log');
+    const fd = fs.openSync(logFile, 'w', 0o600);
+    let r: ReturnType<typeof spawnSync>;
+    try {
+      const shell = process.platform === 'win32' ? ['cmd', '/d', '/s', '/c', target.command] : ['sh', '-c', target.command];
+      const opts = {
+        cwd: cwdDir, stdio: ['ignore', fd, fd] as ['ignore', number, number], timeout: target.timeout_s * 1000,
+        killSignal: 'SIGKILL' as const, detached: group, env: sanitizedBuildEnv(env, home, tmp),
+      };
+      r = spawnSync(shell[0]!, shell.slice(1), opts);
+    } finally {
+      try { fs.closeSync(fd); } catch {}
+    }
+    if (group && r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
     if (r.error) {
       const code = (r.error as NodeJS.ErrnoException).code;
       return { ok: false, verdict: 'build-failed', detail: code === 'ETIMEDOUT' ? `build command timed out after ${target.timeout_s}s` : `build command error: ${r.error.message.split('\n')[0]}` };
     }
     if (r.status !== 0) {
-      const msg = ((r.stderr || r.stdout || '').split('\n').map(l => l.trim()).filter(Boolean).pop() ?? '').slice(0, 200);
+      let out = '';
+      try { out = fs.readFileSync(logFile, 'utf8'); } catch {}
+      const msg = (out.split('\n').map(l => l.trim()).filter(Boolean).pop() ?? '').slice(0, 200);
       return { ok: false, verdict: 'build-failed', detail: `build command exited ${r.status ?? r.signal}${msg ? `: ${msg}` : ''}` };
     }
     const safe = checkStageArtifactSafe(stage, target.artifact);
     if (!safe.ok) return safe;
     return { ok: true, rebuiltSha256: sha256(fs.readFileSync(safe.full)) };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.split('\n')[0] : String(err);
+    return { ok: false, verdict: 'build-failed', detail: `staging/build failed: ${msg.slice(0, 200)}` };
   } finally {
-    fs.rmSync(stage, { recursive: true, force: true });
+    if (stage) try { fs.rmSync(stage, { recursive: true, force: true }); } catch {}
   }
 }
 
@@ -613,4 +645,26 @@ export function builtExcludeLines(b: BuiltSelection | { error: string } | undefi
 export function builtDisclosure(count: number | undefined): string {
   if (!count) return '';
   return ` ${count} of the excluded files are deterministic build outputs gstack verified byte for byte from reviewed inputs declared on the base branch; the plan's REVIEW_BUILT_TARGET lines name them.`;
+}
+
+/** Verify changed review_built targets at a fetched pin (for land --allow-repo-commands across machines). */
+export function warmBuiltCacheForPin(i: {
+  root: string;
+  policy: { review_built?: unknown; review_exclude_paths: readonly string[] };
+  mergeBase: string;
+  head: string;
+  cacheRoot: string;
+}): BuiltSelection | { error: string } | null {
+  const bpol = builtPolicy(i.policy);
+  if (!bpol || !i.policy.review_exclude_paths.length) return null;
+  const diff = git(i.root, ['diff', '--name-only', '-z', '--no-renames', i.mergeBase, i.head]);
+  if (!diff.ok) return { error: 'git diff failed while checking review_built targets for pin' };
+  const changed = new Set(diff.out.split('\0').filter(Boolean));
+  const active = bpol.targets.filter(t => changed.has(t.artifact));
+  if (!active.length) return null;
+  return builtSelection({
+    root: i.root, policy: bpol, patterns: i.policy.review_exclude_paths,
+    head: i.head, mergeBase: i.mergeBase, changed: new Set(active.map(t => t.artifact)),
+    exec: true, cacheRoot: i.cacheRoot,
+  });
 }

@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
-import { builtCacheRoot, builtErrors, builtPolicy } from '../lib/review-built';
+import { builtCacheRoot, builtErrors, builtPolicy, resolveBuilt } from '../lib/review-built';
 import { finish, REVIEW_BUILT_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -305,5 +305,84 @@ describe('gstack-built-verify', () => {
     const absent = runBin(repoEmpty, 'gstack-built-verify', ['--base', 'main', '--allow-repo-commands']);
     expect(absent.status).toBe(EXIT.fail);
     expect(absent.out).toContain('BUILT_ABSENT_REBUILT');
+  });
+
+  test('build child runs with a throwaway HOME and cannot see host HOME credentials or verdict cache', () => {
+    const sentinelScript = [
+      "const _fs = require('node:fs');",
+      "const _path = require('node:path');",
+      "if (_fs.existsSync(_path.join(process.env.HOME || '', '.host-sentinel'))) process.exit(42);",
+      "if (_fs.existsSync(_path.join(process.env.HOME || '', '.gstack', 'built-cache'))) process.exit(43);",
+      BUILD_SCRIPT,
+    ].join('\n');
+    const repo = makeBuiltRepo({ script: sentinelScript });
+    const fakeHostHome = path.join(repo.root, 'host-home');
+    fs.mkdirSync(path.join(fakeHostHome, '.gstack', 'built-cache'), { recursive: true });
+    fs.writeFileSync(path.join(fakeHostHome, '.host-sentinel'), 'secret-token\n');
+    const nextSrc = 'window.VERSION = "5.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    commit(repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'verify throwaway home');
+
+    const res = runBin(repo, 'gstack-built-verify', ['--base', 'main', '--allow-repo-commands'], { HOME: fakeHostHome });
+    expect(res.status, res.out + res.err).toBe(EXIT.ok);
+    expect(res.out).toContain('verdict=verified');
+  });
+
+  test.skipIf(process.platform === 'win32')('timed-out build kills its entire process group and returns build-failed without throwing', () => {
+    const repo = makeBuiltRepo();
+    const leakFile = path.join(repo.root, 'leaked-grandchild.txt');
+    const nextSrc = 'window.VERSION = "6.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    commit(repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'prepare timeout target');
+
+    const res = resolveBuilt({
+      root: repo.work,
+      rev: 'HEAD',
+      targets: [{
+        artifact: 'lib/bundle/dist/bundle.html',
+        cwd: 'lib/bundle',
+        command: `sh -c 'sleep 2; echo survived > ${JSON.stringify(leakFile)}' & sleep 15`,
+        inputs: ['lib/bundle/src', 'lib/bundle/scripts/build.js'],
+        manifest: 'lib/bundle/dist/BUILD_INFO.json',
+        timeout_s: 1,
+      }],
+      exec: true,
+      cacheRoot: builtCacheRoot(path.join(repo.root, 'state')),
+    });
+    expect(res).toHaveLength(1);
+    expect(res[0]!.verdict).toBe('build-failed');
+    expect(res[0]!.detail).toContain('timed out');
+    // Wait past the grandchild sleep to prove process-group SIGKILL terminated it.
+    Bun.sleepSync(2300);
+    expect(fs.existsSync(leakFile)).toBe(false);
+  });
+
+  test('--head <rev> verifies a committed revision without checking it out', () => {
+    const repo = makeBuiltRepo();
+    const nextSrc = 'window.VERSION = "7.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    commit(repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'commit on feat');
+    const pin = repo.git('rev-parse', 'HEAD');
+    // Switch back to main and dirty the working tree: --head verifies the pin purely from git objects.
+    repo.git('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(repo.work, 'lib/bundle/dist/bundle.html'), 'dirty local worktree\n');
+
+    const res = runBin(repo, 'gstack-built-verify', ['--base', 'main', '--head', pin, '--allow-repo-commands', '--json']);
+    expect(res.status, res.out + res.err).toBe(EXIT.ok);
+    const parsed = JSON.parse(res.out);
+    expect(parsed.state).toBe('verified');
+    expect(parsed.verified).toBe(1);
   });
 });

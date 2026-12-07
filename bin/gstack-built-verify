@@ -3,7 +3,7 @@
  * gstack-built-verify — verify committed build artifacts reproduce byte-for-byte from
  * base-declared inputs inside an isolated staging directory (docs/ship-policy.md#review-built).
  *
- *   gstack-built-verify --base <branch> [--allow-repo-commands] [--all] [--offline] [--json]
+ *   gstack-built-verify --base <branch> [--head <rev>] [--allow-repo-commands] [--all] [--offline] [--json]
  *
  * Targets come strictly from the base branch's .gstack/ship-policy.json (review_built),
  * never from HEAD. Never executes repo build commands without --allow-repo-commands;
@@ -28,6 +28,7 @@ import {
 const HELP = `gstack-built-verify — verify committed deterministic build artifacts (docs/ship-policy.md#review-built)
 
   --base <branch>        the base branch whose policy declares review_built (required)
+  --head <rev>           commit to verify instead of HEAD (skips local working-tree dirty check)
   --allow-repo-commands  authorize executing base-declared build commands in isolated staging
   --all                  check every declared target, not only those changed since merge base
   --offline              answer strictly from the cached verdicts; never run build commands
@@ -48,17 +49,20 @@ const CODES: Record<Exclude<BuiltVerdict, 'verified'>, ResultCodeName> = {
 const CTX = 'gstack-built-verify';
 const argv = process.argv.slice(2);
 if (argv.includes('--help') || argv.includes('-h')) { process.stdout.write(HELP); process.exit(EXIT.ok); }
-const known = new Set(['--base', '--allow-repo-commands', '--all', '--offline', '--json']);
+const known = new Set(['--base', '--head', '--allow-repo-commands', '--all', '--offline', '--json']);
 const baseAt = argv.indexOf('--base');
 const base = baseAt >= 0 ? argv[baseAt + 1] : undefined;
-const bad = argv.find((a, i) => i !== baseAt + 1 && (!a.startsWith('--') || !known.has(a)));
+const headAt = argv.indexOf('--head');
+const headArg = headAt >= 0 ? argv[headAt + 1] : undefined;
+const valueIdx = new Set([baseAt >= 0 ? baseAt + 1 : -1, headAt >= 0 ? headAt + 1 : -1]);
+const bad = argv.find((a, i) => !valueIdx.has(i) && (!a.startsWith('--') || !known.has(a)));
 const allowRepo = argv.includes('--allow-repo-commands');
 const all = argv.includes('--all');
 const offline = argv.includes('--offline');
 const json = argv.includes('--json');
 
-if (bad || !base || base.startsWith('-')) {
-  process.stderr.write(`${CTX}: ${bad ? `unknown argument ${bad}` : '--base <branch> is required'}\n${HELP}`);
+if (bad || !base || base.startsWith('-') || (headAt >= 0 && (!headArg || headArg.startsWith('-')))) {
+  process.stderr.write(`${CTX}: ${bad ? `unknown argument ${bad}` : headAt >= 0 && (!headArg || headArg.startsWith('-')) ? '--head <rev> requires a commit ref' : '--base <branch> is required'}\n${HELP}`);
   process.exit(EXIT.usage);
 }
 if (allowRepo && offline) {
@@ -104,21 +108,32 @@ if (!policy) {
   process.exit(EXIT.ok);
 }
 
-const mbRes = git(root, ['merge-base', baseSha, 'HEAD']);
+let headRev: string | undefined;
+if (headArg) {
+  const hr = git(root, ['rev-parse', '--verify', '-q', `${headArg}^{commit}`]);
+  if (!hr.ok || !hr.out) {
+    process.stderr.write(`${CTX}: --head ${headArg} is not a resolvable commit\n`);
+    process.exit(EXIT.refused);
+  }
+  headRev = hr.out;
+}
+const targetRev = headRev ?? 'HEAD';
+
+const mbRes = git(root, ['merge-base', baseSha, targetRev]);
 if (!mbRes.ok || !mbRes.out) {
-  process.stderr.write(`${CTX}: git merge-base ${ref} HEAD failed (${mbRes.err}); fix: ensure ${ref} shares history with HEAD\n`);
+  process.stderr.write(`${CTX}: git merge-base ${ref} ${targetRev} failed (${mbRes.err}); fix: ensure ${ref} shares history with ${targetRev}\n`);
   process.exit(EXIT.refused);
 }
 const mergeBase = mbRes.out;
 
-const changedRes = git(root, ['diff', '--name-only', '-z', '--no-renames', mergeBase]);
+const changedRes = git(root, headRev ? ['diff', '--name-only', '-z', '--no-renames', mergeBase, headRev] : ['diff', '--name-only', '-z', '--no-renames', mergeBase]);
 if (!changedRes.ok) {
   process.stderr.write(`${CTX}: git diff --name-only failed (${changedRes.err})\n`);
   process.exit(EXIT.refused);
 }
 const changed = new Set(changedRes.raw.split('\0').filter(Boolean));
 const scopePaths = all ? new Set(policy.targets.map(t => t.artifact)) : new Set(policy.targets.filter(t => changed.has(t.artifact)).map(t => t.artifact));
-const hidden = builtHiddenInput(root, ['HEAD', mergeBase], load.policy.review_exclude_paths, policy, new Set());
+const hidden = builtHiddenInput(root, [targetRev, mergeBase], load.policy.review_exclude_paths, policy, new Set());
 if (hidden) {
   if (json) process.stdout.write(JSON.stringify({ state: 'failed', error: hidden }) + '\n');
   else process.stderr.write(`${CTX}: ${hidden}; fix: narrow review_exclude_paths on ${branch} so declared inputs and manifests stay in review\n`);
@@ -128,13 +143,16 @@ if (hidden) {
 const cacheRoot = builtCacheRoot(resolveStateRoot());
 const runCheck = (exec: boolean): BuiltEntryResult[] | { error: string } => {
   if (!all) {
-    const sel = builtSelection({ root, policy, patterns: load.policy.review_exclude_paths, mergeBase, changed: scopePaths, exec, cacheRoot });
+    const sel = builtSelection({ root, policy, patterns: load.policy.review_exclude_paths, head: headRev, mergeBase, changed: scopePaths, exec, cacheRoot });
     return 'error' in sel ? sel : sel.targets;
   }
-  const tracked = git(root, ['diff', '--name-only', '-z', '--no-renames', 'HEAD']);
-  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
-  if (!tracked.ok || !untracked.ok) return { error: 'git could not list the working tree changes' };
-  const dirty = new Set([...tracked.raw.split('\0'), ...untracked.raw.split('\0')].filter(Boolean));
+  const dirty = new Set<string>();
+  if (!headRev) {
+    const tracked = git(root, ['diff', '--name-only', '-z', '--no-renames', 'HEAD']);
+    const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
+    if (!tracked.ok || !untracked.ok) return { error: 'git could not list the working tree changes' };
+    for (const f of [...tracked.raw.split('\0'), ...untracked.raw.split('\0')]) if (f) dirty.add(f);
+  }
   const cleanTargets = [];
   const dirtyResults: BuiltEntryResult[] = [];
   for (const t of policy.targets) {
@@ -145,17 +163,17 @@ const runCheck = (exec: boolean): BuiltEntryResult[] | { error: string } => {
         policy_sha: builtTargetPolicySha(t), runtime_version: builtRuntimeVersion(),
         cached: false, detail: `${touched} changed in the working tree; commit your changes before verifying`,
       });
-    } else if (!fs.existsSync(path.join(root, t.artifact)) && !git(root, ['cat-file', '-e', `HEAD:${t.artifact}`]).ok) {
+    } else if (!git(root, ['cat-file', '-e', `${targetRev}:${t.artifact}`]).ok && (headRev || !fs.existsSync(path.join(root, t.artifact)))) {
       cleanTargets.push({ target: t, rev: mergeBase });
     } else {
-      cleanTargets.push({ target: t, rev: 'HEAD' });
+      cleanTargets.push({ target: t, rev: targetRev });
     }
   }
-  const headTargets = cleanTargets.filter(x => x.rev === 'HEAD').map(x => x.target);
-  const baseTargets = cleanTargets.filter(x => x.rev !== 'HEAD').map(x => x.target);
+  const headTargets = cleanTargets.filter(x => x.rev === targetRev).map(x => x.target);
+  const baseTargets = cleanTargets.filter(x => x.rev !== targetRev).map(x => x.target);
   return [
     ...dirtyResults,
-    ...(headTargets.length ? resolveBuilt({ root, rev: 'HEAD', targets: headTargets, exec, cacheRoot }) : []),
+    ...(headTargets.length ? resolveBuilt({ root, rev: targetRev, targets: headTargets, exec, cacheRoot }) : []),
     ...(baseTargets.length ? resolveBuilt({ root, rev: mergeBase, targets: baseTargets, exec, cacheRoot }) : []),
   ].sort((a, b) => (a.artifact < b.artifact ? -1 : a.artifact > b.artifact ? 1 : 0));
 };

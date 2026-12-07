@@ -9,8 +9,10 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
-import { disclosureLine } from '../lib/review-exclude';
-import { receiptReviewAtHead } from '../lib/ship-receipt-depth';
+import { builtCacheRoot, warmBuiltCacheForPin } from '../lib/review-built';
+import { disclosureLine, reviewExclude } from '../lib/review-exclude';
+import { collectCommit } from '../lib/review-collect';
+import { excludeMismatch, receiptReviewAtHead } from '../lib/ship-receipt-depth';
 import { REVIEW_BUILT_KEY_VERSION } from '../lib/ship-policy';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -269,5 +271,58 @@ describe('review_exclude_paths with review_built', () => {
     const text = f.plan();
     expect(text.status, text.err).toBe(EXIT.ok);
     expect(text.out).not.toContain('REVIEW_BUILT');
+  });
+
+  test('cross-machine cold cache names BUILT_NOT_CACHED in excludeMismatch and warmBuiltCacheForPin restores parity', () => {
+    const f = makeFixture();
+    const nextSrc = 'window.VERSION = "8.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    commit(f.repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'machine A change');
+    const pin = f.repo.git('rev-parse', 'HEAD');
+    const baseSha = f.repo.git('rev-parse', 'main');
+
+    // Machine A verifies and records digest.
+    const planA = f.plan(['--allow-repo-commands', '--json']);
+    expect(planA.status, planA.err).toBe(EXIT.ok);
+    const recA = JSON.parse(planA.out).review_exclude;
+    expect(recA.excluded).toBe(1);
+
+    // Machine B has a completely cold state root: offline reviewExclude keeps the artifact and excludeMismatch names BUILT_NOT_CACHED.
+    const coldRoot = path.join(f.repo.root, 'machine-b-state');
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = coldRoot;
+    try {
+      const c = collectCommit(f.repo.work, baseSha, pin, { deferExcludedDeletes: true });
+      const coldX = reviewExclude({
+        root: f.repo.work, baseSha, ref: 'main', mergeBase: c.mergeBase!, head: pin,
+        perPath: c.perPath, added: c.added, removed: c.removed, executables: c.executables,
+        classRoot: c.root ?? [], gateTagged: new Set(), context: 'gstack-ship-queue',
+      });
+      expect(coldX.state).toBe('active');
+      const mismatch = excludeMismatch(coldX, { review_exclude: { digest: recA.digest, source: recA.source } } as never, pin, 'origin/main');
+      expect(mismatch).toContain('BUILT_NOT_CACHED');
+      expect(mismatch).toContain(`gstack-built-verify --base main --head ${pin} --allow-repo-commands`);
+
+      // Machine B warms its cache (as land --allow-repo-commands does), then offline reviewExclude matches Machine A's digest.
+      const policy = JSON.parse(fs.readFileSync(path.join(f.repo.work, '.gstack/ship-policy.json'), 'utf8'));
+      const warmed = warmBuiltCacheForPin({
+        root: f.repo.work, policy, mergeBase: c.mergeBase!, head: pin, cacheRoot: builtCacheRoot(coldRoot),
+      });
+      expect(warmed && !('error' in warmed) && warmed.verified).toEqual(['lib/bundle/dist/bundle.html']);
+      const warmX = reviewExclude({
+        root: f.repo.work, baseSha, ref: 'main', mergeBase: c.mergeBase!, head: pin,
+        perPath: c.perPath, added: c.added, removed: c.removed, executables: c.executables,
+        classRoot: c.root ?? [], gateTagged: new Set(), context: 'gstack-ship-queue',
+      });
+      expect(warmX.state).toBe('active');
+      expect(excludeMismatch(warmX, { review_exclude: { digest: recA.digest, source: recA.source } } as never, pin, 'origin/main')).toBeNull();
+    } finally {
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevState;
+    }
   });
 });
