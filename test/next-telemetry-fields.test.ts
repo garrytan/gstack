@@ -171,3 +171,273 @@ describe.skipIf(process.platform === 'win32')('gstack-telemetry-sync batch size'
     expect(sent[0]).toBeLessThanOrEqual(45_000);
   });
 });
+
+describe.skipIf(process.platform === 'win32')('gstack-telemetry-sync cursor advancement', () => {
+  const hasJq = Boolean(Bun.which('jq'));
+
+  function installRecordingCurl() {
+    const stub = [
+      '#!/bin/sh',
+      'out=""',
+      'body=""',
+      'prev=""',
+      'for a in "$@"; do',
+      '  if [ "$prev" = "-o" ]; then out="$a"; fi',
+      '  case "$a" in @*) body="${a#@}" ;; esac',
+      '  prev="$a"',
+      'done',
+      'if [ -n "$body" ]; then',
+      '  cat "$body" >> "$STUB_SENT"',
+      '  printf "\n" >> "$STUB_SENT"',
+      '  if [ -n "${STUB_SIZES:-}" ]; then wc -c < "$body" >> "$STUB_SIZES"; fi',
+      'fi',
+      'if [ -n "$out" ]; then',
+      '  if [ -n "${STUB_INSERTED:-}" ]; then',
+      '    inserted="$STUB_INSERTED"',
+      '  else',
+      '    inserted="$(grep -o \'"session_id"\' "$body" | wc -l | tr -d \' \')"',
+      '  fi',
+      '  printf \'{"inserted":%s}\' "$inserted" > "$out"',
+      'fi',
+      'printf \'%s\' "${STUB_CODE:-200}"',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(tmp, 'bin', 'curl'), stub, { mode: 0o755 });
+  }
+
+  function makeEvent(id: string, pad = ''): string {
+    return JSON.stringify({
+      v: 1,
+      ts: '2026-12-07T00:00:00Z',
+      event_type: 'skill_run',
+      skill: 'qa',
+      session_id: id,
+      outcome: 'success',
+      source: 'live',
+      error_message: pad || null,
+    });
+  }
+
+  function cursorPath(): string {
+    return path.join(tmp, 'analytics', '.last-sync-line');
+  }
+
+  function readCursor(): number | null {
+    return fs.existsSync(cursorPath()) ? Number(fs.readFileSync(cursorPath(), 'utf-8').trim()) : null;
+  }
+
+  function syncOnce(extra: Record<string, string> = {}) {
+    fs.rmSync(path.join(tmp, 'analytics', '.last-sync-time'), { force: true });
+    run('gstack-telemetry-sync', [], extra);
+  }
+
+  function readBatches(sentLog: string): string[][] {
+    if (!fs.existsSync(sentLog)) return [];
+    const raw = fs.readFileSync(sentLog, 'utf-8').trim();
+    if (!raw) return [];
+    return raw.split('\n').map(line => (JSON.parse(line) as Array<{ session_id: string }>).map(e => e.session_id));
+  }
+
+  test('blank and malformed lines before, between, and after valid events advance the cursor past every consumed line', () => {
+    installRecordingCurl();
+    const sentLog = path.join(tmp, 'sent.jsonl');
+    const jsonlPath = path.join(tmp, 'analytics', 'skill-usage.jsonl');
+    fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
+
+    const lines = [
+      '',
+      'not-json',
+      ...(hasJq ? ['{"v":1,"session_id":"truncated'] : []),
+      makeEvent('ev-a'),
+      '',
+      'corrupt-mid-line',
+      makeEvent('ev-b'),
+      'trailing-malformed',
+      '',
+    ];
+    fs.writeFileSync(jsonlPath, lines.join('\n') + '\n');
+
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([['ev-a', 'ev-b']]);
+    expect(readCursor()).toBe(lines.length);
+
+    // Second run must send nothing (no duplicate of ev-b).
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([['ev-a', 'ev-b']]);
+    expect(readCursor()).toBe(lines.length);
+
+    // Appending a new event sends only the new event and advances by 1.
+    fs.appendFileSync(jsonlPath, makeEvent('ev-c') + '\n');
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([['ev-a', 'ev-b'], ['ev-c']]);
+    expect(readCursor()).toBe(lines.length + 1);
+  });
+
+  test('45,000-byte cutoff with malformed lines resumes at the exact first unsent event with zero duplicates or drops', () => {
+    installRecordingCurl();
+    const sentLog = path.join(tmp, 'sent.jsonl');
+    const sizesLog = path.join(tmp, 'sizes.txt');
+    const jsonlPath = path.join(tmp, 'analytics', 'skill-usage.jsonl');
+    fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
+
+    const ids = Array.from({ length: 120 }, (_, i) => `size-${i}`);
+    const lines: string[] = [
+      '',
+      'leading-garbage',
+      ...(hasJq ? ['{"v":1,"broken_head'] : []),
+    ];
+    const pad = 'p'.repeat(900);
+    for (let i = 0; i < ids.length; i++) {
+      if (i === 10) lines.push('', 'mid-garbage-10');
+      if (i === 42) lines.push('boundary-garbage-42');
+      if (i === 55) lines.push('mid-garbage-55');
+      if (i === 95) lines.push('');
+      lines.push(makeEvent(ids[i], pad));
+    }
+    fs.writeFileSync(jsonlPath, lines.join('\n') + '\n');
+
+    let firstCursor: number | null = null;
+    for (let r = 0; r < 6; r++) {
+      syncOnce({ STUB_SENT: sentLog, STUB_SIZES: sizesLog });
+      if (r === 0) firstCursor = readCursor();
+    }
+
+    const batches = readBatches(sentLog);
+    const sizes = fs.readFileSync(sizesLog, 'utf-8').trim().split('\n').map(Number);
+    expect(batches.length).toBeGreaterThan(1);
+    for (const s of sizes) expect(s).toBeLessThanOrEqual(45_000);
+    // Batch 1 must consume every skipped line up to (and excluding) the first event of batch 2.
+    const nextEventIdx = lines.indexOf(makeEvent(batches[1][0], pad));
+    expect(nextEventIdx).toBeGreaterThan(batches[0].length);
+    expect(firstCursor).toBe(nextEventIdx);
+    expect(batches.flat()).toEqual(ids);
+    expect(readCursor()).toBe(lines.length);
+  });
+
+  test('100-event batch cap with preceding and intervening malformed lines counts the 100th event and advances cleanly', () => {
+    installRecordingCurl();
+    const sentLog = path.join(tmp, 'sent.jsonl');
+    const jsonlPath = path.join(tmp, 'analytics', 'skill-usage.jsonl');
+    fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
+
+    const ids = Array.from({ length: 135 }, (_, i) => `cap-${i}`);
+    const lines: string[] = [
+      'bad-1',
+      '',
+      ...(hasJq ? ['{"v":1,"bad-json'] : []),
+    ];
+    const skippedBefore100 = lines.length + 2;
+    for (let i = 0; i < ids.length; i++) {
+      if (i === 40) lines.push('bad-mid', '');
+      if (i === 100) lines.push('bad-after-100');
+      lines.push(makeEvent(ids[i]));
+    }
+    fs.writeFileSync(jsonlPath, lines.join('\n') + '\n');
+
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([ids.slice(0, 100)]);
+    expect(readCursor()).toBe(skippedBefore100 + 100);
+
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([ids.slice(0, 100), ids.slice(100)]);
+    expect(readCursor()).toBe(lines.length);
+
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([ids.slice(0, 100), ids.slice(100)]);
+  });
+
+  test('all-malformed file sends nothing and keeps cursor unset until a valid event arrives', () => {
+    installRecordingCurl();
+    const sentLog = path.join(tmp, 'sent.jsonl');
+    const jsonlPath = path.join(tmp, 'analytics', 'skill-usage.jsonl');
+    fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
+
+    const garbage = ['', 'not-json', ...(hasJq ? ['{"v":1,"half'] : [])];
+    fs.writeFileSync(jsonlPath, garbage.join('\n') + '\n');
+
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([]);
+    expect(readCursor()).toBeNull();
+
+    fs.appendFileSync(jsonlPath, makeEvent('after-garbage') + '\n');
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([['after-garbage']]);
+    expect(readCursor()).toBe(garbage.length + 1);
+  });
+
+  test('empty-insert response (inserted:0) does not advance the cursor or lose events', () => {
+    installRecordingCurl();
+    const sentLog = path.join(tmp, 'sent.jsonl');
+    const jsonlPath = path.join(tmp, 'analytics', 'skill-usage.jsonl');
+    fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
+
+    fs.writeFileSync(jsonlPath, ['not-json', makeEvent('retry-a'), makeEvent('retry-b')].join('\n') + '\n');
+
+    syncOnce({ STUB_SENT: sentLog, STUB_INSERTED: '0' });
+    expect(readCursor()).toBeNull();
+
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readCursor()).toBe(3);
+    expect(readBatches(sentLog)).toEqual([['retry-a', 'retry-b'], ['retry-a', 'retry-b']]);
+
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toHaveLength(2);
+  });
+
+  test('an unterminated partial trailing line does not overshoot TOTAL_LINES or drop the completed event', () => {
+    installRecordingCurl();
+    const sentLog = path.join(tmp, 'sent.jsonl');
+    const jsonlPath = path.join(tmp, 'analytics', 'skill-usage.jsonl');
+    fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
+
+    const ev3 = makeEvent('ev-3');
+    const splitAt = Math.floor(ev3.length / 2);
+    fs.writeFileSync(jsonlPath, makeEvent('ev-1') + '\n' + makeEvent('ev-2') + '\n' + ev3.slice(0, splitAt));
+
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([['ev-1', 'ev-2']]);
+    expect(readCursor()).toBe(2);
+
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([['ev-1', 'ev-2']]);
+    expect(readCursor()).toBe(2);
+
+    fs.appendFileSync(jsonlPath, ev3.slice(splitAt) + '\n');
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([['ev-1', 'ev-2'], ['ev-3']]);
+    expect(readCursor()).toBe(3);
+  });
+  test('jq operational failure (e.g. SIGKILL/137) stops before counting that line so no valid event is lost', () => {
+    const realJq = Bun.which('jq');
+    if (!realJq) return;
+    installRecordingCurl();
+    const sentLog = path.join(tmp, 'sent.jsonl');
+    const jqCountFile = path.join(tmp, 'jq-calls');
+    const jsonlPath = path.join(tmp, 'analytics', 'skill-usage.jsonl');
+    fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
+    fs.writeFileSync(jsonlPath, [makeEvent('op-1'), makeEvent('op-2'), makeEvent('op-3')].join('\n') + '\n');
+
+    const flakyJq = path.join(tmp, 'bin', 'jq');
+    fs.writeFileSync(flakyJq, [
+      '#!/bin/sh',
+      'n=0',
+      'if [ -f "$JQ_COUNT" ]; then n="$(cat "$JQ_COUNT")"; fi',
+      'n=$(( n + 1 ))',
+      'printf "%s" "$n" > "$JQ_COUNT"',
+      'if [ "$n" -eq 2 ]; then exit 137; fi',
+      'exec "$REAL_JQ" "$@"',
+      '',
+    ].join('\n'), { mode: 0o755 });
+
+    // Call 1 succeeds (op-1); call 2 exits 137 (operational failure): only op-1 is sent and cursor stops at 1.
+    syncOnce({ STUB_SENT: sentLog, JQ_COUNT: jqCountFile, REAL_JQ: realJq });
+    expect(readBatches(sentLog)).toEqual([['op-1']]);
+    expect(readCursor()).toBe(1);
+
+    // Once jq recovers, op-2 and op-3 are sent cleanly with zero drops or duplicates.
+    fs.rmSync(flakyJq, { force: true });
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([['op-1'], ['op-2', 'op-3']]);
+    expect(readCursor()).toBe(3);
+  });
+});

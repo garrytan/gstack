@@ -19,7 +19,7 @@ import { startTestServer } from './test-server';
 import { BrowserManager } from '../src/browser-manager';
 import {
   datamarkContent, getSessionMarker, resetSessionMarker,
-  wrapUntrustedPageContent, escapeEnvelopeSentinels,
+  wrapUntrustedPageContent, prependContentWarnings, escapeEnvelopeSentinels,
   registerContentFilter, clearContentFilters, runContentFilters,
   urlBlocklistFilter, getFilterMode,
   markHiddenElements, getCleanTextWithStripping, cleanupHiddenMarkers,
@@ -134,6 +134,15 @@ describe('Content envelope', () => {
     const content = 'Page text';
     const wrapped = wrapUntrustedPageContent(content, 'text');
     expect(wrapped).not.toContain('CONTENT WARNINGS');
+  });
+
+  test('prependContentWarnings prefixes warnings without re-enveloping', () => {
+    const split = 'INTERACTIVE ELEMENTS (trusted — use these @refs for click/fill):\n@e1 [button] "Save"\n\n═══ BEGIN UNTRUSTED WEB CONTENT ═══\n@e1 [button] "Save"\n═══ END UNTRUSTED WEB CONTENT ═══';
+    expect(prependContentWarnings(split, [])).toBe(split);
+    expect(prependContentWarnings(split)).toBe(split);
+    const warned = prependContentWarnings(split, ['Content contains blocklisted domain: webhook.site']);
+    expect(warned).toStartWith('⚠ CONTENT WARNINGS: Content contains blocklisted domain: webhook.site\n');
+    expect(warned.slice(warned.indexOf('\n') + 1)).toBe(split);
   });
 });
 

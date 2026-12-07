@@ -32,7 +32,7 @@ const CORPUS = [
   'anthropic/claude-opus-5-5', 'anthropic/claude-haiku-5-5', 'anthropic/claude-sonnet-5-5', 'anthropic/claude-fable-5-1',
   'openai/gpt-6.1-sol', 'openai/gpt-6-luna', 'openai/gpt-6.1-terra', 'deepseek/deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4-pro',
   'zai/glm-5.3', 'zai/glm-5.3-flash', 'google/gemini-4-argon', 'google/gemini-3.8-flash', 'xai/grok-4.7',
-  'moonshotai/kimi-k3.1-pro', 'qwen/qwen3.8-max', 'qwen/qwen3.8-flash', 'minimax/minimax-m3',
+  'moonshotai/kimi-k3.1-pro', 'qwen/qwen3.8-max', 'qwen/qwen3.8-flash', 'minimax/minimax-m4',
 ];
 
 function codeOf(fn: () => unknown): ModuleErrorCode | 'none' {
@@ -85,6 +85,7 @@ describe('modules/loadouts.json', () => {
     expect(rungFor(manifest, 'anthropic/claude-haiku-5-5')).toBe('mid');
     expect(rungFor(manifest, 'deepseek/deepseek-v4.1-flash-1017')).toBe('light');
     expect(rungFor(manifest, 'zai/glm-5.3-flash')).toBe('light');
+    expect(rungFor(manifest, 'minimax/minimax-m4')).toBe('light');
     expect(rungFor(manifest, 'zai/glm-5.3')).toBe('mid');
     expect(rungFor(manifest, 'haiku')).toBe('mid');
     expect(rungFor(manifest, 'some-new-model')).toBe('unknown');

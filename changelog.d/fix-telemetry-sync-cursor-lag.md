@@ -1,0 +1,1 @@
+- Telemetry sync no longer re-sends the last event in a batch after skipping blank or malformed lines in `skill-usage.jsonl`. The sync cursor now advances by lines consumed (respecting the 45,000-byte cutoff, 100-event cap, and newline-terminated line count) so usage counts are not inflated. Contributed by @Barack-zero-to-one.
