@@ -30,6 +30,7 @@ import {
   matchesPrLandingIdentity,
   matchesTitleLandingIdentity,
   normalizeSubjectForTitleMatch,
+  parseConfiguredRemoteSlugs,
   parseNameOnlyZCommits,
   parseOriginRepoSlug,
   QUOTED_REVERT_RE,
@@ -46,6 +47,7 @@ export {
   decodeRawGitPath,
   matchesPrLandingIdentity,
   matchesTitleLandingIdentity,
+  parseConfiguredRemoteSlugs,
   parseNameOnlyZCommits,
   parseOriginRepoSlug,
   stripVersionPrefix,
@@ -60,13 +62,13 @@ const PURE_RELEASE_RE =
   /^(?:v?\d+\.\d+\.\d+(?:\.\d+)?(?:\s+release\b|\s*$|\s*\([#!]\d+\)\s*$)|bump version\b|release\s+v?\d+\.\d+|chore\(release\):|chore:\s*(?:release\b|stamp\b|bump\s+(?:version\b|v?\d+\.\d+)))/i;
 const GENERATED_DIR_RE =
   /(^|\/)(\.build|build|dist|out|target|vendor|node_modules|DerivedData|\.next|\.nuxt|__pycache__|coverage)\//;
-const EXTRA_TEST_EXT_RE = /(?:\.(?:bats|tftest\.hcl)$|\.(?:test|spec)\.|_test\.|_spec\.)/i;
-const CAMEL_TEST_BASENAME_RE = /[A-Za-z0-9](?:Tests?|Specs?)\.[A-Za-z0-9]+$/;
+const EXTRA_TEST_BASENAME_RE = /(?:\.(?:bats|tftest\.hcl)$|\.(?:test|spec)\.|_test\.|_spec\.)/i;
 const ENGINE_SIDECAR_RE = /\.(?:uid|import|meta)$/i;
 const EXTRA_PROSE_RE = /(?:^|\/)documentation\/|\.markdown$/i;
 const VERSION_META_FILES = new Set(['VERSION', 'package.json']);
 const GIT_TIMEOUT_MS = 30_000;
 const LOOKUP_BUDGET_MS = 15_000;
+const MAX_TITLE_SCAN = 500;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 export type AncestorOutcome = { status: 'yes' } | { status: 'no' } | { status: 'error'; reason: string };
@@ -102,16 +104,16 @@ export type RevertVerdict =
   | { status: 'error'; reason: string }
   | { status: 'none' };
 
+export interface PriorLogEntry { shortSha: string; parentCount: number; subject: string; body: string; }
 interface GitResult { status: number | null; stdout: string; stderr: string; runtimeError: string | null; }
 interface GitRawResult { status: number | null; stdout: Buffer; stderr: string; runtimeError: string | null; }
-interface PriorLogEntry { shortSha: string; parentCount: number; subject: string; body: string; }
 
 export function isEligibleProductionFile(filePath: string): boolean {
   const norm = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
   if (!norm || GENERATED_DIR_RE.test(norm) || VERSION_META_FILES.has(norm)) return false;
-  if (ENGINE_SIDECAR_RE.test(norm) || EXTRA_PROSE_RE.test(norm) || EXTRA_TEST_EXT_RE.test(norm)) return false;
+  if (EXTRA_PROSE_RE.test(norm)) return false;
   const base = norm.slice(norm.lastIndexOf('/') + 1);
-  if (CAMEL_TEST_BASENAME_RE.test(base)) return false;
+  if (ENGINE_SIDECAR_RE.test(base) || EXTRA_TEST_BASENAME_RE.test(base)) return false;
   return classifyPath(norm) === 'production';
 }
 export function isPureReleaseCommit(subject: string): boolean {
@@ -163,16 +165,20 @@ export function classifyLinkedRevert(commit: SecondLookCommit, resolver: TargetR
   if (directHit) return directHit;
 
   const prCandidates = extractPrCandidates(stripped, effectiveBody, selfPr);
-  let sawForeignPr = false;
+  let sawExplicitForeignPr = false;
   let unresolvedPrTarget: string | null = null;
   for (const cand of prCandidates) {
+    if (cand.source === 'inferred' && sawExplicitForeignPr) break;
     const hit = resolver.findPriorByPr(parentRef, cand.ref, cand.repo);
     if (hit.status === 'error') return { status: 'error', reason: hit.reason };
     if (hit.status === 'found') {
       return { status: 'linked', revert: { shortSha: commit.shortSha, kind: 'subject-pr', target: `${cand.ref} (${hit.shortSha})`, subject: commit.subject } };
     }
-    if (hit.status === 'foreign') sawForeignPr = true;
-    else if (unresolvedPrTarget === null) unresolvedPrTarget = cand.ref;
+    if (hit.status === 'foreign') {
+      if (cand.source === 'explicit') sawExplicitForeignPr = true;
+    } else if (unresolvedPrTarget === null) {
+      unresolvedPrTarget = cand.ref;
+    }
   }
 
   const fallbackShas = extractFallbackRevertShas(stripped, effectiveBody);
@@ -181,7 +187,7 @@ export function classifyLinkedRevert(commit: SecondLookCommit, resolver: TargetR
 
   const quoted = stripped.match(QUOTED_REVERT_RE);
   let sawAmbiguousTitle = false;
-  if (quoted && !sawForeignPr) {
+  if (quoted && !sawExplicitForeignPr) {
     const hit = resolver.findPriorByTitle(parentRef, quoted[1]!);
     if (hit.status === 'error') return { status: 'error', reason: hit.reason };
     if (hit.status === 'found') {
@@ -194,13 +200,74 @@ export function classifyLinkedRevert(commit: SecondLookCommit, resolver: TargetR
   const looseHit = checkAncestorCandidates(looseShas, parentRef, resolver, commit, 'subject-sha');
   if (looseHit) return looseHit;
 
-  const unresolvedQuoted = quoted !== null && !sawForeignPr && !sawAmbiguousTitle ? quoted[1]! : null;
+  const unresolvedQuoted = quoted !== null && !sawExplicitForeignPr && !sawAmbiguousTitle ? quoted[1]! : null;
   if (isShallow && (bodyShas.length > 0 || directSubjectShas.length > 0 || unresolvedPrTarget !== null || fallbackShas.length > 0 || unresolvedQuoted !== null || looseShas.length > 0)) {
     const rawTarget =
       bodyShas[0]?.slice(0, 10) ?? directSubjectShas[0]?.slice(0, 10) ?? unresolvedPrTarget ?? fallbackShas[0]?.slice(0, 10) ?? unresolvedQuoted ?? looseShas[0]?.slice(0, 10) ?? 'unknown';
     return { status: 'unverifiable-shallow', target: sanitizeLineField(rawTarget, 40) };
   }
   return { status: 'none' };
+}
+
+function lowerBound(arr: readonly number[], target: number): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid]! < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBound(arr: readonly number[], target: number): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid]! <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** O(n log n) earliest-index query for each settled touch finding the first subsequent touch within [ct, ct + 48h]. */
+function findEarliestFollowUpIndices(commits: readonly SecondLookCommit[], settledShas: ReadonlySet<string>): Int32Array {
+  const n = commits.length;
+  const result = new Int32Array(n).fill(-1);
+  if (n < 2) return result;
+  const cts = [...new Set(commits.map((c) => c.ct))].sort((a, b) => a - b);
+  let size = 1;
+  while (size < cts.length) size <<= 1;
+  const tree = new Int32Array(size * 2).fill(n);
+
+  for (let i = n - 1; i >= 0; i--) {
+    const prev = commits[i]!;
+    const lo = lowerBound(cts, prev.ct);
+    if (settledShas.has(prev.sha)) {
+      const hi = upperBound(cts, prev.ct + FOLLOWUP_WINDOW_SECONDS);
+      let l = lo + size;
+      let r = hi + size;
+      let best = n;
+      while (l < r) {
+        if (l & 1) { if (tree[l]! < best) best = tree[l]!; l++; }
+        if (r & 1) { r--; if (tree[r]! < best) best = tree[r]!; }
+        l >>>= 1;
+        r >>>= 1;
+      }
+      if (best < n) result[i] = best;
+    }
+    let pos = lo + size;
+    if (i < tree[pos]!) {
+      tree[pos] = i;
+      for (pos >>>= 1; pos > 0; pos >>>= 1) {
+        const left = tree[pos << 1]!;
+        const right = tree[(pos << 1) | 1]!;
+        tree[pos] = left < right ? left : right;
+      }
+    }
+  }
+  return result;
 }
 
 function computeFollowUps(
@@ -227,42 +294,32 @@ function computeFollowUps(
   }
 
   const settledShas = new Set(settled.map((c) => c.sha));
-  const touchesByFile = new Map<string, Array<{ commit: SecondLookCommit; order: number }>>();
-  eligible.forEach((commit, order) => {
+  const touchesByFile = new Map<string, SecondLookCommit[]>();
+  for (const commit of eligible) {
     const seen = new Set<string>();
     for (const f of commit.files) {
       if (!isEligibleProductionFile(f) || seen.has(f)) continue;
       seen.add(f);
       let list = touchesByFile.get(f);
       if (!list) { list = []; touchesByFile.set(f, list); }
-      list.push({ commit, order });
+      list.push(commit);
     }
-  });
+  }
 
   const followedShas = new Set<string>();
   const fileSummaries = new Map<string, FollowUpFileSummary>();
   for (const [file, list] of touchesByFile) {
-    if (list.length < 2) continue;
-    const suffixMinCt = new Array<number>(list.length);
-    for (let k = list.length - 1; k >= 0; k--) {
-      const ct = list[k]!.commit.ct;
-      suffixMinCt[k] = k === list.length - 1 ? ct : Math.min(ct, suffixMinCt[k + 1]!);
-    }
-    for (let i = 0; i < list.length - 1; i++) {
-      const prev = list[i]!.commit;
-      if (!settledShas.has(prev.sha)) continue;
-      for (let j = i + 1; j < list.length; j++) {
-        if (suffixMinCt[j]! - prev.ct > FOLLOWUP_WINDOW_SECONDS) break;
-        const next = list[j]!.commit;
-        const delta = next.ct - prev.ct;
-        if (delta >= 0 && delta <= FOLLOWUP_WINDOW_SECONDS) {
-          followedShas.add(prev.sha);
-          const existing = fileSummaries.get(file);
-          if (existing) existing.count++;
-          else fileSummaries.set(file, { file, count: 1, sample: `${prev.shortSha}->${next.shortSha}(${(delta / 3600).toFixed(1)}h)` });
-          break;
-        }
-      }
+    const nextIndices = findEarliestFollowUpIndices(list, settledShas);
+    for (let i = 0; i < list.length; i++) {
+      const nextIdx = nextIndices[i]!;
+      if (nextIdx === -1) continue;
+      const prev = list[i]!;
+      const next = list[nextIdx]!;
+      const delta = next.ct - prev.ct;
+      followedShas.add(prev.sha);
+      const existing = fileSummaries.get(file);
+      if (existing) existing.count++;
+      else fileSummaries.set(file, { file, count: 1, sample: `${prev.shortSha}->${next.shortSha}(${(delta / 3600).toFixed(1)}h)` });
     }
   }
 
@@ -383,14 +440,17 @@ function gitSyncRaw(cwd: string, args: string[], timeoutMs: number = GIT_TIMEOUT
 
 function loadGitCommits(cwd: string, ref: string, sinceEpoch: number, upperBoundEpoch?: number): SecondLookCommit[] | null {
   const marker = `__GSL_${crypto.randomBytes(8).toString('hex')}__`;
-  const args = [
+  const buildArgs = (sinceFlag: string) => [
     '-c', 'core.quotePath=false', '-c', 'log.showSignature=false',
     'log', ref, '--first-parent', '-m', '--name-only', '-z',
-    `--since=@${sinceEpoch}`,
+    `${sinceFlag}=@${sinceEpoch}`,
     ...(upperBoundEpoch !== undefined ? [`--until=@${upperBoundEpoch}`] : []),
     `--format=${marker}%x00%H%x00%h%x00%ct%x00%P%x00%s%x00%b`,
   ];
-  const r = gitSyncRaw(cwd, args);
+  let r = gitSyncRaw(cwd, buildArgs('--since-as-filter'));
+  if (!r.runtimeError && r.status !== 0 && /unrecognized|unknown option/i.test(r.stderr)) {
+    r = gitSyncRaw(cwd, buildArgs('--since'));
+  }
   return r.runtimeError || r.status !== 0 ? null : parseNameOnlyZCommits(r.stdout, marker);
 }
 
@@ -406,10 +466,23 @@ function parsePriorLogEntries(stdout: string): PriorLogEntry[] {
   return entries;
 }
 
+export function resolveUniqueTitleMatch(entries: readonly PriorLogEntry[], quotedTitle: string, truncated: boolean): PriorLookupOutcome {
+  let matchedShortSha: string | null = null;
+  for (const e of entries) {
+    if (!matchesTitleLandingIdentity(e.subject, e.body, e.parentCount, quotedTitle)) continue;
+    if (matchedShortSha === null) matchedShortSha = e.shortSha;
+    else return { status: 'ambiguous' };
+  }
+  if (truncated) return { status: 'ambiguous' };
+  return matchedShortSha !== null ? { status: 'found', shortSha: matchedShortSha } : { status: 'miss' };
+}
+
 function makeGitResolver(cwd: string, budgetMs: number = LOOKUP_BUDGET_MS): TargetResolver {
   const deadlineMs = Date.now() + budgetMs;
-  const originRes = gitSync(cwd, ['remote', 'get-url', 'origin'], 5_000);
-  const originSlug = originRes.status === 0 && !originRes.runtimeError ? parseOriginRepoSlug(originRes.stdout) : null;
+  const remotesRes = gitSync(cwd, ['remote', '-v'], 5_000);
+  const localSlugs = remotesRes.status === 0 && !remotesRes.runtimeError
+    ? parseConfiguredRemoteSlugs(remotesRes.stdout)
+    : new Set<string>();
   const ancCache = new Map<string, AncestorOutcome>();
   const prCache = new Map<string, PriorLookupOutcome>();
   const titleCache = new Map<string, PriorLookupOutcome>();
@@ -433,7 +506,7 @@ function makeGitResolver(cwd: string, budgetMs: number = LOOKUP_BUDGET_MS): Targ
     },
 
     findPriorByPr(parentRef: string, prRef: string, repoQualifier?: string): PriorLookupOutcome {
-      if (repoQualifier && (!originSlug || repoQualifier.toLowerCase() !== originSlug)) return { status: 'foreign' };
+      if (repoQualifier && !localSlugs.has(repoQualifier.toLowerCase())) return { status: 'foreign' };
       const key = `${parentRef}|${prRef}|${(repoQualifier ?? '').toLowerCase()}`;
       const cached = prCache.get(key);
       if (cached) return cached;
@@ -457,22 +530,17 @@ function makeGitResolver(cwd: string, budgetMs: number = LOOKUP_BUDGET_MS): Targ
       const targetNorm = normalizeSubjectForTitleMatch(quotedTitle);
       const coreTitle = stripVersionPrefix(quotedTitle).replace(/\s+\([#!]\d+\)\s*$/, '').trim();
       if (!targetNorm || !coreTitle) return { status: 'miss' };
-      const key = `${parentRef}|${targetNorm}`;
+      const key = `${parentRef}|${quotedTitle.trim().toLowerCase()}`;
       const cached = titleCache.get(key);
       if (cached) return cached;
       const rem = remainingMs();
       if (rem <= 0) return { status: 'error', reason: 'revert lookup budget exceeded' };
-      const r = gitSync(cwd, ['-c', 'log.showSignature=false', 'log', parentRef, '--first-parent', '--fixed-strings', '-i', `--grep=${coreTitle}`, '-z', '--format=%h%x00%P%x00%s%x00%b', '-n', '200'], rem);
-      let outcome: PriorLookupOutcome = { status: 'miss' };
+      const r = gitSync(cwd, ['-c', 'log.showSignature=false', 'log', parentRef, '--first-parent', '--fixed-strings', '-i', `--grep=${coreTitle}`, '-z', '--format=%h%x00%P%x00%s%x00%b', '-n', String(MAX_TITLE_SCAN + 1)], rem);
+      let outcome: PriorLookupOutcome;
       if (r.runtimeError || r.status !== 0) outcome = { status: 'error', reason: r.runtimeError ?? `git log failed (exit ${r.status})` };
       else {
-        let matchedShortSha: string | null = null;
-        for (const e of parsePriorLogEntries(r.stdout)) {
-          if (!matchesTitleLandingIdentity(e.subject, e.body, e.parentCount, quotedTitle)) continue;
-          if (matchedShortSha === null) matchedShortSha = e.shortSha;
-          else { outcome = { status: 'ambiguous' }; matchedShortSha = null; break; }
-        }
-        if (matchedShortSha !== null) outcome = { status: 'found', shortSha: matchedShortSha };
+        const entries = parsePriorLogEntries(r.stdout);
+        outcome = resolveUniqueTitleMatch(entries.slice(0, MAX_TITLE_SCAN), quotedTitle, entries.length > MAX_TITLE_SCAN);
       }
       titleCache.set(key, outcome);
       return outcome;

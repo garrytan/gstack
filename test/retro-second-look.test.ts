@@ -12,8 +12,10 @@ import {
   isPureReleaseCommit,
   matchesPrLandingIdentity,
   matchesTitleLandingIdentity,
+  parseConfiguredRemoteSlugs,
   parseNameOnlyZCommits,
   parseOriginRepoSlug,
+  resolveUniqueTitleMatch,
   runSecondLookOnRepo,
   type SecondLookCommit,
   type TargetResolver,
@@ -678,7 +680,7 @@ describe('retro-second-look real git integration', () => {
     expect(isEligibleProductionFile('CLI/SMOKE.BATS')).toBe(false);
     expect(isEligibleProductionFile('infra/vpc.tftest.hcl')).toBe(false);
     expect(isEligibleProductionFile('infra/VPC.TFTEST.HCL')).toBe(false);
-    expect(isEligibleProductionFile('src/AuthSpecs.swift')).toBe(false);
+    expect(isEligibleProductionFile('src/AuthTests.swift')).toBe(false);
     expect(isEligibleProductionFile('src/foo.test.d.ts')).toBe(false);
     expect(isEligibleProductionFile('assets/hero.png.import')).toBe(false);
     expect(isEligibleProductionFile('Assets/Player.cs.meta')).toBe(false);
@@ -689,6 +691,8 @@ describe('retro-second-look real git integration', () => {
     expect(isEligibleProductionFile('src/latest.ts')).toBe(true);
     expect(isEligibleProductionFile('src/respect.ts')).toBe(true);
     expect(isEligibleProductionFile('src/manifest.ts')).toBe(true);
+    expect(isEligibleProductionFile('src/ApiSpec.ts')).toBe(true);
+    expect(isEligibleProductionFile('my_test.d/app.ts')).toBe(true);
 
     // Fix 9: non-UTF-8 POSIX path keys stay injective across 0xFE, 0xFF, literal U+FFFD, BOM, and literal \\xfe
     const kFe = decodeRawGitPath(Buffer.concat([Buffer.from('src/'), Buffer.from([0xfe]), Buffer.from('.ts')]));
@@ -848,9 +852,141 @@ describe('retro-second-look real git integration', () => {
         expect(lines.some((l) => l.includes('src/\\xff.ts'))).toBe(false);
         expect(lines.some((l) => l.includes('\uFFFD'))).toBe(false);
       }
+      // 7. Fork clone (origin=alice/app, upstream=acme/app): upstream-qualified revert links while foreign still fails closed
+      git(['remote', 'set-url', 'origin', 'https://github.com/alice/app.git']);
+      git(['remote', 'add', 'upstream', 'ssh://git@github.com:22/acme/app.git']);
+      const forkRes = runSecondLookOnRepo({ cwd: dir, ref: 'main', sinceEpoch: sinceFull });
+      expect(forkRes.reverts.status).toBe('ok');
+      if (forkRes.reverts.status === 'ok') {
+        expect(forkRes.reverts.reverts).toHaveLength(3);
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
       fs.rmSync(auxDir, { recursive: true, force: true });
+    }
+  });
+
+  test('backdated commit does not hide earlier in-window commits (--since-as-filter), and parser guards conditional rollbacks, foreign inferred PRs, squash bullets, contradictory PR titles, truncated scans, SSH URI ports, display escaping, and O(n log n) skew', () => {
+    const T0 = 1_700_000_000;
+
+    // Conditional rollback instruction in merge body is NOT a completed revert
+    const rollbackPlan = makeCommit({
+      sha: 'a'.repeat(40), ct: T0, parentCount: 2,
+      subject: "Merge branch 'feat-rollout' into 'main'",
+      body: 'Rollback plan:\nRevert !11 if error rates rise.\n\nSee merge request acme/app!29',
+    });
+    expect(
+      classifyLinkedRevert(rollbackPlan, { ...emptyResolver, findPriorByPr: () => ({ status: 'found', shortSha: 'gl11111' }) }, false).status,
+    ).toBe('none');
+
+    // Confirmed explicit foreign target stops inferred PR lookups (#42) too
+    const foreignStopsInferred = makeCommit({
+      sha: 'b'.repeat(40), ct: T0,
+      subject: 'Revert "Fix #42 (#11)" (#20)',
+      body: 'Reverts other/repo#11',
+    });
+    expect(
+      classifyLinkedRevert(
+        foreignStopsInferred,
+        {
+          ...emptyResolver,
+          findPriorByPr: (_p, ref, repo) => (repo ? { status: 'foreign' } : ref === '#42' ? { status: 'found', shortSha: 'loc4242' } : { status: 'miss' }),
+        },
+        false,
+      ).status,
+    ).toBe('none');
+
+    // Foreign ref mentioned incidentally INSIDE quoted title still allows title lookup
+    const foreignInTitleOnly = makeCommit({
+      sha: 'c'.repeat(40), ct: T0,
+      subject: 'Revert "Port fix from vercel/next.js#123"',
+      body: '',
+    });
+    const rInTitle = classifyLinkedRevert(
+      foreignInTitleOnly,
+      {
+        ...emptyResolver,
+        findPriorByPr: (_p, _r, repo) => (repo ? { status: 'foreign' } : { status: 'miss' }),
+        findPriorByTitle: () => ({ status: 'found', shortSha: 'abc1234' }),
+      },
+      false,
+    );
+    expect(rInTitle.status).toBe('linked');
+    if (rInTitle.status === 'linked') expect(rInTitle.revert.kind).toBe('subject-title');
+
+    // Squash bullet '* Reverts other/project#11' never suppresses explicit subject 'Revert #11'
+    const bulletForeign = makeCommit({
+      sha: 'd'.repeat(40), ct: T0,
+      subject: 'Revert #11',
+      body: '* Reverts other/project#11',
+    });
+    const rBullet = classifyLinkedRevert(
+      bulletForeign,
+      { ...emptyResolver, findPriorByPr: (_p, ref, repo) => (!repo && ref === '#11' ? { status: 'found', shortSha: 'loc1111' } : { status: 'foreign' }) },
+      false,
+    );
+    expect(rBullet.status).toBe('linked');
+    if (rBullet.status === 'linked') expect(rBullet.revert.target).toBe('#11 (loc1111)');
+
+    // Contradictory PR number in quoted title (#999 vs #12) rejects title fallback
+    expect(matchesTitleLandingIdentity('Add caching (#12)', '', 1, 'Add caching (#999)')).toBe(false);
+    expect(matchesTitleLandingIdentity('Merge pull request #12 from acme/cache', 'Add caching', 2, 'Add caching (#999)')).toBe(false);
+    expect(matchesTitleLandingIdentity('Merge pull request #12 from acme/cache', 'Add caching', 2, 'Add caching (#12)')).toBe(true);
+
+    // Truncated title scan never declares uniqueness
+    const singleEntry = [{ shortSha: 'aaa1111', parentCount: 1, subject: 'Add caching', body: '' }];
+    expect(resolveUniqueTitleMatch(singleEntry, 'Add caching', false)).toEqual({ status: 'found', shortSha: 'aaa1111' });
+    expect(resolveUniqueTitleMatch(singleEntry, 'Add caching', true)).toEqual({ status: 'ambiguous' });
+
+    // URI-style SSH remote with port parses group/app cleanly (never 2222/group/app)
+    expect(parseOriginRepoSlug('ssh://git@gitlab.example:2222/group/app.git')).toBe('group/app');
+    expect(parseOriginRepoSlug('ssh://git@gitlab.example:2222/org/team/app.git')).toBe('org/team/app');
+    expect([...parseConfiguredRemoteSlugs('origin\thttps://github.com/alice/app.git (fetch)\nupstream\tssh://git@gitlab.example:2222/group/app.git (fetch)')].sort()).toEqual(['alice/app', 'group/app']);
+
+    // Display escaping distinguishes raw 0xFE from literal \\xfe
+    const rawFeKey = decodeRawGitPath(Buffer.concat([Buffer.from('src/'), Buffer.from([0xfe]), Buffer.from('.ts')]));
+    const litFeKey = 'src/\\xfe.ts';
+    const dispRes = computeSecondLook({
+      commits: [
+        makeCommit({ sha: 'a'.repeat(40), shortSha: 'a1', ct: T0, subject: 'feat: raw 1', files: [rawFeKey] }),
+        makeCommit({ sha: 'b'.repeat(40), shortSha: 'b1', ct: T0 + 1800, subject: 'feat: raw 2', files: [rawFeKey] }),
+        makeCommit({ sha: 'c'.repeat(40), shortSha: 'c1', ct: T0, subject: 'feat: lit 1', files: [litFeKey] }),
+        makeCommit({ sha: 'd'.repeat(40), shortSha: 'd1', ct: T0 + 1800, subject: 'feat: lit 2', files: [litFeKey] }),
+      ],
+      sinceEpoch: T0 - 3600, obsEpoch: T0 + 5 * 24 * 3600, refTipEpoch: T0 + 1800,
+      isShallow: false, shallowBoundaryEpoch: null, resolver: emptyResolver,
+    });
+    const dispLines = formatSecondLook(dispRes).filter((l) => l.startsWith('SECOND_LOOK_FOLLOWUP_FILE:'));
+    expect(dispLines).toHaveLength(2);
+    expect(new Set(dispLines.map((l) => l.split('|')[1])).size).toBe(2);
+
+    // O(n log n) follow-up scan stays fast on 2,000 strictly decreasing timestamps
+    const decreasing = Array.from({ length: 2000 }, (_, idx) =>
+      makeCommit({ sha: idx.toString(16).padStart(40, '0'), ct: T0 + (2000 - idx) * 60, subject: `feat: c${idx}`, files: ['src/hot.ts'] }),
+    );
+    const decRes = computeSecondLook({
+      commits: decreasing, sinceEpoch: T0, obsEpoch: T0 + 10 * 24 * 3600, refTipEpoch: T0 + 2000 * 60,
+      isShallow: false, shallowBoundaryEpoch: null, resolver: emptyResolver,
+    });
+    expect(decRes.followups.status).toBe('ok');
+    if (decRes.followups.status === 'ok') expect(decRes.followups.followedCommits).toBe(0);
+
+    // Real git: backdated commit sitting between two in-window commits must NOT hide earlier in-window commit
+    const { dir, commitFile } = makeGitRepo('gstack-sl-backdate-');
+    try {
+      commitFile('src/a.ts', 'export const a = 1;\n', 'feat: in-window before backdate', '2026-11-05T10:00:00Z');
+      commitFile('src/b.ts', 'export const b = 1;\n', 'feat: backdated clock skew', '2026-10-01T10:00:00Z');
+      commitFile('src/a.ts', 'export const a = 2;\n', 'feat: follow-up after backdate', '2026-11-05T12:00:00Z');
+      commitFile('src/tip.ts', 'export const t = 1;\n', 'feat: settle tip', '2026-11-12T10:00:00Z');
+      const sinceNov = Math.floor(Date.parse('2026-11-01T00:00:00Z') / 1000);
+      const res = runSecondLookOnRepo({ cwd: dir, ref: 'main', sinceEpoch: sinceNov });
+      expect(res.followups.status).toBe('ok');
+      if (res.followups.status === 'ok') {
+        expect(res.followups.settledCommits).toBe(2);
+        expect(res.followups.followedCommits).toBe(1);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });
