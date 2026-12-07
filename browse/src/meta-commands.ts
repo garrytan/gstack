@@ -748,7 +748,8 @@ export async function handleMetaCommand(
       const snapshotResult = await handleSnapshot(args, bm.getActiveSession(), {
         splitForScoped: !!isScoped,
       });
-      // Scoped tokens get split format (refs outside envelope); root gets basic wrapping
+      // Scoped tokens get split format (refs outside envelope); root gets basic wrapping.
+      // server.ts still runs scoped content filters on snapshot but skips a second envelope wrap.
       if (isScoped) {
         return snapshotResult; // already has envelope from split format
       }

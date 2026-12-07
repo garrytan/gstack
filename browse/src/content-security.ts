@@ -222,6 +222,18 @@ export function escapeEnvelopeSentinels(content: string): string {
 }
 
 /**
+ * Prepend content-security warnings above an already-enveloped scoped payload.
+ * Returns content unchanged when filterWarnings is empty.
+ */
+export function prependContentWarnings(
+  content: string,
+  filterWarnings?: string[],
+): string {
+  if (!filterWarnings || filterWarnings.length === 0) return content;
+  return `⚠ CONTENT WARNINGS: ${filterWarnings.join('; ')}\n${content}`;
+}
+
+/**
  * Wrap page content in a trust boundary envelope for scoped tokens.
  * Escapes envelope markers in content to prevent boundary escape attacks.
  */
@@ -231,18 +243,8 @@ export function wrapUntrustedPageContent(
   filterWarnings?: string[],
 ): string {
   const safeContent = escapeEnvelopeSentinels(content);
-
-  const parts: string[] = [];
-
-  if (filterWarnings && filterWarnings.length > 0) {
-    parts.push(`⚠ CONTENT WARNINGS: ${filterWarnings.join('; ')}`);
-  }
-
-  parts.push(ENVELOPE_BEGIN);
-  parts.push(safeContent);
-  parts.push(ENVELOPE_END);
-
-  return parts.join('\n');
+  const enveloped = `${ENVELOPE_BEGIN}\n${safeContent}\n${ENVELOPE_END}`;
+  return prependContentWarnings(enveloped, filterWarnings);
 }
 
 // ─── Content Filter Hooks (Layer 3) ─────────────────────────────
