@@ -282,6 +282,161 @@ describe('review-log fallback: start tokens and in-pass edits keep their rules o
   });
 });
 
+describe('review-log fallback: a relative write after cd into a scratch or state directory is not a repository edit', () => {
+  const audited = bash('b3', `${LOG} ${EDGE} --finish ${EC}`, '');
+  const finished = bash('b4', `${LOG} ${REVIEW} --finish ${RV}; echo rc=$?`, 'rc=0\n');
+  type Result = [output: string, isError?: boolean];
+  /** What the pass misses with the call between start and finish, and with the same call after the finish. */
+  const around = (command: string, [output, isError]: Result = ['']) => {
+    const call = bash('w1', command, output, isError);
+    return [check(transcript(audited, call, finished)).missing, check(transcript(audited, finished, call)).missing];
+  };
+  const GO = "<<'EOF'\npackage main\n\nfunc main() { println(\"hi\") }\nEOF";
+  const CD_FAILED = 'bash: line 1: cd: /tmp/x: No such file or directory\n';
+
+  test.each<[name: string, command: string, result?: Result]>([
+    ['a note written into the agent memory directory after cd and ;', "cd /root/.claude/projects/-work-caddy/memory; cat > reverseproxy-1xx-headers.md <<'EOF'\n# 1xx headers\nEOF"],
+    ['a scratch program created with mkdir && cd && cat >', `mkdir -p /tmp/fcgiecho && cd /tmp/fcgiecho && cat > main.go ${GO}`],
+    ['a scratch binary that fails while logging next to itself', 'cd /tmp/e2e && ./$bin --port 8080 >log2 2>&1', ['Exit code 1', true]],
+    ['a build piped through tee, then a run', 'cd /tmp/x && go build -o app . 2>&1 | tee build.log && ./app > out.txt', ['ok\n']],
+    ['cd -- and a quoted absolute directory', 'cd -- /tmp/foo && cat > a.go && cd "/var/tmp/bar" && cat > b.go'],
+    ['cd to the scratch root itself', 'cd /tmp && echo x > a.go'],
+    ['a state directory named in full', 'cd /home/user/.gstack/projects/demo && echo note >> learnings.md'],
+    ['a quoted command, then a write on the next line of a silent call', 'cd /tmp/x && "./run"\ncat > a.go'],
+    ['a safe cd after work in the repository', 'cd /work/repo && go vet ./... && cd /tmp/e2e && ./run > log.txt', ['ok\n']],
+    ['cp, mv, rm and tee on relative names', 'cd /tmp/x && cp /work/repo/main.go main.go && mv main.go old.go && rm -f old.go && echo x | tee notes.txt', ['x\n']],
+    ['a silent call keeps the directory across ; and a line break', 'cd /tmp/x; cat > a.go <<EOF\nx\nEOF\ncat > ./sub/b.go <<EOF\ny\nEOF', ['(Bash completed with no output)']],
+    ['only the host footer printed after cd and ;', "cd /root/.claude/projects/-work-caddy/memory; cat > note.md <<'EOF'\n# note\nEOF", ['Shell cwd was reset to /work/caddy']],
+    ['an && chain continued across lines', "mkdir -p /tmp/x && cd /tmp/x &&\ncat > a.go <<'EOF' &&\npackage main\nEOF\n  go vet ./... && \\\n  cat > b.go <<'EOF'\npackage main\nEOF", ['ok\n']],
+    ['a scratch server started in the background', 'cd /tmp/e2e && ./$bin run >log2 2>&1 &'],
+  ])('met: %s', (_name, command, result = ['']) => {
+    expect(around(command, result)).toEqual([[], []]);
+  });
+
+  test.each<[name: string, command: string, result?: Result]>([
+    ['a path that climbs out of the directory', 'cd /tmp/x && cat > ../repo/a.go'],
+    ['an absolute repository path', 'cd /tmp/x && cat > /work/repo/a.go'],
+    ['cd inside a subshell', '(cd /tmp/x) && cat > a.go'],
+    ['a second cd back into the repository', 'cd /tmp/x && cd /work/repo && cat > a.go'],
+    ['cd -', 'cd /tmp/x && cd - && cat > a.go'],
+    ['a bare cd', 'cd /tmp/x; cd && cat > a.go'],
+    ['a relative cd', 'cd /tmp/x && cd .. && cat > a.go'],
+    ['a cd that never ran', 'false && cd /tmp/x; cat > a.go'],
+    ['a cd whose failure is swallowed', 'cd /tmp/x || true; cat > a.go'],
+    ['a cd skipped by ||', 'true || cd /tmp/x && cat > a.go'],
+    ['a write that runs when the cd fails', 'cd /tmp/x && true || cat > a.go'],
+    ['a cd target that climbs out of /tmp', 'cd /tmp/../work && cat > a.go'],
+    ['a link made in the same call', 'cd /tmp/x && ln -s /work/repo/a.go b && cat > b'],
+    ['a link made before the cd', 'ln -s /work/repo /tmp/x/r; cd /tmp/x && cat > r/a.go'],
+    ['a hard link made with cp -l', 'cd /tmp/x && cp -l /work/repo/a.go b && cat > b'],
+    ['a symbolic link made with cp -s', 'cd /tmp/x && cp -s /work/repo/a.go b && cat > b'],
+    ['a link made with cp -al', 'cd /tmp/x && cp -al /work/repo r && cat > r/a.go'],
+    ['a link made with cp --link', 'cd /tmp/x && cp --link /work/repo/a.go b && cat > b'],
+    ['a link made with cp --symbolic-link', 'cd /tmp/x && cp --symbolic-link /work/repo/a.go b && cat > b'],
+    ['a link made with link', 'cd /tmp/x && link /work/repo/a.go b && cat > b'],
+    ['a write on the next line after a quoted command, when the cd failed', 'cd /tmp/x && "./run"\ncat > a.go', [CD_FAILED]],
+    ['a write on the next line after a single-quoted command, when the cd failed', "cd /tmp/x && './run'\ncat > a.go", [CD_FAILED]],
+    ['a write on the next line after a quoted pipeline, when the cd failed', 'cd /tmp/x && "a" | "b"\ncat > a.go', [CD_FAILED]],
+    ['a write on the next line after a quoted command that printed something', 'cd /tmp/x && "./run"\ncat > a.go', ['ok\n']],
+    ['a state directory named with ~', 'cd ~/.gstack/projects/demo && echo note >> learnings.md'],
+    ['an agent memory directory named with ~', "cd ~/.claude/projects/-work-caddy/memory; cat > note.md <<'EOF'\n# note\nEOF"],
+    ["a cd hidden inside $'...' quoting", "echo $'\\'' ';cd /tmp/x&&true \\' && cat > a.go"],
+    ['cd in a pipeline', 'cd /tmp/x | cat && cat > a.go'],
+    ['cd in the background', 'cd /tmp/x & cat > a.go'],
+    ['a backgrounded list before the write', 'cd /tmp/x && sleep 1 & cat > a.go'],
+    ['a failed cd before ;', 'cd /tmp/x; cat > a.go', [CD_FAILED]],
+    ['a failed call after cd and ;', 'cd /tmp/x; cat > a.go', ['Exit code 1', true]],
+    ['any other output after cd and ;', 'cd /tmp/x; cat > a.go; echo saved', ['saved\n']],
+    ['a call sent to the background after cd and ;', 'cd /tmp/x; cat > a.go', ['Command running in background with ID: bash_1']],
+    ['a cd with its errors hidden', 'cd /tmp/x 2>/dev/null; cat > a.go'],
+    ['errors hidden for the whole call', 'exec 2>/dev/null; cd /tmp/x; cat > a.go'],
+    ['a cd that only ran if mkdir worked', 'mkdir -p /tmp/x && cd /tmp/x; cat > a.go'],
+    ['a write on the || side after the cd', 'cd /tmp/x && cat > a.go || cat > b.go'],
+    ['a directory held in a variable', 'cd $SCRATCH && cat > a.go'],
+    ['a mktemp directory that may be empty', 'T=$(mktemp -d); cd "$T" && cat > a.go'],
+    ['pushd back into the repository', 'cd /tmp/x && pushd /work/repo && cat > a.go'],
+    ['popd', 'cd /tmp/x && popd && cat > a.go'],
+    ['eval', 'cd /tmp/x && eval "cd /work/repo" && cat > a.go'],
+    ['a sourced file', 'cd /tmp/x && . ./env.sh && cat > a.go'],
+    ['command cd', 'cd /tmp/x && command cd /work/repo && cat > a.go'],
+    ['builtin cd', 'cd /tmp/x && builtin cd /work/repo && cat > a.go'],
+    ['time cd', 'cd /tmp/x && time cd /work/repo && cat > a.go'],
+    ['an escaped cd', 'cd /tmp/x && \\cd /work/repo && cat > a.go'],
+    ['a quoted cd', "cd /tmp/x && 'c'd /work/repo && cat > a.go"],
+    ['a command held in a variable', 'cd /tmp/x && $GO_BACK && cat > a.go'],
+    ['a function named cd', 'cd() { :; }; cd /tmp/x && cat > a.go'],
+    ['an alias named cd', 'alias cd=true; cd /tmp/x && cat > a.go'],
+    ['a loop that comes back after leaving', 'cd /tmp/x && while cat > a.go && cd /work/repo; do :; done'],
+    ['a target under ~ that is not a state directory', 'cd /tmp/x && cat > ~/project/a.go'],
+    ['a target built from a variable', 'cd /tmp/x && cat > $OUT/a.go'],
+    ['a brace list naming a repository path', 'cd /tmp/x && cat > {a,/work/repo/b}.go'],
+    ['installed skills under a state directory', 'cd /root/.claude && cat > skills/gstack/SKILL.md'],
+    ['installed skills through ./', 'cd /root/.claude && cat > ./skills/gstack/SKILL.md'],
+    ['a cd into installed skills', 'cd /root/.claude/skills && cat > notes.md'],
+    ['the home directory', 'cd /home/user && cat > a.go'],
+    ['a cd skipped by || before a line break', 'true ||\ncd /tmp/x && cat > a.go'],
+    ['a cd back into the repository on a continued line', 'cd /tmp/x && \\\n  go build && \\\n  cd /work/repo && \\\n  cat > a.go'],
+    ['a cd inside a command substitution', 'x=$(mkdir -p /tmp/x && cd /tmp/x && pwd) && cat > a.go'],
+    ['a cd inside backticks', 'x=`true && cd /tmp/x && pwd` && cat > a.go'],
+    ['a write inside a command substitution that left', 'cd /tmp/x && echo $(cd /work/repo && cat > a.go)'],
+    ['a write after a backgrounded list', 'cd /tmp/e2e && ./$bin run >log2 2>&1 &\ncurl -s localhost:2019 > resp.json'],
+    ['a write after a job backgrounded mid-list', 'cd /tmp/e2e && ./$bin run >log2 2>&1 & cat > a.go'],
+    ['a command word built from a glob', 'cd /tmp/x && c[d] /work/repo && cat > a.go'],
+    ['a cd error above the host footer', 'cd /tmp/x; cat > a.go', [CD_FAILED + 'Shell cwd was reset to /work/caddy']],
+    ['a footer line that is not the last line', 'cd /tmp/x; cat > a.go', ['Shell cwd was reset to /work/caddy\nsaved\n']],
+  ])('still a repository edit: %s', (_name, command, result = ['']) => {
+    expect(around(command, result)).toEqual([['review-report'], ['review-report']]);
+  });
+
+  describe('the directory the session ran in', () => {
+    const inDir = (cwd: string | undefined, lines: string[]) => lines.map(l => JSON.stringify({ ...JSON.parse(l), cwd }));
+    const missingIn = (cwd: string | undefined, command: string) =>
+      check(inDir(cwd, transcript(audited, bash('w1', command, ''), finished))).missing;
+
+    test.each<[name: string, cwd: string, command: string]>([
+      ['a cd into the checkout itself', '/tmp/fixture/repo', 'cd /tmp/fixture/repo && cat > a.go'],
+      ['a cd into a folder inside the checkout', '/tmp/fixture/repo', 'cd /tmp/fixture/repo/pkg && cat > a.go'],
+      ['a cd into the folder that holds the checkout', '/tmp/fixture/repo', 'cd /tmp/fixture && cat > repo/a.go'],
+      ['a cd into /tmp when the checkout is under it', '/tmp/fixture/repo', 'cd /tmp && cat > fixture/repo/a.go'],
+      ['a checkout path with a trailing slash', '/tmp/fixture/repo/', 'cd /tmp/fixture/repo && cat > a.go'],
+      ['a checkout under a state directory, named with ~', '/home/user/.gstack/projects/demo', 'cd ~/.gstack/projects/demo && cat > a.go'],
+      ['a checkout under a state directory, named in full', '/home/user/.gstack/projects/demo', 'cd /home/user/.gstack/projects && cat > demo/a.go'],
+      ['a sibling folder of a session started inside a checkout under /tmp', '/tmp/project/src', 'cd /tmp/project/tests && cat > a.go'],
+      ['a checkout under /tmp that macOS records as /private/tmp', '/private/tmp/fixture/repo', 'cd /tmp/fixture/repo && cat > a.go'],
+      ['a scratch directory beside a checkout under /tmp', '/tmp/fixture/repo', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under /var/tmp', '/var/tmp/fixture', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under /private/var/folders', '/private/var/folders/ab/T/fixture', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under /var/folders', '/var/folders/ab/T/fixture', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under /dev/shm', '/dev/shm/fixture', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under a state directory in a home outside /home', '/var/lib/ci/.gstack/projects/demo', 'cd /tmp/e2e && cat > a.go'],
+      ['a state directory inside the home directory the session ran in', '/home/user', 'cd /home/user/.claude/projects/x/memory && cat > note.md'],
+    ])('still a repository edit: %s', (_name, cwd, command) => {
+      expect(missingIn(cwd, command)).toEqual(['review-report']);
+    });
+
+    test('a session outside every scratch and state directory keeps the relaxation', () => {
+      expect(missingIn('/work/tmp/repo', 'cd /tmp/e2e && cat > a.go')).toEqual([]);
+      expect(missingIn('/home/user/src/repo', 'cd /home/user/.claude/projects/x/memory && cat > note.md')).toEqual([]);
+    });
+
+    test('a transcript that records no directory proves no cd', () => {
+      expect(missingIn(undefined, 'cd /tmp/x && cat > a.go')).toEqual(['review-report']);
+      expect(missingIn(undefined, 'cat > /tmp/x/a.go')).toEqual([]);
+    });
+
+    test('every directory the session ran in counts, not only the last', () => {
+      const lines = transcript(audited, bash('w1', 'cd /tmp/e2e && cat > a.go', ''), finished);
+      const moved = lines.map((l, i) => JSON.stringify({ ...JSON.parse(l), cwd: i < 3 ? '/tmp/fixture/repo' : '/work/other' }));
+      expect(check(moved).missing).toEqual(['review-report']);
+    });
+  });
+
+  test('a cd in one Bash call proves nothing about the next call', () => {
+    const split = [...bash('w1', 'cd /tmp/x', ''), ...bash('w2', 'cat > a.go', '')];
+    expect(check(transcript(audited, split, finished)).missing).toEqual(['review-report']);
+  });
+});
+
 describe('gstack-skill-contract check --json replays the same transcripts offline', () => {
   const dir = tmpDir('gstack-review-log-proof-');
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));

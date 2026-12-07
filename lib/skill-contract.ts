@@ -233,7 +233,7 @@ export function itemSummary(item: ContractItem): string {
 
 export type TranscriptEvent =
   | { kind: 'prompt' | 'meta' | 'text'; line: number; text: string }
-  | { kind: 'tool_use'; line: number; id: string; name: string; input: Record<string, any> }
+  | { kind: 'tool_use'; line: number; id: string; name: string; input: Record<string, any>; cwd?: string }
   | { kind: 'tool_result'; line: number; id: string; text: string; isError: boolean }
   /** Codex only: the model read, or Codex injected, a gstack-* SKILL.md (lib/codex-rollout.ts). */
   | { kind: 'load'; line: number; skill: string; via: 'read' | 'injected' };
@@ -287,7 +287,7 @@ export function parseTranscript(text: string, opts: { includeSidechain?: boolean
       if (rec.type === 'assistant') {
         if (block.type === 'text' && typeof block.text === 'string') events.push({ kind: 'text', line, text: block.text });
         if (block.type === 'tool_use' && typeof block.name === 'string') {
-          events.push({ kind: 'tool_use', line, id: String(block.id ?? ''), name: block.name, input: isObject(block.input) ? block.input : {} });
+          events.push({ kind: 'tool_use', line, id: String(block.id ?? ''), name: block.name, input: isObject(block.input) ? block.input : {}, ...(typeof rec.cwd === 'string' ? { cwd: rec.cwd } : {}) });
         }
       } else if (block.type === 'tool_result') {
         events.push({ kind: 'tool_result', line, id: String(block.tool_use_id ?? ''), text: blockText(block.content), isError: block.is_error === true });
@@ -1862,9 +1862,10 @@ function extractSafeTempVars(stripped: string): Set<string> {
   return vars;
 }
 
-function isSafeBashTarget(target: string, safeVars: Set<string>): boolean {
-  const clean = target.replace(/^["']|["']$/g, '').trim();
+function isSafeBashTarget(target: string, safeVars: Set<string>, cwd: string | null = null): boolean {
+  let clean = target.replace(/^["']|["']$/g, '').trim();
   if (!clean) return true;
+  if (cwd && RELATIVE_TARGET_RE.test(clean)) clean = cwd + clean.replace(/^\.\//, '');
   if (PATH_TRAVERSAL_RE.test(clean)) return false;
   if (SAFE_REDIRECT_TARGET_RE.test(clean)) return true;
   const vm = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?:\/|$)/.exec(clean);
@@ -1931,7 +1932,7 @@ function collectFileOpOperands(args: string[], optsWithVal: Set<string>): { oper
   return { operands, targetDir };
 }
 
-function segmentEditsRepoViaBash(rawSeg: string, vars: Set<string>): boolean {
+function segmentEditsRepoViaBash(rawSeg: string, vars: Set<string>, cwd: string | null = null): boolean {
   const seg = rawSeg.trim();
   if (!seg) return false;
   const unquoted = stripQuotedShellSpans(seg);
@@ -1942,30 +1943,81 @@ function segmentEditsRepoViaBash(rawSeg: string, vars: Set<string>): boolean {
   if (parsed) {
     if (/(?:^|\/)tee$/.test(parsed.cmd)) {
       const { operands } = collectFileOpOperands(parsed.args, new Set());
-      if (operands.some(a => !isSafeBashTarget(a, vars))) return true;
+      if (operands.some(a => !isSafeBashTarget(a, vars, cwd))) return true;
     } else if (/(?:^|\/)rm$/.test(parsed.cmd)) {
       const { operands } = collectFileOpOperands(parsed.args, new Set());
-      if (operands.some(a => !isSafeBashTarget(a, vars))) return true;
+      if (operands.some(a => !isSafeBashTarget(a, vars, cwd))) return true;
     } else if (/(?:^|\/)mv$/.test(parsed.cmd)) {
       const { operands, targetDir } = collectFileOpOperands(parsed.args, new Set(['-S', '--suffix']));
-      if (targetDir !== null && !isSafeBashTarget(targetDir, vars)) return true;
-      if (operands.some(a => !isSafeBashTarget(a, vars))) return true;
+      if (targetDir !== null && !isSafeBashTarget(targetDir, vars, cwd)) return true;
+      if (operands.some(a => !isSafeBashTarget(a, vars, cwd))) return true;
     } else if (/(?:^|\/)cp$/.test(parsed.cmd)) {
       const { operands, targetDir } = collectFileOpOperands(parsed.args, new Set(['-S', '--suffix']));
       if (targetDir !== null) {
-        if (!isSafeBashTarget(targetDir, vars)) return true;
-      } else if (operands.length >= 2 && !isSafeBashTarget(operands[operands.length - 1]!, vars)) {
+        if (!isSafeBashTarget(targetDir, vars, cwd)) return true;
+      } else if (operands.length >= 2 && !isSafeBashTarget(operands[operands.length - 1]!, vars, cwd)) {
         return true;
       }
     }
   }
-  return extractUnquotedRedirectTargets(seg).some(t => !isSafeBashTarget(t, vars));
+  return extractUnquotedRedirectTargets(seg).some(t => !isSafeBashTarget(t, vars, cwd));
 }
 
 const STATUS_PRINT_RE = /^echo[ \t]+(?:"([\w =:.-]*)\$\?([\w =:.-]*)"|([\w=:.-]*)\$\?([\w=:.-]*))$/;
 const MERGED_FILTER_RE = /^(?:(?:tail|head)[ \t]+-(?:n[ \t]*)?(?:[2-9]|[1-9]\d+)|cat)$/;
 const SILENT_OUTPUT_LINE_RE = /^(?:\s*|\(Bash completed with no output\)|review-log: (?:sync skipped \(unattended session\)|settled budget reservations \S+))$/;
 const NOT_STRAIGHT_LINE_RE = /(?:^|[\s;(&|\n])(?:exec|trap|exit|return|if|case|while|until|for|do)(?=$|[\s;)\n&|])|(?<!\$)[({]/;
+const SAFE_CD_RE = /^cd[ \t]+(?:--[ \t]+)?(["']?)(\/[\w.\/-]*)\1$/;
+const RELATIVE_TARGET_RE = /^(?:\.\/)?(?!\.\.?(?:\/|$))[\w.-]+(?:\/(?!\.\.?(?:\/|$))[\w.-]+)*\/?$/;
+const CWD_OPAQUE_CMD_RE = /^(?:pushd|popd|chdir|eval|source|\.|alias|enable|builtin|command|time|coproc|noglob|nocorrect|emulate|repeat|-)$|(?:^|\/)(?:ln|link)$|^[^\/]*[$`*?[]/;
+const LINKING_CP_ARG_RE = /^-[^-]*[ls]|^--(?:link|symbolic-link)(?:=|$)/;
+const BACKGROUND_RE = /(?:^|[^<>&])&(?![>&])/;
+const SHELL_CWD_RESET_RE = /(?:^|\n)Shell cwd was reset to [^\n]+\s*$/;
+const SCRATCH_OR_STATE_SESSION_RE = /^\/(?:private\/)?(?:dev|tmp|var\/tmp|var\/folders)\/|\/\.(?:gstack|capy|claude|codex)\//;
+const withSlash = (p: string) => `${p}/`.replace(/\/+$/, '/');
+
+/**
+ * For each segment of one Bash call, the scratch or state directory the shell is proven to be in when that segment
+ * runs, else null, so a plain relative write there is judged as the absolute path it names. Only a plain
+ * `cd <literal absolute safe path>` proves one. The proof carries across `&&` and `|`, where the segment cannot run
+ * unless that cd succeeded, and across `;` or a line break only when the cd opened its list and the call printed
+ * nothing but the host's cwd-reset footer, so a failed cd would have shown its error. `||`, a backgrounded list and
+ * any other cd end it. Whatever can move the shell or rerun earlier text some other way ends it for the rest of the
+ * call: a loop, branch, group, subshell, command substitution, function, job backgrounded mid-list, eval, source,
+ * pushd, popd, `$'...'` quoting, a command word built from a variable or glob, or a link made with ln, link or
+ * cp -l/-s. The operator before a segment is read only from the text between it and the segment before, so a
+ * quoted command cannot hide a line break. A session that ran under a scratch or state directory itself (sessionDirs,
+ * from the transcript's cwd; /private and /var/folders included) proves nothing, so a checkout under /tmp stays a
+ * repository whatever alias or sibling folder the cd names; neither does one that records no directory, nor a cd to
+ * a directory that holds, or sits inside, one the session ran in. A `~` target is never proven: HOME is not known.
+ * Every call starts unproven.
+ */
+function provenSafeCwds(stripped: string, spans: ShellSegmentWithOp[], silent: boolean, sessionDirs: string[]): Array<string | null> {
+  let cwd: string | null = null;
+  let sticky = false;
+  let dead = sessionDirs.length === 0 || sessionDirs.some(d => SCRATCH_OR_STATE_SESSION_RE.test(d));
+  return spans.map((seg, i) => {
+    const text = seg.text.replace(/\\\r?\n/g, '').trim();
+    const flat = stripQuotedShellSpans(text);
+    const parsed = tokenizeShellCommand(text);
+    const cmd = parsed?.cmd ?? '';
+    const op = /(&&|\|\||\|)\s*$/.exec(stripped.slice(spans[i - 1]?.end ?? 0, seg.start))?.[1] ?? seg.prevOp;
+    const chained = op === '&&' || op === '|';
+    const tail = /(?:^|[^<>&])&\s*$/.test(flat);
+    dead ||= NOT_STRAIGHT_LINE_RE.test(flat) || /[(`]/.test(flat) || text.includes("$'") || BACKGROUND_RE.test(tail ? flat.replace(/&\s*$/, '') : flat) ||
+      CWD_OPAQUE_CMD_RE.test(cmd) || (/(?:^|\/)cp$/.test(cmd) && parsed!.args.some(a => LINKING_CP_ARG_RE.test(a)));
+    if (dead || !(chained || (sticky && op !== '||'))) { cwd = null; sticky = false; }
+    const at = cwd;
+    if (cmd === 'cd') {
+      const m = dead || seg.nextPipe || op === '|' || op === '||' ? null : SAFE_CD_RE.exec(text);
+      const dir = m ? withSlash(m[2]!) : '';
+      cwd = SAFE_REDIRECT_TARGET_RE.test(dir) && !/\/\.{0,2}\//.test(dir) && !sessionDirs.some(d => d.startsWith(dir) || dir.startsWith(d)) ? dir : null;
+      sticky = cwd !== null && silent && !chained;
+    }
+    if (tail) { cwd = null; sticky = false; }
+    return at;
+  });
+}
 
 /**
  * Positive proof that a logger exited 0 when the Bash result cannot show its status. Either the very next statement
@@ -2209,6 +2261,7 @@ function resolveSameCallFinishToken(
 function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, codex: boolean): ItemCheck | null {
   const results = new Map<string, ToolResult>();
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
+  const sessionDirs = [...new Set(run.flatMap(e => (isToolUse(e) && e.cwd ? [withSlash(e.cwd)] : [])))];
   type LoggedReview =
     | { valid: true; at: number; status: string; critical: number; findings: Array<Record<string, unknown>>; hasFinishToken: boolean }
     | { valid: false; reason: string };
@@ -2232,8 +2285,10 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
       const stripped = stripShellHeredocs(stripShellComments(cmd)).code;
       const safeVars = extractSafeTempVars(stripped);
       const spans = splitShellSegmentsWithOps(stripped);
+      const silent = !!res && !res.isError && res.text.replace(SHELL_CWD_RESET_RE, '').split(/\r?\n/).every(l => SILENT_OUTPUT_LINE_RE.test(l));
+      const cwds = provenSafeCwds(stripped, spans, silent, sessionDirs);
       if (!res || res.isError) {
-        if (spans.some(s => (!PRECISION_GATE_ECHO_SEG_RE.test(s.text) && segmentMutatesGitRepo(s.text)) || segmentEditsRepoViaBash(s.text, safeVars))) {
+        if (spans.some((s, i) => (!PRECISION_GATE_ECHO_SEG_RE.test(s.text) && segmentMutatesGitRepo(s.text)) || segmentEditsRepoViaBash(s.text, safeVars, cwds[i]))) {
           recordRepoMutation(idx, 'stale_after_bash_mutation');
         }
         continue;
@@ -2289,7 +2344,7 @@ function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, code
             mutatedSinceStart = false;
             lastLog = { valid: true, at: idx, status, critical, findings, hasFinishToken };
           }
-        } else if ((!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentMutatesGitRepo(seg.text)) || segmentEditsRepoViaBash(seg.text, safeVars)) {
+        } else if ((!PRECISION_GATE_ECHO_SEG_RE.test(seg.text) && segmentMutatesGitRepo(seg.text)) || segmentEditsRepoViaBash(seg.text, safeVars, cwds[segIdx])) {
           recordRepoMutation(idx, 'stale_after_bash_mutation');
         }
       }
@@ -2553,7 +2608,8 @@ function checkItem(
       const mode = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} [a-z_]+(?: \\([a-z_]+\\))?$`);
       const skip = new RegExp(`^${escapeRe(DEFAULT_MATCHERS.codexModeSkip)} (?!ready\\b|unverified\\b)[a-z_]+(?: \\([a-z_]+\\))?$`);
       const own = (r: { command: string; text: string }, re: RegExp) => r.text.split('\n').map(l => l.trim()).filter(l => l && re.test(l) && !r.command.includes(l));
-      const probeModes = (r: { command: string; text: string }) => r.text.split('\n').map(l => l.trim()).filter(l => {
+      const voiceOutput = new RegExp(`^[ \\t]*${escapeRe(DEFAULT_MATCHERS.outsideVoiceStatus)}`, 'm');
+      const probeModes = (r: { command: string; text: string }) => (r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand) ? r.text.split(voiceOutput)[0]! : r.text).split('\n').map(l => l.trim()).filter(l => {
         if (!l || !mode.test(l)) return false;
         if (!r.command.includes(l) || !skip.test(l)) return true;
         return isGuardedProbeModeEcho(r.command, l);
@@ -2566,9 +2622,8 @@ function checkItem(
             const line = own(r, status)[0];
             if (line) return { met: true, detail: `Bash printed "${line.slice(0, 160)}"`, fix: '' };
           }
-        } else if (r.command.includes(DEFAULT_MATCHERS.codexProbeCommand)) {
-          lastMode = probeModes(r).at(-1) ?? lastMode;
         }
+        if (r.command.includes(DEFAULT_MATCHERS.codexProbeCommand)) lastMode = probeModes(r).at(r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand) ? 0 : -1) ?? lastMode;
       }
       if (lastMode && skip.test(lastMode)) return { met: true, detail: `Bash printed "${lastMode.slice(0, 160)}"`, fix: '' };
       return {
