@@ -6,6 +6,7 @@
  * licenses/MIT-ibelick.txt).
  */
 export * from './design-measure-image';
+export * from './design-measure-ink';
 export * from './design-measure-digest';
 export * from './design-measure-scripts';
 export * from './design-measure-site';

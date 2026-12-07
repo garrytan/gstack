@@ -295,5 +295,37 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
     );
     const fmGetFail = await runKeptCheck({ before: beforeUrl, afterPaths: [], afterUrls: [fmGetUrl], render: true, engine });
     expect([fmGetFail.status, fmGetFail.exitCode]).toEqual(['fail', 2]);
+
+    // Boundary-disabled decrement stepper with enabled increment sibling + dynamic JS passes live --render,
+    // while both-disabled and permanently-disabled controls still fail live --render.
+    const stepperBeforeUrl = appPage(
+      'kept-stepper-before.html',
+      '.qty { display: flex; gap: 8px }',
+      '<main><div class="qty"><button type="button" id="qty-dec" aria-label="Decrease Quantity" onclick="step(-1)">-</button><span id="qty">1</span><button type="button" id="qty-inc" aria-label="Increase Quantity" onclick="step(1)">+</button></div><button type="button" id="export-btn" onclick="go()">Export</button></main>',
+    );
+    const stepperBoundaryUrl = appPage(
+      'kept-stepper-boundary.html',
+      '.qty { display: flex; gap: 8px }',
+      `<main><div class="qty"><button type="button" id="qty-dec" aria-label="Decrease Quantity" disabled>-</button><span id="qty">1</span><button type="button" id="qty-inc" aria-label="Increase Quantity">+</button></div><button type="button" id="export-btn">Export</button></main><script>let q = 1; const dec = document.getElementById("qty-dec"); const inc = document.getElementById("qty-inc"); function sync() { dec.disabled = q <= 1; } inc.addEventListener("click", () => { q++; sync(); }); dec.addEventListener("click", () => { q--; sync(); }); document.getElementById("export-btn").addEventListener("click", () => {}); sync();</script>`,
+    );
+    const stepperPermDisabledUrl = appPage(
+      'kept-stepper-perm.html',
+      '.qty { display: flex; gap: 8px }',
+      '<main><div class="qty"><button type="button" id="qty-dec" aria-label="Decrease Quantity" disabled>-</button><span id="qty">1</span><button type="button" id="qty-inc" aria-label="Increase Quantity">+</button></div><button type="button" id="export-btn" disabled>Export</button></main>',
+    );
+    const stepperPass = await runKeptCheck({ before: stepperBeforeUrl, afterPaths: [], afterUrls: [stepperBoundaryUrl], render: true, engine });
+    expect([stepperPass.status, stepperPass.exitCode, stepperPass.broken]).toEqual(['pass', 0, 0]);
+    const stepperFail = await runKeptCheck({ before: stepperBeforeUrl, afterPaths: [], afterUrls: [stepperPermDisabledUrl], render: true, engine });
+    expect([stepperFail.status, stepperFail.exitCode]).toEqual(['fail', 2]);
+    expect(stepperFail.broken).toBeGreaterThanOrEqual(2);
+
+    // Unrelated script toggling export-btn must NOT exempt a disabled stepper button in live DOM mode
+    const stepperUnrelatedUrl = appPage(
+      'kept-stepper-unrelated.html',
+      '.qty { display: flex; gap: 8px }',
+      '<main><div class="qty"><button type="button" id="qty-dec" aria-label="Decrease Quantity" disabled>-</button><span id="qty">1</span><button type="button" id="qty-inc" aria-label="Increase Quantity">+</button></div><button type="button" id="export-btn">Export</button></main><script>const exp = document.getElementById("export-btn"); exp.disabled = false; document.getElementById("qty-inc").addEventListener("click", () => {});</script>',
+    );
+    const unrelatedLive = await runKeptCheck({ before: stepperBeforeUrl, afterPaths: [], afterUrls: [stepperUnrelatedUrl], render: true, engine });
+    expect([unrelatedLive.status, unrelatedLive.exitCode, unrelatedLive.broken]).toEqual(['fail', 2, 1]);
   }, 90_000);
 });

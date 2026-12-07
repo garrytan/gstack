@@ -9,6 +9,9 @@
  * banner handling so logged-in sessions never click arbitrary app buttons.
  */
 
+import { inferInkRoles, sanitizeInkRoles, type InkRoles } from './design-measure-ink';
+
+export type { InkRoles };
 export const UNTRUSTED_BEGIN = '═══ BEGIN UNTRUSTED WEB CONTENT ═══';
 export const UNTRUSTED_END = '═══ END UNTRUSTED WEB CONTENT ═══';
 export const BLIND_SPOT_THRESHOLD_PCT = 15;
@@ -87,6 +90,7 @@ export interface SiteDigest {
   fontFamilies: WeightedEntry[];
   type: WeightedEntry[];
   ink: WeightedEntry[];
+  inkRoles?: InkRoles;
   fill: WeightedEntry[];
   distinctNonGrayColors: number;
   headings: HeadingSample[];
@@ -180,6 +184,7 @@ export interface RawPageData {
   colorScheme: string;
   bodyBackground: string | null;
   htmlBackground: string | null;
+  bodyColor?: string | null;
   elements: RawElementRecord[];
   fontsLoaded: string[];
   fontFaces: string[];
@@ -446,6 +451,17 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
   }
 
   const blindSpotPct = computeUnionCoveragePct(raw.blindSpotRects, vw, vh, scrollY);
+  const pageBg = normalizeCssColor(raw.bodyBackground) ?? normalizeCssColor(raw.htmlBackground);
+  const topInk = topTally(ink, 10);
+  const topFill = topTally(fill, 12);
+  const cleanVars = raw.vars.slice(0, 120).map((v) => redactCssUrls(v, 160));
+  const inkRoles = inferInkRoles({
+    background: pageBg,
+    bodyColor: normalizeCssColor(raw.bodyColor),
+    ink: topInk,
+    fill: topFill,
+    vars: cleanVars,
+  });
 
   return {
     title: sanitizePageText(raw.title, 160),
@@ -455,15 +471,16 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
     themeColor: raw.themeColor ? sanitizePageText(raw.themeColor, 40) : null,
     colorScheme: sanitizePageText(raw.colorScheme || 'normal', 40),
     page: {
-      background: normalizeCssColor(raw.bodyBackground) ?? normalizeCssColor(raw.htmlBackground),
+      background: pageBg,
       textChars,
     },
     fontsLoaded: [...new Set(raw.fontsLoaded.map((f) => sanitizePageText(f, 80)).filter(Boolean))].slice(0, 30),
     fontFaces: [...new Set(raw.fontFaces.map((f) => redactFontFace(f)).filter(Boolean))].slice(0, 30),
     fontFamilies: topTally(fontFamilies, 12),
     type: topTally(type, 18),
-    ink: topTally(ink, 10),
-    fill: topTally(fill, 12),
+    ink: topInk,
+    inkRoles,
+    fill: topFill,
     distinctNonGrayColors: countDistinctNonGrayColors([...ink.keys(), ...fill.keys()]),
     headings,
     smallTouchTargets,
@@ -478,7 +495,7 @@ export function buildSiteDigest(raw: RawPageData): SiteDigest {
     animations: topTally(anim, 8),
     keyframes,
     unusedKeyframes: [...unusedSet],
-    vars: raw.vars.slice(0, 120).map((v) => redactCssUrls(v, 160)),
+    vars: cleanVars,
     blindSpotPct,
     blindSpotWarning: blindSpotPct >= BLIND_SPOT_THRESHOLD_PCT,
     media: raw.media,
@@ -559,6 +576,17 @@ export function sanitizeSiteDigest(raw: unknown): SiteDigest {
   }
   const blindSpotPct = clampNum(r.blindSpotPct, 0, 100, 0);
   const bgRaw = typeof pageRec.background === 'string' ? sanitizePageText(pageRec.background, 40) : '';
+  const bodyColorRaw = typeof r.bodyColor === 'string' ? sanitizePageText(r.bodyColor, 40) : null;
+  const inkList = sanitizeWeightedList(r.ink, 10, 40, 20);
+  const fillList = sanitizeWeightedList(r.fill, 12, 40, 20);
+  const cleanVars = sanitizeStringList(r.vars, 120, 160).map((v) => redactCssUrls(v, 160)).filter(Boolean);
+  const inkRoles = sanitizeInkRoles(r.inkRoles) ?? inferInkRoles({
+    background: bgRaw || null,
+    bodyColor: bodyColorRaw,
+    ink: inkList,
+    fill: fillList,
+    vars: cleanVars,
+  });
   return {
     title: sanitizePageText(typeof r.title === 'string' ? r.title : '', 160),
     url: redactUrlForArtifact(typeof r.url === 'string' ? r.url : ''),
@@ -574,15 +602,16 @@ export function sanitizeSiteDigest(raw: unknown): SiteDigest {
     fontFaces: sanitizeStringList(r.fontFaces, 30, 120).map((f) => redactFontFace(f)).filter(Boolean),
     fontFamilies: sanitizeWeightedList(r.fontFamilies, 12, 60, 48),
     type: sanitizeWeightedList(r.type, 18, 160, 48),
-    ink: sanitizeWeightedList(r.ink, 10, 40, 20),
-    fill: sanitizeWeightedList(r.fill, 12, 40, 20),
+    ink: inkList,
+    inkRoles,
+    fill: fillList,
     distinctNonGrayColors: clampNum(
       r.distinctNonGrayColors,
       0,
       100_000,
       countDistinctNonGrayColors([
-        ...sanitizeWeightedList(r.ink, 10, 40, 20).map((e) => e.value),
-        ...sanitizeWeightedList(r.fill, 12, 40, 20).map((e) => e.value),
+        ...inkList.map((e) => e.value),
+        ...fillList.map((e) => e.value),
       ]),
     ),
     headings,
@@ -598,7 +627,7 @@ export function sanitizeSiteDigest(raw: unknown): SiteDigest {
     animations: sanitizeWeightedList(r.animations, 8, 120, 24),
     keyframes: sanitizeStringList(r.keyframes, 20, 300).map((k) => redactCssUrls(k, 300)).filter(Boolean),
     unusedKeyframes: sanitizeStringList(r.unusedKeyframes, 30, 80),
-    vars: sanitizeStringList(r.vars, 120, 160).map((v) => redactCssUrls(v, 160)).filter(Boolean),
+    vars: cleanVars,
     blindSpotPct,
     blindSpotWarning: blindSpotPct >= BLIND_SPOT_THRESHOLD_PCT,
     media: {
@@ -688,7 +717,23 @@ export function formatDigestMarkdown(d: SiteDigest): string {
     section('Font families (by characters)', d.fontFamilies, (r) => r.value + '  x' + r.weight + (r.sample ? '  "' + r.sample + '"' : '')),
     section('Type scale (family · size/line-height · weight · tracking · tag, by characters)', d.type, (r) => r.value + '  x' + r.weight + (r.sample ? '  "' + r.sample + '"' : '')),
     'distinct non-gray colors: ' + d.distinctNonGrayColors + (d.distinctNonGrayColors > 12 ? ' (>12 non-gray colors)' : ''),
-    section('Text colors (by characters)', d.ink, weighted),
+    (() => {
+      const roles = d.inkRoles ?? inferInkRoles({ background: d.page.background, ink: d.ink, fill: d.fill, vars: d.vars });
+      const fmtInk = (r: WeightedEntry) => {
+        const hex = r.value.toLowerCase();
+        const tag = roles.body_ink && hex === roles.body_ink ? '  [body_ink]'
+          : roles.muted_ink && hex === roles.muted_ink ? '  [muted_ink]'
+          : '';
+        return r.value + '  x' + r.weight + tag;
+      };
+      const block = section('Text colors (by characters)', d.ink, fmtInk);
+      const roleParts = [
+        roles.body_ink ? 'body_ink=' + roles.body_ink : '',
+        roles.muted_ink ? 'muted_ink=' + roles.muted_ink : '',
+      ].filter(Boolean);
+      const summary = roleParts.length ? 'semantic ink roles: ' + roleParts.join(', ') + ' (bind body text to body_ink, not muted_ink)\n' : '';
+      return block + summary;
+    })(),
     section('Background fills (by area)', d.fill, weighted),
     section('Headings (h1-h6)', d.headings, (h) => h.tag + ' ' + h.size + '/' + h.lineHeight + ' w' + h.weight + ' "' + h.text + '"'),
     section('Small touch targets (<44px)', d.smallTouchTargets, (t) => t.tag + ' ' + t.width + 'x' + t.height + 'px "' + t.text + '"'),

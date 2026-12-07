@@ -454,6 +454,7 @@ describe('zero-dependency --no-install isolation and module-size compliance', ()
         'bin/gstack-design-measure.ts',
         'lib/design-measure-check.ts',
         'lib/design-measure-digest.ts',
+        'lib/design-measure-ink.ts',
         'lib/design-md.ts',
         'lib/design-md-ops.ts',
         'lib/design-md-export.ts',
@@ -492,9 +493,9 @@ describe('zero-dependency --no-install isolation and module-size compliance', ()
     }
   });
 
-  test('lib/design-measure-check.ts and top-level bin/gstack-design-measure.ts have zero third-party imports and stay within size caps', () => {
+  test('lib/design-measure-check.ts, lib/design-measure-ink.ts, and top-level bin/gstack-design-measure.ts have zero third-party imports and stay within size caps', () => {
     const transpiler = new Bun.Transpiler({ loader: 'ts' });
-    for (const rel of ['lib/design-measure-check.ts', 'bin/gstack-design-measure.ts']) {
+    for (const rel of ['lib/design-measure-check.ts', 'lib/design-measure-ink.ts', 'bin/gstack-design-measure.ts']) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       const lines = src.split('\n').length;
       expect(lines, `${rel} exceeds 800 lines`).toBeLessThanOrEqual(800);
@@ -820,5 +821,113 @@ describe('Pass-1 hardening regressions (measure check & taste-canvas.js)', () =>
       'https://cdn.example.com/mod.js',
       'https://esm.sh/pkg',
     ]);
+  });
+
+  test('fails when body text binds to muted_ink instead of body_ink even when :root declares --ink', () => {
+    // Editorial warm palette where muted_ink (#545049) outranks body_ink (#1d1c1a) by char weight
+    const warmDigest = path.join(tmpRoot, 'warm-ink-digest.json');
+    fs.writeFileSync(warmDigest, JSON.stringify({
+      page: { background: '#f5f2ec' },
+      ink: [
+        { value: '#545049', weight: 271 },
+        { value: '#1d1c1a', weight: 86 },
+      ],
+      inkRoles: { body_ink: '#1d1c1a', muted_ink: '#545049' },
+      fill: [{ value: '#f5f2ec', weight: 800000 }, { value: '#1e3a5f', weight: 30000 }],
+      fontFamilies: [{ value: 'Newsreader', weight: 1000 }],
+      spacing: [{ value: '16px', weight: 20 }],
+      radius: [{ value: '4px', weight: 10 }],
+    }));
+
+    const buildPage = (bodyColorExpr: string, extraCss = '') => `<!doctype html><html lang="en"><head><style>
+      :root { --bg: #f5f2ec; --ink: #1d1c1a; --ink-muted: #545049; --accent: #1e3a5f; }
+      body { background: var(--bg); color: ${bodyColorExpr}; font-family: "Newsreader", serif; padding: 16px; }
+      .meta { color: var(--ink-muted); border-radius: 4px; }
+      .cta { background: var(--accent); color: #ffffff; }
+      ${extraCss}
+    </style></head><body><h1>Field Atlas</h1><p>Primary copy.</p><p class="meta">Caption</p></body></html>`;
+
+    const badHtml = path.join(tmpRoot, 'warm-muted-body.html');
+    fs.writeFileSync(badHtml, buildPage('var(--ink-muted)'));
+    const badRes = checkDesignArtifact(badHtml, { digestPath: warmDigest });
+    expect(badRes.ok).toBe(false);
+    expect(badRes.palette.status).toBe('fail');
+    const inkRow = badRes.palette.items.find((t) => t.role === 'ink');
+    expect(inkRow?.expected).toBe('#1d1c1a');
+    expect(inkRow?.matched).toBe('#545049');
+    expect(inkRow?.passed).toBe(false);
+    expect(badRes.failures.some((f) => f.includes('body_ink') && f.includes('muted_ink'))).toBe(true);
+
+    // Same failure caught on a legacy digest without inkRoles via contrast inference
+    const legacyCoolDigest = path.join(tmpRoot, 'legacy-cool-digest.json');
+    fs.writeFileSync(legacyCoolDigest, JSON.stringify({
+      page: { background: '#f4f6f9' },
+      ink: [
+        { value: '#52606d', weight: 258 },
+        { value: '#1f2933', weight: 9 },
+      ],
+      vars: [
+        '--ink: #1f2933',
+        '--ink-muted: #52606d',
+      ],
+      fill: [{ value: '#f4f6f9', weight: 700000 }, { value: '#1b3b6f', weight: 40000 }],
+      fontFamilies: [{ value: 'Inter', weight: 1000 }],
+      spacing: [{ value: '16px', weight: 20 }],
+      radius: [{ value: '4px', weight: 10 }],
+    }));
+    const badCoolHtml = path.join(tmpRoot, 'cool-muted-body.html');
+    fs.writeFileSync(badCoolHtml, `<!doctype html><html lang="en"><head><style>
+      :root { --bg: #f4f6f9; --ink: #1f2933; --ink-muted: #52606d; --accent: #1b3b6f; }
+      body { background: var(--bg); color: var(--ink-muted); font-family: "Inter", sans-serif; padding: 16px; border-radius: 4px; }
+      .cta { background: var(--accent); color: #fff; }
+    </style></head><body><h1>Console</h1><p>Body text.</p></body></html>`);
+    const badCoolRes = checkDesignArtifact(badCoolHtml, { digestPath: legacyCoolDigest });
+    expect(badCoolRes.ok).toBe(false);
+    expect(badCoolRes.palette.items.find((t) => t.role === 'ink')?.expected).toBe('#1f2933');
+    expect(badCoolRes.palette.items.find((t) => t.role === 'ink')?.matched).toBe('#52606d');
+
+    // Negative control: body bound to an unrelated gray fails even when :root declares --ink
+    const wrongGrayHtml = path.join(tmpRoot, 'warm-wrong-body.html');
+    fs.writeFileSync(wrongGrayHtml, buildPage('#777777'));
+    const wrongGrayRes = checkDesignArtifact(wrongGrayHtml, { digestPath: warmDigest });
+    expect(wrongGrayRes.ok).toBe(false);
+    expect(wrongGrayRes.palette.items.find((t) => t.role === 'ink')?.matched).toBe('#777777');
+
+    // Positive control: binding body to var(--ink) passes even with dark-mode media override and muted captions
+    const goodHtml = path.join(tmpRoot, 'warm-good-body.html');
+    fs.writeFileSync(
+      goodHtml,
+      buildPage('var(--ink)', '@media (prefers-color-scheme: dark) { body { color: #f8fafc; } }'),
+    );
+    const goodRes = checkDesignArtifact(goodHtml, { digestPath: warmDigest });
+    expect(goodRes.ok).toBe(true);
+    expect(goodRes.palette.items.find((t) => t.role === 'ink')?.deltaE).toBe(0);
+
+    // body.article class selector binding to muted_ink must still fail
+    const classBodyHtml = path.join(tmpRoot, 'warm-class-body.html');
+    fs.writeFileSync(classBodyHtml, `<!doctype html><html lang="en"><head><style>
+      :root { --bg: #f5f2ec; --ink: #1d1c1a; --ink-muted: #545049; --accent: #1e3a5f; }
+      body.article { background: var(--bg); color: var(--ink-muted); font-family: "Newsreader", serif; padding: 16px; border-radius: 4px; }
+      .cta { background: var(--accent); color: #fff; }
+    </style></head><body class="article"><h1>Atlas</h1><p>Copy</p></body></html>`);
+    const classBodyRes = checkDesignArtifact(classBodyHtml, { digestPath: warmDigest });
+    expect(classBodyRes.ok).toBe(false);
+    expect(classBodyRes.palette.items.find((t) => t.role === 'ink')?.matched).toBe('#545049');
+
+    // !important cascade precedence: muted !important beats later non-important primary color
+    const importantHtml = path.join(tmpRoot, 'warm-important-body.html');
+    fs.writeFileSync(importantHtml, buildPage('#545049 !important', 'body { color: #1d1c1a; }'));
+    const importantRes = checkDesignArtifact(importantHtml, { digestPath: warmDigest });
+    expect(importantRes.ok).toBe(false);
+    expect(importantRes.palette.items.find((t) => t.role === 'ink')?.matched).toBe('#545049');
+
+    // <style media="print"> must NOT reject a valid screen artifact
+    const printStyleHtml = path.join(tmpRoot, 'warm-print-style.html');
+    fs.writeFileSync(
+      printStyleHtml,
+      buildPage('var(--ink)').replace('</head>', '<style media="print">body { color: #545049; }</style></head>'),
+    );
+    const printStyleRes = checkDesignArtifact(printStyleHtml, { digestPath: warmDigest });
+    expect(printStyleRes.ok).toBe(true);
   });
 });

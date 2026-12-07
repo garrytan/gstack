@@ -1092,4 +1092,170 @@ describe('design-lint redesign-kept: CLI contract and Floor wall invariant', () 
     expect(applied.find((f) => f.rule === 'redesign-task-dropped')?.grade).toBe('blocks');
     expect(applied.find((f) => f.rule === 'waiver')?.evidence).toContain(FLOOR_REFUSAL);
   });
+
+  test('boundary-disabled directional steppers and pagers with dynamic JS toggling pass while genuinely broken disabled controls fail', () => {
+    const beforeHtml = page(`
+      <main>
+        <div class="qty-group">
+          <button type="button" id="qty-dec" aria-label="Decrease Quantity" onclick="step(-1)">-</button>
+          <span id="qty-val">1</span>
+          <button type="button" id="qty-inc" aria-label="Increase Quantity" onclick="step(1)">+</button>
+        </div>
+        <button type="button" id="export-btn" onclick="exportCsv()">Export CSV</button>
+      </main>
+    `);
+
+    // Positive 1: decrement disabled at min boundary (qty=1) with enabled increment sibling + dynamic JS toggle
+    const afterMinBoundary = page(`
+      <main>
+        <div class="qty-group">
+          <button type="button" id="qty-dec" aria-label="Decrease Quantity" disabled>-</button>
+          <span id="qty-val">1</span>
+          <button type="button" id="qty-inc" aria-label="Increase Quantity">+</button>
+        </div>
+        <button type="button" id="export-btn">Export CSV</button>
+        <script>
+          let qty = 1;
+          const dec = document.getElementById('qty-dec');
+          const inc = document.getElementById('qty-inc');
+          function sync() { dec.disabled = qty <= 1; inc.disabled = qty >= 10; }
+          inc.addEventListener('click', () => { qty++; sync(); });
+          dec.addEventListener('click', () => { qty--; sync(); });
+          document.getElementById('export-btn').addEventListener('click', () => {});
+        </script>
+      </main>
+    `);
+    const minRes = compareKept(extractStaticSnapshot('before.html', beforeHtml), extractStaticSnapshot('after.html', afterMinBoundary));
+    expect([minRes.status, minRes.exitCode, minRes.broken]).toEqual(['pass', 0, 0]);
+
+    // Positive 2: increment disabled at max boundary with enabled decrement sibling + dynamic JS
+    const afterMaxBoundary = afterMinBoundary
+      .replace('id="qty-dec" aria-label="Decrease Quantity" disabled', 'id="qty-dec" aria-label="Decrease Quantity"')
+      .replace('id="qty-inc" aria-label="Increase Quantity"', 'id="qty-inc" aria-label="Increase Quantity" disabled');
+    const maxRes = compareKept(extractStaticSnapshot('before.html', beforeHtml), extractStaticSnapshot('after.html', afterMaxBoundary));
+    expect([maxRes.status, maxRes.exitCode, maxRes.broken]).toEqual(['pass', 0, 0]);
+
+    // Positive 3: pagination Previous disabled on page 1 with Next enabled inside list nav
+    const pagerBefore = page('<nav aria-label="Pagination"><ul><li><button type="button" id="pg-prev">Previous</button></li><li><button type="button" id="pg-next">Next</button></li></ul></nav>');
+    const pagerAfter = page(`
+      <nav aria-label="Pagination">
+        <ul>
+          <li><button type="button" id="pg-prev" disabled>Previous</button></li>
+          <li><button type="button" id="pg-next">Next</button></li>
+        </ul>
+      </nav>
+      <script>
+        let p = 1;
+        function render() { document.getElementById('pg-prev').disabled = p <= 1; }
+      </script>
+    `);
+    const pagerRes = compareKept(extractStaticSnapshot('before.html', pagerBefore), extractStaticSnapshot('after.html', pagerAfter));
+    expect([pagerRes.status, pagerRes.exitCode, pagerRes.broken]).toEqual(['pass', 0, 0]);
+
+    // Positive 4: external <script src> with paired boundary-disabled stepper + explicit data-action wiring
+    const extAfter = page(`
+      <main>
+        <div class="qty-group">
+          <button type="button" data-action="qty-dec" aria-label="Decrease Quantity" disabled>-</button>
+          <button type="button" data-action="qty-inc" aria-label="Increase Quantity">+</button>
+        </div>
+        <button type="button" data-action="export">Export CSV</button>
+        <script src="/assets/app.js"></script>
+      </main>
+    `);
+    const extRes = compareKept(extractStaticSnapshot('before.html', beforeHtml), extractStaticSnapshot('after.html', extAfter));
+    expect([extRes.status, extRes.exitCode, extRes.broken]).toEqual(['pass', 0, 0]);
+
+    // Positive 5: dropping a boundary-disabled control that existed in before.html is still caught as dropped
+    const droppedDecAfter = page(`
+      <main>
+        <div class="qty-group">
+          <button type="button" id="qty-inc" aria-label="Increase Quantity">+</button>
+        </div>
+        <button type="button" id="export-btn">Export CSV</button>
+        <script>document.getElementById('qty-inc').addEventListener('click', () => {});</script>
+      </main>
+    `);
+    const droppedRes = compareKept(extractStaticSnapshot('before.html', afterMinBoundary), extractStaticSnapshot('after.html', droppedDecAfter));
+    expect([droppedRes.status, droppedRes.exitCode, droppedRes.missing]).toEqual(['fail', 2, 1]);
+
+    // Negative 1: BOTH stepper buttons disabled -> fails both
+    const bothDisabled = afterMinBoundary.replace('id="qty-inc" aria-label="Increase Quantity"', 'id="qty-inc" aria-label="Increase Quantity" disabled');
+    const bothRes = compareKept(extractStaticSnapshot('before.html', beforeHtml), extractStaticSnapshot('after.html', bothDisabled));
+    expect([bothRes.status, bothRes.exitCode, bothRes.broken]).toEqual(['fail', 2, 2]);
+
+    // Negative 2: permanently disabled stepper with NO dynamic JS toggling -> fails
+    const permDisabled = page(`
+      <main>
+        <div class="qty-group">
+          <button type="button" id="qty-dec" aria-label="Decrease Quantity" disabled>-</button>
+          <button type="button" id="qty-inc" aria-label="Increase Quantity">+</button>
+        </div>
+        <button type="button" id="export-btn">Export CSV</button>
+        <script>
+          document.getElementById('qty-dec').disabled = true;
+          document.getElementById('qty-inc').addEventListener('click', () => {});
+          document.getElementById('export-btn').addEventListener('click', () => {});
+        </script>
+      </main>
+    `);
+    const permRes = compareKept(extractStaticSnapshot('before.html', beforeHtml), extractStaticSnapshot('after.html', permDisabled));
+    expect([permRes.status, permRes.exitCode, permRes.broken]).toEqual(['fail', 2, 1]);
+    expect(permRes.findings.some((f) => f.evidence.includes('Decrease Quantity') && f.evidence.includes('disabled'))).toBe(true);
+
+    // Negative 3: non-stepper action button disabled (Export CSV) even with dynamic JS -> fails
+    const disabledAction = afterMinBoundary.replace('id="export-btn"', 'id="export-btn" disabled');
+    const actionRes = compareKept(extractStaticSnapshot('before.html', beforeHtml), extractStaticSnapshot('after.html', disabledAction));
+    expect([actionRes.status, actionRes.exitCode, actionRes.broken]).toEqual(['fail', 2, 1]);
+
+    // Negative 4: stepper inside <fieldset disabled> -> fails even with dynamic JS
+    const fieldsetDisabled = afterMinBoundary
+      .replace('<div class="qty-group">', '<fieldset disabled><div class="qty-group">')
+      .replace('</div>', '</div></fieldset>');
+    const fsRes = compareKept(extractStaticSnapshot('before.html', beforeHtml), extractStaticSnapshot('after.html', fieldsetDisabled));
+    expect([fsRes.status, fsRes.exitCode]).toEqual(['fail', 2]);
+    expect(fsRes.broken).toBeGreaterThanOrEqual(1);
+
+    // Negative 5: form submit button disabled -> fails
+    const submitBefore = page('<form action="/buy" method="post"><button type="submit">Place Order</button></form>');
+    const submitAfter = page('<form action="/buy" method="post"><button type="submit" disabled>Place Order</button></form><script>function u(b){b.disabled=false;}</script>');
+    const submitRes = compareKept(extractStaticSnapshot('before.html', submitBefore), extractStaticSnapshot('after.html', submitAfter));
+    expect([submitRes.status, submitRes.exitCode]).toEqual(['fail', 2]);
+    expect(submitRes.broken).toBeGreaterThanOrEqual(1);
+    expect(submitRes.findings.some((f) => f.evidence.includes('Place Order') && f.evidence.includes('disabled'))).toBe(true);
+
+    // Negative 6: unrelated script toggling exportButton/save does NOT exempt an untouched disabled pager button
+    const unrelatedScriptAfter = page(`
+      <nav aria-label="Pagination">
+        <ul>
+          <li><button type="button" id="pg-prev" disabled>Previous</button></li>
+          <li><button type="button" id="pg-next">Next</button></li>
+        </ul>
+      </nav>
+      <button type="button" id="save">Save</button>
+      <script>
+        const exportButton = document.getElementById('save');
+        exportButton.disabled = false;
+        document.getElementById('pg-next').addEventListener('click', () => {});
+      </script>
+    `);
+    const unrelatedRes = compareKept(extractStaticSnapshot('before.html', pagerBefore), extractStaticSnapshot('after.html', unrelatedScriptAfter));
+    expect([unrelatedRes.status, unrelatedRes.exitCode, unrelatedRes.broken]).toEqual(['fail', 2, 1]);
+
+    // Negative 7: custom role="button" lacking tabindex still fails even when boundary-disabled and dynamically toggled
+    const kbBefore = page('<div class="qty-group"><span role="button" tabindex="0" id="qty-dec" aria-label="Decrease Quantity">-</span><span role="button" tabindex="0" id="qty-inc" aria-label="Increase Quantity">+</span></div>');
+    const kbAfter = page(`
+      <div class="qty-group">
+        <span role="button" id="qty-dec" aria-disabled="true" aria-label="Decrease Quantity">-</span>
+        <span role="button" tabindex="0" id="qty-inc" aria-label="Increase Quantity">+</span>
+      </div>
+      <script>
+        const dec = document.getElementById('qty-dec');
+        function sync(q) { dec.setAttribute('aria-disabled', q <= 1 ? 'true' : 'false'); }
+      </script>
+    `);
+    const kbRes = compareKept(extractStaticSnapshot('before.html', kbBefore), extractStaticSnapshot('after.html', kbAfter));
+    expect([kbRes.status, kbRes.exitCode, kbRes.broken]).toEqual(['fail', 2, 1]);
+    expect(kbRes.findings.some((f) => f.evidence.includes('tabindex'))).toBe(true);
+  });
 });
