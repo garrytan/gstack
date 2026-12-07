@@ -102,6 +102,29 @@ describe("extractDiagramFences", () => {
     expect(fences[1].ordinal).toBe(2);
     expect(fences[0].token).not.toBe(fences[1].token);
   });
+
+  test("CRLF line endings still extract the fence, with no \\r in the source", () => {
+    const md = "# T\r\n\r\n```mermaid\r\ngraph LR\r\n  A --> B\r\n```\r\n\r\ntail";
+    const { markdown, fences } = extractDiagramFences(md);
+    expect(fences).toHaveLength(1);
+    expect(fences[0].source).toBe("graph LR\n  A --> B");
+    expect(markdown).toContain(fences[0].token);
+    expect(markdown).not.toContain("```mermaid");
+    expect(markdown).toContain("tail");
+  });
+
+  test("mixed CRLF and bare CR endings extract every fence in order", () => {
+    const md = "```mermaid\r\nA\r\n```\r\n\r\nmiddle\r\r~~~mermaid\rB\r~~~";
+    const { fences } = extractDiagramFences(md);
+    expect(fences.map((f) => [f.ordinal, f.source])).toEqual([[1, "A"], [2, "B"]]);
+  });
+
+  test("CRLF non-diagram fence and mermaid inside a plain fence stay code", () => {
+    const md = "```js\r\nconst a = 1;\r\n```\r\n\r\n````\r\n```mermaid\r\ngraph LR\r\n```\r\n````";
+    const { markdown, fences } = extractDiagramFences(md);
+    expect(fences).toHaveLength(0);
+    expect(markdown).toBe(md.replace(/\r\n/g, "\n"));
+  });
 });
 
 describe("parseInfoString", () => {
