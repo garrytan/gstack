@@ -349,4 +349,42 @@ describe('gstack-checks on a fixture repo', () => {
     expect(r.out).toContain('lib/orphan.js');
     expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
   }, 60_000);
+
+  // Value: protects=a red test run beside an unmapped file under no policy keeps PREGATE_STARTER and unmapped names beside the failure excerpt;
+  //   fails_when=runTests replaces all r.lines with the raw log excerpt; why_new=pass-2 specialist catch;
+  //   seam=real gstack-checks run on a no-policy fixture repo; no_claim=none
+  test('no-policy red tests keep starter and unmapped names beside the failure excerpt', () => {
+    const repo = makeFixtureRepo({ pregate: null, prefix: 'gstack-checks-nopolicy-red-' });
+    repos.push(repo);
+    commit(repo, { 'lib/orphan.js': 'exports.lonely = () => 2;\n', 'lib/util.js': 'exports.add = (a, b) => a - b;\n' });
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
+    expect(r.out).toContain('lib/orphan.js');
+  }, 60_000);
+
+  // Value: protects=lanes environment classification stays on the last 25 raw lines so an earlier rateLimit/quota line cannot relabel a diff failure as ENV;
+  //   fails_when=classifyCommandEnvironment scans earlier runner output above the 25-line raw tail; why_new=pass-2 red-team catch;
+  //   seam=real gstack-checks run + quick on a fixture repo with a custom runner; no_claim=none
+  test('an environment-looking line far above a diff failure stays FAIL, never ENV', () => {
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-checks-envwin-',
+      baseFiles: {
+        'scripts/runner.js': "console.log('starting with rateLimit=10 per second');for(let i=0;i<40;i++)console.log('boot line '+i);for(const f of process.argv.slice(2))require(require('path').resolve(f));\n",
+        '.gstack/pregate.json': JSON.stringify({ ...BASE_PREGATE, runner: 'node scripts/runner.js {files}', dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [] } }) + '\n',
+      },
+    });
+    repos.push(repo);
+    commit(repo, { 'lib/util.js': "throw new TypeError('broken module');\n" });
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).not.toContain('CHECK tests ENV');
+    const q = runBin(repo, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(q.status).toBe(1);
+    expect(q.out).toContain('VERIFY FAIL');
+  }, 60_000);
 });

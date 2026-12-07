@@ -32,7 +32,7 @@ import { buildContext, defaultUserConfigPath, describeRefusal, withFingerprint }
 import { selectLanes } from './pregate/lane-selection';
 import { lanesCheck } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
-import { boundFailureLines, readFailureExcerpt, readRawWindow, supervise } from './pregate/supervise';
+import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
 import { resolveBaseBranch } from './ship-policy';
 
@@ -297,9 +297,25 @@ async function runCommand(ctx: PregateContext, check: Check, dir: string, timeou
   const base = { name: check.name, ms: r.ms, log, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
   if (r.outcome === 'timeout' || r.outcome === 'stalled') return { ...base, verdict: 'TIMEOUT', detail: r.outcome === 'stalled' ? `no output for ${ctx.stallTimeoutMs / 1000} s` : `over ${timeoutMs / 1000} s` };
   if (r.outcome === 'spawn-failed') return { ...base, verdict: 'ENV', detail: r.error ?? 'could not start' };
-  const env = classifyCommandEnvironment(check.command, readRawWindow(log, r.start, r.end), r.exit, ctx.env);
+  const env = classifyCommandEnvironment(check.command, readRange(log, r.start, r.end), r.exit, ctx.env);
   const detail = r.exit === null ? `killed by ${r.signal ?? 'a signal'}` : `exit ${r.exit}`;
   return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail };
+}
+
+function extractLanesContext(lines: string[] | undefined): string[] {
+  if (!lines?.length) return [];
+  const out: string[] = [];
+  let inStarter = false;
+  for (const line of lines) {
+    if (line.startsWith('PREGATE_STARTER: begin ')) inStarter = true;
+    if (inStarter) {
+      out.push(line);
+      if (line === 'PREGATE_STARTER: end') inStarter = false;
+      continue;
+    }
+    if (line.startsWith('no policy:') || line.startsWith('not run:') || line.startsWith('requires-remote ') || line.startsWith('environment: ')) out.push(line);
+  }
+  return out;
 }
 
 async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
@@ -308,8 +324,11 @@ async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outc
   if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: Date.now() - started, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
   const r = await withFingerprint(ctx, 'lanes', 'tests', () => lanesCheck.run(ctx));
   const v = testVerdict(r);
-  const excerpt = v.verdict !== 'PASS' && r.log && r.logRange ? readFailureExcerpt(r.log, r.logRange.start, r.logRange.end, maxFailLines) : [];
-  const lines = v.verdict === 'PASS' ? [] : excerpt.length ? excerpt : boundFailureLines(r.lines ?? [], maxFailLines);
+  const hasRawLog = v.verdict !== 'PASS' && Boolean(r.log && r.logRange);
+  const context = hasRawLog && maxFailLines > QUICK_RED_LINES ? extractLanesContext(r.lines) : [];
+  const excerptBudget = context.length ? Math.max(QUICK_RED_LINES, maxFailLines - context.length) : maxFailLines;
+  const excerpt = hasRawLog ? readFailureExcerpt(r.log!, r.logRange!.start, r.logRange!.end, excerptBudget) : [];
+  const lines = v.verdict === 'PASS' ? [] : excerpt.length ? [...excerpt, ...context] : boundFailureLines(r.lines ?? [], maxFailLines);
   return { name: TESTS, ms: Date.now() - started, ...v, ...(r.log ? { log: r.log } : {}), lines };
 }
 

@@ -172,20 +172,6 @@ export function readRange(log: string, start: number, end: number, bytes = 4 * 1
   finally { fs.closeSync(fd); }
 }
 
-/** Raw head + tail bytes of a log range for environment classification without loading unbounded logs. */
-export function readRawWindow(log: string, start: number, end: number, headBytes = 256 * 1024, tailBytes = 4 * 1024 * 1024): string {
-  if (end <= start) return '';
-  if (end - start <= headBytes + tailBytes) return readRange(log, start, end, end - start);
-  const fd = fs.openSync(log, 'r');
-  try {
-    const head = Buffer.alloc(headBytes);
-    const tail = Buffer.alloc(tailBytes);
-    fs.readSync(fd, head, 0, headBytes, start);
-    fs.readSync(fd, tail, 0, tailBytes, end - tailBytes);
-    return `${head.toString('utf8')}\n${tail.toString('utf8')}`;
-  } finally { fs.closeSync(fd); }
-}
-
 const ANSI_ESCAPE = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const CTRL_CHARS = /[\x00-\x08\x0b-\x1f\x7f]/g;
 const PASS_LINE = /^\s*(?:\(pass\)\s|(?:✓|✔)\s|PASS\b|ok\s+\d+\b|0\s+(?:fail(?:ed|ures?)?|errors?)\b|(?:#|ℹ)\s*(?:pass|tests|suites|skipped|cancelled|todo)\b|(?:#|ℹ)\s*fail\s+0\b)/;

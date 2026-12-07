@@ -9,8 +9,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { classifyCommandEnvironment } from '../lib/pregate/environment';
-import { boundFailureLines, isFirstFailureLine, readFailureExcerpt, readRawWindow } from '../lib/pregate/supervise';
+import { boundFailureLines, isFirstFailureLine, readFailureExcerpt } from '../lib/pregate/supervise';
 import { runScriptSync } from '../lib/script-invocation';
 import { BASE_PREGATE, ROOT, cleanup, commit, makeFixtureRepo, write, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -70,9 +69,9 @@ describe('isFirstFailureLine', () => {
 
 describe('readFailureExcerpt and boundFailureLines', () => {
   // Value: protects=early failure, >4 MiB logs, multi-failure suites, huge single lines, CRLF/ANSI, unrecognized format,
-  //   empty timeout logs, byte subranges, and raw environment classification all stay bounded without losing the first error or ending;
+  //   empty timeout logs, and byte subranges all stay bounded without losing the first error or ending;
   //   fails_when=tail slicing hides early errors, >4 MiB logs drop the head, huge lines blow output size, or skip counts disappear;
-  //   why_new=bounded raw-log reader is new; seam=real files on disk read through readFailureExcerpt/readRawWindow; no_claim=none
+  //   why_new=bounded raw-log reader is new; seam=real files on disk read through readFailureExcerpt; no_claim=none
   test('recovers early failure at line 50 of 2,000 across 40, 25, and 10 line budgets', () => {
     const lines: string[] = [];
     for (let i = 1; i <= 49; i++) lines.push(`(pass) suite > test ${i} [0.50ms]`);
@@ -97,7 +96,7 @@ describe('readFailureExcerpt and boundFailureLines', () => {
     }
   });
 
-  test('reads >4 MiB logs from byte 0 without truncating the first error or raw env classification', () => {
+  test('reads >4 MiB logs from byte 0 without truncating the first error', () => {
     const lines: string[] = [];
     lines.push('starting compiler...');
     lines.push('write failed: ENOSPC: no space left on device // OVER_4MIB_FIRST_ERROR');
@@ -113,10 +112,6 @@ describe('readFailureExcerpt and boundFailureLines', () => {
     expect(ex40.at(-1)).toContain('OVER_4MIB_TAIL');
     expect(ex10.some(l => l.includes('OVER_4MIB_FIRST_ERROR'))).toBe(true);
     expect(ex10.at(-1)).toContain('OVER_4MIB_TAIL');
-
-    const raw = readRawWindow(file, 0, size);
-    const env = classifyCommandEnvironment('bun run build', raw, 1, process.env);
-    expect(env?.kind).toBe('disk');
   });
 
   test('handles multi-failure, huge 2 MiB single line, CRLF/ANSI/Windows paths, unrecognized format, empty log, and byte subranges', () => {
