@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runSkillTest, type SkillTestResult } from './session-runner';
-import { captureNativeFirstAuq, serializeNativeAuq } from './auq-native-capture';
+import { captureNativeFirstAuq, serializeNativeAuq, serializedQuestionSpan } from './auq-native-capture';
 import { runAgentSdkTest, resolveClaudeBinary } from './agent-sdk-runner';
 import { buildSeedConfig, isHermeticEnabled } from './hermetic-env';
 import { getProjectEvalDir } from './eval-store';
@@ -54,9 +54,12 @@ export function scoreAuqFormat(text: string): { present: number; total: number; 
 // Stop before named inline AUQ section labels (never bare ✅/❌ icons, which
 // can legitimately appear inside a choice description).
 const INLINE_AUQ_SECTION_RE = /(?:^|\s+)(?=[*_]*(?:Pros\s*\/\s*cons|Net|Note|Completeness|Stakes\s+if\s+we\s+pick\s+wrong|ELI10)[*_]*\s*:)/i;
-// Match Recommendation: only at line start or after sentence-ending punctuation
-// (never mid-phrase like "Previous recommendation:" or "here is my recommendation:").
-const REC_RE = /(?:^[ \t]*|(?<=[.!?—–][ \t]+))([*_]*recommendation[ \t]*[*_]*[ \t]*:[*_ \t]*)([^\n]*)/gim;
+// Match Recommendation: at line start (including Markdown bullets like
+// "* Recommendation:" or indented lines, matching the base format gate) or
+// inline after sentence-ending punctuation (never mid-phrase like
+// "Previous recommendation:" or "here is my recommendation:").
+const REC_RE = /(?:^[ \t]*[*_]*[ \t]*|(?<=[.!?—–][ \t]+)[*_]*)recommendation[ \t]*[*_]*[ \t]*:[*_ \t]*([^\n]*)/gim;
+const JUDGE_LINE_RE = /^[*_]*[ \t]*recommendation[ \t]*[*_]*[ \t]*:[ \t]*\S/i;
 
 export interface ExtractedAuqRecommendation {
   start: number;
@@ -69,17 +72,15 @@ export interface ExtractedAuqRecommendation {
 /**
  * Extract the earliest non-empty `Recommendation:` section whether emitted on
  * its own line or inline after a sentence boundary (matching
- * hosts/claude/hooks/question-preference-hook.ts), so an inline question
- * recommendation always wins over any later option description starting with
- * `Recommendation:`. Stops before trailing inline AUQ section labels so
- * Pros/cons or Net never bleed into the recommendation body.
+ * hosts/claude/hooks/question-preference-hook.ts). Stops before trailing inline
+ * AUQ section labels so Pros/cons or Net never bleed into the recommendation body.
  */
 export function extractAuqRecommendation(text: string): ExtractedAuqRecommendation | null {
   for (const match of text.matchAll(REC_RE)) {
     const start = match.index!;
     const end = start + match[0].length;
     const atLineStart = start === 0 || text[start - 1] === '\n';
-    const rawBody = match[2] ?? '';
+    const rawBody = match[1] ?? '';
     const sectionBreak = INLINE_AUQ_SECTION_RE.exec(rawBody);
     const beforeSection = sectionBreak ? rawBody.slice(0, sectionBreak.index) : rawBody;
     const trailing = sectionBreak ? rawBody.slice(sectionBreak.index).trim() : '';
@@ -113,9 +114,19 @@ export function auqMachineFormatProblems(question: NativePlanQuestion): string[]
  * failure propagates with its cause; it is never reported as substance 0.
  */
 export function normalizeAuqForJudge(text: string): { graded: string; hadLiteralBecause: boolean } {
-  const rec = extractAuqRecommendation(text);
+  // When `text` was produced by serializeNativeAuq(question), search only the
+  // native question field so option descriptions stay grading context and can
+  // never be promoted or credited as the question's recommendation.
+  const span = serializedQuestionSpan(text);
+  const scope = span ? text.slice(span.start, span.end) : text;
+  const offset = span ? span.start : 0;
+  const rec = extractAuqRecommendation(scope);
   const hadLiteralBecause = !!rec && /\bbecause\s+\S/i.test(rec.body);
-  if (!rec) return { graded: text, hadLiteralBecause };
+  if (!rec) {
+    // Omit options when the native question itself has no recommendation so a
+    // line-start `Recommendation:` inside an option cannot be credited either.
+    return { graded: span ? text.slice(span.start, span.end) : text, hadLiteralBecause };
+  }
 
   let normalizedBody = rec.body;
   if (!hadLiteralBecause) {
@@ -126,9 +137,12 @@ export function normalizeAuqForJudge(text: string): { graded: string; hadLiteral
       '$1 because $2',
     );
   }
-  if (!rec.atLineStart || rec.trailing.length > 0 || normalizedBody !== rec.body) {
-    const prefix = text.slice(0, rec.start);
-    const suffix = text.slice(rec.end);
+  const absStart = offset + rec.start;
+  const absEnd = offset + rec.end;
+  const judgeLineOk = rec.atLineStart && JUDGE_LINE_RE.test(text.slice(absStart, absEnd));
+  if (!judgeLineOk || rec.trailing.length > 0 || normalizedBody !== rec.body) {
+    const prefix = text.slice(0, absStart);
+    const suffix = text.slice(absEnd);
     const leadingNl = prefix.length > 0 && !prefix.endsWith('\n') ? '\n' : '';
     const trailingLine = rec.trailing ? `\n${rec.trailing}` : '';
     return {

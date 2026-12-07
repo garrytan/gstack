@@ -701,18 +701,46 @@ fs.writeFileSync(path.join(root,'results.json'),JSON.stringify({results,privateR
       expect(extractAuqRecommendation('Recommendation: Show ✅ for verified signatures because a badge fits where the signature digest does not.')?.body)
         .toBe('Show ✅ for verified signatures because a badge fits where the signature digest does not.');
 
-      // Mid-phrase "recommendation:" in prose or options is ignored and never hides a real Recommendation: line.
-      const midPhrase = serializeNativeAuq({
-        header: 'Storage',
-        question: 'ELI10: pick a store.',
-        options: [
-          { label: 'A) Keep Postgres (recommended)', description: 'Previous recommendation: keep Postgres because it avoids a data migration.' },
-          { label: 'B) Migrate', description: 'New schema.' },
-        ],
-      });
-      expect(extractAuqRecommendation(midPhrase)).toBeNull();
+      // Mid-phrase "recommendation:" in prose never hides a real Recommendation: line.
       expect(extractAuqRecommendation('ELI10: pick a store; here is my recommendation:\nRecommendation: Postgres because no migration.')?.body)
         .toBe('Postgres because no migration.');
+
+      // Option descriptions are context only: even a sentence-start or line-start Recommendation:
+      // inside an option is never promoted or credited when the question itself has none.
+      for (const optDesc of [
+        'Previous recommendation: keep Postgres because it avoids a data migration.',
+        'Already deployed. Recommendation: use Postgres because it avoids migrating paid accounts.',
+        'Recommendation: use Postgres because it avoids migrating paid accounts.',
+      ]) {
+        const optionOnly = serializeNativeAuq({
+          header: 'Storage',
+          question: 'Which store?',
+          options: [
+            { label: 'A) Keep Postgres (recommended)', description: optDesc },
+            { label: 'B) Migrate', description: 'New schema.' },
+          ],
+        });
+        const norm = normalizeAuqForJudge(optionOnly);
+        expect(norm.hadLiteralBecause).toBe(false);
+        expect(norm.graded).toBe('Which store?');
+        expect(norm.graded).not.toMatch(/^[*_]*\s*recommendation\s*[*_]*\s*:/im);
+      }
+
+      // Markdown bullet line-start forms (e.g. "* Recommendation:") stay accepted by both format gate and judge normalizer.
+      const bulletQuestion: NativePlanQuestion = {
+        header: 'Schema',
+        question: '* Recommendation: A because it reuses the existing schema.',
+        options: [
+          { label: 'A) Reuse (recommended)', description: 'Zero migration.' },
+          { label: 'B) Rewrite', description: 'New table.' },
+        ],
+      };
+      expect(auqMachineFormatProblems(bulletQuestion)).toEqual([]);
+      const bulletSerialized = serializeNativeAuq(bulletQuestion);
+      expect(normalizeAuqForJudge(bulletSerialized)).toEqual({ graded: bulletSerialized, hadLiteralBecause: true });
+      const indentedBullet = normalizeAuqForJudge('  * Recommendation: A because it reuses the existing schema.');
+      expect(indentedBullet.hadLiteralBecause).toBe(true);
+      expect(indentedBullet.graded).toBe('Recommendation: A because it reuses the existing schema.');
     });
   });
 }
