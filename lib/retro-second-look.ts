@@ -15,8 +15,9 @@
  *      counts. Incomplete history, lookup failures, or <48h windows emit unavailable.
  *
  * Local git reads only (zero network ops, zero third-party deps).
- * CLI (bin/gstack-retro-metrics): --ref <ref> --since-epoch <s> [--until-epoch <s>] [--obs-epoch <s>]
+ * CLI (bin/gstack-retro-metrics): --ref <ref> --since-epoch <s> [--until-epoch <s>] [--obs-epoch <s> | --min-obs-epoch <s>]
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { classifyPath, REVERT_BODY_RE, REVERT_SUBJECT_RE } from './bug-mine-classify';
@@ -34,6 +35,7 @@ const DIRECT_REVERT_PR_RE = /^revert\s+(?:(?:pr|mr)\s+)?(?:([a-zA-Z0-9_.-]+\/[a-
 const PR_REF_RE = /(?:^|[\s(\[-])(?:([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+))?([#!])(\d+)(?![0-9])/g;
 const QUOTED_REVERT_RE = /^revert\s+"(.+?)"(?:\s+\([#!]\d+\))?\s*$/i;
 const CONVENTIONAL_REVERT_RE = /^revert(?:\([^)]+\))?!?:\s/i;
+const MERGE_PR_SUBJECT_RE = /^Merge pull request #(\d+)\b/i;
 const DIRECT_REVERT_SHA_RE = /^revert\s+(?:commit\s+)?([0-9a-f]{7,40})\b/i;
 const CONTEXT_SHA_RE = /\b(?:commit|reverts?)\s+([0-9a-f]{7,40})\b/gi;
 const HEX_SHA_RE = /\b([0-9a-f]{7,40})\b/gi;
@@ -68,7 +70,7 @@ export type FollowUpReport =
   | { status: 'unavailable'; reason: string };
 export interface SecondLookResult { reverts: RevertReport; followups: FollowUpReport; }
 export interface SecondLookInput {
-  commits: readonly SecondLookCommit[]; sinceEpoch: number; untilEpoch?: number; obsEpoch?: number;
+  commits: readonly SecondLookCommit[]; sinceEpoch: number; untilEpoch?: number; obsEpoch?: number; minObsEpoch?: number;
   refTipEpoch: number; isShallow: boolean; shallowBoundaryEpoch: number | null;
   shallowError?: string | null; resolver: TargetResolver;
 }
@@ -129,7 +131,7 @@ function extractBodyRevertShas(text: string): string[] {
   return shas;
 }
 
-function extractSubjectAndBodyShas(strippedSubject: string, body: string): string[] {
+function extractExplicitShas(strippedSubject: string, body: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   const add = (sha: string) => {
@@ -140,18 +142,26 @@ function extractSubjectAndBodyShas(strippedSubject: string, body: string): strin
   };
   const direct = strippedSubject.match(DIRECT_REVERT_SHA_RE);
   if (direct) add(direct[1]!);
-  const combined = `${strippedSubject}\n${body}`;
-  for (const m of combined.matchAll(CONTEXT_SHA_RE)) add(m[1]!);
-  if (CONVENTIONAL_REVERT_RE.test(strippedSubject)) {
-    for (const m of combined.matchAll(HEX_SHA_RE)) {
-      if (/[0-9]/.test(m[1]!) && /[a-f]/i.test(m[1]!)) add(m[1]!);
+  for (const m of `${strippedSubject}\n${body}`.matchAll(CONTEXT_SHA_RE)) add(m[1]!);
+  return out;
+}
+
+function extractLooseConventionalShas(strippedSubject: string): string[] {
+  if (!CONVENTIONAL_REVERT_RE.test(strippedSubject)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of strippedSubject.matchAll(HEX_SHA_RE)) {
+    const sha = m[1]!;
+    const lower = sha.toLowerCase();
+    if (/[0-9]/.test(sha) && /[a-f]/i.test(sha) && !seen.has(lower) && out.length < MAX_SHA_CANDIDATES) {
+      seen.add(lower);
+      out.push(sha);
     }
   }
   return out;
 }
 
-function extractPrCandidates(subject: string, strippedSubject: string, body: string): PrCandidate[] {
-  const selfPr = trailingPrRef(subject);
+function extractPrCandidates(strippedSubject: string, body: string, selfPr: string | null): PrCandidate[] {
   const out: PrCandidate[] = [];
   const seen = new Set<string>();
   const add = (ref: string, repo?: string) => {
@@ -164,7 +174,7 @@ function extractPrCandidates(subject: string, strippedSubject: string, body: str
   if (direct) add(`${direct[2]}${direct[3]}`, direct[1] || undefined);
   for (const m of body.matchAll(GH_REVERTS_PR_RE)) add(`${m[2]}${m[3]}`, m[1] || undefined);
   if (CONVENTIONAL_REVERT_RE.test(strippedSubject) || QUOTED_REVERT_RE.test(strippedSubject)) {
-    for (const m of `${strippedSubject}\n${body}`.matchAll(PR_REF_RE)) {
+    for (const m of strippedSubject.matchAll(PR_REF_RE)) {
       const ref = `${m[2]}${m[3]}`;
       if (ref !== selfPr) add(ref, m[1] || undefined);
     }
@@ -180,9 +190,24 @@ function sanitizeLineField(text: string, maxLen: number): string {
 export function classifyLinkedRevert(commit: SecondLookCommit, resolver: TargetResolver, isShallow: boolean): RevertVerdict {
   if (commit.parentCount === 0) return { status: 'none' };
   const parentRef = `${commit.sha}^1`;
-  const stripped = stripVersionPrefix(commit.subject.trim());
+  let effectiveSubject = commit.subject.trim();
+  let effectiveBody = commit.body;
+  let selfPr = trailingPrRef(effectiveSubject);
+  if (commit.parentCount > 1) {
+    const mergeMatch = effectiveSubject.match(MERGE_PR_SUBJECT_RE);
+    if (mergeMatch) {
+      selfPr = `#${mergeMatch[1]}`;
+      const lines = commit.body.split('\n');
+      const firstIdx = lines.findIndex((l) => l.trim().length > 0);
+      if (firstIdx !== -1 && REVERT_SUBJECT_RE.test(stripVersionPrefix(lines[firstIdx]!.trim()))) {
+        effectiveSubject = lines[firstIdx]!.trim();
+        effectiveBody = lines.slice(firstIdx + 1).join('\n');
+      }
+    }
+  }
+  const stripped = stripVersionPrefix(effectiveSubject);
   const subjIsRevert = REVERT_SUBJECT_RE.test(stripped);
-  const bodyShas = extractBodyRevertShas(subjIsRevert ? commit.body : stripSquashBullets(commit.body));
+  const bodyShas = extractBodyRevertShas(subjIsRevert ? effectiveBody : stripSquashBullets(effectiveBody));
 
   for (const sha of bodyShas) {
     const anc = resolver.isAncestor(sha, parentRef);
@@ -195,7 +220,16 @@ export function classifyLinkedRevert(commit: SecondLookCommit, resolver: TargetR
     return isShallow && bodyShas.length > 0 ? { status: 'unverifiable-shallow', target: bodyShas[0]!.slice(0, 10) } : { status: 'none' };
   }
 
-  const prCandidates = extractPrCandidates(commit.subject, stripped, commit.body);
+  const explicitShas = extractExplicitShas(stripped, effectiveBody);
+  for (const candidateSha of explicitShas) {
+    const anc = resolver.isAncestor(candidateSha, parentRef);
+    if (anc.status === 'error') return { status: 'error', reason: anc.reason };
+    if (anc.status === 'yes') {
+      return { status: 'linked', revert: { shortSha: commit.shortSha, kind: 'subject-sha', target: candidateSha.slice(0, 10), subject: commit.subject } };
+    }
+  }
+
+  const prCandidates = extractPrCandidates(stripped, effectiveBody, selfPr);
   for (const cand of prCandidates) {
     const hit = resolver.findPriorByPr(parentRef, cand.ref, cand.repo);
     if (hit.status === 'error') return { status: 'error', reason: hit.reason };
@@ -213,8 +247,8 @@ export function classifyLinkedRevert(commit: SecondLookCommit, resolver: TargetR
     }
   }
 
-  const explicitShas = extractSubjectAndBodyShas(stripped, commit.body);
-  for (const candidateSha of explicitShas) {
+  const looseShas = extractLooseConventionalShas(stripped);
+  for (const candidateSha of looseShas) {
     const anc = resolver.isAncestor(candidateSha, parentRef);
     if (anc.status === 'error') return { status: 'error', reason: anc.reason };
     if (anc.status === 'yes') {
@@ -222,8 +256,9 @@ export function classifyLinkedRevert(commit: SecondLookCommit, resolver: TargetR
     }
   }
 
-  if (isShallow && (bodyShas.length > 0 || prCandidates.length > 0 || quoted !== null || explicitShas.length > 0)) {
-    const rawTarget = bodyShas[0]?.slice(0, 10) ?? prCandidates[0]?.ref ?? quoted?.[1] ?? explicitShas[0]?.slice(0, 10) ?? 'unknown';
+  if (isShallow && (bodyShas.length > 0 || explicitShas.length > 0 || prCandidates.length > 0 || quoted !== null || looseShas.length > 0)) {
+    const rawTarget =
+      bodyShas[0]?.slice(0, 10) ?? explicitShas[0]?.slice(0, 10) ?? prCandidates[0]?.ref ?? quoted?.[1] ?? looseShas[0]?.slice(0, 10) ?? 'unknown';
     return { status: 'unverifiable-shallow', target: sanitizeLineField(rawTarget, 40) };
   }
   return { status: 'none' };
@@ -238,7 +273,7 @@ function computeFollowUps(
   excludedShas: ReadonlySet<string>,
 ): FollowUpReport {
   const cutoffSec = obsEndSec - FOLLOWUP_WINDOW_SECONDS;
-  const eligible = commits.filter((c) => !isPureReleaseCommit(c.subject) && !excludedShas.has(c.sha));
+  const eligible = commits.filter((c) => c.ct <= obsEndSec && !isPureReleaseCommit(c.subject) && !excludedShas.has(c.sha));
   const inWindow = eligible.filter((c) => c.ct >= sinceEpoch && c.ct <= winEndSec && c.files.some(isEligibleProductionFile));
   const settled = inWindow.filter((c) => c.ct <= cutoffSec);
   const unsettledCount = inWindow.length - settled.length;
@@ -268,7 +303,6 @@ function computeFollowUps(
   const followedShas = new Set<string>();
   const fileSummaries = new Map<string, FollowUpFileSummary>();
   for (const [file, list] of touchesByFile) {
-    list.sort((a, b) => (a.commit.ct !== b.commit.ct ? a.commit.ct - b.commit.ct : a.order - b.order));
     for (let i = 0; i < list.length - 1; i++) {
       const prev = list[i]!.commit;
       const next = list[i + 1]!.commit;
@@ -291,7 +325,7 @@ function computeFollowUps(
 }
 
 export function computeSecondLook(input: SecondLookInput): SecondLookResult {
-  const { commits, sinceEpoch, untilEpoch, obsEpoch, refTipEpoch, isShallow, shallowBoundaryEpoch, shallowError, resolver } = input;
+  const { commits, sinceEpoch, untilEpoch, obsEpoch, minObsEpoch, refTipEpoch, isShallow, shallowBoundaryEpoch, shallowError, resolver } = input;
   if (shallowError) {
     return { reverts: { status: 'unavailable', reason: shallowError }, followups: { status: 'unavailable', reason: shallowError } };
   }
@@ -300,16 +334,21 @@ export function computeSecondLook(input: SecondLookInput): SecondLookResult {
     return { reverts: { status: 'unavailable', reason }, followups: { status: 'unavailable', reason } };
   }
 
-  const obsEndSec = obsEpoch !== undefined ? Math.max(obsEpoch, refTipEpoch) : refTipEpoch;
-  const anchoredToRefTip = obsEpoch === undefined;
+  const obsEndSec = obsEpoch !== undefined
+    ? obsEpoch
+    : minObsEpoch !== undefined
+      ? Math.max(refTipEpoch, minObsEpoch)
+      : refTipEpoch;
+  const anchoredToRefTip = obsEpoch === undefined && minObsEpoch === undefined;
   const winEndSec = untilEpoch !== undefined ? Math.min(untilEpoch, obsEndSec) : obsEndSec;
+  const lookaheadEndSec = Math.min(winEndSec + FOLLOWUP_WINDOW_SECONDS, obsEndSec);
 
   const linkedReverts: LinkedRevert[] = [];
   const excludedFromUnlabeled = new Set<string>();
   let revertUnavailableReason: string | null = null;
 
   for (const commit of commits) {
-    if (commit.ct < sinceEpoch || commit.ct > winEndSec + FOLLOWUP_WINDOW_SECONDS) continue;
+    if (commit.ct < sinceEpoch || commit.ct > lookaheadEndSec) continue;
     const inWindow = commit.ct <= winEndSec;
     const verdict = classifyLinkedRevert(commit, resolver, isShallow);
     if (verdict.status === 'linked') {
@@ -317,7 +356,7 @@ export function computeSecondLook(input: SecondLookInput): SecondLookResult {
       if (inWindow) linkedReverts.push(verdict.revert);
     } else if (verdict.status === 'error') {
       excludedFromUnlabeled.add(commit.sha);
-      if (revertUnavailableReason === null) revertUnavailableReason = verdict.reason;
+      if (inWindow && revertUnavailableReason === null) revertUnavailableReason = verdict.reason;
     } else if (verdict.status === 'unverifiable-shallow') {
       excludedFromUnlabeled.add(commit.sha);
       if (inWindow && revertUnavailableReason === null) {
@@ -374,37 +413,45 @@ function gitSync(cwd: string, args: string[], timeoutMs: number = GIT_TIMEOUT_MS
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', runtimeError };
 }
 
-export function parseNameOnlyZCommits(raw: string): SecondLookCommit[] {
+export function parseNameOnlyZCommits(raw: string, marker: string): SecondLookCommit[] {
   const commits: SecondLookCommit[] = [];
-  for (const rec of raw.split('\x1e')) {
-    if (!rec) continue;
-    const sepIdx = rec.indexOf('\x1d');
-    const meta = sepIdx === -1 ? rec : rec.slice(0, sepIdx);
-    const filesPart = sepIdx === -1 ? '' : rec.slice(sepIdx + 1);
-    const [sha, shortSha, ctStr, parentsStr = '', subject = '', body = ''] = meta.split('\x1f');
-    if (!sha || !shortSha) continue;
-    const ct = Number(ctStr);
-    if (!Number.isFinite(ct)) continue;
-    const parentCount = parentsStr.trim() ? parentsStr.trim().split(/\s+/).length : 0;
+  const parts = raw.split('\x00');
+  let i = 0;
+  while (i < parts.length) {
+    if (parts[i] !== marker) { i++; continue; }
+    if (i + 6 >= parts.length) break;
+    const sha = parts[i + 1] ?? '';
+    const shortSha = parts[i + 2] ?? '';
+    const ct = Number(parts[i + 3] ?? '');
+    const parentsStr = parts[i + 4] ?? '';
+    const subject = parts[i + 5] ?? '';
+    const body = parts[i + 6] ?? '';
+    i += 7;
     const files: string[] = [];
-    if (filesPart) {
-      let tail = filesPart.startsWith('\x00') ? filesPart.slice(1) : filesPart;
-      if (tail.startsWith('\n')) tail = tail.slice(1);
-      for (const entry of tail.split('\x00')) { if (entry.length > 0) files.push(entry); }
+    let firstFile = true;
+    while (i < parts.length && parts[i] !== marker) {
+      let entry = parts[i]!;
+      if (firstFile && entry.startsWith('\n')) entry = entry.slice(1);
+      firstFile = false;
+      if (entry.length > 0) files.push(entry);
+      i++;
     }
+    if (!sha || !shortSha || !Number.isFinite(ct)) continue;
+    const parentCount = parentsStr.trim() ? parentsStr.trim().split(/\s+/).length : 0;
     commits.push({ sha, shortSha, ct, parentCount, subject: subject.trim(), body: body.trim(), files });
   }
   return commits.reverse();
 }
 
-function loadGitCommits(cwd: string, ref: string, sinceEpoch: number, untilEpoch?: number): SecondLookCommit[] | null {
+function loadGitCommits(cwd: string, ref: string, sinceEpoch: number, upperBoundEpoch?: number): SecondLookCommit[] | null {
+  const marker = `__GSL_${crypto.randomBytes(8).toString('hex')}__`;
   const args = [
     '-c', 'core.quotePath=false', 'log', ref, '--first-parent', '-m', '--name-only', '-z',
-    `--since=@${sinceEpoch}`, '--format=%x1e%H%x1f%h%x1f%ct%x1f%P%x1f%s%x1f%b%x1d',
+    `--since=@${sinceEpoch}`, `--format=${marker}%x00%H%x00%h%x00%ct%x00%P%x00%s%x00%b`,
   ];
-  if (untilEpoch !== undefined) args.splice(9, 0, `--until=@${untilEpoch + FOLLOWUP_WINDOW_SECONDS}`);
+  if (upperBoundEpoch !== undefined) args.splice(9, 0, `--until=@${upperBoundEpoch}`);
   const r = gitSync(cwd, args);
-  return r.runtimeError || r.status !== 0 ? null : parseNameOnlyZCommits(r.stdout);
+  return r.runtimeError || r.status !== 0 ? null : parseNameOnlyZCommits(r.stdout, marker);
 }
 
 function makeGitResolver(cwd: string, budgetMs: number = LOOKUP_BUDGET_MS): TargetResolver {
@@ -434,7 +481,7 @@ function makeGitResolver(cwd: string, budgetMs: number = LOOKUP_BUDGET_MS): Targ
     },
 
     findPriorByPr(parentRef: string, prRef: string, repoQualifier?: string): PriorLookupOutcome {
-      if (repoQualifier && originSlug && repoQualifier.toLowerCase() !== originSlug) return { status: 'miss' };
+      if (repoQualifier && (!originSlug || repoQualifier.toLowerCase() !== originSlug)) return { status: 'miss' };
       const key = `${parentRef}|${prRef}|${(repoQualifier ?? '').toLowerCase()}`;
       const cached = prCache.get(key);
       if (cached) return cached;
@@ -442,14 +489,17 @@ function makeGitResolver(cwd: string, budgetMs: number = LOOKUP_BUDGET_MS): Targ
       if (rem <= 0) return { status: 'error', reason: 'revert lookup budget exceeded' };
       const escaped = prRef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const grepPattern = `\\(${escaped}\\)$|^Merge pull request ${escaped}([^0-9]|$)|Merge branch .*${escaped}([^0-9]|$)|See merge request .*${escaped}([^0-9]|$)`;
-      const r = gitSync(cwd, ['log', parentRef, '--first-parent', '-E', `--grep=${grepPattern}`, '--format=%x1e%h%x1f%P%x1f%s%x1f%b', '-n', '200'], rem);
+      const r = gitSync(cwd, ['log', parentRef, '--first-parent', '-E', `--grep=${grepPattern}`, '-z', '--format=%h%x00%P%x00%s%x00%b', '-n', '200'], rem);
       let outcome: PriorLookupOutcome = { status: 'miss' };
       if (r.runtimeError || r.status !== 0) {
         outcome = { status: 'error', reason: r.runtimeError ?? `git log failed (exit ${r.status})` };
       } else {
-        for (const rec of r.stdout.split('\x1e')) {
-          if (!rec) continue;
-          const [shortSha = '', parentsStr = '', subject = '', body = ''] = rec.split('\x1f');
+        const fields = r.stdout.split('\x00');
+        for (let i = 0; i + 3 < fields.length; i += 4) {
+          const shortSha = fields[i]!;
+          const parentsStr = fields[i + 1]!;
+          const subject = fields[i + 2]!;
+          const body = fields[i + 3]!;
           const parentCount = parentsStr.trim() ? parentsStr.trim().split(/\s+/).length : 0;
           if (shortSha && matchesPrLandingIdentity(subject, body, parentCount, prRef)) {
             outcome = { status: 'found', shortSha };
@@ -469,15 +519,17 @@ function makeGitResolver(cwd: string, budgetMs: number = LOOKUP_BUDGET_MS): Targ
       if (cached) return cached;
       const rem = remainingMs();
       if (rem <= 0) return { status: 'error', reason: 'revert lookup budget exceeded' };
-      const r = gitSync(cwd, ['log', parentRef, '--first-parent', '--fixed-strings', `--grep=${quotedTitle}`, '--format=%h%x1f%s', '-n', '100'], rem);
+      const r = gitSync(cwd, ['log', parentRef, '--first-parent', '--fixed-strings', `--grep=${quotedTitle}`, '-z', '--format=%h%x00%s', '-n', '100'], rem);
       let outcome: PriorLookupOutcome = { status: 'miss' };
       if (r.runtimeError || r.status !== 0) {
         outcome = { status: 'error', reason: r.runtimeError ?? `git log failed (exit ${r.status})` };
       } else {
-        for (const line of r.stdout.split('\n')) {
-          const idx = line.indexOf('\x1f');
-          if (idx !== -1 && normalizeSubjectForTitleMatch(line.slice(idx + 1)) === targetNorm) {
-            outcome = { status: 'found', shortSha: line.slice(0, idx) };
+        const fields = r.stdout.split('\x00');
+        for (let i = 0; i + 1 < fields.length; i += 2) {
+          const shortSha = fields[i]!;
+          const subject = fields[i + 1]!;
+          if (shortSha && normalizeSubjectForTitleMatch(subject) === targetNorm) {
+            outcome = { status: 'found', shortSha };
             break;
           }
         }
@@ -502,30 +554,31 @@ function readShallowState(cwd: string, ref: string): { isShallow: boolean; shall
   if (!fs.existsSync(shallowFile)) {
     return { isShallow: true, shallowBoundaryEpoch: null, shallowError: 'shallow history boundary unreadable' };
   }
-  let grafts: string[];
+  let graftSet: Set<string>;
   try {
-    grafts = fs.readFileSync(shallowFile, 'utf-8').split('\n').map((s) => s.trim()).filter(Boolean);
+    graftSet = new Set(fs.readFileSync(shallowFile, 'utf-8').split('\n').map((s) => s.trim()).filter(Boolean));
   } catch {
     return { isShallow: true, shallowBoundaryEpoch: null, shallowError: 'shallow history boundary unreadable' };
   }
-  if (grafts.length === 0) return { isShallow: true, shallowBoundaryEpoch: null, shallowError: 'shallow history boundary unreadable' };
+  if (graftSet.size === 0) return { isShallow: true, shallowBoundaryEpoch: null, shallowError: 'shallow history boundary unreadable' };
 
+  const rootsRes = gitSync(cwd, ['log', ref, '--max-parents=0', '--format=%H%x00%ct']);
+  if (rootsRes.runtimeError || rootsRes.status !== 0) {
+    return { isShallow: true, shallowBoundaryEpoch: null, shallowError: 'shallow history boundary unreadable' };
+  }
   let newestGraft: number | null = null;
-  let sawError = false;
-  for (const graft of grafts) {
-    const anc = gitSync(cwd, ['merge-base', '--is-ancestor', graft, ref]);
-    if (anc.runtimeError) { sawError = true; continue; }
-    if (anc.status !== 0) continue;
-    const r = gitSync(cwd, ['log', '-1', '--format=%ct', graft]);
-    if (r.runtimeError || r.status !== 0) { sawError = true; continue; }
-    const ct = Number(r.stdout.trim());
+  for (const line of rootsRes.stdout.split('\n')) {
+    const idx = line.indexOf('\x00');
+    if (idx === -1) continue;
+    const sha = line.slice(0, idx);
+    if (!graftSet.has(sha)) continue;
+    const ct = Number(line.slice(idx + 1).trim());
     if (Number.isFinite(ct) && (newestGraft === null || ct > newestGraft)) newestGraft = ct;
   }
-  if (sawError && newestGraft === null) return { isShallow: true, shallowBoundaryEpoch: null, shallowError: 'shallow history boundary unreadable' };
   return { isShallow: newestGraft !== null, shallowBoundaryEpoch: newestGraft, shallowError: null };
 }
 
-export function runSecondLookOnRepo(options: { cwd: string; ref: string; sinceEpoch: number; untilEpoch?: number; obsEpoch?: number }): SecondLookResult {
+export function runSecondLookOnRepo(options: { cwd: string; ref: string; sinceEpoch: number; untilEpoch?: number; obsEpoch?: number; minObsEpoch?: number }): SecondLookResult {
   if (!options.ref || options.ref.startsWith('-')) {
     const reason = 'invalid git ref';
     return { reverts: { status: 'unavailable', reason }, followups: { status: 'unavailable', reason } };
@@ -540,14 +593,18 @@ export function runSecondLookOnRepo(options: { cwd: string; ref: string; sinceEp
     const reason = 'could not read ref timestamp';
     return { reverts: { status: 'unavailable', reason }, followups: { status: 'unavailable', reason } };
   }
-  const commits = loadGitCommits(options.cwd, options.ref, options.sinceEpoch, options.untilEpoch);
+  const untilUpper = options.untilEpoch !== undefined ? options.untilEpoch + FOLLOWUP_WINDOW_SECONDS : undefined;
+  const fetchUpper = untilUpper !== undefined && options.obsEpoch !== undefined
+    ? Math.min(untilUpper, options.obsEpoch)
+    : untilUpper ?? options.obsEpoch;
+  const commits = loadGitCommits(options.cwd, options.ref, options.sinceEpoch, fetchUpper);
   if (commits === null) {
     const reason = 'git log failed or output exceeded buffer';
     return { reverts: { status: 'unavailable', reason }, followups: { status: 'unavailable', reason } };
   }
   const { isShallow, shallowBoundaryEpoch, shallowError } = readShallowState(options.cwd, options.ref);
   return computeSecondLook({
-    commits, sinceEpoch: options.sinceEpoch, untilEpoch: options.untilEpoch, obsEpoch: options.obsEpoch,
+    commits, sinceEpoch: options.sinceEpoch, untilEpoch: options.untilEpoch, obsEpoch: options.obsEpoch, minObsEpoch: options.minObsEpoch,
     refTipEpoch, isShallow, shallowBoundaryEpoch, shallowError, resolver: makeGitResolver(options.cwd),
   });
 }
@@ -557,23 +614,31 @@ function main(argv: string[]): number {
   let sinceEpochStr = '';
   let untilEpochStr = '';
   let obsEpochStr = '';
+  let minObsEpochStr = '';
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--ref') ref = argv[++i] ?? 'HEAD';
     else if (argv[i] === '--since-epoch') sinceEpochStr = argv[++i] ?? '';
     else if (argv[i] === '--until-epoch') untilEpochStr = argv[++i] ?? '';
     else if (argv[i] === '--obs-epoch') obsEpochStr = argv[++i] ?? '';
+    else if (argv[i] === '--min-obs-epoch') minObsEpochStr = argv[++i] ?? '';
   }
   const sinceEpoch = Number(sinceEpochStr);
   const untilEpoch = untilEpochStr ? Number(untilEpochStr) : undefined;
   const obsEpoch = obsEpochStr ? Number(obsEpochStr) : undefined;
-  if (!sinceEpochStr || !Number.isFinite(sinceEpoch) || (untilEpoch !== undefined && !Number.isFinite(untilEpoch)) || (obsEpoch !== undefined && !Number.isFinite(obsEpoch))) {
+  const minObsEpoch = minObsEpochStr ? Number(minObsEpochStr) : undefined;
+  if (
+    !sinceEpochStr || !Number.isFinite(sinceEpoch) ||
+    (untilEpoch !== undefined && !Number.isFinite(untilEpoch)) ||
+    (obsEpoch !== undefined && !Number.isFinite(obsEpoch)) ||
+    (minObsEpoch !== undefined && !Number.isFinite(minObsEpoch))
+  ) {
     const reason = 'window bounds did not resolve';
     for (const line of formatSecondLook({ reverts: { status: 'unavailable', reason }, followups: { status: 'unavailable', reason } })) {
       process.stdout.write(`${line}\n`);
     }
     return 0;
   }
-  const result = runSecondLookOnRepo({ cwd: process.cwd(), ref, sinceEpoch, untilEpoch, obsEpoch });
+  const result = runSecondLookOnRepo({ cwd: process.cwd(), ref, sinceEpoch, untilEpoch, obsEpoch, minObsEpoch });
   for (const line of formatSecondLook(result)) process.stdout.write(`${line}\n`);
   return 0;
 }

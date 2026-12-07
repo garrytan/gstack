@@ -210,12 +210,12 @@ Remember whether the fetch succeeded — the stale-base guard in Step 1 only BLO
 
 ### Step 1: Gather Metrics (one command)
 
-Run `gstack-retro-metrics` with the detected base branch and computed start:
+Run `gstack-retro-metrics` with the detected base branch and computed start (when Step 0.5's fetch succeeded, pass `--today "<today>"` so 48h follow-up settlement measures against at least the start of `<today>` while keeping same-day commits in the window; omit `--today` when offline or fetch failed):
 
 ```bash
 _RM="$HOME/.claude/skills/gstack/bin/gstack-retro-metrics"
 [ -x "$_RM" ] || _RM=".claude/skills/gstack/bin/gstack-retro-metrics"
-"$_RM" --base "<default>" --since "<since>" \
+"$_RM" --base "<default>" --since "<since>" --today "<today>" \
   || echo "RETRO_METRICS: unavailable — stale install (read the helper source for manual computation)"
 ```
 
@@ -374,7 +374,7 @@ Show the `HOTSPOT` lines (top 10 most-changed files). Flag:
 
 ### Step 6.5: Changes worth a second look
 
-When Step 0.5's fetch succeeded, pass `--as-of "<today>T23:59:59"` to `gstack-retro-metrics` so 48h settlement measures against `<today>` rather than the newest commit (omit `--as-of` when offline or fetch failed so a stale ref stays anchored to its latest commit). Keep the two `SECOND_LOOK_*` signals separate, preserve `unavailable (...)` wording verbatim (never write 0 for it), never call 48h follow-ups a defect rate, and never guess token counts from git:
+Step 1 passed `--today "<today>"` when Step 0.5's fetch succeeded (and omitted it offline so a stale ref stays anchored to its latest commit). Keep the two `SECOND_LOOK_*` signals separate, preserve `unavailable (...)` wording verbatim (never write 0 for it), never call 48h follow-ups a defect rate, and never guess token counts from git:
 - **Explicit linked reverts** (`SECOND_LOOK_REVERTS`, plus any `SECOND_LOOK_REVERT:` rows): commits that explicitly reversed an earlier change verified on `RETRO_REF`.
 - **48h same-file follow-ups** (`SECOND_LOOK_FOLLOWUPS_48H`, plus top `SECOND_LOOK_FOLLOWUP_FILE:` rows): settled production commits touched again within 48h (excluding unsettled commits in the trailing 48h). Frame strictly as unlabeled clues worth a glance — planned multi-PR iterations and shared registries land here too.
 
