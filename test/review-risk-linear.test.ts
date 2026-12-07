@@ -12,7 +12,7 @@ import { DATA_LINE, MONEY_LINE, SECRET_LINE, SECURITY_LINE, matchRisk } from '..
 
 const ROOT = path.join(import.meta.dir, '..');
 const N = 10_000;
-const fast = (f: () => unknown) => { const t = performance.now(); f(); return performance.now() - t; };
+const fast = (f: () => unknown) => { const u = process.cpuUsage(); f(); const d = process.cpuUsage(u); return (d.user + d.system) / 1000; };
 const scan = (lines: string[]) => matchRisk({ codePaths: ['src/a.ts'], added: { 'src/a.ts': lines }, removed: { 'src/a.ts': lines }, scopeAuth: false });
 
 describe('linear time on hostile input', () => {
@@ -33,7 +33,14 @@ describe('linear time on hostile input', () => {
     expect(slow).toEqual([]);
   });
   test('a 512 KB comment of unclosed imports and a minified import line run through matchRisk in under 1 s', () => {
-    expect(fast(() => scan(Array.from({ length: 65_536 }, () => 'import {')))).toBeLessThan(1000);
+    // Warm up JIT/regex compilation before timing so cold tier-up and OS CPU steal do not skew O(n) checks.
+    scan(Array.from({ length: 1_024 }, () => 'import {'));
+    scan(['import a, {'.repeat(1_024)]);
+    const smallLines = fast(() => scan(Array.from({ length: 8_192 }, () => 'import {')));
+    const largeLines = fast(() => scan(Array.from({ length: 65_536 }, () => 'import {')));
+    expect(largeLines).toBeLessThan(1000);
+    // 8x input scales ~8x for O(n) vs ~64x for O(n^2).
+    expect(largeLines / Math.max(smallLines, 10)).toBeLessThan(24);
     expect(fast(() => scan(['import a, {'.repeat(32_000)]))).toBeLessThan(1000);
   });
 });

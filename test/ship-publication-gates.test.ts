@@ -51,9 +51,8 @@ const CASE_DEADLINE_MS = 27_000;
  * A repo whose origin is GitHub, a stub gh that records argv and stdin, and
  * the real gstack-post and gstack-prose-lint at the installed path the blocks call.
  */
-function publicationRepo(root: string, deadlineMs = CASE_DEADLINE_MS) {
+function publicationRepo(root: string, deadlineMs = CASE_DEADLINE_MS, opts: { deadlineAfterSetup?: boolean } = {}) {
   const started = performance.now();
-  const deadline = started + deadlineMs;
   const log = join(root, 'log');
   const stubs = join(root, 'stubs');
   const bin = join(root, '.claude/skills/gstack/bin');
@@ -76,7 +75,9 @@ for a in "$@"; do case "$a" in --title=*) printf '%s\\n' "\${a#--title=}" > "${l
 [ "$1 $2" = "pr create" ] && echo "https://github.com/o/r/pull/9"
 exit 0
 `, { mode: 0o755 });
-  const stages = [`setup ${Math.round(performance.now() - started)}ms`];
+  const setupDone = performance.now();
+  const deadline = (opts.deadlineAfterSetup ? setupDone : started) + deadlineMs;
+  const stages = [`setup ${Math.round(setupDone - started)}ms`];
   const run = async (stage: string, script: string) => {
     const stageStart = performance.now();
     const child = Bun.spawn(['bash', '-c', script], {
@@ -156,8 +157,8 @@ test('a block still running at the case deadline is killed with its whole tree b
   const root = mkdtempSync(join(tmpdir(), 'ship-post-deadline-'));
   try {
     const pidFile = join(root, 'holder.pid');
-    const repo = publicationRepo(root, 1_500);
-    await expect(repo.run('publish', `sh -c 'echo $$ > "${pidFile}"; exec sleep 30'\necho unreachable`))
+    const repo = publicationRepo(root, 1_500, { deadlineAfterSetup: true });
+    await expect(repo.run('publish', `sh -c 'echo $$ > "${pidFile}.tmp" && mv "${pidFile}.tmp" "${pidFile}"; exec sleep 30'\necho unreachable`))
       .rejects.toThrow(/^publish still running at the 1500ms case deadline after \d+ms; process tree killed; earlier stages: setup \d+ms$/);
     if (process.platform !== 'win32') expect(await exitsSoon(Number(readFileSync(pidFile, 'utf8')))).toBe(true);
     rmSync(root, { recursive: true, force: true });
@@ -173,8 +174,8 @@ test.skipIf(process.platform === 'win32')('a block whose background child holds 
   const root = mkdtempSync(join(tmpdir(), 'ship-post-pipe-'));
   try {
     const pidFile = join(root, 'holder.pid');
-    const repo = publicationRepo(root, 1_500);
-    await expect(repo.run('publish', `sleep 30 &\necho $! > "${pidFile}"`))
+    const repo = publicationRepo(root, 1_500, { deadlineAfterSetup: true });
+    await expect(repo.run('publish', `sleep 30 &\necho $! > "${pidFile}.tmp" && mv "${pidFile}.tmp" "${pidFile}"`))
       .rejects.toThrow(/^publish still running at the 1500ms case deadline after \d+ms; process tree killed; earlier stages: setup \d+ms$/);
     expect(await exitsSoon(Number(readFileSync(pidFile, 'utf8')))).toBe(true);
   } finally {
