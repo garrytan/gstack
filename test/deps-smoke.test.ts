@@ -37,14 +37,16 @@ describe("dependency-wave smoke", () => {
     expect(lock).toMatch(/ip-address@10\.7\.(?:[4-9]|\d{2,})/);
   });
 
-  // The 2026-10-26 OSV scan (#3462) named the fixed release of each package
-  // below; a lockfile that resolves any of them lower regresses the scan.
+  // OSV scans (#3462, #5170) named the fixed release of each package below;
+  // a lockfile that resolves any of them lower regresses the scan.
   const floors: Array<[lockfile: string, pkg: string, min: string]> = [
     ["bun.lock", "@modelcontextprotocol/sdk", "1.32.0"],
+    ["bun.lock", "cross-spawn", "7.1.1"],
     ["bun.lock", "fast-uri", "3.1.9"],
     ["bun.lock", "ip-address", "10.7.4"],
     ["bun.lock", "zod", "4.6.6"],
     ["bun.lock", "body-parser", "2.4.0"],
+    ["lib/diagram-render/bun.lock", "cross-spawn", "7.1.1"],
     ["lib/diagram-render/bun.lock", "dompurify", "3.4.17"],
   ];
   const cmp = (a: string, b: string) => {
