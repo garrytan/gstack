@@ -30,7 +30,7 @@ import {
   type Atom,
   type AtomFile,
 } from './verify-atoms';
-import { failsInVerifyScope } from './verify-items';
+import { failsInVerifyScope, isExistingWorktreeFile } from './verify-items';
 import { blameCulprit, looseDiagnostic, parseDiagnostics, type Diagnostic } from './verify-read';
 import { gitIn, listWorktreeExtras, locate, nearest, type SliceWork } from './verify-slices';
 
@@ -134,7 +134,14 @@ async function runStage(run: EdgeRun, name: string, spec: CommandSpec, tag: stri
   return res;
 }
 
-function pathResolver(run: EdgeRun): (candidate: string) => string | null {
+function stageCwd(run: EdgeRun, stage: CheckOutcome['stage']): string | undefined {
+  const cmds = run.post.loaded.config.commands;
+  const raw = stage === 'smoke' ? cmds?.smoke_cmd?.cwd : cmds?.verify_cmd?.cwd;
+  const cleaned = raw?.replace(/^\.\//, '').replace(/\/+$/, '');
+  return cleaned || undefined;
+}
+
+function pathResolver(run: EdgeRun, cmdCwd?: string): (candidate: string) => string | null {
   const suffixes = new Map<string, string | null>();
   for (const p of run.byPath.keys()) {
     const parts = p.split('/');
@@ -144,20 +151,17 @@ function pathResolver(run: EdgeRun): (candidate: string) => string | null {
     }
   }
   return (candidate) => {
-    if (run.byPath.has(candidate)) return candidate;
-    if (candidate && !path.isAbsolute(candidate) && !candidate.split('/').includes('..')) {
-      try {
-        if (fs.statSync(path.join(run.wt, candidate)).isFile()) return candidate;
-      } catch {
-        // Ignore missing path.
-      }
+    if (cmdCwd && candidate && !path.isAbsolute(candidate) && !candidate.split('/').includes('..')) {
+      const joined = path.posix.join(cmdCwd, candidate);
+      if (run.byPath.has(joined) || isExistingWorktreeFile(run.wt, joined)) return joined;
     }
+    if (run.byPath.has(candidate) || isExistingWorktreeFile(run.wt, candidate)) return candidate;
     return suffixes.get(candidate) ?? null;
   };
 }
 
 export function diagnosticsInScope(run: EdgeRun, stage: CheckOutcome['stage'], output: string): Diagnostic[] {
-  const all = parseDiagnostics(output, run.wt, pathResolver(run));
+  const all = parseDiagnostics(output, run.wt, pathResolver(run, stageCwd(run, stage)));
   if (stage === 'smoke') return all.filter((d) => run.byPath.has(d.path));
   if ((run.post.loaded.config.commands?.verify_scope ?? 'all') !== 'port_paths') return all;
   return all.filter((d) => isCountedSourcePath(d.path, run.post.loaded.config.paths));
@@ -165,7 +169,7 @@ export function diagnosticsInScope(run: EdgeRun, stage: CheckOutcome['stage'], o
 
 function failsInScope(run: EdgeRun, stage: CheckOutcome['stage'], res: AdapterRunResult, output: string): boolean {
   if (stage === 'smoke') return true;
-  const resolve = pathResolver(run);
+  const resolve = pathResolver(run, stageCwd(run, stage));
   return failsInVerifyScope({
     verifyScope: run.post.loaded.config.commands?.verify_scope,
     res,

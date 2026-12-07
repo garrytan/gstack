@@ -83,7 +83,7 @@ Static name matching and top-down deferral cannot solve large hub interfaces, ke
 }
 ```
 
-- **Inputs:** `gstack-port` checks out clean isolated base and trunk worktrees, runs `setup_cmd` when configured, and passes `{base_worktree}`, `{trunk_worktree}`, `{worktree}`, `{base}`, `{trunk}`, `{changed_files}`, `{changed_files_json}`, and `{tmp}` as both argv placeholders and `GSTACK_PORT_*` environment variables.
+- **Inputs:** `gstack-port` checks out clean isolated base and trunk worktrees, runs `setup_cmd` when configured, and passes `{base_worktree}`, `{trunk_worktree}`, `{worktree}`, `{base}`, `{merge_base}`, `{from_tree}`, `{trunk}`, `{changed_files}`, `{changed_files_json}`, and `{tmp}` as both argv placeholders and `GSTACK_PORT_*` environment variables. On `--verify-resume`, `{base}` / `GSTACK_PORT_BASE` reflects the resumed base tree matching `base_worktree`, while `GSTACK_PORT_MERGE_BASE` preserves the original merge-base commit.
 - **Output (JSONL on stdout, one object per line):**
   ```json
   {"from":{"path":"src/api.ts","line":42},"to":{"path":"src/impl.ts","line":108},"kind":"implements"}

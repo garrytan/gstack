@@ -268,12 +268,18 @@ async function runStage(ctx: Ctx, name: string, spec: CommandSpec, label: string
 }
 
 function failsInScope(ctx: Ctx, res: AdapterRunResult, output: string): boolean {
+  const cwd = ctx.post.loaded.config.commands?.verify_cmd?.cwd?.replace(/^\.\//, '').replace(/\/+$/, '');
+  const resolve = (clean: string): string | null => {
+    const joined = cwd ? path.posix.join(cwd, clean) : null;
+    if (joined && (ctx.known.has(joined) || isExistingWorktreeFile(ctx.wt, joined))) return joined;
+    return ctx.known.has(clean) || isExistingWorktreeFile(ctx.wt, clean) ? clean : null;
+  };
   return failsInVerifyScope({
     verifyScope: ctx.post.loaded.config.commands?.verify_scope,
     res,
     output,
     worktreeDir: ctx.wt,
-    resolve: (clean) => (ctx.known.has(clean) || isExistingWorktreeFile(ctx.wt, clean) ? clean : null),
+    resolve,
     diagnosticPaths: parseDiagnosticPaths(output, ctx.wt, ctx.known).keys(),
     isCounted: (p) => isCountedSourcePath(p, ctx.post.loaded.config.paths),
   });

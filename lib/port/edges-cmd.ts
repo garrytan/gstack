@@ -296,11 +296,15 @@ export async function runEdgesCmd(opts: RunEdgesCmdOpts): Promise<RunEdgesCmdRes
       { mode: 0o600 },
     );
 
+    const mergeBaseTree = runGit(opts.repoRoot, ['rev-parse', opts.mergeBase + '^{tree}'], { timeout: 60_000 }).stdout.trim();
+    const effectiveBase = opts.fromTree && opts.fromTree !== mergeBaseTree ? opts.fromTree : opts.mergeBase;
     const vars: Record<string, string> = {
       worktree: trunkHandle.worktreeDir,
       trunk_worktree: trunkHandle.worktreeDir,
       base_worktree: baseDir,
-      base: opts.mergeBase,
+      base: effectiveBase,
+      merge_base: opts.mergeBase,
+      from_tree: opts.fromTree,
       trunk: opts.trunkSha,
       changed_files: changedFilesTxt,
       changed_files_json: changedFilesJson,
@@ -308,9 +312,12 @@ export async function runEdgesCmd(opts: RunEdgesCmdOpts): Promise<RunEdgesCmdRes
     };
     const extraEnv: Record<string, string> = {
       ...expandSpecEnv(opts.spec, vars),
+      GSTACK_PORT_WORKTREE: trunkHandle.worktreeDir,
       GSTACK_PORT_BASE_WORKTREE: baseDir,
       GSTACK_PORT_TRUNK_WORKTREE: trunkHandle.worktreeDir,
-      GSTACK_PORT_BASE: opts.mergeBase,
+      GSTACK_PORT_BASE: effectiveBase,
+      GSTACK_PORT_MERGE_BASE: opts.mergeBase,
+      GSTACK_PORT_FROM_TREE: opts.fromTree,
       GSTACK_PORT_TRUNK: opts.trunkSha,
       GSTACK_PORT_CHANGED_FILES: changedFilesTxt,
       GSTACK_PORT_CHANGED_FILES_JSON: changedFilesJson,

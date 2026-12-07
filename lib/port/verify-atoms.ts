@@ -4,9 +4,9 @@
  * keeps newly added files whole unless one alone exceeds the cap, and projects exact
  * line-level edges from `edges_cmd` onto whichever granularity each file currently sits at.
  */
-import { runGitBuffer } from './git';
+import { runGit, runGitBuffer } from './git';
 import { cutChunks, indentUnit, nameTokens, scrubNoise, textSymbols, type ChunkSpan } from './text-cut';
-import type { GitDiffEntry, LineCountMode, PortEdgeEndpoint, PortEdgeRecord } from './types';
+import { PortError, type GitDiffEntry, type LineCountMode, type PortEdgeEndpoint, type PortEdgeRecord } from './types';
 import type { HunkFile } from './verify-hunks';
 import type { PathLineInfo } from './verify-items';
 
@@ -61,15 +61,34 @@ export interface Atom {
 
 function readBlobs(repoDir: string, oids: readonly string[]): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
-  const want = [...new Set(oids)].filter((o) => !/^0+$/.test(o));
-  for (let i = 0; i < want.length; i += 200) {
+  const unique = [...new Set(oids)].filter((o) => !/^0+$/.test(o));
+  const small: string[] = [];
+  for (let i = 0; i < unique.length; i += 500) {
+    const chk = runGit(repoDir, ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], {
+      timeout: 120_000,
+      input: unique.slice(i, i + 500).join('\n') + '\n',
+    });
+    if (!chk.ok) {
+      throw new PortError('PORT_ADAPTER_FAILED', 'failed to inspect git blob sizes: ' + chk.stderr.trim().slice(0, 300));
+    }
+    for (const line of chk.stdout.split(/\r?\n/)) {
+      if (!line) continue;
+      const [oid, type, sizeStr] = line.split(' ');
+      if (type !== 'blob' || sizeStr === undefined) continue;
+      const size = Number.parseInt(sizeStr, 10);
+      if (Number.isFinite(size) && size <= MAX_SPLIT_BYTES) small.push(oid!);
+    }
+  }
+  for (let i = 0; i < small.length; i += 100) {
     const res = runGitBuffer(repoDir, ['cat-file', '--batch'], {
       timeout: 300_000,
-      input: want.slice(i, i + 200).join('\n') + '\n',
-      maxBuffer: 1024 * 1024 * 1024,
+      input: small.slice(i, i + 100).join('\n') + '\n',
+      maxBuffer: 512 * 1024 * 1024,
     });
     const buf = res.stdoutBuf;
-    if (!res.ok || !buf) continue;
+    if (!res.ok || !buf) {
+      throw new PortError('PORT_ADAPTER_FAILED', 'failed to read git blobs: ' + res.stderr.trim().slice(0, 300));
+    }
     let at = 0;
     while (at < buf.length) {
       const eol = buf.indexOf(10, at);
@@ -116,10 +135,18 @@ export function loadAtomFiles(
   lineMode: LineCountMode,
 ): AtomFile[] {
   const cuttable = (e: GitDiffEntry): boolean =>
-    (e.status === 'M' || e.status === 'A') && !e.binary && !e.symlink && isRegular(e.newMode) && (e.status === 'A' || isRegular(e.oldMode));
+    (e.status === 'M' || e.status === 'A') &&
+    !e.binary &&
+    !e.symlink &&
+    !e.path.includes('\n') &&
+    !e.path.includes('\r') &&
+    isRegular(e.newMode) &&
+    (e.status === 'A' || isRegular(e.oldMode));
   const blobs = readBlobs(
     repoDir,
-    entries.filter((e) => e.status !== 'D').flatMap((e) => (cuttable(e) ? [e.oldOid, e.newOid] : [e.newOid])),
+    entries
+      .filter((e) => e.status !== 'D' && !e.binary && !e.symlink && isRegular(e.newMode))
+      .flatMap((e) => (cuttable(e) ? [e.oldOid, e.newOid] : [e.newOid])),
   );
   return entries.map((entry) => {
     const info = infoOf(entry);

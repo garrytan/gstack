@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { runEdgesCmd } from './edges-cmd';
 import { registerCleanupHook } from './exec';
 import { createPrivateWorktree, diffNumstatAndRaw, listTreeEntries, matchesAnyGlob } from './git';
-import { computeVerifyConfigSha, isCountedSourcePath } from './plan';
+import { computeVerifyConfigSha, filterMigrationEntries, isCountedSourcePath, matchMemberForFile } from './plan';
 import { PortError, type CommandSpec, type PlanResult, type PlanVerifySummary } from './types';
 import type { PlanPostContext, VerifyPlanOpts } from './verify';
 import {
@@ -48,6 +48,7 @@ import {
   replayVerified,
   type SliceWork,
 } from './verify-slices';
+import { encodeGitPathspecsZ } from './git';
 
 const MAX_LEARN_ROUNDS = 4;
 const MAX_BISECTS = 3;
@@ -403,6 +404,61 @@ function matchHint(atom: Atom, pattern: string): boolean {
   return atom.file.path === pattern || matchesAnyGlob(atom.file.path, [pattern]);
 }
 
+function applyMemberMapDepsToPool(run: EdgeRun): void {
+  const map = run.post.loaded.memberMap;
+  if (map.length === 0) return;
+  const atomsByMember = new Map<string, Atom[]>();
+  for (const atom of run.pool) {
+    const m =
+      matchMemberForFile(atom.file.path, map) ??
+      (atom.file.entry.oldPath && atom.file.entry.status.startsWith('R')
+        ? matchMemberForFile(atom.file.entry.oldPath, map)
+        : null);
+    if (!m) continue;
+    const list = atomsByMember.get(m.id);
+    if (list) list.push(atom);
+    else atomsByMember.set(m.id, [atom]);
+  }
+  for (const m of map) {
+    const deps = m.depends_on ?? [];
+    if (deps.length === 0) continue;
+    const consumers = atomsByMember.get(m.id);
+    if (!consumers || consumers.length === 0) continue;
+    for (const depId of deps) {
+      if (depId === m.id) continue;
+      const providers = atomsByMember.get(depId);
+      if (!providers || providers.length === 0) continue;
+      for (const c of consumers) {
+        for (const p of providers) if (c !== p) c.needs.set(p, 'hint:member_depends_on');
+      }
+    }
+  }
+}
+
+function buildScopedTargetTree(
+  wt: string,
+  baseTree: string,
+  trunkSha: string,
+  allEntries: readonly import('./types').GitDiffEntry[],
+  scopedEntries: readonly import('./types').GitDiffEntry[],
+): string {
+  if (scopedEntries.length === allEntries.length) return gitIn(wt, ['rev-parse', trunkSha + '^{tree}']);
+  gitIn(wt, ['read-tree', '--reset', '-u', baseTree]);
+  const deleted = scopedEntries.flatMap((e) =>
+    e.status === 'D' ? [e.path] : e.status.startsWith('R') && e.oldPath && e.oldPath !== e.path ? [e.oldPath] : [],
+  );
+  const present = scopedEntries.filter((e) => e.status !== 'D').map((e) => e.path);
+  for (let i = 0; i < deleted.length; i += 200) {
+    gitIn(wt, ['--literal-pathspecs', 'rm', '-q', '-f', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], encodeGitPathspecsZ(deleted.slice(i, i + 200)));
+  }
+  for (let i = 0; i < present.length; i += 200) {
+    gitIn(wt, ['--literal-pathspecs', 'checkout', trunkSha, '--pathspec-from-file=-', '--pathspec-file-nul'], encodeGitPathspecsZ(present.slice(i, i + 200)));
+  }
+  const tree = gitIn(wt, ['write-tree']);
+  gitIn(wt, ['read-tree', '--reset', '-u', baseTree]);
+  return tree;
+}
+
 function applyPlanHintsToPool(run: EdgeRun): string[] {
   const hints = run.post.loaded.config.plan_hints;
   const notes: string[] = [];
@@ -450,8 +506,14 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
     return;
   }
   while (run.pool.length > 0) {
+    const prevTree = run.lastTree;
     if (await settleVerifiedSlice(run)) {
-      run.opts.onProgress?.(snapshot(run));
+      if (run.pool.length > 0) {
+        const snap = snapshot(run);
+        const latest = snap.slices[run.prior.length + run.done.length - 1];
+        if (latest) replayVerified(run.wt, run.post.trunkSha, prevTree, [latest]);
+        run.opts.onProgress?.(snap);
+      }
       continue;
     }
     const waiting = run.pool.filter((a) => a.blockedUntil > sliceNo(run));
@@ -498,6 +560,8 @@ export async function planWithEdgesCmd(
   let result: PlanResult;
   try {
     const baseTree = gitIn(wt, ['rev-parse', post.mergeBase + '^{tree}']);
+    const scopedAll = filterMigrationEntries(wt, post.diffEntries, post.loaded, plan.line_count_mode);
+    const scopedTargetTree = buildScopedTargetTree(wt, baseTree, post.trunkSha, post.diffEntries, scopedAll);
     const replayed = opts.verify
       ? replayVerified(wt, post.trunkSha, baseTree, plan.slices, {
           paths: post.loaded.config.paths,
@@ -507,7 +571,7 @@ export async function planWithEdgesCmd(
       : { tree: baseTree, count: 0 };
     const prior = plan.slices.slice(0, replayed.count);
     const lastTree = replayed.tree;
-    const entries = prior.length > 0 ? diffNumstatAndRaw(wt, lastTree, post.trunkSha, { minimal: true }) : post.diffEntries;
+    const entries = prior.length > 0 ? diffNumstatAndRaw(wt, lastTree, scopedTargetTree, { minimal: true }) : scopedAll;
     const trunkTree = post.trunkTree ?? listTreeEntries(post.repoRoot, post.trunkSha);
     const rank = new Map<string, number>();
     plan.slices.forEach((s, i) => {
@@ -536,6 +600,7 @@ export async function planWithEdgesCmd(
       setupSig: null, setupKeep: new Set(), lastDiagnostics: '', lastChanceTree: '', seen: new Set(),
     };
     run = activeRun;
+    applyMemberMapDepsToPool(activeRun);
     activeRun.summary.hint_notes = applyPlanHintsToPool(activeRun);
     if (opts.verify) {
       if (prior.length === 0) {
@@ -547,7 +612,7 @@ export async function planWithEdgesCmd(
       } else {
         opts.log?.('verify: resumed ' + prior.length + ' already verified slice(s)');
         gitIn(wt, ['read-tree', '--reset', '-u', lastTree]);
-        await ensureSetup(activeRun, 'resume-base', []);
+        if (activeRun.pool.length > 0) await ensureSetup(activeRun, 'resume-base', []);
       }
     }
     if (activeRun.pool.length > 0) {
@@ -565,8 +630,8 @@ export async function planWithEdgesCmd(
     result = snapshot(activeRun);
     if (opts.verify) {
       const verifiedReplay = replayVerified(wt, post.trunkSha, baseTree, result.slices);
-      if (activeRun.pool.length === 0 && verifiedReplay.tree !== gitIn(wt, ['rev-parse', post.trunkSha + '^{tree}'])) {
-        throw new PortError('PORT_ADAPTER_FAILED', 'the verified slices together do not reproduce the trunk tree; this is a planner fault, not a property of the diff');
+      if (activeRun.pool.length === 0 && verifiedReplay.tree !== scopedTargetTree) {
+        throw new PortError('PORT_ADAPTER_FAILED', 'the verified slices together do not reproduce the target migration tree; this is a planner fault, not a property of the diff');
       }
     }
   } finally {

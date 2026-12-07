@@ -149,7 +149,7 @@ function directoryGroupId(filePath: string): string {
   return `dir:${segs[0]}/${segs[1]}`;
 }
 
-function matchMemberForFile(filePath: string, memberMap: readonly MemberMapEntry[]): MemberMapEntry | null {
+export function matchMemberForFile(filePath: string, memberMap: readonly MemberMapEntry[]): MemberMapEntry | null {
   for (const m of memberMap) {
     if (matchesAnyGlob(filePath, m.paths)) return m;
   }
@@ -332,6 +332,36 @@ function subdivideAutoBucket(
       if (key.startsWith('dir:')) autoUnitItems.set(key, bucket);
     }
   }
+}
+
+/** Filters a raw git diff down to the exact migration inventory shared by static and exact-edge planners. */
+export function filterMigrationEntries(
+  repoRoot: string,
+  diffEntries: readonly GitDiffEntry[],
+  loaded: LoadedPortConfig,
+  lineMode: LineCountMode,
+): GitDiffEntry[] {
+  const countLines = (oid: string) => countBlobLines(repoRoot, oid);
+  const ciParityGlobs = loaded.config.ci_parity?.globs ?? [];
+  const explicitMemberParity = new Set(loaded.memberMap.flatMap((m) => m.parity_files ?? []));
+  const out: GitDiffEntry[] = [];
+  for (const entry of diffEntries) {
+    const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode, countLines);
+    const member =
+      matchMemberForFile(entry.path, loaded.memberMap) ??
+      (entry.oldPath && entry.status.startsWith('R') ? matchMemberForFile(entry.oldPath, loaded.memberMap) : null);
+    const isTest = matchesAnyGlob(entry.path, loaded.config.paths.test_globs);
+    const isParityOrDeclared = matchesAnyGlob(entry.path, ciParityGlobs) || explicitMemberParity.has(entry.path);
+    const carryExcluded =
+      cls.excluded &&
+      (Boolean(member) ||
+        matchesAnyGlob(entry.path, loaded.config.paths.port_paths) ||
+        matchesAnyGlob(entry.path, loaded.config.paths.port_named_globs));
+    if (cls.countedSource || cls.strict || isParityOrDeclared || isTest || carryExcluded) {
+      out.push(entry);
+    }
+  }
+  return out;
 }
 
 function collectSliceUnits(
@@ -602,6 +632,10 @@ export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineC
       strict_globs: loaded.config.paths.strict_globs ?? [],
       binary_source_allow_globs: loaded.config.paths.binary_source_allow_globs ?? [],
     },
+    ...(loaded.config.plan_hints ? { plan_hints: loaded.config.plan_hints } : {}),
+    ...(loaded.memberMap.some((m) => m.strict)
+      ? { strict_members: loaded.memberMap.filter((m) => m.strict).map((m) => ({ id: m.id, paths: [...m.paths].sort() })) }
+      : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
@@ -668,7 +702,8 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   };
   let result: PlanResult;
   if (runViaEdgesCmd) {
-    result = buildEdgesSeedPlan(diffEntries, { mergeBase, trunkSha, baseIsAnc, lineMode, cap, totalSourceLines, totalExcludedLines, uncountableSources, cutMode });
+    const scopedEntries = filterMigrationEntries(repoRoot, diffEntries, loaded, lineMode);
+    result = buildEdgesSeedPlan(scopedEntries, { mergeBase, trunkSha, baseIsAnc, lineMode, cap, totalSourceLines, totalExcludedLines, uncountableSources, cutMode });
   } else {
     const depRes = await resolveAdapterDeps(loaded, repoRoot, trunkSha, diffEntries, trunkTree, units, { allowRepoCommands: Boolean(opts.allowRepoCommands), maxOutputBytes });
     const planWarnings = [...depRes.warnings];

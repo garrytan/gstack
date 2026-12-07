@@ -1019,6 +1019,283 @@ describe('edges_cmd exact topological / SCC planning + verification', () => {
     }
   });
 
+  test('resolves verify_cmd.cwd diagnostics and fails closed on unresolved compiler errors under verify_scope=port_paths', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    write(tools, 'cwd-verify.mjs', [
+      "import fs from 'node:fs';",
+      "if (!fs.existsSync('src/a.toy')) process.exit(0);",
+      "if (fs.readFileSync('src/a.toy', 'utf8').includes('a1') && !fs.readFileSync('src/dep.toy', 'utf8').includes('d1')) {",
+      "  console.error('src/a.toy:1:1: error: missing dep');",
+      "  process.exit(1);",
+      "}",
+      "process.exit(0);",
+    ].join('\n'));
+    write(tools, 'unresolved-verify.mjs', [
+      "import fs from 'node:fs';",
+      "if (fs.readFileSync('src/a.toy', 'utf8').includes('a1')) {",
+      "  console.error('../other/out.toy:1:1: error: out of scope');",
+      "  console.error('ghost/missing.toy:2:1: error: unresolved error');",
+      "  process.exit(1);",
+      "}",
+      "process.exit(0);",
+    ].join('\n'));
+    write(repo, 'pkg/src/dep.toy', 'd0\n');
+    write(repo, 'pkg/src/a.toy', 'a0\n');
+    write(repo, 'other/out.toy', 'o0\n');
+    writeConfig(repo, {
+      paths: { port_paths: ['pkg/src/**'], test_globs: ['tests/**'], fixture_globs: [], strict_globs: [], shared_paths: [] },
+      limits: { cap_source_lines: 2 },
+      commands: {
+        verify_scope: 'port_paths',
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'cwd-verify.mjs')], cwd: 'pkg' },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'pkg/src/dep.toy', 'd1\n');
+    write(repo, 'pkg/src/a.toy', 'a1\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    // With cwd='pkg', src/a.toy resolves to pkg/src/a.toy (counted), so dep must land before a.
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    const slices = r.json().result!.slices;
+    const depIdx = slices.findIndex((s) => s.files.includes('pkg/src/dep.toy'));
+    const aIdx = slices.findIndex((s) => s.files.includes('pkg/src/a.toy'));
+    expect(depIdx).toBeGreaterThanOrEqual(0);
+    expect(aIdx).toBeGreaterThan(depIdx);
+
+    // Mixed resolved out-of-scope + unresolved compiler error must fail closed (never pass silently).
+    writeConfig(repo, {
+      paths: { port_paths: ['pkg/src/**'], test_globs: ['tests/**'], fixture_globs: [], strict_globs: [], shared_paths: [] },
+      limits: { cap_source_lines: 10 },
+      commands: {
+        verify_scope: 'port_paths',
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'unresolved-verify.mjs')], cwd: 'pkg' },
+      },
+    });
+    const rFail = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(rFail.status).not.toBe(0);
+    expect(rFail.json().error?.code).toBe('PORT_SLICE_VERIFY_FAILED');
+  });
+
+  test('scopes edges_cmd inventory to migration paths while carrying in-scope excluded docs and test_globs', () => {
+    const { repo, state, tools } = newRepo();
+    const seenPath = path.join(tools, 'seen-changed.json');
+    write(tools, 'capture-edges.mjs', [
+      "import fs from 'node:fs';",
+      "fs.copyFileSync(process.env.GSTACK_PORT_CHANGED_FILES_JSON, " + JSON.stringify(seenPath) + ");",
+      "process.stdout.write('');",
+    ].join('\n'));
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/a.toy', 'a0\n');
+    write(repo, 'src/notes.md', 'doc0\n');
+    write(repo, 'tests/a.test.toy', 't0\n');
+    write(repo, 'ops/deploy.sh', 'echo 0\n');
+    writeConfig(repo, {
+      paths: { port_paths: ['src/**'], test_globs: ['tests/**'], fixture_globs: ['**/*.md'], strict_globs: [], shared_paths: [] },
+      limits: { cap_source_lines: 10 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'capture-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.toy', 'a1\n');
+    write(repo, 'src/notes.md', 'doc1\n');
+    write(repo, 'tests/a.test.toy', 't1\n');
+    write(repo, 'ops/deploy.sh', 'echo 1\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    const allPlanned = plan.slices.flatMap((s) => s.files);
+    expect(allPlanned).toContain('src/a.toy');
+    expect(allPlanned).toContain('src/notes.md');
+    expect(allPlanned).toContain('tests/a.test.toy');
+    expect(allPlanned).not.toContain('ops/deploy.sh');
+    const seen = JSON.parse(fs.readFileSync(seenPath, 'utf8')) as { files: Array<{ path: string }> };
+    expect(seen.files.map((f) => f.path)).not.toContain('ops/deploy.sh');
+    expect(seen.files.map((f) => f.path)).toContain('src/a.toy');
+    expect(seen.files.map((f) => f.path)).toContain('src/notes.md');
+    expect(seen.files.map((f) => f.path)).toContain('tests/a.test.toy');
+  });
+
+  test('projects member_map.depends_on edges and folds plan_hints into verify config_sha', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/aaa/consumer.toy', 'c0\n');
+    write(repo, 'src/zzz/provider.toy', 'p0\n');
+    write(repo, '.gstack/member-map.json', JSON.stringify([
+      { id: 'provider', paths: ['src/zzz/**'], depends_on: [] },
+      { id: 'consumer', paths: ['src/aaa/**'], depends_on: ['provider'] },
+    ], null, 2) + '\n');
+    writeConfig(repo, {
+      member_map_file: '.gstack/member-map.json',
+      limits: { cap_source_lines: 2 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/aaa/consumer.toy', 'c1\n');
+    write(repo, 'src/zzz/provider.toy', 'p1\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const planPath = path.join(state, 'member-plan.json');
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--write', planPath, '--json']);
+    expect(r.status).toBe(0);
+    const slices = r.json().result!.slices;
+    const provIdx = slices.findIndex((s) => s.files.includes('src/zzz/provider.toy'));
+    const consIdx = slices.findIndex((s) => s.files.includes('src/aaa/consumer.toy'));
+    expect(provIdx).toBeGreaterThanOrEqual(0);
+    expect(consIdx).toBeGreaterThan(provIdx);
+
+    // Changing plan_hints must change verify.config_sha and refuse stale --verify-resume.
+    writeConfig(repo, {
+      member_map_file: '.gstack/member-map.json',
+      limits: { cap_source_lines: 2 },
+      plan_hints: { land_after: [{ path: 'src/zzz/provider.toy', after: 'src/aaa/consumer.toy' }] },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    const rStale = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--verify-resume', planPath, '--allow-repo-commands', '--json']);
+    expect(rStale.status).not.toBe(0);
+    expect(rStale.json().error?.code).toBe('PORT_USAGE');
+  });
+
+  test('exports GSTACK_PORT_WORKTREE and updates GSTACK_PORT_BASE to resumed tree on --verify-resume', () => {
+    const { repo, state, tools } = newRepo();
+    const envLog = path.join(tools, 'edges-env-log.jsonl');
+    write(tools, 'log-env-edges.mjs', [
+      "import fs from 'node:fs';",
+      "const row = {",
+      "  argBase: process.argv[2],",
+      "  worktree: process.env.GSTACK_PORT_WORKTREE,",
+      "  trunkWorktree: process.env.GSTACK_PORT_TRUNK_WORKTREE,",
+      "  base: process.env.GSTACK_PORT_BASE,",
+      "  mergeBase: process.env.GSTACK_PORT_MERGE_BASE,",
+      "  fromTree: process.env.GSTACK_PORT_FROM_TREE,",
+      "};",
+      "fs.appendFileSync(" + JSON.stringify(envLog) + ", JSON.stringify(row) + '\\n');",
+      "process.stdout.write('');",
+    ].join('\n'));
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/a.toy', 'a0\n');
+    write(repo, 'src/b.toy', 'b0\n');
+    write(repo, 'src/c.toy', 'c0\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 2 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'log-env-edges.mjs'), '{base}'] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.toy', 'a1\n');
+    write(repo, 'src/b.toy', 'b1\n');
+    write(repo, 'src/c.toy', 'c1\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const planPath = path.join(state, 'resume-env-plan.json');
+    const r1 = runPort(repo, state, [
+      'plan', '--trust', 'worktree', '--verify', '--allow-repo-commands',
+      '--max-verify-runs', '2', '--write', planPath, '--json',
+    ]);
+    expect(r1.status).not.toBe(0);
+    const r2 = runPort(repo, state, [
+      'plan', '--trust', 'worktree', '--verify', '--verify-resume', planPath,
+      '--allow-repo-commands', '--write', planPath, '--json',
+    ]);
+    expect(r2.status).toBe(0);
+
+    const rows = fs.readFileSync(envLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, string>);
+    expect(rows.length).toBe(2);
+    // Run 1 (fresh): GSTACK_PORT_WORKTREE matches trunkWorktree; base is mergeBase.
+    expect(rows[0]!.worktree).toBe(rows[0]!.trunkWorktree);
+    expect(rows[0]!.base).toBe(mergeBase);
+    expect(rows[0]!.argBase).toBe(mergeBase);
+    expect(rows[0]!.mergeBase).toBe(mergeBase);
+    // Run 2 (resumed after 1 verified slice): base/argBase switches to resumed fromTree while mergeBase stays original commit.
+    expect(rows[1]!.worktree).toBe(rows[1]!.trunkWorktree);
+    expect(rows[1]!.mergeBase).toBe(mergeBase);
+    expect(rows[1]!.fromTree).not.toBe(git(repo, ['rev-parse', mergeBase + '^{tree}']));
+    expect(rows[1]!.base).toBe(rows[1]!.fromTree);
+    expect(rows[1]!.argBase).toBe(rows[1]!.fromTree);
+  });
+
+  test('skips oversized/binary blobs before cat-file --batch and keeps newline paths uncuttable', async () => {
+    const { loadAtomFiles } = await import('../lib/port/verify-atoms');
+    const { repo, state, tools } = newRepo();
+    write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/small.toy', 's0\n');
+    // Excluded large binary asset (> 2 MB) alongside normal source file.
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src/asset.bin'), Buffer.alloc(2_200_000, 0x00));
+    writeConfig(repo, {
+      paths: { port_paths: ['src/**'], test_globs: ['tests/**'], fixture_globs: ['**/*.bin'], strict_globs: [], shared_paths: [] },
+      limits: { cap_source_lines: 10 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/small.toy', 's1\n');
+    fs.writeFileSync(path.join(repo, 'src/asset.bin'), Buffer.alloc(2_200_000, 0x01));
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+
+    // Path containing newline is treated as uncuttable (hf === null) even when counted text.
+    const smallOid = git(repo, ['rev-parse', trunkSha + ':src/small.toy']);
+    const baseOid = git(repo, ['rev-parse', mergeBase + ':src/small.toy']);
+    const loaded = loadAtomFiles(
+      repo,
+      [{
+        status: 'M',
+        path: 'src/bad\nname.toy',
+        oldMode: '100644',
+        newMode: '100644',
+        oldOid: baseOid,
+        newOid: smallOid,
+        added: 1,
+        deleted: 1,
+        binary: false,
+        symlink: false,
+      }],
+      () => ({ counted: true, lines: 1, excluded: 0, strict: false, strictReasons: [] }),
+      () => 0,
+      'added',
+    );
+    expect(loaded.length).toBe(1);
+    expect(loaded[0]!.hf).toBeNull();
+  });
+
   test('PR 3 planner modules stay 100% language-, tool-, and repository-agnostic', () => {
     const mods = ['text-cut', 'edges-cmd', 'verify-read', 'verify-atoms', 'verify-slices', 'verify-edges', 'verify-edges-repair'];
     const forbidden = /\b(?:tsc|tsgo|cargo|rustc|typescript|javascript|python|golang|node_modules)\b|\.(?:tsx?|jsx?|rs|py|go)['"`/)]/i;

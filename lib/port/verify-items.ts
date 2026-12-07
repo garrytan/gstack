@@ -747,8 +747,9 @@ export function compilerErrorPaths(
   output: string,
   worktreeDir: string,
   resolve: (candidate: string) => string | null,
-): Set<string> {
-  const out = new Set<string>();
+): { resolved: Set<string>; hasUnresolved: boolean } {
+  const resolved = new Set<string>();
+  let hasUnresolved = false;
   const text = output.split(worktreeDir + '/').join('');
   const hasRustError = /^error(?:\[E\d+\])?:/m.test(text);
   for (const rawLine of text.split(/\r?\n/)) {
@@ -759,11 +760,13 @@ export function compilerErrorPaths(
       (hasRustError ? /^\s*-->\s*([^\s:()]+):\d+(?::\d+)?/.exec(line) : null);
     if (!m) continue;
     const clean = m[1]!.replace(/^\.\//, '');
-    if (clean.startsWith('node_modules/') || clean.includes('/node_modules/') || clean.split('/').includes('..')) continue;
-    const resolved = resolve(clean);
-    if (resolved) out.add(resolved);
+    if (clean.startsWith('node_modules/') || clean.includes('/node_modules/')) continue;
+    if (clean.split('/').includes('..')) { hasUnresolved = true; continue; }
+    const hit = resolve(clean);
+    if (hit) resolved.add(hit);
+    else hasUnresolved = true;
   }
-  return out;
+  return { resolved, hasUnresolved };
 }
 
 export function failsInVerifyScope(opts: {
@@ -778,10 +781,8 @@ export function failsInVerifyScope(opts: {
   if ((opts.verifyScope ?? 'all') === 'all') return true;
   if (opts.res.signalCode !== null || opts.res.exitCode === null || opts.res.exitCode >= 128) return true;
   if (RUNTIME_CRASH_RE.test(opts.output)) return true;
-  for (const p of opts.diagnosticPaths) {
-    if (opts.isCounted(p)) return true;
-  }
-  const errPaths = compilerErrorPaths(opts.output, opts.worktreeDir, opts.resolve);
-  if (errPaths.size === 0) return true;
-  return [...errPaths].some((p) => opts.isCounted(p));
+  for (const p of opts.diagnosticPaths) if (opts.isCounted(p)) return true;
+  const { resolved, hasUnresolved } = compilerErrorPaths(opts.output, opts.worktreeDir, opts.resolve);
+  if (hasUnresolved || resolved.size === 0) return true;
+  return [...resolved].some((p) => opts.isCounted(p));
 }
