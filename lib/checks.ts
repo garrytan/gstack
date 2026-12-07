@@ -34,7 +34,7 @@ import { lanesCheck } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
-import { resolveBaseBranch } from './ship-policy';
+import { defaultBaseBranch, noDefaultBaseLine } from './default-base';
 
 /** body: the package.json script behind a '<pm> run x' command, shown by detect; trust hashes the whole scripts map. */
 export interface Check { name: string; command: string; source: string; body?: string }
@@ -278,9 +278,45 @@ export interface RunOptions { root: string; only?: string[]; timeoutMs: number; 
 export interface Loaded { ctx: PregateContext; checks: Check[]; set: string }
 const basisOf = (ctx: PregateContext) => sha256(JSON.stringify([ctx.baseRef, ctx.baseSha, ctx.configLabel, ctx.configDigest ?? '']));
 
+/**
+ * Resolve the base branch for gstack-checks: explicit --base, else origin/HEAD, PR base,
+ * origin/main, or origin/master via defaultBaseBranch, falling back to local main/master
+ * when no remote base exists so master-only checkouts do not default to origin/main.
+ */
+export function resolveChecksBase(root: string, explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (explicit && explicit.trim()) return explicit.trim().replace(/^origin\//, '');
+  const found = defaultBaseBranch(root);
+  if (found.branch) return found.branch;
+  if (found.skipped) {
+    process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);
+    return 'main';
+  }
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  for (const name of ['main', 'master']) {
+    if (spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${name}^{commit}`], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0) {
+      return name;
+    }
+  }
+  const sym = spawnSync('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: root, env: gitEnv, encoding: 'utf8', timeout: 10_000 });
+  if (sym.status === 0) {
+    const headBranch = (sym.stdout ?? '').trim().replace(/^refs\/heads\//, '');
+    if (headBranch === 'main' || headBranch === 'master') return headBranch;
+  }
+  return 'main';
+}
+
 /** The pregate context /build-check runs under: the base policy, tests local whatever the core count, no remote gate, quiet progress. */
 export function load(root: string, base: string | undefined, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Loaded | { refused: string } {
-  const b = resolveBaseBranch(root, base);
+  const b = resolveChecksBase(root, base, env);
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const hasRef = (ref: string) => spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', ref], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0;
+  const hasRemoteBase = hasRef(`refs/remotes/origin/${b}^{commit}`);
+  if (!hasRemoteBase && (!base || hasRef(`origin/${b}^{commit}`))) {
+    return { refused: describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, b, 'gstack-checks').line };
+  }
+  if (hasRemoteBase && (hasRef(`refs/tags/origin/${b}^{commit}`) || hasRef(`refs/heads/origin/${b}^{commit}`))) {
+    return { refused: describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is ambiguous with a local tag or branch` }, b, 'gstack-checks').line };
+  }
   const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
   if ('refused' in loaded) return { refused: describeRefusal(loaded.refused, b, 'gstack-checks').line };
   const checks = detectChecks(root);
