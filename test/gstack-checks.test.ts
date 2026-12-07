@@ -414,6 +414,7 @@ describe('gstack-checks on a fixture repo', () => {
         "const assert = require('node:assert');",
         "const { add } = require('../lib/util.js');",
         'console.log("TODO runner-spurious: not a starter line");',
+        'console.log("  TODO indented-spurious: not a starter line");',
         'console.log("setup line 1");',
         'console.log("setup line 2");',
         "test('adds', () => assert.strictEqual(add(1, 2), 3));",
@@ -429,6 +430,7 @@ describe('gstack-checks on a fixture repo', () => {
     expect(r.status).toBe(1);
     const pipeLines = r.out.split(/\r?\n/).filter(l => l.startsWith('  | '));
     expect(pipeLines.length).toBeLessThanOrEqual(40);
+    expect(Math.max(...pipeLines.map(l => l.length))).toBeLessThanOrEqual(435);
     expect(r.out).toContain('CHECK tests FAIL');
     expect(r.out).toContain('no lane policy:');
     expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
@@ -436,6 +438,44 @@ describe('gstack-checks on a fixture repo', () => {
     expect(r.out).toContain('TODO standalone/orphan-01.js:');
     expect(r.out).toMatch(/\.\.\. \d+ more TODO line\(s\) omitted \.\.\./);
     expect(r.out).not.toContain('  | TODO runner-spurious:');
+    expect(r.out).not.toContain('  |   TODO indented-spurious:');
+  }, 60_000);
+
+  // Value: protects=an oversized starter JSON (15+ suggested mappings) plus TODOs stays within MAX_FAIL_LINES without dropping no lane policy or leaving a dangling PREGATE_STARTER: end;
+  //   fails_when=fixed starter JSON lines bypass the context line budget and trigger second truncation in bin/gstack-checks;
+  //   why_new=pass-2 outside-voice and red-team catch; seam=real gstack-checks run on a fixture repo with 15 mapped suggestions and 5 orphan TODOs; no_claim=none
+  test('oversized starter JSON on a red run summarizes starter cleanly so no lane policy and TODOs survive', () => {
+    const repo = makeFixtureRepo({
+      pregate: { $schema: BASE_PREGATE.$schema, timeout_s: 120 },
+      baseFiles: {
+        'pkg/sample.test.js': "const test = require('node:test');\ntest('sample', () => {});\n",
+      },
+      prefix: 'gstack-checks-big-starter-',
+    });
+    repos.push(repo);
+    const edits: Record<string, string> = {
+      'lib/util.js': 'exports.add = (a, b) => a - b;\n',
+    };
+    for (let i = 1; i <= 15; i++) {
+      edits[`pkg/mod-${String(i).padStart(2, '0')}.js`] = `exports.m = ${i};\n`;
+    }
+    for (let i = 1; i <= 5; i++) {
+      edits[`standalone/lone-${String(i).padStart(2, '0')}.js`] = `exports.n = ${i};\n`;
+    }
+    commit(repo, edits);
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    const pipeLines = r.out.split(/\r?\n/).filter(l => l.startsWith('  | '));
+    expect(pipeLines.length).toBeLessThanOrEqual(40);
+    expect(Math.max(...pipeLines.map(l => l.length))).toBeLessThanOrEqual(435);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('no lane policy:');
+    expect(r.out).toContain('PREGATE_STARTER: omitted (');
+    expect(r.out).toContain('gstack-pregate init');
+    expect(r.out).not.toContain('PREGATE_STARTER: end');
+    expect(r.out).toContain('TODO standalone/lone-01.js:');
+    expect(r.out).toContain('TODO standalone/lone-05.js:');
   }, 60_000);
 
   // Value: protects=lanes environment classification stays on the last 25 raw lines so an earlier rateLimit/quota line cannot relabel a diff failure as ENV;

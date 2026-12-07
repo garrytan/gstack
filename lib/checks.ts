@@ -302,19 +302,37 @@ async function runCommand(ctx: PregateContext, check: Check, dir: string, timeou
   return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail };
 }
 
+const MAX_CONTEXT_LINE_CHARS = 400;
+
+function boundContextLine(line: string): string {
+  return line.length > MAX_CONTEXT_LINE_CHARS ? `${line.slice(0, MAX_CONTEXT_LINE_CHARS)}… (+${line.length - MAX_CONTEXT_LINE_CHARS} chars)` : line;
+}
+
+function budgetTodos(todos: readonly string[], budget: number): string[] {
+  if (!todos.length || budget <= 0) return [];
+  if (todos.length <= budget) return [...todos];
+  const shown = budget > 1 ? todos.slice(0, budget - 1) : [];
+  const omitted = todos.length - shown.length;
+  return [...shown, `... ${omitted}${shown.length ? ' more' : ''} TODO line(s) omitted ...`];
+}
+
 function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): string[] {
-  if (!lines?.length) return [];
-  const fixed: string[] = [];
+  if (!lines?.length || maxLines <= 0) return [];
+  const preHeaders: string[] = [];
+  const starter: string[] = [];
   const todos: string[] = [];
+  const postHeaders: string[] = [];
   let inStarter = false;
   let afterStarter = false;
+  let sawStarter = false;
   for (const line of lines) {
     if (line.startsWith('PREGATE_STARTER: begin ')) {
       inStarter = true;
       afterStarter = false;
+      sawStarter = true;
     }
     if (inStarter) {
-      fixed.push(line);
+      starter.push(boundContextLine(line));
       if (line === 'PREGATE_STARTER: end') {
         inStarter = false;
         afterStarter = true;
@@ -322,7 +340,7 @@ function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): 
       continue;
     }
     if (afterStarter && line.startsWith('TODO ')) {
-      todos.push(line);
+      todos.push(boundContextLine(line));
       continue;
     }
     afterStarter = false;
@@ -333,14 +351,24 @@ function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): 
       line.startsWith('requires-remote ') ||
       line.startsWith('environment: ')
     ) {
-      fixed.push(line);
+      (sawStarter ? postHeaders : preHeaders).push(boundContextLine(line));
     }
   }
-  if (!todos.length || fixed.length + todos.length <= maxLines) return [...fixed, ...todos];
-  const todoBudget = Math.max(0, maxLines - fixed.length);
-  const kept = todoBudget > 1 ? todos.slice(0, todoBudget - 1) : [];
-  const omitted = todos.length - kept.length;
-  return [...fixed, ...kept, `... ${omitted}${kept.length ? ' more' : ''} TODO line(s) omitted ...`];
+  const total = preHeaders.length + starter.length + todos.length + postHeaders.length;
+  if (total <= maxLines) return [...preHeaders, ...starter, ...todos, ...postHeaders];
+  const keptPre = preHeaders.slice(0, maxLines);
+  const keptPost = postHeaders.slice(0, Math.max(0, maxLines - keptPre.length));
+  const rem = Math.max(0, maxLines - keptPre.length - keptPost.length);
+  if (rem === 0) return [...keptPre, ...keptPost];
+  const minTodoSlot = todos.length > 0 ? 1 : 0;
+  if (starter.length + minTodoSlot <= rem) {
+    return [...keptPre, ...starter, ...budgetTodos(todos, rem - starter.length), ...keptPost];
+  }
+  if (rem === 1 && starter.length > 0 && todos.length > 0) {
+    return [...keptPre, `PREGATE_STARTER: omitted (${starter.length} lines, ${todos.length} TODO line(s); run gstack-pregate init to generate .gstack/pregate.json)`, ...keptPost];
+  }
+  const starterSummary = starter.length > 0 ? [`PREGATE_STARTER: omitted (${starter.length} lines; run gstack-pregate init to generate .gstack/pregate.json)`] : [];
+  return [...keptPre, ...starterSummary, ...budgetTodos(todos, rem - starterSummary.length), ...keptPost];
 }
 
 async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
