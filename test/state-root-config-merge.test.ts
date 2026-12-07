@@ -236,4 +236,119 @@ describe('test preload hermeticity', () => {
       expect(r.stderr).toContain(`test-setup: stripped inherited ${name}; tests must not reach a live gbrain`);
     }
   });
+
+  test.skipIf(process.platform === 'win32')('gstack_config_load_batch matches gstack_config_select on CRLF, duplicates, comments, metacharacters, and merged privacy keys', () => {
+    const comments = Array.from({ length: 260 }, (_, i) => `# comment line ${i}: telemetry: community`).join('\r\n');
+    // CRLF, duplicate keys (last-line-wins), prefix-similar keys, missing trailing newline, shell metachars
+    fs.writeFileSync(
+      path.join(resolved, 'config.yaml'),
+      [
+        comments,
+        'proactive: all',
+        'proactive: core',
+        'artifacts_sync_mode: artifacts-only',
+        'artifacts_sync_mode_prompted: true',
+        'telemetry: community',
+        'update_check: true',
+        'explain_level: $(echo pwn) *',
+        'operational_learnings: off # inline comment',
+      ].join('\r\n'),
+    );
+    // Legacy privacy keys are stricter (off / false) and must win the merge.
+    fs.writeFileSync(
+      path.join(legacy, 'config.yaml'),
+      '# telemetry: community\ntelemetry: anonymous\nupdate_check: false',
+    );
+    const helper = path.join(ROOT, 'bin', 'gstack-state-root.sh');
+    const keys = [
+      'proactive',
+      'artifacts_sync_mode',
+      'artifacts_sync_mode_prompted',
+      'telemetry',
+      'update_check',
+      'explain_level',
+      'operational_learnings',
+      'skill_prefix',
+    ];
+    const probe = [
+      `. "${helper}"`,
+      'gstack_config_load_batch',
+      ...keys.map(k => `printf 'BATCH %s=%s\n' "${k}" "\${_gstack_cfg_b_${k}}"`),
+      ...keys.map(k => `gstack_config_select "${k}"; printf 'SINGLE %s=%s\n' "${k}" "\$_gstack_cfg_value"`),
+    ].join('\n');
+    const r = spawnSync('bash', ['-c', probe], {
+      env: { ...env, GSTACK_HOME: resolved },
+      encoding: 'utf-8',
+      timeout: 30_000,
+    });
+    expect(r.status).toBe(0);
+    const batch: Record<string, string> = {};
+    const single: Record<string, string> = {};
+    for (const line of r.stdout.split('\n')) {
+      if (line.startsWith('BATCH ')) {
+        const rest = line.slice(6);
+        const eq = rest.indexOf('=');
+        batch[rest.slice(0, eq)] = rest.slice(eq + 1);
+      } else if (line.startsWith('SINGLE ')) {
+        const rest = line.slice(7);
+        const eq = rest.indexOf('=');
+        single[rest.slice(0, eq)] = rest.slice(eq + 1);
+      }
+    }
+    expect(batch).toEqual(single);
+    expect(batch.proactive).toBe('core');
+    expect(batch.artifacts_sync_mode).toBe('artifacts-only');
+    expect(batch.artifacts_sync_mode_prompted).toBe('true');
+    expect(batch.telemetry).toBe('anonymous');
+    expect(batch.update_check).toBe('false');
+    expect(batch.explain_level).toBe('$(echo pwn) *');
+    expect(batch.operational_learnings).toBe('off # inline comment');
+    expect(batch.skill_prefix).toBe('');
+  });
+
+  test('embedded NUL bytes in config.yaml do not truncate privacy opt-outs', () => {
+    const resolved = path.join(tmp, 'nul-resolved');
+    const legacy = path.join(tmp, 'nul-legacy');
+    fs.mkdirSync(resolved, { recursive: true });
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.writeFileSync(
+      path.join(resolved, 'config.yaml'),
+      Buffer.concat([
+        Buffer.from('proactive: all\n'),
+        Buffer.from([0x00]),
+        Buffer.from('junk\ntelemetry: off\nupdate_check: false\n'),
+      ]),
+    );
+    fs.writeFileSync(
+      path.join(legacy, 'config.yaml'),
+      Buffer.concat([
+        Buffer.from('comment: pre'),
+        Buffer.from([0x00]),
+        Buffer.from('\ncodex_reviews: disabled\nmemorable_recall: off\n'),
+      ]),
+    );
+    const helper = path.join(ROOT, 'bin', 'gstack-state-root.sh');
+    const probe = [
+      `. "${helper}"`,
+      'gstack_config_load_batch',
+      'echo "BATCH_TEL=$_gstack_cfg_b_telemetry"',
+      'echo "BATCH_UC=$_gstack_cfg_b_update_check"',
+      'echo "BATCH_CR=$_gstack_cfg_b_codex_reviews"',
+      'echo "BATCH_MR=$_gstack_cfg_b_memorable_recall"',
+      'gstack_config_select telemetry; echo "SEL_TEL=$_gstack_cfg_value"',
+      'gstack_config_select codex_reviews; echo "SEL_CR=$_gstack_cfg_value"',
+    ].join('; ');
+    const r = spawnSync('bash', ['-c', probe], {
+      env: { ...env, GSTACK_HOME: resolved, GSTACK_TEST_LEGACY_ROOT: legacy },
+      encoding: 'utf-8',
+      timeout: 30_000,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('BATCH_TEL=off');
+    expect(r.stdout).toContain('BATCH_UC=false');
+    expect(r.stdout).toContain('BATCH_CR=disabled');
+    expect(r.stdout).toContain('BATCH_MR=off');
+    expect(r.stdout).toContain('SEL_TEL=off');
+    expect(r.stdout).toContain('SEL_CR=disabled');
+  });
 });

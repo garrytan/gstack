@@ -1,0 +1,1 @@
+- Wait for forced Chromium shutdown to complete before returning, register signal handlers before spawning test runners in `gstack-flaky`, and fix six timing and load-sensitivity races in the test suite.

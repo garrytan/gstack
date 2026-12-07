@@ -405,6 +405,10 @@ export async function reapRecordedChromium(state: {
   }
   if (isProcessAlive(pid)) {
     safeKill(pid, 'SIGKILL');
+    const killDeadline = Date.now() + 2000;
+    while (Date.now() < killDeadline && isProcessAlive(pid)) {
+      await new Promise(r => setTimeout(r, 50));
+    }
   }
 }
 

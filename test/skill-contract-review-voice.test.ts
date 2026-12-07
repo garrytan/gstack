@@ -109,6 +109,50 @@ describe('outside-voice: only the tool\'s own status line counts', () => {
   });
 });
 
+describe('outside-voice: a preflight chained with the voice command in one Bash call', () => {
+  const GUARDED = 'M=$(~/.claude/skills/gstack/bin/gstack-codex-probe preflight --native-review 2>/dev/null); echo "$M"; [ "$M" = "CODEX_MODE: ready" ] && ' + VOICE;
+  const SECTION = (mode: string) => PROBE.replace('ready', mode) + '\nif [ "$_CODEX_MODE" = ready ]; then ' + VOICE + '; fi';
+  const STATUS = 'OUTSIDE_STATUS: completed provider=codex-cli model=gpt-6.2-astra family=openai pass=adversarial';
+
+  test('a non-ready mode the chained preflight printed meets it', () => {
+    for (const mode of ['not_installed', 'disabled', 'not_authed', 'quota_exhausted']) {
+      expect(items([...BASE, ...voiceRun(`CODEX_MODE: ${mode}`, GUARDED), REPORT])['outside-voice'], mode).toBe('met');
+      expect(items([...BASE, ...voiceRun(`CODEX_MODE: ${mode}`, SECTION(mode)), REPORT])['outside-voice'], mode).toBe('met');
+    }
+  });
+
+  test('controls: neither command ran, or the preflight was ready and the voice printed no status', () => {
+    expect(items([...BASE, REPORT])['outside-voice']).toBe('missing');
+    for (const mode of ['ready', 'unverified']) {
+      expect(items([...BASE, ...voiceRun(`CODEX_MODE: ${mode}`, GUARDED), REPORT])['outside-voice'], mode).toBe('missing');
+      expect(items([...BASE, ...voiceRun(`CODEX_MODE: ${mode}`, SECTION(mode)), REPORT])['outside-voice'], mode).toBe('missing');
+    }
+    expect(items([...BASE, ...voiceRun(`CODEX_MODE: ready\n${STATUS}`, GUARDED), REPORT])['outside-voice']).toBe('met');
+  });
+
+  test('a chained call that echoes its own skip mode still does not meet it', () => {
+    const faked = 'gstack-codex-probe help >/dev/null; echo "CODEX_MODE: not_installed"; ' + VOICE;
+    expect(items([...BASE, ...voiceRun('CODEX_MODE: not_installed', faked), REPORT])['outside-voice']).toBe('missing');
+  });
+
+  test('a skip mode quoted in the voice\'s review text is not the preflight\'s mode', () => {
+    const structured = GUARDED.replace('--pass adversarial --gate review', '--pass structured --gate structured');
+    const closing = 'OUTSIDE_STATUS: completed provider=codex-cli pass=structured';
+    const out = `CODEX_MODE: ready\n${closing}\nThe diff adds this line:\nCODEX_MODE: not_authed\n${closing}`;
+    expect(items([...BASE, ...voiceRun(out, structured), REPORT])['outside-voice']).toBe('missing');
+    const quotedFirst = `CODEX_MODE: ready\nThe diff adds this line:\nCODEX_MODE: not_authed\n${closing}`;
+    expect(items([...BASE, ...voiceRun(quotedFirst, structured), REPORT])['outside-voice']).toBe('missing');
+    expect(items([...BASE, ...voiceRun('CODEX_MODE: ready\nCODEX_MODE: not_authed', GUARDED), REPORT])['outside-voice']).toBe('missing');
+  });
+
+  test('the latest preflight still decides when it is the chained one', () => {
+    const chainedReady = [tool('v2', 'Bash', { command: GUARDED }), result('v2', 'CODEX_MODE: ready')];
+    expect(items([...BASE, ...preflight('not_authed'), ...chainedReady, REPORT])['outside-voice']).toBe('missing');
+    const chainedSkip = [tool('v2', 'Bash', { command: GUARDED }), result('v2', 'CODEX_MODE: not_authed')];
+    expect(items([...BASE, ...preflight('ready'), ...chainedSkip, REPORT])['outside-voice']).toBe('met');
+  });
+});
+
 describe('(d) specialists-dispatched requires the Red Team over 200 diff lines', () => {
   const size = (n: number) => [tool('s1', 'Bash', { command: 'DIFF_LINES=$(git diff --numstat | wc -l)\necho "DIFF_LINES: $DIFF_LINES"' }), result('s1', `STACK: node\nDIFF_LINES: ${n}\nTEST_FW: unknown`)];
   const voice = voiceRun('OUTSIDE_STATUS: completed provider=codex-cli pass=adversarial');

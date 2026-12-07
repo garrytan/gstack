@@ -363,6 +363,119 @@ describe('gstack-checks on a fixture repo', () => {
     expect(r.out).toContain('CHECK tests FAIL');
     expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
     expect(r.out).toContain('lib/orphan.js');
+    expect(r.out).toContain('TODO lib/orphan.js: no test lane and no nearby test');
+  }, 60_000);
+
+  // Value: protects=a timeout-only policy declaring no lanes still keeps its no lane policy line and trailing TODO lines after PREGATE_STARTER: end when tests fail;
+  //   fails_when=extractLanesContext drops no lane policy: or stops keeping lines at PREGATE_STARTER: end;
+  //   why_new=no lane policy and trailing TODO lines were previously dropped on simultaneous red test runs;
+  //   seam=real gstack-checks run and quick on a fixture repo with a no-lane pregate.json; no_claim=none
+  test('no-lane-policy red tests keep no lane policy, starter block, and trailing TODO lines beside failure excerpt', () => {
+    const repo = makeFixtureRepo({
+      pregate: { $schema: BASE_PREGATE.$schema, timeout_s: 120 },
+      prefix: 'gstack-checks-nolanepolicy-red-',
+    });
+    repos.push(repo);
+    commit(repo, {
+      'standalone/lonely.js': 'exports.lonely = () => 2;\n',
+      'lib/util.js': 'exports.add = (a, b) => a - b;\n',
+    });
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('no lane policy: standalone/lonely.js');
+    expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
+    expect(r.out).toContain('PREGATE_STARTER: end');
+    expect(r.out).toContain('TODO standalone/lonely.js: no test lane and no nearby test');
+
+    // Negative control: quick stays strictly within 10 lines and does not dump the starter block
+    const q = runBin(repo, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(q.status).toBe(1);
+    const pipeLines = q.out.split(/\r?\n/).filter(l => l.startsWith('  | '));
+    expect(pipeLines.length).toBeGreaterThan(0);
+    expect(pipeLines.length).toBeLessThanOrEqual(10);
+    expect(q.out).not.toContain('PREGATE_STARTER: begin');
+  }, 60_000);
+
+  // Value: protects=45+ unmapped TODO lines under a no-lane policy cannot crowd out no lane policy or PREGATE_STARTER on a red test run;
+  //   fails_when=unbounded TODO lines push combined output past MAX_FAIL_LINES and re-truncation evicts the warning and starter block;
+  //   why_new=pass-1 adversarial review catch; seam=real gstack-checks run on a fixture repo with 45 unmapped files; no_claim=none
+  test('many starter TODOs on a red test run budget trailing TODOs so no lane policy and starter stay visible', () => {
+    const repo = makeFixtureRepo({
+      pregate: { $schema: BASE_PREGATE.$schema, timeout_s: 120 },
+      prefix: 'gstack-checks-many-todos-',
+    });
+    repos.push(repo);
+    const edits: Record<string, string> = {
+      'lib/util.js': 'exports.add = (a, b) => a - b;\n',
+      'test/util.test.js': [
+        "const test = require('node:test');",
+        "const assert = require('node:assert');",
+        "const { add } = require('../lib/util.js');",
+        'console.log("TODO runner-spurious: not a starter line");',
+        'console.log("  TODO indented-spurious: not a starter line");',
+        'console.log("setup line 1");',
+        'console.log("setup line 2");',
+        "test('adds', () => assert.strictEqual(add(1, 2), 3));",
+        'for (let i = 1; i <= 20; i++) test("passing follow-up " + i, () => assert.strictEqual(i, i));',
+      ].join('\n') + '\n',
+    };
+    for (let i = 1; i <= 45; i++) {
+      edits[`standalone/orphan-${String(i).padStart(2, '0')}.js`] = `exports.n = ${i};\n`;
+    }
+    commit(repo, edits);
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    const pipeLines = r.out.split(/\r?\n/).filter(l => l.startsWith('  | '));
+    expect(pipeLines.length).toBeLessThanOrEqual(40);
+    expect(Math.max(...pipeLines.map(l => l.length))).toBeLessThanOrEqual(435);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('no lane policy:');
+    expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
+    expect(r.out).toContain('PREGATE_STARTER: end');
+    expect(r.out).toContain('TODO standalone/orphan-01.js:');
+    expect(r.out).toMatch(/\.\.\. \d+ more TODO line\(s\) omitted \.\.\./);
+    expect(r.out).not.toContain('  | TODO runner-spurious:');
+    expect(r.out).not.toContain('  |   TODO indented-spurious:');
+  }, 60_000);
+
+  // Value: protects=an oversized starter JSON (15+ suggested mappings) plus TODOs stays within MAX_FAIL_LINES without dropping no lane policy or leaving a dangling PREGATE_STARTER: end;
+  //   fails_when=fixed starter JSON lines bypass the context line budget and trigger second truncation in bin/gstack-checks;
+  //   why_new=pass-2 outside-voice and red-team catch; seam=real gstack-checks run on a fixture repo with 15 mapped suggestions and 5 orphan TODOs; no_claim=none
+  test('oversized starter JSON on a red run summarizes starter cleanly so no lane policy and TODOs survive', () => {
+    const repo = makeFixtureRepo({
+      pregate: { $schema: BASE_PREGATE.$schema, timeout_s: 120 },
+      baseFiles: {
+        'pkg/sample.test.js': "const test = require('node:test');\ntest('sample', () => {});\n",
+      },
+      prefix: 'gstack-checks-big-starter-',
+    });
+    repos.push(repo);
+    const edits: Record<string, string> = {
+      'lib/util.js': 'exports.add = (a, b) => a - b;\n',
+    };
+    for (let i = 1; i <= 15; i++) {
+      edits[`pkg/mod-${String(i).padStart(2, '0')}.js`] = `exports.m = ${i};\n`;
+    }
+    for (let i = 1; i <= 5; i++) {
+      edits[`standalone/lone-${String(i).padStart(2, '0')}.js`] = `exports.n = ${i};\n`;
+    }
+    commit(repo, edits);
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    const pipeLines = r.out.split(/\r?\n/).filter(l => l.startsWith('  | '));
+    expect(pipeLines.length).toBeLessThanOrEqual(40);
+    expect(Math.max(...pipeLines.map(l => l.length))).toBeLessThanOrEqual(435);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('no lane policy:');
+    expect(r.out).toContain('PREGATE_STARTER: omitted (');
+    expect(r.out).toContain('gstack-pregate init');
+    expect(r.out).not.toContain('PREGATE_STARTER: end');
+    expect(r.out).toContain('TODO standalone/lone-01.js:');
+    expect(r.out).toContain('TODO standalone/lone-05.js:');
   }, 60_000);
 
   // Value: protects=lanes environment classification stays on the last 25 raw lines so an earlier rateLimit/quota line cannot relabel a diff failure as ENV;
@@ -386,5 +499,118 @@ describe('gstack-checks on a fixture repo', () => {
     const q = runBin(repo, 'gstack-checks', ['quick', '--base', 'main']);
     expect(q.status).toBe(1);
     expect(q.out).toContain('VERIFY FAIL');
+  }, 60_000);
+
+  test('master-only repositories resolve origin/master without falling back to origin/main', () => {
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-checks-master-',
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'fixture', version: '1.0.0', scripts: { test: 'node --test test/*.test.js', typecheck: 'node scripts/typecheck.js' } }, null, 2) + '\n',
+        'scripts/typecheck.js': TYPECHECK + '\n',
+        'scripts/windows-list.js': LIST,
+        '.gstack/pregate.json': JSON.stringify({ ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [], 'package.json': [] } }, null, 2) + '\n',
+      },
+    });
+    repos.push(repo);
+    // Convert the fixture to a genuine master-only repository with no main or origin/main refs.
+    repo.git('branch', '-m', 'main', 'master');
+    repo.git('push', '-q', 'origin', 'master');
+    repo.git('--git-dir', repo.origin, 'symbolic-ref', 'HEAD', 'refs/heads/master');
+    repo.git('push', '-q', 'origin', '--delete', 'main');
+    repo.git('remote', 'set-head', 'origin', 'master');
+
+    commit(repo, { 'lib/util.js': 'exports.add = (a, b) => b + a;\n' });
+
+    const detWithHead = runBin(repo, 'gstack-checks', ['detect']);
+    expect(detWithHead.status, detWithHead.err).toBe(0);
+    expect(detWithHead.out).toContain('TESTS pregate selection against origin/master');
+    expect(detWithHead.err).not.toContain('origin/main is not a resolvable commit');
+
+    // Also works when origin/HEAD is absent (falls back to origin/master).
+    repo.git('symbolic-ref', '-d', 'refs/remotes/origin/HEAD');
+    const detNoHead = runBin(repo, 'gstack-checks', ['detect']);
+    expect(detNoHead.status, detNoHead.err).toBe(0);
+    expect(detNoHead.out).toContain('TESTS pregate selection against origin/master');
+    expect(detNoHead.err).not.toContain('origin/main is not a resolvable commit');
+
+    // Also works when checked out directly on master with origin/master present.
+    repo.git('checkout', '-q', 'master');
+    try {
+      const detOnMaster = runBin(repo, 'gstack-checks', ['detect']);
+      expect(detOnMaster.status, detOnMaster.err).toBe(0);
+      expect(detOnMaster.out).toContain('TESTS pregate selection against origin/master');
+      expect(detOnMaster.err).not.toContain('origin/main is not a resolvable commit');
+    } finally {
+      repo.git('checkout', '-q', 'feature');
+    }
+
+    expect(runBin(repo, 'gstack-checks', ['trust']).status).toBe(0);
+    const ran = runBin(repo, 'gstack-checks', ['run']);
+    expect(ran.status, ran.err).toBe(0);
+    expect(ran.out).toContain('CHECK tests PASS');
+    expect(runBin(repo, 'gstack-checks', ['status']).out).toStartWith('READY_FOR_SHIP');
+
+    // Offline master-only checkout with no remote-tracking refs references origin/master, never origin/main.
+    const offlineMaster = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-offline-master-'));
+    dirs.push(offlineMaster);
+    const gitEnv = { ...process.env, ...repo.env };
+    expect(spawnSync('git', ['init', '-q', '-b', 'master'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    write(offlineMaster, 'app.js', 'exports.x = 1;\n');
+    expect(spawnSync('git', ['add', '-A'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['commit', '-qm', 'init'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+
+    const offDetect = runBin(repo, 'gstack-checks', ['detect'], {}, offlineMaster);
+    expect(offDetect.status).toBe(3);
+    expect(offDetect.err).toContain('origin/master is not a resolvable commit');
+    expect(offDetect.err).toContain('git fetch origin master --depth=1');
+    expect(offDetect.err).not.toContain('origin/main is not a resolvable commit');
+
+    const offQuick = runBin(repo, 'gstack-checks', ['quick'], {}, offlineMaster);
+    expect(offQuick.status).toBe(0);
+    expect(offQuick.out).toMatch(/^VERIFY skipped: no origin\/master to compare against .*\(POLICY_SOURCE_UNAVAILABLE\)\n$/);
+
+    // A local tag or branch named origin/master must never spoof refs/remotes/origin/master (offline or online).
+    expect(spawnSync('git', ['tag', 'origin/master'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    const spoofedDefault = runBin(repo, 'gstack-checks', ['detect'], {}, offlineMaster);
+    expect(spoofedDefault.status).toBe(3);
+    expect(spoofedDefault.err).toContain('origin/master is not a resolvable commit');
+    const spoofedExplicit = runBin(repo, 'gstack-checks', ['detect', '--base', 'master'], {}, offlineMaster);
+    expect(spoofedExplicit.status).toBe(3);
+    expect(spoofedExplicit.err).toContain('origin/master is not a resolvable commit');
+    expect(spawnSync('git', ['tag', '-d', 'origin/master'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['branch', 'origin/master'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    const spoofedBranchOffline = runBin(repo, 'gstack-checks', ['detect', '--base', 'master'], {}, offlineMaster);
+    expect(spoofedBranchOffline.status).toBe(3);
+    expect(spoofedBranchOffline.err).toContain('origin/master is not a resolvable commit');
+
+    // Also refuse when a spoofing tag or local branch coexists with a real refs/remotes/origin/master.
+    repo.git('tag', 'origin/master', 'HEAD');
+    try {
+      const spoofedOnlineTag = runBin(repo, 'gstack-checks', ['detect']);
+      expect(spoofedOnlineTag.status).toBe(3);
+      expect(spoofedOnlineTag.err).toContain('origin/master is ambiguous with a local tag or branch');
+    } finally {
+      repo.git('tag', '-d', 'origin/master');
+    }
+    repo.git('branch', 'origin/master', 'HEAD');
+    try {
+      const spoofedOnlineBranch = runBin(repo, 'gstack-checks', ['detect']);
+      expect(spoofedOnlineBranch.status).toBe(3);
+      expect(spoofedOnlineBranch.err).toContain('origin/master is ambiguous with a local tag or branch');
+    } finally {
+      repo.git('branch', '-D', 'origin/master');
+    }
+
+    // Negative control: offline main-only checkout still references origin/main.
+    const offlineMain = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-offline-main-'));
+    dirs.push(offlineMain);
+    expect(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: offlineMain, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    write(offlineMain, 'app.js', 'exports.x = 1;\n');
+    expect(spawnSync('git', ['add', '-A'], { cwd: offlineMain, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['commit', '-qm', 'init'], { cwd: offlineMain, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+
+    const offMainDetect = runBin(repo, 'gstack-checks', ['detect'], {}, offlineMain);
+    expect(offMainDetect.status).toBe(3);
+    expect(offMainDetect.err).toContain('origin/main is not a resolvable commit');
   }, 60_000);
 });

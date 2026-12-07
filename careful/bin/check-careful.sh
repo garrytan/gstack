@@ -27,6 +27,19 @@ if [ ! -f "$_HOOK_HELPER" ] || ! . "$_HOOK_HELPER" 2>/dev/null; then
   exit 0
 fi
 
+# The every-session hook wrapper (hosts/claude/hooks/destructive-guard-hook.ts)
+# parses the payload itself and passes --hook-fields-v1 with the parsed fields
+# in GSTACK_HOOK_FIELDS_V1, set for this process alone, beside the JSON on
+# stdin, so this script does not start python3 to read the same JSON again.
+# The command text never goes in an argument, where any user could read it.
+# Only the flag makes the variable count, and it is unset here so nothing this
+# script starts inherits it. Stdin is always the JSON: fields that do not read
+# as a complete set (an older hook-extract.sh, a partial upgrade) leave the
+# JSON to be read as before.
+_HOOK_FIELDS=""
+case "${1:-}" in --hook-fields-v1) _HOOK_FIELDS="${GSTACK_HOOK_FIELDS_V1:-}" ;; esac
+unset GSTACK_HOOK_FIELDS_V1
+
 # Extract the "command" field value from tool_input with a real JSON parser.
 #
 # The previous extractor was
@@ -51,8 +64,17 @@ fi
 TOOL_NAME=""
 set +e
 if command -v gstack_hook_extract_tool >/dev/null 2>&1; then
-  gstack_hook_extract_tool "$INPUT" command
-  EXTRACT_RC=$?
+  EXTRACT_RC=1
+  if [ -n "$_HOOK_FIELDS" ]; then
+    GSTACK_HOOK_FRAMED=1
+    gstack_hook_extract_tool "$_HOOK_FIELDS" command
+    EXTRACT_RC=$?
+    GSTACK_HOOK_FRAMED=0
+  fi
+  if [ "$EXTRACT_RC" -ne 0 ]; then
+    gstack_hook_extract_tool "$INPUT" command
+    EXTRACT_RC=$?
+  fi
   TOOL_NAME="$GSTACK_HOOK_TOOL"
   CMD="$GSTACK_HOOK_VALUE"
 else

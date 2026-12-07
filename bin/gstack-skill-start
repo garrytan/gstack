@@ -1,40 +1,8 @@
 #!/usr/bin/env bash
-# gstack-skill-start — the skill preamble's runtime, consolidated (token-reduction Phase 1).
-#
-# Absorbs the bash that every generated SKILL.md used to inline twice over
-# (the "Preamble (run first)" bootstrap fence and the "Artifacts Sync" fence,
-# ~13KB per skill x 50 skills). The generated skill now carries a one-line
-# invocation; this script emits the SAME `KEY: value` STATUS lines the prose
-# rules interpret. The contract is pinned by test/gstack-skill-start.test.ts
-# (every KEY the rendered prose references must be emitted here).
-#
-# Enumerated divergences from the inline original (plan EOV5):
-#   - Paths resolve $0-relative (works for every host + install layout) instead
-#     of gen-time interpolation.
-#   - Session identity is the HARNESS pid, derived here: the nearest non-shell
-#     ancestor ($PPID inside this script is the ephemeral tool-call shell —
-#     wrong identity). --parent-pid still overrides it. The rendered command
-#     passes no "$PPID" (#2763: worktree-isolated Claude Code sessions refuse
-#     variables and fallbacks in the start command).
-#   - State paths honor ${GSTACK_HOME} (EOV7); the inline original hardcoded
-#     ~/.gstack in the bootstrap half.
-#   - SESSION_ID / TEL_START are echoed (the inline shell vars never survived
-#     across Bash tool calls, so skill-end durations were already broken; the
-#     echo makes them real).
-#   - SKILL_START_PROTO handshake (OV5): prose treats a missing/unexpected
-#     proto as a degraded install and applies safe defaults.
-#   - Passthrough sub-command output is sanitized (OV4): GSTACK_INSTRUCTION
-#     markers cannot be injected into the blessed tool result by learnings,
-#     update-check, or first-task text.
-#
-# Error style (F3): per-line `|| true`, never `set -e` — a mid-script failure
-# must not drop later STATUS lines.
-
-# Heredoc bodies in the 512B-64KiB window can deadlock bash 5.1+'s pipe-backed
-# heredoc path when the reader stalls; compat level 50 restores the tempfile
-# path. This script is bash-3.2-clean, so the compat level costs nothing
-# (same guard as bin/gstack-brain-sync; pinned by
-# test/heredoc-pipe-deadlock.test.ts).
+# gstack-skill-start — consolidated skill preamble runtime (STATUS + gated
+# instruction blocks). Contract: test/gstack-skill-start.test.ts (EOV5/OV4/OV5).
+# Error style (F3): per-line `|| true`, never `set -e`.
+# BASH_COMPAT=50 avoids bash 5.1+ heredoc pipe deadlock (test/heredoc-pipe-deadlock.test.ts).
 BASH_COMPAT=50
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 
@@ -61,144 +29,174 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$SKILL_NAME" ] || SKILL_NAME="unknown"
 
-# Harness pid: walk up from the calling shell past shell wrappers
-# (bin/gstack-harness-pid.sh, shared with bin/gstack-lease so the install
-# lease and the session marker name the same pid). Without the helper the
-# immediate parent stands.
-# shellcheck source=bin/gstack-harness-pid.sh
-. "$(dirname "$0")/gstack-harness-pid.sh" 2>/dev/null || gstack_harness_pid() { printf '%s\n' "$1"; }
+_ss_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _ss_self="${_ss_self//\\//}" ;; esac
+case "$_ss_self" in [A-Za-z]:\\*) _ss_self="${_ss_self//\\//}" ;; esac
+case "$_ss_self" in
+  */*) _BIN_REL="${_ss_self%/*}"; [ -n "$_BIN_REL" ] || _BIN_REL="/" ;;
+  *)   _BIN_REL="." ;;
+esac
+_FAST_LIB=0
+# shellcheck source=bin/gstack-git-fast.sh
+if . "$_BIN_REL/gstack-git-fast.sh" 2>/dev/null; then _FAST_LIB=1; fi
+case "$PARENT_PID" in ''|*[!0-9]*) PARENT_PID="" ;; esac
 if [ -z "$PARENT_PID" ]; then
+  # shellcheck source=bin/gstack-harness-pid.sh
+  . "$_BIN_REL/gstack-harness-pid.sh" 2>/dev/null || gstack_harness_pid() { printf '%s\n' "$1"; }
   PARENT_PID=$(gstack_harness_pid "$PPID")
 fi
-
-_SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-_BIN="$_SCRIPT_DIR"
-. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
-gstack_state_root_select
+case "$_BIN_REL" in
+  /*) case "$_BIN_REL" in */./*|*/../*|*/.|*/..) _BIN=$(cd "$_BIN_REL" 2>/dev/null && pwd) ;; *) _BIN="$_BIN_REL" ;; esac ;;
+  *) _BIN=$(cd "$_BIN_REL" 2>/dev/null && pwd) ;;
+esac
+_ROOT_DIR="${_BIN%/*}"; [ -n "$_ROOT_DIR" ] || _ROOT_DIR="/"
+. "$_BIN_REL/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_BIN_REL/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+if declare -F gstack_config_load_batch >/dev/null 2>&1; then gstack_config_load_batch; else gstack_state_root_select; fi
 _GH="$_gstack_sr_root"
+_CFG_LOADED="${_gstack_cfg_batch_loaded:-0}"
 
-# OV4: strip instruction markers from any passthrough text before echoing it
-# into the blessed tool result. Prior-session/repo content must not be able to
-# mint directive blocks — nor forge a SESSION_ID: status line (the token that
-# authenticates instruction blocks), so line-leading spoofs are neutralized too.
-_sanitize() { sed -e 's/GSTACK_INSTRUCTION/GSTACK-INSTRUCTION-(stripped)/g' -e 's/^SESSION_ID:/SESSION-ID-(stripped):/'; }
+_sanitize() {
+  if [ "$_FAST_LIB" -eq 1 ]; then gstack_fast_sanitize; return; fi
+  sed -e 's/GSTACK_INSTRUCTION/GSTACK-INSTRUCTION-(stripped)/g' -e 's/^SESSION_ID:/SESSION-ID-(stripped):/'
+}
+_sanitize_str() {
+  if [ "$_FAST_LIB" -eq 1 ]; then gstack_fast_sanitize_str "$1"; else printf '%s\n' "$1" | _sanitize; fi
+}
+_clean_id() { local LC_ALL=C; _ci_out="${1//[^a-zA-Z0-9._-]/}"; }
 
 echo "SKILL_START_PROTO: 1"
 
-# Session kind resolves FIRST (env-only checks, cheap). Spawned sessions skip
-# the network-bound update-check: its only consumer (the upgrade-flow block)
-# is emission-gated on kind != spawned below, so the work would be discarded —
-# and running it would consume the one-shot just-upgraded marker meant for the
-# next human session (#2733 review).
-_SESSION_KIND=$("$_BIN/gstack-session-kind" 2>/dev/null || echo "interactive")
-# Unknown kinds coerce to interactive (the degrade-safe default) but say so
-# (plan B1): a mixed-version fleet whose newer parent sets a kind this install
-# does not know must be loud, never silently interactive.
+if [ -n "${CODEX_THREAD_ID:-}" ] && [ -x "$_BIN/gstack-session-kind" ]; then
+  _SESSION_KIND=$("$_BIN/gstack-session-kind" 2>/dev/null || echo "interactive")
+else
+  case "${GSTACK_SESSION_KIND:-}" in
+    spawned|unattended) _SESSION_KIND="$GSTACK_SESSION_KIND" ;;
+    *)
+      if [ -n "${OPENCLAW_SESSION:-}" ]; then _SESSION_KIND="spawned"
+      elif [ -n "${GSTACK_HEADLESS:-}" ]; then _SESSION_KIND="headless"
+      elif [ -n "${CONDUCTOR_WORKSPACE_PATH:-}" ] || [ -n "${CONDUCTOR_PORT:-}" ] || [ "${CLAUDE_CODE_ENTRYPOINT:-}" = "cli" ]; then _SESSION_KIND="interactive"
+      elif [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then _SESSION_KIND="headless"
+      else _SESSION_KIND="interactive"
+      fi ;;
+  esac
+fi
 _SESSION_KIND_NOTE=""
 case "$_SESSION_KIND" in
   unattended|spawned|headless|interactive) ;;
-  *) _SESSION_KIND_NOTE=" (unknown kind '$(printf '%s' "$_SESSION_KIND" | tr -cd 'a-zA-Z0-9._-')')"; _SESSION_KIND="interactive" ;;
+  *) _clean_id "$_SESSION_KIND"; _SESSION_KIND_NOTE=" (unknown kind '$_ci_out')"; _SESSION_KIND="interactive" ;;
 esac
-# gstack-session-kind ignores an unrecognized GSTACK_SESSION_KIND value (it
-# falls through to ambient detection); name it here so the override is visible.
 case "${GSTACK_SESSION_KIND:-}" in
   ''|unattended|spawned|headless|interactive) ;;
-  *) [ -z "$_SESSION_KIND_NOTE" ] && _SESSION_KIND_NOTE=" (unknown kind '$(printf '%s' "$GSTACK_SESSION_KIND" | tr -cd 'a-zA-Z0-9._-')')" ;;
+  *) if [ -z "$_SESSION_KIND_NOTE" ]; then _clean_id "$GSTACK_SESSION_KIND"; _SESSION_KIND_NOTE=" (unknown kind '$_ci_out')"; fi ;;
 esac
-# Unattended (plan B1): a parent agent drives this run and reads its artifacts.
-# No prompts, no publishing, no sync: the same suppression spawned gets, plus
-# the writers and sync entrypoints below skip with an explicit line. Keyed on
-# the resolved kind, so only the explicit GSTACK_SESSION_KIND override lights it.
 _NO_HUMAN="no"
 case "$_SESSION_KIND" in spawned|unattended) _NO_HUMAN="yes" ;; esac
-# Durability of the state root (plan A3): GSTACK_EPHEMERAL=1 is the host's
-# marker for a disk that vanishes with the machine (a Capy cloud box). Printed
-# once per session so writers that skip on an ephemeral root are explained.
 _DURABLE="yes"
 [ "${GSTACK_EPHEMERAL:-}" = "1" ] && _DURABLE="no"
 
+_TEL_START="${EPOCHSECONDS:-$(date +%s)}"
+if [ -n "${SRANDOM:-}" ]; then printf -v _SID_RAND '%08x' "$SRANDOM"
+else _SID_RAND=$(od -An -N4 -tx4 /dev/urandom 2>/dev/null | tr -d ' \n' || true); fi
+_SESSION_ID="$PARENT_PID-$_TEL_START-${_SID_RAND:-$$}"
+_LEASE_ROOT_ARGS=()
+[ -e "$_ROOT_DIR/.git" ] && [ ! -f "$_ROOT_DIR/.source-path" ] && _LEASE_ROOT_ARGS=(--root "$_ROOT_DIR")
+_LEASE_PID=""
 _UPD=""
 if [ "$_NO_HUMAN" != "yes" ]; then
   _UPD=$("$_BIN/gstack-update-check" 2>/dev/null || true)
-  [ -n "$_UPD" ] && printf '%s\n' "$_UPD" | _sanitize || true
+  [ -n "$_UPD" ] && _sanitize_str "$_UPD" || true
+  "$_BIN/gstack-lease" touch "${_LEASE_ROOT_ARGS[@]}" --pid "$PARENT_PID" --run "$_SESSION_ID" </dev/null >/dev/null 2>&1 &
+  _LEASE_PID=$!
 fi
 
-# Session markers: local functional state (live-session count), never sent and
-# not gated on telemetry (#1150). README "Privacy & Telemetry" describes them.
-mkdir -p "$_GH/sessions" 2>/dev/null || true
-find "$_GH/sessions" -mmin +120 -type f -exec rm {} + 2>/dev/null || true
-touch "$_GH/sessions/$PARENT_PID" 2>/dev/null || true
-_SESSIONS=$(find "$_GH/sessions" -mmin -120 -type f 2>/dev/null | wc -l | tr -d ' ')
+if [ "$_FAST_LIB" -eq 1 ] && gstack_fast_sessions "$_GH/sessions" "$PARENT_PID"; then
+  _SESSIONS="$_gfs_count"
+else
+  mkdir -p "$_GH/sessions" 2>/dev/null || true
+  find "$_GH/sessions" -mmin +120 -type f -exec rm {} + 2>/dev/null || true
+  touch "$_GH/sessions/$PARENT_PID" 2>/dev/null || true
+  _SESSIONS=$(find "$_GH/sessions" -mmin -120 -type f 2>/dev/null | wc -l | tr -d ' ')
+fi
 
-_PROACTIVE=$("$_BIN/gstack-config" get proactive 2>/dev/null || echo "core")
-# A hand-edited config can hold anything: drop quotes and a trailing comment,
-# lowercase, read the legacy true/false and the YAML yes/no family as all/off
-# (an opt-out must never fail open), and anything else as core, so STATUS only
-# ever says core | all | off.
-_PROACTIVE=$(printf '%s' "$_PROACTIVE" | sed -e 's/[[:space:]]*#.*$//' -e "s/^[[:space:]]*[\"']*//" -e "s/[\"']*[[:space:]]*$//" | tr '[:upper:]' '[:lower:]')
+if [ "$_CFG_LOADED" = "1" ]; then _PROACTIVE="${_gstack_cfg_b_proactive:-core}"
+else _PROACTIVE=$("$_BIN/gstack-config" get proactive 2>/dev/null || echo "core"); fi
+_PROACTIVE="${_PROACTIVE%%#*}"
+while :; do
+  _p_prev="$_PROACTIVE"
+  _PROACTIVE="${_PROACTIVE#"${_PROACTIVE%%[![:space:]\"\']*}"}"
+  _PROACTIVE="${_PROACTIVE%"${_PROACTIVE##*[![:space:]\"\']}"}"
+  [ "$_PROACTIVE" = "$_p_prev" ] && break
+done
 case "$_PROACTIVE" in
-  true|yes|y|on|1) _PROACTIVE="all" ;;
-  false|no|n|none|0|disabled|never) _PROACTIVE="off" ;;
-  core|all|off) ;;
+  [tT][rR][uU][eE]|[yY][eE][sS]|[yY]|[oO][nN]|1) _PROACTIVE="all" ;;
+  [fF][aA][lL][sS][eE]|[nN][oO]|[nN]|[nN][oO][nN][eE]|0|[dD][iI][sS][aA][bB][lL][eE][dD]|[nN][eE][vV][eE][rR]) _PROACTIVE="off" ;;
+  [cC][oO][rR][eE]) _PROACTIVE="core" ;;
+  [aA][lL][lL]) _PROACTIVE="all" ;;
+  [oO][fF][fF]) _PROACTIVE="off" ;;
   *) _PROACTIVE="core" ;;
 esac
-# off silences every unasked surface below: the tips and the one-time prompt.
-# A stored off also answers the one-time prompt, so the marker is written
-# here, before STATUS reports it.
 case "$_PROACTIVE" in off) _PROACTIVE_OFF="yes" ;; *) _PROACTIVE_OFF="no" ;; esac
-_PROACTIVE_PROMPTED=$([ -f "$_GH/.proactive-prompted" ] && echo "yes" || echo "no")
+_PROACTIVE_PROMPTED="no"; [ -f "$_GH/.proactive-prompted" ] && _PROACTIVE_PROMPTED="yes"
 if [ "$_PROACTIVE_PROMPTED" = "no" ] && [ "$_PROACTIVE_OFF" = "yes" ]; then
-  touch "$_GH/.proactive-prompted" 2>/dev/null || true
+  : > "$_GH/.proactive-prompted" 2>/dev/null || true
   _PROACTIVE_PROMPTED="yes"
 fi
-# Branch name is embedded in concatenated JSON below; strip anything outside
-# the gstack-slug BRANCH alphabet so a hostile ref name can't forge fields.
-_BRANCH=$(git branch --show-current 2>/dev/null | tr -cd 'a-zA-Z0-9._/-')
+
+_SS_GIT_ROOT="" _SS_GIT_LOCAL="" _SS_GIT_COMMON="" _RAW_BRANCH="" _BR_OK=0 _FAST_SLUG=""
+if [ "$_FAST_LIB" -eq 1 ]; then
+  gstack_fast_git_discover
+  _SS_GIT_ROOT="$_gg_root" _SS_GIT_LOCAL="$_gg_local" _SS_GIT_COMMON="$_gg_common"
+  gstack_fast_git_branch "$_SS_GIT_LOCAL"
+  _RAW_BRANCH="$_gg_branch" _BR_OK="$_gg_branch_ok"
+fi
+[ "$_BR_OK" -eq 1 ] || _RAW_BRANCH=$(git branch --show-current 2>/dev/null || true)
+_br_pat='[^a-zA-Z0-9._/-]'
+_BRANCH=$(LC_ALL=C; printf '%s' "${_RAW_BRANCH//$_br_pat/}")
 _BRANCH=${_BRANCH:-unknown}
 echo "BRANCH: $_BRANCH"
-_SKILL_PREFIX=$("$_BIN/gstack-config" get skill_prefix 2>/dev/null || echo "false")
+if [ "$_CFG_LOADED" = "1" ]; then _SKILL_PREFIX="${_gstack_cfg_b_skill_prefix:-false}"
+else _SKILL_PREFIX=$("$_BIN/gstack-config" get skill_prefix 2>/dev/null || echo "false"); fi
 echo "PROACTIVE: $_PROACTIVE"
 echo "PROACTIVE_PROMPTED: $_PROACTIVE_PROMPTED"
 echo "SKILL_PREFIX: $_SKILL_PREFIX"
 REPO_MODE=""
-eval "$("$_BIN/gstack-repo-mode" 2>/dev/null)" 2>/dev/null || true
+if [ "$_FAST_LIB" -eq 1 ] && [ -n "$_SS_GIT_COMMON" ]; then
+  gstack_fast_cached_slug "$_GH" "$_SS_GIT_COMMON" "$_SS_GIT_ROOT"
+  _FAST_SLUG="$_gg_slug"
+  gstack_fast_cached_repo_mode "$_GH" "$_SS_GIT_COMMON" "$_CFG_LOADED" "${_gstack_cfg_b_repo_mode:-}" "$_FAST_SLUG"
+  REPO_MODE="$_gg_repo_mode"
+fi
+[ -n "$REPO_MODE" ] || eval "$("$_BIN/gstack-repo-mode" 2>/dev/null)" 2>/dev/null || true
 REPO_MODE=${REPO_MODE:-unknown}
 echo "REPO_MODE: $REPO_MODE"
 echo "SESSION_KIND: $_SESSION_KIND$_SESSION_KIND_NOTE"
-# Capy (capy/skill/gstack/captain.md): GSTACK_CAPY=1 comes from the Capy launch
-# line. On, every decision goes through Capy (Captain or person) and the
-# capy-asks block below says how; GSTACK_CAPY_ASKS=0 keeps the line but drops
-# the block.
 _CAPY=off
 [ "${GSTACK_CAPY:-}" = "1" ] && _CAPY=on
 if [ "$_CAPY" = "on" ] && [ "${GSTACK_CAPY_ASKS:-}" = "0" ]; then echo "CAPY: on (asks block off: GSTACK_CAPY_ASKS=0)"; else echo "CAPY: $_CAPY"; fi
 echo "STATE_ROOT: $_GH durable=$_DURABLE"
 echo "SESSIONS: ${_SESSIONS:-0}"
-# Install admission (field wave A2): an unattended or Capy-spawned run on an
-# unsupported Bun, or on a Capy machine without a matching install verdict,
-# refuses here instead of running anyway. Rules: bin/gstack-install-verdict.sh.
-if . "$_BIN/gstack-install-verdict.sh" 2>/dev/null && . "$_BIN/gstack-bun-version.sh" 2>/dev/null && . "$_BIN/gstack-doctor-components.sh" 2>/dev/null; then
-  gstack_install_admission "$_BIN" "$SKILL_NAME" "$_SESSION_KIND"
-  [ -n "$_ia_line" ] && echo "$_ia_line"
-  if [ "$_ia_refuse" = 1 ]; then
-    # The preamble already honors instruction blocks bound to this run's
-    # SESSION_ID, so the stop rule rides here instead of growing every skill.
-    _ia_sid="$PARENT_PID-$(date +%s)-$(od -An -N4 -tx4 /dev/urandom 2>/dev/null | tr -d ' \n')"
-    _ia_result="GSTACK_RESULT: skill=$(printf '%s' "$SKILL_NAME" | tr -cd 'a-zA-Z0-9._-') status=refused run=-"
-    echo "SESSION_ID: $_ia_sid"
-    echo "GSTACK_INSTRUCTION_BEGIN: install-refused $_ia_sid"
-    echo "This workflow refused to start (the INSTALL: row above). STOP: report that row and its fix: command to the parent, run nothing else from this skill, and end with \`$_ia_result\`."
-    echo "GSTACK_INSTRUCTION_END"
-    echo "$_ia_result"
-    exit 3
-  fi
-fi
-# Tamper visibility (#2733 review): a repo-provided settings env block or a CI
-# wrapper could set GSTACK_SESSION_KIND or OPENCLAW_SESSION for a real human's
-# session, silently flipping every gate to auto-choose. Surface the env-driven
-# override loudly, naming the driver, so the transcript shows WHY this session
-# is spawned. Gated on the RESOLVED kind so a broken session-kind fallback
-# never prints a contradictory override line next to SESSION_KIND: interactive.
+case "$_SESSION_KIND" in
+  unattended|spawned)
+    if . "$_BIN/gstack-install-verdict.sh" 2>/dev/null && . "$_BIN/gstack-bun-version.sh" 2>/dev/null && . "$_BIN/gstack-doctor-components.sh" 2>/dev/null; then
+      gstack_install_admission "$_BIN" "$SKILL_NAME" "$_SESSION_KIND"
+      [ -n "$_ia_line" ] && echo "$_ia_line"
+      if [ "$_ia_refuse" = 1 ]; then
+        _ia_ts="${EPOCHSECONDS:-$(date +%s)}"
+        if [ -n "${SRANDOM:-}" ]; then printf -v _ia_rnd '%08x' "$SRANDOM"
+        else _ia_rnd=$(od -An -N4 -tx4 /dev/urandom 2>/dev/null | tr -d ' \n' || true); fi
+        _ia_sid="$PARENT_PID-$_ia_ts-${_ia_rnd:-$$}"
+        _clean_id "$SKILL_NAME"
+        _ia_result="GSTACK_RESULT: skill=$_ci_out status=refused run=-"
+        echo "SESSION_ID: $_ia_sid"
+        echo "GSTACK_INSTRUCTION_BEGIN: install-refused $_ia_sid"
+        echo "This workflow refused to start (the INSTALL: row above). STOP: report that row and its fix: command to the parent, run nothing else from this skill, and end with \`$_ia_result\`."
+        echo "GSTACK_INSTRUCTION_END"
+        echo "$_ia_result"
+        exit 3
+      fi
+    fi ;;
+esac
+# Tamper visibility (#2733): surface env-driven spawned override loudly.
 if [ "$_SESSION_KIND" = "spawned" ]; then
   if [ "${GSTACK_SESSION_KIND:-}" = "spawned" ]; then
     echo "SPAWNED_OVERRIDE: env (GSTACK_SESSION_KIND)"
@@ -206,86 +204,81 @@ if [ "$_SESSION_KIND" = "spawned" ]; then
     echo "SPAWNED_OVERRIDE: env (OPENCLAW_SESSION)"
   fi
 fi
-# Conductor host: AskUserQuestion is unreliable there (native disabled, MCP
-# variant flaky); skills render decisions as prose. Gated on !headless so an
-# eval/CI run INSIDE Conductor still BLOCKs rather than rendering prose to
-# nobody, and on !spawned so an orchestrator- or parent-skill-spawned session
-# inside a Conductor workspace auto-chooses per its spawned-session block
-# instead of rendering prose to nobody (#2733).
+# Conductor host: render decisions as prose (interactive only, #2733).
 _CONDUCTOR_SESSION="no"
 if [ "$_SESSION_KIND" != "headless" ] && [ "$_SESSION_KIND" != "spawned" ] && [ "$_SESSION_KIND" != "unattended" ] && { [ -n "${CONDUCTOR_WORKSPACE_PATH:-}" ] || [ -n "${CONDUCTOR_PORT:-}" ]; }; then
   _CONDUCTOR_SESSION="yes"
   echo "CONDUCTOR_SESSION: true"
 fi
-_ACTIVATED=$([ -f "$_GH/.activated" ] && echo "yes" || echo "no")
-_FIRST_LOOP_SHOWN=$([ -f "$_GH/.first-loop-tip-shown" ] && echo "yes" || echo "no")
+_ACTIVATED="no"; [ -f "$_GH/.activated" ] && _ACTIVATED="yes"
+_FIRST_LOOP_SHOWN="no"; [ -f "$_GH/.first-loop-tip-shown" ] && _FIRST_LOOP_SHOWN="yes"
 echo "ACTIVATED: $_ACTIVATED"
 echo "FIRST_LOOP_SHOWN: $_FIRST_LOOP_SHOWN"
-# First-run project detection: only on the first-ever skill run (off the hot
-# path after). Spawned excluded like headless (#2733 review): spawned sessions
-# never write .activated, so without the exclusion the ~17-subprocess probe
-# would re-run on EVERY spawned start while its only consumers stay suppressed.
 _FIRST_TASK=""
 if [ "$_ACTIVATED" = "no" ] && [ "$_SESSION_KIND" != "headless" ] && [ "$_NO_HUMAN" != "yes" ]; then
   _FIRST_TASK=$("$_BIN/gstack-first-task-detect" 2>/dev/null || true)
 fi
-printf 'FIRST_TASK: %s\n' "$_FIRST_TASK" | _sanitize
-_LAKE_SEEN=$([ -f "$_GH/.completeness-intro-seen" ] && echo "yes" || echo "no")
+if [ -n "$_FIRST_TASK" ]; then printf 'FIRST_TASK: %s\n' "$_FIRST_TASK" | _sanitize; else echo "FIRST_TASK: "; fi
+_LAKE_SEEN="no"; [ -f "$_GH/.completeness-intro-seen" ] && _LAKE_SEEN="yes"
 echo "LAKE_INTRO: $_LAKE_SEEN"
-_TEL=$("$_BIN/gstack-config" get telemetry 2>/dev/null || true)
-_TEL_PROMPTED=$([ -f "$_GH/.telemetry-prompted" ] && echo "yes" || echo "no")
-_TEL_START=$(date +%s)
-# PID+epoch alone is guessable; a random suffix makes the block-binding token
-# unforgeable by content reflected into the same tool result. Falls back to
-# this process's pid when urandom is unavailable, so two same-second starts
-# never share a SESSION_ID (it also keys their lease runs, GST-1205).
-_SID_RAND=$(od -An -N4 -tx4 /dev/urandom 2>/dev/null | tr -d ' \n' || true)
-_SESSION_ID="$PARENT_PID-$_TEL_START-${_SID_RAND:-$$}"
-# The install-scoped twin (bin/gstack-lease): what bin/gstack-upgrade reads
-# before moving a checkout other sessions share. This run holds it until
-# gstack-skill-end releases its SESSION_ID (GST-1205). Fail-open, but a lease
-# the held lock kept from being written is reported.
-"$_BIN/gstack-lease" touch --pid "$PARENT_PID" --run "$_SESSION_ID" >/dev/null 2>&1 || {
-  [ $? -eq 3 ] && echo "gstack-lease: the lease directory stayed locked by a live process; this session holds no workflow lease, so bin/gstack-upgrade cannot see it" >&2
-  true
-}
+if [ "$_CFG_LOADED" = "1" ]; then _TEL="${_gstack_cfg_b_telemetry:-off}"
+else _TEL=$("$_BIN/gstack-config" get telemetry 2>/dev/null || true); fi
+_TEL_PROMPTED="no"; [ -f "$_GH/.telemetry-prompted" ] && _TEL_PROMPTED="yes"
+_LEASE_RC=0
+if [ -n "$_LEASE_PID" ]; then
+  wait "$_LEASE_PID" 2>/dev/null || _LEASE_RC=$?
+else
+  "$_BIN/gstack-lease" touch "${_LEASE_ROOT_ARGS[@]}" --pid "$PARENT_PID" --run "$_SESSION_ID" >/dev/null 2>&1 || _LEASE_RC=$?
+fi
+[ "$_LEASE_RC" -eq 3 ] && echo "gstack-lease: the lease directory stayed locked by a live process; this session holds no workflow lease, so bin/gstack-upgrade cannot see it" >&2 || true
 echo "TELEMETRY: ${_TEL:-off}"
 echo "TEL_PROMPTED: $_TEL_PROMPTED"
 echo "SESSION_ID: $_SESSION_ID"
 echo "TEL_START: $_TEL_START"
-_EXPLAIN_LEVEL=$("$_BIN/gstack-config" get explain_level 2>/dev/null || echo "default")
+if [ "$_CFG_LOADED" != "1" ]; then
+  _EXPLAIN_LEVEL=$("$_BIN/gstack-config" get explain_level 2>/dev/null || echo "default")
+else
+  _EXPLAIN_LEVEL="${_gstack_cfg_b_explain_level:-default}"
+fi
 if [ "$_EXPLAIN_LEVEL" != "default" ] && [ "$_EXPLAIN_LEVEL" != "terse" ]; then _EXPLAIN_LEVEL="default"; fi
 echo "EXPLAIN_LEVEL: $_EXPLAIN_LEVEL"
-_QUESTION_TUNING=$("$_BIN/gstack-config" get question_tuning 2>/dev/null || echo "false")
+if [ "$_CFG_LOADED" = "1" ]; then
+  _QUESTION_TUNING="${_gstack_cfg_b_question_tuning:-false}"
+  _UPDATE_CHECK="${_gstack_cfg_b_update_check:-true}"
+else
+  _QUESTION_TUNING=$("$_BIN/gstack-config" get question_tuning 2>/dev/null || echo "false")
+  _UPDATE_CHECK=$("$_BIN/gstack-config" get update_check 2>/dev/null || echo "true")
+fi
 echo "QUESTION_TUNING: $_QUESTION_TUNING"
-_UPDATE_CHECK=$("$_BIN/gstack-config" get update_check 2>/dev/null || echo "true")
 echo "UPDATE_CHECK: $_UPDATE_CHECK"
-mkdir -p "$_GH/analytics" 2>/dev/null || true
-# Privacy at the writer (plan B1): an unattended session never records usage or
-# sends telemetry, even with an inherited enabled setting or pending queue work;
-# the pending files stay for the next human session to drain.
+[ -d "$_GH/analytics" ] || mkdir -p "$_GH/analytics" 2>/dev/null || true
 if [ "$_SESSION_KIND" = "unattended" ]; then
   echo "TELEMETRY_WRITE: skipped (unattended session)"
 else
 if [ "$_TEL" != "off" ]; then
-  echo '{"skill":"'"$SKILL_NAME"'","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","repo":"'$(_repo=$(basename "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null | tr -cd 'a-zA-Z0-9._-'); echo "${_repo:-unknown}")'"}' >> "$_GH/analytics/skill-usage.jsonl" 2>/dev/null || true
+  _tel_top="$_SS_GIT_ROOT"; [ -n "$_tel_top" ] || _tel_top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  _clean_id "${_tel_top##*/}"; _repo="${_ci_out:-unknown}"
+  echo '{"skill":"'"$SKILL_NAME"'","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","repo":"'"$_repo"'"}' >> "$_GH/analytics/skill-usage.jsonl" 2>/dev/null || true
 fi
-for _PF in $(find "$_GH/analytics" -maxdepth 1 -name '.pending-*' 2>/dev/null); do
-  if [ -f "$_PF" ]; then
-    if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
-      "$_BIN/gstack-telemetry-log" --event-type skill_run --skill _pending_finalize --outcome unknown --session-id "$_SESSION_ID" 2>/dev/null || true
-    fi
-    rm -f "$_PF" 2>/dev/null || true
+for _PF in "$_GH/analytics"/.pending-*; do
+  [ -f "$_PF" ] || continue
+  if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
+    "$_BIN/gstack-telemetry-log" --event-type skill_run --skill _pending_finalize --outcome unknown --session-id "$_SESSION_ID" 2>/dev/null || true
   fi
-  # Deliberate throttle: drain at most ONE orphaned pending file per skill
-  # start so a backlog can't stall the preamble.
+  rm -f "$_PF" 2>/dev/null || true
   break
 done
 fi
-eval "$("$_BIN/gstack-slug" 2>/dev/null)" 2>/dev/null || true
-for _former in $("$_BIN/gstack-slug" --get FORMER_SLUGS 2>/dev/null || true); do
-  echo "gstack: earlier data for this project is in projects/$_former (a worktree's old bucket). Merge it: gstack-slug --adopt-legacy --from $_former   (or stop this reminder: gstack-slug --adopt-legacy --dismiss $_former)"
-done
+if [ -n "$_FAST_SLUG" ]; then
+  SLUG="$_FAST_SLUG"
+else
+  eval "$("$_BIN/gstack-slug" 2>/dev/null)" 2>/dev/null || true
+fi
+if [ -s "$_GH/projects/${SLUG:-unknown}/.former-slugs" ]; then
+  for _former in $("$_BIN/gstack-slug" --get FORMER_SLUGS 2>/dev/null || true); do
+    echo "gstack: earlier data for this project is in projects/$_former (a worktree's old bucket). Merge it: gstack-slug --adopt-legacy --from $_former   (or stop this reminder: gstack-slug --adopt-legacy --dismiss $_former)"
+  done
+fi
 _LEARN_FILE="$_GH/projects/${SLUG:-unknown}/learnings.jsonl"
 if [ -f "$_LEARN_FILE" ]; then
   _LEARN_COUNT=$(wc -l < "$_LEARN_FILE" 2>/dev/null | tr -d ' ')
@@ -293,39 +286,31 @@ if [ -f "$_LEARN_FILE" ]; then
   if [ "$_LEARN_COUNT" -gt 5 ] 2>/dev/null; then
     _LEARN_ERR=$(mktemp "${TMPDIR:-/tmp}/gstack-learn-err.XXXXXX" 2>/dev/null) || _LEARN_ERR=/dev/null
     if ! "$_BIN/gstack-learnings-search" --limit 3 2>"$_LEARN_ERR" | _sanitize; then
-      echo "LEARNINGS: unavailable ($(head -n 1 "$_LEARN_ERR" 2>/dev/null))"
+      _le1=""; IFS= read -r _le1 < "$_LEARN_ERR" 2>/dev/null || true
+      echo "LEARNINGS: unavailable ($_le1)"
     fi
     [ "$_LEARN_ERR" = /dev/null ] || rm -f "$_LEARN_ERR"
   fi
 else
   echo "LEARNINGS: 0"
 fi
-# Plan A3: on an ephemeral root an unattended run's learnings would be written
-# to a disk that vanishes; say so instead of writing silently.
 if [ "$_SESSION_KIND" = "unattended" ] && [ "$_DURABLE" = "no" ]; then
   echo "learnings: skipped (state root is ephemeral; set GSTACK_STATE_ROOT)"
 fi
-# The autoplan publication guard is the PreToolUse hook the Claude render of
-# autoplan/SKILL.md declares in its frontmatter. Claude Code (CLAUDECODE is
-# set there; GSTACK_ACTIVE_HOST names an env-var host) runs it whatever the
-# session kind, so an unattended Claude Code run is guarded too (GST-3062).
-# Every other host never runs it, and publication order rests on the per-phase
-# snapshot hashes. The line is printed, never used to allow anything; B0's
-# validator requires one of the two in an unattended run's review-record.md.
-# lib/autoplan-guard-status.ts holds the same rule.
 if [ "$SKILL_NAME" = "autoplan" ]; then
   if [ -n "${CLAUDECODE:-}" ] && { [ -z "${GSTACK_ACTIVE_HOST:-}" ] || [ "${GSTACK_ACTIVE_HOST:-}" = "claude" ]; } &&
-     awk 'NR == 1 { if ($0 !~ /^---\r?$/) exit 1; next } /^---\r?$/ { exit found ? 0 : 1 } /autoplan\/bin\/phase-publication-hook/ { found = 1 } END { exit found ? 0 : 1 }' "$(dirname "$_BIN")/autoplan/SKILL.md" 2>/dev/null; then
+     awk 'NR == 1 { if ($0 !~ /^---\r?$/) exit 1; next } /^---\r?$/ { exit found ? 0 : 1 } /autoplan\/bin\/phase-publication-hook/ { found = 1 } END { exit found ? 0 : 1 }' "$_ROOT_DIR/autoplan/SKILL.md" 2>/dev/null; then
     echo "autoplan guard: enforced by Claude Code's /autoplan hook at phase Reads and reviewer dispatch; publish each phase report as visible message text, not reasoning, before the next phase (GUARD_ENFORCED)"
   else
     echo "autoplan guard: not enforced by this host; publication order is unverified (GUARD_NOT_INSTALLED)"
   fi
 fi
-"$_BIN/gstack-timeline-log" '{"skill":"'"$SKILL_NAME"'","event":"started","branch":"'"$_BRANCH"'","session":"'"$_SESSION_ID"'"}' 2>/dev/null &
+GSTACK_TIMELINE_SLUG="${SLUG:-}" "$_BIN/gstack-timeline-log" '{"skill":"'"$SKILL_NAME"'","event":"started","branch":"'"$_BRANCH"'","session":"'"$_SESSION_ID"'"}' >/dev/null 2>&1 &
 _HAS_ROUTING="no"
 for _RF in CLAUDE.md AGENTS.md; do
   if [ -f "$_RF" ] && grep -q "## Skill routing" "$_RF" 2>/dev/null; then
     _HAS_ROUTING="yes"
+    break
   fi
 done
 echo "HAS_ROUTING: $_HAS_ROUTING"
@@ -398,8 +383,14 @@ _BRAIN_CONFIG_BIN="$_BIN/gstack-config"
 # configured (zero context cost for non-gbrain users). gbrain's config path
 # comes from gstack-gbrain-home.sh, which follows GBRAIN_HOME as gbrain does
 # (#4325); empty when that file is missing or gbrain would refuse GBRAIN_HOME.
-_GBRAIN_CONFIG=$( . "$_BIN/gstack-gbrain-home.sh" 2>/dev/null && gstack_gbrain_config_path ) || _GBRAIN_CONFIG=""
-if [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG" ] && command -v gbrain >/dev/null 2>&1; then
+_HAS_GBRAIN=0; command -v gbrain >/dev/null 2>&1 && _HAS_GBRAIN=1
+_GBRAIN_CONFIG=""
+if [ "$_HAS_GBRAIN" -eq 1 ] || [ -f "$HOME/.claude.json" ]; then
+  if . "$_BIN/gstack-gbrain-home.sh" 2>/dev/null; then
+    _GBRAIN_CONFIG=$(gstack_gbrain_config_path) || _GBRAIN_CONFIG=""
+  fi
+fi
+if [ "$_HAS_GBRAIN" -eq 1 ] && [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG" ]; then
   _GBRAIN_VERSION_OK=$(gbrain --version 2>/dev/null | grep -c '^gbrain ' || true)
   if [ "$_GBRAIN_VERSION_OK" -gt 0 ] 2>/dev/null; then
     _GBRAIN_PIN_PATH=""
@@ -434,47 +425,30 @@ if [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG" ] && command -v gbrain >/d
     # rendered by gstack-brain-context-load (#4329). Off with
     # \`gstack-config set gbrain_context_load off\`, and never in a deny repo.
     _CTX_SKILL_FILE="$_BIN/../$SKILL_NAME/SKILL.md"
+    if [ "$_CFG_LOADED" = "1" ]; then _GB_CTX_LOAD="${_gstack_cfg_b_gbrain_context_load:-}"
+    else _GB_CTX_LOAD=$("$_BRAIN_CONFIG_BIN" get gbrain_context_load 2>/dev/null || true); fi
     if [ "$_GBRAIN_REPO_TIER" != "deny" ] && [[ "$SKILL_NAME" =~ ^[a-z0-9-]{1,60}$ ]] \
       && grep -q '^  context_queries:' "$_CTX_SKILL_FILE" 2>/dev/null \
-      && [ "$("$_BRAIN_CONFIG_BIN" get gbrain_context_load 2>/dev/null)" != "off" ]; then
+      && [ "$_GB_CTX_LOAD" != "off" ]; then
       bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_BIN/gstack-brain-context-load.ts" \
         --skill-file "$_CTX_SKILL_FILE" --skill "$SKILL_NAME" --repo "${SLUG:-unknown}" 2>/dev/null | _sanitize || true
     fi
   fi
 fi
 
-_BRAIN_SYNC_MODE=$("$_BRAIN_CONFIG_BIN" get artifacts_sync_mode 2>/dev/null || echo off)
+if [ "$_CFG_LOADED" = "1" ]; then _BRAIN_SYNC_MODE="${_gstack_cfg_b_artifacts_sync_mode:-off}"
+else _BRAIN_SYNC_MODE=$("$_BRAIN_CONFIG_BIN" get artifacts_sync_mode 2>/dev/null || echo off); fi
 
-# Remote-MCP mode detection (Path 4 of /setup-gbrain): read claude.json
-# directly (no subprocess to claude CLI on the hot path). Both registration
-# scopes are read (#2499): nearest-ancestor project scope first, then user
-# scope; project-local BEATS user scope; the ancestor match accepts both path
-# separators (Windows project keys are backslash-formed).
+# Remote-MCP mode detection (#2499, #3539): project-local beats user scope.
 _GBRAIN_MCP_MODE="none"
 _GBRAIN_MCP_ENTRY=""
-# Cheap substring pre-filter: ~/.claude.json can be megabytes on real installs;
-# skip the full jq parse when no gbrain server is registered at all.
 if command -v jq >/dev/null 2>&1 && [ -f "$HOME/.claude.json" ] && grep -q '"gbrain"' "$HOME/.claude.json" 2>/dev/null; then
   _GBRAIN_MCP_ENTRY=$(jq -c --arg cwd "$PWD" '((.projects // {}) | to_entries | map(select((.key as $k | $cwd == $k or ($cwd | startswith($k + "/")) or ($cwd | startswith($k + "\\"))) and ((try .value.mcpServers.gbrain catch null) != null))) | sort_by(.key | length) | last | .value.mcpServers.gbrain) // .mcpServers.gbrain // empty' "$HOME/.claude.json" 2>/dev/null)
   _GBRAIN_MCP_TYPE=$(printf '%s' "$_GBRAIN_MCP_ENTRY" | jq -r '.type // .transport // empty' 2>/dev/null)
   case "$_GBRAIN_MCP_TYPE" in
     url|http|sse)
       _GBRAIN_MCP_MODE="remote-http"
-      # #3539: a loopback URL whose local gbrain config names a Postgres
-      # engine (a database_url, engine not pglite) and no remote_mcp marker is
-      # this machine's own `gbrain serve --http`, not a remote brain. A conservative subset of lib/gbrain-mcp-locality.ts, not
-      # an exact mirror: the URL test accepts only canonical loopback
-      # spellings (localhost, 127.a.b.c with valid decimal octets, [::1], a
-      # valid port), so other spellings stay remote here. It lowercases with
-      # ascii_downcase, not the "i" flag, which case-folds U+017F to "s". As in
-      # TS, a URL containing "${" is remote (Claude Code expands it), and the
-      # regex rejects userinfo. The config test
-      # matches the TS one: remote_mcp is a marker when JS-truthy, as in
-      # gbrain's isThinClient (null, false, 0 and "" are not), and
-      # database_url counts when non-blank after JS trim() and engine is not
-      # pglite. The config is _GBRAIN_CONFIG above (GBRAIN_HOME is the
-      # parent of .gbrain, as in gbrainConfigDir). test/gbrain-mcp-locality.test.ts
-      # runs both programs below against the TS rule.
+      # #3539: loopback URL + local Postgres gbrain config is local-stdio (test/gbrain-mcp-locality.test.ts).
       if printf '%s' "$_GBRAIN_MCP_ENTRY" | jq -e '(.url // "") | ascii_downcase | (contains("${") | not) and test("\\Ahttps?://(localhost|127(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|\\[::1\\])(:([0-9]{0,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?([/?#]|\\z)")' >/dev/null 2>&1 \
         && jq -e '((.remote_mcp // false) | . == false or . == 0 or . == "") and .engine != "pglite" and ((.database_url // "") | (type == "string" and test("[^\\s\\x{feff}]|\\x{0085}")))' \
           "$_GBRAIN_CONFIG" >/dev/null 2>&1; then
@@ -565,30 +539,16 @@ else
   echo "ARTIFACTS_SYNC: off"
 fi
 
-# ---------------------------------------------------------------------------
-# Instruction-emission layer (token-reduction Phase 2). One-time onboarding
-# text used to be inlined unconditionally in every SKILL.md (~7KB/skill);
-# it now appears ONLY when its runtime gate fires, wrapped in blocks the
-# preamble prose tells the model to follow. Security scoping (F4/OV4): each
-# header carries this run's SESSION_ID; the prose rule requires the match and
-# accepts blocks only from this command's direct tool result, so page/file
-# content cannot mint directives (passthrough output above is _sanitize-d).
-# Ack ownership (OV6): display-only tips write their done-marker here at
-# emit; interactive flows carry their ack commands inside the block for the
-# model to run after the interaction.
-# ---------------------------------------------------------------------------
-_ROOT_DIR=$(dirname "$_BIN")
-_emit_block() { echo "GSTACK_INSTRUCTION_BEGIN: $1 $_SESSION_ID"; cat; echo "GSTACK_INSTRUCTION_END"; }
+# Instruction-emission layer (F4/OV4/OV6): SESSION_ID-bound runtime blocks.
+_emit_block() {
+  echo "GSTACK_INSTRUCTION_BEGIN: $1 $_SESSION_ID"
+  local _el
+  while IFS= read -r _el; do printf '%s\n' "$_el"; done
+  [ -n "$_el" ] && printf '%s\n' "$_el"
+  echo "GSTACK_INSTRUCTION_END"
+}
 
-# Spawned sessions get NO interactive-onboarding blocks (#2733): no human is
-# watching, so an emitted prompt gets auto-answered (config writes nobody
-# approved) and ack-at-emit markers get consumed invisibly — the next HUMAN
-# session would never see the one-time prompt. Gating EMISSION here (not just
-# the prose-skip inside the spawned-session block) also gates the script-side
-# marker/state writes: .activated, .first-loop-tip-shown, and scaffold
-# telemetry stay untouched, so onboarding fires intact on the next human run.
-# The spawned-session block and the privacy-stop-gate below sit OUTSIDE this
-# guard: the former is the gate's inverse, the latter is interactive-only.
+# Gate interactive-onboarding blocks and marker writes on human sessions (#2733).
 if [ "$_NO_HUMAN" != "yes" ]; then
 
 # Upgrade flow (gated: update-check emitted something above).
@@ -709,15 +669,7 @@ fi
 
 fi # end interactive-onboarding guard (kind != spawned/unattended)
 
-# Unattended-session rules (plan B1, decision D6; every unattended session gets
-# them, like the spawned block). This is the runtime text that says how a
-# parent-driven run decides: recommended options are taken and logged, the
-# final gate is written and never approved, nothing is published or synced.
-# It also carries the host adaptation a harness without a Skill tool, slash
-# commands or AskUserQuestion needs, printed here so every host's render has it
-# without growing any skill's prose. The record sentence is per skill: only
-# skills with steps that write GSTACK_RESULT are told to end with it, and the
-# rest name the record the parent reads instead (docs/unattended.md, #3281).
+# Unattended-session rules (plan B1, D6, #3281; docs/unattended.md).
 if [ "$_SESSION_KIND" = "unattended" ]; then
   _UA_NONE="This skill writes no run directory and prints no GSTACK_RESULT line, so do not invent either; end at its first pending item and list that item, with every recommended option you took, in your final report."
   case "$SKILL_NAME" in
@@ -755,15 +707,10 @@ You are running inside a session spawned by an AI orchestrator (e.g., OpenClaw, 
 EOI
 fi
 
-# Privacy stop-gate (Phase 2, user-approved Q2: consent question surfaces only
-# when consent is actually pending; still fired through AskUserQuestion).
-# Interactive sessions ONLY: this block is emitted AFTER the spawned-session
-# block, so its "skip instruction blocks above" rule does not cover it — a
-# spawned session's auto-choose would accept data-sync consent no human gave.
-# Deferral is safe (EOV8): the config key stays unset, so the gate fires on
-# the next interactive run. Same reasoning suppresses it in headless runs.
-_ARTIFACTS_PROMPTED=$("$_BRAIN_CONFIG_BIN" get artifacts_sync_mode_prompted 2>/dev/null || echo "false")
-if [ "$_SESSION_KIND" = "interactive" ] && [ "$_BRAIN_SYNC_MODE" = "off" ] && [ "$_ARTIFACTS_PROMPTED" != "true" ] && command -v gbrain >/dev/null 2>&1; then
+# Privacy stop-gate (Q2/EOV8; interactive only, emitted after spawned-session).
+if [ "$_CFG_LOADED" = "1" ]; then _ARTIFACTS_PROMPTED="${_gstack_cfg_b_artifacts_sync_mode_prompted:-false}"
+else _ARTIFACTS_PROMPTED=$("$_BRAIN_CONFIG_BIN" get artifacts_sync_mode_prompted 2>/dev/null || echo "false"); fi
+if [ "$_SESSION_KIND" = "interactive" ] && [ "$_BRAIN_SYNC_MODE" = "off" ] && [ "$_ARTIFACTS_PROMPTED" != "true" ] && [ "$_HAS_GBRAIN" -eq 1 ]; then
   _emit_block privacy-stop-gate <<EOI
 Privacy stop-gate — ask once via AskUserQuestion:
 
@@ -779,7 +726,9 @@ fi
 # standard sessions while preserving full behavioral fidelity. Spawned and
 # unattended sessions keep their single dedicated session block.
 if [ "$_SESSION_KIND" = "interactive" ] || [ "$_SESSION_KIND" = "headless" ]; then
-  if [ "$GSTACK_PLAN_MODE" = "active" ] && [ "$("$_BIN/gstack-config" get plan_mode_preamble 2>/dev/null || echo "on")" != "off" ]; then
+  if [ "$_CFG_LOADED" = "1" ]; then _PLAN_MODE_PRE="${_gstack_cfg_b_plan_mode_preamble:-on}"
+  else _PLAN_MODE_PRE=$("$_BIN/gstack-config" get plan_mode_preamble 2>/dev/null || echo "on"); fi
+  if [ "$GSTACK_PLAN_MODE" = "active" ] && [ "$_PLAN_MODE_PRE" != "off" ]; then
     _emit_block plan-mode-active <<'EOI'
 GSTACK_PLAN_MODE is active: execute the invoked skill step by step within the host's plan-mode limits (a skill cannot grant itself an exception to read-only mode; commands marked "PLAN MODE EXCEPTION — ALWAYS RUN" run only where the host permits). At any STOP point, stop immediately — do NOT continue the workflow or call ExitPlanMode there. Call ExitPlanMode only after the skill completes (and for /plan-*-review skills, after the EXIT PLAN MODE GATE verifies the plan file ends with `## GSTACK REVIEW REPORT`) or if the user explicitly cancels or exits plan mode.
 EOI
@@ -792,7 +741,20 @@ EOI
   if [ "$_SKILL_PREFIX" = "true" ]; then
     printf 'SKILL_PREFIX is true: refer to gstack skills using `/gstack-*` names; file paths remain under `%s/[skill-name]/SKILL.md`.\n' "$_ROOT_DIR" | _emit_block skill-prefix
   fi
-  if [ "$("$_BIN/gstack-config" get operational_learnings 2>/dev/null || echo "on")" = "off" ]; then
+  if [ "$_CFG_LOADED" = "1" ]; then
+    _OP_RAW="$_gstack_cfg_b_operational_learnings"
+    if [ -z "$_OP_RAW" ]; then
+      _OP_LEARN="on"
+    else
+      _OP_RAW="${_OP_RAW%%#*}"
+      _OP_RAW="${_OP_RAW#"${_OP_RAW%%[![:space:]]*}"}"
+      _OP_RAW="${_OP_RAW%"${_OP_RAW##*[![:space:]]}"}"
+      case "$_OP_RAW" in [oO][nN]) _OP_LEARN="on" ;; *) _OP_LEARN="off" ;; esac
+    fi
+  else
+    _OP_LEARN=$("$_BIN/gstack-config" get operational_learnings 2>/dev/null || echo "on")
+  fi
+  if [ "$_OP_LEARN" = "off" ]; then
     _emit_block operational-learnings-off <<'EOI'
 OPERATIONAL_LEARNINGS is off: do NOT run `gstack-learnings-log` or write operational learnings to `~/.gstack` unless the user explicitly invokes `/learn`.
 EOI

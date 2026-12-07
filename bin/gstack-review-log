@@ -20,6 +20,9 @@
 # Diff reviews get wtree only from a consumed, matching start capture on an
 # unchanged tree. Completion/convergence are reviewer-reported, not proof that
 # a model read the code. Caller-supplied binding fields are always discarded.
+# A review finish that consumed its own start also records finish_wtree, a fingerprint
+# of the checkout as it stands, and saves it under review-finishes/ in the state
+# root so the Stop hook can tell whether anything changed after the review.
 # Plan-tier rows retain their legacy binding behavior.
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
@@ -35,6 +38,7 @@ mkdir -p "$GSTACK_HOME/projects/$SLUG"
 
 INPUT="${1:-}"
 export GSTACK_REVIEW_DIR="$GSTACK_HOME/projects/$SLUG"
+export GSTACK_REVIEW_STATE_ROOT="$GSTACK_HOME"
 export GSTACK_REVIEW_REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 export GSTACK_REVIEW_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse HEAD 2>/dev/null || true)"
 export GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts"
@@ -45,6 +49,7 @@ case "$(uname -s)" in
       GSTACK_REVIEW_LIB="$(cygpath -m "$GSTACK_REVIEW_LIB")"
       GSTACK_SHIP_BUDGET_LIB="$(cygpath -m "$GSTACK_SHIP_BUDGET_LIB")"
       GSTACK_REVIEW_DIR="$(cygpath -m "$GSTACK_REVIEW_DIR")"
+      GSTACK_REVIEW_STATE_ROOT="$(cygpath -m "$GSTACK_REVIEW_STATE_ROOT")"
     fi
     ;;
 esac
@@ -68,6 +73,7 @@ if [ -n "$COMMIT_FULL" ]; then
       MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && WTREE_OBJECTS="$(cygpath -m "$WTREE_OBJECTS")" ;;
     esac
     trap 'rm -rf "$WTREE_OBJECTS"' EXIT
+    export GSTACK_REVIEW_WTREE_OBJECTS="$WTREE_OBJECTS"
     trap 'exit 130' INT TERM
     WTREE=$(GSTACK_WTREE_OBJECT_DIR="$WTREE_OBJECTS" "$SCRIPT_DIR/gstack-wtree" --review || true)
     export GIT_ALTERNATE_OBJECT_DIRECTORIES="$WTREE_OBJECTS${GIT_ALTERNATE_OBJECT_DIRECTORIES:+:$GIT_ALTERNATE_OBJECT_DIRECTORIES}"

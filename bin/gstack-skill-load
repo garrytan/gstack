@@ -21,7 +21,14 @@
 # hold Claude Code's pipe open.
 
 exec 2>/dev/null
-_BIN=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+_SELF="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _SELF="${_SELF//\\//}" ;; esac
+case "$_SELF" in [A-Za-z]:\\*) _SELF="${_SELF//\\//}" ;; esac
+case "$_SELF" in
+  */*) _BIN_REL="${_SELF%/*}"; [ -n "$_BIN_REL" ] || _BIN_REL="/" ;;
+  *)   _BIN_REL="." ;;
+esac
+_BIN=$(cd "$_BIN_REL" 2>/dev/null && pwd)
 MODE=${1:-}
 [ $# -gt 0 ] && shift
 
@@ -274,30 +281,57 @@ OUT=$(mktemp "${TMPDIR:-/tmp}/gstack-skill-load.XXXXXX" 2>/dev/null) || {
   echo "SKILL_START: not run at load (no temp file); $RETRY."
   exit 0
 }
-trap 'rm -f "$OUT"' EXIT
+PID=""
+_kill_group() {
+  if [ -z "$PID" ]; then
+    IFS= read -r -u 3 -t 1 PID 2>/dev/null || PID=""
+  fi
+  case "$PID" in ''|*[!0-9]*) PID="" ;; esac
+  if [ -n "$PID" ]; then
+    kill -TERM -- "-$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || true
+    kill -KILL -- "-$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true
+  fi
+}
+trap 'exec 3<&- 2>/dev/null || true; rm -f "$OUT"' EXIT
+trap '_kill_group; exit 143' INT TERM HUP
 
-# Job control gives the start its own process group, so a timeout stops
-# everything it started.
-set -m
-"$_BIN/gstack-skill-start" "$@" --parent-pid "$HARNESS_PID" </dev/null >"$OUT" 2>&1 &
-PID=$!
-set +m
-TICKS=0
-while kill -0 "$PID" 2>/dev/null; do
-  if [ "$TICKS" -ge $((LIMIT * 10)) ]; then
-    kill -TERM -- "-$PID" 2>/dev/null || kill -TERM "$PID"
+# Event-driven bounded wait over process substitution (Bash 3.2+, zero polling
+# ticks, zero orphan watchdogs). The child runs in its own process group (set -m)
+# with stdout/stderr redirected to $OUT so neither it nor detached children hold
+# fd 3 open; the main shell reads PID then RC via read -u 3 -t, so SIGTERM/INT/HUP
+# to this process fires _kill_group immediately and cleans up the process group.
+exec 3< <(
+  _cpid=""
+  trap '[ -n "$_cpid" ] && { kill -TERM -- -"$_cpid" 2>/dev/null || kill -TERM "$_cpid" 2>/dev/null || true; kill -KILL -- -"$_cpid" 2>/dev/null || kill -KILL "$_cpid" 2>/dev/null || true; }; exit 143' INT TERM HUP
+  set -m
+  "$_BIN/gstack-skill-start" "$@" --parent-pid "$HARNESS_PID" </dev/null >"$OUT" 2>&1 &
+  _cpid=$!
+  set +m
+  printf '%s\n' "$_cpid"
+  wait "$_cpid"
+  printf '%s\n' "$?"
+)
+IFS= read -r -u 3 PID || PID=""
+case "$PID" in
+  ''|*[!0-9]*)
+    echo "SKILL_START: failed at load (exit 1); $RETRY."
+    exit 0 ;;
+esac
+RC=""
+if ! IFS= read -r -u 3 -t "$LIMIT" RC; then
+  if kill -0 "$PID" 2>/dev/null; then
+    kill -TERM -- "-$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || true
     sleep 1
-    kill -KILL -- "-$PID" 2>/dev/null || kill -KILL "$PID"
+    kill -KILL -- "-$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true
     cat "$OUT" 2>/dev/null
     [ -n "$(tail -c 1 "$OUT" 2>/dev/null)" ] && echo
     echo "SKILL_START: timed out after ${LIMIT}s at load; $RETRY."
     exit 0
   fi
-  sleep 0.1
-  TICKS=$((TICKS + 1))
-done
-wait "$PID"
-RC=$?
+  IFS= read -r -u 3 -t 1 RC || RC=1
+fi
+exec 3<&- 2>/dev/null || true
+case "$RC" in ''|*[!0-9]*) RC=1 ;; esac
 if [ "$RC" -ne 0 ]; then
   echo "SKILL_START: failed at load (exit $RC); $RETRY."
   exit 0

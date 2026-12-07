@@ -36,7 +36,7 @@ contract:
 
 Finish only when each of these exists (contract v1):
 
-- `specialists-dispatched`: the specialist selection printed (`Dispatching N specialists:` ...), then one Agent dispatch per specialist it names (none when a small diff skips them), plus `cross-cutting` when Bash prints `DIFF_LINES: N` over 200.
+- `specialists-dispatched`: unless inline (below), the specialist selection printed (`Dispatching N specialists:` ...), then one Agent dispatch per specialist it names (none when a small diff skips them), plus `cross-cutting` when `DIFF_LINES: N` > 200.
 - `edge-case-audit`: an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and `PROD_DIFF_LINES: N` < 100, `DIFF_LINES: N` < 500).
 - `outside-voice`: Step 4.8's `gstack-outside-voice --pass edge-case` status, or a non-ready `CODEX_MODE:`.
 - `review-report`: a `Pre-Landing Review` with Gate edits filled in (`none: <why>` where the skill's own stop rule leaves one empty); run `gstack-review-precision gate` if CRITICAL >= 1.
@@ -102,7 +102,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 ## Step 1: Check branch
 1. No diff: print **"Nothing to review — you're on the base branch or have no changes against it."** & stop.
 2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
-3. **Inline fast path** (not `--deep`/`--all-specialists`/`--<specialist>`/"full review"/"structured review"/"P1 gate"): **before reading diff/code**, `gstack-review-log --start review` + `--start edge-case-audit`; recompute `DIFF_BASE`; `gstack-review-precision select --diff-base "$DIFF_BASE" --markers`. On `single-pass-inline`, **skip `STOP` reads** (keep `edge-case-audit.md` if needed; interactive: 4.7 smoke): Step 3 read, `gstack-gate-diff <base>`, review + `EDGE-CASE AUDIT (inline):`, run `gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host claude` (`edge-case-audit.md` if `ready`/`unverified`/fail), `--finish` `edge-case-audit` (`"source":"in-host"`) + `review`.
+3. **Inline fast path** (not `--deep`/`--all-specialists`/`--<specialist>`/"full review"/"structured review"/"P1 gate"): **before reading diff/code**, `gstack-review-log --start review` + `--start edge-case-audit`; recompute `DIFF_BASE`; `gstack-review-precision select --diff-base "$DIFF_BASE" --markers`. On `single-pass-inline`, **skip `STOP` reads** (keep `edge-case-audit.md` if needed; interactive: 4.7 smoke): Step 3, `gstack-gate-diff "$DIFF_BASE"`, review, `EDGE-CASE AUDIT (inline):`, run `gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host claude` (`edge-case-audit.md` if `ready`/`unverified`/fail), `--finish` `edge-case-audit` (`"source":"in-host"`) + `review`.
 4. `gstack-contributor-mode detect` (`--contributor`): on `CONTRIBUTOR_MODE: on`, apply Steps 4–5 & log 5.8.
 
 ## Step 1.5: Scope Drift Detection
