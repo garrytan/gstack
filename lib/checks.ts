@@ -302,20 +302,73 @@ async function runCommand(ctx: PregateContext, check: Check, dir: string, timeou
   return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail };
 }
 
-function extractLanesContext(lines: string[] | undefined): string[] {
-  if (!lines?.length) return [];
-  const out: string[] = [];
+const MAX_CONTEXT_LINE_CHARS = 400;
+
+function boundContextLine(line: string): string {
+  return line.length > MAX_CONTEXT_LINE_CHARS ? `${line.slice(0, MAX_CONTEXT_LINE_CHARS)}… (+${line.length - MAX_CONTEXT_LINE_CHARS} chars)` : line;
+}
+
+function budgetTodos(todos: readonly string[], budget: number): string[] {
+  if (!todos.length || budget <= 0) return [];
+  if (todos.length <= budget) return [...todos];
+  const shown = budget > 1 ? todos.slice(0, budget - 1) : [];
+  const omitted = todos.length - shown.length;
+  return [...shown, `... ${omitted}${shown.length ? ' more' : ''} TODO line(s) omitted ...`];
+}
+
+function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): string[] {
+  if (!lines?.length || maxLines <= 0) return [];
+  const preHeaders: string[] = [];
+  const starter: string[] = [];
+  const todos: string[] = [];
+  const postHeaders: string[] = [];
   let inStarter = false;
+  let afterStarter = false;
+  let sawStarter = false;
   for (const line of lines) {
-    if (line.startsWith('PREGATE_STARTER: begin ')) inStarter = true;
+    if (line.startsWith('PREGATE_STARTER: begin ')) {
+      inStarter = true;
+      afterStarter = false;
+      sawStarter = true;
+    }
     if (inStarter) {
-      out.push(line);
-      if (line === 'PREGATE_STARTER: end') inStarter = false;
+      starter.push(boundContextLine(line));
+      if (line === 'PREGATE_STARTER: end') {
+        inStarter = false;
+        afterStarter = true;
+      }
       continue;
     }
-    if (line.startsWith('no policy:') || line.startsWith('not run:') || line.startsWith('requires-remote ') || line.startsWith('environment: ')) out.push(line);
+    if (afterStarter && line.startsWith('TODO ')) {
+      todos.push(boundContextLine(line));
+      continue;
+    }
+    afterStarter = false;
+    if (
+      line.startsWith('no policy:') ||
+      line.startsWith('no lane policy:') ||
+      line.startsWith('not run:') ||
+      line.startsWith('requires-remote ') ||
+      line.startsWith('environment: ')
+    ) {
+      (sawStarter ? postHeaders : preHeaders).push(boundContextLine(line));
+    }
   }
-  return out;
+  const total = preHeaders.length + starter.length + todos.length + postHeaders.length;
+  if (total <= maxLines) return [...preHeaders, ...starter, ...todos, ...postHeaders];
+  const keptPre = preHeaders.slice(0, maxLines);
+  const keptPost = postHeaders.slice(0, Math.max(0, maxLines - keptPre.length));
+  const rem = Math.max(0, maxLines - keptPre.length - keptPost.length);
+  if (rem === 0) return [...keptPre, ...keptPost];
+  const minTodoSlot = todos.length > 0 ? 1 : 0;
+  if (starter.length + minTodoSlot <= rem) {
+    return [...keptPre, ...starter, ...budgetTodos(todos, rem - starter.length), ...keptPost];
+  }
+  if (rem === 1 && starter.length > 0 && todos.length > 0) {
+    return [...keptPre, `PREGATE_STARTER: omitted (${starter.length} lines, ${todos.length} TODO line(s); run gstack-pregate init to generate .gstack/pregate.json)`, ...keptPost];
+  }
+  const starterSummary = starter.length > 0 ? [`PREGATE_STARTER: omitted (${starter.length} lines; run gstack-pregate init to generate .gstack/pregate.json)`] : [];
+  return [...keptPre, ...starterSummary, ...budgetTodos(todos, rem - starterSummary.length), ...keptPost];
 }
 
 async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
@@ -325,7 +378,7 @@ async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outc
   const r = await withFingerprint(ctx, 'lanes', 'tests', () => lanesCheck.run(ctx));
   const v = testVerdict(r);
   const hasRawLog = v.verdict !== 'PASS' && Boolean(r.log && r.logRange);
-  const context = hasRawLog && maxFailLines > QUICK_RED_LINES ? extractLanesContext(r.lines) : [];
+  const context = hasRawLog && maxFailLines > QUICK_RED_LINES ? extractLanesContext(r.lines, Math.max(0, maxFailLines - QUICK_RED_LINES)) : [];
   const excerptBudget = context.length ? Math.max(QUICK_RED_LINES, maxFailLines - context.length) : maxFailLines;
   const excerpt = hasRawLog ? readFailureExcerpt(r.log!, r.logRange!.start, r.logRange!.end, excerptBudget) : [];
   const lines = v.verdict === 'PASS' ? [] : excerpt.length ? [...excerpt, ...context] : boundFailureLines(r.lines ?? [], maxFailLines);
