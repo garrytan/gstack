@@ -11,7 +11,7 @@ import { runStagedClipRelease, type ClipRectBox } from "./verify-clip";
 import {
   boxUnion,
   computedStyleOf,
-  effectiveViewportBounds,
+  computeViewportOverflow,
   elementTagLabel,
   hasDecorativeClipOrMask,
   hasVisiblePaint,
@@ -71,11 +71,7 @@ function collectOutOfViewBoxDefects(
     const tag = el.localName.toLowerCase();
     const r = toRectBox(el.getBoundingClientRect());
     if ((r.width <= 0.5 && r.height <= 0.5) || (tag === "text" && !(el.textContent || "").trim())) continue;
-    const bounds = effectiveViewportBounds(el, svg, svgRect);
-    const dL = bounds.left - r.left;
-    const dT = bounds.top - r.top;
-    const dR = r.right - bounds.right;
-    const dB = r.bottom - bounds.bottom;
+    const { dL, dT, dR, dB } = computeViewportOverflow(el, svg, svgRect, r);
     const maxOver = Math.max(dL, dT, dR, dB);
     if (maxOver <= tolerancePx) continue;
     const sides = [
@@ -217,14 +213,21 @@ function checkMermaidNodeAndClusterText(
     actorGroups.set(rect.parentElement, list);
   }
   for (const [parent, rects] of actorGroups.entries()) {
-    const dedicatedGroup = parent.localName.toLowerCase() === "g" && rects.length === 1;
     for (const t of Array.from(parent.querySelectorAll(":scope > text"))) {
       if (isHiddenElement(t) || !(t.textContent || "").trim()) continue;
       const tb = toRectBox(t.getBoundingClientRect());
       if (tb.width <= 0.5 || tb.height <= 0.5) continue;
+      const isActorLabel = t.matches("text.actor");
+      const isNoteLabel = t.matches("text.noteText");
+      const typedRects = isActorLabel
+        ? rects.filter((e) => e.rect.matches("rect.actor"))
+        : isNoteLabel
+          ? rects.filter((e) => e.rect.matches("rect.note"))
+          : rects;
+      const candidates = typedRects.length > 0 ? typedRects : rects;
       let owner: { rect: Element; box: ClipRectBox } | null = null;
       let bestArea = 0;
-      for (const entry of rects) {
+      for (const entry of candidates) {
         const { w, h } = intersectionDims(entry.box, tb);
         const area = w * h;
         if (area > bestArea) {
@@ -232,7 +235,18 @@ function checkMermaidNodeAndClusterText(
           owner = entry;
         }
       }
-      if (!owner && dedicatedGroup && t.matches("text.actor, text.noteText")) owner = rects[0];
+      if (!owner && (isActorLabel || isNoteLabel) && typedRects.length > 0) {
+        const tcx = (tb.left + tb.right) / 2;
+        const tcy = (tb.top + tb.bottom) / 2;
+        let bestDist = Infinity;
+        for (const entry of typedRects) {
+          const dist = Math.hypot(tcx - (entry.box.left + entry.box.right) / 2, tcy - (entry.box.top + entry.box.bottom) / 2);
+          if (dist < bestDist) {
+            bestDist = dist;
+            owner = entry;
+          }
+        }
+      }
       if (!owner) continue;
       const sb = owner.box;
       const maxOver = Math.max(sb.left - tb.left, sb.top - tb.top, tb.right - sb.right, tb.bottom - sb.bottom);
@@ -581,12 +595,9 @@ export async function verifyDiagramSvg(
   sanitizeSvgDom(root);
   root.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.width} ${vb.height}`);
 
-  const baseW = options.targetWidthPx && options.targetWidthPx > 0 ? options.targetWidthPx : vpWidth;
-  const baseH = vpHeight * (baseW / vpWidth);
-  const minScale = Math.max(baseW, baseH) < 100 ? 100 / Math.max(baseW, baseH) : 1;
-  const maxScale = Math.min(1, MAX_STAGE_SIDE_PX / Math.max(baseW * minScale, baseH * minScale));
-  const stageW = Math.max(1, Math.round(baseW * minScale * maxScale));
-  const stageH = Math.max(1, Math.round(baseH * minScale * maxScale));
+  const desiredW = options.targetWidthPx && options.targetWidthPx > 0 ? options.targetWidthPx : vpWidth;
+  const stageW = Math.min(Math.max(Math.round(desiredW), 100), MAX_STAGE_SIDE_PX);
+  const stageH = Math.max(Math.round(vpHeight * (stageW / vpWidth)), 1);
   const { adopted, cleanup } = await mountIsolatedSvgStage(root, stageW, stageH, `gstack-verify-stage-${++stageSeq}`);
 
   try {
@@ -623,6 +634,7 @@ export async function verifyDiagramSvg(
     ]
       .map(capDefectFields)
       .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "high" ? -1 : 1));
+    const earlyCutoff = colls.omitted > 0 || textColls.omitted > 0;
     const totalDefects = allDefects.length + colls.omitted + textColls.omitted;
     const truncatedDefects = Math.max(0, totalDefects - MAX_REPORTED_DEFECTS);
     const defects = allDefects.length > MAX_REPORTED_DEFECTS ? allDefects.slice(0, MAX_REPORTED_DEFECTS) : allDefects;
@@ -644,7 +656,9 @@ export async function verifyDiagramSvg(
         clustersChecked: colls.clustersChecked,
         clipReleasePixels: clipRes.clippedPixels,
         clipReleaseRan: clipRes.ran,
-        ...(truncatedDefects > 0 ? { totalDefects, truncatedDefects } : {}),
+        ...(truncatedDefects > 0
+          ? { totalDefects, truncatedDefects, ...(earlyCutoff ? { countIsLowerBound: true } : {}) }
+          : {}),
       },
     };
   } finally {

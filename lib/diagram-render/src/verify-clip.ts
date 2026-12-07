@@ -94,7 +94,10 @@ function getLiveClipSpec(liveEl: Element): LiveClipSpec | null {
   const clipPath = rawClip && rawClip !== "none" ? normalizeClipPathUrl(rawClip) : "";
   const tag = liveEl.localName.toLowerCase();
   let overflowHidden = false;
-  if (tag === "svg" || tag === "symbol" || tag === "foreignobject") {
+  if (tag === "svg" || tag === "symbol") {
+    const isClip = (v: string) => v === "hidden" || v === "clip" || v === "scroll";
+    if (isClip(cs.overflow) || isClip(cs.overflowX) || isClip(cs.overflowY)) overflowHidden = true;
+  } else if (tag === "foreignobject") {
     if (cs.overflow !== "visible" || cs.overflowX !== "visible" || cs.overflowY !== "visible") overflowHidden = true;
   } else if (
     cs.overflow === "hidden" ||

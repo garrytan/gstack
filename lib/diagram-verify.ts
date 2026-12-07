@@ -76,6 +76,7 @@ export interface VerifyDiagramReport {
     clipReleaseRan: boolean;
     totalDefects?: number;
     truncatedDefects?: number;
+    countIsLowerBound?: boolean;
   };
 }
 
@@ -97,6 +98,7 @@ export interface VerifySummary {
   calibrated: boolean;
   calibrationNote?: string;
   defectCount: number;
+  defectCountIsLowerBound?: boolean;
   skippedCount: number;
   errorCount: number;
   targets: VerifyTargetResult[];
@@ -223,6 +225,7 @@ export function parseVerifyPayload(raw: string | undefined, engine: RenderEngine
 
   const targets = parsed.targets;
   let defectCount = 0;
+  let defectCountIsLowerBound = false;
   let skippedCount = 0;
   let errorCount = 0;
   let firstSkipReason: string | undefined;
@@ -243,6 +246,7 @@ export function parseVerifyPayload(raw: string | undefined, engine: RenderEngine
         ? Math.max(reportedDefects, r.metrics.totalDefects)
         : reportedDefects;
     defectCount += totalForTarget;
+    if (r.metrics?.countIsLowerBound) defectCountIsLowerBound = true;
     if (r.status === 'error') {
       errorCount++;
       firstErrorReason ??= r.reason ?? 'verify_error';
@@ -273,6 +277,7 @@ export function parseVerifyPayload(raw: string | undefined, engine: RenderEngine
     calibrated,
     ...(engine === 'aside' ? { calibrationNote: 'uncalibrated on aside engine until macOS verification' } : {}),
     defectCount,
+    ...(defectCountIsLowerBound ? { defectCountIsLowerBound: true } : {}),
     skippedCount,
     errorCount,
     targets,
@@ -303,8 +308,9 @@ export function formatVerifySummaryLines(summary: VerifySummary): string[] {
   const calPart = summary.engine ? ` calibrated=${summary.calibrated}` : '';
   const safeReason = safeEnumReason(summary.reason);
   const reasonPart = safeReason ? ` reason=${safeReason}` : '';
+  const defectStr = `${summary.defectCount}${summary.defectCountIsLowerBound ? '+' : ''}`;
   lines.push(
-    `VERIFY status=${summary.status}${reasonPart} targets=${summary.targets.length} defects=${summary.defectCount} skipped=${summary.skippedCount}${enginePart}${calPart} p50=${summary.p50DurationMs}ms`,
+    `VERIFY status=${summary.status}${reasonPart} targets=${summary.targets.length} defects=${defectStr} skipped=${summary.skippedCount}${enginePart}${calPart} p50=${summary.p50DurationMs}ms`,
   );
   if (summary.calibrationNote) {
     lines.push(`VERIFY_NOTE ${sanitizeInline(summary.calibrationNote)}`);
@@ -335,7 +341,10 @@ export function formatVerifyDetailLines(summary: VerifySummary): string[] {
       lines.push(`  DEFECT [${d.code}] (${d.severity}) ${target}: ${sanitizeInline(d.message)}`);
     }
     if (r.metrics?.truncatedDefects && r.metrics.truncatedDefects > 0) {
-      lines.push(`  TRUNCATED ${target}: ${r.metrics.truncatedDefects} additional defects omitted`);
+      const countLabel = r.metrics.countIsLowerBound
+        ? `at least ${r.metrics.truncatedDefects}`
+        : String(r.metrics.truncatedDefects);
+      lines.push(`  TRUNCATED ${target}: ${countLabel} additional defects omitted`);
     }
   }
   return lines;

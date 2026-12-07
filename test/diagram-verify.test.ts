@@ -916,6 +916,11 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
     expect(rText.defects.length).toBe(100);
     expect(rText.metrics.totalDefects ?? 0).toBeGreaterThan(100);
     expect(rText.metrics.truncatedDefects ?? 0).toBeGreaterThan(0);
+    expect(rText.metrics.countIsLowerBound).toBe(true);
+    const lbSummary = parseVerifyPayload(JSON.stringify({ targets: [{ target: 'dense.svg', report: rText }] }), 'browse');
+    expect(lbSummary.defectCountIsLowerBound).toBe(true);
+    expect(formatVerifySummaryLines(lbSummary)[0]).toContain(`defects=${lbSummary.defectCount}+`);
+    expect(formatVerifyDetailLines(lbSummary).some((l) => l.includes('TRUNCATED dense.svg: at least '))).toBe(true);
 
     const boxes: string[] = [];
     for (let k = 0; k < 250; k++) {
@@ -1007,6 +1012,21 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
     const actorDefects = rOver.defects.filter((d) => d.code === 'text-overflow');
     expect(actorDefects.some((d) => d.element === 'rect#actorA')).toBe(true);
     expect(actorDefects.some((d) => d.element === 'rect#actorB')).toBe(false);
+
+    // Displaced explicit text.actor in a shared <g> with multiple boxes still fails.
+    const displacedActor = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 90" width="360" height="90">',
+      '  <g>',
+      '    <rect id="a1" class="actor" x="20" y="5" width="100" height="24" fill="#eef" stroke="#333" />',
+      '    <text class="actor" x="70" y="65" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">Alice</text>',
+      '    <rect id="b1" class="actor" x="200" y="5" width="100" height="24" fill="#eef" stroke="#333" />',
+      '    <text class="actor" x="250" y="22" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">Bob</text>',
+      '  </g>',
+      '</svg>',
+    ].join('');
+    const rDisplaced = await runOracle(displacedActor);
+    expect(rDisplaced.status).toBe('fail');
+    expect(rDisplaced.defects.some((d) => d.code === 'text-overflow' && d.element === 'rect#a1')).toBe(true);
   }, 30_000);
 
   test('edge cases: xMidYMid slice crop, white stroke on transparent canvas, nested 30x30 <svg> crop, and s:svg prefix', async () => {
@@ -1062,17 +1082,69 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
     expect(rNestedBad.defects.some((d) => d.code === 'out-of-viewbox')).toBe(true);
 
     const nestedCropClean = [
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">',
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 100" width="240" height="100">',
       '  <svg x="10" y="10" width="30" height="30" viewBox="0 0 30 30">',
       '    <rect x="2" y="2" width="26" height="26" fill="#0ea5e9" />',
       '  </svg>',
       '  <svg x="60" y="10" width="30" height="30" overflow="visible">',
-      '    <rect x="0" y="0" width="80" height="20" fill="#10b981" />',
+      '    <rect x="0" y="0" width="60" height="20" fill="#10b981" />',
+      '  </svg>',
+      '  <svg x="130" y="10" width="30" height="30" overflow="auto">',
+      '    <rect x="0" y="0" width="60" height="20" fill="#6366f1" />',
       '  </svg>',
       '</svg>',
     ].join('');
     const rNestedClean = await runOracle(nestedCropClean);
     expect(rNestedClean.status, JSON.stringify(rNestedClean.defects)).toBe('pass');
+
+    // CSS-translated nested <svg> keeps child containment (no false positive).
+    const cssTranslatedNested = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">',
+      '  <svg x="10" y="10" width="30" height="30" style="transform:translateX(50px)">',
+      '    <rect x="0" y="0" width="20" height="20" fill="#0f172a" />',
+      '  </svg>',
+      '  <svg x="10" y="55" width="30" height="30" viewBox="0 0 60 60" style="transform:translateX(50px)">',
+      '    <rect x="0" y="0" width="40" height="40" fill="#0f172a" />',
+      '  </svg>',
+      '</svg>',
+    ].join('');
+    const rCssNested = await runOracle(cssTranslatedNested);
+    expect(rCssNested.status, JSON.stringify(rCssNested.defects)).toBe('pass');
+
+    // Rotated nested <svg> clips child in viewport-local frame (not AABB envelope).
+    const rotatedCropBad = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">',
+      '  <svg x="50" y="20" width="30" height="30" style="transform:rotate(45deg);transform-origin:65px 35px">',
+      '    <rect x="32" y="12" width="5" height="6" fill="#cc0000" />',
+      '  </svg>',
+      '</svg>',
+    ].join('');
+    const rRotBad = await runOracle(rotatedCropBad);
+    expect(rRotBad.status).toBe('fail');
+    expect(rRotBad.defects.some((d) => d.code === 'out-of-viewbox')).toBe(true);
+
+    const rotatedCropClean = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">',
+      '  <svg x="50" y="20" width="30" height="30" style="transform:rotate(45deg);transform-origin:65px 35px">',
+      '    <rect x="6" y="6" width="18" height="18" fill="#0ea5e9" />',
+      '  </svg>',
+      '</svg>',
+    ].join('');
+    const rRotClean = await runOracle(rotatedCropClean);
+    expect(rRotClean.status, JSON.stringify(rRotClean.defects)).toBe('pass');
+
+    // Tall 400x6000 SVG keeps 1:1 stage scale so modest (~5px) text overflow is still caught without shrinking.
+    const tallOverflow = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 6000" width="400" height="6000">',
+      '  <rect x="125" y="40" width="150" height="44" fill="#eef" stroke="#333" />',
+      '  <text x="200" y="67" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111">SlightlyTooWideForBox150</text>',
+      '</svg>',
+    ].join('');
+    const rTall = await runOracle(tallOverflow);
+    expect(rTall.status).toBe('fail');
+    const tallOv = rTall.defects.find((d) => d.code === 'text-overflow');
+    expect(tallOv).toBeDefined();
+    expect(tallOv!.overflowPx ?? 0).toBeGreaterThan(3);
 
     // 4. Namespace-prefixed <s:svg> root (clean, defective, and non-SVG namespace error).
     const prefixedClean = [

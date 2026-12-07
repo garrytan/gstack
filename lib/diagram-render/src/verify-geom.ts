@@ -56,6 +56,7 @@ export interface VerifyDiagramReport {
     clipReleaseRan: boolean;
     totalDefects?: number;
     truncatedDefects?: number;
+    countIsLowerBound?: boolean;
   };
 }
 
@@ -228,61 +229,157 @@ export function isScaffoldingEmptyRect(el: Element): boolean {
   return false;
 }
 
-/**
- * Compute the screen-space viewport box of a nested `<svg>` element.
- * Chromium's `nestedSvg.getBoundingClientRect()` returns the unclipped union
- * of its children rather than its viewport rectangle, so we map the element's
- * resolved x/y/width/height through its parent CTM (plus any own transform).
- */
-export function nestedSvgViewportBox(nestedSvg: Element): ClipRectBox | null {
-  const ns = nestedSvg as SVGSVGElement;
-  const parent = ns.parentElement as (Element & { getScreenCTM?: () => DOMMatrix | null }) | null;
-  if (!parent) return null;
-  if (typeof parent.getScreenCTM !== "function") return toRectBox(ns.getBoundingClientRect());
-  if (!ns.x?.baseVal || !ns.y?.baseVal || !ns.width?.baseVal || !ns.height?.baseVal) return null;
-  let ctm = parent.getScreenCTM();
-  if (!ctm) return null;
-  const ownMat = (ns as unknown as SVGGraphicsElement).transform?.baseVal?.consolidate?.()?.matrix;
-  if (ownMat) ctm = ctm.multiply(ownMat);
-  const x = ns.x.baseVal.value;
-  const y = ns.y.baseVal.value;
-  const w = ns.width.baseVal.value;
-  const h = ns.height.baseVal.value;
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return null;
-  const pts = [
-    [x, y], [x + w, y], [x, y + h], [x + w, y + h],
-  ].map(([px, py]) => [ctm!.a * px + ctm!.c * py + ctm!.e, ctm!.b * px + ctm!.d * py + ctm!.f]);
-  const left = Math.min(...pts.map((p) => p[0]));
-  const right = Math.max(...pts.map((p) => p[0]));
-  const top = Math.min(...pts.map((p) => p[1]));
-  const bottom = Math.max(...pts.map((p) => p[1]));
-  return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+/** In SVG, only hidden, clip, and scroll clip a viewport (visible and auto do not). */
+export function isClippingOverflow(val: string | null | undefined): boolean {
+  return val === "hidden" || val === "clip" || val === "scroll";
 }
 
-/** Intersect the root `svgRect` with every clipping nested `<svg>` ancestor. */
-export function effectiveViewportBounds(el: Element, svg: SVGSVGElement, svgRect: ClipRectBox): ClipRectBox {
-  let { left, top, right, bottom } = svgRect;
+interface Mat2D {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+function mulMat2d(m1: Mat2D, m2: Mat2D): Mat2D {
+  return {
+    a: m1.a * m2.a + m1.c * m2.b,
+    b: m1.b * m2.a + m1.d * m2.b,
+    c: m1.a * m2.c + m1.c * m2.d,
+    d: m1.b * m2.c + m1.d * m2.d,
+    e: m1.a * m2.e + m1.c * m2.f + m1.e,
+    f: m1.b * m2.e + m1.d * m2.f + m1.f,
+  };
+}
+
+function invMat2d(m: Mat2D): Mat2D | null {
+  const det = m.a * m.d - m.b * m.c;
+  if (!Number.isFinite(det) || Math.abs(det) <= 1e-9) return null;
+  return {
+    a: m.d / det,
+    b: -m.b / det,
+    c: -m.c / det,
+    d: m.a / det,
+    e: (m.c * m.f - m.d * m.e) / det,
+    f: (m.b * m.e - m.a * m.f) / det,
+  };
+}
+
+function viewBoxToViewportMatrix(ns: SVGSVGElement, vw: number, vh: number): Mat2D | null {
+  const vbAttr = ns.getAttribute("viewBox");
+  if (!vbAttr) return null;
+  const parts = vbAttr.trim().split(/[\s,]+/).map(Number);
+  if (parts.length !== 4 || !parts.every(Number.isFinite) || parts[2] <= 0 || parts[3] <= 0) return null;
+  const [vbX, vbY, vbW, vbH] = parts;
+  const parTokens = (ns.getAttribute("preserveAspectRatio") || "xMidYMid meet").trim().split(/\s+/);
+  const offset = parTokens[0] === "defer" ? 1 : 0;
+  const align = parTokens[offset] || "xMidYMid";
+  const meetOrSlice = parTokens[offset + 1] || "meet";
+  if (align === "none") {
+    const sx = vw / vbW;
+    const sy = vh / vbH;
+    return { a: sx, b: 0, c: 0, d: sy, e: -vbX * sx, f: -vbY * sy };
+  }
+  const scale = meetOrSlice === "slice" ? Math.max(vw / vbW, vh / vbH) : Math.min(vw / vbW, vh / vbH);
+  const alignX = align.startsWith("xMin") ? 0 : align.startsWith("xMax") ? 1 : 0.5;
+  const alignY = align.endsWith("YMin") ? 0 : align.endsWith("YMax") ? 1 : 0.5;
+  return { a: scale, b: 0, c: 0, d: scale, e: (vw - vbW * scale) * alignX - vbX * scale, f: (vh - vbH * scale) * alignY - vbY * scale };
+}
+
+function nestedSvgViewportMatrix(ns: SVGSVGElement, vw: number, vh: number): Mat2D | null {
+  if (typeof ns.getScreenCTM !== "function") return null;
+  const raw = ns.getScreenCTM();
+  if (!raw) return null;
+  const nsCtm: Mat2D = { a: raw.a, b: raw.b, c: raw.c, d: raw.d, e: raw.e, f: raw.f };
+  const vbMat = viewBoxToViewportMatrix(ns, vw, vh);
+  if (!vbMat) return nsCtm;
+  const invVb = invMat2d(vbMat);
+  return invVb ? mulMat2d(nsCtm, invVb) : null;
+}
+
+/**
+ * Compute overflow (in screen pixels) of `el` past the root `svgRect` and every
+ * clipping nested `<svg>` ancestor in each nested viewport's own local frame,
+ * preserving CSS transforms, transform-origin, rotations, and viewBox mapping.
+ */
+export function computeViewportOverflow(
+  el: Element,
+  svg: SVGSVGElement,
+  svgRect: ClipRectBox,
+  elRect: ClipRectBox,
+): { dL: number; dT: number; dR: number; dB: number } {
+  let dL = svgRect.left - elRect.left;
+  let dT = svgRect.top - elRect.top;
+  let dR = elRect.right - svgRect.right;
+  let dB = elRect.bottom - svgRect.bottom;
+
   let cur: Element | null = el.parentElement;
   while (cur && cur !== svg) {
     if (cur.localName.toLowerCase() === "svg") {
       const cs = computedStyleOf(cur);
-      const clipsX = cs.overflowX !== "visible";
-      const clipsY = cs.overflowY !== "visible";
+      const clipsX = isClippingOverflow(cs.overflowX);
+      const clipsY = isClippingOverflow(cs.overflowY);
       if (clipsX || clipsY) {
-        const vp = nestedSvgViewportBox(cur);
-        if (vp) {
-          if (clipsX) {
-            if (vp.left > left) left = vp.left;
-            if (vp.right < right) right = vp.right;
-          }
-          if (clipsY) {
-            if (vp.top > top) top = vp.top;
-            if (vp.bottom < bottom) bottom = vp.bottom;
+        const ns = cur as SVGSVGElement;
+        if (ns.width?.baseVal && ns.height?.baseVal) {
+          const vw = ns.width.baseVal.value;
+          const vh = ns.height.baseVal.value;
+          if ((clipsX && vw <= 0) || (clipsY && vh <= 0)) {
+            if (clipsX && vw <= 0) dR = Math.max(dR, elRect.width);
+            if (clipsY && vh <= 0) dB = Math.max(dB, elRect.height);
+          } else {
+            const vpMat = nestedSvgViewportMatrix(ns, vw, vh);
+            const invVp = vpMat ? invMat2d(vpMat) : null;
+            if (vpMat && invVp) {
+              let corners: Array<[number, number]> | null = null;
+              const gfx = el as SVGGraphicsElement;
+              if (el.localName.toLowerCase() !== "foreignobject" && typeof gfx.getBBox === "function" && typeof gfx.getScreenCTM === "function") {
+                try {
+                  const bb = gfx.getBBox();
+                  const elCtm = gfx.getScreenCTM();
+                  if (elCtm) {
+                    const toVp = mulMat2d(invVp, { a: elCtm.a, b: elCtm.b, c: elCtm.c, d: elCtm.d, e: elCtm.e, f: elCtm.f });
+                    corners = [
+                      [bb.x, bb.y],
+                      [bb.x + bb.width, bb.y],
+                      [bb.x, bb.y + bb.height],
+                      [bb.x + bb.width, bb.y + bb.height],
+                    ].map(([px, py]) => [toVp.a * px + toVp.c * py + toVp.e, toVp.b * px + toVp.d * py + toVp.f]);
+                  }
+                } catch {
+                  corners = null;
+                }
+              }
+              if (!corners) {
+                corners = [
+                  [elRect.left, elRect.top],
+                  [elRect.right, elRect.top],
+                  [elRect.left, elRect.bottom],
+                  [elRect.right, elRect.bottom],
+                ].map(([px, py]) => [invVp.a * px + invVp.c * py + invVp.e, invVp.b * px + invVp.d * py + invVp.f]);
+              }
+              const minX = Math.min(...corners.map((p) => p[0]));
+              const maxX = Math.max(...corners.map((p) => p[0]));
+              const minY = Math.min(...corners.map((p) => p[1]));
+              const maxY = Math.max(...corners.map((p) => p[1]));
+              const scaleX = Math.hypot(vpMat.a, vpMat.b);
+              const scaleY = Math.hypot(vpMat.c, vpMat.d);
+              if (clipsX) {
+                dL = Math.max(dL, (0 - minX) * scaleX);
+                dR = Math.max(dR, (maxX - vw) * scaleX);
+              }
+              if (clipsY) {
+                dT = Math.max(dT, (0 - minY) * scaleY);
+                dB = Math.max(dB, (maxY - vh) * scaleY);
+              }
+            }
           }
         }
       }
     }
     cur = cur.parentElement;
   }
-  return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  return { dL, dT, dR, dB };
 }
