@@ -16,7 +16,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseColor } from './design-lint/color';
 import { parseDesignMd, tokensFlat } from './design-md';
-import { redactUrlForArtifact, sanitizePageText, type SiteDigest, type WeightedEntry } from './design-measure-digest';
+import { redactUrlForArtifact, sanitizePageText, type InkRoles, type SiteDigest, type WeightedEntry } from './design-measure-digest';
+import { extractBodyInkColorFromCss, extractBodyInkColorFromHtml, resolveDigestInkRoles } from './design-measure-ink';
 
 export const MAX_CHECK_FILE_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MAX_DELTA_E = 3.0;
@@ -47,7 +48,7 @@ export interface PaletteMatchItem {
 }
 export interface ReferenceTargets {
   kind: 'site' | 'image'; palette: PaletteTarget[]; fonts: string[];
-  spacingPx: number[]; radiusTokens: (number | 'pill')[];
+  spacingPx: number[]; radiusTokens: (number | 'pill')[]; inkRoles?: InkRoles;
 }
 export interface SpecimenHygiene {
   status: 'pass' | 'warn' | 'fail' | 'skipped';
@@ -57,7 +58,7 @@ export interface SpecimenHygiene {
 }
 export interface ExtractedArtifactTokens {
   kind: ArtifactKind; colors: string[]; fonts: string[];
-  spacingPx: number[]; radiusTokens: (number | 'pill')[]; hygiene: SpecimenHygiene;
+  spacingPx: number[]; radiusTokens: (number | 'pill')[]; hygiene: SpecimenHygiene; bodyColor?: string | null;
 }
 export interface CheckOptions {
   digestPath?: string; maxDeltaE?: number; exactHex?: boolean;
@@ -282,15 +283,20 @@ function entryWeight(entry: unknown): number {
   return typeof w === 'number' && Number.isFinite(w) ? w : 1;
 }
 
-function extractSitePaletteTargets(digest: Partial<SiteDigest>): PaletteTarget[] {
+function extractSitePaletteTargets(digest: Partial<SiteDigest>, roles: InkRoles): PaletteTarget[] {
   const targets: PaletteTarget[] = [];
   const bg = normalizeHexColor(digest.page?.background);
   if (bg) targets.push({ role: 'background', hex: bg });
-
   const inks = Array.isArray(digest.ink) ? digest.ink : [];
-  for (const entry of inks) {
-    const hex = extractColorFromEntry(entry);
-    if (hex && (!bg || deltaE2000(hex, bg) > 3)) { targets.push({ role: 'ink', hex, weight: entryWeight(entry) }); break; }
+  const bodyHex = roles.body_ink && (!bg || deltaE2000(roles.body_ink, bg) > 3) ? roles.body_ink : null;
+  if (bodyHex) {
+    const match = inks.find((e) => extractColorFromEntry(e) === bodyHex);
+    targets.push({ role: 'ink', hex: bodyHex, weight: match ? entryWeight(match) : 1 });
+  } else {
+    for (const entry of inks) {
+      const hex = extractColorFromEntry(entry);
+      if (hex && (!bg || deltaE2000(hex, bg) > 3)) { targets.push({ role: 'ink', hex, weight: entryWeight(entry) }); break; }
+    }
   }
 
   const fills = Array.isArray(digest.fill) ? digest.fill : [];
@@ -393,9 +399,10 @@ export function extractReferenceTargets(raw: unknown): ReferenceTargets {
   for (const entry of Array.isArray(digest.radius) ? digest.radius : []) {
     if (entry && typeof entry === 'object' && typeof entry.value === 'string') rawRadii.push(...parseRadiusTokens(entry.value));
   }
+  const inkRoles = resolveDigestInkRoles(digest);
   const targets: ReferenceTargets = {
-    kind: 'site', palette: extractSitePaletteTargets(digest), fonts: extractSiteFontTargets(digest),
-    spacingPx, radiusTokens: dedupeRadius(rawRadii).slice(0, 4),
+    kind: 'site', palette: extractSitePaletteTargets(digest, inkRoles), fonts: extractSiteFontTargets(digest),
+    spacingPx, radiusTokens: dedupeRadius(rawRadii).slice(0, 4), inkRoles,
   };
   if (!targets.palette.length && !targets.fonts.length && !targets.spacingPx.length && !targets.radiusTokens.length) {
     throw new Error('Reference digest contains no measurable palette, font, spacing, or radius targets.');
@@ -559,7 +566,7 @@ function extractFromHtmlOrCss(text: string, kind: 'html' | 'css'): ExtractedArti
   const radii: (number | 'pill')[] = [];
   if (kind === 'css') {
     scanCssTokens(text, colors, fonts, spacing, radii);
-    return { kind, colors: [...colors], fonts: [...fonts], spacingPx: [...spacing], radiusTokens: dedupeRadius(radii), hygiene: { ...EMPTY_HYGIENE } };
+    return { kind, colors: [...colors], fonts: [...fonts], spacingPx: [...spacing], radiusTokens: dedupeRadius(radii), hygiene: { ...EMPTY_HYGIENE }, bodyColor: extractBodyInkColorFromCss(text) };
   }
   const activeHtml = stripDelimited(text, '<!--', '-->');
   const noScripts = splitTagBlocks(activeHtml, 'script').stripped;
@@ -590,6 +597,7 @@ function extractFromHtmlOrCss(text: string, kind: 'html' | 'css'): ExtractedArti
   return {
     kind, colors: [...colors], fonts: [...fonts], spacingPx: [...spacing],
     radiusTokens: dedupeRadius(radii), hygiene: inspectHtmlHygiene(activeHtml, cssCombined),
+    bodyColor: extractBodyInkColorFromHtml(text),
   };
 }
 
@@ -649,6 +657,7 @@ export function extractArtifactTokens(filePath: string, content: string): Extrac
 function evaluatePalette(
   targets: readonly PaletteTarget[], artifactColors: readonly string[],
   maxDeltaE: number, exactHex: boolean, failures: string[],
+  bodyCheck?: { bodyColor: string | null; mutedInk: string | null },
 ): PaletteSummary {
   if (targets.length === 0) {
     return { status: 'skipped', maxObservedDeltaE: null, exactMatches: 0, matchedCount: 0, totalCount: 0, items: [] };
@@ -657,10 +666,9 @@ function evaluatePalette(
   let maxObservedDeltaE: number | null = null, exactMatches = 0, matchedCount = 0;
   for (const target of targets) {
     let bestHex: string | null = null, bestDe = Number.POSITIVE_INFINITY;
-    for (const cand of artifactColors) {
-      const de = deltaE2000(target.hex, cand);
-      if (de < bestDe) { bestDe = de; bestHex = cand; if (de === 0) break; }
-    }
+    const useBodyInk = target.role === 'ink' && Boolean(bodyCheck?.bodyColor);
+    if (useBodyInk) { bestHex = bodyCheck!.bodyColor; bestDe = deltaE2000(target.hex, bestHex!); }
+    else { for (const cand of artifactColors) { const de = deltaE2000(target.hex, cand); if (de < bestDe) { bestDe = de; bestHex = cand; if (de === 0) break; } } }
     const exact = bestHex !== null && bestHex.toLowerCase() === target.hex.toLowerCase();
     const deltaE = bestHex !== null ? bestDe : null;
     const passed = exactHex ? exact : (deltaE !== null && deltaE <= maxDeltaE);
@@ -669,8 +677,12 @@ function evaluatePalette(
     if (deltaE !== null && (maxObservedDeltaE === null || deltaE > maxObservedDeltaE)) maxObservedDeltaE = deltaE;
     items.push({ role: target.role, expected: target.hex, matched: bestHex, deltaE, exact, passed });
     if (!passed) {
-      const detail = bestHex ? `closest ${bestHex} (Delta-E ${deltaE})` : 'no colors extracted from artifact';
-      failures.push(`Palette ${target.role} ${target.hex} missed (${detail}; limit ${exactHex ? 'exact hex' : 'Delta-E <= ' + maxDeltaE}).`);
+      const lim = exactHex ? 'exact hex' : 'Delta-E <= ' + maxDeltaE;
+      const mutedHit = useBodyInk && bestHex && bodyCheck?.mutedInk && deltaE2000(bestHex, bodyCheck.mutedInk) <= Math.max(maxDeltaE, 6);
+      failures.push(mutedHit
+        ? 'Palette body_ink ' + target.hex + ' missed: body text is bound to muted_ink ' + bestHex + ' (matches ' + bodyCheck!.mutedInk + ', Delta-E ' + deltaE + '; limit ' + lim + ').'
+        : useBodyInk ? 'Palette body_ink ' + target.hex + ' missed: body text uses ' + bestHex + ' (Delta-E ' + deltaE + '; limit ' + lim + ').'
+        : 'Palette ' + target.role + ' ' + target.hex + ' missed (' + (bestHex ? 'closest ' + bestHex + ' (Delta-E ' + deltaE + ')' : 'no colors extracted from artifact') + '; limit ' + lim + ').');
     }
   }
   return { status: matchedCount === items.length ? 'pass' : 'fail', maxObservedDeltaE, exactMatches, matchedCount, totalCount: items.length, items };
@@ -718,7 +730,8 @@ export function evaluateDesignFidelity(
   const minRadiusCoverage = opts.minRadiusCoverage ?? DEFAULT_MIN_RADIUS_COVERAGE;
   const failures: string[] = [], warnings: string[] = [];
   if (!reference) warnings.push('No --digest supplied; ran specimen hygiene only without reference fidelity comparison.');
-  const palette = evaluatePalette(reference?.palette ?? [], artifact.colors, maxDeltaE, exactHex, failures);
+  const bodyCheck = reference?.kind === 'site' && artifact.bodyColor ? { bodyColor: artifact.bodyColor, mutedInk: reference.inkRoles?.muted_ink ?? null } : undefined;
+  const palette = evaluatePalette(reference?.palette ?? [], artifact.colors, maxDeltaE, exactHex, failures, bodyCheck);
   const fonts = evaluateFonts(reference?.fonts ?? [], artifact.fonts, minFontCoverage, failures);
   const spacing = evaluateNumericCoverage('Spacing', reference?.spacingPx ?? [], (n) => `${n}px`, (t) => artifact.spacingPx.some((c) => Math.abs(c - t) <= 1), minSpacingCoverage, failures);
   const radius = evaluateNumericCoverage('Border-radius', reference?.radiusTokens ?? [], formatRadiusToken, (t) => t === 'pill' ? artifact.radiusTokens.includes('pill') : artifact.radiusTokens.some((c) => typeof c === 'number' && Math.abs(c - t) <= 1), minRadiusCoverage, failures);

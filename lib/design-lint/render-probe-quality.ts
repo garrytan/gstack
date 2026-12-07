@@ -433,7 +433,32 @@ export function glKeptSnapshot(P: Probes): PageSnapshot {
     const m = /\(\s*['"]?([a-zA-Z0-9_-]+)['"]?\s*\)/.exec(handler);
     return m ? m[1].toLowerCase() : undefined;
   };
+  const scripts = Array.from(document.scripts);
+  const hasExtScript = scripts.some((s) => !!(s.getAttribute('src') || '').trim());
+  const inlineJs = scripts.filter((s) => !(s.getAttribute('src') || '').trim()).map((s) => s.textContent || '').join('\n')
+    + '\n' + Array.from(document.querySelectorAll('[onclick]')).map((e) => e.getAttribute('onclick') || '').join('\n');
+  const boundIds = new Set<string>();
+  for (const m of inlineJs.matchAll(/(?:getElementById\(\s*['"]([^'"]+)['"]\)|querySelector(?:All)?\(\s*['"]#([a-zA-Z0-9_-]+)['"]\))/g)) { const h = m[1] || m[2]; if (h) boundIds.add(h); }
+  const hasDynDis = /\.disabled\s*=(?!=)(?!\s*(?:true\b|['"]true['"]))|(?:remove|toggle)Attribute\s*\(\s*['"](?:aria-)?disabled['"]|setAttribute\s*\(\s*['"]aria-disabled['"]\s*,(?!\s*['"]true['"])|\bariaDisabled\s*=(?!=)(?!\s*['"]true['"])/i.test(inlineJs);
+  const stepDir = (raw: string, el: Element): { g: string; s: string } | null => {
+    const sym = raw.trim();
+    if (/^[-\u2212\u2013]$/.test(sym)) return { g: 'qty', s: 'a' }; if (/^[+]$/.test(sym)) return { g: 'qty', s: 'b' };
+    if (/^(?:[<\u2039\u00ab\u2190\u25c0]|prev\.?)$/i.test(sym)) return { g: 'page', s: 'a' }; if (/^(?:[>\u203a\u00bb\u2192\u25b6]|next)$/i.test(sym)) return { g: 'page', s: 'b' };
+    const c = (raw + ' ' + (el.getAttribute('data-action') || '') + ' ' + el.id + ' ' + (el.getAttribute('aria-label') || '')).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+    const t = new Set(c.split(/[^a-z0-9]+/).filter(Boolean));
+    const qa = t.has('dec') || t.has('decr') || t.has('decrement') || t.has('decrease') || t.has('minus') || t.has('subtract') || t.has('less') || t.has('fewer') || /\bstep[-_\s]?down\b/.test(c);
+    const qb = t.has('inc') || t.has('incr') || t.has('increment') || t.has('increase') || t.has('plus') || t.has('more') || /\bstep[-_\s]?up\b/.test(c);
+    if (qa !== qb) return { g: 'qty', s: qa ? 'a' : 'b' };
+    const pa = t.has('prev') || t.has('previous') || t.has('first') || t.has('older') || t.has('earlier') || t.has('back');
+    const pb = t.has('next') || t.has('last') || t.has('newer') || t.has('forward');
+    if (pa !== pb) return { g: 'page', s: pa ? 'a' : 'b' };
+    const za = /\bzoom[-_\s]?out\b/.test(c), zb = /\bzoom[-_\s]?in\b/.test(c);
+    return za !== zb ? { g: 'zoom', s: za ? 'a' : 'b' } : null;
+  };
+  const stepRoot = (el: Element): Element | null => { let p = el.parentElement; if (p && p.tagName === 'LI') p = p.parentElement; return !p || /^(?:BODY|HTML|MAIN|FORM|TABLE|TBODY|SECTION|ARTICLE)$/.test(p.tagName) ? null : p; };
+  const inDisFs = (el: Element): boolean => { let leg = false; for (let p = el.parentElement; p; p = p.parentElement) { if (p.tagName === 'LEGEND') leg = true; if (p.tagName === 'FIELDSET' && !leg && p.hasAttribute('disabled')) return true; if (p.tagName === 'FIELDSET') leg = false; } return false; };
   const controls: ControlRecord[] = [];
+  const btnMeta: Array<{ rec: ControlRecord; dir: { g: string; s: string } | null; root: Element | null; fs: boolean }> = [];
   const formMap = new Map<HTMLFormElement, { fields: Set<string>; enterInputs: number; totalFields: number; okSubmit: boolean; disSubmit: boolean; submitMethods: Set<string>; action: string | undefined; method: string; handler: string | undefined; label: string; landmark: string; stableId: string | undefined }>();
   for (const f of Array.from(document.querySelectorAll('form'))) {
     if (quiet(f) || !vis(f)) continue;
@@ -469,7 +494,9 @@ export function glKeptSnapshot(P: Probes): PageSnapshot {
       const ti = el.getAttribute('tabindex'), hasKb = tag === 'BUTTON' || tag === 'INPUT' || (ti !== null && !/^-\d+$/.test(ti.trim()));
       if (isSubmit && fRec) { if (!disabled) { fRec.okSubmit = true; fRec.submitMethods.add(effMethod || fRec.method); } else fRec.disSubmit = true; }
       const unattached = isSubmit && !formEl && !fa && !click, op = !disabled && hasKb && !unattached;
-      controls.push({ index: controls.length, line: 1, kind: isSubmit ? 'submit' : 'button', label, rawLabel: rawLbl || 'button', landmark: lm, context: ctxOf(el, label), outcome: { action: fa || (isSubmit ? fRec?.action : undefined), method: isSubmit ? effMethod : undefined, handler: click || undefined, formRef: fRec ? (fRec.action || fRec.stableId || 'form') : undefined, inputType: tp || (isSubmit ? 'submit' : 'button'), nameValue: nm && val ? nm + '=' + val : undefined, target, stableId, entityKey, explicitWire: !!(click || fa || target || dataAction || isSubmit || tp === 'reset') }, operational: op, brokenReason: disabled ? 'control is disabled' : !hasKb ? 'custom role="button" lacks keyboard tabindex' : unattached ? 'submit button is not attached to a form' : undefined });
+      const rec: ControlRecord = { index: controls.length, line: 1, kind: isSubmit ? 'submit' : 'button', label, rawLabel: rawLbl || 'button', landmark: lm, context: ctxOf(el, label), outcome: { action: fa || (isSubmit ? fRec?.action : undefined), method: isSubmit ? effMethod : undefined, handler: click || undefined, formRef: fRec ? (fRec.action || fRec.stableId || 'form') : undefined, inputType: tp || (isSubmit ? 'submit' : 'button'), nameValue: nm && val ? nm + '=' + val : undefined, target, stableId, entityKey, explicitWire: !!(click || fa || target || dataAction || isSubmit || tp === 'reset' || (el.id && boundIds.has(el.id))) }, operational: op, brokenReason: disabled ? 'control is disabled' : !hasKb ? 'custom role="button" lacks keyboard tabindex' : unattached ? 'submit button is not attached to a form' : undefined };
+      controls.push(rec);
+      if (rec.kind === 'button') btnMeta.push({ rec, dir: stepDir(rec.rawLabel, el), root: stepRoot(el), fs: inDisFs(el) });
       continue;
     }
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
@@ -483,6 +510,11 @@ export function glKeptSnapshot(P: Probes): PageSnapshot {
       }
       controls.push({ index: controls.length, line: 1, kind: 'input', label, rawLabel: rawLbl || fk, landmark: lm, context: ctxOf(el, label), outcome: { inputType: tp, stableId: stableId || fk, entityKey }, operational: !disabled, brokenReason: disabled ? 'input control is disabled' : undefined });
     }
+  }
+  for (const b of btnMeta) {
+    if (b.rec.operational || b.rec.brokenReason !== 'control is disabled' || b.fs || !b.dir || !b.root) continue;
+    if (!hasDynDis && !(hasExtScript && b.rec.outcome.explicitWire)) continue;
+    if (btnMeta.some((o) => o !== b && o.rec.operational && o.root === b.root && o.dir && o.dir.g === b.dir!.g && o.dir.s !== b.dir!.s)) { b.rec.operational = true; b.rec.brokenReason = undefined; }
   }
   for (const fRec of formMap.values()) {
     const enterSubmit = !fRec.okSubmit && !fRec.disSubmit && !!fRec.action && fRec.enterInputs === 1 && fRec.totalFields === 1;
