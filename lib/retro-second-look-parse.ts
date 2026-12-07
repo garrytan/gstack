@@ -14,14 +14,16 @@ const VERSION_PREFIX_RE = /^v[0-9][0-9.]*\s+/;
 const REPO_QUALIFIER_PAT = '[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+';
 const PR_TARGET_PAT = '(?:(?:(?:pull|merge)\\s+request|pr|mr)\\s+)?(?:(' + REPO_QUALIFIER_PAT + '))?([#!])(\\d+)(?![0-9])';
 const GH_REVERTS_PR_RE = new RegExp('\\breverts\\s+' + PR_TARGET_PAT, 'gi');
-const DIRECT_REVERT_PR_RE = new RegExp('^revert\\s+' + PR_TARGET_PAT + '(?=\\s*$|\\s*[:(.\-])', 'i');
+const DIRECT_REVERT_PR_RE = new RegExp('^revert\\s+' + PR_TARGET_PAT + '(?!\\s+(?:if|unless|when|in\\s+case|should)\\b)(?=\\s|$|[:(.,;!\\-])', 'i');
 const BODY_DIRECT_REVERT_LINE_RE = new RegExp('^(?:this\\s+)?reverts?\\s+' + PR_TARGET_PAT + '(?:\\s*\\.)?$', 'i');
 const PR_REF_RE = new RegExp('(?:^|[\\s(\\["-])(?:(' + REPO_QUALIFIER_PAT + '))?([#!])(\\d+)(?![0-9])', 'g');
+const TRAILING_QUALIFIED_PR_RE = new RegExp('\\((?:(' + REPO_QUALIFIER_PAT + '))?([#!])(\\d+)\\)\\s*$');
 export const QUOTED_REVERT_RE = /^revert\s+"(.+?)"(?:\s+\([#!]\d+\))?\s*$/i;
 const CONVENTIONAL_REVERT_RE = /^revert(?:\([^)]+\))?!?:\s/i;
 const MERGE_PR_SUBJECT_RE = /^Merge pull request #(\d+)\b/i;
 const MERGE_BRANCH_SUBJECT_RE = /^Merge branch\s+/i;
 const SEE_MR_RE = /\bSee merge request\s+[^\s]*?(!\d+)(?![0-9])/i;
+const SEE_MR_QUALIFIED_RE = new RegExp('\\bSee merge request\\s+(?:(' + REPO_QUALIFIER_PAT + '))?(!\\d+)(?![0-9])', 'gi');
 const DIRECT_REVERT_SHA_RE = /^revert\s+(?:commit\s+)?([0-9a-f]{7,40})\b/i;
 const SUBJECT_REVERT_SHA_RE = /\breverts?\s+(?:commit\s+)?([0-9a-f]{7,40})\b/gi;
 const SUBJECT_COMMIT_SHA_RE = /\bcommit\s+([0-9a-f]{7,40})\b/gi;
@@ -55,7 +57,7 @@ function firstNonEmptyLine(text: string): string | null {
   return null;
 }
 export function parseOriginRepoSlug(remoteUrl: string): string | null {
-  const trimmed = remoteUrl.trim().replace(/\.git$/i, '').replace(/\/+$/, '');
+  const trimmed = remoteUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, '');
   const url = trimmed.match(/^[a-z][a-z0-9+.-]*:\/\/[^/]+\/([a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+)$/i);
   if (url) return url[1]!.toLowerCase();
   const ssh = trimmed.match(/^[^@/:]+@[^:/]+:([a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+)$/);
@@ -71,14 +73,42 @@ export function parseConfiguredRemoteSlugs(remoteVerboseOutput: string): Set<str
   }
   return slugs;
 }
-export function matchesPrLandingIdentity(subject: string, body: string, parentCount: number, prRef: string): boolean {
-  const escaped = prRef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function matchPrLanding(
+  subject: string,
+  body: string,
+  parentCount: number,
+  prRef: string,
+  repoQualifier?: string,
+  requireExplicitRepoMatch: boolean = false,
+): 'match' | 'conflict' | 'none' {
   const trimmed = subject.trim();
-  if (new RegExp(`\\(${escaped}\\)$`).test(trimmed)) return true;
-  if (new RegExp(`^Merge pull request ${escaped}(?![0-9])`, 'i').test(trimmed)) return true;
-  if (new RegExp(`^Merge branch .*${escaped}(?![0-9])`, 'i').test(trimmed)) return true;
-  return (parentCount > 1 || /^Merge\s/i.test(trimmed)) &&
-    new RegExp(`See merge request [^\\s]*${escaped}(?![0-9])`, 'i').test(body);
+  const expectedRepo = repoQualifier?.toLowerCase();
+  if (parentCount > 1 || /^Merge\s/i.test(trimmed)) {
+    let sawConflict = false;
+    let sawUnqualified = false;
+    for (const m of body.matchAll(SEE_MR_QUALIFIED_RE)) {
+      if (m[2] !== prRef) continue;
+      const footerSlug = m[1]?.toLowerCase();
+      if (!expectedRepo) return 'match';
+      if (footerSlug) {
+        if (footerSlug === expectedRepo) return 'match';
+        sawConflict = true;
+      } else {
+        sawUnqualified = true;
+      }
+    }
+    if (sawUnqualified && !requireExplicitRepoMatch) return 'match';
+    if (sawConflict) return 'conflict';
+  }
+  if (requireExplicitRepoMatch) return 'none';
+  const escaped = prRef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`\\(${escaped}\\)$`).test(trimmed)) return 'match';
+  if (new RegExp(`^Merge pull request ${escaped}(?![0-9])`, 'i').test(trimmed)) return 'match';
+  if (new RegExp(`^Merge branch .*${escaped}(?![0-9])`, 'i').test(trimmed)) return 'match';
+  return 'none';
+}
+export function matchesPrLandingIdentity(subject: string, body: string, parentCount: number, prRef: string, repoQualifier?: string): boolean {
+  return matchPrLanding(subject, body, parentCount, prRef, repoQualifier, false) === 'match';
 }
 function extractLandingPrRef(subject: string, body: string, parentCount: number): string | null {
   const trimmed = subject.trim();
@@ -165,7 +195,12 @@ export function extractPrCandidates(strippedSubject: string, body: string, selfP
     const lineMatch = line.trim().match(BODY_DIRECT_REVERT_LINE_RE);
     if (lineMatch) push(`${lineMatch[2]}${lineMatch[3]}`, lineMatch[1] || undefined, 'explicit');
   }
-  if (CONVENTIONAL_REVERT_RE.test(strippedSubject) || QUOTED_REVERT_RE.test(strippedSubject)) {
+  const quotedMatch = strippedSubject.match(QUOTED_REVERT_RE);
+  if (quotedMatch) {
+    const trail = quotedMatch[1]!.match(TRAILING_QUALIFIED_PR_RE);
+    if (trail) push(`${trail[2]}${trail[3]}`, trail[1] || undefined, 'inferred');
+  }
+  if (CONVENTIONAL_REVERT_RE.test(strippedSubject) || quotedMatch) {
     for (const m of strippedSubject.matchAll(PR_REF_RE)) push(`${m[2]}${m[3]}`, m[1] || undefined, 'inferred');
   }
   const out: PrCandidate[] = [];
@@ -230,10 +265,11 @@ function escapeLoneSurrogates(text: string): string {
     if (text[i] === '\\') {
       let j = i;
       while (j < text.length && text[j] === '\\') j++;
-      if (isLoneLowSurrogateAt(text, j) || /^x[0-9a-f]{2}/i.test(text.slice(j, j + 3))) {
-        out += '\\\\';
-        continue;
-      }
+      const runLen = j - i;
+      const needsDouble = isLoneLowSurrogateAt(text, j) || /^x[0-9a-f]{2}/i.test(text.slice(j, j + 3));
+      out += '\\'.repeat(needsDouble ? runLen * 2 : runLen);
+      i = j - 1;
+      continue;
     }
     out += text[i]!;
   }

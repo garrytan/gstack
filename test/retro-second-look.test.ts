@@ -574,11 +574,13 @@ describe('retro-second-look real git integration', () => {
       },
       true,
     );
-    expect(rForeign.status).toBe('none');
+    expect(rForeign).toEqual({ status: 'unlinked-revert', reason: 'foreign' });
     expect(prCalls).toEqual([{ ref: '#11', repo: 'other/repo' }]);
     expect(titleCalled).toBe(false);
     expect(parseOriginRepoSlug('git@gitlab.com:org/team/app.git')).toBe('org/team/app');
     expect(parseOriginRepoSlug('https://gitlab.com/Org/Team/App.git')).toBe('org/team/app');
+    expect(parseOriginRepoSlug('https://gitlab.com/Org/Team/App.git/')).toBe('org/team/app');
+    expect(parseOriginRepoSlug('https://github.com/acme/app.git///')).toBe('acme/app');
 
     // Fix 4: explicit subject #11 beats incidental body 'commit <sha>', and incidental body SHA never links alone
     const subjPrVsBodySha = makeCommit({
@@ -627,14 +629,14 @@ describe('retro-second-look real git integration', () => {
     expect(rBodyRevertSha.status).toBe('linked');
     if (rBodyRevertSha.status === 'linked') expect(rBodyRevertSha.revert.target).toBe('abcd1234');
 
-    // Fix 5: ambiguous identical-title reverts fail closed (and never flag unverifiable-shallow)
+    // Fix 5: ambiguous identical-title reverts fail closed, stay excluded from unlabeled follow-ups, and never flag unverifiable-shallow
     const ambTitle = makeCommit({ sha: 'a'.repeat(40), ct: T0, subject: 'Revert "fix: lint"', body: '' });
     expect(
-      classifyLinkedRevert(ambTitle, { ...emptyResolver, findPriorByTitle: () => ({ status: 'ambiguous' }) }, false).status,
-    ).toBe('none');
+      classifyLinkedRevert(ambTitle, { ...emptyResolver, findPriorByTitle: () => ({ status: 'ambiguous' }) }, false),
+    ).toEqual({ status: 'unlinked-revert', reason: 'ambiguous' });
     expect(
-      classifyLinkedRevert(ambTitle, { ...emptyResolver, findPriorByTitle: () => ({ status: 'ambiguous' }) }, true).status,
-    ).toBe('none');
+      classifyLinkedRevert(ambTitle, { ...emptyResolver, findPriorByTitle: () => ({ status: 'ambiguous' }) }, true),
+    ).toEqual({ status: 'unlinked-revert', reason: 'ambiguous' });
 
     // Fix 6: non-adjacent clock-skew triplets (backward skew 11:00 -> 10:00 -> 12:00 AND forward skew)
     const backSkew = computeSecondLook({
@@ -893,8 +895,8 @@ describe('retro-second-look real git integration', () => {
           findPriorByPr: (_p, ref, repo) => (repo ? { status: 'foreign' } : ref === '#42' ? { status: 'found', shortSha: 'loc4242' } : { status: 'miss' }),
         },
         false,
-      ).status,
-    ).toBe('none');
+      ),
+    ).toEqual({ status: 'unlinked-revert', reason: 'foreign' });
 
     // Foreign ref mentioned incidentally INSIDE quoted title still allows title lookup
     const foreignInTitleOnly = makeCommit({
@@ -933,10 +935,15 @@ describe('retro-second-look real git integration', () => {
     expect(matchesTitleLandingIdentity('Merge pull request #12 from acme/cache', 'Add caching', 2, 'Add caching (#999)')).toBe(false);
     expect(matchesTitleLandingIdentity('Merge pull request #12 from acme/cache', 'Add caching', 2, 'Add caching (#12)')).toBe(true);
 
-    // Truncated title scan never declares uniqueness
+    // Truncated title scan without two exact matches reports unavailable (error); two exact matches remain proven ambiguity
     const singleEntry = [{ shortSha: 'aaa1111', parentCount: 1, subject: 'Add caching', body: '' }];
+    const dupEntries = [
+      { shortSha: 'aaa1111', parentCount: 1, subject: 'Add caching', body: '' },
+      { shortSha: 'bbb2222', parentCount: 1, subject: 'Add caching', body: '' },
+    ];
     expect(resolveUniqueTitleMatch(singleEntry, 'Add caching', false)).toEqual({ status: 'found', shortSha: 'aaa1111' });
-    expect(resolveUniqueTitleMatch(singleEntry, 'Add caching', true)).toEqual({ status: 'ambiguous' });
+    expect(resolveUniqueTitleMatch(singleEntry, 'Add caching', true)).toEqual({ status: 'error', reason: 'title lookup exceeded scan limit' });
+    expect(resolveUniqueTitleMatch(dupEntries, 'Add caching', true)).toEqual({ status: 'ambiguous' });
 
     // URI-style SSH remote with port parses group/app cleanly (never 2222/group/app)
     expect(parseOriginRepoSlug('ssh://git@gitlab.example:2222/group/app.git')).toBe('group/app');
@@ -984,6 +991,161 @@ describe('retro-second-look real git integration', () => {
       if (res.followups.status === 'ok') {
         expect(res.followups.settledCommits).toBe(2);
         expect(res.followups.followedCommits).toBe(1);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('handles trailing-slash and remote-less repos, fork/upstream qualifiers, foreign SHA suppression, squash-bullet SHAs, quoted landing-PR precedence, explicit reason subjects, ambiguous follow-up exclusion, and linear backslash escaping', () => {
+    const T0 = 1_700_000_000;
+
+    // 1. Fork vs upstream GitLab footer qualifier enforcement
+    expect(
+      matchesPrLandingIdentity("Merge branch 'feat' into 'main'", 'Add billing\n\nSee merge request upstream/app!11', 2, '!11', 'fork/app'),
+    ).toBe(false);
+    expect(
+      matchesPrLandingIdentity("Merge branch 'feat' into 'main'", 'Add billing\n\nSee merge request upstream/app!11', 2, '!11', 'upstream/app'),
+    ).toBe(true);
+
+    // 2. Confirmed foreign target also suppresses fallback/loose SHA lookups inside quoted title
+    const foreignWithCommitTitle = makeCommit({
+      sha: '1'.repeat(40), ct: T0,
+      subject: 'Revert "Document commit abc1234" (#20)',
+      body: 'Reverts other/repo#11',
+    });
+    expect(
+      classifyLinkedRevert(
+        foreignWithCommitTitle,
+        {
+          ...emptyResolver,
+          isAncestor: (t) => (t === 'abc1234' ? { status: 'yes' } : { status: 'no' }),
+          findPriorByPr: (_p, _r, repo) => (repo ? { status: 'foreign' } : { status: 'miss' }),
+        },
+        false,
+      ),
+    ).toEqual({ status: 'unlinked-revert', reason: 'foreign' });
+
+    // 3. Canonical SHA search stops at squash-bullet boundary even when effective subject starts with Revert
+    const glSquashSha = makeCommit({
+      sha: '2'.repeat(40), ct: T0, parentCount: 2,
+      subject: "Merge branch 'revert-11' into 'main'",
+      body: 'Revert !11\n\n* This reverts commit abc1234.\n\nSee merge request acme/app!25',
+    });
+    const rGlSquash = classifyLinkedRevert(
+      glSquashSha,
+      {
+        ...emptyResolver,
+        isAncestor: (t) => (t === 'abc1234' ? { status: 'yes' } : { status: 'no' }),
+        findPriorByPr: (_p, ref) => (ref === '!11' ? { status: 'found', shortSha: 'gl11111' } : { status: 'miss' }),
+      },
+      false,
+    );
+    expect(rGlSquash.status).toBe('linked');
+    if (rGlSquash.status === 'linked') {
+      expect(rGlSquash.revert.kind).toBe('subject-pr');
+      expect(rGlSquash.revert.target).toBe('!11 (gl11111)');
+    }
+
+    // 4. Trailing landing suffix (#11) inside quoted title beats earlier incidental issue ref (#42)
+    const quotedIssueVsPr = makeCommit({
+      sha: '3'.repeat(40), ct: T0,
+      subject: 'Revert "#42: prevent cache eviction (#11)" (#20)',
+      body: '',
+    });
+    const rTrailPr = classifyLinkedRevert(
+      quotedIssueVsPr,
+      {
+        ...emptyResolver,
+        findPriorByPr: (_p, ref) =>
+          ref === '#42' ? { status: 'found', shortSha: 'iss4242' }
+            : ref === '#11' ? { status: 'found', shortSha: 'pr11111' }
+              : { status: 'miss' },
+      },
+      false,
+    );
+    expect(rTrailPr.status).toBe('linked');
+    if (rTrailPr.status === 'linked') expect(rTrailPr.revert.target).toBe('#11 (pr11111)');
+
+    // 5. Explicit subject with reason text still links, while conditional rollback stays rejected
+    const reasonSubject = makeCommit({ sha: '4'.repeat(40), ct: T0, subject: 'Revert #11 because it caused a regression', body: '' });
+    const rReason = classifyLinkedRevert(
+      reasonSubject,
+      { ...emptyResolver, findPriorByPr: (_p, ref) => (ref === '#11' ? { status: 'found', shortSha: 'pr11111' } : { status: 'miss' }) },
+      false,
+    );
+    expect(rReason.status).toBe('linked');
+    const condSubject = makeCommit({ sha: '5'.repeat(40), ct: T0, subject: 'Revert !11 if canary fails', body: '' });
+    expect(
+      classifyLinkedRevert(condSubject, { ...emptyResolver, findPriorByPr: () => ({ status: 'found', shortSha: 'gl11111' }) }, false).status,
+    ).toBe('none');
+
+    // 6. Ambiguous title revert is excluded from unlabeled follow-ups (never inflates denominator)
+    const ambFollow = computeSecondLook({
+      commits: [
+        makeCommit({ sha: 'a'.repeat(40), shortSha: 'a1', ct: T0, subject: 'Add feature', files: ['src/f.ts'] }),
+        makeCommit({ sha: 'b'.repeat(40), shortSha: 'b1', ct: T0 + 3600, subject: 'Add feature', files: ['src/f.ts'] }),
+        makeCommit({ sha: 'c'.repeat(40), shortSha: 'c1', ct: T0 + 7200, subject: 'Revert "Add feature"', files: ['src/f.ts'] }),
+      ],
+      sinceEpoch: T0 - 3600, obsEpoch: T0 + 5 * 24 * 3600, refTipEpoch: T0 + 7200,
+      isShallow: false, shallowBoundaryEpoch: null,
+      resolver: { ...emptyResolver, findPriorByTitle: () => ({ status: 'ambiguous' }) },
+    });
+    expect(ambFollow.reverts).toEqual({ status: 'ok', reverts: [] });
+    expect(ambFollow.followups.status).toBe('ok');
+    if (ambFollow.followups.status === 'ok') {
+      expect(ambFollow.followups.settledCommits).toBe(2);
+      expect(ambFollow.followups.followedCommits).toBe(1);
+    }
+
+    // 7. Linear-time backslash escaping (50k backslashes completes well under 2s)
+    const longRun = '\\'.repeat(50_000) + 'xfe';
+    const tStart = Date.now();
+    const escapedLines = formatSecondLook({
+      reverts: { status: 'ok', reverts: [{ shortSha: 'abc1234', kind: 'body-sha', target: 'def5678', subject: longRun }] },
+      followups: { status: 'unavailable', reason: 'none' },
+    });
+    expect(Date.now() - tStart).toBeLessThan(2_000);
+    expect(escapedLines[1]).toContain('\\\\\\');
+
+    // 8. Real git: remote-less repo & trailing-slash .git/ remote preserve GitHub Revert-button matching;
+    //    fork + upstream remotes reject fork/app!11 against See merge request upstream/app!11
+    const { dir, git, commitFile } = makeGitRepo('gstack-sl-remotes-');
+    try {
+      commitFile('src/feat.ts', 'export const f = 1;\n', 'Add feature (#1)', '2026-11-01T10:00:00Z');
+      commitFile('src/feat.ts', 'export const f = 0;\n', 'Revert "Add feature (#1)" (#2)\n\nReverts acme/app#1', '2026-11-01T11:00:00Z');
+      git(['checkout', '-b', 'up-mr']);
+      commitFile('src/mr.ts', 'export const m = 1;\n', 'wip mr', '2026-11-01T12:00:00Z');
+      git(['checkout', 'main']);
+      git(['merge', '--no-ff', 'up-mr', '-m', "Merge branch 'up-mr' into 'main'\n\nAdd MR\n\nSee merge request upstream/app!11"], {
+        GIT_AUTHOR_DATE: '2026-11-01T13:00:00Z', GIT_COMMITTER_DATE: '2026-11-01T13:00:00Z',
+      });
+      commitFile('src/mr.ts', 'export const m = 0;\n', 'Revert "Add MR (!11)" (!12)\n\nReverts fork/app!11', '2026-11-01T14:00:00Z');
+      commitFile('src/tip.ts', 'export const t = 1;\n', 'feat: settle', '2026-11-08T10:00:00Z');
+
+      const since = Math.floor(Date.parse('2026-11-01T00:00:00Z') / 1000);
+      // Without remotes, repo-qualified GitHub revert fails closed (matches base contract); explicit GitLab footer still rejected on slug mismatch
+      const noRemoteRes = runSecondLookOnRepo({ cwd: dir, ref: 'main', sinceEpoch: since });
+      expect(noRemoteRes.reverts.status).toBe('ok');
+      if (noRemoteRes.reverts.status === 'ok') {
+        expect(noRemoteRes.reverts.reverts).toHaveLength(0);
+      }
+
+      git(['remote', 'add', 'origin', 'https://github.com/acme/app.git/']);
+      const slashRes = runSecondLookOnRepo({ cwd: dir, ref: 'main', sinceEpoch: since });
+      expect(slashRes.reverts.status).toBe('ok');
+      if (slashRes.reverts.status === 'ok') {
+        expect(slashRes.reverts.reverts).toHaveLength(1);
+        expect(slashRes.reverts.reverts[0]!.kind).toBe('subject-pr');
+      }
+
+      git(['remote', 'add', 'fork', 'https://gitlab.com/fork/app.git']);
+      git(['remote', 'add', 'upstream', 'https://gitlab.com/upstream/app.git']);
+      const dualRemoteRes = runSecondLookOnRepo({ cwd: dir, ref: 'main', sinceEpoch: since });
+      expect(dualRemoteRes.reverts.status).toBe('ok');
+      if (dualRemoteRes.reverts.status === 'ok') {
+        expect(dualRemoteRes.reverts.reverts).toHaveLength(1);
+        expect(dualRemoteRes.reverts.reverts[0]!.target).toContain('#1');
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

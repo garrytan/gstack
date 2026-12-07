@@ -27,6 +27,7 @@ import {
   extractFallbackRevertShas,
   extractLooseConventionalShas,
   extractPrCandidates,
+  matchPrLanding,
   matchesPrLandingIdentity,
   matchesTitleLandingIdentity,
   normalizeSubjectForTitleMatch,
@@ -100,6 +101,7 @@ export interface SecondLookInput {
 }
 export type RevertVerdict =
   | { status: 'linked'; revert: LinkedRevert }
+  | { status: 'unlinked-revert'; reason: 'ambiguous' | 'foreign' }
   | { status: 'unverifiable-shallow'; target: string }
   | { status: 'error'; reason: string }
   | { status: 'none' };
@@ -152,7 +154,7 @@ export function classifyLinkedRevert(commit: SecondLookCommit, resolver: TargetR
   const { subject: effectiveSubject, body: effectiveBody, selfPr } = unwrapMergeCommit(commit);
   const stripped = stripVersionPrefix(effectiveSubject);
   const subjIsRevert = REVERT_SUBJECT_RE.test(stripped);
-  const bodyShas = extractBodyRevertShas(subjIsRevert ? effectiveBody : stripSquashBullets(effectiveBody));
+  const bodyShas = extractBodyRevertShas(stripSquashBullets(effectiveBody));
 
   const bodyHit = checkAncestorCandidates(bodyShas, parentRef, resolver, commit, 'body-sha');
   if (bodyHit) return bodyHit;
@@ -180,27 +182,27 @@ export function classifyLinkedRevert(commit: SecondLookCommit, resolver: TargetR
       unresolvedPrTarget = cand.ref;
     }
   }
+  if (sawExplicitForeignPr) return { status: 'unlinked-revert', reason: 'foreign' };
 
   const fallbackShas = extractFallbackRevertShas(stripped, effectiveBody);
   const fallbackHit = checkAncestorCandidates(fallbackShas, parentRef, resolver, commit, 'subject-sha');
   if (fallbackHit) return fallbackHit;
 
   const quoted = stripped.match(QUOTED_REVERT_RE);
-  let sawAmbiguousTitle = false;
-  if (quoted && !sawExplicitForeignPr) {
+  if (quoted) {
     const hit = resolver.findPriorByTitle(parentRef, quoted[1]!);
     if (hit.status === 'error') return { status: 'error', reason: hit.reason };
     if (hit.status === 'found') {
       return { status: 'linked', revert: { shortSha: commit.shortSha, kind: 'subject-title', target: hit.shortSha, subject: commit.subject } };
     }
-    if (hit.status === 'ambiguous') sawAmbiguousTitle = true;
+    if (hit.status === 'ambiguous') return { status: 'unlinked-revert', reason: 'ambiguous' };
   }
 
   const looseShas = extractLooseConventionalShas(stripped);
   const looseHit = checkAncestorCandidates(looseShas, parentRef, resolver, commit, 'subject-sha');
   if (looseHit) return looseHit;
 
-  const unresolvedQuoted = quoted !== null && !sawExplicitForeignPr && !sawAmbiguousTitle ? quoted[1]! : null;
+  const unresolvedQuoted = quoted !== null ? quoted[1]! : null;
   if (isShallow && (bodyShas.length > 0 || directSubjectShas.length > 0 || unresolvedPrTarget !== null || fallbackShas.length > 0 || unresolvedQuoted !== null || looseShas.length > 0)) {
     const rawTarget =
       bodyShas[0]?.slice(0, 10) ?? directSubjectShas[0]?.slice(0, 10) ?? unresolvedPrTarget ?? fallbackShas[0]?.slice(0, 10) ?? unresolvedQuoted ?? looseShas[0]?.slice(0, 10) ?? 'unknown';
@@ -362,6 +364,8 @@ export function computeSecondLook(input: SecondLookInput): SecondLookResult {
     if (verdict.status === 'linked') {
       excludedFromUnlabeled.add(commit.sha);
       if (inWindow) linkedReverts.push(verdict.revert);
+    } else if (verdict.status === 'unlinked-revert') {
+      excludedFromUnlabeled.add(commit.sha);
     } else if (verdict.status === 'error') {
       excludedFromUnlabeled.add(commit.sha);
       if (inWindow && revertUnavailableReason === null) revertUnavailableReason = verdict.reason;
@@ -440,18 +444,22 @@ function gitSyncRaw(cwd: string, args: string[], timeoutMs: number = GIT_TIMEOUT
 
 function loadGitCommits(cwd: string, ref: string, sinceEpoch: number, upperBoundEpoch?: number): SecondLookCommit[] | null {
   const marker = `__GSL_${crypto.randomBytes(8).toString('hex')}__`;
-  const buildArgs = (sinceFlag: string) => [
+  const buildArgs = (includeSinceAsFilter: boolean) => [
     '-c', 'core.quotePath=false', '-c', 'log.showSignature=false',
     'log', ref, '--first-parent', '-m', '--name-only', '-z',
-    `${sinceFlag}=@${sinceEpoch}`,
+    ...(includeSinceAsFilter ? [`--since-as-filter=@${sinceEpoch}`] : []),
     ...(upperBoundEpoch !== undefined ? [`--until=@${upperBoundEpoch}`] : []),
     `--format=${marker}%x00%H%x00%h%x00%ct%x00%P%x00%s%x00%b`,
   ];
-  let r = gitSyncRaw(cwd, buildArgs('--since-as-filter'));
+  let r = gitSyncRaw(cwd, buildArgs(true));
+  let filteredLocally = false;
   if (!r.runtimeError && r.status !== 0 && /unrecognized|unknown option/i.test(r.stderr)) {
-    r = gitSyncRaw(cwd, buildArgs('--since'));
+    r = gitSyncRaw(cwd, buildArgs(false));
+    filteredLocally = true;
   }
-  return r.runtimeError || r.status !== 0 ? null : parseNameOnlyZCommits(r.stdout, marker);
+  if (r.runtimeError || r.status !== 0) return null;
+  const commits = parseNameOnlyZCommits(r.stdout, marker);
+  return filteredLocally ? commits.filter((c) => c.ct >= sinceEpoch) : commits;
 }
 
 function parsePriorLogEntries(stdout: string): PriorLogEntry[] {
@@ -473,7 +481,7 @@ export function resolveUniqueTitleMatch(entries: readonly PriorLogEntry[], quote
     if (matchedShortSha === null) matchedShortSha = e.shortSha;
     else return { status: 'ambiguous' };
   }
-  if (truncated) return { status: 'ambiguous' };
+  if (truncated) return { status: 'error', reason: 'title lookup exceeded scan limit' };
   return matchedShortSha !== null ? { status: 'found', shortSha: matchedShortSha } : { status: 'miss' };
 }
 
@@ -506,7 +514,8 @@ function makeGitResolver(cwd: string, budgetMs: number = LOOKUP_BUDGET_MS): Targ
     },
 
     findPriorByPr(parentRef: string, prRef: string, repoQualifier?: string): PriorLookupOutcome {
-      if (repoQualifier && !localSlugs.has(repoQualifier.toLowerCase())) return { status: 'foreign' };
+      if (repoQualifier && localSlugs.size > 0 && !localSlugs.has(repoQualifier.toLowerCase())) return { status: 'foreign' };
+      const requireExplicitRepo = Boolean(repoQualifier) && localSlugs.size === 0;
       const key = `${parentRef}|${prRef}|${(repoQualifier ?? '').toLowerCase()}`;
       const cached = prCache.get(key);
       if (cached) return cached;
@@ -518,9 +527,13 @@ function makeGitResolver(cwd: string, budgetMs: number = LOOKUP_BUDGET_MS): Targ
       let outcome: PriorLookupOutcome = { status: 'miss' };
       if (r.runtimeError || r.status !== 0) outcome = { status: 'error', reason: r.runtimeError ?? `git log failed (exit ${r.status})` };
       else {
+        let sawConflict = false;
         for (const e of parsePriorLogEntries(r.stdout)) {
-          if (matchesPrLandingIdentity(e.subject, e.body, e.parentCount, prRef)) { outcome = { status: 'found', shortSha: e.shortSha }; break; }
+          const hit = matchPrLanding(e.subject, e.body, e.parentCount, prRef, repoQualifier, requireExplicitRepo);
+          if (hit === 'match') { outcome = { status: 'found', shortSha: e.shortSha }; break; }
+          if (hit === 'conflict') sawConflict = true;
         }
+        if (outcome.status === 'miss' && (sawConflict || requireExplicitRepo)) outcome = { status: 'foreign' };
       }
       prCache.set(key, outcome);
       return outcome;
