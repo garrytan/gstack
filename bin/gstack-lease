@@ -47,17 +47,14 @@
 # (hermetic tests; a dev checkout's own tests must not lease it). Bash 3.2
 # plus git, ps, find, stat, date, head, mkdir, mv, readlink.
 set -u
-BIN="$(cd "$(dirname "$0")" && pwd -P)"
-# shellcheck source=bin/gstack-install-verdict.sh
-. "$BIN/gstack-install-verdict.sh" 2>/dev/null || gstack_source_root() { (cd "$1/.." && pwd -P); }
-# shellcheck source=bin/gstack-harness-pid.sh
-. "$BIN/gstack-harness-pid.sh" 2>/dev/null || {
-  gstack_harness_pid() { printf '%s\n' "$1"; }
-  gstack_shared_harness() { [ "$(ps -o comm= -p "$1" 2>/dev/null | head -1 | sed 's|.*/||; s/^-//')" = capy-server ]; }
-}
-# shellcheck source=bin/gstack-lock.sh
-. "$BIN/gstack-lock.sh" 2>/dev/null || gstack_lock_take() { echo "gstack-lease: $BIN/gstack-lock.sh is missing; reinstall with ./setup" >&2; return 2; }
-
+_ls_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _ls_self="${_ls_self//\\//}" ;; esac
+case "$_ls_self" in [A-Za-z]:\\*) _ls_self="${_ls_self//\\//}" ;; esac
+case "$_ls_self" in
+  */*) _LS_BIN_REL="${_ls_self%/*}"; [ -n "$_LS_BIN_REL" ] || _LS_BIN_REL="/" ;;
+  *)   _LS_BIN_REL="." ;;
+esac
+BIN="$(cd "$_LS_BIN_REL" && pwd -P)"
 VERB="${1:-}"; [ $# -gt 0 ] && shift
 ROOT="" PID="" EXCLUDE="" FROM="" SHARED=0 RUN=""
 while [ $# -gt 0 ]; do
@@ -77,17 +74,57 @@ case "$VERB" in
   -h|--help|'') sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "gstack-lease: unknown verb '$VERB'" >&2; exit 2 ;;
 esac
-[ -n "$ROOT" ] || ROOT=$(gstack_source_root "$BIN")
-GIT_DIR_ABS=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) \
-  || { echo "gstack-lease: $ROOT is not a git checkout" >&2; exit 2; }
+# shellcheck source=bin/gstack-lock.sh
+. "$BIN/gstack-lock.sh" 2>/dev/null || gstack_lock_take() { echo "gstack-lease: $BIN/gstack-lock.sh is missing; reinstall with ./setup" >&2; return 2; }
+if [ -z "$ROOT" ]; then
+  # shellcheck source=bin/gstack-install-verdict.sh
+  . "$BIN/gstack-install-verdict.sh" 2>/dev/null || gstack_source_root() { (cd "$1/.." && pwd -P); }
+  ROOT=$(gstack_source_root "$BIN")
+fi
+if [ -z "$PID" ] || [ -n "$FROM" ] || [ "$VERB" = live ]; then
+  # shellcheck source=bin/gstack-harness-pid.sh
+  . "$BIN/gstack-harness-pid.sh" 2>/dev/null || {
+    gstack_harness_pid() { printf '%s\n' "$1"; }
+    gstack_shared_harness() { [ "$(ps -o comm= -p "$1" 2>/dev/null | head -1 | sed 's|.*/||; s/^-//')" = capy-server ]; }
+  }
+fi
+GIT_DIR_ABS=""
+if [ -d "$ROOT/.git" ] && [ -f "$ROOT/.git/HEAD" ]; then
+  GIT_DIR_ABS=$(cd "$ROOT/.git" 2>/dev/null && pwd -P) || GIT_DIR_ABS=""
+elif [ -f "$ROOT/.git" ]; then
+  _gl=""
+  IFS= read -r _gl < "$ROOT/.git" 2>/dev/null || true
+  _gl="${_gl%$'\r'}"
+  case "$_gl" in
+    "gitdir: "*)
+      _gd="${_gl#gitdir: }"; _gd="${_gd#"${_gd%%[! ]*}"}"
+      case "$_gd" in /*|[A-Za-z]:*) ;; *) _gd="$ROOT/$_gd" ;; esac
+      GIT_DIR_ABS=$(cd "$_gd" 2>/dev/null && pwd -P) || GIT_DIR_ABS=""
+      [ -n "$GIT_DIR_ABS" ] && [ -f "$GIT_DIR_ABS/HEAD" ] || GIT_DIR_ABS=""
+      ;;
+  esac
+fi
+if [ -z "$GIT_DIR_ABS" ]; then
+  GIT_DIR_ABS=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) \
+    || { echo "gstack-lease: $ROOT is not a git checkout" >&2; exit 2; }
+fi
 DIR="${GSTACK_LEASE_DIR:-$GIT_DIR_ABS/gstack-leases}"
 
 alive() { kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1; }
 identity() { # PID — the process's start identity, empty when unknown
   if [ -r "/proc/$1/stat" ] && [ -r /proc/sys/kernel/random/boot_id ]; then
-    _st=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+    if declare -F cat >/dev/null 2>&1; then
+      _st=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+      _bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || return 0
+    else
+      _st="" _bid=""
+      IFS= read -r _st < "/proc/$1/stat" 2>/dev/null || true
+      IFS= read -r _bid < /proc/sys/kernel/random/boot_id 2>/dev/null || true
+      [ -n "$_st" ] && [ -n "$_bid" ] || return 0
+    fi
     _st=${_st##*) }
-    _id="linux $(cat /proc/sys/kernel/random/boot_id 2>/dev/null) $(printf '%s\n' "$_st" | awk '{print $20}')"
+    set -- $_st
+    _id="linux $_bid ${20:-}"
   else
     _id="ps $(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//')"
   fi
@@ -97,7 +134,7 @@ identity() { # PID — the process's start identity, empty when unknown
 # valid_identity ID — a well-formed identity from either backend
 valid_identity() {
   case "$1" in
-    "linux "*) printf '%s\n' "$1" | grep -Eq '^linux [0-9a-f-]{36} [0-9]+$' ;;
+    "linux "*) [[ "$1" =~ ^linux\ [0-9a-f-]{36}\ [0-9]+$ ]] ;;
     "ps "?*) case "$1" in "ps "*[!\ ]*) return 0 ;; esac; return 1 ;;
     *) return 1 ;;
   esac
@@ -156,7 +193,13 @@ take() {
   return 1
 }
 # owner_of PATH — the token the lock PATH names, empty when it names none.
-owner_of() { if [ -L "$1" ]; then readlink "$1" 2>/dev/null; else head -1 "$1/owner" 2>/dev/null; fi; }
+owner_of() {
+  if [ -L "$1" ]; then readlink "$1" 2>/dev/null
+  elif [ -f "$1/owner" ] && [ -r "$1/owner" ]; then
+    _ow=""; IFS= read -r _ow < "$1/owner" 2>/dev/null || true
+    [ -n "$_ow" ] && printf '%s\n' "$_ow" || true
+  fi
+}
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 # orphaned PATH — PATH is a lock (not a legacy symlink) whose owner file is
 # missing or readable and empty, has no live claimant, is at least 2 s old and kept
@@ -265,19 +308,43 @@ reclaim() {
 # run closed. An entry older than 120 minutes no longer counts.
 # fresh FILE [DROP] — the entries under 120 minutes old, minus the line whose
 # first two fields are DROP ("run <id>" or "hold").
-fresh() { sed -n '2,$p' "$1" 2>/dev/null | awk -v now="$(date +%s)" -v drop="${2:-}" '($1 == "run" && NF == 3 && now - $3 < 7200 && $1 " " $2 != drop) || ($1 == "hold" && NF == 2 && now - $2 < 7200 && $1 != drop)'; }
+fresh() {
+  local _f="$1" _drop="${2:-}" _fnow="${EPOCHSECONDS:-$(date +%s)}" _first=1 _line="" _a="" _b="" _c="" _d=""
+  [ -r "$_f" ] || return 0
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    if [ "$_first" -eq 1 ]; then _first=0; continue; fi
+    _a="" _b="" _c="" _d=""
+    IFS=' 	' read -r _a _b _c _d <<< "$_line"
+    if [ "$_a" = "run" ] && [ -n "$_b" ] && [ -n "$_c" ] && [ -z "$_d" ] && [ "run $_b" != "$_drop" ]; then
+      case "$_c" in ''|*[!0-9]*) continue ;; esac
+      [ $((_fnow - _c)) -lt 7200 ] && printf '%s\n' "$_line"
+    elif [ "$_a" = "hold" ] && [ -n "$_b" ] && [ -z "$_c" ] && [ "$_a" != "$_drop" ]; then
+      case "$_b" in ''|*[!0-9]*) continue ;; esac
+      [ $((_fnow - _b)) -lt 7200 ] && printf '%s\n' "$_line"
+    fi
+  done < "$_f"
+}
 # idle FILE — the lease records entries and none of them still counts. A lease
 # with no entries (written without --run, or by an older gstack) is never idle.
-idle() { [ -n "$(sed -n '2,$p' "$1" 2>/dev/null | grep -v '^$')" ] && [ -z "$(fresh "$1")" ]; }
+_has_entries() {
+  local _first=1 _line=""
+  [ -r "$1" ] || return 1
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    if [ "$_first" -eq 1 ]; then _first=0; continue; fi
+    [ -n "$_line" ] && return 0
+  done < "$1"
+  return 1
+}
+idle() { _has_entries "$1" && [ -z "$(fresh "$1")" ]; }
 age_min() { # FILE — minutes since its mtime
   _m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0)
-  echo $(( ( $(date +%s) - _m ) / 60 ))
+  echo $(( ( ${EPOCHSECONDS:-$(date +%s)} - _m ) / 60 ))
 }
 
 case "$VERB" in
   touch)
     [ -n "$PID" ] || PID=$(gstack_harness_pid "${FROM:-$PPID}")
-    mkdir -p "$DIR" || exit 2
+    [ -d "$DIR" ] || mkdir -p "$DIR" || exit 2
     lock || {
       if [ -n "${LOCK_OWNER:-}" ] && ! holder_gone "$LOCK_OWNER"; then echo "gstack-lease: the lease directory is locked by live process ${LOCK_OWNER%% *}; lease $PID not renewed" >&2
       else echo "gstack-lease: cannot take the lease directory lock $LOCK; lease $PID not renewed" >&2
@@ -285,10 +352,14 @@ case "$VERB" in
       exit 3
     }
     _tmp="$DIR/.$PID.$$"
-    _id=$(identity "$PID") _keep="" _held=0 _now=$(date +%s)
-    if [ -f "$DIR/$PID" ] && [ "$(head -1 "$DIR/$PID" 2>/dev/null)" = "$_id" ]; then
+    _id=$(identity "$PID") _keep="" _held=0 _now="${EPOCHSECONDS:-$(date +%s)}"
+    _cur_id=""
+    if [ -f "$DIR/$PID" ]; then
+      IFS= read -r _cur_id < "$DIR/$PID" 2>/dev/null || true
+    fi
+    if [ -f "$DIR/$PID" ] && [ "$_cur_id" = "$_id" ]; then
       if [ -n "$RUN" ]; then _keep=$(fresh "$DIR/$PID" "run $RUN"); else _keep=$(fresh "$DIR/$PID" hold); fi
-      [ -z "$(sed -n '2,$p' "$DIR/$PID" 2>/dev/null | grep -v '^$')" ] && _held=1
+      _has_entries "$DIR/$PID" || _held=1
     fi
     {
       printf '%s\n' "$_id"
@@ -299,13 +370,43 @@ case "$VERB" in
       elif [ -n "$_keep" ]; then echo "hold $_now"
       fi
     } > "$_tmp" && mv -f "$_tmp" "$DIR/$PID" || { rm -f "$_tmp"; unlock; exit 2; }
-    find "$DIR" -maxdepth 1 -mmin +120 -type f ! -name '.lock*' -exec rm -f {} + 2>/dev/null
+    if declare -F find >/dev/null 2>&1; then
+      find "$DIR" -maxdepth 1 -mmin +120 -type f ! -name '.lock*' -exec rm -f {} + 2>/dev/null
+    else
+      _others=()
+      for _lf in "$DIR"/* "$DIR"/.[!.]* "$DIR"/..?*; do
+        [ ! -L "$_lf" ] && [ -f "$_lf" ] || continue
+        case "${_lf##*/}" in .lock*|"$PID") continue ;; esac
+        _others+=("$_lf")
+      done
+      if [ "${#_others[@]}" -gt 0 ]; then
+        _raw="" _pruned=0
+        if _raw=$(stat -c '%Y' "${_others[@]}" 2>/dev/null || stat -f '%m' "${_others[@]}" 2>/dev/null); then
+          _stale=() _idx=0
+          while IFS= read -r _mt; do
+            [ -n "$_mt" ] || continue
+            case "$_mt" in ''|*[!0-9]*) _idx=-1; break ;; esac
+            if [ "$_idx" -ge "${#_others[@]}" ]; then _idx=-1; break; fi
+            [ $((_now - _mt)) -gt 7200 ] && _stale+=("${_others[$_idx]}")
+            _idx=$((_idx + 1))
+          done <<< "$_raw"
+          if [ "$_idx" -eq "${#_others[@]}" ]; then
+            [ "${#_stale[@]}" -gt 0 ] && rm -f -- "${_stale[@]}" 2>/dev/null || true
+            _pruned=1
+          fi
+        fi
+        [ "$_pruned" -eq 1 ] || find "$DIR" -maxdepth 1 -mmin +120 -type f ! -name '.lock*' -exec rm -f -- {} + 2>/dev/null
+      fi
+    fi
     for _c in "$DIR"/.lock*.claim.*; do
       [ -f "$_c" ] || continue
-      _t=$(head -1 "$_c" 2>/dev/null)
+      _t=""; IFS= read -r _t < "$_c" 2>/dev/null || true
       [ -n "$(find "$_c" -mmin +2 2>/dev/null)" ] && { abandoned "$_c" "$_t" || holder_gone "$_t"; } && rm -f "$_c"
     done
-    rm -rf "$DIR"/.lock*.gone.* 2>/dev/null
+    for _g in "$DIR"/.lock*.gone.*; do
+      [ -e "$_g" ] || [ -L "$_g" ] || continue
+      rm -rf "$_g" 2>/dev/null
+    done
     unlock
     exit 0 ;;
   release)

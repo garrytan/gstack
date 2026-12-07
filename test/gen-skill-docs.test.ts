@@ -2803,7 +2803,7 @@ describe('Codex generation (--host codex)', () => {
     // block, resolved $0-relative ($_ROOT_DIR) — host-neutral by construction,
     // so the Codex render no longer needs its own copy.
     expect(SKILL_START_SCRIPT).toContain('$_ROOT_DIR/gstack-upgrade/SKILL.md');
-    expect(SKILL_START_SCRIPT).toContain('_ROOT_DIR=$(dirname "$_BIN")');
+    expect(SKILL_START_SCRIPT).toMatch(/_ROOT_DIR=(\$\(dirname "\$_BIN"\)|"\$\{_BIN%\/\*\}")/);
     expect(content).not.toContain('~/.codex/skills/gstack/bin/gstack-config get telemetry');
   });
 
@@ -3671,7 +3671,7 @@ describe('telemetry', () => {
   test('telemetry start block lives in gstack-skill-start; render notes the handoff keys', () => {
     // The start-block bash moved into the script (Phase 1): it reads the
     // config, mints the session identity, and echoes the STATUS keys.
-    expect(SKILL_START_SCRIPT).toContain('_TEL_START=$(date +%s)');
+    expect(SKILL_START_SCRIPT).toMatch(/_TEL_START=("?\$\{EPOCHSECONDS:-\$\(date \+%s\)\}"?|\$\(date \+%s\))/);
     expect(SKILL_START_SCRIPT).toContain('_SESSION_ID=');
     expect(SKILL_START_SCRIPT).toContain('echo "TELEMETRY:');
     expect(SKILL_START_SCRIPT).toContain('echo "TEL_PROMPTED:');
@@ -3714,7 +3714,7 @@ describe('telemetry', () => {
   test('pending marker handling lives in the scripts', () => {
     // gstack-skill-start finalizes stale markers; gstack-skill-end clears the
     // session's own marker.
-    expect(SKILL_START_SCRIPT).toContain("-name '.pending-*'");
+    expect(SKILL_START_SCRIPT).toMatch(/-name '\.pending-\*'|\/\.pending-\*/);
     expect(SKILL_START_SCRIPT).toContain('_pending_finalize');
     expect(SKILL_END_SCRIPT).toContain('.pending-$SESSION_ID');
   });

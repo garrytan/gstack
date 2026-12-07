@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -647,6 +647,77 @@ describe('load-time injection in renders', () => {
         expect(text).not.toContain('gstack-skill-load');
         expect(text).toContain('direct tool result of the\n`gstack-skill-start` command you just executed');
       }
+    }
+  });
+});
+
+describe('event-driven wait in bin/gstack-skill-load', () => {
+  test.skipIf(process.platform === 'win32')('wakes immediately when gstack-skill-start exits (no 100ms polling loop)', () => {
+    const dir = fakeBin('echo "SKILL_START_PROTO: 1"');
+    try {
+      const loaderSrc = fs.readFileSync(LOADER, 'utf-8');
+      expect(loaderSrc).not.toContain('sleep 0.1');
+      // Verify event-driven wait has no sleep-polling loop and exits promptly
+      const loadSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-skill-load'), 'utf-8');
+      expect(loadSrc).not.toContain('sleep 0.1');
+      const times: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const t0 = performance.now();
+        const r = spawnSync(path.join(dir, 'gstack-skill-load'), ['start', '--skill', 'review'], {
+          encoding: 'utf-8',
+          timeout: 15_000,
+        });
+        times.push(performance.now() - t0);
+        expect(r.status).toBe(0);
+        expect(r.stdout.trim()).toBe('SKILL_START_PROTO: 1');
+      }
+      times.sort((a, b) => a - b);
+      expect(times[2]).toBeLessThan(500);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('SIGTERM cleans up child process group without leaving orphans', async () => {
+    const pidFile = path.join(os.tmpdir(), `gstack-skill-load-sigterm-${process.pid}-${Date.now()}.pid`);
+    const dir = fakeBin(`sleep 30 & echo $! > "${pidFile}"; wait`);
+    try {
+      const child = spawn(path.join(dir, 'gstack-skill-load'), ['start', '--skill', 'review'], {
+        env: { ...process.env, GSTACK_SKILL_LOAD_TIMEOUT: '15' },
+        stdio: 'ignore',
+      });
+      const deadline = Date.now() + 5000;
+      while (!fs.existsSync(pidFile) && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 25));
+      }
+      expect(fs.existsSync(pidFile)).toBe(true);
+      const grandchildPid = Number(fs.readFileSync(pidFile, 'utf-8').trim());
+      expect(Number.isInteger(grandchildPid) && grandchildPid > 1).toBe(true);
+
+      child.kill('SIGTERM');
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 3000);
+        child.once('exit', () => { clearTimeout(timer); resolve(); });
+      });
+
+      // Give kernel a brief moment to reap the killed process group
+      let alive = true;
+      for (let i = 0; i < 20; i++) {
+        try {
+          process.kill(grandchildPid, 0);
+          await new Promise(r => setTimeout(r, 25));
+        } catch {
+          alive = false;
+          break;
+        }
+      }
+      if (alive) {
+        try { process.kill(grandchildPid, 'SIGKILL'); } catch {}
+      }
+      expect(alive).toBe(false);
+    } finally {
+      fs.rmSync(pidFile, { force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

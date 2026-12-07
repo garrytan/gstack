@@ -11,38 +11,119 @@
 # Cache:    ~/.gstack/projects/$SLUG/repo-mode.json (7-day TTL)
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# Keep the no-remote early exit before consulting gstack-slug. gstack-slug falls
-# back to the directory basename when origin is missing, which would incorrectly
-# make local-only repos eligible for classification.
-REMOTE_URL=$(git remote get-url origin 2>/dev/null || true)
-if [ -z "$REMOTE_URL" ]; then
-  echo "REPO_MODE=unknown"
-  exit 0
+_rm_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _rm_self="${_rm_self//\\//}" ;; esac
+case "$_rm_self" in [A-Za-z]:\\*) _rm_self="${_rm_self//\\//}" ;; esac
+case "$_rm_self" in
+  */*) _RM_BIN_REL="${_rm_self%/*}"; [ -n "$_RM_BIN_REL" ] || _RM_BIN_REL="/" ;;
+  *)   _RM_BIN_REL="." ;;
+esac
+SCRIPT_DIR="$(cd "$_RM_BIN_REL" && pwd)"
+
+# Pure-Bash walk to nearest git toplevel + common dir + [remote "origin"] url
+# check; falls back to git if GIT_DIR/GIT_WORK_TREE is set or origin is not
+# directly in the repo config (e.g. include/includeIf).
+_rm_find_repo() {
+  local dir="" parent="" gd="" cd_dir="" gl="" line="" in_origin=0 depth=0
+  _RM_ROOT="" _RM_REMOTE=""
+  [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] && [ -z "${GIT_CEILING_DIRECTORIES:-}" ] && [ -z "${GIT_COMMON_DIR:-}" ] && [ -z "${GIT_CONFIG_PARAMETERS:-}" ] || return 1
+  dir=$(pwd -P 2>/dev/null) || dir="$PWD"
+  while [ -n "$dir" ] && [ "$depth" -lt 64 ]; do
+    if [ -d "$dir/.git" ] && [ -f "$dir/.git/HEAD" ]; then
+      _RM_ROOT="$dir"; gd="$dir/.git"; cd_dir="$gd"; break
+    elif [ -f "$dir/.git" ]; then
+      gl=""; IFS= read -r gl < "$dir/.git" 2>/dev/null || true
+      [ -n "$gl" ] || return 1
+      gl="${gl%$'\r'}"
+      case "$gl" in
+        "gitdir: "*) gd="${gl#gitdir: }"; gd="${gd#"${gd%%[! ]*}"}" ;;
+        *) return 1 ;;
+      esac
+      case "$gd" in /*|[A-Za-z]:*) ;; *) gd="$dir/$gd" ;; esac
+      [ -f "$gd/HEAD" ] || return 1
+      cd_dir="$gd"
+      if [ -f "$gd/commondir" ]; then
+        cd_dir=""; IFS= read -r cd_dir < "$gd/commondir" 2>/dev/null || true
+        cd_dir="${cd_dir%$'\r'}"; [ -n "$cd_dir" ] || cd_dir="$gd"
+        case "$cd_dir" in /*|[A-Za-z]:*) ;; *) cd_dir="$gd/$cd_dir" ;; esac
+      fi
+      _RM_ROOT="$dir"; break
+    fi
+    case "$dir" in
+      /|//|[A-Za-z]:/) break ;;
+      [A-Za-z]:/*) parent="${dir%/*}"; case "$parent" in [A-Za-z]:) parent="$parent/" ;; esac ;;
+      */*) parent="${dir%/*}"; [ -n "$parent" ] || parent="/" ;;
+      *) break ;;
+    esac
+    [ "$parent" = "$dir" ] && break
+    dir="$parent"; depth=$((depth + 1))
+  done
+  [ -n "$_RM_ROOT" ] && [ -f "$cd_dir/config" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in
+      '[remote "origin"]'*) in_origin=1 ;;
+      '['*) in_origin=0 ;;
+      *)
+        if [ "$in_origin" -eq 1 ]; then
+          local trimmed="${line#"${line%%[![:space:]]*}"}"
+          case "$trimmed" in
+            url=*|url\ =*|url\	=*)
+              local u="${trimmed#*=}"
+              u="${u#"${u%%[![:space:]]*}"}"
+              u="${u%"${u##*[![:space:]]}"}"
+              if [ -n "$u" ]; then _RM_REMOTE="$u"; return 0; fi
+              ;;
+          esac
+        fi
+        ;;
+    esac
+  done < "$cd_dir/config"
+  return 1
+}
+
+REPO_ROOT=""
+REMOTE_URL=""
+if _rm_find_repo; then
+  REPO_ROOT="$_RM_ROOT"
+  REMOTE_URL="$_RM_REMOTE"
+else
+  # Keep the no-remote early exit before consulting gstack-slug. gstack-slug falls
+  # back to the directory basename when origin is missing, which would incorrectly
+  # make local-only repos eligible for classification.
+  REMOTE_URL=$(git remote get-url origin 2>/dev/null || true)
+  if [ -z "$REMOTE_URL" ]; then
+    echo "REPO_MODE=unknown"
+    exit 0
+  fi
+  REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
 fi
-# Consume the canonical cached slug from gstack-slug (sed, never eval — branch
-# names can contain shell metacharacters). Invoke from the git root so the
-# PWD-keyed slug cache matches other gstack project-state writers.
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
 [ -z "${REPO_ROOT:-}" ] && { echo "REPO_MODE=unknown"; exit 0; }
-SLUG=$(cd "$REPO_ROOT" && "$SCRIPT_DIR/gstack-slug" --get REPO_SLUG | head -1)
-[ -z "${SLUG:-}" ] && { echo "REPO_MODE=unknown"; exit 0; }
 
 # Validate: only allow known values (prevent shell injection via source <(...))
 validate_mode() {
   case "$1" in solo|collaborative|unknown) echo "$1" ;; *) echo "unknown" ;; esac
 }
 
-# Config override takes precedence
-OVERRIDE=$("$SCRIPT_DIR/gstack-config" get repo_mode 2>/dev/null || true)
+. "$SCRIPT_DIR/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SCRIPT_DIR/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+
+# Config override takes precedence (read directly from config.yaml; zero forks)
+gstack_config_select repo_mode
+OVERRIDE="$_gstack_cfg_value"
 if [ -n "$OVERRIDE" ] && [ "$OVERRIDE" != "null" ]; then
   echo "REPO_MODE=$(validate_mode "$OVERRIDE")"
   exit 0
 fi
 
+# Consume the canonical cached slug from gstack-slug (no eval — branch names
+# can contain shell metacharacters). Invoke from the git root so the PWD-keyed
+# slug cache matches other gstack project-state writers.
+SLUG=$(cd "$REPO_ROOT" && "$SCRIPT_DIR/gstack-slug" --get REPO_SLUG)
+SLUG="${SLUG%%$'\n'*}"
+[ -z "${SLUG:-}" ] && { echo "REPO_MODE=unknown"; exit 0; }
+
 # Check cache (7-day TTL)
-. "$SCRIPT_DIR/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SCRIPT_DIR/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
-gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
 CACHE_DIR="$GSTACK_STATE_ROOT/projects/$SLUG"
 CACHE_FILE="$CACHE_DIR/repo-mode.json"
 if [ -f "$CACHE_FILE" ]; then
@@ -54,9 +135,18 @@ if [ -f "$CACHE_FILE" ]; then
   # before arithmetic as the last line of defense.
   CACHE_MTIME=$(stat -c %Y "$CACHE_FILE" 2>/dev/null || stat -f %m "$CACHE_FILE" 2>/dev/null || echo 0)
   case "$CACHE_MTIME" in ''|*[!0-9]*) CACHE_MTIME=0 ;; esac
-  CACHE_AGE=$(( $(date +%s) - CACHE_MTIME ))
+  _NOW="${EPOCHSECONDS:-$(date +%s)}"
+  CACHE_AGE=$(( _NOW - CACHE_MTIME ))
   if [ "$CACHE_AGE" -lt 604800 ]; then  # 7 days in seconds
-    MODE=$(grep -o '"mode":"[^"]*"' "$CACHE_FILE" | head -1 | cut -d'"' -f4)
+    _CACHE_LINE=""
+    IFS= read -r _CACHE_LINE < "$CACHE_FILE" 2>/dev/null || true
+    MODE=""
+    case "$_CACHE_LINE" in
+      *'"mode":"'*)
+        MODE="${_CACHE_LINE#*\"mode\":\"}"
+        MODE="${MODE%%\"*}"
+        ;;
+    esac
     [ -n "$MODE" ] && echo "REPO_MODE=$(validate_mode "$MODE")" && exit 0
   fi
 fi

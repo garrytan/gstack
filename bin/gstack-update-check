@@ -45,20 +45,67 @@ set -euo pipefail
 set -E
 trap 'rc=$?; echo "CHECK_FAILED gstack-update-check crashed (line $LINENO, rc=$rc) — update status UNKNOWN, not up-to-date"; exit 0' ERR
 
-GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
-. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
-gstack_state_root_select
+_uc_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _uc_self="${_uc_self//\\//}" ;; esac
+case "$_uc_self" in [A-Za-z]:\\*) _uc_self="${_uc_self//\\//}" ;; esac
+case "$_uc_self" in
+  */*) _UC_BIN_REL="${_uc_self%/*}"; [ -n "$_UC_BIN_REL" ] || _UC_BIN_REL="/" ;;
+  *)   _UC_BIN_REL="." ;;
+esac
+. "$_UC_BIN_REL/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_UC_BIN_REL/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+if declare -F gstack_config_load_batch >/dev/null 2>&1; then
+  gstack_config_load_batch
+else
+  gstack_state_root_select
+fi
 STATE_DIR="$_gstack_sr_root"
+
+CACHE_FILE="$STATE_DIR/last-update-check"
+MARKER_FILE="$STATE_DIR/just-upgraded-from"
+SNOOZE_FILE="$STATE_DIR/update-snoozed"
+
+# ─── Force flag (busts cache + snooze for standalone /gstack-upgrade) ──
+FORCE=0
+if [ "${1:-}" = "--force" ]; then
+  FORCE=1
+  rm -f "$CACHE_FILE"
+  rm -f "$SNOOZE_FILE"
+fi
+
+# ─── Step 0: Check if updates are disabled ────────────────────
+if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
+  _UC="${_gstack_cfg_b_update_check:-true}"
+else
+  _UC=$("$_UC_BIN_REL/gstack-config" get update_check 2>/dev/null || true)
+fi
+if [ "$_UC" = "false" ]; then
+  exit 0
+fi
+
+if [ -z "${GSTACK_DIR:-}" ]; then
+  case "$_UC_BIN_REL" in
+    /*/bin) GSTACK_DIR="${_UC_BIN_REL%/bin}" ;;
+    *) GSTACK_DIR="$(cd "$_UC_BIN_REL/.." && pwd)" ;;
+  esac
+fi
+VERSION_FILE="$GSTACK_DIR/VERSION"
 
 # Egress receipt helpers (_receipted_curl / _receipted_git). Update checks
 # are fail-OPEN: a receipt hiccup warns but never blocks the version check.
-. "$GSTACK_DIR/bin/gstack-egress-lib.sh"
+# Loaded lazily on slow path (Step 4) when a network fetch actually runs.
+_ensure_egress_lib() {
+  if [ "${_uc_egress_loaded:-0}" != "1" ]; then
+    . "$GSTACK_DIR/bin/gstack-egress-lib.sh"
+    _uc_egress_loaded=1
+  fi
+}
 
 # _receipted_version_fetch <url>
 #   Receipted bodyless GET for a VERSION file (fail-open). Local reads
 #   (file://, or a URL with no network host) never leave the machine — they
 #   are not egress, so they get no receipt.
 _receipted_version_fetch() {
+  _ensure_egress_lib
   local url="$1" host scheme
   scheme="${url%%://*}"
   host="${url#*://}"; host="${host%%/*}"
@@ -72,47 +119,124 @@ _receipted_version_fetch() {
       ;;
   esac
 }
-CACHE_FILE="$STATE_DIR/last-update-check"
-MARKER_FILE="$STATE_DIR/just-upgraded-from"
-SNOOZE_FILE="$STATE_DIR/update-snoozed"
-VERSION_FILE="$GSTACK_DIR/VERSION"
+
 # Channel (bin/gstack-update-channel.sh, docs/releases.md): a stable install
 # compares with refs/heads/stable, the weekly release, so it is not told every
 # hour that main moved. A missing helper means main.
-. "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || gstack_update_channel() { echo main; }
-CHANNEL=$(gstack_update_channel "$GSTACK_DIR" 2>/dev/null) || CHANNEL=main
+_uc_raw="${GSTACK_UPDATE_CHANNEL:-}"
+if [ -z "$_uc_raw" ] && [ "${_gstack_cfg_batch_loaded:-0}" = "1" ] && [ -x "$GSTACK_DIR/bin/gstack-config" ]; then
+  _uc_raw="${_gstack_cfg_b_update_channel:-}"
+fi
+case "$_uc_raw" in
+  stable|main) CHANNEL="$_uc_raw" ;;
+  *)
+    if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
+      if [ -x "$GSTACK_DIR/bin/gstack-config" ] && [ "${_gstack_cfg_b_team_mode:-}" = "true" ]; then CHANNEL=stable; else CHANNEL=main; fi
+    else
+      . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || gstack_update_channel() { echo main; }
+      CHANNEL=$(gstack_update_channel "$GSTACK_DIR" 2>/dev/null) || CHANNEL=main
+    fi
+    ;;
+esac
 case "$CHANNEL" in stable|main) ;; *) CHANNEL=main ;; esac
 REMOTE_RAW_BASE="${GSTACK_REMOTE_RAW_BASE:-https://raw.githubusercontent.com/garrytan/gstack}"
 REMOTE_URL="${GSTACK_REMOTE_URL:-$REMOTE_RAW_BASE/$CHANNEL/VERSION}"
 REMOTE_REPO="${GSTACK_REMOTE_REPO:-https://github.com/garrytan/gstack.git}"
 COMPARE_API="${GSTACK_COMPARE_API:-https://api.github.com/repos/garrytan/gstack/compare}"
 
-# ─── Force flag (busts cache + snooze for standalone /gstack-upgrade) ──
-FORCE=0
-if [ "${1:-}" = "--force" ]; then
-  FORCE=1
-  rm -f "$CACHE_FILE"
-  rm -f "$SNOOZE_FILE"
-fi
-
 # _display_url <url> — strip userinfo (user:token@) before a URL is printed or cached.
 _display_url() {
-  printf '%s' "$1" | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#'
+  local u="$1" rest
+  case "$u" in
+    *://* )
+      rest="${u#*://}"
+      case "${rest%%/*}" in
+        *@*) printf '%s' "$1" | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#' ;;
+        *)   printf '%s' "$u" ;;
+      esac
+      ;;
+    *) printf '%s' "$u" ;;
+  esac
+}
+
+# Pure-Bash .git/HEAD -> 40-hex SHA resolver (falls back to git on packed/unusual refs).
+_uc_read_git_head() {
+  local root="$1" gd="" cd_dir="" gl="" hl="" ref="" sha="" pr_sha="" pr_ref=""
+  if [ -d "$root/.git" ]; then
+    gd="$root/.git"; cd_dir="$gd"
+  elif [ -f "$root/.git" ]; then
+    gl=""; IFS= read -r gl < "$root/.git" 2>/dev/null || true
+    [ -n "$gl" ] || return 1
+    gl="${gl%$'\r'}"
+    case "$gl" in
+      "gitdir: "*) gd="${gl#gitdir: }"; gd="${gd#"${gd%%[! ]*}"}" ;;
+      *) return 1 ;;
+    esac
+    case "$gd" in /*|[A-Za-z]:*) ;; *) gd="$root/$gd" ;; esac
+    cd_dir="$gd"
+    if [ -f "$gd/commondir" ]; then
+      cd_dir=""; IFS= read -r cd_dir < "$gd/commondir" 2>/dev/null || true
+      cd_dir="${cd_dir%$'\r'}"; [ -n "$cd_dir" ] || cd_dir="$gd"
+      case "$cd_dir" in /*|[A-Za-z]:*) ;; *) cd_dir="$gd/$cd_dir" ;; esac
+    fi
+  else
+    return 1
+  fi
+  [ -f "$gd/HEAD" ] || return 1
+  hl=""; IFS= read -r hl < "$gd/HEAD" 2>/dev/null || true
+  [ -n "$hl" ] || return 1
+  hl="${hl%$'\r'}"
+  case "$hl" in
+    "ref: "*)
+      ref="${hl#ref: }"
+      sha=""
+      if [ -f "$gd/$ref" ]; then
+        IFS= read -r sha < "$gd/$ref" 2>/dev/null || true
+      elif [ -f "$cd_dir/$ref" ]; then
+        IFS= read -r sha < "$cd_dir/$ref" 2>/dev/null || true
+      elif [ -f "$cd_dir/packed-refs" ]; then
+        while IFS=' ' read -r pr_sha pr_ref; do
+          case "$pr_sha" in '#'*|'^'*|'') continue ;; esac
+          if [ "$pr_ref" = "$ref" ]; then sha="$pr_sha"; break; fi
+        done < "$cd_dir/packed-refs"
+      fi
+      ;;
+    *) sha="$hl" ;;
+  esac
+  sha="${sha%$'\r'}"
+  if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    _H="$sha"
+    return 0
+  fi
+  return 1
 }
 
 # ─── Cache identity: this checkout's HEAD and the upstream it compares with ──
 LOCAL_HEAD="none"
 if [ -e "$GSTACK_DIR/.git" ]; then
-  _H="$(git -C "$GSTACK_DIR" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
-  if echo "$_H" | grep -qE '^[0-9a-f]{40}$'; then LOCAL_HEAD="$_H"; fi
+  _H=""
+  if ! _uc_read_git_head "$GSTACK_DIR"; then
+    _H="$(git -C "$GSTACK_DIR" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+  fi
+  if [[ "$_H" =~ ^[0-9a-f]{40}$ ]]; then LOCAL_HEAD="$_H"; fi
 fi
 if [ -n "${GSTACK_REMOTE_URL:-}" ]; then UPSTREAM="$(_display_url "$REMOTE_URL")"; else UPSTREAM="$(_display_url "$REMOTE_REPO")"; fi
 # A channel switch is a new upstream: the cached outcome of the other channel never replays.
 [ "$CHANNEL" = stable ] && UPSTREAM="$UPSTREAM#stable"
 
 # _identity_field <name> — a field of the cache's IDENTITY line (empty when absent).
+_identity_field_into() {
+  local _tok
+  _id_val=""
+  for _tok in ${CACHED_ID:-}; do
+    case "$_tok" in
+      "$1="*) _id_val="${_tok#*=}"; return 0 ;;
+    esac
+  done
+}
 _identity_field() {
-  printf '%s\n' "${CACHED_ID:-}" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -1
+  _identity_field_into "$1"
+  [ -n "$_id_val" ] && printf '%s\n' "$_id_val" || true
 }
 
 # _identity_ok — the cached outcome belongs to this HEAD and upstream.
@@ -121,7 +245,9 @@ _identity_ok() {
     [ "$LOCAL_HEAD" = "none" ]
     return
   fi
-  [ "$(_identity_field head)" = "$LOCAL_HEAD" ] && [ "$(_identity_field upstream)" = "$UPSTREAM" ]
+  _identity_field_into head; local _ih="$_id_val"
+  _identity_field_into upstream; local _iu="$_id_val"
+  [ "$_ih" = "$LOCAL_HEAD" ] && [ "$_iu" = "$UPSTREAM" ]
 }
 
 # _write_cache <outcome line> — the outcome plus the identity it was computed for
@@ -136,14 +262,9 @@ _write_cache() {
 
 # _snooze_key <UPGRADE_AVAILABLE line> — the SHA for the equal-version form, else the new version.
 _snooze_key() {
-  printf '%s\n' "$1" | awk '{ print (NF >= 4 ? $4 : $3) }'
+  set -- $1
+  if [ "$#" -ge 4 ]; then printf '%s\n' "$4"; else printf '%s\n' "${3:-}"; fi
 }
-
-# ─── Step 0: Check if updates are disabled ────────────────────
-_UC=$("$GSTACK_DIR/bin/gstack-config" get update_check 2>/dev/null || true)
-if [ "$_UC" = "false" ]; then
-  exit 0
-fi
 
 # ─── Migration: fix stale Codex descriptions (one-time) ───────
 # Existing installs may have .agents/skills/gstack/SKILL.md with oversized
@@ -175,10 +296,8 @@ check_snooze() {
   if [ ! -f "$SNOOZE_FILE" ]; then
     return 1  # no snooze file → not snoozed
   fi
-  local snoozed_ver snoozed_level snoozed_epoch
-  snoozed_ver="$(awk '{print $1}' "$SNOOZE_FILE" 2>/dev/null || true)"
-  snoozed_level="$(awk '{print $2}' "$SNOOZE_FILE" 2>/dev/null || true)"
-  snoozed_epoch="$(awk '{print $3}' "$SNOOZE_FILE" 2>/dev/null || true)"
+  local snoozed_ver="" snoozed_level="" snoozed_epoch="" _sr=""
+  read -r snoozed_ver snoozed_level snoozed_epoch _sr < "$SNOOZE_FILE" 2>/dev/null || true
 
   # Validate: all three fields must be non-empty
   if [ -z "$snoozed_ver" ] || [ -z "$snoozed_level" ] || [ -z "$snoozed_epoch" ]; then
@@ -202,8 +321,7 @@ check_snooze() {
     *) duration=604800 ;;  # 7 days (level 3+)
   esac
 
-  local now
-  now="$(date +%s)"
+  local now="${EPOCHSECONDS:-$(date +%s)}"
   local expires=$(( snoozed_epoch + duration ))
   if [ "$now" -lt "$expires" ]; then
     return 0  # still snoozed
@@ -215,7 +333,8 @@ check_snooze() {
 # ─── Step 1: Read local version ──────────────────────────────
 LOCAL=""
 if [ -f "$VERSION_FILE" ]; then
-  LOCAL="$(cat "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]')"
+  IFS= read -r LOCAL < "$VERSION_FILE" 2>/dev/null || true
+  LOCAL="${LOCAL//[[:space:]]/}"
 fi
 if [ -z "$LOCAL" ]; then
   exit 0  # No VERSION file → skip check
@@ -223,7 +342,9 @@ fi
 
 # ─── Step 2: Check "just upgraded" marker ─────────────────────
 if [ -f "$MARKER_FILE" ]; then
-  OLD="$(cat "$MARKER_FILE" 2>/dev/null | tr -d '[:space:]')"
+  OLD=""
+  IFS= read -r OLD < "$MARKER_FILE" 2>/dev/null || true
+  OLD="${OLD//[[:space:]]/}"
   rm -f "$MARKER_FILE"
   rm -f "$SNOOZE_FILE"
   if [ -n "$OLD" ]; then
@@ -240,8 +361,11 @@ fi
 CACHED=""
 CACHED_ID=""
 if [ -f "$CACHE_FILE" ]; then
-  CACHED="$(head -1 "$CACHE_FILE" 2>/dev/null || true)"
-  CACHED_ID="$(sed -n '2{/^IDENTITY /p;}' "$CACHE_FILE" 2>/dev/null || true)"
+  _c2=""
+  { IFS= read -r CACHED || true; IFS= read -r _c2 || true; } < "$CACHE_FILE" 2>/dev/null || true
+  CACHED="${CACHED%$'\r'}"
+  _c2="${_c2%$'\r'}"
+  case "$_c2" in "IDENTITY "*) CACHED_ID="$_c2" ;; esac
   case "$CACHED" in
     UP_TO_DATE*)        CACHE_TTL=60 ;;
     UPGRADE_AVAILABLE*) CACHE_TTL=720 ;;
@@ -250,19 +374,27 @@ if [ -f "$CACHE_FILE" ]; then
   esac
 
   _identity_ok || CACHE_TTL=0
-  STALE=$(find "$CACHE_FILE" -mmin +$CACHE_TTL 2>/dev/null || true)
+  STALE=""
+  if [ "$CACHE_TTL" -gt 0 ]; then
+    _cm=$(stat -c %Y "$CACHE_FILE" 2>/dev/null || stat -f %m "$CACHE_FILE" 2>/dev/null || echo 0)
+    case "$_cm" in ''|*[!0-9]*) _cm=0 ;; esac
+    _cnow="${EPOCHSECONDS:-$(date +%s)}"
+    if [ $((_cnow - _cm)) -gt $((CACHE_TTL * 60)) ]; then STALE=1; fi
+  fi
   if [ -z "$STALE" ] && [ "$CACHE_TTL" -gt 0 ]; then
     case "$CACHED" in
       UP_TO_DATE*|CHECK_FAILED*)
         # A cached CHECK_FAILED replays silently: status is unknown, and a
         # preamble line every skill start for a transient outage is noise.
-        CACHED_VER="$(echo "$CACHED" | awk '{print $2}')"
+        set -- $CACHED
+        CACHED_VER="${2:-}"
         if [ "$CACHED_VER" = "$LOCAL" ]; then
           exit 0
         fi
         ;;
       UPGRADE_AVAILABLE*)
-        CACHED_OLD="$(echo "$CACHED" | awk '{print $2}')"
+        set -- $CACHED
+        CACHED_OLD="${2:-}"
         if [ "$CACHED_OLD" = "$LOCAL" ]; then
           if check_snooze "$(_snooze_key "$CACHED")"; then
             exit 0  # snoozed — stay quiet
@@ -276,6 +408,7 @@ if [ -f "$CACHE_FILE" ]; then
 fi
 
 # ─── Step 4: Slow path — fetch remote version ────────────────
+_ensure_egress_lib
 mkdir -p "$STATE_DIR"
 
 # Fire Supabase install ping in background (parallel, non-blocking)
@@ -287,7 +420,11 @@ fi
 _SUPA_URL="${GSTACK_SUPABASE_URL:-}"
 _SUPA_KEY="${GSTACK_SUPABASE_ANON_KEY:-}"
 # Respect telemetry opt-out — don't ping Supabase if user set telemetry: off
-_TEL_TIER="$("$GSTACK_DIR/bin/gstack-config" get telemetry 2>/dev/null || true)"
+if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
+  _TEL_TIER="${_gstack_cfg_b_telemetry:-}"
+else
+  _TEL_TIER="$("$GSTACK_DIR/bin/gstack-config" get telemetry 2>/dev/null || true)"
+fi
 if [ -n "$_SUPA_URL" ] && [ -n "$_SUPA_KEY" ] && [ "${_TEL_TIER:-off}" != "off" ]; then
   _OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
   # Receipted (fail-open) and fully backgrounded: the receipt write happens

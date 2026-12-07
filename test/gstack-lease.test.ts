@@ -818,4 +818,31 @@ describe('gstack-lease', () => {
     expect(r.stderr).toContain('this session holds no workflow lease');
     expect(fs.existsSync(path.join(leaseDir, '424244'))).toBe(false);
   });
+
+  test.skipIf(process.platform === 'win32')('rejects invalid empty .git dir, prunes stale dotfiles, and avoids globbing in fresh()', () => {
+    const { dir: fake } = checkout();
+    fs.rmSync(path.join(fake, '.git'), { recursive: true, force: true });
+    fs.mkdirSync(path.join(fake, '.git')); // empty dir without HEAD
+    const bad = run(['touch', '--root', fake, '--pid', String(process.pid), '--run', 'r-bad']);
+    expect(bad.status).toBe(2);
+
+    const { dir, leases: leaseDir } = checkout();
+    fs.mkdirSync(leaseDir, { recursive: true });
+    const staleDot = path.join(leaseDir, '.99999.12345');
+    fs.writeFileSync(staleDot, 'abandoned');
+    const oldSec = Math.floor(Date.now() / 1000) - 9000;
+    fs.utimesSync(staleDot, oldSec, oldSec);
+
+    const p = sleeper();
+    expect(run(['touch', '--root', dir, '--pid', String(p), '--run', 'r-1']).status).toBe(0);
+    expect(fs.existsSync(staleDot)).toBe(false);
+
+    // Append a line with glob metacharacter '*' to lease file and ensure touch preserves cleanly without globbing
+    const lf = path.join(leaseDir, String(p));
+    fs.appendFileSync(lf, `run * ${Math.floor(Date.now() / 1000)}\n`);
+    expect(run(['touch', '--root', dir, '--pid', String(p), '--run', 'r-2']).status).toBe(0);
+    const body = fs.readFileSync(lf, 'utf-8');
+    expect(body).toContain('run * ');
+    expect(body).toContain('run r-2 ');
+  });
 });

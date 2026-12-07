@@ -61,12 +61,15 @@ gstack_state_root() {
 _gstack_config_from_root() {
   _gstack_cfg_one=""
   [ -f "$1/config.yaml" ] || return 0
+  local _gstack_cfg_line="" _gstack_cfg_val=""
   while IFS= read -r _gstack_cfg_line || [ -n "$_gstack_cfg_line" ]; do
+    _gstack_cfg_line="${_gstack_cfg_line%$'\r'}"
     case "$_gstack_cfg_line" in
-      "$2":*)
-        _gstack_cfg_one="${_gstack_cfg_line#"$2":}"
-        _gstack_cfg_one="${_gstack_cfg_one#"${_gstack_cfg_one%%[![:space:]]*}"}"
-        _gstack_cfg_one="${_gstack_cfg_one%"${_gstack_cfg_one##*[![:space:]]}"}"
+      "$2:"*)
+        _gstack_cfg_val="${_gstack_cfg_line#"$2:"}"
+        _gstack_cfg_val="${_gstack_cfg_val#"${_gstack_cfg_val%%[![:space:]]*}"}"
+        _gstack_cfg_val="${_gstack_cfg_val%"${_gstack_cfg_val##*[![:space:]]}"}"
+        _gstack_cfg_one="$_gstack_cfg_val"
         ;;
     esac
   done < "$1/config.yaml"
@@ -132,4 +135,92 @@ gstack_config_select() {
 gstack_read_config_key() {
   gstack_config_select "$1"
   printf '%s' "$_gstack_cfg_value"
+}
+
+# _gstack_cfg_merge_privacy KEY CUR_VAR LEG_VAL — update CUR_VAR with the most
+# restrictive value across the resolved root and the legacy root.
+_gstack_cfg_merge_privacy() {
+  [ -n "$3" ] || return 0
+  eval "_gstack_cmp_cur=\"\${$2}\""
+  if [ -z "$_gstack_cmp_cur" ]; then
+    eval "$2=\$3"
+    return 0
+  fi
+  _gstack_config_rank "$1" "$_gstack_cmp_cur"; _gstack_cfg_best="$_gstack_cfg_rank"
+  _gstack_config_rank "$1" "$3"
+  if [ "$_gstack_cfg_rank" -lt "$_gstack_cfg_best" ]; then
+    eval "$2=\$3"
+  fi
+}
+
+# gstack_config_load_batch — read all hot-path config keys in one pass over
+# config.yaml (plus the legacy root for the four merged privacy keys), with
+# zero subprocesses (Bash 3.2 builtins only). Sets _gstack_cfg_b_<key> vars
+# (empty string when unset) and _gstack_cfg_batch_loaded=1.
+gstack_config_load_batch() {
+  gstack_state_root_select
+  _gstack_cfg_b_proactive=""
+  _gstack_cfg_b_skill_prefix=""
+  _gstack_cfg_b_telemetry=""
+  _gstack_cfg_b_explain_level=""
+  _gstack_cfg_b_question_tuning=""
+  _gstack_cfg_b_update_check=""
+  _gstack_cfg_b_update_channel=""
+  _gstack_cfg_b_team_mode=""
+  _gstack_cfg_b_repo_mode=""
+  _gstack_cfg_b_artifacts_sync_mode=""
+  _gstack_cfg_b_artifacts_sync_mode_prompted=""
+  _gstack_cfg_b_plan_mode_preamble=""
+  _gstack_cfg_b_operational_learnings=""
+  _gstack_cfg_b_gbrain_context_load=""
+  _gstack_cfg_b_codex_reviews=""
+  _gstack_cfg_b_memorable_recall=""
+  if [ -f "$_gstack_sr_root/config.yaml" ]; then
+    _gstack_cfg_line="" _gstack_bk="" _gstack_bv=""
+    while IFS= read -r _gstack_cfg_line || [ -n "$_gstack_cfg_line" ]; do
+      _gstack_cfg_line="${_gstack_cfg_line%$'\r'}"
+      case "$_gstack_cfg_line" in
+        *:*)
+          _gstack_bk="${_gstack_cfg_line%%:*}"
+          case "$_gstack_bk" in
+            proactive|skill_prefix|telemetry|explain_level|question_tuning|update_check|update_channel|team_mode|repo_mode|artifacts_sync_mode|artifacts_sync_mode_prompted|plan_mode_preamble|operational_learnings|gbrain_context_load|codex_reviews|memorable_recall)
+              _gstack_bv="${_gstack_cfg_line#*:}"
+              _gstack_bv="${_gstack_bv#"${_gstack_bv%%[![:space:]]*}"}"
+              _gstack_bv="${_gstack_bv%"${_gstack_bv##*[![:space:]]}"}"
+              eval "_gstack_cfg_b_${_gstack_bk}=\$_gstack_bv"
+              ;;
+          esac
+          ;;
+      esac
+    done < "$_gstack_sr_root/config.yaml"
+  fi
+  gstack_legacy_root_select
+  if [ -n "$_gstack_legacy_root" ] && [ -f "$_gstack_legacy_root/config.yaml" ]; then
+    _gstack_gl_telemetry=""
+    _gstack_gl_memorable_recall=""
+    _gstack_gl_codex_reviews=""
+    _gstack_gl_update_check=""
+    _gstack_cfg_line="" _gstack_bk="" _gstack_bv=""
+    while IFS= read -r _gstack_cfg_line || [ -n "$_gstack_cfg_line" ]; do
+      _gstack_cfg_line="${_gstack_cfg_line%$'\r'}"
+      case "$_gstack_cfg_line" in
+        *:*)
+          _gstack_bk="${_gstack_cfg_line%%:*}"
+          case "$_gstack_bk" in
+            telemetry|memorable_recall|codex_reviews|update_check)
+              _gstack_bv="${_gstack_cfg_line#*:}"
+              _gstack_bv="${_gstack_bv#"${_gstack_bv%%[![:space:]]*}"}"
+              _gstack_bv="${_gstack_bv%"${_gstack_bv##*[![:space:]]}"}"
+              eval "_gstack_gl_${_gstack_bk}=\$_gstack_bv"
+              ;;
+          esac
+          ;;
+      esac
+    done < "$_gstack_legacy_root/config.yaml"
+    _gstack_cfg_merge_privacy telemetry _gstack_cfg_b_telemetry "$_gstack_gl_telemetry"
+    _gstack_cfg_merge_privacy memorable_recall _gstack_cfg_b_memorable_recall "$_gstack_gl_memorable_recall"
+    _gstack_cfg_merge_privacy codex_reviews _gstack_cfg_b_codex_reviews "$_gstack_gl_codex_reviews"
+    _gstack_cfg_merge_privacy update_check _gstack_cfg_b_update_check "$_gstack_gl_update_check"
+  fi
+  _gstack_cfg_batch_loaded=1
 }

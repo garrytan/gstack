@@ -50,7 +50,14 @@ esac
 # is covered here, at the one entrypoint, instead of per caller.
 [ "${GSTACK_SESSION_KIND:-}" = "unattended" ] && exit 0
 
-. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+_be_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _be_self="${_be_self//\\//}" ;; esac
+case "$_be_self" in [A-Za-z]:\\*) _be_self="${_be_self//\\//}" ;; esac
+case "$_be_self" in
+  */*) _BE_BIN_REL="${_be_self%/*}"; [ -n "$_BE_BIN_REL" ] || _BE_BIN_REL="/" ;;
+  *)   _BE_BIN_REL="." ;;
+esac
+. "$_BE_BIN_REL/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_BE_BIN_REL/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
 SPOOL="$GSTACK_HOME/.brain-queue.d"
@@ -59,9 +66,9 @@ SKIP_FILE="$GSTACK_HOME/.brain-skip.txt"
 # Fast exits: no git repo, no sync.
 [ ! -d "$GSTACK_HOME/.git" ] && exit 0
 
-# Check sync mode. off → silent no-op.
-SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
-MODE=$("$SCRIPT_DIR/gstack-config" get artifacts_sync_mode 2>/dev/null || echo off)
+# Check sync mode. off → silent no-op (zero subprocesses via state-root.sh).
+gstack_config_select artifacts_sync_mode
+MODE="${_gstack_cfg_value:-off}"
 [ "$MODE" = "off" ] && exit 0
 
 # User-maintained skip list (for secret-scan false positives).

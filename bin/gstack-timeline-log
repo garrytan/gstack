@@ -11,25 +11,36 @@
 # Validation failure → skip silently (non-blocking).
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+_tl_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _tl_self="${_tl_self//\\//}" ;; esac
+case "$_tl_self" in [A-Za-z]:\\*) _tl_self="${_tl_self//\\//}" ;; esac
+case "$_tl_self" in
+  */*) _TL_BIN_REL="${_tl_self%/*}"; [ -n "$_TL_BIN_REL" ] || _TL_BIN_REL="/" ;;
+  *)   _TL_BIN_REL="." ;;
+esac
+SCRIPT_DIR="$(cd "$_TL_BIN_REL" && pwd)"
 # Windows git-bash (#1950): Bun cannot import a POSIX /c/... path; cygpath -m
 # gives C:/... for the redact-engine import below.
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")" ;;
+case "${OSTYPE:-}" in
+  msys*|cygwin*|win32*) if command -v cygpath >/dev/null 2>&1; then SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")"; fi ;;
 esac
-eval "$("$SCRIPT_DIR/gstack-slug" 2>/dev/null)"
-. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+SLUG=""
+if [ -n "${GSTACK_TIMELINE_SLUG:-}" ] && [[ "$GSTACK_TIMELINE_SLUG" =~ ^[a-zA-Z0-9._-]+$ ]] && [ "$GSTACK_TIMELINE_SLUG" != "." ] && [ "$GSTACK_TIMELINE_SLUG" != ".." ]; then
+  SLUG="$GSTACK_TIMELINE_SLUG"
+else
+  eval "$("$_TL_BIN_REL/gstack-slug" 2>/dev/null)"
+fi
+. "$_TL_BIN_REL/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_TL_BIN_REL/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
-mkdir -p "$GSTACK_HOME/projects/$SLUG"
+[ -d "$GSTACK_HOME/projects/$SLUG" ] || mkdir -p "$GSTACK_HOME/projects/$SLUG"
 
 INPUT="$1"
 
-# Validate: input must be parseable JSON with required fields and no
-# redact-engine HIGH secret in any key or string value (the gate
-# gstack-decision-log applies). The validator prints its verdict; a non-zero
-# exit means Bun itself failed (#3415). An exit code cannot carry the verdict:
-# a Bun crash on Windows exits 3.
+# Validate, scan for HIGH-tier secrets, and inject ts in one Bun invocation:
+# input must be parseable JSON with required fields and no redact-engine HIGH
+# secret in any key or string value (the gate gstack-decision-log applies).
+# Non-zero exit means Bun itself failed (#3415; exit code cannot carry verdict).
 VALIDATE_RC=0
 VALIDATE_OUT=$(printf '%s' "$INPUT" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
   const text = await Bun.stdin.text();
@@ -43,26 +54,20 @@ VALIDATE_OUT=$(printf '%s' "$INPUT" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --
     else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { stored.push(k); collect(x); }
   })(j);
   const ids = [...new Set(scan(stored.join('\\n')).findings.filter((f) => f.tier === 'HIGH').map((f) => f.id))];
-  console.log(ids.length ? 'secret ' + ids.join(', ') : 'valid');
+  if (ids.length) { console.log('secret ' + ids.join(', ')); process.exit(0); }
+  if (!j.ts) j.ts = new Date().toISOString();
+  console.log('valid ' + JSON.stringify(j));
 ") || VALIDATE_RC=$?
 if [ "$VALIDATE_RC" -ne 0 ]; then
   echo "gstack-timeline-log: bun exited $VALIDATE_RC before the event was validated; nothing was logged" >&2
   exit "$VALIDATE_RC"
 fi
 case "$VALIDATE_OUT" in
-  valid) ;;
+  valid\ *) INPUT="${VALIDATE_OUT#valid }" ;;
   invalid) exit 0 ;;  # skip silently, non-blocking
   secret\ *) echo "gstack-timeline-log: event contains a HIGH-tier secret (${VALIDATE_OUT#secret }); nothing was logged. Remove the value and log the event again; do not log secrets" >&2; exit 1 ;;
   *) echo "gstack-timeline-log: bun printed no verdict while validating the event; nothing was logged" >&2; exit 1 ;;
 esac
-
-# Inject timestamp if not present, and store the event as one line: a
-# multi-line event appended as given is unreadable to every JSONL reader.
-STAMPED=$(printf '%s' "$INPUT" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
-  const j = JSON.parse(await Bun.stdin.text());
-  if (!j.ts) j.ts = new Date().toISOString();
-  console.log(JSON.stringify(j));
-" 2>/dev/null) && [ -n "$STAMPED" ] && INPUT=$STAMPED || true
 
 echo "$INPUT" >> "$GSTACK_HOME/projects/$SLUG/timeline.jsonl"
 
@@ -70,4 +75,6 @@ echo "$INPUT" >> "$GSTACK_HOME/projects/$SLUG/timeline.jsonl"
 # the enqueue before returning: gstack-skill-end drains right after this
 # logger, and a backgrounded enqueue can let that drain miss the new event.
 # The helper keeps its off/unattended gates and silent-failure behavior.
-"$SCRIPT_DIR/gstack-brain-enqueue" "projects/$SLUG/timeline.jsonl" 2>/dev/null || true
+if [ -d "$GSTACK_HOME/.git" ]; then
+  "$_TL_BIN_REL/gstack-brain-enqueue" "projects/$SLUG/timeline.jsonl" 2>/dev/null || true
+fi
