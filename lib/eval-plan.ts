@@ -191,7 +191,7 @@ export function checkPrereg(text: string, readRun?: ReadRun): PreregCheck {
   const section = (name: string) => sectionBody(text, name);
   const loop = loopExempt ? noLoop : checkLoop({ pilot: section('Pilot'), cost: section('Cost'), interim: section('Interim look'), scoring: section('Scoring'), bars: section('Bars'), arms: section('Arms'), heldOut: section('Held-out exposure'), frozen: frozenDate(text), stage0: section('Stage 0'), readRun });
   const models = checkModelGenerations({ arms: armIdentities(text), judge: scoring.judge, labellers: labellerModels(scoring.labeller), models: section('Models'), frozen: frozenDate(text) });
-  const gate_integrity = checkGateIntegrity({ paid: loop.paid, frozen: frozenDate(text), stage0: section('Stage 0'), gateIntegrity: section('Gate integrity'), scoring: section('Scoring'), readRun });
+  const gate_integrity = checkGateIntegrity({ paid: loop.paid, frozen: frozenDate(text), stage0: section('Stage 0'), gateIntegrity: section('Gate integrity'), scoring: section('Scoring'), bars: section('Bars'), readRun });
   const ok = missing.length === 0 && empty.length === 0 && !comparison.errors.length && no_gstack.ok && !diagnostics?.errors.length && !decisions.errors.length && !scoring.errors.length && !loop.errors.length && models.ok && gate_integrity.ok;
   return { ok, models, present, missing, empty, comparison, no_gstack, diagnostics, decisions, scoring, frozen: frozenDate(text), grandfathered: exempt, loop, loop_grandfathered: loopExempt, quick: null, gate_integrity };
 }

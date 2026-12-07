@@ -395,6 +395,7 @@ function doAANoise(rest: string[]): number {
   if (rest.includes('--calibrate')) {
     const dist = flag(rest, '--distribution') ?? 'normal';
     if (dist !== 'normal' && dist !== 'bernoulli') return usage('--distribution needs normal or bernoulli');
+    if (mode === 'microbenchmark' && dist !== 'normal') return usage('microbenchmark calibration only supports --distribution normal');
     const trials = num(rest, '--trials');
     if (trials !== undefined && (!Number.isInteger(trials) || trials < 1)) return usage('--trials must be an integer >= 1');
     const nPerArm = num(rest, '--n');

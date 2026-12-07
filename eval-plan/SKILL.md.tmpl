@@ -161,7 +161,7 @@ harness noise sits below MDD, then cite both receipts in `## Stage 0` (`selftest
 and `aa-noise:`):
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-eval-plan selftest --grader "bash grader.sh {fixture}" --pass fixtures/gold --broken fixtures/broken --out selftest.json
+~/.claude/skills/gstack/bin/gstack-eval-plan selftest --grader "bash grader.sh {fixture}" --cwd . --pass fixtures/gold --broken fixtures/broken --out selftest.json
 ~/.claude/skills/gstack/bin/gstack-eval-plan aa-noise --mode sessions --input aa.json --mdd 0.10 --out aa-noise.json
 ~/.claude/skills/gstack/bin/gstack-eval-plan verify-grader --materialize --root grader --files "grader.sh,lib/**" --out grader-ro --lock grader.lock.json
 ~/.claude/skills/gstack/bin/gstack-eval-plan verify-grader --lock grader.lock.json

@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import { bunIsolationArgs, emptyBunConfig } from './bun-isolation';
 import { STAGE0_MIN_PAID_USD, type ReadRun } from './eval-plan-checks';
 import { spawnSync } from './spawn-sync';
-import { verifyGraderLock, type LockedGraderFile } from './eval-grader-lock';
+import { parseLockManifestObject, verifyGraderLock, type LockedGraderFile } from './eval-grader-lock';
 export * from './eval-aa-noise';
 export * from './eval-grader-lock';
 
@@ -31,7 +31,7 @@ export const SELFTEST_SCORE_PLACEHOLDER = '{score}';
 export const DEFAULT_SELFTEST_TIMEOUT_MS = 30_000;
 export const MAX_SELFTEST_TIMEOUT_MS = 2_147_483_647;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
-const RUNTIME_CRASH_RE = /(?:Traceback \(most recent call last\):|\b(?:SyntaxError|ReferenceError|TypeError|ModuleNotFoundError|ImportError|UnhandledPromiseRejection|Segmentation fault):|Cannot find module\b|\bENOENT:|command not found\b|No such file or directory\b|\bpanic:)/i;
+const RUNTIME_CRASH_RE = /(?:Traceback \(most recent call last\):|\b(?:SyntaxError|ReferenceError|TypeError|RangeError|EvalError|URIError|Error|ModuleNotFoundError|ImportError|UnhandledPromiseRejection|Segmentation fault):|Cannot find module\b|command not found\b|\bpanic:)/;
 const SAFE_ENV_ALLOWLIST = [
   'PATH', 'LANG', 'LC_ALL', 'TZ', 'TERM', 'SHELL',
   'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'WINDIR',
@@ -47,48 +47,18 @@ export type SelftestOrder = 'pass-first' | 'broken-first' | 'both';
 export type SelftestStatus = 'pass' | 'fail' | 'inconclusive';
 
 export interface SelftestControlResult {
-  kind: SelftestControlKind;
-  fixture: string;
-  expected: 'pass' | 'fail';
-  observed: SelftestObserved;
-  ok: boolean;
-  stale: boolean;
-  exit_code: number | null;
-  signal: string | null;
-  timed_out: boolean;
-  reason: string | null;
-  duration_ms: number;
-  stdout_tail: string;
-  stderr_tail: string;
+  kind: SelftestControlKind; fixture: string; expected: 'pass' | 'fail'; observed: SelftestObserved;
+  ok: boolean; stale: boolean; exit_code: number | null; signal: string | null; timed_out: boolean;
+  reason: string | null; duration_ms: number; stdout_tail: string; stderr_tail: string;
 }
-
 export interface SelftestResult {
-  schema_version: 1;
-  kind: 'gstack-eval-selftest';
-  status: SelftestStatus;
-  ok: boolean;
-  keyless: true;
-  grader: string;
-  grader_lock_manifest_sha256: string | null;
-  grader_lock_materialized_dir?: string | null;
-  order: SelftestOrder;
-  timeout_ms: number;
-  duration_ms: number;
-  reason: string | null;
-  controls: SelftestControlResult[];
+  schema_version: 1; kind: 'gstack-eval-selftest'; status: SelftestStatus; ok: boolean; keyless: true;
+  grader: string; grader_lock_manifest_sha256: string | null; grader_lock_materialized_dir?: string | null;
+  order: SelftestOrder; timeout_ms: number; duration_ms: number; reason: string | null; controls: SelftestControlResult[];
 }
-
 export interface SelftestOptions {
-  grader: string;
-  passFixtures: string[];
-  brokenFixtures: string[];
-  cwd?: string;
-  timeoutMs?: number;
-  scoreFile?: string;
-  jsonOutput?: boolean;
-  order?: SelftestOrder;
-  lockPath?: string;
-  parentEnv?: NodeJS.ProcessEnv;
+  grader: string; passFixtures: string[]; brokenFixtures: string[]; cwd?: string; timeoutMs?: number;
+  scoreFile?: string; jsonOutput?: boolean; order?: SelftestOrder; lockPath?: string; parentEnv?: NodeJS.ProcessEnv;
 }
 
 const sha256Buf = (buf: Buffer | string) => createHash('sha256').update(buf).digest('hex');
@@ -315,10 +285,16 @@ function classifyControlRun(
     return make(parsed.verdict, parsed.verdict === expected ? null : (kind === 'pass' ? 'gold_rejected' : 'broken_accepted'));
   }
   if (jsonOutput) {
+    if (raw.exitCode === 1 && RUNTIME_CRASH_RE.test(raw.stderr)) {
+      return make('inconclusive', 'runtime_crash: grader exited 1 with an uncaught runtime error');
+    }
     const last = lastRawLine(raw.stdout);
     if (!last) return make('inconclusive', 'partial_output: empty stdout');
     const parsed = parseVerdictObject(last);
     if ('error' in parsed) return make('inconclusive', parsed.error);
+    if ((raw.exitCode === 0 && parsed.verdict === 'fail') || (raw.exitCode === 1 && parsed.verdict === 'pass')) {
+      return make('inconclusive', `exit_verdict_mismatch: exit=${raw.exitCode} json=${parsed.verdict}`);
+    }
     return make(parsed.verdict, parsed.verdict === expected ? null : (kind === 'pass' ? 'gold_rejected' : 'broken_accepted'));
   }
   const last = lastRawLine(raw.stdout);
@@ -370,6 +346,8 @@ function splitCommandTokens(cmd: string): string[] {
   return out.filter(Boolean);
 }
 
+const SHELL_CHAIN_RE = /[;&|`$<>\n\r]|(?:^|\s)cd(?:\s|$)/;
+
 function validateGraderLockBinding(
   graderCmd: string,
   effectiveCwd: string,
@@ -377,28 +355,38 @@ function validateGraderLockBinding(
   sourceRootReal: string | null,
   lockedFiles: LockedGraderFile[],
 ): string | null {
+  const stripped = graderCmd.split(SELFTEST_FIXTURE_PLACEHOLDER).join('').split(SELFTEST_SCORE_PLACEHOLDER).join('');
+  if (SHELL_CHAIN_RE.test(stripped)) {
+    return 'grader_lock_unbound: shell chaining, redirects, and cd are forbidden with --lock; invoke the locked script directly';
+  }
   let cwdReal: string;
   try { cwdReal = fs.realpathSync(effectiveCwd); } catch { return `grader_lock_unbound: --cwd ${effectiveCwd} does not exist`; }
   if (!isInsideOrEqual(matDirReal, cwdReal)) {
     return `grader_lock_unbound: --cwd (${cwdReal}) must sit inside materialized_dir (${matDirReal})`;
   }
   const lockedPaths = new Set(lockedFiles.map(f => path.resolve(matDirReal, ...f.path.split('/'))));
+  const tokens = splitCommandTokens(graderCmd);
   let matchedLocked = false;
-  for (const tok of splitCommandTokens(graderCmd)) {
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
     if (tok === SELFTEST_FIXTURE_PLACEHOLDER || tok === SELFTEST_SCORE_PLACEHOLDER || tok.startsWith('-')) continue;
+    const isBareCmd = i === 0 && !tok.includes('/') && !tok.includes('\\');
     const candidate = path.isAbsolute(tok) ? tok : path.resolve(cwdReal, tok);
     if (!fs.existsSync(candidate)) continue;
     let candReal: string;
     try { candReal = fs.realpathSync(candidate); } catch { continue; }
-    if (!fs.statSync(candReal).isFile()) continue;
-    if (lockedPaths.has(candReal)) { matchedLocked = true; continue; }
     if (sourceRootReal && isInsideOrEqual(sourceRootReal, candReal)) {
-      return `grader_lock_unbound: grader references editable source file ${tok} instead of materialized_dir`;
+      return `grader_lock_unbound: grader references editable source path ${tok} instead of materialized_dir`;
+    }
+    if (fs.statSync(candReal).isFile() && lockedPaths.has(candReal)) {
+      if (isBareCmd) return `grader_lock_unbound: bare command "${tok}" resolves via PATH; use "./${tok}" or an interpreter`;
+      matchedLocked = true;
+      continue;
     }
     if (!isInsideOrEqual(matDirReal, candReal)) {
       const norm = candReal.replace(/\\/g, '/');
-      const isSystemBin = /^\/(?:bin|usr|sbin|opt|nix)\//.test(norm) || /\/(?:\.bun|node_modules)\//.test(norm);
-      if (!isSystemBin) return `grader_lock_unbound: grader references file outside materialized_dir (${tok})`;
+      const isSystemBin = candReal === process.execPath || /^\/(?:bin|usr|sbin|opt|nix)\//.test(norm) || /\/\.bun\//.test(norm);
+      if (!isSystemBin) return `grader_lock_unbound: grader references path outside materialized_dir (${tok})`;
     }
   }
   if (!matchedLocked) {
@@ -622,24 +610,43 @@ function validateSelftestReceipt(
 
 const isPosNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
-function parseDeclaredMdd(scoring: string[] | null | undefined): { mdd: number | null; mddPct: number | null } {
-  const raw = extractKeys([scoring]).mdd;
-  if (!raw) return { mdd: null, mddPct: null };
-  const pct = /(\d+(?:\.\d+)?)\s*(?:%|pp\b)/i.exec(raw);
-  if (pct) {
-    const n = Number(pct[1]);
-    return Number.isFinite(n) && n > 0 ? { mdd: null, mddPct: n } : { mdd: null, mddPct: null };
+interface DeclaredAAExpectation {
+  mdd: number | null;
+  mddPct: number | null;
+  maxAlpha: number | null;
+  allowMicrobenchmark: boolean;
+}
+
+function parseDeclaredAA(
+  scoring: string[] | null | undefined,
+  bars: string[] | null | undefined,
+): DeclaredAAExpectation {
+  const kv = extractKeys([scoring]);
+  let mdd: number | null = null;
+  let mddPct: number | null = null;
+  if (kv.mdd) {
+    // Parse the first numeric value left-to-right so trailing qualifiers like "at 80% power" never override the MDD.
+    const first = /(?:^|[^\d.])(\d+(?:\.\d+)?)\s*(%|pp\b|percentage\s+points?\b)?/i.exec(kv.mdd);
+    if (first) {
+      const n = Number(first[1]);
+      if (Number.isFinite(n) && n > 0) { if (first[2]) mddPct = n; else mdd = n; }
+    }
   }
-  const numMatch = /(\d+(?:\.\d+)?)/.exec(raw);
-  if (!numMatch) return { mdd: null, mddPct: null };
-  const n = Number(numMatch[1]);
-  return Number.isFinite(n) && n > 0 ? { mdd: n, mddPct: null } : { mdd: null, mddPct: null };
+  let maxAlpha: number | null = null;
+  if (kv.interval) {
+    const iv = /(\d+(?:\.\d+)?)\s*%?/.exec(kv.interval);
+    const pct = iv ? Number(iv[1]) : NaN;
+    if (Number.isFinite(pct) && pct > 0 && pct < 100) maxAlpha = Number(((100 - pct) / 100).toFixed(6));
+  }
+  const metricText = [...(bars ?? []), ...(scoring ?? [])].join(' ');
+  const allowMicrobenchmark = !bars?.length || /\b(?:latency|timing|microbenchmark|milliseconds?|ms|throughput)\b/i.test(metricText);
+  return { mdd, mddPct, maxAlpha, allowMicrobenchmark };
 }
 
 function validateAANoiseReceipt(
   file: string,
   readRun: ReadRun,
-  declared: { mdd: number | null; mddPct: number | null } = { mdd: null, mddPct: null },
+  declared: DeclaredAAExpectation = { mdd: null, mddPct: null, maxAlpha: null, allowMicrobenchmark: true },
 ): string | null {
   const text = readRun(file);
   if (text === null) return `aa-noise: ${file} is not a readable file beside the plan`;
@@ -651,6 +658,9 @@ function validateAANoiseReceipt(
   if (row.mode !== 'microbenchmark' && row.mode !== 'sessions') {
     return `aa-noise: ${file} has invalid mode ${String(row.mode)} (expected microbenchmark or sessions)`;
   }
+  if (row.mode === 'microbenchmark' && !declared.allowMicrobenchmark) {
+    return `aa-noise: ${file} uses microbenchmark mode for a session-score plan (use --mode sessions)`;
+  }
   if (row.status !== 'pass' || row.ok !== true) return `aa-noise: ${file} has status ${String(row.status)} (must be pass with ok: true)`;
   if (row.mode === 'sessions' && row.has_session_ids !== true) {
     return `aa-noise: ${file} sessions receipt must include unique session_id provenance (has_session_ids: true)`;
@@ -660,6 +670,9 @@ function validateAANoiseReceipt(
   }
   const alpha = typeof row.alpha === 'number' && Number.isFinite(row.alpha) && row.alpha > 0 && row.alpha < 1 ? row.alpha : null;
   if (alpha === null) return `aa-noise: ${file} has invalid alpha`;
+  if (declared.maxAlpha !== null && alpha > declared.maxAlpha + 1e-12) {
+    return `aa-noise: ${file} alpha (${alpha}) exceeds plan confidence bar (max ${declared.maxAlpha})`;
+  }
   if (typeof row.p_value !== 'number' || !Number.isFinite(row.p_value) || row.p_value < alpha || row.p_value > 1) {
     return `aa-noise: ${file} has invalid or significant p_value (${String(row.p_value)})`;
   }
@@ -695,12 +708,11 @@ function validateAANoiseReceipt(
 function readExpectedLockManifestSha(file: string, readRun: ReadRun): { sha: string } | { error: string } {
   const text = readRun(file);
   if (text === null) return { error: `grader-lock: ${file} is not a readable file beside the plan` };
-  let row: Record<string, unknown> | null = null;
-  try { row = JSON.parse(text); } catch { row = null; }
-  if (!row || typeof row !== 'object' || row.kind !== 'gstack-eval-grader-lock' || typeof row.manifest_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(row.manifest_sha256)) {
-    return { error: `grader-lock: ${file} is not a valid gstack-eval-grader-lock manifest JSON` };
-  }
-  return { sha: row.manifest_sha256 };
+  let raw: unknown = null;
+  try { raw = JSON.parse(text); } catch { return { error: `grader-lock: ${file} is not valid JSON` }; }
+  const parsed = parseLockManifestObject(raw);
+  if ('error' in parsed) return { error: `grader-lock: ${file}: ${parsed.error}` };
+  return { sha: parsed.manifest.manifest_sha256 };
 }
 
 /** Check selftest and A/A noise-floor declarations on a preregistration (grandfathered before GATE_INTEGRITY_CHECKS_SINCE). */
@@ -710,6 +722,7 @@ export function checkGateIntegrity(opts: {
   stage0: string[] | null;
   gateIntegrity: string[] | null;
   scoring?: string[] | null;
+  bars?: string[] | null;
   readRun?: ReadRun;
 }): GateIntegrityCheck {
   const kv = extractKeys([opts.stage0, opts.gateIntegrity]);
@@ -719,7 +732,7 @@ export function checkGateIntegrity(opts: {
   const required = opts.paid !== null && opts.paid >= STAGE0_MIN_PAID_USD;
   const grandfathered = gateIntegrityGrandfathered(opts.frozen);
   const issues: GateIntegrityIssue[] = [];
-  const declaredMdd = parseDeclaredMdd(opts.scoring);
+  const declaredMdd = parseDeclaredAA(opts.scoring, opts.bars);
 
   let expectedLockSha: string | null = null;
   if (isFilled(lockVal ?? undefined) && opts.readRun) {

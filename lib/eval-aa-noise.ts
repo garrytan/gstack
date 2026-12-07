@@ -232,7 +232,8 @@ const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFin
 function parsePairedSamples(rows: Array<Record<string, unknown>>): Array<[number, number]> | string {
   const byPair = new Map<string, { a1?: number; a2?: number }>();
   for (let i = 0; i < rows.length; i++) {
-    const r = rows[i]!;
+    const r = rows[i] as Record<string, unknown> | null | undefined;
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return `microbenchmark row ${i + 1} must be a JSON object`;
     if (isNum(r.a1) && isNum(r.a2)) {
       const k = r.pair !== undefined ? String(r.pair) : `row-${i}`;
       if (byPair.has(k)) return `duplicate pair ${k}`;
@@ -261,7 +262,8 @@ function parsePairedSamples(rows: Array<Record<string, unknown>>): Array<[number
 function parseSessionRows(rows: Array<Record<string, unknown>>): NonNullable<ParsedAAInput['sessions']> | string {
   const out: NonNullable<ParsedAAInput['sessions']> = [];
   for (let i = 0; i < rows.length; i++) {
-    const r = rows[i]!;
+    const r = rows[i] as Record<string, unknown> | null | undefined;
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return `session row ${i + 1} must be a JSON object`;
     const score = isNum(r.score) ? r.score : isNum(r.value) ? r.value : null;
     if (score === null) return `session row ${i + 1} needs a numeric score`;
     out.push({
@@ -521,7 +523,7 @@ export function evaluateAANoise(input: ParsedAAInput, opts: AANoiseOptions): AAN
     }
     const shuffled = seededShuffle(input.sessions.map(s => s.score), opts.seed ?? 42);
     const half = Math.floor(shuffled.length / 2);
-    return evaluateWelchTwoSample(shuffled.slice(0, half), shuffled.slice(half, half * 2), evalMeta);
+    return evaluateWelchTwoSample(shuffled.slice(0, half), shuffled.slice(half), evalMeta);
   }
   if (input.a1 && input.a2) {
     if (input.a1.length < minPerArm || input.a2.length < minPerArm) {
@@ -553,7 +555,8 @@ export function monteCarloNullCalibration(opts: MonteCarloOptions): MonteCarloRe
     const u2 = rand();
     return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
   };
-  const validCounts = Number.isInteger(trials) && trials >= 1 && Number.isInteger(nPerArm) && nPerArm >= 2;
+  const validDist = opts.mode !== 'microbenchmark' || distribution === 'normal';
+  const validCounts = validDist && Number.isInteger(trials) && trials >= 1 && Number.isInteger(nPerArm) && nPerArm >= 2;
   let falseWins = 0;
   let conclusive = 0;
   if (validCounts) {

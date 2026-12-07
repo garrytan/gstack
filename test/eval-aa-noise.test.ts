@@ -297,9 +297,23 @@ describe('deterministic Monte Carlo null calibration (1,000 trials at alpha=5%)'
     expect(monteCarloNullCalibration({ mode: 'sessions', trials: 0, nPerArm: 10 }).ok).toBe(false);
     expect(monteCarloNullCalibration({ mode: 'sessions', trials: 10, nPerArm: 1 }).ok).toBe(false);
 
+    expect(monteCarloNullCalibration({ mode: 'microbenchmark', distribution: 'bernoulli', trials: 10, nPerArm: 8 }).ok).toBe(false);
+
+    // Odd single-arm session count preserves all observations (3 vs 4, zero silent drops) and null row returns inconclusive (A.8)
+    const oddScores = [0.50, 0.51, 0.49, 0.505, 0.495, 0.515, 0.485];
+    const oddSessions = oddScores.map((score, i) => ({ session_id: 'odd-' + String(i), score }));
+    const oddRes = evaluateAANoise(parseAAInput(JSON.stringify({ sessions: oddSessions, mdd: 0.15 }), 'sessions'), { mode: 'sessions', seed: 7 });
+    expect(oddRes.ok).toBe(true);
+    expect(oddRes.n_a1 + oddRes.n_a2).toBe(7);
+
+    const nullRowRes = evaluateAANoise(parseAAInput(JSON.stringify({ mode: 'sessions', mdd: 0.1, sessions: [null, { score: 0.5 }] }), 'sessions'), { mode: 'sessions' });
+    expect(nullRowRes.status).toBe('inconclusive');
+    expect(nullRowRes.reason).toContain('invalid_input');
+
     const d = tmp();
     expect(cli(['aa-noise', '--calibrate', '--mode', 'sessions', '--trials', '0'], d).code).toBe(2);
     expect(cli(['aa-noise', '--calibrate', '--mode', 'sessions', '--n', '1'], d).code).toBe(2);
+    expect(cli(['aa-noise', '--calibrate', '--mode', 'microbenchmark', '--distribution', 'bernoulli'], d).code).toBe(2);
     const cliCal = cli(['aa-noise', '--calibrate', '--mode', 'sessions', '--trials', '1000', '--seed', '20261206'], d);
     expect(cliCal.code, cliCal.err).toBe(0);
     expect(cliCal.out).toContain('AA_CALIBRATION: status=ok mode=sessions');

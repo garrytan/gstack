@@ -21,6 +21,7 @@ import { STAGE0_CHECKS_SINCE } from '../lib/eval-plan-checks';
 import { checkResults } from '../lib/eval-plan-report';
 import {
   cleanupMaterializedDir,
+  computeManifestDigest,
   GATE_INTEGRITY_CHECKS_SINCE,
   materializeGraderLock,
   runGraderSelftest,
@@ -474,10 +475,32 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
     }));
     expect(checkPrereg(makePlan(null, 'selftest: selftest-forged.json\naa-noise: aa-noise.json'), reader).ok).toBe(false);
 
-    // Optional grader-lock binding ties selftest receipt to grader lock manifest_sha256
-    const lockSha = 'a'.repeat(64);
-    fs.writeFileSync(path.join(d, 'grader.lock.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-grader-lock', manifest_sha256: lockSha }));
-    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-noise.json\ngrader-lock: grader.lock.json'), reader).ok).toBe(false);
+    // Reject AA receipt with loose alpha (>0.05 on interval: 95%) or microbenchmark mode on pass-rate plan (A.6)
+    fs.writeFileSync(path.join(d, 'aa-loose-alpha.json'), JSON.stringify({
+      schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', ok: true,
+      has_session_ids: true, alpha: 0.25, mdd: 0.1, p_value: 0.8, noise_floor: 0.03, n_a1: 6, n_a2: 6,
+    }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-loose-alpha.json'), reader).ok).toBe(false);
+    fs.writeFileSync(path.join(d, 'aa-micro.json'), JSON.stringify({
+      schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'microbenchmark', status: 'pass', ok: true,
+      has_session_ids: true, alpha: 0.05, mdd: 0.1, p_value: 0.8, noise_floor: 0.03, n_pairs: 8,
+    }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-micro.json'), reader).ok).toBe(false);
+
+    // parseDeclaredMdd picks 0.15 (not trailing "80% power") (A.2)
+    const powerPlan = makePlan(null, 'selftest: selftest.json\naa-noise: aa-over015.json').replace('mdd: 0.10', 'mdd: about 0.15 on catch rate at 80% power');
+    fs.writeFileSync(path.join(d, 'aa-over015.json'), JSON.stringify({
+      schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', ok: true,
+      has_session_ids: true, alpha: 0.05, mdd: 0.50, p_value: 0.8, noise_floor: 0.20, n_a1: 6, n_a2: 6,
+    }));
+    expect(checkPrereg(powerPlan, reader).ok).toBe(false);
+    expect(checkPrereg(powerPlan.replace('aa-over015.json', 'aa-noise.json'), reader).ok).toBe(true);
+
+    // Optional grader-lock binding recomputes manifest_sha256 over files (A.3)
+    const lockedFiles = [{ path: 'g.sh', sha256: 'b'.repeat(64), bytes: 12, mode: '0555' as const }];
+    const lockSha = computeManifestDigest(lockedFiles);
+    fs.writeFileSync(path.join(d, 'grader-empty.lock.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-grader-lock', materialized_dir: '/tmp/ro', manifest_sha256: lockSha, files: [] }));
+    fs.writeFileSync(path.join(d, 'grader.lock.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-grader-lock', materialized_dir: '/tmp/ro', manifest_sha256: lockSha, files: lockedFiles }));
     fs.writeFileSync(path.join(d, 'selftest-locked.json'), JSON.stringify({
       schema_version: 1, kind: 'gstack-eval-selftest', status: 'pass', ok: true, keyless: true,
       grader_lock_manifest_sha256: lockSha,
@@ -486,6 +509,8 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
         { kind: 'broken', expected: 'fail', observed: 'fail', ok: true, stale: false, timed_out: false },
       ],
     }));
+    expect(checkPrereg(makePlan(null, 'selftest: selftest-locked.json\naa-noise: aa-noise.json\ngrader-lock: grader-empty.lock.json'), reader).ok).toBe(false);
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-noise.json\ngrader-lock: grader.lock.json'), reader).ok).toBe(false);
     expect(checkPrereg(makePlan(null, 'selftest: selftest-locked.json\naa-noise: aa-noise.json\ngrader-lock: grader.lock.json'), reader).ok).toBe(true);
   });
 });
@@ -597,6 +622,14 @@ describe('hardening regressions: dotenv isolation, lock collisions, symlinks, cr
     expect(unbound.ok).toBe(false);
     expect(unbound.reason).toContain('grader_lock_unbound');
 
+    // Shell chaining / cd and bare PATH-shadowed command are refused in locked mode (A.5)
+    const chained = await runGraderSelftest({ grader: `cd "${src}" && sh g.sh {fixture}`, passFixtures: [gold], brokenFixtures: [broken], lockPath: lock });
+    expect(chained.ok).toBe(false);
+    expect(chained.reason).toContain('grader_lock_unbound');
+    const bareCmd = await runGraderSelftest({ grader: 'g.sh {fixture}', passFixtures: [gold], brokenFixtures: [broken], lockPath: lock });
+    expect(bareCmd.ok).toBe(false);
+    expect(bareCmd.reason).toContain('grader_lock_unbound');
+
     // Executable bit stripped (0555 -> 0444) caught as mode_mismatch
     if (process.platform !== 'win32') {
       fs.chmodSync(out, 0o755);
@@ -604,5 +637,48 @@ describe('hardening regressions: dotenv isolation, lock collisions, symlinks, cr
       fs.chmodSync(out, 0o555);
       expect(verifyGraderLock({ lock }).violations.map(v => v.kind)).toContain('mode_mismatch');
     }
+  });
+
+  test('Group A regressions: missing-file broken control passes, --json-output crash/mismatch refused, stale mutex reclaimed, and symlink aliases kept', async () => {
+    const d = tmp();
+    const goldDir = path.join(d, 'gold');
+    const brokenDir = path.join(d, 'broken');
+    fs.mkdirSync(goldDir, { recursive: true });
+    fs.mkdirSync(brokenDir, { recursive: true });
+    fs.writeFileSync(path.join(goldDir, 'answer.txt'), '42\n');
+    // Plain cat/grep grader checking missing file in broken fixture passes selftest (not false runtime_crash) (A.4)
+    fs.writeFileSync(path.join(d, 'rel-grader.sh'), '#!/bin/sh\ncat "$1/answer.txt" | grep -q 42\n');
+    const relRes = await runGraderSelftest({ grader: 'sh rel-grader.sh {fixture}', cwd: d, passFixtures: [goldDir], brokenFixtures: [brokenDir] });
+    expect(relRes.ok, JSON.stringify(relRes)).toBe(true);
+
+    // Uncaught JS RangeError on broken fixture -> inconclusive; --json-output with Traceback or exit/verdict mismatch -> inconclusive (A.4)
+    const rangeCrash = path.join(d, 'range-crash.sh');
+    fs.writeFileSync(rangeCrash, '#!/bin/sh\nif [ -f "$1/answer.txt" ]; then exit 0; fi\necho "RangeError: bad index" >&2\nexit 1\n');
+    expect((await runGraderSelftest({ grader: `sh "${rangeCrash}" {fixture}`, passFixtures: [goldDir], brokenFixtures: [brokenDir] })).status).toBe('inconclusive');
+
+    const jsonCrash = path.join(d, 'json-crash.sh');
+    fs.writeFileSync(jsonCrash, '#!/bin/sh\nif [ -f "$1/answer.txt" ]; then echo "{\"pass\":true}"; exit 0; fi\necho "{\"pass\":false}"\necho "Traceback (most recent call last):" >&2\nexit 1\n');
+    expect((await runGraderSelftest({ grader: `sh "${jsonCrash}" {fixture}`, passFixtures: [goldDir], brokenFixtures: [brokenDir], jsonOutput: true })).status).toBe('inconclusive');
+
+    const jsonMismatch = path.join(d, 'json-mismatch.sh');
+    fs.writeFileSync(jsonMismatch, '#!/bin/sh\nif [ -f "$1/answer.txt" ]; then echo "{\"pass\":true}"; exit 1; fi\necho "{\"pass\":false}"; exit 1\n');
+    expect((await runGraderSelftest({ grader: `sh "${jsonMismatch}" {fixture}`, passFixtures: [goldDir], brokenFixtures: [brokenDir], jsonOutput: true })).status).toBe('inconclusive');
+
+    // Stale dead-PID mutex is reclaimed and internal directory symlink alias preserves both paths (A.7)
+    const root = path.join(d, 'src-alias');
+    fs.mkdirSync(path.join(root, 'v1'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'v1', 'score.sh'), '#!/bin/sh\nexit 0\n');
+    if (process.platform !== 'win32') fs.symlinkSync('v1', path.join(root, 'current'));
+    const out = path.join(d, 'ro-alias');
+    const lock = path.join(d, 'ro-alias.lock.json');
+    roDirs.push(out);
+    fs.writeFileSync(`${out}.gstack-materialize.mtx`, JSON.stringify({ pid: 999999999, created_at: 1 }) + '\n');
+    const mat = materializeGraderLock({ root, files: ['**'], out, lock });
+    expect(mat.ok, mat.error ?? '').toBe(true);
+    if (process.platform !== 'win32') {
+      expect(mat.manifest!.files.map(f => f.path)).toContain('v1/score.sh');
+      expect(mat.manifest!.files.map(f => f.path)).toContain('current/score.sh');
+    }
+    expect(fs.readdirSync(d).filter(n => n.startsWith('.gstack-grader-stage-'))).toEqual([]);
   });
 });

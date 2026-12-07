@@ -160,6 +160,7 @@ function walkTreeCollect(
       out.push({ relPosix: rel, absPath: abs });
     }
   }
+  visitedDirs.delete(realDir);
 }
 
 function expandGraderPatterns(
@@ -365,22 +366,30 @@ export function materializeGraderLock(opts: MaterializeGraderOptions): Materiali
 
   fs.mkdirSync(path.dirname(outDir), { recursive: true });
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const mtxPath = `${outDir}.gstack-materialize.mtx`;
-  let mtxFd: number | null = null;
-  try { mtxFd = fs.openSync(mtxPath, 'wx'); } catch {
-    return fail(`materialize_concurrent: another materialization holds lock ${mtxPath}`);
+  const mtxPaths = [...new Set([`${outDir}.gstack-materialize.mtx`, `${lockPath}.gstack-materialize.mtx`])].sort();
+  const heldMtx: Array<{ path: string; fd: number }> = [];
+  for (const mp of mtxPaths) {
+    const fd = acquireMaterializeMutex(mp);
+    if (fd === null) {
+      releaseMaterializeMutexes(heldMtx);
+      return fail(`materialize_concurrent: another materialization holds lock ${mp}`);
+    }
+    heldMtx.push({ path: mp, fd });
   }
   const stageDir = path.join(path.dirname(outDir), `.gstack-grader-stage-${randomBytes(6).toString('hex')}`);
   const backupDir = path.join(path.dirname(outDir), `.gstack-grader-backup-${randomBytes(6).toString('hex')}`);
   const lockTmp = `${lockPath}.tmp-${randomBytes(4).toString('hex')}`;
   let movedOldToBackup = false;
   let movedStageToOut = false;
-  fs.mkdirSync(stageDir, { recursive: true });
   try {
-    // Re-check destination under mutex so concurrent callers cannot clobber each other without --force.
+    // Re-check destinations under mutex so concurrent callers cannot clobber each other without --force.
     if (fs.existsSync(outDir) && fs.readdirSync(outDir).length > 0 && !opts.force) {
       return fail(`out_not_empty: ${outDir} already has files (use a fresh directory or pass --force)`);
     }
+    if (fs.existsSync(lockPath) && !opts.force) {
+      return fail(`lock_exists: ${lockPath} already exists (use a fresh lock path or pass --force)`);
+    }
+    fs.mkdirSync(stageDir, { recursive: true });
     const lockedFiles: LockedGraderFile[] = [];
     for (const item of expanded.files) {
       // Read once into memory, hash the exact buffer, and write that exact buffer (zero TOCTOU).
@@ -430,15 +439,47 @@ export function materializeGraderLock(opts: MaterializeGraderOptions): Materiali
     cleanupMaterializedDir(stageDir);
     return fail(`materialize_failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
-    if (mtxFd !== null) { try { fs.closeSync(mtxFd); } catch { /* ignore */ } }
-    try { if (fs.existsSync(mtxPath)) fs.unlinkSync(mtxPath); } catch { /* ignore */ }
+    if (!movedStageToOut && fs.existsSync(stageDir)) cleanupMaterializedDir(stageDir);
+    releaseMaterializeMutexes(heldMtx);
   }
 }
 
-function parseLockManifest(lockPath: string): { manifest: GraderLockManifest } | { error: string } {
-  if (!fs.existsSync(lockPath)) return { error: `lockfile does not exist: ${lockPath}` };
-  let parsed: unknown = null;
-  try { parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')); } catch { return { error: 'lockfile is not valid JSON' }; }
+function isProcessDead(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  try { process.kill(pid, 0); return false; } catch (e: any) { return e?.code === 'ESRCH'; }
+}
+
+function acquireMaterializeMutex(mtxPath: string): number | null {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(mtxPath, 'wx');
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, created_at: Date.now() }) + '\n');
+      return fd;
+    } catch (e: any) {
+      if (e?.code !== 'EEXIST' || attempt > 0) return null;
+      let stale = false;
+      try {
+        const raw = JSON.parse(fs.readFileSync(mtxPath, 'utf8')) as { pid?: number; created_at?: number };
+        stale = typeof raw?.pid === 'number' && isProcessDead(raw.pid);
+      } catch {
+        try { stale = Date.now() - fs.statSync(mtxPath).mtimeMs > 60_000; } catch { stale = true; }
+      }
+      if (!stale) return null;
+      try { fs.unlinkSync(mtxPath); } catch { return null; }
+    }
+  }
+  return null;
+}
+
+function releaseMaterializeMutexes(held: Array<{ path: string; fd: number }>): void {
+  for (const item of held) {
+    try { fs.closeSync(item.fd); } catch { /* ignore */ }
+    try { if (fs.existsSync(item.path)) fs.unlinkSync(item.path); } catch { /* ignore */ }
+  }
+}
+
+/** Validate a parsed lockfile JSON object and verify its recomputed manifest_sha256. */
+export function parseLockManifestObject(parsed: unknown): { manifest: GraderLockManifest } | { error: string } {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: 'lockfile must be a JSON object' };
   const m = parsed as Record<string, unknown>;
   if (m.schema_version !== 1 || m.kind !== 'gstack-eval-grader-lock') {
@@ -469,6 +510,13 @@ function parseLockManifest(lockPath: string): { manifest: GraderLockManifest } |
     return { error: `manifest_sha256 mismatch: expected ${m.manifest_sha256}, computed ${recomputed}` };
   }
   return { manifest: { ...(m as unknown as GraderLockManifest), files } };
+}
+
+function parseLockManifest(lockPath: string): { manifest: GraderLockManifest } | { error: string } {
+  if (!fs.existsSync(lockPath)) return { error: `lockfile does not exist: ${lockPath}` };
+  let parsed: unknown = null;
+  try { parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')); } catch { return { error: 'lockfile is not valid JSON' }; }
+  return parseLockManifestObject(parsed);
 }
 
 function scanMaterializedTree(
