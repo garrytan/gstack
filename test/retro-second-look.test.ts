@@ -6,10 +6,12 @@ import { REVERT_BODY_RE, REVERT_SUBJECT_RE } from '../lib/bug-mine-classify';
 import {
   classifyLinkedRevert,
   computeSecondLook,
+  decodeRawGitPath,
   formatSecondLook,
   isEligibleProductionFile,
   isPureReleaseCommit,
   matchesPrLandingIdentity,
+  matchesTitleLandingIdentity,
   parseNameOnlyZCommits,
   parseOriginRepoSlug,
   runSecondLookOnRepo,
@@ -353,8 +355,9 @@ describe('retro-second-look pure classifier & regex reuse', () => {
       resolver: { ...emptyResolver, isAncestor: () => ({ status: 'error', reason: 'git lookup timed out' }) },
     });
     expect(postWinErr.reverts).toEqual({ status: 'ok', reverts: [] });
+    expect(postWinErr.followups).toEqual({ status: 'unavailable', reason: 'git lookup timed out' });
 
-    // Resolver timeout/error propagates unavailable and does NOT count candidate as unlabeled follow-up
+    // Resolver timeout/error on a production commit fails BOTH reverts and followups closed (never shrinks denominator)
     const errRes = computeSecondLook({
       commits: [
         makeCommit({ sha: 'a'.repeat(40), ct: T0, subject: 'feat: add A (#1)', files: ['src/a.ts'] }),
@@ -368,10 +371,24 @@ describe('retro-second-look pure classifier & regex reuse', () => {
       resolver: { ...emptyResolver, isAncestor: () => ({ status: 'error', reason: 'git lookup timed out' }) },
     });
     expect(errRes.reverts).toEqual({ status: 'unavailable', reason: 'git lookup timed out' });
-    expect(errRes.followups.status).toBe('ok');
-    if (errRes.followups.status === 'ok') {
-      expect(errRes.followups.followedCommits).toBe(0);
-    }
+    expect(errRes.followups).toEqual({ status: 'unavailable', reason: 'git lookup timed out' });
+
+    // Negative control: lookup error on a non-production commit marks reverts unavailable without breaking followups
+    const docsErrRes = computeSecondLook({
+      commits: [
+        makeCommit({ sha: 'a'.repeat(40), ct: T0, subject: 'feat: add A (#1)', files: ['src/a.ts'] }),
+        makeCommit({ sha: 'b'.repeat(40), ct: T0 + 3600, subject: 'Revert "docs: tweak"', body: `This reverts commit ${'c'.repeat(40)}.`, files: ['README.md', 'cli/smoke.bats'] }),
+      ],
+      sinceEpoch: T0 - 3600,
+      obsEpoch: T0 + 5 * 24 * 3600,
+      refTipEpoch: T0 + 3600,
+      isShallow: false,
+      shallowBoundaryEpoch: null,
+      resolver: { ...emptyResolver, isAncestor: () => ({ status: 'error', reason: 'git lookup timed out' }) },
+    });
+    expect(docsErrRes.reverts).toEqual({ status: 'unavailable', reason: 'git lookup timed out' });
+    expect(docsErrRes.followups.status).toBe('ok');
+    if (docsErrRes.followups.status === 'ok') expect(docsErrRes.followups.settledCommits).toBe(1);
 
     // Unreadable shallow boundary fails closed
     const shallowUnreadable = computeSecondLook({
@@ -446,8 +463,8 @@ describe('retro-second-look real git integration', () => {
       const noOriginRes = runSecondLookOnRepo({ cwd: dir, ref: 'main', sinceEpoch: sinceFull });
       expect(noOriginRes.reverts.status).toBe('ok');
       if (noOriginRes.reverts.status === 'ok') {
-        // Without origin remote, "Reverts acme/app#11" fails closed; subject "#11" in Revert "feat: add billing (#11)" still links cleanly
-        // Verify other/repo#11 ("Revert \"external thing\" (#20)" with Reverts other/repo#11) NEVER links!
+        expect(noOriginRes.reverts.reverts).toHaveLength(1);
+        expect(noOriginRes.reverts.reverts[0]!.kind).toBe('body-sha');
         expect(noOriginRes.reverts.reverts.some((r) => r.subject.includes('external thing'))).toBe(false);
       }
       git(['remote', 'add', 'origin', 'https://github.com/acme/app.git']);
@@ -470,6 +487,370 @@ describe('retro-second-look real git integration', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
       if (shallowDir) fs.rmSync(shallowDir, { recursive: true, force: true });
+    }
+  });
+
+  test('handles GitLab/GitHub merge reverts, foreign qualifiers, subject PR precedence, ambiguous titles, clock-skew triplets, test-path parity, and non-UTF-8 keys', () => {
+    const T0 = 1_700_000_000;
+
+    // Fix 2: GitLab Merge branch bodies with Revert !N, custom titles, and This reverts merge request !N + negative controls
+    const glDirect = makeCommit({
+      sha: 'a'.repeat(40), ct: T0, parentCount: 2,
+      subject: "Merge branch 'revert-11' into 'main'",
+      body: 'Revert !11\n\nSee merge request acme/app!20',
+    });
+    const rGlDirect = classifyLinkedRevert(
+      glDirect,
+      { ...emptyResolver, findPriorByPr: (_p, ref) => (ref === '!11' ? { status: 'found', shortSha: 'gl11111' } : { status: 'miss' }) },
+      false,
+    );
+    expect(rGlDirect.status).toBe('linked');
+    if (rGlDirect.status === 'linked') expect(rGlDirect.revert.target).toBe('!11 (gl11111)');
+
+    const glBodyLine = makeCommit({
+      sha: 'b'.repeat(40), ct: T0, parentCount: 2,
+      subject: "Merge branch 'rollback-billing' into 'main'",
+      body: 'Rollback billing rollout\n\nRevert !11\n\nSee merge request acme/app!21',
+    });
+    const rGlBodyLine = classifyLinkedRevert(
+      glBodyLine,
+      { ...emptyResolver, findPriorByPr: (_p, ref) => (ref === '!11' ? { status: 'found', shortSha: 'gl11111' } : { status: 'miss' }) },
+      false,
+    );
+    expect(rGlBodyLine.status).toBe('linked');
+
+    const glUiRevert = makeCommit({
+      sha: 'c'.repeat(40), ct: T0, parentCount: 2,
+      subject: "Merge branch 'revert-abc123' into 'main'",
+      body: 'Revert "feat: add billing"\n\nThis reverts merge request !11\n\nSee merge request acme/app!22',
+    });
+    const rGlUiRevert = classifyLinkedRevert(
+      glUiRevert,
+      { ...emptyResolver, findPriorByPr: (_p, ref) => (ref === '!11' ? { status: 'found', shortSha: 'gl11111' } : { status: 'miss' }) },
+      false,
+    );
+    expect(rGlUiRevert.status).toBe('linked');
+
+    // Negative controls: routine GitLab MR prose + squash bullet + self MR footer must never link
+    const glRoutine = makeCommit({
+      sha: 'd'.repeat(40), ct: T0, parentCount: 2,
+      subject: "Merge branch 'feat-metrics' into 'main'",
+      body: 'Add billing metrics\n\nFollow-up to !11 (do not revert !11).\n\n* Revert !11\n\nSee merge request acme/app!23',
+    });
+    expect(
+      classifyLinkedRevert(
+        glRoutine,
+        { ...emptyResolver, findPriorByPr: () => ({ status: 'found', shortSha: 'gl11111' }) },
+        false,
+      ).status,
+    ).toBe('none');
+
+    // Fix 2b: title landing identity matches GitHub/GitLab merge-commit body line 1, never non-merge bodies
+    expect(matchesTitleLandingIdentity('Merge pull request #11 from acme/cache', 'Add caching layer\n\nDetails', 2, 'Add caching layer')).toBe(true);
+    expect(matchesTitleLandingIdentity("Merge branch 'cache' into 'main'", 'Add caching layer\n\nSee merge request acme/app!11', 2, 'Add caching layer')).toBe(true);
+    expect(matchesTitleLandingIdentity('feat: unrelated', 'Add caching layer', 1, 'Add caching layer')).toBe(false);
+    expect(matchesTitleLandingIdentity('Merge pull request #12 from acme/other', 'Other title\n\nAdd caching layer', 2, 'Add caching layer')).toBe(false);
+
+    // Fix 3: foreign repo qualifier never falls back to unqualified #11 or title or shallow unverifiable
+    const prCalls: Array<{ ref: string; repo?: string }> = [];
+    let titleCalled = false;
+    const foreignCommit = makeCommit({
+      sha: 'e'.repeat(40), ct: T0,
+      subject: 'Revert "upstream feature (#11)" (#20)',
+      body: 'Reverts other/repo#11',
+    });
+    const rForeign = classifyLinkedRevert(
+      foreignCommit,
+      {
+        ...emptyResolver,
+        findPriorByPr: (_p, ref, repo) => {
+          prCalls.push({ ref, repo });
+          if (repo) return { status: 'foreign' };
+          return { status: 'found', shortSha: 'local11' };
+        },
+        findPriorByTitle: () => { titleCalled = true; return { status: 'found', shortSha: 'local11' }; },
+      },
+      true,
+    );
+    expect(rForeign.status).toBe('none');
+    expect(prCalls).toEqual([{ ref: '#11', repo: 'other/repo' }]);
+    expect(titleCalled).toBe(false);
+    expect(parseOriginRepoSlug('git@gitlab.com:org/team/app.git')).toBe('org/team/app');
+    expect(parseOriginRepoSlug('https://gitlab.com/Org/Team/App.git')).toBe('org/team/app');
+
+    // Fix 4: explicit subject #11 beats incidental body 'commit <sha>', and incidental body SHA never links alone
+    const subjPrVsBodySha = makeCommit({
+      sha: 'f'.repeat(40), ct: T0,
+      subject: 'Revert #11',
+      body: 'Keep the change from commit abcd1234.',
+    });
+    const rPrWins = classifyLinkedRevert(
+      subjPrVsBodySha,
+      {
+        ...emptyResolver,
+        isAncestor: (t) => (t === 'abcd1234' ? { status: 'yes' } : { status: 'no' }),
+        findPriorByPr: (_p, ref) => (ref === '#11' ? { status: 'found', shortSha: 'pr11sha' } : { status: 'miss' }),
+      },
+      false,
+    );
+    expect(rPrWins.status).toBe('linked');
+    if (rPrWins.status === 'linked') {
+      expect(rPrWins.revert.kind).toBe('subject-pr');
+      expect(rPrWins.revert.target).toBe('#11 (pr11sha)');
+    }
+    // Negative control: missing PR #999 + incidental 'commit abcd1234' does NOT link abcd1234
+    const missingPrIncidentalSha = makeCommit({
+      sha: 'f'.repeat(40), ct: T0,
+      subject: 'Revert #999',
+      body: 'Keep the change from commit abcd1234.',
+    });
+    expect(
+      classifyLinkedRevert(
+        missingPrIncidentalSha,
+        { ...emptyResolver, isAncestor: (t) => (t === 'abcd1234' ? { status: 'yes' } : { status: 'no' }) },
+        false,
+      ).status,
+    ).toBe('none');
+    // Positive control: explicit 'Reverts commit abcd1234.' in body still links
+    const explicitBodyRevertSha = makeCommit({
+      sha: 'f'.repeat(40), ct: T0,
+      subject: 'Revert broken rollout',
+      body: 'Reverts commit abcd1234.',
+    });
+    const rBodyRevertSha = classifyLinkedRevert(
+      explicitBodyRevertSha,
+      { ...emptyResolver, isAncestor: (t) => (t === 'abcd1234' ? { status: 'yes' } : { status: 'no' }) },
+      false,
+    );
+    expect(rBodyRevertSha.status).toBe('linked');
+    if (rBodyRevertSha.status === 'linked') expect(rBodyRevertSha.revert.target).toBe('abcd1234');
+
+    // Fix 5: ambiguous identical-title reverts fail closed (and never flag unverifiable-shallow)
+    const ambTitle = makeCommit({ sha: 'a'.repeat(40), ct: T0, subject: 'Revert "fix: lint"', body: '' });
+    expect(
+      classifyLinkedRevert(ambTitle, { ...emptyResolver, findPriorByTitle: () => ({ status: 'ambiguous' }) }, false).status,
+    ).toBe('none');
+    expect(
+      classifyLinkedRevert(ambTitle, { ...emptyResolver, findPriorByTitle: () => ({ status: 'ambiguous' }) }, true).status,
+    ).toBe('none');
+
+    // Fix 6: non-adjacent clock-skew triplets (backward skew 11:00 -> 10:00 -> 12:00 AND forward skew)
+    const backSkew = computeSecondLook({
+      commits: [
+        makeCommit({ sha: 'a'.repeat(40), shortSha: 'aaaa111', ct: T0 + 3600, subject: 'feat: first', files: ['src/s.ts'] }),
+        makeCommit({ sha: 'b'.repeat(40), shortSha: 'bbbb222', ct: T0, subject: 'feat: skewed mid', files: ['src/s.ts'] }),
+        makeCommit({ sha: 'c'.repeat(40), shortSha: 'cccc333', ct: T0 + 7200, subject: 'feat: third', files: ['src/s.ts'] }),
+      ],
+      sinceEpoch: T0 - 3600,
+      obsEpoch: T0 + 5 * 24 * 3600,
+      refTipEpoch: T0 + 7200,
+      isShallow: false,
+      shallowBoundaryEpoch: null,
+      resolver: emptyResolver,
+    });
+    expect(backSkew.followups.status).toBe('ok');
+    if (backSkew.followups.status === 'ok') {
+      expect(backSkew.followups.settledCommits).toBe(3);
+      expect(backSkew.followups.followedCommits).toBe(2);
+      expect(backSkew.followups.topFiles[0]).toEqual({ file: 'src/s.ts', count: 2, sample: 'aaaa111->cccc333(1.0h)' });
+    }
+    const fwdSkew = computeSecondLook({
+      commits: [
+        makeCommit({ sha: 'a'.repeat(40), shortSha: 'aaaa111', ct: T0, subject: 'feat: first', files: ['src/s.ts'] }),
+        makeCommit({ sha: 'b'.repeat(40), shortSha: 'bbbb222', ct: T0 + 72 * 3600, subject: 'feat: future skew', files: ['src/s.ts'] }),
+        makeCommit({ sha: 'c'.repeat(40), shortSha: 'cccc333', ct: T0 + 2 * 3600, subject: 'feat: third', files: ['src/s.ts'] }),
+      ],
+      sinceEpoch: T0 - 3600,
+      obsEpoch: T0 + 6 * 24 * 3600,
+      refTipEpoch: T0 + 72 * 3600,
+      isShallow: false,
+      shallowBoundaryEpoch: null,
+      resolver: emptyResolver,
+    });
+    expect(fwdSkew.followups.status).toBe('ok');
+    if (fwdSkew.followups.status === 'ok') {
+      expect(fwdSkew.followups.followedCommits).toBe(1);
+      expect(fwdSkew.followups.topFiles[0]?.sample).toBe('aaaa111->cccc333(2.0h)');
+    }
+
+    // Fix 8: .bats / .tftest.hcl / engine sidecar test-path parity with gstack-retro-metrics + negative controls
+    expect(isEligibleProductionFile('cli/smoke.bats')).toBe(false);
+    expect(isEligibleProductionFile('CLI/SMOKE.BATS')).toBe(false);
+    expect(isEligibleProductionFile('infra/vpc.tftest.hcl')).toBe(false);
+    expect(isEligibleProductionFile('infra/VPC.TFTEST.HCL')).toBe(false);
+    expect(isEligibleProductionFile('src/AuthSpecs.swift')).toBe(false);
+    expect(isEligibleProductionFile('src/foo.test.d.ts')).toBe(false);
+    expect(isEligibleProductionFile('assets/hero.png.import')).toBe(false);
+    expect(isEligibleProductionFile('Assets/Player.cs.meta')).toBe(false);
+    expect(isEligibleProductionFile('documentation/guide.ts')).toBe(false);
+    expect(isEligibleProductionFile('notes.markdown')).toBe(false);
+    expect(isEligibleProductionFile('infra/main.hcl')).toBe(true);
+    expect(isEligibleProductionFile('scripts/deploy.sh')).toBe(true);
+    expect(isEligibleProductionFile('src/latest.ts')).toBe(true);
+    expect(isEligibleProductionFile('src/respect.ts')).toBe(true);
+    expect(isEligibleProductionFile('src/manifest.ts')).toBe(true);
+
+    // Fix 9: non-UTF-8 POSIX path keys stay injective across 0xFE, 0xFF, literal U+FFFD, BOM, and literal \\xfe
+    const kFe = decodeRawGitPath(Buffer.concat([Buffer.from('src/'), Buffer.from([0xfe]), Buffer.from('.ts')]));
+    const kFf = decodeRawGitPath(Buffer.concat([Buffer.from('src/'), Buffer.from([0xff]), Buffer.from('.ts')]));
+    const kFffd = decodeRawGitPath(Buffer.from('src/\uFFFD.ts', 'utf-8'));
+    const kLit = decodeRawGitPath(Buffer.from('src/\\xfe.ts', 'utf-8'));
+    const kBom = decodeRawGitPath(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('a.ts')]));
+    const kAstral = decodeRawGitPath(Buffer.from('src/\uD808\uDC80.ts', 'utf-8'));
+    expect(new Set([kFe, kFf, kFffd, kLit]).size).toBe(4);
+    expect(kBom).not.toBe('a.ts');
+    expect(kAstral).toBe('src/\uD808\uDC80.ts');
+    expect(isEligibleProductionFile(kFe)).toBe(true);
+    expect(isEligibleProductionFile(decodeRawGitPath(Buffer.concat([Buffer.from('dir_'), Buffer.from([0xfe]), Buffer.from('/a.bats')])))).toBe(false);
+
+    const marker = '__GSL_rawbytes__';
+    const nul = Buffer.from([0]);
+    const rawBuf = Buffer.concat([
+      Buffer.from(marker), nul, Buffer.from('b'.repeat(40)), nul, Buffer.from('bbbb222'), nul, Buffer.from(String(T0 + 3600)), nul,
+      Buffer.from('a'.repeat(40)), nul, Buffer.from('feat: ff'), nul, Buffer.from(''), nul,
+      Buffer.from('\nsrc/'), Buffer.from([0xff]), Buffer.from('.ts'), nul,
+      Buffer.from(marker), nul, Buffer.from('a'.repeat(40)), nul, Buffer.from('aaaa111'), nul, Buffer.from(String(T0)), nul,
+      Buffer.from(''), nul, Buffer.from('feat: fe'), nul, Buffer.from(''), nul,
+      Buffer.from('\nsrc/'), Buffer.from([0xfe]), Buffer.from('.ts'), nul,
+    ]);
+    const parsedRaw = parseNameOnlyZCommits(rawBuf, marker);
+    expect(parsedRaw).toHaveLength(2);
+    expect(parsedRaw[0]!.files[0]).not.toBe(parsedRaw[1]!.files[0]);
+    const rawFollow = computeSecondLook({
+      commits: parsedRaw,
+      sinceEpoch: T0 - 3600, obsEpoch: T0 + 5 * 24 * 3600, refTipEpoch: T0 + 3600,
+      isShallow: false, shallowBoundaryEpoch: null, resolver: emptyResolver,
+    });
+    expect(rawFollow.followups.status).toBe('ok');
+    if (rawFollow.followups.status === 'ok') expect(rawFollow.followups.followedCommits).toBe(0);
+  });
+
+  test('real git repo: log.showSignature=true, GitLab/GitHub merge reverts, foreign qualifiers, subject PR precedence, ambiguous titles, and non-UTF-8 trees', () => {
+    const { dir, git, commitFile } = makeGitRepo('gstack-sl-edge-');
+    const auxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-sl-gpg-'));
+    try {
+      git(['remote', 'add', 'origin', 'https://github.com/acme/app.git']);
+      const cAuth = commitFile('src/auth.ts', 'export const a = 1;\n', 'feat: add auth (#10)', '2026-11-01T08:00:00Z');
+      const cBill = commitFile('src/billing.ts', 'export const b = 1;\n', 'feat: add billing (#11)', '2026-11-01T09:00:00Z');
+      const cBillShort = git(['rev-parse', '--short', cBill]);
+
+      // GitLab MR !15 landing via merge commit
+      git(['checkout', '-b', 'gl-feat']);
+      commitFile('src/gl.ts', 'export const g = 1;\n', 'wip gl', '2026-11-01T10:00:00Z');
+      git(['checkout', 'main']);
+      git(['merge', '--no-ff', 'gl-feat', '-m', "Merge branch 'gl-feat' into 'main'\n\nAdd GitLab billing\n\nSee merge request acme/app!15"], {
+        GIT_AUTHOR_DATE: '2026-11-01T11:00:00Z', GIT_COMMITTER_DATE: '2026-11-01T11:00:00Z',
+      });
+      const cGlShort = git(['rev-parse', '--short', 'HEAD']);
+
+      // GitHub merge commit #30 with PR title in body line 1
+      git(['checkout', '-b', 'gh-cache']);
+      commitFile('src/cache.ts', 'export const c = 1;\n', 'wip cache', '2026-11-01T12:00:00Z');
+      git(['checkout', 'main']);
+      git(['merge', '--no-ff', 'gh-cache', '-m', 'Merge pull request #30 from acme/gh-cache\n\nAdd caching layer'], {
+        GIT_AUTHOR_DATE: '2026-11-01T13:00:00Z', GIT_COMMITTER_DATE: '2026-11-01T13:00:00Z',
+      });
+      const cCacheShort = git(['rev-parse', '--short', 'HEAD']);
+
+      // Two duplicate-title commits for ambiguous-title negative control
+      commitFile('src/lint1.ts', 'export const l1 = 1;\n', 'fix: lint', '2026-11-01T14:00:00Z');
+      commitFile('src/lint2.ts', 'export const l2 = 1;\n', 'fix: lint', '2026-11-01T15:00:00Z');
+
+      // 1. GitLab revert merge commit with Revert !15 in body
+      git(['checkout', '-b', 'gl-rev']);
+      commitFile('src/gl.ts', 'export const g = 0;\n', 'revert gl', '2026-11-02T08:00:00Z');
+      git(['checkout', 'main']);
+      git(['merge', '--no-ff', 'gl-rev', '-m', "Merge branch 'revert-15' into 'main'\n\nRevert !15\n\nSee merge request acme/app!25"], {
+        GIT_AUTHOR_DATE: '2026-11-02T09:00:00Z', GIT_COMMITTER_DATE: '2026-11-02T09:00:00Z',
+      });
+
+      // 2. GitHub title-only revert merge commit matching #30's merge-commit body
+      git(['checkout', '-b', 'gh-rev-cache']);
+      commitFile('src/cache.ts', 'export const c = 0;\n', 'revert cache', '2026-11-02T10:00:00Z');
+      git(['checkout', 'main']);
+      git(['merge', '--no-ff', 'gh-rev-cache', '-m', 'Merge pull request #31 from acme/revert-30\n\nRevert "Add caching layer"'], {
+        GIT_AUTHOR_DATE: '2026-11-02T11:00:00Z', GIT_COMMITTER_DATE: '2026-11-02T11:00:00Z',
+      });
+
+      // 3. Subject #11 beats incidental body 'commit <cAuth>.'
+      commitFile('src/billing.ts', 'export const b = 0;\n', `Revert #11\n\nKeep the change from commit ${cAuth}.`, '2026-11-02T12:00:00Z');
+
+      // 4. Negative controls: foreign qualifier with matching PR & title, and ambiguous title-only revert
+      commitFile('src/neg1.ts', 'export const n1 = 0;\n', 'Revert "feat: add billing (#11)" (#40)\n\nReverts other/repo#11', '2026-11-02T13:00:00Z');
+      commitFile('src/neg2.ts', 'export const n2 = 0;\n', 'Revert "fix: lint"', '2026-11-02T14:00:00Z');
+
+      // 5. Non-UTF-8 POSIX tree paths via git mktree -z (cross-platform): 0xFE -> 0xFF (+1h) -> 0xFE (+2h)
+      // Preserve prior tree entries in src/ so each commit modifies ONLY its target raw-byte file.
+      const extraSrcEntries = new Map<number, string>();
+      const baseSrcListing = spawnSync('git', ['ls-tree', '-z', 'main:src'], { cwd: dir, timeout: 15_000 });
+      expect(baseSrcListing.status).toBe(0);
+      const baseSrcBuf = Buffer.isBuffer(baseSrcListing.stdout) ? baseSrcListing.stdout : Buffer.alloc(0);
+      const mkNonUtf8Commit = (byte: number, content: string, msg: string, iso: string) => {
+        const blobRes = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: dir, input: content, encoding: 'utf-8', timeout: 15_000 });
+        expect(blobRes.status).toBe(0);
+        extraSrcEntries.set(byte, blobRes.stdout.trim());
+        const extraChunks = [...extraSrcEntries.entries()].map(([b, blob]) =>
+          Buffer.concat([Buffer.from(`100644 blob ${blob}\t`), Buffer.from([b]), Buffer.from('.ts\0')]),
+        );
+        const srcTreeRes = spawnSync('git', ['mktree', '-z'], {
+          cwd: dir, input: Buffer.concat([baseSrcBuf, ...extraChunks]), encoding: 'utf-8', timeout: 15_000,
+        });
+        expect(srcTreeRes.status).toBe(0);
+        const rootTreeRes = spawnSync('git', ['mktree', '-z'], {
+          cwd: dir, input: Buffer.from(`040000 tree ${srcTreeRes.stdout.trim()}\tsrc\0`), encoding: 'utf-8', timeout: 15_000,
+        });
+        expect(rootTreeRes.status).toBe(0);
+        const parent = git(['rev-parse', 'main']);
+        const commitRes = spawnSync('git', ['commit-tree', rootTreeRes.stdout.trim(), '-p', parent, '-m', msg], {
+          cwd: dir, encoding: 'utf-8', timeout: 15_000,
+          env: { ...process.env, HOME: auxDir, GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso },
+        });
+        expect(commitRes.status).toBe(0);
+        git(['update-ref', 'refs/heads/main', commitRes.stdout.trim()]);
+      };
+      mkNonUtf8Commit(0xfe, 'export const f = 1;\n', 'feat: raw fe 1', '2026-11-03T10:00:00Z');
+      mkNonUtf8Commit(0xff, 'export const g = 1;\n', 'feat: raw ff 1', '2026-11-03T11:00:00Z');
+      mkNonUtf8Commit(0xfe, 'export const f = 2;\n', 'feat: raw fe 2', '2026-11-03T12:00:00Z');
+
+      // 6. Settling tip commit with gpgsig header + git config log.showSignature true
+      mkNonUtf8Commit(0xee, 'export const tip = 1;\n', 'feat: tip settle', '2026-11-10T10:00:00Z');
+      const rawTip = git(['cat-file', 'commit', 'main']);
+      const hdrEnd = rawTip.indexOf('\n\n');
+      const signedTip = `${rawTip.slice(0, hdrEnd)}\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----${rawTip.slice(hdrEnd)}`;
+      const signedHash = spawnSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+        cwd: dir, input: signedTip, encoding: 'utf-8', timeout: 15_000,
+      });
+      expect(signedHash.status).toBe(0);
+      git(['update-ref', 'refs/heads/main', signedHash.stdout.trim()]);
+      git(['config', 'log.showSignature', 'true']);
+      if (process.platform !== 'win32') {
+        const fakeGpg = path.join(auxDir, 'fake-gpg.sh');
+        fs.writeFileSync(fakeGpg, '#!/bin/sh\necho "gpg: Signature made test" >&2\nexit 0\n', { mode: 0o755 });
+        git(['config', 'gpg.program', fakeGpg]);
+        // Prove that raw git log without -c log.showSignature=false IS polluted by signature output
+        expect(git(['log', '-1', '--format=%ct', 'main'])).toContain('gpg: Signature made test');
+      }
+
+      const sinceFull = Math.floor(Date.parse('2026-11-01T00:00:00Z') / 1000);
+      const res = runSecondLookOnRepo({ cwd: dir, ref: 'main', sinceEpoch: sinceFull });
+      expect(res.reverts.status).toBe('ok');
+      if (res.reverts.status === 'ok') {
+        expect(res.reverts.reverts.map((r) => ({ kind: r.kind, target: r.target }))).toEqual([
+          { kind: 'subject-pr', target: `!15 (${cGlShort})` },
+          { kind: 'subject-title', target: cCacheShort },
+          { kind: 'subject-pr', target: `#11 (${cBillShort})` },
+        ]);
+      }
+      expect(res.followups.status).toBe('ok');
+      if (res.followups.status === 'ok') {
+        const lines = formatSecondLook(res);
+        expect(lines.some((l) => l.includes('1|src/\\xfe.ts|'))).toBe(true);
+        expect(lines.some((l) => l.includes('src/\\xff.ts'))).toBe(false);
+        expect(lines.some((l) => l.includes('\uFFFD'))).toBe(false);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(auxDir, { recursive: true, force: true });
     }
   });
 });
