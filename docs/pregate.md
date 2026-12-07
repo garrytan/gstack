@@ -829,7 +829,7 @@ gstack's own example: `.gstack/pregate.json` declares
 `UBICLOUD_API_KEY` and `UBI_OWNER` set the script runs the selected files on one Ubicloud VM
 with `bun run test:ubicloud`'s environment, refuses before creating the VM when
 the cap cannot buy a 20-minute run at the size's list price (`UBI_SIZE`,
-default `standard-16`), checks the tree and the planned file set on the VM
+default `standard-4`), checks the tree and the planned file set on the VM
 before any test runs, and reports `spent=` from billed minutes. Without a key
 it runs the same files locally in parallel shards
 (`test-free-shards.ts --files-from`) and reports `spent=0`, after a

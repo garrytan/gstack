@@ -1,1 +1,1 @@
-{"blob":"e09d8dc432f4c4d7165ea59ed6f15cdc58209af1","since":9,"nonBehavioral":"classify .github/workflows/ci-audit-weekly.yml in FREE_ONLY_PR_FILES (Monday report-only workflow, never read by paid cases)"}
+{"blob":"125660df610bb0f1e720408041eb1fa0eeb14c0b","since":9,"nonBehavioral":"Map crew/docs/** and .gstack/ci-audit.json as non-behavior paths in PR profile selection"}

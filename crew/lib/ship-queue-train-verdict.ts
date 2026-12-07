@@ -43,7 +43,7 @@ export interface TrainGateRecord {
   panels: CasePanel[];
 }
 /** One bisect prefix's artifact: the red cases on that prefix, one trial each. */
-export interface BisectPrefixRecord { schema: 1; kind: 'train-bisect-prefix'; nonce: string; prefix_sha: string; checked_out_sha: string; panels: CasePanel[] }
+export interface BisectPrefixRecord { schema: 1; kind: 'train-bisect-prefix'; nonce: string; prefix_sha: string; checked_out_sha: string; cost_usd?: number | null; panels: CasePanel[] }
 
 export const bisectArtifact = (recordArtifact: string, sha: string) => `${recordArtifact}-bisect-${sha.slice(0, 12)}`;
 

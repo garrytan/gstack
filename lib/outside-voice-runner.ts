@@ -20,6 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseReceipt, RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { CODEX_EFFORT_LEVELS } from './model-catalog';
+import { MODEL_FAMILIES } from './model-families';
 import { classifyOutsideReview, usageFromEvents, type OutsideGate, type OutsideReviewClassification, type TokenUsage } from './outside-review-result';
 import { killProcessTree } from './process-tree';
 import { runScriptSync } from './script-invocation';
@@ -82,10 +83,18 @@ const FAMILY_RULES: Array<[ModelFamily, RegExp]> = [
   ['mistral', /^(mistral(ai)?\/|mistral|mixtral|codestral)/],
   ['minimax', /^(minimax\/|minimax)/],
 ];
-/** Family from a model id (`openai/gpt-6.2-astra`, `claude-opus-5-5`, `gpt-5.4`); `unknown` when no rule matches. */
+const SHORT_FAMILY_ALIASES: ReadonlyMap<string, ModelFamily> = new Map<string, ModelFamily>([
+  ...MODEL_FAMILIES.map(entry => [entry.family, entry.provider as ModelFamily] as const),
+  ['argon', 'google'],
+  ['hydrogen', 'google'],
+]);
+
+/** Family from a model id (`openai/gpt-6.2-astra`, `claude-opus-5-5`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching (does not rewrite raw API model IDs); `unknown` when no rule matches. */
 export function modelFamily(model: string | undefined | null): ModelFamily {
   const id = (model ?? '').trim().toLowerCase();
   if (!id) return 'unknown';
+  const alias = SHORT_FAMILY_ALIASES.get(id);
+  if (alias) return alias;
   for (const [family, re] of FAMILY_RULES) if (re.test(id)) return family;
   return 'unknown';
 }

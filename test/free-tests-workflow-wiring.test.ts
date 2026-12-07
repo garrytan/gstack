@@ -57,7 +57,7 @@ describe('free-tests workflow wiring', () => {
     expect(trunk.needs).toBeUndefined();
     expect(trunk.steps).toHaveLength(1);
     const [step] = trunk.steps;
-    expect(step.uses).toBe('trunk-io/dynamic-ci@09739668b8d766d05e3dbf6f3eb0159da6597aaf');
+    expect(step.uses).toBe('trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef');
     expect(step.run).toBeUndefined();
     expect(step.if).toBe("env.TRUNK_API_TOKEN != ''");
     expect(step['continue-on-error']).toBe(true);
