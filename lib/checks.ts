@@ -302,10 +302,10 @@ async function runCommand(ctx: PregateContext, check: Check, dir: string, timeou
   return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail };
 }
 
-/** Preserve policy, starter, remote, and environment context lines alongside a raw failure excerpt. */
-export function extractLanesContext(lines: string[] | undefined): string[] {
+function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): string[] {
   if (!lines?.length) return [];
-  const out: string[] = [];
+  const fixed: string[] = [];
+  const todos: string[] = [];
   let inStarter = false;
   let afterStarter = false;
   for (const line of lines) {
@@ -314,7 +314,7 @@ export function extractLanesContext(lines: string[] | undefined): string[] {
       afterStarter = false;
     }
     if (inStarter) {
-      out.push(line);
+      fixed.push(line);
       if (line === 'PREGATE_STARTER: end') {
         inStarter = false;
         afterStarter = true;
@@ -322,7 +322,7 @@ export function extractLanesContext(lines: string[] | undefined): string[] {
       continue;
     }
     if (afterStarter && line.startsWith('TODO ')) {
-      out.push(line);
+      todos.push(line);
       continue;
     }
     afterStarter = false;
@@ -333,10 +333,14 @@ export function extractLanesContext(lines: string[] | undefined): string[] {
       line.startsWith('requires-remote ') ||
       line.startsWith('environment: ')
     ) {
-      out.push(line);
+      fixed.push(line);
     }
   }
-  return out;
+  if (!todos.length || fixed.length + todos.length <= maxLines) return [...fixed, ...todos];
+  const todoBudget = Math.max(0, maxLines - fixed.length);
+  const kept = todoBudget > 1 ? todos.slice(0, todoBudget - 1) : [];
+  const omitted = todos.length - kept.length;
+  return [...fixed, ...kept, `... ${omitted}${kept.length ? ' more' : ''} TODO line(s) omitted ...`];
 }
 
 async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
@@ -346,7 +350,7 @@ async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outc
   const r = await withFingerprint(ctx, 'lanes', 'tests', () => lanesCheck.run(ctx));
   const v = testVerdict(r);
   const hasRawLog = v.verdict !== 'PASS' && Boolean(r.log && r.logRange);
-  const context = hasRawLog && maxFailLines > QUICK_RED_LINES ? extractLanesContext(r.lines) : [];
+  const context = hasRawLog && maxFailLines > QUICK_RED_LINES ? extractLanesContext(r.lines, Math.max(0, maxFailLines - QUICK_RED_LINES)) : [];
   const excerptBudget = context.length ? Math.max(QUICK_RED_LINES, maxFailLines - context.length) : maxFailLines;
   const excerpt = hasRawLog ? readFailureExcerpt(r.log!, r.logRange!.start, r.logRange!.end, excerptBudget) : [];
   const lines = v.verdict === 'PASS' ? [] : excerpt.length ? [...excerpt, ...context] : boundFailureLines(r.lines ?? [], maxFailLines);

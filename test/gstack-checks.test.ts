@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { declaredVerify, extractLanesContext, healthStack, manifestChecks, quickLine, testVerdict, type Outcome } from '../lib/checks';
+import { declaredVerify, healthStack, manifestChecks, quickLine, testVerdict, type Outcome } from '../lib/checks';
 import type { CheckResult } from '../lib/pregate/types';
 import { BASE_PREGATE, ROOT, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -128,44 +128,6 @@ describe('quickLine', () => {
     expect(quickLine([o('tests', 'INCOMPLETE')]).red.map(r => r.name)).toEqual(['tests']);
     expect(quickLine([o('typecheck', 'FAIL')]).line).toBe('VERIFY FAIL: typecheck exit 1');
     expect(quickLine([o('typecheck', 'PASS'), o('tests', 'TOO_BROAD')]).line).toBe('VERIFY PASS: typecheck in 0.2s (not run: tests TOO_BROAD)');
-  });
-});
-
-describe('extractLanesContext', () => {
-  // Value: protects=extractLanesContext keeps no lane policy, starter blocks, and trailing TODO lines while ignoring runner output and stray TODO lines;
-  //   fails_when=no lane policy or trailing TODO lines are dropped, or non-trailing/indented TODO lines leak into the context;
-  //   why_new=covers no lane policy and trailing TODO preservation with negative controls; seam=none; no_claim=none
-  test('preserves no lane policy and trailing TODO lines after PREGATE_STARTER: end while ignoring stray TODO lines', () => {
-    const input = [
-      'no lane policy: lib/lone.js lib/other.js have no test lane (a warning while .gstack/pregate.json declares no dependencies, empty_lanes, selection or local; the starter below maps them)',
-      'TODO spurious-before-starter.js: should not be kept',
-      '  TODO indented-runner-output: should not be kept',
-      'runtime: bun 1.4.4',
-      '  failing test line',
-      'requires-remote windows.yml/windows-shard (windows): 1 test(s) — test/util.test.js',
-      'PREGATE_STARTER: begin .gstack/pregate.json',
-      '{',
-      '  "dependencies": {}',
-      '}',
-      'PREGATE_STARTER: end',
-      'TODO lib/lone.js: no test lane and no nearby test; add a test, map it under dependencies, or declare [] if no test can cover it',
-      'TODO lib/other.js: no test lane and no nearby test; add a test, map it under dependencies, or declare [] if no test can cover it',
-      'unrelated trailing line',
-      'TODO detached-later.js: should not be kept after non-TODO line',
-    ];
-    expect(extractLanesContext(input)).toEqual([
-      'no lane policy: lib/lone.js lib/other.js have no test lane (a warning while .gstack/pregate.json declares no dependencies, empty_lanes, selection or local; the starter below maps them)',
-      'requires-remote windows.yml/windows-shard (windows): 1 test(s) — test/util.test.js',
-      'PREGATE_STARTER: begin .gstack/pregate.json',
-      '{',
-      '  "dependencies": {}',
-      '}',
-      'PREGATE_STARTER: end',
-      'TODO lib/lone.js: no test lane and no nearby test; add a test, map it under dependencies, or declare [] if no test can cover it',
-      'TODO lib/other.js: no test lane and no nearby test; add a test, map it under dependencies, or declare [] if no test can cover it',
-    ]);
-    expect(extractLanesContext(undefined)).toEqual([]);
-    expect(extractLanesContext([])).toEqual([]);
   });
 });
 
@@ -434,6 +396,46 @@ describe('gstack-checks on a fixture repo', () => {
     expect(pipeLines.length).toBeGreaterThan(0);
     expect(pipeLines.length).toBeLessThanOrEqual(10);
     expect(q.out).not.toContain('PREGATE_STARTER: begin');
+  }, 60_000);
+
+  // Value: protects=45+ unmapped TODO lines under a no-lane policy cannot crowd out no lane policy or PREGATE_STARTER on a red test run;
+  //   fails_when=unbounded TODO lines push combined output past MAX_FAIL_LINES and re-truncation evicts the warning and starter block;
+  //   why_new=pass-1 adversarial review catch; seam=real gstack-checks run on a fixture repo with 45 unmapped files; no_claim=none
+  test('many starter TODOs on a red test run budget trailing TODOs so no lane policy and starter stay visible', () => {
+    const repo = makeFixtureRepo({
+      pregate: { $schema: BASE_PREGATE.$schema, timeout_s: 120 },
+      prefix: 'gstack-checks-many-todos-',
+    });
+    repos.push(repo);
+    const edits: Record<string, string> = {
+      'lib/util.js': 'exports.add = (a, b) => a - b;\n',
+      'test/util.test.js': [
+        "const test = require('node:test');",
+        "const assert = require('node:assert');",
+        "const { add } = require('../lib/util.js');",
+        'console.log("TODO runner-spurious: not a starter line");',
+        'console.log("setup line 1");',
+        'console.log("setup line 2");',
+        "test('adds', () => assert.strictEqual(add(1, 2), 3));",
+        'for (let i = 1; i <= 20; i++) test("passing follow-up " + i, () => assert.strictEqual(i, i));',
+      ].join('\n') + '\n',
+    };
+    for (let i = 1; i <= 45; i++) {
+      edits[`standalone/orphan-${String(i).padStart(2, '0')}.js`] = `exports.n = ${i};\n`;
+    }
+    commit(repo, edits);
+    expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const r = runBin(repo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(r.status).toBe(1);
+    const pipeLines = r.out.split(/\r?\n/).filter(l => l.startsWith('  | '));
+    expect(pipeLines.length).toBeLessThanOrEqual(40);
+    expect(r.out).toContain('CHECK tests FAIL');
+    expect(r.out).toContain('no lane policy:');
+    expect(r.out).toContain('PREGATE_STARTER: begin .gstack/pregate.json');
+    expect(r.out).toContain('PREGATE_STARTER: end');
+    expect(r.out).toContain('TODO standalone/orphan-01.js:');
+    expect(r.out).toMatch(/\.\.\. \d+ more TODO line\(s\) omitted \.\.\./);
+    expect(r.out).not.toContain('  | TODO runner-spurious:');
   }, 60_000);
 
   // Value: protects=lanes environment classification stays on the last 25 raw lines so an earlier rateLimit/quota line cannot relabel a diff failure as ENV;

@@ -273,9 +273,10 @@ describe('readFailureExcerpt and boundFailureLines', () => {
       } finally { fs.closeSync(fd); }
       const sparseSize = fs.statSync(sparseFile).size;
       const sparseEx = readFailureExcerpt(sparseFile, 0, sparseSize, 40);
+      expect(sparseEx).toHaveLength(3);
       expect(sparseEx[0]).toContain('error: default cap single line');
-      expect(sparseEx.some(l => /middle truncated; ~95\.\d MiB skipped/.test(l))).toBe(true);
-      expect(sparseEx.at(-1)).toBe('Build aborted // SPARSE_TAIL');
+      expect(sparseEx[1]).toMatch(/middle truncated; ~95\.\d MiB skipped/);
+      expect(sparseEx[2]).toBe('Build aborted // SPARSE_TAIL');
     }
   });
 
@@ -405,6 +406,42 @@ describe('readFailureExcerpt and boundFailureLines', () => {
     expect(splitEx[0]).toContain('MiB skipped');
     expect(splitEx).toContain('error: SPLIT_CRLF_BOUNDARY');
     expect(splitEx.at(-1)).toBe('final split summary');
+
+    // 5. Exact seek-boundary alignment on CR-only and LF-only logs retains the record starting at end - tailSeekBytes
+    const crPrefix = 'progress head ' + 'p'.repeat(80 * 1024) + '\r';
+    const crAlignedTail = 'error: CR_AT_EXACT_BOUNDARY\rprogress tail end\r';
+    const crAligned = makeTempLog(crPrefix + crAlignedTail);
+    const crAlignedEx = readFailureExcerpt(crAligned.file, 0, crAligned.size, 40, 400, {
+      scanCapBytes: 32 * 1024,
+      tailSeekBytes: Buffer.byteLength(crAlignedTail),
+    });
+    expect(crAlignedEx[0]).toContain('MiB skipped');
+    expect(crAlignedEx).toContain('error: CR_AT_EXACT_BOUNDARY');
+    expect(crAlignedEx.at(-1)).toBe('progress tail end');
+
+    const lfPrefix = 'info head ' + 'q'.repeat(80 * 1024) + '\n';
+    const lfAlignedTail = 'error: LF_AT_EXACT_BOUNDARY\nfinal aligned summary\n';
+    const lfAligned = makeTempLog(lfPrefix + lfAlignedTail);
+    const lfAlignedEx = readFailureExcerpt(lfAligned.file, 0, lfAligned.size, 40, 400, {
+      scanCapBytes: 32 * 1024,
+      tailSeekBytes: Buffer.byteLength(lfAlignedTail),
+    });
+    expect(lfAlignedEx[0]).toContain('MiB skipped');
+    expect(lfAlignedEx).toContain('error: LF_AT_EXACT_BOUNDARY');
+    expect(lfAlignedEx.at(-1)).toBe('final aligned summary');
+
+    // 6. Multi-chunk (>64 KiB) continuation at seek point is discarded across chunks without emitting a bogus record
+    const contPrefix = 'boot line\n' + 'r'.repeat(160 * 1024) + '\nerror: AFTER_MULTI_CHUNK_DISCARD\nend marker\n';
+    const contTailBytes = 100 * 1024;
+    const contLog = makeTempLog(contPrefix);
+    const contEx = readFailureExcerpt(contLog.file, 0, contLog.size, 40, 400, {
+      scanCapBytes: 32 * 1024,
+      tailSeekBytes: contTailBytes,
+    });
+    expect(contEx[0]).toContain('MiB skipped');
+    expect(contEx).toContain('error: AFTER_MULTI_CHUNK_DISCARD');
+    expect(contEx.at(-1)).toBe('end marker');
+    expect(contEx.some(l => l.startsWith('rrrr'))).toBe(false);
   });
 });
 

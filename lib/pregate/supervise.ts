@@ -244,7 +244,10 @@ function assembleExcerpt(s: ExcerptState, maxLines: number, tailBudget: number, 
   if (maxLines === 1) return [s.firstFailIdx !== null && s.firstWindow.length ? s.firstWindow[s.firstFailIdx - s.firstStart] ?? s.firstWindow[0]! : s.tailRing.at(-1)?.text ?? s.headWindow[0]!];
   if (maxLines === 2) {
     const end = s.tailRing.at(-1);
-    if (!end) return [s.firstFailIdx !== null && s.firstWindow.length ? s.firstWindow[s.firstFailIdx - s.firstStart] ?? s.firstWindow[0]! : s.headWindow[0]!];
+    if (!end) {
+      const lead = s.firstFailIdx !== null && s.firstWindow.length ? s.firstWindow[s.firstFailIdx - s.firstStart] ?? s.firstWindow[0]! : s.headWindow[0]!;
+      return s.jumpedBytes > 0 ? [lead, `... (middle truncated; ~${(s.jumpedBytes / (1024 * 1024)).toFixed(1)} MiB skipped) ...`] : [lead];
+    }
     if (s.firstFailIdx !== null && s.firstFailIdx < end.idx) return [s.firstWindow[s.firstFailIdx - s.firstStart] ?? s.firstWindow[0]!, end.text];
     if (s.firstFailIdx === end.idx && s.jumpedBytes === 0) return [`... ${s.total - 1} earlier lines skipped ...`, end.text];
     return [s.headWindow[0] ?? (s.jumpedBytes > 0 ? `... (earlier output truncated; ~${(s.jumpedBytes / (1024 * 1024)).toFixed(1)} MiB skipped) ...` : end.text), end.text];
@@ -364,17 +367,37 @@ export function readFailureExcerpt(
     let lineBuf = '';
     let dropped = 0;
     let pendingCR = false;
+    let discardUntilBreak = false;
 
     const feed = (chunk: string) => {
       let i = 0;
       const len = chunk.length;
-      if (pendingCR && len > 0) {
+      if (discardUntilBreak) {
+        const nl = chunk.indexOf('\n');
+        const cr = chunk.indexOf('\r');
+        const brk = nl < 0 ? cr : cr < 0 ? nl : Math.min(nl, cr);
+        if (brk < 0) return;
+        discardUntilBreak = false;
+        if (chunk[brk] === '\r') {
+          if (brk + 1 < len) {
+            i = chunk[brk + 1] === '\n' ? brk + 2 : brk + 1;
+          } else {
+            pendingCR = true;
+            return;
+          }
+        } else {
+          i = brk + 1;
+        }
+      } else if (pendingCR && len > 0) {
         pendingCR = false;
         if (chunk[0] === '\n') i = 1;
       }
+      if (i >= len) return;
+      let nl = chunk.indexOf('\n', i);
+      let cr = chunk.indexOf('\r', i);
       while (i < len) {
-        const nl = chunk.indexOf('\n', i);
-        const cr = chunk.indexOf('\r', i);
+        if (nl >= 0 && nl < i) nl = chunk.indexOf('\n', i);
+        if (cr >= 0 && cr < i) cr = chunk.indexOf('\r', i);
         const endIdx = nl < 0 ? cr : cr < 0 ? nl : Math.min(nl, cr);
         const segEnd = endIdx < 0 ? len : endIdx;
         const segLen = segEnd - i;
@@ -417,17 +440,12 @@ export function readFailureExcerpt(
         col.onJump(jumpTo - pos);
         pos = jumpTo;
         decoder = new StringDecoder('utf8');
-        lineBuf = ''; dropped = 0; pendingCR = false;
-        const n = fs.readSync(fd, buf, 0, Math.min(EXCERPT_CHUNK_BYTES, end - pos), pos);
-        if (n <= 0) break;
-        pos += n; scanned += n;
-        const text = decoder.write(buf.subarray(0, n));
-        const brk = /[\r\n]/.exec(text);
-        if (brk) {
-          if (brk[0] === '\r') pendingCR = true;
-          feed(text.slice(brk.index + 1));
-        } else {
-          feed(text);
+        lineBuf = ''; dropped = 0; pendingCR = false; discardUntilBreak = false;
+        if (jumpTo > start) {
+          const prev = fs.readSync(fd, buf, 0, 1, jumpTo - 1);
+          const prevByte = prev === 1 ? buf[0] : -1;
+          if (prevByte === 0x0d) pendingCR = true;
+          else if (prevByte !== 0x0a) discardUntilBreak = true;
         }
         continue;
       }
