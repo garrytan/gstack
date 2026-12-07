@@ -189,6 +189,33 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-notes-init', () => {
     expect(r.stderr).toContain('unknown option');
     expect(fs.existsSync(stateRoot)).toBe(false);
   });
+
+  test('propagates write failure and leaves zero partial files or leftover temp files', () => {
+    const tmp = mkTemp('gstack-notes-ro-');
+    const stateRoot = path.join(tmp, 'ro-state');
+    fs.mkdirSync(stateRoot, { mode: 0o500 });
+    try {
+      const r = runNotesInit([], { HOME: tmp, GSTACK_HOME: stateRoot });
+      expect(r.status).not.toBe(0);
+      expect(fs.existsSync(path.join(stateRoot, 'owner.md'))).toBe(false);
+      expect(fs.readdirSync(stateRoot)).toEqual([]);
+    } finally {
+      fs.chmodSync(stateRoot, 0o700);
+    }
+  });
+
+  test('stages cleanly with explicit 0600 mode and leaves no leftover temp files', () => {
+    const tmp = mkTemp('gstack-notes-stage-');
+    const stateRoot = path.join(tmp, 'state');
+    const r = runNotesInit([], { HOME: tmp, GSTACK_HOME: stateRoot });
+    expect(r.status, r.stderr).toBe(0);
+    const entries = fs.readdirSync(stateRoot).sort();
+    expect(entries).toEqual(['notes', 'owner.md']);
+    expect(fs.readdirSync(path.join(stateRoot, 'notes'))).toEqual(['README.md']);
+    expect(fs.statSync(path.join(stateRoot, 'owner.md')).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.join(stateRoot, 'notes', 'README.md')).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.join(stateRoot, 'notes')).mode & 0o777).toBe(0o700);
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('./setup --init-notes and default setup integration', () => {
@@ -252,7 +279,32 @@ describe.skipIf(process.platform === 'win32')('./setup --init-notes and default 
     expect(badDir.status).toBe(1);
     expect(badDir.stderr).toContain('nothing was installed or changed');
     expect(fs.existsSync(stateRoot)).toBe(false);
+
+    const projDir = path.join(tmp, 'proj');
+    fs.mkdirSync(projDir, { recursive: true });
+    for (const host of ['slate', 'gbrain']) {
+      const infoHost = spawnSync('bash', [SETUP_SCRIPT, '--host', host, '--init-notes', projDir], {
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: { ...process.env, HOME: tmp, GSTACK_HOME: stateRoot },
+      });
+      expect(infoHost.status).toBe(1);
+      expect(infoHost.stderr).toContain('--init-notes cannot be combined');
+      expect(fs.existsSync(path.join(projDir, 'notes'))).toBe(false);
+    }
   });
+
+  test('./setup --refresh-registered --init-notes <dir> still initializes project notes', () => {
+    const f = makeFixture();
+    const src = makeSource(f, path.join(f.home, '.claude/skills/gstack'));
+    const proj = path.join(f.dir, 'my-app');
+    fs.mkdirSync(proj, { recursive: true });
+    expect(runSetup(f, path.join(src, 'setup'), ['--host', 'claude']).status).toBe(0);
+
+    const r = runSetup(f, path.join(src, 'setup'), ['--refresh-registered', '--init-notes', proj]);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(path.join(proj, 'notes', 'README.md'))).toBe(true);
+  }, 60_000);
 
   test('bare ./setup creates owner.md + notes/ under state root without polluting repo root or CLAUDE.md', () => {
     const f = makeFixture();

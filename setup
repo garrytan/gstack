@@ -348,6 +348,7 @@ done
 case "$HOST" in
   claude|codex|kiro|factory|opencode|cursor|copilot|agy|gemini|openclaw|hermes|auto) ;;
   slate)
+    [ "$INIT_NOTES_SET" -eq 1 ] && { echo "--init-notes cannot be combined with informational-only --host slate; run ./setup --init-notes <dir> directly — nothing was installed or changed." >&2; exit 1; }
     echo ""
     echo "Slate is not yet a first-class install target (docs/designs/SLATE_HOST.md —"
     echo "blocked on the host-config refactor). Slate discovers skills from"
@@ -358,6 +359,7 @@ case "$HOST" in
     echo ""
     exit 0 ;;
   gbrain)
+    [ "$INIT_NOTES_SET" -eq 1 ] && { echo "--init-notes cannot be combined with informational-only --host gbrain; run ./setup --init-notes <dir> directly — nothing was installed or changed." >&2; exit 1; }
     echo ""
     echo "GBrain is a mod for gstack — it makes coding skills brain-aware."
     echo "GBrain generates brain-enhanced skill variants that search your brain"
@@ -1018,6 +1020,11 @@ SOURCE_GSTACK_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # One state root for everything setup writes (bin/gstack-state-root.sh, docs/state-root.md).
 . "$SOURCE_GSTACK_DIR/bin/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SOURCE_GSTACK_DIR/bin/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+_setup_run_notes_init() {
+  [ -f "$SOURCE_GSTACK_DIR/bin/gstack-notes-init" ] || return 0
+  local _na=(--from-setup); [ "$INIT_NOTES_SET" -eq 1 ] && _na+=(--project "$INIT_NOTES_DIR"); [ "$QUIET" -eq 1 ] && _na+=(--quiet)
+  GSTACK_STATE_ROOT="$GSTACK_STATE_ROOT" bash "$SOURCE_GSTACK_DIR/bin/gstack-notes-init" "${_na[@]}" || { [ "$INIT_NOTES_SET" -eq 1 ] && return 1; echo "  warning: starter notes initialization failed (non-fatal)" >&2; }
+}
 . "$SOURCE_GSTACK_DIR/bin/gstack-path-spelling.sh" || { echo "$0: $SOURCE_GSTACK_DIR/bin/gstack-path-spelling.sh is missing. fix: reinstall from a fresh clone" >&2; exit 1; }
 . "$SOURCE_GSTACK_DIR/bin/gstack-skill-name.sh" || { echo "$0: $SOURCE_GSTACK_DIR/bin/gstack-skill-name.sh is missing. fix: reinstall from a fresh clone" >&2; exit 1; }
 . "$SOURCE_GSTACK_DIR/bin/gstack-claude-root.sh" || { echo "$0: $SOURCE_GSTACK_DIR/bin/gstack-claude-root.sh is missing. fix: reinstall from a fresh clone" >&2; exit 1; }
@@ -1379,6 +1386,7 @@ EOF
   if [ "$_rf_disabled" != " " ]; then
     echo "  disabled skills (not registered on any host):$_rf_disabled"
   fi
+  if [ "$_RF_FAILED" -eq 0 ]; then _setup_run_notes_init || _RF_FAILED=1; fi
   _setup_ready_line < "$_RF_SUMMARY"
   rm -f "$_RF_SUMMARY"
   exit "$_RF_FAILED"
@@ -3255,6 +3263,7 @@ if [ -n "$INSTALL_HARNESS" ]; then
   _HARNESS_DEST="$(printf '%s\n' "$_HARNESS_JSON" | sed -n 's/.*"dest":"\([^"]*\)".*/\1/p')"
   _setup_arm_publish "$INSTALL_HARNESS" global - "$_HARNESS_DEST" "$SOURCE_GSTACK_DIR" - -
   log "$(printf '%s\n' "$_HARNESS_JSON" | sed -n 's/.*"receipt":"\([^"]*\)".*/\1/p')"
+  _setup_run_notes_init || exit 1
   _setup_print_summary
   [ "$_HARNESS_RC" -eq 4 ] && exit 4
   printf '%s' "$_SETUP_ROWS" | _setup_ready_line
@@ -5049,10 +5058,7 @@ if [ -n "$_MIGRATION_FAILED" ]; then
 elif [ "$CURRENT_VERSION" != "unknown" ]; then
   echo "$CURRENT_VERSION" > "$MIGRATION_MARKER"
 fi
-if [ -f "$SOURCE_GSTACK_DIR/bin/gstack-notes-init" ]; then
-  _notes_args=(--from-setup); [ "$INIT_NOTES_SET" -eq 1 ] && _notes_args+=(--project "$INIT_NOTES_DIR"); [ "$QUIET" -eq 1 ] && _notes_args+=(--quiet)
-  GSTACK_STATE_ROOT="$GSTACK_STATE_ROOT" bash "$SOURCE_GSTACK_DIR/bin/gstack-notes-init" "${_notes_args[@]}" || { [ "$INIT_NOTES_SET" -eq 1 ] && exit 1; echo "  warning: starter notes initialization failed (non-fatal)" >&2; }
-fi
+_setup_run_notes_init || exit 1
 
 # 9. First-time welcome + legacy cleanup
 if [ ! -f "$HOME/.gstack/.welcome-seen" ]; then

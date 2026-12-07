@@ -1,27 +1,16 @@
 #!/usr/bin/env bash
 # gstack-notes-init — non-destructive 10-line Owner Card and plain notes/ starter.
-# Resolves state root via bin/gstack-state-root.sh (docs/state-root.md).
 set -euo pipefail
 umask 077  # Owner-only permissions (0o600 files, 0o700 dirs)
 BASH_COMPAT=50
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[ -r "$SCRIPT_DIR/gstack-state-root.sh" ] && . "$SCRIPT_DIR/gstack-state-root.sh" || {
-  echo "gstack-notes-init: missing $SCRIPT_DIR/gstack-state-root.sh" >&2; exit 1
-}
+[ -r "$SCRIPT_DIR/gstack-state-root.sh" ] && . "$SCRIPT_DIR/gstack-state-root.sh" || { echo "gstack-notes-init: missing $SCRIPT_DIR/gstack-state-root.sh" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
 gstack-notes-init — 10-line Owner Card and plain notes/ starter (docs/plain-notes.md)
-
-Usage: gstack-notes-init [options]
-  --user                  Create <state-root>/owner.md and <state-root>/notes/README.md (default)
-  --project <dir>         Also create <dir>/notes/README.md if <dir>/notes is missing
-  --print-owner-card      Print the 10-line Owner Card template (writes nothing)
-  --print-snippet [host]  Print CLAUDE.md / AGENTS.md snippet (host: claude|codex|both)
-  --status                Report whether owner.md and notes/ exist (writes nothing)
-  -q, --quiet             Suppress progress output
-  -h, --help              Show this help and exit
+Usage: gstack-notes-init [--user] [--project <dir>] [--print-owner-card] [--print-snippet [claude|codex|both]] [--status] [-q|--quiet] [-h|--help]
 EOF
 }
 
@@ -48,45 +37,51 @@ _notes_readme_template() {
   cat <<'EOF'
 # Project Notes
 
-Plain Markdown memory across coding sessions. Keep one short file per topic
-(for example `decisions.md`, `failed-approaches.md`, `open-work.md`, or
-`people/<slug>.md`).
+Plain Markdown memory across coding sessions: keep one short file per topic (`decisions.md`, `failed-approaches.md`, `open-work.md`, `people/<slug>.md`).
 
 ## How agents read and update these notes
 
-1. **Owner Card (once per machine):** fill in your 10-line Owner Card
-   (`~/.gstack/owner.md`, or `$GSTACK_HOME/owner.md`) and add it to
-   `~/.claude/CLAUDE.md` (Claude Code) or `~/.codex/AGENTS.md` (Codex).
-2. **Project memory (per repo):** add these lines to `CLAUDE.md` (Claude Code)
-   or `AGENTS.md` (Codex) at the root of this project:
+1. **Owner Card (once per machine):** fill in `~/.gstack/owner.md` (or `$GSTACK_HOME/owner.md`) and add it to `~/.claude/CLAUDE.md` (Claude Code) or `~/.codex/AGENTS.md` (Codex).
+2. **Project memory (per repo):** add this instruction to `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex) at the project root:
 
-> This work goes on over several sessions, and you will not remember this
-> conversation in the next one. Keep what a later session needs to know
-> (decisions, approaches that failed and why, promises you made, open work) up
-> to date in CLAUDE.md (or AGENTS.md) at the root of this project and in files
-> under notes/. Both are kept for your future sessions.
+> This work goes on over several sessions, and you will not remember this conversation in the next one. Keep what a later session needs to know (decisions, approaches that failed and why, promises you made, open work) up to date in CLAUDE.md (or AGENTS.md) at the root of this project and in files under notes/. Both are kept for your future sessions.
 EOF
 }
 
 _CREATED_OWNER=0; _CREATED_USER_NOTES=0; _CREATED_PROJECT_NOTES=0
 
+_publish_new_file() {
+  local dir="$1" target="$2" gen="$3" tmp=""
+  if [ -e "$target" ] || [ -L "$target" ]; then return 1; fi
+  tmp="$(mktemp "$dir/.gstack-notes-init.XXXXXX")" || return 2
+  if ! "$gen" > "$tmp" || ! chmod 600 "$tmp"; then rm -f "$tmp"; return 2; fi
+  if ln "$tmp" "$target" 2>/dev/null; then rm -f "$tmp"; return 0; fi
+  if [ -e "$target" ] || [ -L "$target" ]; then rm -f "$tmp"; return 1; fi
+  if mv "$tmp" "$target" 2>/dev/null; then return 0; fi
+  rm -f "$tmp"; return 2
+}
+
 _write_owner_card() {
-  local dir="$1" target="$1/owner.md"
+  local dir="$1" target="$1/owner.md" rc=0
   if [ -e "$target" ] || [ -L "$target" ]; then return 0; fi
   if [ -e "$dir" ] && [ ! -d "$dir" ]; then echo "gstack-notes-init: state root is not a directory: $dir" >&2; return 1; fi
   mkdir -p "$dir"
-  if ( set -C; umask 077; _owner_card_template > "$target" ) 2>/dev/null; then _CREATED_OWNER=1
-  elif [ ! -e "$target" ] && [ ! -L "$target" ]; then echo "gstack-notes-init: failed to create $target" >&2; return 1; fi
+  _publish_new_file "$dir" "$target" _owner_card_template || rc=$?
+  if [ "$rc" -eq 0 ]; then _CREATED_OWNER=1
+  elif [ "$rc" -ne 1 ]; then echo "gstack-notes-init: failed to create $target" >&2; return 1; fi
 }
 
 _write_notes_dir() {
-  local parent="$1" notes_dir="$1/notes" readme="$1/notes/README.md" kind="$2"
+  local parent="$1" notes_dir="$1/notes" readme="$1/notes/README.md" kind="$2" rc=0
   if [ -e "$notes_dir" ] || [ -L "$notes_dir" ]; then return 0; fi
   if [ -e "$parent" ] && [ ! -d "$parent" ]; then echo "gstack-notes-init: parent is not a directory: $parent" >&2; return 1; fi
   mkdir -p "$notes_dir"
-  if ( set -C; umask 077; _notes_readme_template > "$readme" ) 2>/dev/null; then
+  chmod 700 "$notes_dir" 2>/dev/null || true
+  _publish_new_file "$notes_dir" "$readme" _notes_readme_template || rc=$?
+  if [ "$rc" -eq 0 ]; then
     if [ "$kind" = "user" ]; then _CREATED_USER_NOTES=1; else _CREATED_PROJECT_NOTES=1; fi
-  elif [ ! -e "$readme" ] && [ ! -L "$readme" ]; then
+  elif [ "$rc" -ne 1 ]; then
+    rmdir "$notes_dir" 2>/dev/null || true
     echo "gstack-notes-init: failed to create $readme" >&2; return 1
   fi
 }
