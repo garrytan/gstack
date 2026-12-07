@@ -302,18 +302,39 @@ async function runCommand(ctx: PregateContext, check: Check, dir: string, timeou
   return env ? { ...base, verdict: 'ENV', detail: `${env.kind}: ${env.evidence}` } : { ...base, verdict: 'FAIL', detail };
 }
 
-function extractLanesContext(lines: string[] | undefined): string[] {
+/** Preserve policy, starter, remote, and environment context lines alongside a raw failure excerpt. */
+export function extractLanesContext(lines: string[] | undefined): string[] {
   if (!lines?.length) return [];
   const out: string[] = [];
   let inStarter = false;
+  let afterStarter = false;
   for (const line of lines) {
-    if (line.startsWith('PREGATE_STARTER: begin ')) inStarter = true;
+    if (line.startsWith('PREGATE_STARTER: begin ')) {
+      inStarter = true;
+      afterStarter = false;
+    }
     if (inStarter) {
       out.push(line);
-      if (line === 'PREGATE_STARTER: end') inStarter = false;
+      if (line === 'PREGATE_STARTER: end') {
+        inStarter = false;
+        afterStarter = true;
+      }
       continue;
     }
-    if (line.startsWith('no policy:') || line.startsWith('not run:') || line.startsWith('requires-remote ') || line.startsWith('environment: ')) out.push(line);
+    if (afterStarter && line.startsWith('TODO ')) {
+      out.push(line);
+      continue;
+    }
+    afterStarter = false;
+    if (
+      line.startsWith('no policy:') ||
+      line.startsWith('no lane policy:') ||
+      line.startsWith('not run:') ||
+      line.startsWith('requires-remote ') ||
+      line.startsWith('environment: ')
+    ) {
+      out.push(line);
+    }
   }
   return out;
 }
