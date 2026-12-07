@@ -9,243 +9,53 @@
  */
 import { runStagedClipRelease, type ClipRectBox } from "./verify-clip";
 import {
+  boxUnion,
+  computedStyleOf,
+  computeViewportOverflow,
+  elementTagLabel,
+  hasDecorativeClipOrMask,
+  hasVisiblePaint,
+  intersectionDims,
+  isContainedIn,
+  isDecorativeShadow,
+  isHiddenElement,
+  isScaffoldingEmptyRect,
+  isStrictlyContainedContainer,
+  parseSvgDimensions,
+  round1,
+  toRectBox,
+  toVerifyBox,
+  type ClosedBoxEntry,
+  type VerifyBox,
+  type VerifyDefect,
+  type VerifyDefectCode,
+  type VerifyDiagramOptions,
+  type VerifyDiagramReport,
+  type VerifyStatus,
+} from "./verify-geom";
+import {
   MAX_REPORTED_DEFECTS,
   capDefectFields,
-  capElementLabel,
   mountIsolatedSvgStage,
   sanitizeSvgDom,
 } from "./verify-sanitize";
 
-export type VerifyStatus = "pass" | "fail" | "skipped" | "error";
-
-export type VerifyDefectCode =
-  | "out-of-viewbox"
-  | "clipped-overflow"
-  | "text-overflow"
-  | "sibling-collision"
-  | "cluster-label-collision"
-  | "zero-area-node";
-
-export interface VerifyBox {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface VerifyDefect {
-  code: VerifyDefectCode;
-  severity: "high" | "medium";
-  message: string;
-  element?: string;
-  text?: string;
-  overflowPx?: number;
-  clippedPixels?: number;
-  box?: VerifyBox;
-}
-
-export interface VerifyDiagramOptions {
-  targetWidthPx?: number;
-  maxPixels?: number;
-  releasePadPx?: number;
-  tolerancePx?: number;
-}
-
-export interface VerifyDiagramReport {
-  status: VerifyStatus;
-  reason?: "too_large" | "invalid_svg" | "canvas_unavailable" | "clip_check_unavailable";
-  viewBox: { x: number; y: number; width: number; height: number };
-  rasterPixels: number;
-  maxPixels: number;
-  durationMs: number;
-  defects: VerifyDefect[];
-  metrics: {
-    elementsChecked: number;
-    nodesChecked: number;
-    textsChecked: number;
-    clustersChecked: number;
-    clipReleasePixels: number;
-    clipReleaseRan: boolean;
-    totalDefects?: number;
-    truncatedDefects?: number;
-  };
-}
+export type {
+  VerifyBox,
+  VerifyDefect,
+  VerifyDefectCode,
+  VerifyDiagramOptions,
+  VerifyDiagramReport,
+  VerifyStatus,
+};
 
 export const DEFAULT_MAX_PIXELS = 16_000_000;
 const DEFAULT_RELEASE_PAD_PX = 48;
 const DEFAULT_TOLERANCE_PX = 2.0;
 const MAX_STAGE_SIDE_PX = 2400;
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 let stageSeq = 0;
-
-interface ClosedBoxEntry {
-  el: Element;
-  box: ClipRectBox;
-  hasText: boolean;
-}
-
-const round1 = (n: number): number => Math.round(n * 10) / 10;
-
-function computedStyleOf(el: Element): CSSStyleDeclaration {
-  return (el.ownerDocument?.defaultView || window).getComputedStyle(el);
-}
-
-function toRectBox(r: DOMRect): ClipRectBox {
-  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
-}
-
-function toVerifyBox(b: ClipRectBox, origin: ClipRectBox): VerifyBox {
-  return { x: round1(b.left - origin.left), y: round1(b.top - origin.top), width: round1(b.width), height: round1(b.height) };
-}
-
-function boxUnion(boxes: ClipRectBox[]): ClipRectBox | null {
-  if (boxes.length === 0) return null;
-  let left = Infinity;
-  let top = Infinity;
-  let right = -Infinity;
-  let bottom = -Infinity;
-  for (const b of boxes) {
-    if (b.left < left) left = b.left;
-    if (b.top < top) top = b.top;
-    if (b.right > right) right = b.right;
-    if (b.bottom > bottom) bottom = b.bottom;
-  }
-  return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
-}
-
-function isContainedIn(inner: ClipRectBox, outer: ClipRectBox, margin = 4): boolean {
-  return (
-    inner.left >= outer.left - margin &&
-    inner.right <= outer.right + margin &&
-    inner.top >= outer.top - margin &&
-    inner.bottom <= outer.bottom + margin
-  );
-}
-
-function isStrictlyContainedContainer(inner: ClipRectBox, outer: ClipRectBox, margin = 4): boolean {
-  if (!isContainedIn(inner, outer, margin)) return false;
-  return Math.max(1, outer.width * outer.height) > Math.max(1, inner.width * inner.height) * 1.35;
-}
-
-function intersectionDims(a: ClipRectBox, b: ClipRectBox): { w: number; h: number } {
-  return {
-    w: Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)),
-    h: Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)),
-  };
-}
-
-function parseSvgLength(raw: string | null): number | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.endsWith("%")) return null;
-  const m = trimmed.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm)?$/i);
-  if (!m) return null;
-  const value = Number(m[1]);
-  if (!Number.isFinite(value)) return null;
-  const unit = (m[2] ?? "px").toLowerCase();
-  if (unit === "pt") return value * (96 / 72);
-  if (unit === "pc") return value * 16;
-  if (unit === "in") return value * 96;
-  if (unit === "cm") return value * (96 / 2.54);
-  if (unit === "mm") return value * (96 / 25.4);
-  return value;
-}
-
-function parseSvgDimensions(svg: Element): {
-  viewBox: { x: number; y: number; width: number; height: number };
-  explicitWidth: number | null;
-  explicitHeight: number | null;
-} {
-  const explicitWidth = parseSvgLength(svg.getAttribute("width"));
-  const explicitHeight = parseSvgLength(svg.getAttribute("height"));
-  const vbAttr = svg.getAttribute("viewBox");
-  if (vbAttr) {
-    const parts = vbAttr.trim().split(/[\s,]+/).map(Number);
-    if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
-      return { viewBox: { x: parts[0], y: parts[1], width: parts[2], height: parts[3] }, explicitWidth, explicitHeight };
-    }
-  }
-  return {
-    viewBox: { x: 0, y: 0, width: explicitWidth && explicitWidth > 0 ? explicitWidth : 0, height: explicitHeight && explicitHeight > 0 ? explicitHeight : 0 },
-    explicitWidth,
-    explicitHeight,
-  };
-}
-
-function elementTagLabel(el: Element): string {
-  const tag = el.tagName.toLowerCase();
-  const id = el.getAttribute("id");
-  const cls = (el.getAttribute("class") || "").trim().split(/\s+/).filter(Boolean).slice(0, 2).join(".");
-  const raw = id ? `${tag}#${id}` : cls ? `${tag}.${cls}` : tag;
-  return capElementLabel(raw);
-}
-
-function isHiddenElement(el: Element): boolean {
-  if (el.closest("defs, clipPath, mask, marker, symbol, pattern, metadata, title, desc, style")) return true;
-  let cur: Element | null = el;
-  while (cur) {
-    if (cur.getAttribute("display") === "none") return true;
-    const cs = computedStyleOf(cur);
-    if (cs.display === "none" || parseFloat(cs.opacity) === 0) return true;
-    if (cur === el && cs.visibility === "hidden") return true;
-    if (cur.localName.toLowerCase() === "svg") break;
-    cur = cur.parentElement;
-  }
-  return false;
-}
-
-function isTransparentPaint(paint: string): boolean {
-  return !paint || paint === "none" || paint === "transparent" || paint === "rgba(0, 0, 0, 0)";
-}
-
-function hasVisiblePaint(el: Element): boolean {
-  const tag = el.tagName.toLowerCase();
-  if (tag === "text" || tag === "tspan" || tag === "foreignobject" || tag === "image") return true;
-  const cs = computedStyleOf(el);
-  return !isTransparentPaint(cs.fill) || (!isTransparentPaint(cs.stroke) && parseFloat(cs.strokeWidth) > 0);
-}
-
-function isTextOrArrowElement(el: Element): boolean {
-  const tag = el.tagName.toLowerCase();
-  if (tag === "text" || tag === "tspan" || tag === "foreignobject" || tag === "marker") return true;
-  if (el.closest("g.label, g.nodeLabel, g.edgeLabel, g.cluster-label")) return true;
-  const cs = computedStyleOf(el);
-  return (
-    el.hasAttribute("marker-end") ||
-    el.hasAttribute("marker-start") ||
-    el.hasAttribute("marker-mid") ||
-    (!!cs.markerEnd && cs.markerEnd !== "none") ||
-    (!!cs.markerStart && cs.markerStart !== "none")
-  );
-}
-
-function hasDecorativeClipOrMask(el: Element, svg: SVGSVGElement): boolean {
-  if (isTextOrArrowElement(el)) return false;
-  let cur: Element | null = el;
-  while (cur && cur !== svg) {
-    const cs = computedStyleOf(cur);
-    const clipVal = cur.getAttribute("clip-path") || cs.clipPath;
-    const maskVal = cur.getAttribute("mask") || cs.mask;
-    if ((clipVal && clipVal !== "none") || (maskVal && maskVal !== "none")) return true;
-    cur = cur.parentElement;
-  }
-  return false;
-}
-
-function isDecorativeShadow(el: Element): boolean {
-  const cs = computedStyleOf(el);
-  return parseFloat(cs.opacity) < 0.35 || (!!cs.filter && cs.filter !== "none") || el.getAttribute("data-decorative") === "true";
-}
-
-function isScaffoldingEmptyRect(el: Element): boolean {
-  if (el.tagName.toLowerCase() !== "rect") return false;
-  const cls = el.getAttribute("class") || "";
-  if (cls.includes("background") || cls.includes("labelBkg")) return true;
-  if (el.closest("g.edgeLabel, g.label, g.cluster-label")) {
-    return el.getAttribute("width") !== "0" && el.getAttribute("height") !== "0";
-  }
-  return false;
-}
 
 function collectOutOfViewBoxDefects(
   svg: SVGSVGElement,
@@ -258,13 +68,10 @@ function collectOutOfViewBoxDefects(
     if (isHiddenElement(el) || !hasVisiblePaint(el)) continue;
     elementsChecked++;
     if (hasDecorativeClipOrMask(el, svg)) continue;
-    const tag = el.tagName.toLowerCase();
+    const tag = el.localName.toLowerCase();
     const r = toRectBox(el.getBoundingClientRect());
     if ((r.width <= 0.5 && r.height <= 0.5) || (tag === "text" && !(el.textContent || "").trim())) continue;
-    const dL = svgRect.left - r.left;
-    const dT = svgRect.top - r.top;
-    const dR = r.right - svgRect.right;
-    const dB = r.bottom - svgRect.bottom;
+    const { dL, dT, dR, dB } = computeViewportOverflow(el, svg, svgRect, r);
     const maxOver = Math.max(dL, dT, dR, dB);
     if (maxOver <= tolerancePx) continue;
     const sides = [
@@ -350,7 +157,7 @@ function collectClosedBoxes(svg: SVGSVGElement, svgRect: ClipRectBox, isExcalidr
     for (const g of Array.from(svg.querySelectorAll(":scope > g[stroke-linecap][transform]"))) {
       if (isHiddenElement(g) || hasDecorativeClipOrMask(g, svg) || isDecorativeShadow(g)) continue;
       const kids = Array.from(g.children);
-      if (!kids.some((c) => c.tagName.toLowerCase() === "path") || kids.some((c) => c.tagName.toLowerCase() === "g")) continue;
+      if (!kids.some((c) => c.localName.toLowerCase() === "path") || kids.some((c) => c.localName.toLowerCase() === "g")) continue;
       const b = toRectBox(g.getBoundingClientRect());
       if (b.width >= 22 && b.height >= 14 && !isFullCanvas(b)) boxes.push({ el: g, box: b, hasText: false });
     }
@@ -396,21 +203,60 @@ function checkMermaidNodeAndClusterText(
       }
     }
   }
+  const actorGroups = new Map<Element, Array<{ rect: Element; box: ClipRectBox }>>();
   for (const rect of Array.from(svg.querySelectorAll("rect.actor, rect.note"))) {
     if (isHiddenElement(rect) || !rect.parentElement) continue;
     const sb = toRectBox(rect.getBoundingClientRect());
     if (sb.width < 4 || sb.height < 4) continue;
-    for (const t of Array.from(rect.parentElement.querySelectorAll(":scope > text"))) {
+    const list = actorGroups.get(rect.parentElement) ?? [];
+    list.push({ rect, box: sb });
+    actorGroups.set(rect.parentElement, list);
+  }
+  for (const [parent, rects] of actorGroups.entries()) {
+    for (const t of Array.from(parent.querySelectorAll(":scope > text"))) {
       if (isHiddenElement(t) || !(t.textContent || "").trim()) continue;
       const tb = toRectBox(t.getBoundingClientRect());
+      if (tb.width <= 0.5 || tb.height <= 0.5) continue;
+      const isActorLabel = t.matches("text.actor");
+      const isNoteLabel = t.matches("text.noteText");
+      const typedRects = isActorLabel
+        ? rects.filter((e) => e.rect.matches("rect.actor"))
+        : isNoteLabel
+          ? rects.filter((e) => e.rect.matches("rect.note"))
+          : rects;
+      const candidates = typedRects.length > 0 ? typedRects : rects;
+      let owner: { rect: Element; box: ClipRectBox } | null = null;
+      let bestArea = 0;
+      for (const entry of candidates) {
+        const { w, h } = intersectionDims(entry.box, tb);
+        const area = w * h;
+        if (area > bestArea) {
+          bestArea = area;
+          owner = entry;
+        }
+      }
+      if (!owner && (isActorLabel || isNoteLabel) && typedRects.length > 0) {
+        const tcx = (tb.left + tb.right) / 2;
+        const tcy = (tb.top + tb.bottom) / 2;
+        let bestDist = Infinity;
+        for (const entry of typedRects) {
+          const dist = Math.hypot(tcx - (entry.box.left + entry.box.right) / 2, tcy - (entry.box.top + entry.box.bottom) / 2);
+          if (dist < bestDist) {
+            bestDist = dist;
+            owner = entry;
+          }
+        }
+      }
+      if (!owner) continue;
+      const sb = owner.box;
       const maxOver = Math.max(sb.left - tb.left, sb.top - tb.top, tb.right - sb.right, tb.bottom - sb.bottom);
       if (maxOver > tol) {
         const txt = (t.textContent || "").trim();
         defects.push({
           code: "text-overflow",
           severity: "high",
-          message: `Sequence label "${txt.slice(0, 45)}" overflows ${elementTagLabel(rect)} by ${round1(maxOver)}px`,
-          element: elementTagLabel(rect),
+          message: `Sequence label "${txt.slice(0, 45)}" overflows ${elementTagLabel(owner.rect)} by ${round1(maxOver)}px`,
+          element: elementTagLabel(owner.rect),
           text: txt.slice(0, 60),
           overflowPx: round1(maxOver),
           box: toVerifyBox(tb, svgRect),
@@ -513,47 +359,59 @@ function collectNodeAndClusterCollisions(
   svg: SVGSVGElement,
   svgRect: ClipRectBox,
   closedBoxes: ClosedBoxEntry[],
-): { defects: VerifyDefect[]; clustersChecked: number } {
+  maxDefects = MAX_REPORTED_DEFECTS,
+): { defects: VerifyDefect[]; clustersChecked: number; omitted: number } {
   const defects: VerifyDefect[] = [];
+  let omitted = 0;
+  const pushDefect = (d: VerifyDefect): boolean => {
+    if (defects.length >= maxDefects) {
+      omitted++;
+      return false;
+    }
+    defects.push(d);
+    return true;
+  };
   const leafNodes = Array.from(svg.querySelectorAll("g.node, g.classGroup, g.er, g.statediagram-state:not(.statediagram-cluster)"))
     .filter((g) => !isHiddenElement(g) && !g.querySelector("g.node, g.statediagram-state, g.cluster"))
     .map((g) => ({ el: g, label: elementTagLabel(g), box: toRectBox(g.getBoundingClientRect()) }))
     .filter((n) => n.box.width > 2 && n.box.height > 2);
 
-  for (let i = 0; i < leafNodes.length; i++) {
+  leafLoop: for (let i = 0; i < leafNodes.length; i++) {
     for (let j = i + 1; j < leafNodes.length; j++) {
       const a = leafNodes[i];
       const b = leafNodes[j];
       if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
       const { w, h } = intersectionDims(a.box, b.box);
       if (w > 3 && h > 3) {
-        defects.push({
+        if (!pushDefect({
           code: "sibling-collision",
           severity: "high",
           message: `Sibling nodes ${a.label} and ${b.label} overlap (${round1(w)}x${round1(h)}px)`,
           element: `${a.label} <> ${b.label}`,
           box: toVerifyBox(a.box, svgRect),
-        });
+        })) break leafLoop;
       }
     }
   }
 
-  for (const el of Array.from(svg.querySelectorAll("g.edgeLabel"))) {
-    if (isHiddenElement(el) || !(el.textContent || "").trim()) continue;
-    const eb = toRectBox(el.getBoundingClientRect());
-    if (eb.width <= 2 || eb.height <= 2) continue;
-    for (const n of leafNodes) {
-      const { w, h } = intersectionDims(eb, n.box);
-      if (w > 4 && h > 4) {
-        const txt = (el.textContent || "").trim().slice(0, 35);
-        defects.push({
-          code: "sibling-collision",
-          severity: "high",
-          message: `Edge label "${txt}" collides with node ${n.label} (${round1(w)}x${round1(h)}px)`,
-          element: n.label,
-          text: txt,
-          box: toVerifyBox(eb, svgRect),
-        });
+  if (omitted === 0) {
+    edgeLoop: for (const el of Array.from(svg.querySelectorAll("g.edgeLabel"))) {
+      if (isHiddenElement(el) || !(el.textContent || "").trim()) continue;
+      const eb = toRectBox(el.getBoundingClientRect());
+      if (eb.width <= 2 || eb.height <= 2) continue;
+      for (const n of leafNodes) {
+        const { w, h } = intersectionDims(eb, n.box);
+        if (w > 4 && h > 4) {
+          const txt = (el.textContent || "").trim().slice(0, 35);
+          if (!pushDefect({
+            code: "sibling-collision",
+            severity: "high",
+            message: `Edge label "${txt}" collides with node ${n.label} (${round1(w)}x${round1(h)}px)`,
+            element: n.label,
+            text: txt,
+            box: toVerifyBox(eb, svgRect),
+          })) break edgeLoop;
+        }
       }
     }
   }
@@ -571,38 +429,40 @@ function collectNodeAndClusterCollisions(
         labelText: (label?.textContent || "").trim().slice(0, 50),
       };
     });
-  for (let i = 0; i < clusters.length; i++) {
-    for (let j = 0; j < clusters.length; j++) {
-      if (i === j) continue;
-      const a = clusters[i];
-      const b = clusters[j];
-      if (!a.labelBox || a.labelBox.width <= 1) continue;
-      if (a.el.contains(b.el) || b.el.contains(a.el) || isContainedIn(a.rectBox, b.rectBox, 6) || isContainedIn(b.rectBox, a.rectBox, 6)) {
-        continue;
-      }
-      const { w, h } = intersectionDims(a.labelBox, b.rectBox);
-      if (w > 3 && h > 3) {
-        defects.push({
-          code: "cluster-label-collision",
-          severity: "high",
-          message: `Cluster label "${a.labelText}" collides with sibling cluster "${b.labelText || b.id}" (${round1(w)}x${round1(h)}px)`,
-          element: a.id,
-          text: a.labelText,
-          box: toVerifyBox(a.labelBox, svgRect),
-        });
+  if (omitted === 0) {
+    clusterLoop: for (let i = 0; i < clusters.length; i++) {
+      for (let j = 0; j < clusters.length; j++) {
+        if (i === j) continue;
+        const a = clusters[i];
+        const b = clusters[j];
+        if (!a.labelBox || a.labelBox.width <= 1) continue;
+        if (a.el.contains(b.el) || b.el.contains(a.el) || isContainedIn(a.rectBox, b.rectBox, 6) || isContainedIn(b.rectBox, a.rectBox, 6)) {
+          continue;
+        }
+        const { w, h } = intersectionDims(a.labelBox, b.rectBox);
+        if (w > 3 && h > 3) {
+          if (!pushDefect({
+            code: "cluster-label-collision",
+            severity: "high",
+            message: `Cluster label "${a.labelText}" collides with sibling cluster "${b.labelText || b.id}" (${round1(w)}x${round1(h)}px)`,
+            element: a.id,
+            text: a.labelText,
+            box: toVerifyBox(a.labelBox, svgRect),
+          })) break clusterLoop;
+        }
       }
     }
   }
 
-  if (leafNodes.length === 0) {
+  if (omitted === 0 && leafNodes.length === 0) {
     const candidateNodes = closedBoxes.filter(
       (b) =>
         b.hasText ||
         b.el.hasAttribute("data-node") ||
         (b.el.getAttribute("class") || "").includes("node") ||
-        (b.el.tagName.toLowerCase() === "g" && b.el.hasAttribute("stroke-linecap")),
+        (b.el.localName.toLowerCase() === "g" && b.el.hasAttribute("stroke-linecap")),
     );
-    for (let i = 0; i < candidateNodes.length; i++) {
+    boxLoop: for (let i = 0; i < candidateNodes.length; i++) {
       for (let j = i + 1; j < candidateNodes.length; j++) {
         const a = candidateNodes[i];
         const b = candidateNodes[j];
@@ -610,28 +470,33 @@ function collectNodeAndClusterCollisions(
         if (isStrictlyContainedContainer(a.box, b.box) || isStrictlyContainedContainer(b.box, a.box)) continue;
         const { w, h } = intersectionDims(a.box, b.box);
         if (w > 4 && h > 4) {
-          defects.push({
+          if (!pushDefect({
             code: "sibling-collision",
             severity: "high",
             message: `Sibling boxes ${elementTagLabel(a.el)} and ${elementTagLabel(b.el)} overlap (${round1(w)}x${round1(h)}px)`,
             element: `${elementTagLabel(a.el)} <> ${elementTagLabel(b.el)}`,
             box: toVerifyBox(a.box, svgRect),
-          });
+          })) break boxLoop;
         }
       }
     }
   }
 
-  return { defects, clustersChecked: clusters.length };
+  return { defects, clustersChecked: clusters.length, omitted };
 }
 
-function collectTextTextCollisions(svg: SVGSVGElement, svgRect: ClipRectBox): VerifyDefect[] {
+function collectTextTextCollisions(
+  svg: SVGSVGElement,
+  svgRect: ClipRectBox,
+  maxDefects = MAX_REPORTED_DEFECTS,
+): { defects: VerifyDefect[]; omitted: number } {
   const defects: VerifyDefect[] = [];
+  let omitted = 0;
   const texts = Array.from(svg.querySelectorAll("text"))
     .filter((t) => !isHiddenElement(t) && (t.textContent || "").trim().length > 0)
     .map((t) => ({ el: t, txt: (t.textContent || "").trim().slice(0, 40), box: toRectBox(t.getBoundingClientRect()) }))
     .filter((x) => x.box.width > 2 && x.box.height > 2);
-  for (let i = 0; i < texts.length; i++) {
+  textLoop: for (let i = 0; i < texts.length; i++) {
     for (let j = i + 1; j < texts.length; j++) {
       const a = texts[i];
       const b = texts[j];
@@ -639,6 +504,10 @@ function collectTextTextCollisions(svg: SVGSVGElement, svgRect: ClipRectBox): Ve
       const { w, h } = intersectionDims(a.box, b.box);
       if (w <= 4 || h <= 4) continue;
       if (a.el.parentElement === b.el.parentElement && h < Math.min(a.box.height, b.box.height) * 0.45) continue;
+      if (defects.length >= maxDefects) {
+        omitted++;
+        break textLoop;
+      }
       defects.push({
         code: "sibling-collision",
         severity: "high",
@@ -649,7 +518,7 @@ function collectTextTextCollisions(svg: SVGSVGElement, svgRect: ClipRectBox): Ve
       });
     }
   }
-  return defects;
+  return { defects, omitted };
 }
 
 function makeEarlyReport(
@@ -687,7 +556,11 @@ export async function verifyDiagramSvg(
   }
   const parsed = new DOMParser().parseFromString(svgText, "image/svg+xml");
   const root = parsed.documentElement;
-  if (parsed.querySelector("parsererror") || !root || root.tagName.toLowerCase() !== "svg") {
+  const isSvgRoot =
+    !!root &&
+    root.localName.toLowerCase() === "svg" &&
+    root.namespaceURI === SVG_NS;
+  if (parsed.querySelector("parsererror") || !isSvgRoot) {
     return makeEarlyReport("error", "invalid_svg", zeroVb, 0, maxPixels, started);
   }
   const { viewBox: vb, explicitWidth, explicitHeight } = parseSvgDimensions(root);
@@ -695,22 +568,38 @@ export async function verifyDiagramSvg(
     return makeEarlyReport("error", "invalid_svg", vb, 0, maxPixels, started);
   }
 
+  const vpWidth =
+    explicitWidth && explicitWidth > 0
+      ? explicitWidth
+      : explicitHeight && explicitHeight > 0
+        ? explicitHeight * (vb.width / vb.height)
+        : vb.width;
+  const vpHeight =
+    explicitHeight && explicitHeight > 0
+      ? explicitHeight
+      : explicitWidth && explicitWidth > 0
+        ? explicitWidth * (vb.height / vb.width)
+        : vb.height;
+
   const intrinsicPixels = Math.round(vb.width * vb.height);
   const explicitPixels = explicitWidth && explicitHeight ? Math.round(explicitWidth * explicitHeight) : 0;
+  const viewportPixels = Math.round(vpWidth * vpHeight);
   const targetPixels =
     options.targetWidthPx && options.targetWidthPx > 0
-      ? Math.round(options.targetWidthPx * Math.round(vb.height * (options.targetWidthPx / vb.width)))
+      ? Math.round(options.targetWidthPx * Math.round(options.targetWidthPx * (vpHeight / vpWidth)))
       : 0;
-  const rasterPixels = Math.max(intrinsicPixels, explicitPixels, targetPixels);
+  const rawRasterPixels = Math.max(intrinsicPixels, explicitPixels, viewportPixels, targetPixels);
+  const rasterPixels = Number.isFinite(rawRasterPixels) ? rawRasterPixels : Number.MAX_SAFE_INTEGER;
   if (rasterPixels > maxPixels) {
     return makeEarlyReport("skipped", "too_large", vb, rasterPixels, maxPixels, started);
   }
 
   sanitizeSvgDom(root);
+  root.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.width} ${vb.height}`);
 
-  const desiredW = options.targetWidthPx && options.targetWidthPx > 0 ? options.targetWidthPx : vb.width;
+  const desiredW = options.targetWidthPx && options.targetWidthPx > 0 ? options.targetWidthPx : vpWidth;
   const stageW = Math.min(Math.max(Math.round(desiredW), 100), MAX_STAGE_SIDE_PX);
-  const stageH = Math.max(Math.round(vb.height * (stageW / vb.width)), 40);
+  const stageH = Math.max(Math.round(vpHeight * (stageW / vpWidth)), 1);
   const { adopted, cleanup } = await mountIsolatedSvgStage(root, stageW, stageH, `gstack-verify-stage-${++stageSeq}`);
 
   try {
@@ -726,12 +615,12 @@ export async function verifyDiagramSvg(
     const tol = Math.max(tolerancePx, 2.5);
     const mermaidText = checkMermaidNodeAndClusterText(adopted, svgRect, tol);
     const generalText = checkGeneralBoxAndForeignObjectText(adopted, svgRect, tol, mermaidText.nodesChecked > 0, closedBoxes);
-    const colls = collectNodeAndClusterCollisions(adopted, svgRect, closedBoxes);
-    const textColls = collectTextTextCollisions(adopted, svgRect);
+    const colls = collectNodeAndClusterCollisions(adopted, svgRect, closedBoxes, MAX_REPORTED_DEFECTS);
+    const textColls = collectTextTextCollisions(adopted, svgRect, MAX_REPORTED_DEFECTS);
 
     let clipRes = { defects: [] as VerifyDefect[], clippedPixels: 0, ran: false };
     try {
-      clipRes = await runStagedClipRelease(adopted, vb, svgRect, releasePadPx);
+      clipRes = await runStagedClipRelease(adopted, vb, svgRect, releasePadPx, { width: vpWidth, height: vpHeight });
     } catch {
       clipRes = { defects: [], clippedPixels: 0, ran: false };
     }
@@ -742,13 +631,15 @@ export async function verifyDiagramSvg(
       ...mermaidText.defects,
       ...generalText.defects,
       ...colls.defects,
-      ...textColls,
+      ...textColls.defects,
       ...clipRes.defects,
     ]
       .map(capDefectFields)
       .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "high" ? -1 : 1));
-    const truncatedDefects = Math.max(0, allDefects.length - MAX_REPORTED_DEFECTS);
-    const defects = truncatedDefects > 0 ? allDefects.slice(0, MAX_REPORTED_DEFECTS) : allDefects;
+    const earlyCutoff = colls.omitted > 0 || textColls.omitted > 0;
+    const totalDefects = allDefects.length + colls.omitted + textColls.omitted;
+    const truncatedDefects = Math.max(0, totalDefects - MAX_REPORTED_DEFECTS);
+    const defects = allDefects.length > MAX_REPORTED_DEFECTS ? allDefects.slice(0, MAX_REPORTED_DEFECTS) : allDefects;
     const status: VerifyStatus =
       allDefects.length > 0 ? "fail" : !clipRes.ran ? "error" : "pass";
     const reason = status === "error" ? ("clip_check_unavailable" as const) : undefined;
@@ -767,7 +658,9 @@ export async function verifyDiagramSvg(
         clustersChecked: colls.clustersChecked,
         clipReleasePixels: clipRes.clippedPixels,
         clipReleaseRan: clipRes.ran,
-        ...(truncatedDefects > 0 ? { totalDefects: allDefects.length, truncatedDefects } : {}),
+        ...(truncatedDefects > 0
+          ? { totalDefects, truncatedDefects, ...(earlyCutoff ? { countIsLowerBound: true } : {}) }
+          : {}),
       },
     };
   } finally {

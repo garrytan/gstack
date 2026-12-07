@@ -28,6 +28,11 @@ export interface ClipViewBox {
   height: number;
 }
 
+export interface ClipViewport {
+  width: number;
+  height: number;
+}
+
 export interface ClipDefect {
   code: "clipped-overflow";
   severity: "high";
@@ -89,7 +94,10 @@ function getLiveClipSpec(liveEl: Element): LiveClipSpec | null {
   const clipPath = rawClip && rawClip !== "none" ? normalizeClipPathUrl(rawClip) : "";
   const tag = liveEl.localName.toLowerCase();
   let overflowHidden = false;
-  if (tag === "svg" || tag === "symbol" || tag === "foreignobject") {
+  if (tag === "svg" || tag === "symbol") {
+    const isClip = (v: string) => v === "hidden" || v === "clip" || v === "scroll";
+    if (isClip(cs.overflow) || isClip(cs.overflowX) || isClip(cs.overflowY)) overflowHidden = true;
+  } else if (tag === "foreignobject") {
     if (cs.overflow !== "visible" || cs.overflowX !== "visible" || cs.overflowY !== "visible") overflowHidden = true;
   } else if (
     cs.overflow === "hidden" ||
@@ -181,8 +189,14 @@ function releaseContainerPreservingParent(
   const ownClip = clipMap.get(anc);
   const activeClips = ownClip ? [...inheritedClips, ownClip] : inheritedClips;
   if (ownClip) clearClipOn(anc);
-  if (activeClips.length === 0) return;
-  if (!hasNonTextRenderedChild(anc, markedSet)) return;
+  if (activeClips.length === 0 || !hasNonTextRenderedChild(anc, markedSet)) {
+    for (const child of Array.from(anc.children)) {
+      const tag = child.localName.toLowerCase();
+      if (tag === "text" || tag === "tspan" || !containsAny(child, markedSet)) continue;
+      releaseContainerPreservingParent(child, markedSet, clipMap, []);
+    }
+    return;
+  }
 
   const doc = anc.ownerDocument || document;
   const children = Array.from(anc.childNodes);
@@ -392,8 +406,10 @@ function applySelectiveClipRelease(
 function wrapInPaddedViewport(
   innerClone: SVGSVGElement,
   vb: ClipViewBox,
-  vbPadX: number,
-  vbPadY: number,
+  vpW: number,
+  vpH: number,
+  vpPadX: number,
+  vpPadY: number,
   fullW: number,
   fullH: number,
   overflow: "hidden" | "visible",
@@ -403,19 +419,18 @@ function wrapInPaddedViewport(
   outer.setAttribute("xmlns", SVG_NS);
   outer.setAttribute(
     "viewBox",
-    (vb.x - vbPadX) + " " + (vb.y - vbPadY) + " " + (vb.width + vbPadX * 2) + " " + (vb.height + vbPadY * 2),
+    (-vpPadX) + " " + (-vpPadY) + " " + (vpW + vpPadX * 2) + " " + (vpH + vpPadY * 2),
   );
   outer.setAttribute("width", String(fullW));
   outer.setAttribute("height", String(fullH));
   outer.setAttribute("preserveAspectRatio", "none");
   outer.style.setProperty("overflow", "visible", "important");
 
-  innerClone.setAttribute("x", String(vb.x));
-  innerClone.setAttribute("y", String(vb.y));
-  innerClone.setAttribute("width", String(vb.width));
-  innerClone.setAttribute("height", String(vb.height));
+  innerClone.setAttribute("x", "0");
+  innerClone.setAttribute("y", "0");
+  innerClone.setAttribute("width", String(vpW));
+  innerClone.setAttribute("height", String(vpH));
   innerClone.setAttribute("viewBox", vb.x + " " + vb.y + " " + vb.width + " " + vb.height);
-  innerClone.setAttribute("preserveAspectRatio", "none");
   innerClone.setAttribute("overflow", overflow);
   innerClone.style.removeProperty("width");
   innerClone.style.removeProperty("height");
@@ -461,10 +476,13 @@ function diffCanvases(
       }
       if (!outside && !insideLocal) continue;
       const idx = (y * fullW + x) * 4;
+      const aN = dN[idx + 3];
+      const aR = dR[idx + 3];
       const delta =
-        Math.abs(dN[idx] - dR[idx]) +
-        Math.abs(dN[idx + 1] - dR[idx + 1]) +
-        Math.abs(dN[idx + 2] - dR[idx + 2]);
+        (Math.abs(dN[idx] * aN - dR[idx] * aR) +
+          Math.abs(dN[idx + 1] * aN - dR[idx + 1] * aR) +
+          Math.abs(dN[idx + 2] * aN - dR[idx + 2] * aR)) / 255 +
+        Math.abs(aN - aR);
       if (delta <= PIXEL_DIFF_CHANNEL_SUM) continue;
       if (outside) {
         marginDiff++;
@@ -491,22 +509,25 @@ export async function runStagedClipRelease(
   vb: ClipViewBox,
   svgRect: ClipRectBox,
   releasePadPx: number,
+  viewport?: ClipViewport,
 ): Promise<ClipReleaseResult> {
-  const scale = Math.min(1, MAX_CANVAS_INNER_SIDE_PX / Math.max(vb.width, vb.height));
-  const innerW = Math.max(16, Math.round(vb.width * scale));
-  const innerH = Math.max(16, Math.round(vb.height * scale));
+  const vpW = viewport && viewport.width > 0 ? viewport.width : vb.width;
+  const vpH = viewport && viewport.height > 0 ? viewport.height : vb.height;
+  const scale = Math.min(1, MAX_CANVAS_INNER_SIDE_PX / Math.max(vpW, vpH));
+  const innerW = Math.max(16, Math.round(vpW * scale));
+  const innerH = Math.max(16, Math.round(vpH * scale));
   const pad = Math.max(16, Math.min(48, Math.round(releasePadPx * scale)));
   const fullW = innerW + pad * 2;
   const fullH = innerH + pad * 2;
-  const vbPadX = (pad / innerW) * vb.width;
-  const vbPadY = (pad / innerH) * vb.height;
+  const vpPadX = (pad / innerW) * vpW;
+  const vpPadY = (pad / innerH) * vpH;
 
   const normalInner = svg.cloneNode(true) as SVGSVGElement;
   const releasedInner = svg.cloneNode(true) as SVGSVGElement;
   const localRegions = applySelectiveClipRelease(svg, releasedInner, svgRect, innerW, innerH, pad);
 
-  const normalWrapped = wrapInPaddedViewport(normalInner, vb, vbPadX, vbPadY, fullW, fullH, "hidden");
-  const releasedWrapped = wrapInPaddedViewport(releasedInner, vb, vbPadX, vbPadY, fullW, fullH, "visible");
+  const normalWrapped = wrapInPaddedViewport(normalInner, vb, vpW, vpH, vpPadX, vpPadY, fullW, fullH, "hidden");
+  const releasedWrapped = wrapInPaddedViewport(releasedInner, vb, vpW, vpH, vpPadX, vpPadY, fullW, fullH, "visible");
 
   const serializer = new XMLSerializer();
   const [normalImg, releasedImg] = await Promise.all([
@@ -524,12 +545,7 @@ export async function runStagedClipRelease(
   const ctxR = cReleased.getContext("2d", { willReadFrequently: true });
   if (!ctxN || !ctxR) return { defects: [], clippedPixels: 0, ran: false };
 
-  ctxN.fillStyle = "#ffffff";
-  ctxN.fillRect(0, 0, fullW, fullH);
   ctxN.drawImage(normalImg, 0, 0, fullW, fullH);
-
-  ctxR.fillStyle = "#ffffff";
-  ctxR.fillRect(0, 0, fullW, fullH);
   ctxR.drawImage(releasedImg, 0, 0, fullW, fullH);
 
   const dN = ctxN.getImageData(0, 0, fullW, fullH).data;
