@@ -1967,13 +1967,14 @@ const STATUS_PRINT_RE = /^echo[ \t]+(?:"([\w =:.-]*)\$\?([\w =:.-]*)"|([\w=:.-]*
 const MERGED_FILTER_RE = /^(?:(?:tail|head)[ \t]+-(?:n[ \t]*)?(?:[2-9]|[1-9]\d+)|cat)$/;
 const SILENT_OUTPUT_LINE_RE = /^(?:\s*|\(Bash completed with no output\)|review-log: (?:sync skipped \(unattended session\)|settled budget reservations \S+))$/;
 const NOT_STRAIGHT_LINE_RE = /(?:^|[\s;(&|\n])(?:exec|trap|exit|return|if|case|while|until|for|do)(?=$|[\s;)\n&|])|(?<!\$)[({]/;
-const SAFE_CD_RE = /^cd[ \t]+(?:--[ \t]+)?(?:(["']?)(\/[\w.\/-]*)\1|(~\/[\w.\/-]*))$/;
+const SAFE_CD_RE = /^cd[ \t]+(?:--[ \t]+)?(["']?)(\/[\w.\/-]*)\1$/;
 const RELATIVE_TARGET_RE = /^(?:\.\/)?(?!\.\.?(?:\/|$))[\w.-]+(?:\/(?!\.\.?(?:\/|$))[\w.-]+)*\/?$/;
 const CWD_OPAQUE_CMD_RE = /^(?:pushd|popd|chdir|eval|source|\.|alias|enable|builtin|command|time|coproc|noglob|nocorrect|emulate|repeat|-)$|(?:^|\/)(?:ln|link)$|^[^\/]*[$`*?[]/;
 const LINKING_CP_ARG_RE = /^-[^-]*[ls]|^--(?:link|symbolic-link)(?:=|$)/;
 const BACKGROUND_RE = /(?:^|[^<>&])&(?![>&])/;
 const SHELL_CWD_RESET_RE = /(?:^|\n)Shell cwd was reset to [^\n]+\s*$/;
-const homeRelativeDir = (p: string) => `${p}/`.replace(/\/+$/, '/').replace(/^(?:\/(?:home|Users)\/[^/]+|\/root)\//, '~/');
+const SCRATCH_OR_STATE_SESSION_RE = /^\/(?:private\/)?(?:dev|tmp|var\/tmp|var\/folders)\/|\/\.(?:gstack|capy|claude|codex)\//;
+const withSlash = (p: string) => `${p}/`.replace(/\/+$/, '/');
 
 /**
  * For each segment of one Bash call, the scratch or state directory the shell is proven to be in when that segment
@@ -1984,21 +1985,23 @@ const homeRelativeDir = (p: string) => `${p}/`.replace(/\/+$/, '/').replace(/^(?
  * any other cd end it. Whatever can move the shell or rerun earlier text some other way ends it for the rest of the
  * call: a loop, branch, group, subshell, command substitution, function, job backgrounded mid-list, eval, source,
  * pushd, popd, `$'...'` quoting, a command word built from a variable or glob, or a link made with ln, link or
- * cp -l/-s. A directory that holds, or sits inside, a directory the session ran in (sessionDirs, from the
- * transcript's cwd) is never proven, so a checkout under /tmp stays a repository; with none recorded nothing is.
+ * cp -l/-s. The operator before a segment is read only from the text between it and the segment before, so a
+ * quoted command cannot hide a line break. A session that ran under a scratch or state directory itself (sessionDirs,
+ * from the transcript's cwd; /private and /var/folders included) proves nothing, so a checkout under /tmp stays a
+ * repository whatever alias or sibling folder the cd names; neither does one that records no directory, nor a cd to
+ * a directory that holds, or sits inside, one the session ran in. A `~` target is never proven: HOME is not known.
  * Every call starts unproven.
  */
 function provenSafeCwds(stripped: string, spans: ShellSegmentWithOp[], silent: boolean, sessionDirs: string[]): Array<string | null> {
-  const whole = stripQuotedShellSpans(stripped);
   let cwd: string | null = null;
   let sticky = false;
-  let dead = sessionDirs.length === 0;
-  return spans.map(seg => {
+  let dead = sessionDirs.length === 0 || sessionDirs.some(d => SCRATCH_OR_STATE_SESSION_RE.test(d));
+  return spans.map((seg, i) => {
     const text = seg.text.replace(/\\\r?\n/g, '').trim();
     const flat = stripQuotedShellSpans(text);
     const parsed = tokenizeShellCommand(text);
     const cmd = parsed?.cmd ?? '';
-    const op = /(&&|\|\||\|)\s*$/.exec(whole.slice(0, seg.start))?.[1] ?? seg.prevOp;
+    const op = /(&&|\|\||\|)\s*$/.exec(stripped.slice(spans[i - 1]?.end ?? 0, seg.start))?.[1] ?? seg.prevOp;
     const chained = op === '&&' || op === '|';
     const tail = /(?:^|[^<>&])&\s*$/.test(flat);
     dead ||= NOT_STRAIGHT_LINE_RE.test(flat) || /[(`]/.test(flat) || text.includes("$'") || BACKGROUND_RE.test(tail ? flat.replace(/&\s*$/, '') : flat) ||
@@ -2007,7 +2010,7 @@ function provenSafeCwds(stripped: string, spans: ShellSegmentWithOp[], silent: b
     const at = cwd;
     if (cmd === 'cd') {
       const m = dead || seg.nextPipe || op === '|' || op === '||' ? null : SAFE_CD_RE.exec(text);
-      const dir = m ? homeRelativeDir(m[2] ?? m[3]!) : '';
+      const dir = m ? withSlash(m[2]!) : '';
       cwd = SAFE_REDIRECT_TARGET_RE.test(dir) && !/\/\.{0,2}\//.test(dir) && !sessionDirs.some(d => d.startsWith(dir) || dir.startsWith(d)) ? dir : null;
       sticky = cwd !== null && silent && !chained;
     }
@@ -2258,7 +2261,7 @@ function resolveSameCallFinishToken(
 function checkReviewLogFallback(run: TranscriptEvent[], item: ContractItem, codex: boolean): ItemCheck | null {
   const results = new Map<string, ToolResult>();
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
-  const sessionDirs = [...new Set(run.flatMap(e => (isToolUse(e) && e.cwd ? [homeRelativeDir(e.cwd)] : [])))];
+  const sessionDirs = [...new Set(run.flatMap(e => (isToolUse(e) && e.cwd ? [withSlash(e.cwd)] : [])))];
   type LoggedReview =
     | { valid: true; at: number; status: string; critical: number; findings: Array<Record<string, unknown>>; hasFinishToken: boolean }
     | { valid: false; reason: string };

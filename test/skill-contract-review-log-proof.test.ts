@@ -301,7 +301,8 @@ describe('review-log fallback: a relative write after cd into a scratch or state
     ['a build piped through tee, then a run', 'cd /tmp/x && go build -o app . 2>&1 | tee build.log && ./app > out.txt', ['ok\n']],
     ['cd -- and a quoted absolute directory', 'cd -- /tmp/foo && cat > a.go && cd "/var/tmp/bar" && cat > b.go'],
     ['cd to the scratch root itself', 'cd /tmp && echo x > a.go'],
-    ['a state directory under ~', 'cd ~/.gstack/projects/demo && echo note >> learnings.md'],
+    ['a state directory named in full', 'cd /home/user/.gstack/projects/demo && echo note >> learnings.md'],
+    ['a quoted command, then a write on the next line of a silent call', 'cd /tmp/x && "./run"\ncat > a.go'],
     ['a safe cd after work in the repository', 'cd /work/repo && go vet ./... && cd /tmp/e2e && ./run > log.txt', ['ok\n']],
     ['cp, mv, rm and tee on relative names', 'cd /tmp/x && cp /work/repo/main.go main.go && mv main.go old.go && rm -f old.go && echo x | tee notes.txt', ['x\n']],
     ['a silent call keeps the directory across ; and a line break', 'cd /tmp/x; cat > a.go <<EOF\nx\nEOF\ncat > ./sub/b.go <<EOF\ny\nEOF', ['(Bash completed with no output)']],
@@ -333,6 +334,12 @@ describe('review-log fallback: a relative write after cd into a scratch or state
     ['a link made with cp --link', 'cd /tmp/x && cp --link /work/repo/a.go b && cat > b'],
     ['a link made with cp --symbolic-link', 'cd /tmp/x && cp --symbolic-link /work/repo/a.go b && cat > b'],
     ['a link made with link', 'cd /tmp/x && link /work/repo/a.go b && cat > b'],
+    ['a write on the next line after a quoted command, when the cd failed', 'cd /tmp/x && "./run"\ncat > a.go', [CD_FAILED]],
+    ['a write on the next line after a single-quoted command, when the cd failed', "cd /tmp/x && './run'\ncat > a.go", [CD_FAILED]],
+    ['a write on the next line after a quoted pipeline, when the cd failed', 'cd /tmp/x && "a" | "b"\ncat > a.go', [CD_FAILED]],
+    ['a write on the next line after a quoted command that printed something', 'cd /tmp/x && "./run"\ncat > a.go', ['ok\n']],
+    ['a state directory named with ~', 'cd ~/.gstack/projects/demo && echo note >> learnings.md'],
+    ['an agent memory directory named with ~', "cd ~/.claude/projects/-work-caddy/memory; cat > note.md <<'EOF'\n# note\nEOF"],
     ["a cd hidden inside $'...' quoting", "echo $'\\'' ';cd /tmp/x&&true \\' && cat > a.go"],
     ['cd in a pipeline', 'cd /tmp/x | cat && cat > a.go'],
     ['cd in the background', 'cd /tmp/x & cat > a.go'],
@@ -394,13 +401,22 @@ describe('review-log fallback: a relative write after cd into a scratch or state
       ['a checkout path with a trailing slash', '/tmp/fixture/repo/', 'cd /tmp/fixture/repo && cat > a.go'],
       ['a checkout under a state directory, named with ~', '/home/user/.gstack/projects/demo', 'cd ~/.gstack/projects/demo && cat > a.go'],
       ['a checkout under a state directory, named in full', '/home/user/.gstack/projects/demo', 'cd /home/user/.gstack/projects && cat > demo/a.go'],
+      ['a sibling folder of a session started inside a checkout under /tmp', '/tmp/project/src', 'cd /tmp/project/tests && cat > a.go'],
+      ['a checkout under /tmp that macOS records as /private/tmp', '/private/tmp/fixture/repo', 'cd /tmp/fixture/repo && cat > a.go'],
+      ['a scratch directory beside a checkout under /tmp', '/tmp/fixture/repo', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under /var/tmp', '/var/tmp/fixture', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under /private/var/folders', '/private/var/folders/ab/T/fixture', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under /var/folders', '/var/folders/ab/T/fixture', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under /dev/shm', '/dev/shm/fixture', 'cd /tmp/e2e && cat > a.go'],
+      ['any scratch directory when the session ran under a state directory in a home outside /home', '/var/lib/ci/.gstack/projects/demo', 'cd /tmp/e2e && cat > a.go'],
+      ['a state directory inside the home directory the session ran in', '/home/user', 'cd /home/user/.claude/projects/x/memory && cat > note.md'],
     ])('still a repository edit: %s', (_name, cwd, command) => {
       expect(missingIn(cwd, command)).toEqual(['review-report']);
     });
 
-    test('a scratch directory beside a checkout under /tmp is still scratch', () => {
-      expect(missingIn('/tmp/fixture/repo', 'cd /tmp/e2e && cat > a.go')).toEqual([]);
-      expect(missingIn('/tmp/fixture/repo', 'cd /tmp/fixture/repo2 && cat > a.go')).toEqual([]);
+    test('a session outside every scratch and state directory keeps the relaxation', () => {
+      expect(missingIn('/work/tmp/repo', 'cd /tmp/e2e && cat > a.go')).toEqual([]);
+      expect(missingIn('/home/user/src/repo', 'cd /home/user/.claude/projects/x/memory && cat > note.md')).toEqual([]);
     });
 
     test('a transcript that records no directory proves no cd', () => {
@@ -409,7 +425,7 @@ describe('review-log fallback: a relative write after cd into a scratch or state
     });
 
     test('every directory the session ran in counts, not only the last', () => {
-      const lines = transcript(audited, bash('w1', 'cd /tmp/fixture/repo && cat > a.go', ''), finished);
+      const lines = transcript(audited, bash('w1', 'cd /tmp/e2e && cat > a.go', ''), finished);
       const moved = lines.map((l, i) => JSON.stringify({ ...JSON.parse(l), cwd: i < 3 ? '/tmp/fixture/repo' : '/work/other' }));
       expect(check(moved).missing).toEqual(['review-report']);
     });
