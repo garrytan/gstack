@@ -1,0 +1,1 @@
+- Telemetry sync no longer sends an event twice when the local log holds a blank or malformed line, such as one left half written by a crash. The sync cursor now moves past every line it read, so skill usage counts are no longer inflated. Contributed by @Barack-zero-to-one
