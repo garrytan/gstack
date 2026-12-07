@@ -407,4 +407,37 @@ describe.skipIf(process.platform === 'win32')('gstack-telemetry-sync cursor adva
     expect(readBatches(sentLog)).toEqual([['ev-1', 'ev-2'], ['ev-3']]);
     expect(readCursor()).toBe(3);
   });
+  test('jq operational failure (e.g. SIGKILL/137) stops before counting that line so no valid event is lost', () => {
+    const realJq = Bun.which('jq');
+    if (!realJq) return;
+    installRecordingCurl();
+    const sentLog = path.join(tmp, 'sent.jsonl');
+    const jqCountFile = path.join(tmp, 'jq-calls');
+    const jsonlPath = path.join(tmp, 'analytics', 'skill-usage.jsonl');
+    fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
+    fs.writeFileSync(jsonlPath, [makeEvent('op-1'), makeEvent('op-2'), makeEvent('op-3')].join('\n') + '\n');
+
+    const flakyJq = path.join(tmp, 'bin', 'jq');
+    fs.writeFileSync(flakyJq, [
+      '#!/bin/sh',
+      'n=0',
+      'if [ -f "$JQ_COUNT" ]; then n="$(cat "$JQ_COUNT")"; fi',
+      'n=$(( n + 1 ))',
+      'printf "%s" "$n" > "$JQ_COUNT"',
+      'if [ "$n" -eq 2 ]; then exit 137; fi',
+      'exec "$REAL_JQ" "$@"',
+      '',
+    ].join('\n'), { mode: 0o755 });
+
+    // Call 1 succeeds (op-1); call 2 exits 137 (operational failure): only op-1 is sent and cursor stops at 1.
+    syncOnce({ STUB_SENT: sentLog, JQ_COUNT: jqCountFile, REAL_JQ: realJq });
+    expect(readBatches(sentLog)).toEqual([['op-1']]);
+    expect(readCursor()).toBe(1);
+
+    // Once jq recovers, op-2 and op-3 are sent cleanly with zero drops or duplicates.
+    fs.rmSync(flakyJq, { force: true });
+    syncOnce({ STUB_SENT: sentLog });
+    expect(readBatches(sentLog)).toEqual([['op-1'], ['op-2', 'op-3']]);
+    expect(readCursor()).toBe(3);
+  });
 });
