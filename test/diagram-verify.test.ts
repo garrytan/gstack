@@ -1253,5 +1253,89 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
     expect(batchRes.summary.targets).toHaveLength(2);
     expect(batchRes.summary.targets[0]?.report.reason).toBe('invalid_svg');
     expect(batchRes.summary.targets[1]?.report.status).toBe('pass');
+
+    // 9. CSS geometry overrides are respected for both rotated and axis-aligned shapes in root and nested viewports.
+    const cssRotatedCircle =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">' +
+      '<circle cx="50" cy="50" r="80" style="r:10px" transform="rotate(10 50 50)" fill="#0ea5e9" />' +
+      '</svg>';
+    expect((await runOracle(cssRotatedCircle)).status).toBe('pass');
+
+    const nestedCssRectOverflow =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">' +
+      '<svg x="0" y="0" width="100" height="100" overflow="hidden">' +
+      '<rect x="10" y="10" width="20" height="20" style="width:200px" fill="#ef4444" />' +
+      '</svg></svg>';
+    const rNestedCssOver = await runOracle(nestedCssRectOverflow);
+    expect(rNestedCssOver.status).toBe('fail');
+    expect(rNestedCssOver.defects.some((d) => d.code === 'out-of-viewbox' && d.message.includes('right +110px'))).toBe(true);
+
+    const nestedCssRectShrink =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">' +
+      '<svg x="0" y="0" width="100" height="100" overflow="hidden">' +
+      '<rect x="10" y="10" width="500" height="20" style="width:20px" fill="#0ea5e9" />' +
+      '</svg></svg>';
+    expect((await runOracle(nestedCssRectShrink)).status).toBe('pass');
+
+    const nestedCssCircleGrow =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">' +
+      '<svg x="0" y="0" width="100" height="100" overflow="hidden">' +
+      '<circle cx="50" cy="50" r="10" style="r:120px" fill="#ef4444" />' +
+      '</svg></svg>';
+    const rNestedCssCirc = await runOracle(nestedCssCircleGrow);
+    expect(rNestedCssCirc.status).toBe('fail');
+    const circMsg = rNestedCssCirc.defects.find((d) => d.code === 'out-of-viewbox')?.message ?? '';
+    expect(circMsg).toContain('left +');
+    expect(circMsg).toContain('top +');
+    expect(circMsg).toContain('right +');
+    expect(circMsg).toContain('bottom +');
+
+    // 10. Short disconnected subpath in a rotated <path> is still caught (no arc-length sampling miss).
+    const disconnectedSubpath =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">' +
+      '<path d="M10 20 L88 20 M200 20 l0.2 0 M10 30 L90 30" transform="rotate(1)" fill="none" stroke="black" />' +
+      '</svg>';
+    const rSubpath = await runOracle(disconnectedSubpath);
+    expect(rSubpath.status).toBe('fail');
+    expect(rSubpath.defects.some((d) => d.code === 'out-of-viewbox')).toBe(true);
+
+    // 11. Per-target exception isolation in buildFetchTargetsVerifyEvalExpression preserves sibling target verdicts.
+    const expr = buildFetchTargetsVerifyEvalExpression('targets.json', { maxPixels: 500_000 });
+    const rawEval = await page.evaluate(async (evalSrc: string) => {
+      const w = window as unknown as {
+        __verifyDiagram: (svg: string, opts: unknown) => Promise<unknown>;
+        fetch: typeof fetch;
+      };
+      const origVerify = w.__verifyDiagram;
+      const origFetch = w.fetch;
+      let calls = 0;
+      w.fetch = (async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => [
+            { target: 'boom.svg', svg: '<svg/>' },
+            { target: 'ok.svg', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect x="10" y="10" width="20" height="20" fill="#111"/></svg>' },
+          ],
+        }) as unknown as Response) as unknown as typeof fetch;
+      w.__verifyDiagram = async (svg: string, opts: unknown) => {
+        calls++;
+        if (calls === 1) throw new Error('simulated verifier crash');
+        return origVerify(svg, opts);
+      };
+      try {
+        return await (new Function('return ' + evalSrc)() as Promise<string>);
+      } finally {
+        w.__verifyDiagram = origVerify;
+        w.fetch = origFetch;
+      }
+    }, expr);
+    const parsedBatch = parseVerifyPayload(String(rawEval), 'browse');
+    expect(parsedBatch.status).toBe('error');
+    expect(parsedBatch.targets).toHaveLength(2);
+    expect(parsedBatch.targets[0]?.report.status).toBe('error');
+    expect(parsedBatch.targets[0]?.report.reason).toBe('verify_exception');
+    expect(parsedBatch.targets[0]?.report.maxPixels).toBe(500_000);
+    expect(parsedBatch.targets[1]?.report.status).toBe('pass');
   }, 30_000);
 });

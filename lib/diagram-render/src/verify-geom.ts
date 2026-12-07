@@ -322,27 +322,26 @@ function projectPoints(pts: ReadonlyArray<readonly [number, number]>, m: Mat2D):
   return { minX, maxX, minY, maxY };
 }
 
-function transformedShapeBounds(el: Element, m: Mat2D): Bounds2D | null {
+function isRotatedOrSkewed(m: Mat2D): boolean {
+  return Math.abs(m.b) > 1e-6 || Math.abs(m.c) > 1e-6;
+}
+
+function parseCssPx(value: string | undefined): number | null {
+  if (!value) return null;
+  const m = /^([0-9]+(?:.[0-9]+)?)px$/i.exec(value.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function transformedShapeBounds(el: Element, m: Mat2D, bb: DOMRect): Bounds2D | null {
   const tag = el.localName.toLowerCase();
-  if (tag === "circle") {
-    const c = el as SVGCircleElement;
-    const r = c.r?.baseVal?.value;
-    if (!Number.isFinite(r) || r < 0) return null;
-    const cx = c.cx?.baseVal?.value ?? 0;
-    const cy = c.cy?.baseVal?.value ?? 0;
-    const ux = m.a * cx + m.c * cy + m.e;
-    const uy = m.b * cx + m.d * cy + m.f;
-    const hx = Math.hypot(m.a * r, m.c * r);
-    const hy = Math.hypot(m.b * r, m.d * r);
-    return { minX: ux - hx, maxX: ux + hx, minY: uy - hy, maxY: uy + hy };
-  }
-  if (tag === "ellipse") {
-    const e = el as SVGEllipseElement;
-    const rx = e.rx?.baseVal?.value;
-    const ry = e.ry?.baseVal?.value;
-    if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx < 0 || ry < 0) return null;
-    const cx = e.cx?.baseVal?.value ?? 0;
-    const cy = e.cy?.baseVal?.value ?? 0;
+  if (tag === "circle" || tag === "ellipse") {
+    if (!Number.isFinite(bb.width) || !Number.isFinite(bb.height) || bb.width < 0 || bb.height < 0) return null;
+    const rx = bb.width / 2;
+    const ry = bb.height / 2;
+    const cx = bb.x + rx;
+    const cy = bb.y + ry;
     const ux = m.a * cx + m.c * cy + m.e;
     const uy = m.b * cx + m.d * cy + m.f;
     const hx = Math.hypot(m.a * rx, m.c * ry);
@@ -350,27 +349,25 @@ function transformedShapeBounds(el: Element, m: Mat2D): Bounds2D | null {
     return { minX: ux - hx, maxX: ux + hx, minY: uy - hy, maxY: uy + hy };
   }
   if (tag === "rect") {
-    const r = el as SVGRectElement;
-    const w = r.width?.baseVal?.value;
-    const h = r.height?.baseVal?.value;
-    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 0 || h < 0) return null;
-    const x = r.x?.baseVal?.value ?? 0;
-    const y = r.y?.baseVal?.value ?? 0;
-    const rawRx = r.rx?.baseVal?.value ?? 0;
-    const rawRy = r.ry?.baseVal?.value ?? 0;
-    let effRx = rawRx > 0 ? rawRx : !el.hasAttribute("rx") && rawRy > 0 ? rawRy : 0;
-    let effRy = rawRy > 0 ? rawRy : !el.hasAttribute("ry") && rawRx > 0 ? rawRx : 0;
+    if (!Number.isFinite(bb.width) || !Number.isFinite(bb.height) || bb.width < 0 || bb.height < 0) return null;
+    const cs = computedStyleOf(el);
+    const rawRx = (cs as CSSStyleDeclaration & { rx?: string }).rx;
+    const rawRy = (cs as CSSStyleDeclaration & { ry?: string }).ry;
+    const rxPx = parseCssPx(rawRx);
+    const ryPx = parseCssPx(rawRy);
+    let effRx = rxPx !== null ? rxPx : rawRx === "auto" && ryPx !== null ? ryPx : 0;
+    let effRy = ryPx !== null ? ryPx : rawRy === "auto" && rxPx !== null ? rxPx : 0;
     if (effRx <= 0 || effRy <= 0) {
       effRx = 0;
       effRy = 0;
     } else {
-      effRx = Math.min(effRx, w / 2);
-      effRy = Math.min(effRy, h / 2);
+      effRx = Math.min(effRx, bb.width / 2);
+      effRy = Math.min(effRy, bb.height / 2);
     }
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    const ix = w / 2 - effRx;
-    const iy = h / 2 - effRy;
+    const cx = bb.x + bb.width / 2;
+    const cy = bb.y + bb.height / 2;
+    const ix = bb.width / 2 - effRx;
+    const iy = bb.height / 2 - effRy;
     const ux = m.a * cx + m.c * cy + m.e;
     const uy = m.b * cx + m.d * cy + m.f;
     const hx = Math.abs(m.a) * ix + Math.abs(m.c) * iy + Math.hypot(m.a * effRx, m.c * effRy);
@@ -397,25 +394,6 @@ function transformedShapeBounds(el: Element, m: Mat2D): Bounds2D | null {
     }
     return projectPoints(pts, m);
   }
-  if (tag === "path" && (Math.abs(m.b) > 1e-6 || Math.abs(m.c) > 1e-6)) {
-    const pathEl = el as SVGPathElement;
-    if (typeof pathEl.getTotalLength === "function" && typeof pathEl.getPointAtLength === "function") {
-      try {
-        const len = pathEl.getTotalLength();
-        if (Number.isFinite(len) && len > 0) {
-          const steps = Math.min(512, Math.max(64, Math.ceil(len / 2)));
-          const pts: Array<[number, number]> = [];
-          for (let i = 0; i <= steps; i++) {
-            const pt = pathEl.getPointAtLength((i / steps) * len);
-            pts.push([pt.x, pt.y]);
-          }
-          return projectPoints(pts, m);
-        }
-      } catch {
-        return null;
-      }
-    }
-  }
   return null;
 }
 
@@ -431,12 +409,14 @@ function elementBoundsInTarget(el: Element, elRect: ClipRectBox, toTarget: Mat2D
       fallbackMat,
     );
   if (toTarget) {
-    const exact = transformedShapeBounds(el, toTarget);
-    if (exact) return exact;
     const gfx = el as SVGGraphicsElement;
     if (el.localName.toLowerCase() !== "foreignobject" && typeof gfx.getBBox === "function") {
       try {
         const bb = gfx.getBBox();
+        if (isRotatedOrSkewed(toTarget)) {
+          const exact = transformedShapeBounds(el, toTarget, bb);
+          if (exact) return exact;
+        }
         return projectPoints(
           [
             [bb.x, bb.y],
@@ -476,8 +456,8 @@ export function computeViewportOverflow(
       const raw = gfx.getScreenCTM();
       if (raw) {
         elCtm = { a: raw.a, b: raw.b, c: raw.c, d: raw.d, e: raw.e, f: raw.f };
-        if (Math.abs(elCtm.b) > 1e-6 || Math.abs(elCtm.c) > 1e-6) {
-          const exactRoot = transformedShapeBounds(el, elCtm);
+        if (isRotatedOrSkewed(elCtm) && typeof gfx.getBBox === "function") {
+          const exactRoot = transformedShapeBounds(el, elCtm, gfx.getBBox());
           if (exactRoot) {
             rootMinX = exactRoot.minX;
             rootMaxX = exactRoot.maxX;
