@@ -101,8 +101,12 @@ describe('fast PR coverage policy', () => {
   });
 
   test('docs, free tests and touchfile-map edits do not accidentally spend on the full gate', () => {
-    for (const file of ['README.md', 'docs/testing.md', 'VERSION', 'AGENTS.md', 'CLAUDE.md', 'agents-digest/gstack-AGENTS.md', 'test/new-parser.test.ts', 'test/helpers/touchfiles-data.ts']) {
+    for (const file of ['README.md', 'docs/testing.md', 'crew/docs/captain.md', 'crew/docs/recommended-harness.md', '.gstack/ci-audit.json', 'VERSION', 'AGENTS.md', 'CLAUDE.md', 'agents-digest/gstack-AGENTS.md', 'test/new-parser.test.ts', 'test/helpers/touchfiles-data.ts']) {
       expect(select({ changedFiles: [file], selectedE2E: [], selectedJudges: [] }).mode).toBe('pr');
+    }
+    // Negative control: crew/docs/** exemption never waives crew runtime code or crew/README.md.
+    for (const file of ['crew/lib/unmapped-tool.ts', 'crew/README.md']) {
+      expect(select({ changedFiles: [file], selectedE2E: [], selectedJudges: [] }).mode).toBe('full-fallback');
     }
   });
 

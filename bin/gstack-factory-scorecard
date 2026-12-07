@@ -22,7 +22,9 @@
  * default, where it prints "not configured"): a merged PR counts as
  * self-plumbing when every path it changed matches one of the comma-separated
  * globs (* stays inside a folder, ** crosses folders), for example
- * --plumbing-paths 'bin/**,scripts/**,.github/**'. It reads each merged PR's
+ * --plumbing-paths 'bin/gstack-pregate*,bin/gstack-review-*,scripts/**,.github/**'
+ * (neutral release-bookkeeping paths changelog.d/** and docs/** are ignored when
+ * non-neutral paths exist; a PR touching only neutral paths stays non-plumbing). It reads each merged PR's
  * changed-file list, one more gh read per PR. Every run writes this window's
  * scorecard.{csv,md} and appends its rows to trend.csv in --out-dir, so the
  * weeks line up.
