@@ -56,6 +56,7 @@ export const PRICE_KEY_EXEMPT = /(^|\/)(?:docs?|wiki|results|reports|receipts)\/
 export const PRICE_USD_KEY = /(?:^|[^a-z])(?:price|prices|pricing|rate|rates)_[a-z0-9_]*usd\b|cost_?per|per_?token|per_?1[km]\b/i;
 /** A _usd or Usd name is money unless every one on the line is a reported cost the line only reads: no cap word, comparison or number set. */
 export const usdMoney = (line: string) => {
+  if (!/usd/i.test(line)) return false;
   const names = MONEY_USD_ALL.flatMap(r => [...line.matchAll(r)].map(m => m[0]));
   if (!names.length) return false;
   return names.some(n => tokens(n).some(x => !REPORTED_COST_WORDS.includes(x))) || tokens(line).some(x => MONEY_USD_WORDS.includes(x)) || USD_COMPARE.some(r => r.test(line));
@@ -226,6 +227,38 @@ export interface RiskInput {
   isRiskPath?: (p: string) => boolean;
 }
 
+function compileAny(patterns: readonly RegExp[]): readonly RegExp[] {
+  const byFlags = new Map<string, string[]>();
+  const standalone: RegExp[] = [];
+  for (const r of patterns) {
+    if (/[gy]/.test(r.flags) || /\\[1-9]/.test(r.source)) {
+      standalone.push(r);
+      continue;
+    }
+    const parts = byFlags.get(r.flags) ?? [];
+    parts.push('(?:' + r.source + ')');
+    byFlags.set(r.flags, parts);
+  }
+  return [
+    ...[...byFlags.entries()].map(([flags, parts]) => new RegExp(parts.join('|'), flags)),
+    ...standalone,
+  ];
+}
+const testAny = (patterns: readonly RegExp[], line: string) => {
+  for (let idx = 0; idx < patterns.length; idx++) if (patterns[idx]!.test(line)) return true;
+  return false;
+};
+const SECRET_LINE_ANY = compileAny(SECRET_LINE);
+const PAID_MONEY_LINE_ANY = compileAny(PAID_MONEY_LINE);
+const SECURITY_LINE_ANY = compileAny(SECURITY_LINE);
+const DATA_LINE_ANY = compileAny(DATA_LINE);
+const SWIFT_SECURITY_LINE_ANY = compileAny(SWIFT_SECURITY_LINE);
+const SWIFT_DATA_LINE_ANY = compileAny(SWIFT_DATA_LINE);
+const MONEY_LINE_TRIGGER = new RegExp(
+  [...new Set([...MONEY_LINE_TOKENS, ...MONEY_PAIRS.map(p => p[0]), ...SPEND_PAIRS.map(p => p[0])])].join('|'),
+  'i',
+);
+
 /** The risk classes the code paths touch, the first reason per class, in RISK_CLASSES order. Nothing fails closed here: input errors are the caller's. */
 export function matchRisk(i: RiskInput): Map<RiskClass, string> {
   const why = new Map<RiskClass, string>();
@@ -239,30 +272,42 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
     const pathOnly = config || stats;
     const prose = PROSE_PATH.test(p);
     const swift = SWIFT_PATH.test(p) && !SWIFT_TEST_PATH.test(p);
+    const added = i.added?.[p] ?? [];
+    const removed = i.removed?.[p] ?? [];
+    const allLines = added.length && removed.length ? [...added, ...removed] : added.length ? added : removed;
     if (i.scopeAuth && t.some(x => AUTH_PATH_TOKENS.includes(x) || AUTH_PATH_PREFIXES.some(a => x.startsWith(a)))) hit('auth', 'auth path: ' + p);
-    if (secretPath(p, exe ? [] : [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])])) hit('secret', 'secret path: ' + p);
+    if (secretPath(p, exe ? [] : allLines)) hit('secret', 'secret path: ' + p);
     const money = !(i.dataPaths?.includes(p) && RESULTS_TREE.test(p));
     if (money && namesMoney(t, MONEY_PATH_TOKENS)) hit('money', 'money path: ' + p);
     if (t.some(x => SECURITY_PATH_TOKENS.includes(x))) hit('security', 'security path: ' + p);
     if (t.some(x => DATA_PATH_TOKENS.includes(x))) hit('data', 'data path: ' + p);
     if (!config && t.some(x => EVAL_PATH_TOKENS.includes(x))) hit('eval', 'eval scorer path: ' + p);
     if (SVG_PATH.test(p) && [i.added?.[p], i.removed?.[p]].some(l => l && svgActive(l.join('\n')))) hit('security', 'active SVG lines: ' + p);
-    const manifest = hashManifest([...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])]);
-    for (const line of [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])]) {
-      if (!why.has('secret') && SECRET_LINE.some(r => r.test(line))) hit('secret', 'secret line: ' + p);
+    const manifest = hashManifest(allLines);
+    const priceKeyExempt = PRICE_KEY_EXEMPT.test(p);
+    for (let k = 0; k < allLines.length; k++) {
+      const line = allLines[k]!;
+      if (!why.has('secret') && testAny(SECRET_LINE_ANY, line)) hit('secret', 'secret line: ' + p);
       if (manifest) continue;
-      if (!why.has('money') && pathOnly && (PAID_MONEY_LINE.some(r => r.test(line)) || (!PRICE_KEY_EXEMPT.test(p) && MONEY_USD.some(r => r.test(line)) && PRICE_USD_KEY.test(line)))) hit('money', 'spend cap, paid call or price key: ' + p);
+      if (!why.has('money') && pathOnly && (testAny(PAID_MONEY_LINE_ANY, line) || (!priceKeyExempt && MONEY_USD.some(r => r.test(line)) && PRICE_USD_KEY.test(line)))) hit('money', 'spend cap, paid call or price key: ' + p);
       if (pathOnly) continue;
-      if (!why.has('money') && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(tokens(line), MONEY_LINE_TOKENS) || (!prose && pairs(tokens(line), SPEND_PAIRS)))))) hit('money', 'money line: ' + p);
-      if (!why.has('security') && SECURITY_LINE.some(r => r.test(line))) hit('security', 'security line: ' + p);
-      if (!why.has('data') && DATA_LINE.some(r => r.test(line))) hit('data', 'data line: ' + p);
-      if (swift && !why.has('security') && SWIFT_SECURITY_LINE.some(r => r.test(line))) hit('security', 'Swift permission request: ' + p);
-      if (swift && !why.has('data') && SWIFT_DATA_LINE.some(r => r.test(line))) hit('data', 'Swift user-data line: ' + p);
+      if (!why.has('money')) {
+        if (testAny(PAID_MONEY_LINE_ANY, line) || (money && usdMoney(line))) {
+          hit('money', 'money line: ' + p);
+        } else if (money && MONEY_LINE_TRIGGER.test(line)) {
+          const lt = tokens(line);
+          if (namesMoney(lt, MONEY_LINE_TOKENS) || (!prose && pairs(lt, SPEND_PAIRS))) hit('money', 'money line: ' + p);
+        }
+      }
+      if (!why.has('security') && testAny(SECURITY_LINE_ANY, line)) hit('security', 'security line: ' + p);
+      if (!why.has('data') && testAny(DATA_LINE_ANY, line)) hit('data', 'data line: ' + p);
+      if (swift && !why.has('security') && testAny(SWIFT_SECURITY_LINE_ANY, line)) hit('security', 'Swift permission request: ' + p);
+      if (swift && !why.has('data') && testAny(SWIFT_DATA_LINE_ANY, line)) hit('data', 'Swift user-data line: ' + p);
     }
     if (manifest) continue;
     if (!why.has('security') && [i.added?.[p], i.removed?.[p]].some(l => l && SECURITY_JOINED.some(r => r.test(l.join('\n'))))) hit('security', 'security lines: ' + p);
-    if (swift && !why.has('security') && [i.added?.[p], i.removed?.[p]].some(l => l && SWIFT_SECURITY_LINE.some(r => r.test(l.join('\n'))))) hit('security', 'Swift permission request lines: ' + p);
-    if (swift && !why.has('data') && [i.added?.[p], i.removed?.[p]].some(l => l && SWIFT_DATA_LINE.some(r => r.test(l.join('\n'))))) hit('data', 'Swift user-data lines: ' + p);
+    if (swift && !why.has('security') && [i.added?.[p], i.removed?.[p]].some(l => l && testAny(SWIFT_SECURITY_LINE_ANY, l.join('\n')))) hit('security', 'Swift permission request lines: ' + p);
+    if (swift && !why.has('data') && [i.added?.[p], i.removed?.[p]].some(l => l && testAny(SWIFT_DATA_LINE_ANY, l.join('\n')))) hit('data', 'Swift user-data lines: ' + p);
   }
   return new Map(RISK_CLASSES.filter(c => why.has(c)).map(c => [c, why.get(c)!]));
 }

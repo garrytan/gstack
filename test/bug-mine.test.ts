@@ -977,24 +977,40 @@ describe('gstack-bug-mine verify', () => {
     commitFiles(repo, { 'src/x.ts': 'export const x = 1;\n' }, 'feat: x');
     const fixSha = commitFiles(repo, { 'src/x.ts': 'export const x = 2;\n' }, 'fix: x=2');
 
-    // Command spawns a detached-stdio background sleep, writes its PID, and exits 0 immediately.
+    // Command spawns a detached-stdio background sleep, records its PID, and exits 0 immediately.
     const res = await verifyBugTest({
       repo,
       commit: fixSha,
-      testArgv: ['sh', '-c', `(sleep 30 >/dev/null 2>&1 & echo $! > "${pidFile}"); exit 0`],
+      testArgv: ['sh', '-c', `(sleep 30 >/dev/null 2>&1 & echo $! >> "${pidFile}"); exit 0`],
       timeoutSeconds: 2,
     });
     expect(res.verdict).toBe('WEAK_TEST');
     expect(res.headRun?.timedOut).toBe(false);
-    const bgPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
-    expect(Number.isInteger(bgPid) && bgPid > 0).toBe(true);
-    let alive = true;
-    try {
-      process.kill(bgPid, 0);
-    } catch {
-      alive = false;
+    const bgPids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
+    expect(bgPids.length).toBeGreaterThanOrEqual(2);
+    for (const bgPid of bgPids) {
+      expect(Number.isInteger(bgPid) && bgPid > 0).toBe(true);
     }
-    expect(alive).toBe(false);
+    const deadline = Date.now() + 2_000;
+    try {
+      for (const bgPid of bgPids) {
+        let alive = true;
+        while (Date.now() < deadline) {
+          try {
+            process.kill(bgPid, 0);
+          } catch {
+            alive = false;
+            break;
+          }
+          await Bun.sleep(25);
+        }
+        expect(alive).toBe(false);
+      }
+    } finally {
+      for (const bgPid of bgPids) {
+        try { process.kill(bgPid, 'SIGKILL'); } catch {}
+      }
+    }
   }, 15_000);
 
   test('covers early-exit verdicts (NO_PARENT_COMMIT, MERGE_COMMIT, NO_PROD_CHANGES, RUNNER_ERROR) and large JSON stdout drain', async () => {
