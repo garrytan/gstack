@@ -12,7 +12,6 @@
 # and intentionally so: /guard runs both, and a boundary that fails open is
 # not a boundary.
 set -euo pipefail
-GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 
 # Deny-tier backstop: any unexpected non-zero death (a failing pipeline under
 # set -e, a deleted cwd, EACCES) would otherwise exit with no decision JSON,
@@ -138,9 +137,10 @@ esac
 # (Claude Code Agent SDK reference, NotebookEditInput), so a notebook edit
 # used to parse as "no path" and pass every boundary.
 #
-# A boundary is set, so this is the slow path: one bun helper
-# (hosts/claude/hooks/freeze-precheck.ts) reads the payload in place of
-# python3 and says whether the path is plainly inside the boundary. It prints
+# A boundary is set, so this is the slow path: one bun helper (the
+# hosts/claude/hooks/freeze-precheck shim, which is not a hook, and the
+# TypeScript file beside it) reads the payload in place of python3 and says
+# whether the path is plainly inside the boundary. It prints
 # no decision. Its fields are used only when they arrive complete, and its
 # "inside" only for a path this script also reads as inside; a missing bun, a
 # failed run or any other output leaves the python3 reader and the path walk
@@ -148,9 +148,9 @@ esac
 _FREEZE_PRE=""
 _FREEZE_FRAME=""
 _FREEZE_PRE_NL=$'\n'
-_FREEZE_PRE_TS="$_HOOK_DIR/../../hosts/claude/hooks/freeze-precheck.ts"
-if [ "$GSTACK_HOOK_IS_WINDOWS" != 1 ] && [ -f "$_FREEZE_PRE_TS" ] && command -v bun >/dev/null 2>&1; then
-  if _FREEZE_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_FREEZE_PRE_TS" "$FREEZE_DIR" <<< "$INPUT" 2>/dev/null); then
+_FREEZE_PRE_BIN="$_HOOK_DIR/../../hosts/claude/hooks/freeze-precheck"
+if [ "$GSTACK_HOOK_IS_WINDOWS" != 1 ] && [ -x "$_FREEZE_PRE_BIN" ] && command -v bun >/dev/null 2>&1; then
+  if _FREEZE_OUT=$("$_FREEZE_PRE_BIN" "$FREEZE_DIR" <<< "$INPUT" 2>/dev/null); then
     case "$_FREEZE_OUT" in
       "gstack-freeze-pre-v1 inside$_FREEZE_PRE_NL"*) _FREEZE_PRE=inside; _FREEZE_FRAME="${_FREEZE_OUT#*"$_FREEZE_PRE_NL"}" ;;
       "gstack-freeze-pre-v1 unknown$_FREEZE_PRE_NL"*) _FREEZE_FRAME="${_FREEZE_OUT#*"$_FREEZE_PRE_NL"}" ;;

@@ -6,7 +6,7 @@
  *     commands are replayed through both, and every rule is shown to be needed by removing it);
  *   - lib/hook-payload.ts hands the shell checks the same fields their python3 reader extracts;
  *   - hook-extract.sh's quote-only JSON encoder prints what python3 prints;
- *   - check-freeze.sh gives the same output with hosts/claude/hooks/freeze-precheck.ts as without it.
+ *   - check-freeze.sh gives the same output with its helper (hosts/claude/hooks/freeze-precheck) as without it.
  *
  * GSTACK_HOOK_FUZZ_N raises the number of generated cases; GSTACK_HOOK_FUZZ_ORACLE names another checkout whose
  * shell checks are the reference (for comparing a branch against main).
@@ -337,6 +337,18 @@ describe.skipIf(!POSIX)('freeze helper', () => {
     expect(seen.allow).toBeGreaterThan(10);
     expect(shortcuts).toBeGreaterThan(3);
   }, 300_000);
+
+  test.skipIf(process.platform === 'win32')('with a boundary set the helper is what reads the payload: python3 never starts, for an allow or a block', () => {
+    const { frozen } = layout;
+    const dir = fs.mkdtempSync(path.join(base, 'counted-python-'));
+    const started = path.join(dir, 'started');
+    fs.writeFileSync(path.join(dir, 'python3'), `#!/bin/sh\necho x >> '${started}'\nexit 1\n`, { mode: 0o755 });
+    const env = { PATH: `${dir}:${process.env.PATH ?? ''}`, HOME: layout.base, GSTACK_STATE_ROOT: stateWith(`${frozen}\n`) };
+    expect(runSync(['bash', FREEZE], edit(`${frozen}/a.txt`), frozen, env).out.trim()).toBe('{}');
+    expect(verdict(runSync(['bash', FREEZE], edit('/etc/hosts'), frozen, env).out)).toBe('deny');
+    expect(fs.existsSync(started)).toBe(false);
+    expect(fs.readFileSync(FREEZE, 'utf8').split('\n').filter(line => !/^\s*#/.test(line)).join('\n')).not.toMatch(/\.ts\b/);
+  });
 
   test('a helper that lies cannot open the boundary, and a broken one leaves the shell walk in charge', () => {
     const { frozen } = layout;
