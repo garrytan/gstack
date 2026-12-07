@@ -12,6 +12,16 @@ actually uses it. The step-by-step setup is in
 [crew/docs/recommended-harness.md](../crew/docs/recommended-harness.md); the controller's
 reference is [crew/docs/captain.md](../crew/docs/captain.md).
 
+## Day 0 quickstart (one command)
+
+In a brand-new Capy thread (with no pre-existing gstack Drive skill or `AGENTS.md`), run:
+
+```bash
+git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh
+```
+
+`capy/bootstrap.sh` auto-detects your user Drive (`~/.capy/drive/user-*/`; pass `--scope org` for an org Drive or `--drive <path>` explicitly), installs `capy/skill/gstack/` into `<drive>/skills/gstack/` without clobbering an existing `preferences.yaml`, idempotently updates `<drive>/AGENTS.md` with a safe ask-before-merge loader (pass `--merge-on-green` only if you explicitly want autonomous merge-on-green), and runs `install.sh` until the machine prints `gstack: ok`. Re-running it refreshes the skill and marked `AGENTS.md` block while preserving your own `AGENTS.md` text and `preferences.yaml`.
+
 ## The numbers
 
 The 14 days from the 2026-10-15 fix waves (the Captain took over
@@ -212,6 +222,7 @@ did it go on by default.
 
 ## Where to go next
 
+- [capy/bootstrap.sh](bootstrap.sh): one-shot Capy Drive installer and `AGENTS.md` bootstrapper.
 - [crew/docs/recommended-harness.md](../crew/docs/recommended-harness.md): set it up, day 0 to the first merged train.
 - [crew/docs/captain.md](../crew/docs/captain.md): the controller's reference (READY contract, trains, approvals, digest, flaky pass).
 - [capy/skill/gstack/](skill/gstack/): the Capy skill every thread loads, its [factory.md](skill/gstack/factory.md) one-page summary of how crews work, and its [captain.md](skill/gstack/captain.md) for lanes.

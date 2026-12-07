@@ -715,7 +715,9 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     // its weekly share finishes open PRs and starts no new threads, and Captains audit top spenders and stalls daily).
     // 6,450 for point 20's deterministic auto-escalation guidance (gstack-models classify
     // with provider-aware fallback, $25-$100/leg cap, max 2 hops, eval-subject immunity, default off / auto_escalate on opt-in).
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(6450);
+    // 7,200 for the zero-LLM baseline clause (point 1), cross-family review default (point 13),
+    // bounded new-app vertical slice (point 18), and plain notes/ + 10-line Owner Card starter (point 21).
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(7200);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
   });
@@ -729,7 +731,8 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
 
   test('it ships to every Capy user: no crew codes or owner names, a model preference instead of a model rule', () => {
     const text = fs.readFileSync(FACTORY, 'utf8');
-    expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GST)-\d+/);
+    expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GEVA|GST)-\d+/);
+    expect(text).not.toMatch(/\bR\d{1,3}\b/);
     expect(text).not.toMatch(/\bGarry\b/);
     expect(text).toContain('gstack-models resolve --role agent');
     expect(text).not.toMatch(/no sonnet/i);

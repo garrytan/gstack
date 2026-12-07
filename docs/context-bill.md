@@ -18,7 +18,7 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 54 opt-in skills omitted), cutting passive session-start frontmatter by ~6,624 tok (74%) vs all 65 shipped top-level skills (pack membership alone: 10 core vs 65 total is ~6,695 tok, 75%).
 
-Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 14.2 KB (~3,457 tok) body (tracked separately from the 65 top-level skills).
+Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 14.6 KB (~3,562 tok) body (tracked separately from the 65 top-level skills).
 
 ## Top 10 heaviest invoked bodies
 

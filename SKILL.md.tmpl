@@ -23,6 +23,8 @@ triggers:
 
 This is the gstack router. Its one job is to send the request to the right skill.
 
+**Fresh Capy machine (`load gstack` / first-time Capy Drive setup):** if `~/.capy/drive/*/skills/gstack/SKILL.md` is not installed yet, run `bash capy/bootstrap.sh` from this checkout (or `git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh`) to install the Capy skill into Drive, write a safe starter `AGENTS.md` loader, and verify `gstack: ok`.
+
 1. If the request is to test behavior, find bugs, QA or dogfood software → invoke `/qa`,
    or `/qa-only` when the user wants reporting without fixes. These skills select browser,
    API, CLI, job, worker or webhook surfaces before loading their testing instructions.
