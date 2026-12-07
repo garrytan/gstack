@@ -12,6 +12,8 @@
 set -euo pipefail
 
 _rm_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _rm_self="${_rm_self//\\//}" ;; esac
+case "$_rm_self" in [A-Za-z]:\\*) _rm_self="${_rm_self//\\//}" ;; esac
 case "$_rm_self" in
   */*) _RM_BIN_REL="${_rm_self%/*}"; [ -n "$_RM_BIN_REL" ] || _RM_BIN_REL="/" ;;
   *)   _RM_BIN_REL="." ;;

@@ -48,6 +48,8 @@
 # plus git, ps, find, stat, date, head, mkdir, mv, readlink.
 set -u
 _ls_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _ls_self="${_ls_self//\\//}" ;; esac
+case "$_ls_self" in [A-Za-z]:\\*) _ls_self="${_ls_self//\\//}" ;; esac
 case "$_ls_self" in
   */*) _LS_BIN_REL="${_ls_self%/*}"; [ -n "$_LS_BIN_REL" ] || _LS_BIN_REL="/" ;;
   *)   _LS_BIN_REL="." ;;

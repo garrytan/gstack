@@ -12,6 +12,8 @@
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 _tl_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _tl_self="${_tl_self//\\//}" ;; esac
+case "$_tl_self" in [A-Za-z]:\\*) _tl_self="${_tl_self//\\//}" ;; esac
 case "$_tl_self" in
   */*) _TL_BIN_REL="${_tl_self%/*}"; [ -n "$_TL_BIN_REL" ] || _TL_BIN_REL="/" ;;
   *)   _TL_BIN_REL="." ;;
@@ -20,7 +22,7 @@ SCRIPT_DIR="$(cd "$_TL_BIN_REL" && pwd)"
 # Windows git-bash (#1950): Bun cannot import a POSIX /c/... path; cygpath -m
 # gives C:/... for the redact-engine import below.
 case "${OSTYPE:-}" in
-  msys*|cygwin*|win32*) command -v cygpath >/dev/null 2>&1 && SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")" ;;
+  msys*|cygwin*|win32*) if command -v cygpath >/dev/null 2>&1; then SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")"; fi ;;
 esac
 SLUG=""
 if [ -n "${GSTACK_TIMELINE_SLUG:-}" ] && [[ "$GSTACK_TIMELINE_SLUG" =~ ^[a-zA-Z0-9._-]+$ ]] && [ "$GSTACK_TIMELINE_SLUG" != "." ] && [ "$GSTACK_TIMELINE_SLUG" != ".." ]; then

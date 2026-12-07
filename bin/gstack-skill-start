@@ -29,8 +29,11 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$SKILL_NAME" ] || SKILL_NAME="unknown"
 
-case "$0" in
-  */*) _BIN_REL="${0%/*}"; [ -n "$_BIN_REL" ] || _BIN_REL="/" ;;
+_ss_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _ss_self="${_ss_self//\\//}" ;; esac
+case "$_ss_self" in [A-Za-z]:\\*) _ss_self="${_ss_self//\\//}" ;; esac
+case "$_ss_self" in
+  */*) _BIN_REL="${_ss_self%/*}"; [ -n "$_BIN_REL" ] || _BIN_REL="/" ;;
   *)   _BIN_REL="." ;;
 esac
 _FAST_LIB=0

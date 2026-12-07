@@ -22,6 +22,8 @@
 
 exec 2>/dev/null
 _SELF="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _SELF="${_SELF//\\//}" ;; esac
+case "$_SELF" in [A-Za-z]:\\*) _SELF="${_SELF//\\//}" ;; esac
 case "$_SELF" in
   */*) _BIN_REL="${_SELF%/*}"; [ -n "$_BIN_REL" ] || _BIN_REL="/" ;;
   *)   _BIN_REL="." ;;

@@ -46,6 +46,8 @@ set -E
 trap 'rc=$?; echo "CHECK_FAILED gstack-update-check crashed (line $LINENO, rc=$rc) — update status UNKNOWN, not up-to-date"; exit 0' ERR
 
 _uc_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _uc_self="${_uc_self//\\//}" ;; esac
+case "$_uc_self" in [A-Za-z]:\\*) _uc_self="${_uc_self//\\//}" ;; esac
 case "$_uc_self" in
   */*) _UC_BIN_REL="${_uc_self%/*}"; [ -n "$_UC_BIN_REL" ] || _UC_BIN_REL="/" ;;
   *)   _UC_BIN_REL="." ;;
@@ -374,7 +376,7 @@ if [ -f "$CACHE_FILE" ]; then
     _cm=$(stat -c %Y "$CACHE_FILE" 2>/dev/null || stat -f %m "$CACHE_FILE" 2>/dev/null || echo 0)
     case "$_cm" in ''|*[!0-9]*) _cm=0 ;; esac
     _cnow="${EPOCHSECONDS:-$(date +%s)}"
-    [ $((_cnow - _cm)) -gt $((CACHE_TTL * 60)) ] && STALE=1
+    if [ $((_cnow - _cm)) -gt $((CACHE_TTL * 60)) ]; then STALE=1; fi
   fi
   if [ -z "$STALE" ] && [ "$CACHE_TTL" -gt 0 ]; then
     case "$CACHED" in

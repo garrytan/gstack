@@ -51,6 +51,8 @@ esac
 [ "${GSTACK_SESSION_KIND:-}" = "unattended" ] && exit 0
 
 _be_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _be_self="${_be_self//\\//}" ;; esac
+case "$_be_self" in [A-Za-z]:\\*) _be_self="${_be_self//\\//}" ;; esac
 case "$_be_self" in
   */*) _BE_BIN_REL="${_be_self%/*}"; [ -n "$_BE_BIN_REL" ] || _BE_BIN_REL="/" ;;
   *)   _BE_BIN_REL="." ;;

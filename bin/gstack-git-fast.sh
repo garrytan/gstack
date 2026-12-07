@@ -4,13 +4,16 @@
 
 gstack_fast_dirname() {
   local p="$1"
+  case "${OSTYPE:-}" in msys*|cygwin*) p="${p//\\//}" ;; esac
+  case "$p" in [A-Za-z]:\\*) p="${p//\\//}" ;; esac
   while [[ "$p" == */ && "$p" != "/" && "$p" != "//" && ! "$p" =~ ^[A-Za-z]:/$ ]]; do p="${p%/}"; done
   case "$p" in
     /|//|[A-Za-z]:/) _gfd_out="$p" ;;
-    [A-Za-z]:/*) _gfd_out="${p%/*}"; [[ "$_gfd_out" =~ ^[A-Za-z]:$ ]] && _gfd_out="${_gfd_out}/" ;;
-    */*) _gfd_out="${p%/*}"; [ -n "$_gfd_out" ] || _gfd_out="/" ;;
+    [A-Za-z]:/*) _gfd_out="${p%/*}"; if [[ "$_gfd_out" =~ ^[A-Za-z]:$ ]]; then _gfd_out="${_gfd_out}/"; fi ;;
+    */*) _gfd_out="${p%/*}"; if [ -z "$_gfd_out" ]; then _gfd_out="/"; fi ;;
     *) _gfd_out="." ;;
   esac
+  return 0
 }
 
 gstack_fast_clean_id() { local LC_ALL=C; _gf_id="${1//[^a-zA-Z0-9._-]/}"; }

@@ -99,26 +99,31 @@ set -euo pipefail
 
 _slug_dirname() {
   local p="$1"
+  case "${OSTYPE:-}" in msys*|cygwin*) p="${p//\\//}" ;; esac
+  case "$p" in [A-Za-z]:\\*) p="${p//\\//}" ;; esac
   while [[ "$p" == */ && "$p" != "/" && "$p" != "//" && ! "$p" =~ ^[A-Za-z]:/$ ]]; do p="${p%/}"; done
   case "$p" in
-    /|//) _sd_out="$p" ;;
-    [A-Za-z]:/) _sd_out="$p" ;;
+    /|//|[A-Za-z]:/) _sd_out="$p" ;;
     [A-Za-z]:/*)
       _sd_out="${p%/*}"
-      [[ "$_sd_out" =~ ^[A-Za-z]:$ ]] && _sd_out="${_sd_out}/"
+      if [[ "$_sd_out" =~ ^[A-Za-z]:$ ]]; then _sd_out="${_sd_out}/"; fi
       ;;
     */*)
       _sd_out="${p%/*}"
-      [[ -n "$_sd_out" ]] || _sd_out="/"
+      if [[ -z "$_sd_out" ]]; then _sd_out="/"; fi
       ;;
     *) _sd_out="." ;;
   esac
+  return 0
 }
 _slug_basename() {
   local p="$1"
+  case "${OSTYPE:-}" in msys*|cygwin*) p="${p//\\//}" ;; esac
+  case "$p" in [A-Za-z]:\\*) p="${p//\\//}" ;; esac
   while [[ "$p" == */ && "$p" != "/" ]]; do p="${p%/}"; done
   _sb_out="${p##*/}"
-  [[ -n "$_sb_out" ]] || _sb_out="/"
+  if [[ -z "$_sb_out" ]]; then _sb_out="/"; fi
+  return 0
 }
 _slug_clean() {
   local LC_ALL=C
