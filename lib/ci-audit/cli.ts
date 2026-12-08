@@ -391,9 +391,14 @@ function emitDiagnosticStderr(p: {
   configSource?: string;
   recovery?: CiAuditRecoveryMeta;
 }): void {
-  const safeMsg = redactStderrText(p.message, { publicSafe: p.publicSafe, repoRoot: p.rootDir });
+  const redactOpts = { publicSafe: p.publicSafe, repoRoot: p.rootDir };
+  const safeMsg = redactStderrText(p.message, redactOpts);
   const docsUrl = resultCodeUrl(p.code);
   if (p.jsonMode) {
+    const safeMode = p.command in ALLOWED_FLAGS_BY_COMMAND ? p.command : 'unknown';
+    const safeRepo = p.repo && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/.test(p.repo)
+      ? p.repo
+      : null;
     const payload = {
       code: p.code,
       exit_code: p.exitCode,
@@ -402,16 +407,16 @@ function emitDiagnosticStderr(p: {
       recovery: {
         side_effect: p.recovery?.side_effect ?? 'none',
         cache_reuse: p.recovery?.cache_reuse ?? false,
-        ...(p.recovery?.committed_files ? { committed_files: p.recovery.committed_files.map((f) => redactStderrText(f, { publicSafe: p.publicSafe, repoRoot: p.rootDir })) } : {}),
-        ...(p.recovery?.retry_advice ? { retry_advice: p.recovery.retry_advice } : {}),
+        ...(p.recovery?.committed_files ? { committed_files: p.recovery.committed_files.map((f) => redactStderrText(f, redactOpts)) } : {}),
+        ...(p.recovery?.retry_advice ? { retry_advice: redactStderrText(p.recovery.retry_advice, redactOpts) } : {}),
         ...(p.recovery?.budget_remaining !== undefined ? { budget_remaining: p.recovery.budget_remaining } : {}),
         ...(p.recovery?.budget_planned !== undefined ? { budget_planned: p.recovery.budget_planned } : {}),
         ...(p.recovery?.reset_at ? { reset_at: p.recovery.reset_at } : {}),
       },
       context: {
-        mode: p.command,
-        repo: p.repo ?? null,
-        config_source: p.configSource ?? null,
+        mode: safeMode,
+        repo: safeRepo,
+        config_source: p.configSource ? redactStderrText(p.configSource, redactOpts) : null,
         bun_version: typeof Bun !== 'undefined' ? Bun.version : null,
         env_vars_checked: ['GH_TOKEN', 'GITHUB_TOKEN', 'GSTACK_STATE_ROOT'],
       },
@@ -519,7 +524,7 @@ async function executeSubcommand(args: ParsedArgs, io: CliIo): Promise<number> {
   }
 
   const finalReport = args.publicSafe ? sanitizeReportForPublic(runRes.report) : runRes.report;
-  const mdOutput = renderTextReport(finalReport, false);
+  const mdOutput = renderTextReport(finalReport, args.publicSafe);
   const output = args.json ? JSON.stringify(finalReport, null, 2) + '\n' : mdOutput;
 
   writeReportFiles(args, output, mdOutput);

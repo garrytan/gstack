@@ -62,7 +62,7 @@ DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome
 
 # /ci-audit — CI Speed, Critical Path, and Cost Audit
 
-Audit GitHub Actions workflows, PR wall-clock critical paths, runner-minute trends, billing CSVs, CI scripts, and ephemeral VM defaults deterministically using `bin/gstack-ci-audit` ($0 LLM runtime).
+Audit GitHub Actions workflows, PR wall-clock critical paths, runner-minute trends, billing CSVs, CI scripts, and ephemeral VM defaults deterministically using `bin/gstack-ci-audit` (zero LLM cost).
 
 **HARD GATE:** Report-only by default. Do NOT edit workflows, scripts, or provider configs unless the user explicitly asks you to apply fixes.
 

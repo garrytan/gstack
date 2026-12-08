@@ -262,7 +262,7 @@ In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a base
 | Exit code | Meaning |
 |---|---|
 | `0` | Pass (complete run with zero findings `>= --fail-on`; `--allow-partial` converts exit `4` into the normal `0`/`1` verdict) |
-| `1` | Findings meeting or exceeding `--fail-on` (advisory `candidate` and `unverified_dynamic` findings never trigger `--fail-on`) |
+| `1` | Findings meeting or exceeding `--fail-on` (advisory `CI-14` `candidate` leads and `unverified_dynamic` findings never trigger `--fail-on`) |
 | `2` | Input error (bad arguments, disallowed flag for subcommand, unknown/ambiguous `--workflow`, invalid `--repo`, coincident `--out`/`--markdown-out`, invalid config/CSV, missing base ref, unsafe path) |
 | `3` | Dependency or GitHub API error (missing `gh`/`GH_TOKEN`/`GITHUB_TOKEN`, 401 auth, 404 repo access, low rate limit, non-retryable or malformed 2xx API error) |
 | `4` | Incomplete or truncated coverage (`CI_AUDIT_TRUNCATED` or `CI_AUDIT_INCOMPLETE`) |

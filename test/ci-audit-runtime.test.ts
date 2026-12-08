@@ -2398,9 +2398,21 @@ describe('ci-audit sampling, keep-file normalization, billing CSV join, and CI-0
     expect(new Set(ci13.map((f) => f.fingerprint)).size).toBe(2);
     // CI-13 is never passed into cost SavingsAttributor (no savings_usd on CI-13)
     expect(ci13.every((f) => f.savings_usd === undefined)).toBe(true);
-    // Weekly snapshot includes optional PR latency fields
-    expect(rep.runtime?.snapshot?.pr_wall_p50_s).toBeGreaterThan(0);
-    expect(rep.runtime?.snapshot?.pr_long_pole_job).toBe('unit');
+    // Multi-repo fleet keeps top-level percentiles null (never copies repo 1 as fleet-wide); per_repo holds exact repo numbers
+    expect(rep.speed?.wall_p50_s).toBeNull();
+    expect(rep.speed?.per_repo?.[0]?.wall_p50_s).toBe(130);
+    expect(rep.speed?.per_repo?.[1]?.wall_p50_s).toBe(140);
+    expect(rep.runtime?.snapshot?.pr_wall_p50_s).toBeUndefined();
+
+    // Single-repo audit populates weekly snapshot PR latency fields
+    let outSingle = '';
+    expect(await ciAuditMain(
+      ['run', '--root', dir, '--repo', 'acme/alpha', '--today', '2026-11-09', '--no-cache', '--json'],
+      { stdout: (s) => { outSingle += s; }, stderr: () => {}, cwd: () => dir, transport },
+    )).toBe(0);
+    const repSingle = JSON.parse(outSingle) as AuditReport;
+    expect(repSingle.runtime?.snapshot?.pr_wall_p50_s).toBe(130);
+    expect(repSingle.runtime?.snapshot?.pr_long_pole_job).toBe('unit');
 
     // --no-speed escape hatch omits speed section cleanly
     let outNoSpeed = '';

@@ -98,6 +98,7 @@ export function buildDagPredecessors(nodes: DagJobNode[]): Map<string, string[]>
 export interface DagSolveResult {
   spanS: number;
   criticalNodeIds: Set<string>;
+  singleCriticalPathNodeIds: Set<string>;
   finishTimes: Map<string, number>;
   hasCycle: boolean;
 }
@@ -165,9 +166,11 @@ export function solveDagCriticalPath(
 
   // Backtrack from every terminal node achieving spanS to mark all critical-path nodes.
   const criticalNodeIds = new Set<string>();
+  const terminalCritIds: string[] = [];
   const stack: string[] = [];
   for (const n of gatingNodes) {
     if (spanS > 0 && Math.abs((finishTimes.get(n.id) ?? 0) - spanS) <= 0.01) {
+      terminalCritIds.push(n.id);
       stack.push(n.id);
     }
   }
@@ -180,19 +183,32 @@ export function solveDagCriticalPath(
     }
   }
 
-  return { spanS, criticalNodeIds, finishTimes, hasCycle };
+  // Trace one deterministic realizable critical path so phase sums never double-count parallel ties.
+  const singleCriticalPathNodeIds = new Set<string>();
+  if (terminalCritIds.length > 0) {
+    terminalCritIds.sort();
+    let cur: string | undefined = terminalCritIds[0];
+    while (cur && !singleCriticalPathNodeIds.has(cur)) {
+      singleCriticalPathNodeIds.add(cur);
+      const nextPreds = [...(criticalPred.get(cur) ?? [])].sort();
+      cur = nextPreds[0];
+    }
+  }
+
+  return { spanS, criticalNodeIds, singleCriticalPathNodeIds, finishTimes, hasCycle };
 }
 
 /**
- * Evaluate exact per-run counterfactual critical-path savings when nodes matching
- * targetLogicalKey have their active duration reduced by localReductionFn(node).
- * Respects parallel branch ties (120s vs 119s -> 1s saved) and shared serial predecessors.
+ * Evaluate exact per-run counterfactual critical-path savings for targetLogicalKey.
+ * Supports either per-node local reductions or work-conserving shard rebalancing (averaging
+ * total work across shards in the run so savings never exceed max_shard - mean_shard).
  */
 export function evaluateRunCounterfactual(
   gatingNodes: DagJobNode[],
   preds: Map<string, string[]>,
   targetLogicalKey: string,
   localReductionFn: (node: DagJobNode) => number,
+  opts?: { rebalanceShards?: boolean },
 ): { criticalPathSavedS: number; jobLocalSavedS: number; onCriticalPath: boolean } {
   if (gatingNodes.length === 0) {
     return { criticalPathSavedS: 0, jobLocalSavedS: 0, onCriticalPath: false };
@@ -206,11 +222,21 @@ export function evaluateRunCounterfactual(
   const onCriticalPath = matching.some((n) => base.criticalNodeIds.has(n.id));
   const overrides = new Map<string, number>();
   let maxLocalSaved = 0;
-  for (const n of matching) {
-    const red = Math.max(0, Math.min(n.activeS, localReductionFn(n)));
-    if (red > maxLocalSaved) maxLocalSaved = red;
-    overrides.set(n.id, Math.max(0, n.activeS - red));
+
+  if (opts?.rebalanceShards && matching.length >= 2) {
+    const totalWork = matching.reduce((s, n) => s + Math.max(0, n.activeS), 0);
+    const balancedS = totalWork / matching.length;
+    const maxShardS = Math.max(...matching.map((n) => Math.max(0, n.activeS)));
+    maxLocalSaved = Math.max(0, maxShardS - balancedS);
+    for (const n of matching) overrides.set(n.id, balancedS);
+  } else {
+    for (const n of matching) {
+      const red = Math.max(0, Math.min(n.activeS, localReductionFn(n)));
+      if (red > maxLocalSaved) maxLocalSaved = red;
+      overrides.set(n.id, Math.max(0, n.activeS - red));
+    }
   }
+
   const after = solveDagCriticalPath(gatingNodes, preds, overrides);
   const criticalPathSavedS = Math.max(0, base.spanS - after.spanS);
   return {

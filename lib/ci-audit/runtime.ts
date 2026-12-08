@@ -38,7 +38,7 @@ import { runCi03aReuseHitRate, runCi03bCacheChurn } from './checks/ci03-runtime-
 import { runCi04Runtime, runCi05Runtime, runCi06Runtime, runCi07FailedWaste, type OwnerConcurrencyHeadroom } from './checks/ci04-07-runtime-jobs';
 import { runCi09bLiveVms, type LiveVmRecord } from './checks/ci09b-live-vms';
 import { ci14StaticJobKey, extractCi14StaticJobRef } from './checks/ci14-cache-static';
-import { computeCounts, findingsTriggerFailOn } from './checks/registry';
+import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding } from './checks/registry';
 import { runStaticCheckSuite } from './checks/static-suite';
 import { analyzeRepoSpeed } from './speed';
 
@@ -541,7 +541,56 @@ function evaluateFleetCollectedRepos(
   const combinedSpeed: SpeedSection | undefined = repoSpeeds.length === 1
     ? repoSpeeds[0]
     : repoSpeeds.length > 1
-      ? { ...repoSpeeds[0]!, per_repo: repoSpeeds }
+      ? {
+          status: repoSpeeds.some((s) => s.status === 'ok') ? 'ok' : 'insufficient_samples',
+          repo: '<fleet>',
+          window_start: startIso,
+          window_end: endIso,
+          sampling_basis: 'opportunistic_run_sample',
+          gate_basis: 'observed_workflow_elapsed',
+          step_breakdown: repoSpeeds.every((s) => s.step_breakdown === 'available')
+            ? 'available'
+            : repoSpeeds.some((s) => s.step_breakdown !== 'unavailable')
+              ? 'partial'
+              : 'unavailable',
+          workflows_profiled: [...new Set(repoSpeeds.flatMap((s) => s.workflows_profiled))].sort(),
+          distinct_heads: repoSpeeds.reduce((a, s) => a + s.distinct_heads, 0),
+          runs_analyzed: repoSpeeds.reduce((a, s) => a + s.runs_analyzed, 0),
+          runs_excluded_cancelled: repoSpeeds.reduce((a, s) => a + s.runs_excluded_cancelled, 0),
+          runs_excluded_failed: repoSpeeds.reduce((a, s) => a + s.runs_excluded_failed, 0),
+          jobs_skipped: repoSpeeds.reduce((a, s) => a + s.jobs_skipped, 0),
+          clock_skew_clamped: repoSpeeds.reduce((a, s) => a + s.clock_skew_clamped, 0),
+          wall_p50_s: null,
+          wall_p95_s: null,
+          waiting_p50_s: null,
+          waiting_p95_s: null,
+          setup_p50_s: null,
+          setup_p95_s: null,
+          running_p50_s: null,
+          running_p95_s: null,
+          unclassified_active_p50_s: null,
+          unattributed_boot_p50_s: null,
+          rerun_rate_pct: null,
+          effective_commit_to_green_p95_s: null,
+          long_pole_job: null,
+          long_pole_p50_s: null,
+          cohorts: [],
+          bottlenecks: [],
+          top_steps: [],
+          shard_groups: [],
+          queue_wait: {
+            waiting_p50_s: null,
+            waiting_p95_s: null,
+            distinct_heads_affected: repoSpeeds.reduce((a, s) => a + s.queue_wait.distinct_heads_affected, 0),
+            gating_jobs_sampled: repoSpeeds.reduce((a, s) => a + s.queue_wait.gating_jobs_sampled, 0),
+            elevated: repoSpeeds.some((s) => s.queue_wait.elevated),
+            policy_wait_detected: repoSpeeds.some((s) => s.queue_wait.policy_wait_detected),
+            note: 'Multi-repo fleet: inspect per_repo[] for repository-level queue wait and PR latency percentiles.',
+          },
+          cache_leads: [],
+          per_repo: repoSpeeds,
+          note: 'Multi-repo fleet: per-repository PR latency percentiles live in per_repo[]; top-level percentiles stay null to avoid blending distinct repositories.',
+        }
       : undefined;
   return { checks, findings, combinedSpeed };
 }
@@ -603,7 +652,7 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     targetRepos,
   });
   const { totalRuns, totalMinutes, estimatedUsd, ci95HalfWidth, observedFailedMinutes, avoidableWasteMinutes, isTruncated, coverage, costBasis, snapshot } = agg;
-  if (combinedSpeed) {
+  if (combinedSpeed && !combinedSpeed.per_repo) {
     if (combinedSpeed.wall_p50_s !== null) snapshot.pr_wall_p50_s = combinedSpeed.wall_p50_s;
     if (combinedSpeed.wall_p95_s !== null) snapshot.pr_wall_p95_s = combinedSpeed.wall_p95_s;
     if (combinedSpeed.long_pole_job !== null) snapshot.pr_long_pole_job = combinedSpeed.long_pole_job;
@@ -656,7 +705,7 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
   const hasBlocking = findingsTriggerFailOn(active, failOn);
   const status: AuditReport['status'] = incomplete
     ? 'incomplete'
-    : active.some((f) => f.status !== 'unverified_dynamic')
+    : active.some((f) => !isNonBlockingAdvisoryFinding(f))
       ? 'findings'
       : 'pass';
 

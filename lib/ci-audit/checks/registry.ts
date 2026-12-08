@@ -73,11 +73,15 @@ export function computeCounts(active: Finding[], waived: Finding[], expiredCount
   return counts;
 }
 
+export function isNonBlockingAdvisoryFinding(f: Finding): boolean {
+  return f.status === 'unverified_dynamic' || (f.status === 'candidate' && f.id === 'CI-14');
+}
+
 export function findingsTriggerFailOn(findings: Finding[], failOn: FailOnLevel): boolean {
   if (failOn === 'none') return false;
   const threshold = FAIL_ON_RANK[failOn];
   return findings.some(
-    (f) => f.status !== 'unverified_dynamic' && f.status !== 'candidate' && SEVERITY_RANK[f.severity] >= threshold,
+    (f) => !isNonBlockingAdvisoryFinding(f) && SEVERITY_RANK[f.severity] >= threshold,
   );
 }
 

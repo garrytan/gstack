@@ -221,9 +221,20 @@ export async function collectRecentRunsBounded(
 
     if (aborted || reachedEndOfSlice || deduped.size >= opts.targetRuns) break;
     if (!Number.isFinite(oldestSeenSec) || oldestSeenSec <= startSec) break;
-    const nextEnd = oldestSeenSec - 1;
-    if (nextEnd >= sliceEndSec) break;
-    sliceEndSec = nextEnd;
+    // Overlap the oldest seen second (deduped by run.id) so runs tied at the 1,000-run boundary are never dropped.
+    // If an entire 10-page slice collapsed into one second, record an honest uncovered range rather than silently skipping.
+    if (oldestSeenSec >= sliceEndSec) {
+      truncationFlags.add('--max-list-calls');
+      uncoveredRanges.push({
+        repo: opts.repo,
+        workflow: opts.workflowPathHint,
+        start_iso: opts.startIso,
+        end_iso: sliceEndIso,
+        reason: 'list_call_cap',
+      });
+      break;
+    }
+    sliceEndSec = oldestSeenSec;
   }
 
   const runs = [...deduped.values()].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
@@ -406,10 +417,10 @@ async function listPhase1Runs(p: {
     totalListCalls += listRes.listCallsUsed;
     uncoveredRanges.push(...listRes.uncoveredRanges);
     for (const f of listRes.truncationFlags) truncationFlags.add(f);
-    const prOnly = hasPrTrigger
+    // Never silently substitute push/schedule runs when profiling PR latency for a PR-triggered workflow.
+    const phase1Runs = hasPrTrigger
       ? listRes.runs.filter((r) => r.event === 'pull_request' || r.event === 'pull_request_target' || r.event === 'merge_group')
       : listRes.runs;
-    const phase1Runs = prOnly.length > 0 ? prOnly : listRes.runs;
     return { phase1Runs, selectedRuns: phase1Runs.slice(0, p.targetRuns), focusedWorkflows: [p.matchedWorkflow.path], totalListCalls, uncoveredRanges, truncationFlags };
   }
 
@@ -421,7 +432,17 @@ async function listPhase1Runs(p: {
   const dedupPhase1 = new Map<number, HistoryRun>();
   let remList = p.maxListCalls;
   for (const ev of eventsToFetch) {
-    if (remList <= 0) break;
+    if (remList <= 0) {
+      truncationFlags.add('--max-list-calls');
+      uncoveredRanges.push({
+        repo: p.repo,
+        workflow: `* (${ev})`,
+        start_iso: p.windowStart,
+        end_iso: p.windowEnd,
+        reason: 'list_call_cap',
+      });
+      continue;
+    }
     const evTarget = ev === 'pull_request' ? Math.max(p.targetRuns * 4, 300) : Math.max(p.targetRuns, 100);
     const listRes = await collectRecentRunsBounded(p.transport, {
       repo: p.repo,

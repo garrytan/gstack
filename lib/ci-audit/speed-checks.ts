@@ -263,7 +263,7 @@ interface CacheStepTracker {
  */
 function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedSamples: number) {
   const suppressedStaticKeys = new Set<string>();
-  const installByYamlJob = new Map<string, { vals: number[]; completeCount: number; totalCount: number }>();
+  const installByYamlJob = new Map<string, { vals: number[]; observedInstallCount: number; completeCount: number; totalCount: number }>();
   const cacheTrackers = new Map<string, CacheStepTracker>();
 
   for (const run of runs) {
@@ -271,11 +271,14 @@ function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedS
       if (!j.isGating) continue;
       if (j.yamlUnique && j.yamlJob) {
         const key = ci14StaticJobKey(repo, j.workflowPath, j.yamlJob.id);
-        const slot = installByYamlJob.get(key) ?? { vals: [], completeCount: 0, totalCount: 0 };
+        const slot = installByYamlJob.get(key) ?? { vals: [], observedInstallCount: 0, completeCount: 0, totalCount: 0 };
         slot.totalCount++;
         if (j.breakdown.stepBreakdownAvailable) {
           slot.completeCount++;
-          slot.vals.push(j.breakdown.install_s);
+          if (j.breakdown.sawInstallStep) {
+            slot.observedInstallCount++;
+            slot.vals.push(j.breakdown.install_s);
+          }
         }
         installByYamlJob.set(key, slot);
       }
@@ -310,7 +313,9 @@ function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedS
         const restoreS = cacheRestoreSteps.filter((s) => s.name.toLowerCase() === stName.toLowerCase()).reduce((a, b) => a + b.duration_s, 0);
         const saveS = cacheSaveSteps.filter((s) => s.name.replace(/^Post\s+/i, '').toLowerCase() === stName.toLowerCase()).reduce((a, b) => a + b.duration_s, 0);
         if (restoreS > 0) tr.restoreDurs.push(restoreS);
-        if (saveS >= 1) { tr.saveDurs.push(saveS); tr.saveRunIds.add(run.runId); }
+        // Require >=2s upload duration consistently for both save detection and cold-run classification
+        // so 1s Post-cache no-op cleanup steps never register as cache misses/saves.
+        if (saveS >= 2) { tr.saveDurs.push(saveS); tr.saveRunIds.add(run.runId); }
         if (isColdRun) { tr.coldRunInstallS.push(j.breakdown.install_s); tr.coldRunCacheS.push(restoreS + saveS); }
         else { tr.warmRunInstallS.push(j.breakdown.install_s); tr.warmRunCacheS.push(restoreS + saveS); }
         cacheTrackers.set(tk, tr);
@@ -319,7 +324,7 @@ function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedS
   }
 
   for (const [key, slot] of installByYamlJob.entries()) {
-    if (slot.completeCount >= minSpeedSamples && slot.completeCount === slot.totalCount) {
+    if (slot.completeCount >= minSpeedSamples && slot.completeCount === slot.totalCount && slot.observedInstallCount >= minSpeedSamples) {
       if ((nearestRankPercentile(slot.vals, 50) ?? Number.POSITIVE_INFINITY) < 15) suppressedStaticKeys.add(key);
     }
   }
@@ -377,12 +382,9 @@ export function evaluateRuntimeCi14(p: {
     const coldInstallP50 = nearestRankPercentile(tr.coldRunInstallS, 50) ?? 0;
     const provenNetNegative = hasComparableColdWarm
       && (warmCacheP50 + warmInstallP50) > coldInstallP50 + p.thresholds.cache_overhead_min_s;
-    const lowHitHighOverhead = hitRatePct < 30 && (restoreP50 + saveP50) >= p.thresholds.cache_overhead_min_s;
 
-    if (provenNetNegative || lowHitHighOverhead) {
-      const overheadS = provenNetNegative
-        ? Number(((warmCacheP50 + warmInstallP50) - coldInstallP50).toFixed(1))
-        : Number((restoreP50 + saveP50).toFixed(1));
+    if (provenNetNegative) {
+      const overheadS = Number(((warmCacheP50 + warmInstallP50) - coldInstallP50).toFixed(1));
       findings.push({
         id: 'CI-14',
         fingerprint: `${fpPrefix}${tr.workflow}:jobs.${tr.jobLabel}:${stepSlug}:net-negative-cache`,
@@ -392,9 +394,7 @@ export function evaluateRuntimeCi14(p: {
         title: `Cache step "${tr.stepName}" in "${tr.jobLabel}" is net-negative (+${overheadS}s overhead)`,
         file: tr.workflow,
         key_path: `jobs.${tr.jobLabel}`,
-        evidence: provenNetNegative
-          ? `Warm runs (${tr.warmRunInstallS.length}) spent ${warmCacheP50}s cache + ${warmInstallP50}s install vs cold runs (${tr.coldRunInstallS.length}) at ${coldInstallP50}s install (+${overheadS}s net overhead).`
-          : `Cache hit rate ${hitRatePct}% (< 30%) across ${totalRuns} runs with ${overheadS}s combined restore+save overhead.`,
+        evidence: `Warm runs (${tr.warmRunInstallS.length}) spent ${warmCacheP50}s cache + ${warmInstallP50}s install vs cold runs (${tr.coldRunInstallS.length}) at ${coldInstallP50}s install (+${overheadS}s net overhead).`,
         recommendation: 'Tighten the cache key or shrink cached directories (or remove the cache if fresh installs are measurably faster).',
         savings_wall_s: overheadS,
       });
@@ -554,13 +554,15 @@ export function buildRankedBottlenecks(p: {
     let lever = 'optimize slowest steps';
     let checkId: CheckId | undefined;
     let reductionFn: (n: DagJobNode) => number;
+    let rebalanceShards = false;
     let deltaRunnerMin: number | null = null;
 
     if (skewHit && skewHit.wasted_tail_p50_s >= p.thresholds.shard_skew_min_tail_s) {
       lever = `rebalance ${skewHit.shard_count} shards (${skewHit.skew_ratio_p50}x skew)`;
       checkId = 'CI-13';
-      reductionFn = () => skewHit.wasted_tail_p50_s;
-      deltaRunnerMin = 0; // Rebalancing existing shards costs 0 extra runner-minutes.
+      reductionFn = () => 0;
+      rebalanceShards = true;
+      deltaRunnerMin = 0; // Work-conserving shard rebalancing adds 0 extra runner-minutes.
     } else if (!isSharded && activeP50 > p.thresholds.long_pole_unsharded_p50_s) {
       lever = 'shard job (2x) or split slow tests';
       checkId = 'CI-13';
@@ -583,7 +585,7 @@ export function buildRankedBottlenecks(p: {
     for (const run of p.runs) {
       if (!run.yamlVerified || run.gatingNodes.length === 0) continue;
       if (!run.jobs.some((j) => j.logicalKey === logicalKey)) continue;
-      const cf = evaluateRunCounterfactual(run.gatingNodes, run.preds, logicalKey, reductionFn);
+      const cf = evaluateRunCounterfactual(run.gatingNodes, run.preds, logicalKey, reductionFn, { rebalanceShards });
       cpSavedSamples.push(cf.criticalPathSavedS);
       localSavedSamples.push(cf.jobLocalSavedS);
       if (cf.onCriticalPath) anyOnCritical = true;

@@ -14,17 +14,21 @@ export function escapeMarkdownTableCell(text: string, publicSafe: boolean, repoR
   return out.replace(/\|/g, '\\|');
 }
 
+function scrubPublicSpeedText(text: string, root: string): string {
+  return neutralizeMarkdownLinks(escapePublicMarkdown(text, root));
+}
+
 function sanitizeStep(st: SpeedStepHotspot, root: string): SpeedStepHotspot {
-  return { ...st, name: escapePublicMarkdown(st.name, root) };
+  return { ...st, name: scrubPublicSpeedText(st.name, root) };
 }
 
 function sanitizeBottleneck(b: SpeedBottleneck, root: string): SpeedBottleneck {
   return {
     ...b,
-    workflow: escapePublicMarkdown(b.workflow, root),
-    job: escapePublicMarkdown(b.job, root),
-    job_id: b.job_id ? escapePublicMarkdown(b.job_id, root) : undefined,
-    lever: escapePublicMarkdown(b.lever, root),
+    workflow: scrubPublicSpeedText(b.workflow, root),
+    job: scrubPublicSpeedText(b.job, root),
+    job_id: b.job_id ? scrubPublicSpeedText(b.job_id, root) : undefined,
+    lever: scrubPublicSpeedText(b.lever, root),
     top_steps: b.top_steps.map((st) => sanitizeStep(st, root)),
   };
 }
@@ -32,20 +36,20 @@ function sanitizeBottleneck(b: SpeedBottleneck, root: string): SpeedBottleneck {
 function sanitizeShardGroup(sg: SpeedShardGroup, root: string): SpeedShardGroup {
   return {
     ...sg,
-    workflow: escapePublicMarkdown(sg.workflow, root),
-    group: escapePublicMarkdown(sg.group, root),
-    os_family: escapePublicMarkdown(sg.os_family, root),
-    slowest_shard: escapePublicMarkdown(sg.slowest_shard, root),
+    workflow: scrubPublicSpeedText(sg.workflow, root),
+    group: scrubPublicSpeedText(sg.group, root),
+    os_family: scrubPublicSpeedText(sg.os_family, root),
+    slowest_shard: scrubPublicSpeedText(sg.slowest_shard, root),
   };
 }
 
 function sanitizeCacheLead(cl: SpeedCacheLead, root: string): SpeedCacheLead {
   return {
     ...cl,
-    workflow: escapePublicMarkdown(cl.workflow, root),
-    job: escapePublicMarkdown(cl.job, root),
-    step: escapePublicMarkdown(cl.step, root),
-    note: escapePublicMarkdown(cl.note, root),
+    workflow: scrubPublicSpeedText(cl.workflow, root),
+    job: scrubPublicSpeedText(cl.job, root),
+    step: scrubPublicSpeedText(cl.step, root),
+    note: scrubPublicSpeedText(cl.note, root),
   };
 }
 
@@ -53,18 +57,18 @@ function sanitizeCacheLead(cl: SpeedCacheLead, root: string): SpeedCacheLead {
 export function sanitizeSpeedForPublic(speed: SpeedSection, repoRoot: string): SpeedSection {
   return {
     ...speed,
-    repo: escapePublicMarkdown(speed.repo, repoRoot),
-    workflows_profiled: speed.workflows_profiled.map((w) => escapePublicMarkdown(w, repoRoot)),
-    long_pole_job: speed.long_pole_job ? escapePublicMarkdown(speed.long_pole_job, repoRoot) : null,
+    repo: scrubPublicSpeedText(speed.repo, repoRoot),
+    workflows_profiled: speed.workflows_profiled.map((w) => scrubPublicSpeedText(w, repoRoot)),
+    long_pole_job: speed.long_pole_job ? scrubPublicSpeedText(speed.long_pole_job, repoRoot) : null,
     bottlenecks: speed.bottlenecks.map((b) => sanitizeBottleneck(b, repoRoot)),
     top_steps: speed.top_steps.map((st) => sanitizeStep(st, repoRoot)),
     shard_groups: speed.shard_groups.map((sg) => sanitizeShardGroup(sg, repoRoot)),
     queue_wait: {
       ...speed.queue_wait,
-      note: escapePublicMarkdown(speed.queue_wait.note, repoRoot),
+      note: scrubPublicSpeedText(speed.queue_wait.note, repoRoot),
     },
     cache_leads: speed.cache_leads.map((cl) => sanitizeCacheLead(cl, repoRoot)),
-    ...(speed.note ? { note: escapePublicMarkdown(speed.note, repoRoot) } : {}),
+    ...(speed.note ? { note: scrubPublicSpeedText(speed.note, repoRoot) } : {}),
     ...(speed.per_repo ? { per_repo: speed.per_repo.map((sub) => sanitizeSpeedForPublic(sub, repoRoot)) } : {}),
   };
 }

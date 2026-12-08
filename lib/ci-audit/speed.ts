@@ -9,7 +9,7 @@ import {
 } from '../github-actions-history';
 import { parseEpochMs } from '../github-actions-normalize';
 import { extractCi14StaticJobRef, ci14StaticJobKey } from './checks/ci14-cache-static';
-import { computeCounts, findingsTriggerFailOn } from './checks/registry';
+import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding } from './checks/registry';
 import { runStaticCheckSuite } from './checks/static-suite';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
 import { WorkflowRevisionVerifier, matchRuntimeJobToYaml } from './job-match';
@@ -147,20 +147,22 @@ function analyzeSingleAttemptRun(p: {
   extraSetupPatterns: RegExp[];
 }): { analyzed: AnalyzedRunRecord; jobsSkipped: number; clockSkewClamped: number } | null {
   const revStatus = p.wf ? p.verifier.verify(p.wf.file, p.wf.rawText, p.run.head_sha) : 'unavailable';
+  const yamlRevisionMatched = Boolean(p.wf && revStatus === 'verified');
+  // Static YAML job/step matching can assist non-drifted runs, but DAG gate verification requires exact SHA byte match.
   const yamlUsable = Boolean(p.wf && revStatus !== 'drifted');
-  const gateInfo = yamlUsable && p.wf ? identifyGatingYamlJobIds(p.wf) : null;
+  const gateInfo = yamlRevisionMatched && p.wf ? identifyGatingYamlJobIds(p.wf) : null;
 
   const analyzedJobs: AnalyzedJobRecord[] = [];
   let jobsSkipped = 0;
   let clockSkewClamped = 0;
-  let allJobsUniqueYaml = yamlUsable;
+  let allJobsUniqueYaml = yamlRevisionMatched;
   let hasPolicyWait = false;
   const countByYamlJobId = new Map<string, number>();
 
   for (const j of p.jobs) {
     if (j.conclusion === 'skipped') { jobsSkipped++; continue; }
     const matched = yamlUsable && p.wf ? matchRuntimeJobToYaml(j.name, p.wf) : null;
-    if (matched && !matched.unique) allJobsUniqueYaml = false;
+    if (!matched || !matched.unique) allJobsUniqueYaml = false;
     const yamlJob = matched?.unique ? matched.job : undefined;
     const bd = computeJobStepBreakdown(j, yamlJob, p.extraSetupPatterns);
     clockSkewClamped += bd.clockSkewClamped;
@@ -218,7 +220,7 @@ function analyzeSingleAttemptRun(p: {
   const gatingJobs = analyzedJobs.filter((j) => j.isGating);
   const basisJobs = gatingJobs.length > 0 ? gatingJobs : analyzedJobs;
   const gatingNodes = basisJobs.map((j) => j.node);
-  const yamlVerified = yamlUsable && allJobsUniqueYaml;
+  const yamlVerified = yamlRevisionMatched && allJobsUniqueYaml;
   const preds = yamlVerified ? buildDagPredecessors(gatingNodes) : new Map<string, string[]>();
 
   if (yamlVerified) subtractDagUpstreamWait(basisJobs, preds);
@@ -232,10 +234,10 @@ function analyzeSingleAttemptRun(p: {
     wallS = starts.length > 0 && ends.length > 0 ? Math.max(0, (Math.max(...ends) - Math.min(...starts)) / 1000) : 0;
   }
 
-  // Attribute run-level setup/running/waiting from the critical-path job(s) or longest gating job.
+  // Attribute run-level setup/running/waiting from ONE realizable critical path (never summing parallel ties).
   const dagSolved = yamlVerified ? solveDagCriticalPath(gatingNodes, preds) : null;
   const critJobs = dagSolved
-    ? basisJobs.filter((j) => dagSolved.criticalNodeIds.has(j.node.id))
+    ? basisJobs.filter((j) => dagSolved.singleCriticalPathNodeIds.has(j.node.id))
     : [basisJobs.reduce((best, cur) => ((cur.breakdown.active_s ?? 0) > (best.breakdown.active_s ?? 0) ? cur : best), basisJobs[0]!)];
 
   const allCritHaveSteps = critJobs.length > 0 && critJobs.every((j) => j.breakdown.stepBreakdownAvailable);
@@ -308,23 +310,35 @@ function computeRerunMetrics(phase1Runs: HistoryRun[]): { rerunRatePct: number |
   const rerunCount = phase1Runs.filter((r) => r.run_attempt > 1).length;
   const rerunRatePct = Number(((rerunCount / phase1Runs.length) * 100).toFixed(1));
 
-  const byHead = new Map<string, { earliestCreatedMs: number; latestGreenMs: number | null }>();
+  const byHead = new Map<string, {
+    earliestCreatedMs: number;
+    latestByWf: Map<string, { attempt: number; updatedMs: number; conclusion: string | null }>;
+  }>();
   for (const r of phase1Runs) {
     if (!r.head_sha) continue;
     const cMs = parseEpochMs(r.created_at);
     const uMs = parseEpochMs(r.updated_at);
-    if (cMs === null) continue;
-    const slot = byHead.get(r.head_sha) ?? { earliestCreatedMs: cMs, latestGreenMs: null };
+    if (cMs === null || uMs === null) continue;
+    const slot = byHead.get(r.head_sha) ?? { earliestCreatedMs: cMs, latestByWf: new Map() };
     if (cMs < slot.earliestCreatedMs) slot.earliestCreatedMs = cMs;
-    if (r.conclusion === 'success' && uMs !== null) {
-      if (slot.latestGreenMs === null || uMs > slot.latestGreenMs) slot.latestGreenMs = uMs;
+    const wfKey = r.workflow_path || String(r.workflow_id);
+    const prev = slot.latestByWf.get(wfKey);
+    if (!prev || r.run_attempt > prev.attempt || (r.run_attempt === prev.attempt && uMs >= prev.updatedMs)) {
+      slot.latestByWf.set(wfKey, { attempt: r.run_attempt, updatedMs: uMs, conclusion: r.conclusion });
     }
     byHead.set(r.head_sha, slot);
   }
   const commitSpans: number[] = [];
   for (const slot of byHead.values()) {
-    if (slot.latestGreenMs !== null && slot.latestGreenMs >= slot.earliestCreatedMs) {
-      commitSpans.push((slot.latestGreenMs - slot.earliestCreatedMs) / 1000);
+    const outcomes = [...slot.latestByWf.values()];
+    // A commit is green only when EVERY workflow run on that SHA resolved green/neutral/skipped.
+    if (outcomes.length === 0) continue;
+    if (outcomes.some((o) => o.conclusion !== 'success' && o.conclusion !== 'neutral' && o.conclusion !== 'skipped')) {
+      continue;
+    }
+    const latestGreenMs = Math.max(...outcomes.map((o) => o.updatedMs));
+    if (latestGreenMs >= slot.earliestCreatedMs) {
+      commitSpans.push((latestGreenMs - slot.earliestCreatedMs) / 1000);
     }
   }
   return { rerunRatePct, commitToGreenP95S: nearestRankPercentile(commitSpans, 95) };
@@ -487,7 +501,7 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
         ? 'partial'
         : 'unavailable';
 
-  const gateBasis: SpeedSection['gate_basis'] = primary.every((r) => r.yamlVerified)
+  const gateBasis: SpeedSection['gate_basis'] = primary.every((r) => r.yamlVerified && r.hasTerminalGate)
     ? 'verified_terminal_gate'
     : 'observed_workflow_elapsed';
 
@@ -706,7 +720,7 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
   const hasBlocking = findingsTriggerFailOn(active, failOn);
   const status: AuditReport['status'] = incomplete
     ? 'incomplete'
-    : active.some((f) => f.status !== 'unverified_dynamic' && f.status !== 'candidate')
+    : active.some((f) => !isNonBlockingAdvisoryFinding(f))
       ? 'findings'
       : 'pass';
 

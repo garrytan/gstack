@@ -19,6 +19,7 @@ export interface JobStepBreakdown {
   cache_restore_s: number;
   cache_save_s: number;
   install_s: number;
+  sawInstallStep: boolean;
   stepBreakdownAvailable: boolean;
   clockSkewClamped: number;
   steps: StepDurationSample[];
@@ -37,7 +38,8 @@ const RUNNER_BOOKKEEPING_RE = /^(?:set up job|complete job|set up runner)$/i;
 const CHECKOUT_NAME_RE = /(?:^|\b)(?:run\s+)?(?:actions\/checkout|checkout\b|check\s+out\b)/i;
 const CACHE_SAVE_NAME_RE = /(?:actions\/cache\/save|save\s+.*cache|upload\s+.*cache)/i;
 const CACHE_RESTORE_NAME_RE = /(?:actions\/cache(?:\/restore)?|restore\s+.*cache|\bcache\b)/i;
-const INSTALL_NAME_RE = /\b(?:install\s+dependenc|install\s+packages|install\s+deps|npm\s+(?:ci|install)|pnpm\s+(?:i|install)|yarn\s+install|bun\s+install|pip\s+install|uv\s+sync|poetry\s+install|bundle\s+install|composer\s+install|go\s+mod\s+download|cargo\s+fetch)\b/i;
+const INSTALL_NAME_RE = /\b(?:install\s+dependenc(?:y|ies)|install\s+packages|install\s+deps|npm\s+(?:ci|install)|pnpm\s+(?:i|install)|yarn\s+install|bun\s+install|pip\s+install|uv\s+sync|poetry\s+install|bundle\s+install|composer\s+install|go\s+mod\s+download|cargo\s+fetch)\b/i;
+const INSTALL_CMD_RE = /\b(?:npm\s+(?:ci|install)|pnpm\s+(?:i|install)|yarn(?:\s+install)?|bun\s+install|pip\s+install|uv\s+sync|poetry\s+install|bundle\s+install|composer\s+install|go\s+mod\s+download|cargo\s+fetch)\b/i;
 const SETUP_NAME_RE = /(?:^|\b)(?:set\s*up\s+(?:node|bun|python|go|rust|ruby|java|dotnet|pnpm|uv|php|xcode|android)|actions\/setup-|oven-sh\/setup-bun|astral-sh\/setup-uv|pnpm\/action-setup|ruby\/setup-ruby)/i;
 
 const EXPLICIT_SHARD_KEYWORD_RE = /(?:^|[\s,:/_-])(?:shard|slice|chunk|partition|bucket|split)(?:[\s_#:-]*\d+|[\s_#:-]+[a-z0-9]+)?(?:$|\s|,|\/)/i;
@@ -100,6 +102,9 @@ export function classifyStepBucket(
   if (CACHE_SAVE_NAME_RE.test(name)) return 'cache_save';
   if (CACHE_RESTORE_NAME_RE.test(name)) return 'cache_restore';
   if (INSTALL_NAME_RE.test(name)) return 'install';
+  if (yamlStep?.run && INSTALL_CMD_RE.test(yamlStep.run) && !EXPLICIT_RUNNING_RE.test(yamlStep.run)) {
+    return 'install';
+  }
   if (SETUP_NAME_RE.test(name)) return 'setup';
 
   return 'running';
@@ -180,6 +185,7 @@ export function computeJobStepBreakdown(
       cache_restore_s: 0,
       cache_save_s: 0,
       install_s: 0,
+      sawInstallStep: false,
       stepBreakdownAvailable: false,
       clockSkewClamped,
       steps: [],
@@ -223,6 +229,7 @@ export function computeJobStepBreakdown(
       cache_restore_s: 0,
       cache_save_s: 0,
       install_s: 0,
+      sawInstallStep: false,
       stepBreakdownAvailable: false,
       clockSkewClamped,
       steps: [],
@@ -274,6 +281,7 @@ export function computeJobStepBreakdown(
     cache_restore_s: Number(scaledBuckets.cache_restore.toFixed(2)),
     cache_save_s: Number(scaledBuckets.cache_save.toFixed(2)),
     install_s: Number(scaledBuckets.install.toFixed(2)),
+    sawInstallStep: rawSteps.some((s) => s.bucket === 'install'),
     stepBreakdownAvailable: true,
     clockSkewClamped,
     steps: scaledSteps,
@@ -380,7 +388,7 @@ export function parseShardIdentityLinear(
       if (before !== ' ' && before !== '-' && before !== '_' && before !== '/') continue;
       const suffix = trimmed.slice(kwIdx);
       if (suffix.length <= 32 && isExplicitPartitionToken(suffix)) {
-        const prefix = trimmed.slice(0, kwIdx).replace(/[s-–—_/:]+$/, '').trim();
+        const prefix = trimmed.slice(0, kwIdx).replace(/[\s\-–—_/:]+$/, '').trim();
         if (prefix) return { group: prefix, shardLabel: suffix, classification: 'explicit_axis' };
       }
     }

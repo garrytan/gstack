@@ -117,6 +117,50 @@ function validateThresholds(raw: unknown): CiAuditThresholds {
   return out;
 }
 
+/** Reject backtracking regex constructs (nested quantifiers, quantified alternations, lookarounds, backreferences). */
+function isSafeLinearRegex(pattern: string): boolean {
+  if (/\\[1-9]/.test(pattern)) return false;
+  if (/\(\?[=!<]/.test(pattern)) return false;
+  let inClass = false;
+  let escaped = false;
+  const groupStack: Array<{ hasQuantifier: boolean; hasAlt: boolean }> = [];
+  const isQuant = (ch: string | undefined) => ch === '*' || ch === '+' || ch === '{';
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (ch === '\\') { escaped = true; continue; }
+    if (inClass) { if (ch === ']') inClass = false; continue; }
+    if (ch === '[') { inClass = true; continue; }
+    if (ch === '(') {
+      groupStack.push({ hasQuantifier: false, hasAlt: false });
+      continue;
+    }
+    if (ch === '|') {
+      const top = groupStack[groupStack.length - 1];
+      if (top) top.hasAlt = true;
+      continue;
+    }
+    if (ch === ')') {
+      const closed = groupStack.pop();
+      const next = pattern[i + 1];
+      if (closed && isQuant(next)) {
+        if (closed.hasQuantifier || closed.hasAlt) return false;
+      }
+      const parent = groupStack[groupStack.length - 1];
+      if (parent && closed && (closed.hasQuantifier || isQuant(next))) {
+        parent.hasQuantifier = true;
+      }
+      continue;
+    }
+    if (isQuant(ch)) {
+      const top = groupStack[groupStack.length - 1];
+      if (top) top.hasQuantifier = true;
+      if (pattern[i + 1] === '*' || pattern[i + 1] === '+') return false;
+    }
+  }
+  return true;
+}
+
 function validateSpeedConfig(raw: unknown): CiAuditSpeedConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     invalid('speed must be an object');
@@ -137,7 +181,10 @@ function validateSpeedConfig(raw: unknown): CiAuditSpeedConfig {
       invalid('speed.setup_step_patterns must be an array of non-empty strings');
     }
     for (const pat of obj.setup_step_patterns as string[]) {
-      if (pat.length > 200) invalid('speed.setup_step_patterns entries must be <= 200 chars');
+      if (pat.length > 128) invalid('speed.setup_step_patterns entries must be <= 128 chars');
+      if (!isSafeLinearRegex(pat)) {
+        invalid(`speed.setup_step_patterns rejects potentially backtracking regex (nested quantifiers, lookarounds, or backreferences): ${pat}`);
+      }
       try { new RegExp(pat, 'i'); } catch { invalid(`speed.setup_step_patterns contains invalid regex: ${pat}`); }
     }
     out.setup_step_patterns = (obj.setup_step_patterns as string[]).map((s) => s.trim());
@@ -417,8 +464,21 @@ export function applyWaivers(
   const expired: ExpiredWaiverNote[] = [];
 
   for (const finding of findings) {
-    const pool = remainingByFp.get(finding.fingerprint);
-    const matchIdx = pool ? pool.findIndex((w) => !w.check || w.check === finding.id) : -1;
+    let pool = remainingByFp.get(finding.fingerprint);
+    let matchIdx = pool ? pool.findIndex((w) => !w.check || w.check === finding.id) : -1;
+    // Backward-compatible fallback for multi-repo fleet fingerprints (CI-XX:owner/repo:... -> CI-XX:...).
+    if (matchIdx < 0) {
+      const mScoped = finding.fingerprint.match(/^(CI-[0-9]+[a-z]?):[^/:]+\/[^/:]+:(.+)$/);
+      if (mScoped) {
+        const unscoped = `${mScoped[1]}:${mScoped[2]}`;
+        const fallbackPool = remainingByFp.get(unscoped);
+        const fbIdx = fallbackPool ? fallbackPool.findIndex((w) => !w.check || w.check === finding.id) : -1;
+        if (fbIdx >= 0) {
+          pool = fallbackPool;
+          matchIdx = fbIdx;
+        }
+      }
+    }
     if (matchIdx < 0) {
       active.push(finding);
       continue;
