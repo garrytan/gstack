@@ -671,6 +671,41 @@ export const RELEASE_RESULT_CODES = {
     summary: 'a manifest the base policy lists is missing at the commit being checked or does not follow gstack-vendored/v1 (the line names the field), so none of its files count as vendored',
     fix: 'fix the field the line names (docs/vendored-code.md#the-manifest), usually by rerunning the repo\'s build that writes the manifest',
   },
+  BUILT_MISMATCH: {
+    anchor: 'built-mismatch', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a committed artifact declared in review_built does not hash byte-for-byte to the isolated rebuild from its declared inputs (or has uncommitted working-tree edits), so it stays in review',
+    fix: 'rebuild the artifact from its declared inputs, commit the matching output, and rerun gstack-built-verify --base <base> --allow-repo-commands',
+  },
+  BUILT_ABSENT_LOCAL: {
+    anchor: 'built-absent-local', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a review_built artifact or its declared manifest is missing from the commit being checked',
+    fix: 'commit the missing artifact or manifest, or update review_built on the base branch as its own PR',
+  },
+  BUILT_ABSENT_REBUILT: {
+    anchor: 'built-absent-rebuilt', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the base-declared review_built command exited 0 without producing the declared artifact inside the staging directory',
+    fix: 'check the build command and declared inputs on the base branch so an isolated rebuild writes the artifact at its exact path',
+  },
+  BUILT_ABSENT_INPUTS: {
+    anchor: 'built-absent-inputs', doc: 'crew/docs/troubleshooting.md',
+    summary: 'one or more inputs declared by review_built did not match any committed file at the checked commit',
+    fix: 'restore the missing input or update review_built.targets[].inputs on the base branch as its own PR',
+  },
+  BUILT_MODE: {
+    anchor: 'built-mode', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a review_built artifact, manifest, input, or rebuilt output is a symlink, submodule, executable, or escapes the staging directory; only plain files (mode 100644) count as verified built outputs',
+    fix: 'commit the artifact and manifest as plain 100644 files with no symlinks in declared inputs or build output',
+  },
+  BUILT_FAILED: {
+    anchor: 'built-failed', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the base-declared review_built command failed or timed out inside isolated staging, so the artifact stays in review',
+    fix: 'inspect the failure detail, verify the build succeeds from declared inputs alone, and rerun gstack-built-verify --base <base> --allow-repo-commands',
+  },
+  BUILT_NOT_CACHED: {
+    anchor: 'built-not-cached', doc: 'crew/docs/troubleshooting.md',
+    summary: 'no verified build-cache entry matches this artifact, inputs tree, base policy, and runtime; offline callers never run build commands, so the artifact stays in review',
+    fix: 'run gstack-built-verify --base <base> --allow-repo-commands (or pass --allow-repo-commands to gstack-review-plan) on this machine first',
+  },
   REVIEW_DIFF_UNREADABLE: {
     anchor: 'review-diff-unreadable', doc: 'crew/docs/troubleshooting.md',
     summary: 'git could not read a reviewer\'s diff (reason=timeout after timeout_ms, or reason=git-exit with git\'s exit code), so /ship stopped; the full stderr, with remote URLs redacted, is in the log= file',
