@@ -1,0 +1,1 @@
+- On native Windows, GStack launches Codex hooks through Git Bash so `/freeze`, destructive-command checks, and skill contracts can run.
