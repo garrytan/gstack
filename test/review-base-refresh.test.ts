@@ -42,7 +42,8 @@ function clone() {
   return { root, repo };
 }
 
-const run = (cwd: string, script: string) => spawnSync('bash', ['-c', script], { cwd, encoding: 'utf8', timeout: 20_000 });
+const run = (cwd: string, script: string, extraEnv?: Record<string, string>) =>
+  spawnSync('bash', ['-c', script], { cwd, env: { ...process.env, GSTACK_OFFLINE: '0', ...extraEnv }, encoding: 'utf8', timeout: 20_000 });
 
 describe('/review Step 1 base refresh', () => {
   test('a failed fetch reports stale base coverage and still finds the diff', () => {
@@ -114,7 +115,7 @@ describe('/review Step 1 base refresh', () => {
         { mode: 0o755 },
       );
 
-      const env = { ...process.env, PATH: `${shimDir}:${origPath}` };
+      const env = { ...process.env, PATH: `${shimDir}:${origPath}`, GSTACK_OFFLINE: '0' };
       const result = spawnSync('bash', ['-c', stepOneBlock('main')], { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
       expect(result.status).toBe(0);
       expect(result.stderr).toBe('');
