@@ -153,4 +153,4 @@ Read-only: report/stop. Interactive: Step 4.7-Step 4.8 (inline: keep 4.7 smoke)
 `full-workflow.md` (inline: `gstack-review-log`)
 
 ## Important Rules
-Verify `path:line`; `NO FINDINGS` > false blockers; no commit/push/PR (`/gstack-ship`)
+Verify `path:line`; `NO FINDINGS` > false blockers; no commit/push/PR (`/gstack-ship`).
