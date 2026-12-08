@@ -2446,12 +2446,14 @@ contains no parsable version. /gstack-ship stops instead of inventing `0.0.0.0`.
 <a id="review-base-stale"></a>
 ### `BASE_REFRESH: stale <rev>` / `Base coverage: stale at <rev>`
 
-**Meaning.** /review could not fetch the base branch (offline, no credentials,
-or a read-only `.git` such as Codex's sandbox), so it reviewed against your
-local `origin/<base>` at `<rev>`.
+**Meaning.** /review did not refresh the base branch, so it reviewed against your
+local `origin/<base>` (or local `<base>` when that ref is missing) at `<rev>`. It
+skips the fetch when `GSTACK_OFFLINE=1` is set or no `origin` remote is configured,
+and reports stale when the fetch fails (offline, no credentials, or a read-only
+`.git` such as Codex's sandbox).
 
-**Fix.** Run `git fetch origin <base>` outside the sandbox and rerun /review if
-the base has moved.
+**Fix.** Unset `GSTACK_OFFLINE`, add an `origin` remote if needed, or run
+`git fetch origin <base>` outside the sandbox, and rerun /review if the base has moved.
 
 <a id="review-content-changed"></a>
 ### `review_freshness: STALE content changed during review: the tree moved from <start> to <end> while <skill> ran ...` / **Review records missing or mismatched**
