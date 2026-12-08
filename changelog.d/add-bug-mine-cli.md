@@ -1,1 +1,0 @@
-Added the `gstack-bug-mine` standalone CLI (`mine`, `detect-pbt`, `verify`) to mine recurring git bug-fix commits, statically detect installed property-based testing frameworks, and verify candidate property tests by reverting historical production hunks inside an isolated scratch git worktree.
