@@ -7,7 +7,9 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
 import { EXIT } from '../lib/headless-artifacts';
 import { builtCacheRoot, builtErrors, builtPolicy, resolveBuilt } from '../lib/review-built';
 import { finish, REVIEW_BUILT_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
@@ -441,5 +443,270 @@ describe('gstack-built-verify', () => {
     const afterMan = runBin(repoMan, 'gstack-built-verify', ['--base', 'main', '--offline']);
     expect(afterMan.status).toBe(EXIT.fail);
     expect(afterMan.out).toContain('BUILT_NOT_CACHED');
+  });
+
+  test('concurrent gstack-built-verify runs sharing a cache serialize cleanly without clobbering entries', async () => {
+    const binPath = path.resolve(import.meta.dir, '..', 'bin', 'gstack-built-verify');
+    const sharedStateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-built-conc-state-'));
+    const eventsLog = path.join(sharedStateRoot, 'events.log');
+    const countLog = path.join(sharedStateRoot, 'same-target.log');
+
+    const spawnVerify = (repo: FixtureRepo, args: string[]) => {
+      const proc = Bun.spawn([process.execPath, ...bunIsolationArgs(), binPath, ...args], {
+        cwd: repo.work,
+        env: { ...process.env, ...repo.env, GSTACK_STATE_ROOT: sharedStateRoot },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      return Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]).then(([status, out, err]) => ({ status, out, err }));
+    };
+
+    try {
+      const slowScript = (label: string, logFile: string) => [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        `fs.appendFileSync(${JSON.stringify(logFile)}, ${JSON.stringify(label + ':start\n')});`,
+        'const until = Date.now() + 250; while (Date.now() < until) {}',
+        "const src = fs.readFileSync(path.join('src', 'app.js'), 'utf8');",
+        "const html = '<!doctype html><html><body><script>' + src.trim() + '</script></body></html>\\n';",
+        "fs.mkdirSync('dist', { recursive: true });",
+        "fs.writeFileSync(path.join('dist', 'bundle.html'), html);",
+        `fs.appendFileSync(${JSON.stringify(logFile)}, ${JSON.stringify(label + ':end\n')});`,
+      ].join('\n') + '\n';
+
+      const repoA = makeBuiltRepo({ script: slowScript('A', eventsLog) });
+      const srcA = 'window.VERSION = "conc-A";\n';
+      const htmlA = renderHtml(srcA);
+      commit(repoA, {
+        'lib/bundle/src/app.js': srcA,
+        'lib/bundle/dist/bundle.html': htmlA,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(htmlA) }) + '\n',
+      }, 'commit A');
+
+      const repoB = makeBuiltRepo({ script: slowScript('B', eventsLog) });
+      const srcB = 'window.VERSION = "conc-B";\n';
+      const htmlB = renderHtml(srcB);
+      commit(repoB, {
+        'lib/bundle/src/app.js': srcB,
+        'lib/bundle/dist/bundle.html': htmlB,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(htmlB) }) + '\n',
+      }, 'commit B');
+
+      // Run two independent verifiers concurrently against the same shared cache root.
+      const [resA, resB] = await Promise.all([
+        spawnVerify(repoA, ['--base', 'main', '--allow-repo-commands', '--json']),
+        spawnVerify(repoB, ['--base', 'main', '--allow-repo-commands', '--json']),
+      ]);
+      expect(resA.status, resA.out + resA.err).toBe(EXIT.ok);
+      expect(resB.status, resB.out + resB.err).toBe(EXIT.ok);
+      expect(JSON.parse(resA.out).state).toBe('verified');
+      expect(JSON.parse(resB.out).state).toBe('verified');
+
+      // Execution must have been strictly serialized (start/end pairs never interleaved).
+      const events = fs.readFileSync(eventsLog, 'utf8').trim().split('\n');
+      expect(events).toHaveLength(4);
+      expect(events[0]!.split(':')[0]).toBe(events[1]!.split(':')[0]);
+      expect(events[2]!.split(':')[0]).toBe(events[3]!.split(':')[0]);
+
+      // Neither verifier deleted the other's cache file: both pass --offline cleanly.
+      const v1Files = fs.readdirSync(path.join(builtCacheRoot(sharedStateRoot), 'v1')).filter(f => f.endsWith('.json'));
+      expect(v1Files).toHaveLength(2);
+      const [offA, offB] = await Promise.all([
+        spawnVerify(repoA, ['--base', 'main', '--offline', '--json']),
+        spawnVerify(repoB, ['--base', 'main', '--offline', '--json']),
+      ]);
+      expect(offA.status, offA.out + offA.err).toBe(EXIT.ok);
+      expect(offB.status, offB.out + offB.err).toBe(EXIT.ok);
+      expect(JSON.parse(offA.out).results[0].cached).toBe(true);
+      expect(JSON.parse(offB.out).results[0].cached).toBe(true);
+
+      // Two concurrent verifiers on the SAME target: second reuses the cache inside the lock so build runs once.
+      const repoSame = makeBuiltRepo({ script: slowScript('S', countLog) });
+      const srcS = 'window.VERSION = "conc-same";\n';
+      const htmlS = renderHtml(srcS);
+      commit(repoSame, {
+        'lib/bundle/src/app.js': srcS,
+        'lib/bundle/dist/bundle.html': htmlS,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(htmlS) }) + '\n',
+      }, 'commit same');
+      const [s1, s2] = await Promise.all([
+        spawnVerify(repoSame, ['--base', 'main', '--allow-repo-commands', '--json']),
+        spawnVerify(repoSame, ['--base', 'main', '--allow-repo-commands', '--json']),
+      ]);
+      expect(s1.status, s1.out + s1.err).toBe(EXIT.ok);
+      expect(s2.status, s2.out + s2.err).toBe(EXIT.ok);
+      const cachedFlags = [JSON.parse(s1.out).results[0].cached, JSON.parse(s2.out).results[0].cached].sort();
+      expect(cachedFlags).toEqual([false, true]);
+      expect(fs.readFileSync(countLog, 'utf8').trim().split('\n')).toEqual(['S:start', 'S:end']);
+    } finally {
+      fs.rmSync(sharedStateRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('reaps stale cache lock from dead PID, fails closed on lock tampering and live-lock timeout', async () => {
+    const repo = makeBuiltRepo();
+    const src = 'window.VERSION = "lock-edge";\n';
+    const html = renderHtml(src);
+    commit(repo, {
+      'lib/bundle/src/app.js': src,
+      'lib/bundle/dist/bundle.html': html,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(html) }) + '\n',
+    }, 'prepare lock test');
+
+    // Obtain a guaranteed-dead PID by spawning and awaiting a short-lived child.
+    const deadProc = Bun.spawn([process.execPath, ...bunIsolationArgs(), '-e', ''], { stdout: 'ignore', stderr: 'ignore' });
+    await deadProc.exited;
+    const staleCacheRoot = builtCacheRoot(path.join(repo.root, 'stale-state'));
+    fs.mkdirSync(staleCacheRoot, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(staleCacheRoot, '.verify.lock'),
+      JSON.stringify({ host: os.hostname(), pid: deadProc.pid, nonce: '0123456789abcdef' }) + '\n',
+    );
+    const reaped = resolveBuilt({
+      root: repo.work,
+      rev: 'HEAD',
+      targets: [{
+        artifact: 'lib/bundle/dist/bundle.html',
+        cwd: 'lib/bundle',
+        command: 'node scripts/build.js',
+        inputs: ['lib/bundle/src', 'lib/bundle/scripts/build.js'],
+        manifest: 'lib/bundle/dist/BUILD_INFO.json',
+        timeout_s: 30,
+      }],
+      exec: true,
+      cacheRoot: staleCacheRoot,
+    });
+    expect(reaped[0]!.verdict).toBe('verified');
+    expect(fs.existsSync(path.join(staleCacheRoot, '.verify.lock'))).toBe(false);
+
+    // Live-held lock by another running process fails closed cleanly after lockWaitMs without throwing.
+    const holder = Bun.spawn([process.execPath, ...bunIsolationArgs(), '-e', 'setTimeout(() => {}, 10000)'], { stdout: 'ignore', stderr: 'ignore' });
+    try {
+      const busyCacheRoot = builtCacheRoot(path.join(repo.root, 'busy-state'));
+      fs.mkdirSync(busyCacheRoot, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(
+        path.join(busyCacheRoot, '.verify.lock'),
+        JSON.stringify({ host: os.hostname(), pid: holder.pid, nonce: 'fedcba9876543210' }) + '\n',
+      );
+      const timedOut = resolveBuilt({
+        root: repo.work,
+        rev: 'HEAD',
+        targets: [{
+          artifact: 'lib/bundle/dist/bundle.html',
+          cwd: 'lib/bundle',
+          command: 'node scripts/build.js',
+          inputs: ['lib/bundle/src', 'lib/bundle/scripts/build.js'],
+          manifest: 'lib/bundle/dist/BUILD_INFO.json',
+          timeout_s: 30,
+        }],
+        exec: true,
+        cacheRoot: busyCacheRoot,
+        lockWaitMs: 120,
+      });
+      expect(timedOut[0]!.verdict).toBe('build-failed');
+      expect(timedOut[0]!.detail).toContain('verdict cache lock');
+    } finally {
+      holder.kill('SIGKILL');
+      await holder.exited;
+    }
+
+    // Build script that deletes .verify.lock during execution fails closed.
+    const lockTamperRoot = builtCacheRoot(path.join(repo.root, 'lock-tamper-state'));
+    const lockFile = path.join(lockTamperRoot, '.verify.lock');
+    const repoTamper = makeBuiltRepo({
+      script: `require('node:fs').rmSync(${JSON.stringify(lockFile)}, { force: true });\n` + BUILD_SCRIPT,
+    });
+    commit(repoTamper, {
+      'lib/bundle/src/app.js': src,
+      'lib/bundle/dist/bundle.html': html,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(html) }) + '\n',
+    }, 'tamper lock');
+    const lockRes = resolveBuilt({
+      root: repoTamper.work,
+      rev: 'HEAD',
+      targets: [{
+        artifact: 'lib/bundle/dist/bundle.html',
+        cwd: 'lib/bundle',
+        command: 'node scripts/build.js',
+        inputs: ['lib/bundle/src', 'lib/bundle/scripts/build.js'],
+        manifest: 'lib/bundle/dist/BUILD_INFO.json',
+        timeout_s: 30,
+      }],
+      exec: true,
+      cacheRoot: lockTamperRoot,
+    });
+    expect(lockRes[0]!.verdict).toBe('build-failed');
+    expect(lockRes[0]!.detail).toContain('verdict cache lock');
+  });
+
+  test('pre-read stat.size guard fails closed on oversized or size-mismatched output without reading into memory', () => {
+    const sizeMismatchScript = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "fs.mkdirSync('dist', { recursive: true });",
+      "fs.writeFileSync(path.join('dist', 'bundle.html'), 'x'.repeat(512));",
+    ].join('\n') + '\n';
+    const repoDiff = makeBuiltRepo({ script: sizeMismatchScript });
+    const s = 'window.VERSION = "size-check";\n';
+    const h = renderHtml(s);
+    commit(repoDiff, {
+      'lib/bundle/src/app.js': s,
+      'lib/bundle/dist/bundle.html': h,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(h) }) + '\n',
+    }, 'size mismatch');
+    const diffRes = runBin(repoDiff, 'gstack-built-verify', ['--base', 'main', '--allow-repo-commands', '--json']);
+    expect(diffRes.status).toBe(EXIT.fail);
+    const diffParsed = JSON.parse(diffRes.out);
+    expect(diffParsed.results[0].verdict).toBe('mismatched');
+    expect(diffParsed.results[0].rebuilt_sha256).toBeNull();
+    expect(diffParsed.results[0].detail).toContain(`size 512 != committed ${Buffer.byteLength(h)} bytes`);
+
+    // Same-size 1-byte flip passes size guard and fails on SHA-256 comparison with rebuilt_sha256 populated.
+    const repoSameSize = makeBuiltRepo();
+    const s2 = 'window.VERSION = "1.0.1";\n';
+    const h2 = renderHtml(s2);
+    const flipped = h2.replace('1.0.1', '1.0.2');
+    expect(Buffer.byteLength(flipped)).toBe(Buffer.byteLength(h2));
+    commit(repoSameSize, {
+      'lib/bundle/src/app.js': s2,
+      'lib/bundle/dist/bundle.html': flipped,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(flipped) }) + '\n',
+    }, 'same-size flip');
+    const flipRes = runBin(repoSameSize, 'gstack-built-verify', ['--base', 'main', '--allow-repo-commands', '--json']);
+    expect(flipRes.status).toBe(EXIT.fail);
+    const flipParsed = JSON.parse(flipRes.out);
+    expect(flipParsed.results[0].verdict).toBe('mismatched');
+    expect(flipParsed.results[0].rebuilt_sha256).toBe(sha256(h2));
+    expect(flipParsed.results[0].detail).toContain('committed sha256');
+
+    // On POSIX, a 3 GiB sparse file fails closed instantaneously without OOM or Buffer RangeError.
+    if (process.platform !== 'win32') {
+      const sparseBytes = 3 * 1024 * 1024 * 1024;
+      const sparseScript = [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "fs.mkdirSync('dist', { recursive: true });",
+        "const out = path.join('dist', 'bundle.html');",
+        "fs.writeFileSync(out, '');",
+        `fs.truncateSync(out, ${sparseBytes});`,
+      ].join('\n') + '\n';
+      const repoSparse = makeBuiltRepo({ script: sparseScript });
+      commit(repoSparse, {
+        'lib/bundle/src/app.js': s,
+        'lib/bundle/dist/bundle.html': h,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(h) }) + '\n',
+      }, 'sparse 3gb output');
+      const sparseRes = runBin(repoSparse, 'gstack-built-verify', ['--base', 'main', '--allow-repo-commands', '--json']);
+      expect(sparseRes.status).toBe(EXIT.fail);
+      const sparseParsed = JSON.parse(sparseRes.out);
+      expect(sparseParsed.results[0].verdict).toBe('mismatched');
+      expect(sparseParsed.results[0].rebuilt_sha256).toBeNull();
+      expect(sparseParsed.results[0].detail).toContain(`size ${sparseBytes} != committed ${Buffer.byteLength(h)} bytes`);
+      expect(sparseParsed.results[0].detail).toContain('exceeds');
+    }
   });
 });

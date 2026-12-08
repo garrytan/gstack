@@ -19,7 +19,7 @@
 import { MIN_POLL_MS, pollDelayMs } from './gh-poll';
 import { mergedChecksFor } from './land-docs-only';
 import { landMergedCi } from './land-merged-ci';
-import { changedCheckouts, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
+import { changedCheckouts, formatChangedGitPaths, guardLandGitDir, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
 import { landPlan } from './plan-record';
 import { classifyRelease, RELEASE_BRANCH } from './release-stamp';
 import { versionAtRef } from './restamp';
@@ -160,6 +160,41 @@ function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, m
   return { ok: true, run, lines: [...lines, `MERGED: #${pr} as ${merge}`, `LANDED: origin/${ctx.base} tree ${tree} equals the pin merged onto ${parent}`, `NOTE: land #${pr}@${pin.slice(0, 12)} (${note.detail})`] };
 }
 
+/** Warm the review_built cache under the same git-dir/config/tool-path snapshot guard as land.merged_checks. */
+function warmBuiltUnderGuard(ctx: QueueContext, root: string, policy: ShipPolicy, mergeBase: string, pin: string, lines: string[]): QueueFailure | null {
+  const guarded = guardLandGitDir(root);
+  if (!guarded.ok) {
+    return {
+      code: 'QUEUE_NOT_READY',
+      message: `cannot guard this checkout's git directory before warming review_built cache (${guarded.detail}); nothing ran and nothing merged`,
+      fix: 'fix the checkout, then rerun land',
+    };
+  }
+  let touched: string[] = [];
+  let warmed: ReturnType<typeof warmBuiltCacheForPin> = null;
+  try {
+    warmed = warmBuiltCacheForPin({
+      root, policy, mergeBase, head: pin, cacheRoot: builtCacheRoot(resolveStateRoot()),
+      postBuildCheck: () => {
+        touched = guarded.guard.changed();
+        return touched.length ? `review_built cache warming changed ${formatChangedGitPaths(root, touched)}` : null;
+      },
+    });
+  } finally {
+    if (!touched.length) touched = guarded.guard.changed();
+  }
+  if (touched.length) {
+    const named = formatChangedGitPaths(root, touched);
+    return {
+      code: 'QUEUE_LAND_MERGED_CHECKS',
+      message: `review_built cache warming changed ${named}, which land's later git and gh calls read, so land made no further git or gh call and merged nothing`,
+      fix: 'hold and inspect: a person restores every path named from a trusted copy (delete any hook the build added) before any git command in this checkout',
+    };
+  }
+  if (warmed) lines.push(...builtExcludeLines(warmed, ctx.base));
+  return null;
+}
+
 /** `gstack-ship-queue land --pr <n> --pin <sha>`: one pass; a refusal merges nothing. */
 export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   const root = ctx.repoRoot;
@@ -215,8 +250,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   else {
     let accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
     if (accepted.failure?.code === 'RECEIPT_INVALID' && accepted.failure.message.includes('BUILT_NOT_CACHED') && !o.dryRun && o.allowRepoCommands && policy.review_built) {
-      const warmed = warmBuiltCacheForPin({ root, policy, mergeBase, head: o.pin, cacheRoot: builtCacheRoot(resolveStateRoot()) });
-      if (warmed) lines.push(...builtExcludeLines(warmed, ctx.base));
+      const warmErr = warmBuiltUnderGuard(ctx, root, policy, mergeBase, o.pin, lines);
+      if (warmErr) return fail(lines, warmErr);
       accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
     }
     lines.push(...accepted.lines);

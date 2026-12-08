@@ -5434,7 +5434,10 @@ repo build commands, so the artifact stays in review.
 
 **Fix.** Run `gstack-built-verify --base <base> [--head <rev>] --allow-repo-commands`
 (or pass `--allow-repo-commands` to `gstack-review-plan` or `gstack-ship-queue land`)
-on this machine first.
+on this machine first. Warm the cache *before* `gstack-review-plan` /
+`gstack-review-dispatch` (not after a review that kept the artifact); warming
+after review changes the selection digest and requires rerunning review against
+the warmed selection.
 
 ## gstack-decision-trail and gstack-worktree-audit
 

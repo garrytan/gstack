@@ -1815,28 +1815,41 @@ reproduce it:
 
 - **Read from the base only.** A PR branch can never add, alter, or relax a build
   target; land the `review_built` entry on the base branch in its own PR first.
-- **Explicit execution only.** Offline callers (`gstack-ship-receipt`,
-  `gstack-review-dispatch`, `gstack-ship-queue` without `--allow-repo-commands`,
-  and `gstack-review-plan` without `--allow-repo-commands`) never execute build
-  commands; they read only verified cache entries keyed on `(artifactBlobSha,
-  inputsTreeSha, policySha, runtimeVersion)`. Run `gstack-built-verify --base
-  <base> [--head <rev>] --allow-repo-commands` (or pass `--allow-repo-commands`
-  to `gstack-review-plan` or `gstack-ship-queue land`) to populate the cache.
-- **Isolated staging, scrubbed environment, and byte-for-byte proof.**
-  Verification extracts only the declared `inputs` from git (never the live
-  working tree; symlinks, submodules, and oversized blobs fail closed) into a
-  temporary directory (`0700`). Under `--allow-repo-commands`, `command` runs
-  as your OS user with no filesystem or network sandbox (the same trust boundary
-  as `gstack-pregate` and `land.merged_checks`): host tokens are stripped from
-  the environment, `HOME`/`TMPDIR`/XDG variables point inside staging, the
-  child process group is killed on exit or timeout, log output is capped, and
-  any modification to the verdict cache during execution fails the build. It
-  checks that the rebuilt output is a plain file inside staging with no symlink
-  traversal and matches the committed artifact blob SHA-256 (mode `100644`
-  required). Configure `review_built` only for trusted, deterministic build
-  commands — prefer offline or lockfile-pinned inputs because network fetches
-  pull code outside the diff. Any mismatch, deletion, or uncommitted
-  working-tree edit keeps the artifact in review.
+- **Explicit execution only (warm before review).** Offline callers
+  (`gstack-ship-receipt`, `gstack-review-dispatch`, `gstack-ship-queue` without
+  `--allow-repo-commands`, and `gstack-review-plan` without
+  `--allow-repo-commands`) never execute build commands; they read only verified
+  cache entries keyed on `(artifactBlobSha, inputsTreeSha, policySha,
+  runtimeVersion)`. Warm the cache *before* running `gstack-review-plan` or
+  `gstack-review-dispatch` via `gstack-built-verify --base <base> [--head <rev>]
+  --allow-repo-commands` (or pass `--allow-repo-commands` to
+  `gstack-review-plan`): warming the cache after a review that kept the artifact
+  changes the selection digest, so `gstack-ship-receipt write` and
+  `gstack-ship-queue land` refuse with a verified-after-review hint. On a
+  cross-machine land with a cold cache, `gstack-ship-queue land
+  --allow-repo-commands` warms the cache only on `BUILT_NOT_CACHED` under the
+  same git-directory, config/hosts, and pinned `git`/`gh` snapshot guard that
+  protects `land.merged_checks`, refusing without caching or merging if any
+  guarded path changes.
+- **Isolated staging, scrubbed environment, locked cache, and byte-for-byte
+  proof.** Verification extracts only the declared `inputs` from git (never the
+  live working tree; symlinks, submodules, and oversized blobs fail closed) into
+  a temporary directory (`0700`). Concurrent verifiers sharing a verdict cache
+  serialize through an exclusive per-cache lock (`.verify.lock`) with race-free
+  stale-lock recovery so concurrent runs never delete each other's cache
+  entries while any modification to `v1/` or `.verify.lock` during a build
+  still fails closed. Under `--allow-repo-commands`, `command` runs as your OS
+  user with no filesystem or network sandbox (the same trust boundary as
+  `gstack-pregate` and `land.merged_checks`): host tokens are stripped from the
+  environment, `HOME`/`TMPDIR`/XDG variables point inside staging, the child
+  process group is killed on exit or timeout, and log output is capped. Before
+  reading the rebuilt output into memory, gstack verifies it is a plain file
+  inside staging with no symlink traversal and checks its `lstat`/`fstat` byte
+  size against the committed blob size and 64 MiB cap before hashing SHA-256
+  (mode `100644` required). Configure `review_built` only for trusted,
+  deterministic build commands — prefer offline or lockfile-pinned inputs
+  because network fetches pull code outside the diff. Any mismatch, deletion, or
+  uncommitted working-tree edit keeps the artifact in review.
 - **All inputs and security guards stay active.** Any `input` or `manifest`
   matched by `review_exclude_paths` refuses `review_built` and forces protected
   inputs, manifests, and unverified targets to stay in review (even for data

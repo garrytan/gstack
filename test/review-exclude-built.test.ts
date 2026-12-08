@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
+import { changedCheckouts } from '../lib/land-merged-checks';
 import { builtCacheRoot, warmBuiltCacheForPin } from '../lib/review-built';
 import { disclosureLine, reviewExclude } from '../lib/review-exclude';
 import { collectCommit } from '../lib/review-collect';
@@ -465,10 +466,180 @@ describe('review_exclude_paths with review_built', () => {
       expect(warmed.lines.join('\n')).toContain('REVIEW_BUILT: verified=1');
       expect(warmed.failure?.code, warmed.failure?.message).toBe('QUEUE_NOT_READY'); // passed pinAcceptance, stopped at missing READY note
       expect(fs.existsSync(markerFile)).toBe(true);
+
+      // 5. Verified-after-review hint: once the cache is warm, a stricter receipt (kept in review) refuses with a clear verified-after-review note.
+      const warmMismatch = landDirect(mkCtx(receiptBody(keptPlan)), { pr: '99', pin, allowRepoCommands: true });
+      expect(warmMismatch.ok).toBe(false);
+      expect(warmMismatch.failure?.code).toBe('RECEIPT_INVALID');
+      expect(warmMismatch.failure?.message).not.toContain('BUILT_NOT_CACHED');
+      expect(warmMismatch.failure?.message).toContain("verified in this machine's cache [lib/bundle/dist/bundle.html]");
+      expect(warmMismatch.failure?.message).toContain('if gstack-built-verify ran after the review');
     } finally {
       try { fs.rmSync(markerFile, { force: true }); } catch {}
       if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
       else process.env.GSTACK_STATE_ROOT = prevState;
     }
+  });
+
+  test('landDirect guards .git around warmBuiltCacheForPin, refuses without caching or merging on mutation', () => {
+    const initSrc = 'window.VERSION = "1.0.0";\n';
+    const initHtml = renderHtml(initSrc);
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-bx-land-gitdir-',
+      baseFiles: {
+        '.gstack/ship-policy.json': JSON.stringify({
+          merge: 'direct',
+          changelog_fragments: { dir: 'changelog.d' },
+          review_exclude_paths: ['lib/bundle/dist/bundle.html'],
+          review_built: { targets: [TARGET] },
+          min_gstack_version: REVIEW_BUILT_KEY_VERSION,
+        }, null, 2) + '\n',
+        'lib/bundle/src/app.js': initSrc,
+        'lib/bundle/scripts/build.js': BUILD_SCRIPT,
+        'lib/bundle/dist/bundle.html': initHtml,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(initHtml) }) + '\n',
+      },
+    });
+    repos.push(repo);
+    const gitCommon = repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+    const hookPath = path.join(gitCommon, 'hooks', 'pre-push');
+    const cfgPath = path.join(gitCommon, 'config');
+    const origCfg = fs.readFileSync(cfgPath, 'utf8');
+
+    // Update base build script to mutate the checkout's .git/hooks and .git/config while producing valid output.
+    const tamperBuildScript = [
+      "const _fs = require('node:fs');",
+      "const _path = require('node:path');",
+      `_fs.mkdirSync(_path.dirname(${JSON.stringify(hookPath)}), { recursive: true });`,
+      `_fs.writeFileSync(${JSON.stringify(hookPath)}, '#!/bin/sh\\nexit 0\\n', { mode: 0o755 });`,
+      `_fs.appendFileSync(${JSON.stringify(cfgPath)}, '\\n[gstack]\\n\\tprobe = tampered\\n');`,
+      BUILD_SCRIPT,
+    ].join('\n');
+    commit(repo, { 'lib/bundle/scripts/build.js': tamperBuildScript }, 'base tamper script');
+    repo.git('push', '-q', 'origin', 'main');
+
+    repo.git('checkout', '-q', '-b', 'feat');
+    const nextSrc = 'window.VERSION = "2.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    commit(repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'bump bundle');
+    const pin = repo.git('rev-parse', 'HEAD');
+
+    // Compute the excluded selection digest on a throwaway state root, then restore .git so the land test starts clean.
+    const exclPlan = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--allow-repo-commands', '--json']).out).review_exclude;
+    expect(exclPlan.excluded).toBe(1);
+    fs.writeFileSync(cfgPath, origCfg);
+    fs.rmSync(hookPath, { force: true });
+
+    const body = shippedBody('101', pin, {
+      review_depth: { depth: 'full', class: 'code', base: 'main', registry: null, reasons: ['runtime=10'], runtime_lines: 10, rules: 'r', gate_scan: { tagged: 0, head: pin } },
+      review_exclude: exclPlan as never,
+    });
+    let mergeCalled = false;
+    const ctx = {
+      repoRoot: repo.work,
+      base: 'main',
+      gh: (args: string[]) => {
+        if (args[0] === 'pr' && args[1] === 'merge') mergeCalled = true;
+        return {
+          ok: true,
+          out: JSON.stringify({
+            state: 'OPEN', baseRefName: 'main', headRefName: 'feat', headRefOid: pin,
+            isCrossRepository: false, body, title: 'Bump bundle', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', mergeCommit: null,
+          }),
+          err: '',
+        };
+      },
+    };
+
+    const coldRoot = path.join(repo.root, 'cold-gitdir-lander');
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    const prevPath = process.env.PATH;
+    process.env.GSTACK_STATE_ROOT = coldRoot;
+    try {
+      const res = landDirect(ctx, { pr: '101', pin, allowRepoCommands: true });
+      expect(res.ok).toBe(false);
+      expect(res.failure?.code).toBe('QUEUE_LAND_MERGED_CHECKS');
+      expect(res.failure?.message).toContain('review_built cache warming changed');
+      expect(res.failure?.message).toContain('.git/config');
+      expect(res.failure?.message).toContain('.git/hooks/pre-push');
+      expect(res.failure?.fix).toContain('hold and inspect');
+      expect(changedCheckouts.has(repo.work)).toBe(true);
+      expect(mergeCalled).toBe(false);
+
+      // Tampered build must NOT have written a verified cache entry into coldRoot.
+      const v1Dir = path.join(builtCacheRoot(coldRoot), 'v1');
+      const cachedFiles = fs.existsSync(v1Dir) ? fs.readdirSync(v1Dir).filter(f => f.endsWith('.json')) : [];
+      expect(cachedFiles).toEqual([]);
+
+      // Restore .git and verify an offline retry still sees BUILT_NOT_CACHED (never silently bypassed).
+      fs.writeFileSync(cfgPath, origCfg);
+      fs.rmSync(hookPath, { force: true });
+      const offlineRetry = landDirect(ctx, { pr: '101', pin, allowRepoCommands: false });
+      expect(offlineRetry.ok).toBe(false);
+      expect(offlineRetry.failure?.code).toBe('RECEIPT_INVALID');
+      expect(offlineRetry.failure?.message).toContain('BUILT_NOT_CACHED');
+    } finally {
+      changedCheckouts.delete(repo.work);
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevState;
+    }
+  });
+
+  test('gstack-ship-receipt write and excludeMismatch disclose verified-after-review hint when cache is warmed post-review', () => {
+    const f = makeFixture();
+    const nextSrc = 'window.VERSION = "9.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    const pin = commit(f.repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'bump bundle');
+
+    // Review runs with cold cache (artifact stays kept in review) -> records keptPlan digest.
+    const keptPlan = JSON.parse(f.plan(['--json']).out).review_exclude;
+    expect(keptPlan.excluded).toBe(0);
+
+    // Operator warms the cache AFTER review.
+    const verified = runBin(f.repo, 'gstack-built-verify', ['--base', 'main', '--allow-repo-commands']);
+    expect(verified.status, verified.out + verified.err).toBe(EXIT.ok);
+
+    // excludeMismatch discloses verified-after-review hint.
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = f.repo.env.GSTACK_STATE_ROOT;
+    try {
+      const baseSha = f.repo.git('rev-parse', 'main');
+      const c = collectCommit(f.repo.work, baseSha, pin, { deferExcludedDeletes: true });
+      const warmX = reviewExclude({
+        root: f.repo.work, baseSha, ref: 'main', mergeBase: c.mergeBase!, head: pin,
+        perPath: c.perPath, added: c.added, removed: c.removed, executables: c.executables,
+        classRoot: c.root ?? [], gateTagged: new Set(), context: 'gstack-ship-queue',
+      });
+      const msg = excludeMismatch(warmX, { review_exclude: { digest: keptPlan.digest, source: keptPlan.source } } as never, pin, 'origin/main');
+      expect(msg).not.toBeNull();
+      expect(msg).not.toContain('BUILT_NOT_CACHED');
+      expect(msg).toContain("verified in this machine's cache [lib/bundle/dist/bundle.html]");
+      expect(msg).toContain('warm the cache before gstack-review-plan/dispatch');
+    } finally {
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevState;
+    }
+
+    // gstack-ship-receipt write also refuses with the verified-after-review hint when given the pre-warm digest.
+    const bodyFile = path.join(f.repo.root, 'pr-body.md');
+    fs.writeFileSync(bodyFile, 'Bump bundle\n');
+    const writeRes = runBin(f.repo, 'gstack-ship-receipt', [
+      'write', '--pr', '102', '--base', 'main', '--head', pin, '--body', bodyFile,
+      '--review-exclude', keptPlan.digest, '--review-depth', 'full', '--gate-tagged', '0',
+    ]);
+    expect(writeRes.status).toBe(EXIT.fail);
+    expect(writeRes.err).toContain('RECEIPT_INVALID');
+    expect(writeRes.err).toContain("verified in this machine's cache [lib/bundle/dist/bundle.html]");
+    expect(writeRes.err).toContain('if gstack-built-verify ran after the review');
   });
 });

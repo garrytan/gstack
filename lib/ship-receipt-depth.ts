@@ -32,7 +32,7 @@ import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
 import { runScriptSync } from './script-invocation';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
-import { branchSides } from './stamp-only';
+import { branchSides } from './stamp-only'; import { builtVerifiedAfterReviewHint } from './review-built';
 import { classifyFiles } from './tree-receipt';
 import { comparePath } from './ship-patch';
 import { mergeChangelogs } from './changelog-check';
@@ -490,7 +490,7 @@ export function excludeMismatch(x: Exclusion, r: ShipReceipt, head: string, base
   const recorded = r.review_exclude?.digest ?? 'none';
   const source = x.state === 'active' ? x.record.source : r.review_exclude?.source ?? base;
   const h = head.slice(0, 12), b = base.replace(/^(refs\/remotes\/)?origin\//, ''), uncached = x.state === 'active' && !!x.built && !('error' in x.built) && x.built.failed.some(f => f.verdict === 'not-cached');
-  return uncached ? `field=review_exclude expected=${expected} recorded=${recorded} source=${source} (BUILT_NOT_CACHED): a review_built artifact at ${h} is not verified in this machine's cache; fix: run gstack-built-verify --base ${b} --head ${head} --allow-repo-commands (or rerun land with --allow-repo-commands)` : `field=review_exclude expected=${expected} recorded=${recorded} source=${source}: the receipt records another selection than ${base}'s review_exclude_paths gives ${h}, and the two give the PR's files different selections; the receipt is unchanged; fix: rerun /gstack-ship's review on ${h} (gstack-review-dispatch pass --base ${b}), then gstack-ship-receipt write --pr <n> --review-exclude <d> --body <body> with the digest gstack-review-dispatch verify --ledger <ledger> prints on REVIEW_EXCLUDE_RECORD: (write checks the digest against the base policy and does not read the review ledger, so only the rerun shows the reviewers read this selection)`;
+  return uncached ? `field=review_exclude expected=${expected} recorded=${recorded} source=${source} (BUILT_NOT_CACHED): a review_built artifact at ${h} is not verified in this machine's cache; fix: run gstack-built-verify --base ${b} --head ${head} --allow-repo-commands (or rerun land with --allow-repo-commands)` : `field=review_exclude expected=${expected} recorded=${recorded} source=${source}: the receipt records another selection than ${base}'s review_exclude_paths gives ${h}, and the two give the PR's files different selections${x.state === 'active' ? builtVerifiedAfterReviewHint(x.built, b, head) : ''}; the receipt is unchanged; fix: rerun /gstack-ship's review on ${h} (gstack-review-dispatch pass --base ${b}), then gstack-ship-receipt write --pr <n> --review-exclude <d> --body <body> with the digest gstack-review-dispatch verify --ledger <ledger> prints on REVIEW_EXCLUDE_RECORD: (write checks the digest against the base policy and does not read the review ledger, so only the rerun shows the reviewers read this selection)`;
 }
 /** The receipt's recorded gate scan when it names this head; otherwise null (unavailable). */
 const boundScan = (r: ShipReceipt, head: string): number | null => {
