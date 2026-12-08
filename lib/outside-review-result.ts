@@ -208,7 +208,16 @@ const UNSPACED_CAUSAL = /因为|因為|由于|由於|以免|因此|所以|ため
 const STRONG_CLAUSE_SEP = /(?:\s+[\u2014\u2013\u2015-]\s+|[\u2014\u2013\u2015]|--|[;；؛]|:\s+|：|[.!?]\s+|[。！？])/gu;
 const COMMA_CLAUSE_SEP = /(?:,\s+|[，、،])/gu;
 const PARENTHETICAL = /[（(]([^()（）]+)[)）]/g;
-const RECOMMENDATION_LINE = /^Recommendation[\t ]*[:\uFF1A][\t ]*([^\r\n]+)$/gim;
+// Match Recommendation: at line start (with optional quote/heading/list/emphasis prefix) or
+// inline after a sentence/markdown boundary, never mid-phrase prose ("my recommendation:").
+const RECOMMENDATION_MARKER = /(?:^[\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?[*_]*|[.!?;][*_"'”’)\]]*[\t ]+[*_]*|[\u2014\u2013\u2015\u3002\uFF01\uFF1F\uFF1B][*_"'”’））」』】\]]*(?:[\t ]+[*_]*)?|\|[\t ]*[*_]*)Recommendation[*_]*[\t ]*[:\uFF1A][*_\t ]*/gi;
+const WHOLE_LINE_CODE_REC = /^([\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?[*]*)`([^`\r\n]+)`([*_\t ]*)$/;
+const CODE_LABEL_ONLY = /`([*_]*Recommendation[*_]*(?:[\t ]*[:\uFF1A][*_]*)?)`/gi;
+const INLINE_ABBREV = /(?:^|[^\p{L}])(?:e\.g|i\.e|vs|etc|cf)$/iu;
+const TRAILING_FINDING_META = /(?:[.;]? |^)(?:(?:Severity|Priority) ?[:=] ?(?:Critical|High|Medium|Low|P[0-3])|Blocks ?[:=] ?(?:yes|no))[ .]*$/i;
+const TRAILING_PAREN_REF = /(?:^| )\([^)\s\r\n]*\.[A-Za-z0-9]+:\d+(?:[-\u2013]\d+)?\)[ .]*$/;
+const MARKDOWN_LINK = /\[([^\[\]\r\n]+)\]\([^()\r\n]+\)/g;
+const FILE_LINE_REF = /:\d+(?:[-\u2013]\d+)?$/;
 
 const stripEdgePunct = (s: string) => s.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '');
 const letterCount = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
@@ -271,9 +280,73 @@ function hasRecommendationRationale(raw: string): boolean {
   return false;
 }
 
-function hasRecommendation(text: string): boolean {
-  for (const m of text.matchAll(RECOMMENDATION_LINE)) {
-    if (hasRecommendationRationale(m[1]!)) return true;
+function peelTrailingLinks(s: string): string {
+  let end = s.length;
+  while (end > 0) {
+    let i = end;
+    while (i > 0 && ' ,.;'.includes(s[i - 1]!)) i--;
+    if (i === 0) break;
+    let start = -1;
+    if (s[i - 1] === ')') {
+      const openParen = s.lastIndexOf('(', i - 2);
+      if (openParen > 0 && s[openParen - 1] === ']') {
+        const openBracket = s.lastIndexOf('[', openParen - 2);
+        if (openBracket >= 0 && !s.slice(openBracket + 1, openParen - 1).includes(']')) start = openBracket;
+      }
+    } else if (s[i - 1] === ']') {
+      const openBracket = s.lastIndexOf('[', i - 2);
+      const inner = openBracket >= 0 ? s.slice(openBracket + 1, i - 1) : '';
+      if (openBracket >= 0 && !inner.includes(']') && FILE_LINE_REF.test(inner)) start = openBracket;
+    }
+    if (start < 0) break;
+    end = start;
+  }
+  if (end === s.length) return s;
+  const before = s.slice(0, end).trimEnd();
+  return !before || /[.!?\u3002\uFF01\uFF1F]$/.test(before) ? before : s;
+}
+
+function stripTrailingRegex(s: string, re: RegExp, maxTail: number): string {
+  const cut = Math.max(0, s.length - maxTail);
+  const tail = (cut > 0 ? '\u0000' : '') + s.slice(cut);
+  const stripped = tail.replace(re, '');
+  return (s.slice(0, cut) + (cut > 0 ? stripped.slice(1) : stripped)).trim();
+}
+
+function stripTrailingFindingMeta(raw: string): string {
+  // Collapse whitespace runs, peel arbitrary-length trailing link chains in O(n), and bound single-token regexes.
+  let out = raw.replace(/[\t ]+/g, ' ').trim();
+  for (let i = 0; i < 8; i++) {
+    const next = peelTrailingLinks(stripTrailingRegex(stripTrailingRegex(out, TRAILING_FINDING_META, 64), TRAILING_PAREN_REF, 256));
+    if (next === out) break;
+    out = next;
+  }
+  // Drop link URL destinations so inline [file:line](path) citations never supply parenthetical rationale.
+  return out.replace(MARKDOWN_LINK, '$1').trim();
+}
+
+function hasRecommendation(text: string, readUnclosed = false): boolean {
+  for (const line of withoutFences(text, readUnclosed)) {
+    const wholeCode = WHOLE_LINE_CODE_REC.exec(line);
+    const unwrapped = wholeCode && /^[*_]*Recommendation[*_]*[\t ]*[:\uFF1A]/i.test(wholeCode[2]!.trim())
+      ? `${wholeCode[1]}${wholeCode[2]}${wholeCode[3]}`
+      : line;
+    const origLine = unwrapped.replace(CODE_LABEL_ONLY, '$1');
+    const searchLine = origLine.replace(/`[^`\r\n]+`/g, span => '\u0000'.repeat(span.length));
+    const matches = [...searchLine.matchAll(RECOMMENDATION_MARKER)];
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i]!;
+      const start = m.index!;
+      if (start > 0 && m[0].startsWith('.') && INLINE_ABBREV.test(searchLine.slice(Math.max(0, start - 8), start))) continue;
+      const bodyStart = start + m[0].length;
+      let bodyEnd = i + 1 < matches.length ? matches[i + 1]!.index! : origLine.length;
+      if (m[0].trimStart().startsWith('|')) {
+        const pipe = origLine.indexOf('|', bodyStart);
+        if (pipe >= 0 && pipe < bodyEnd) bodyEnd = pipe;
+      }
+      const body = stripTrailingFindingMeta(origLine.slice(bodyStart, bodyEnd).replace(/[*_`]/g, ''));
+      if (hasRecommendationRationale(body)) return true;
+    }
   }
   return false;
 }
@@ -300,30 +373,50 @@ function recommendationHeading(text: string): string {
  * an opener closes only when a later marker of its kind is at least as long.
  */
 const CODE_LABEL_BEFORE = /^[\t ]*(?:>[\t ]*)?(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?(?:\*\*|__)?$|\b(?:severity|priority)[\t ]*[:=][\t ]*(?:\*\*|__)?$|\|[\t ]*(?:\*\*)?$/i;
-function withoutCode(text: string, readUnclosed = false): string {
+function withoutFences(text: string, readUnclosed = false): string[] {
   const lines = text.split(/\r?\n/);
-  const markers = lines.map(line => /^[\t ]*(`{3,}|~{3,})/.exec(line)?.[1]);
+  const depths = lines.map(line => (/^[\t ]*(?:>[\t ]*)*/.exec(line)![0].match(/>/g) ?? []).length);
+  const markers = lines.map(line => /^[\t ]*(?:>[\t ]*)*(`{3,}|~{3,})/.exec(line)?.[1]);
   const closes = markers.map(() => true);
   if (readUnclosed) {
-    const longestLater: Record<string, number> = { '`': 0, '~': 0 };
+    let minDepthAfter = Infinity;
+    const longestAtDepth = new Map<number, { '`': number; '~': number }>();
     for (let i = lines.length - 1; i >= 0; i--) {
+      const d = depths[i]!;
       const m = markers[i];
-      if (!m) continue;
-      closes[i] = longestLater[m[0]!]! >= m.length;
-      longestLater[m[0]!] = Math.max(longestLater[m[0]!]!, m.length);
+      if (m) {
+        const ch = m[0] as '`' | '~';
+        const sameDepthLen = longestAtDepth.get(d)?.[ch] ?? 0;
+        closes[i] = minDepthAfter < d || sameDepthLen >= m.length;
+        const cur = longestAtDepth.get(d) ?? { '`': 0, '~': 0 };
+        cur[ch] = Math.max(cur[ch], m.length);
+        longestAtDepth.set(d, cur);
+      }
+      if (d < minDepthAfter) minDepthAfter = d;
     }
   }
-  let fence: string | undefined;
+  let fence: { marker: string; depth: number } | undefined;
   return lines.map((line, i) => {
+    const d = depths[i]!;
     const marker = markers[i];
     if (fence) {
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
-      return '';
+      if (d < fence.depth) {
+        fence = undefined;
+      } else {
+        if (d === fence.depth && marker && marker[0] === fence.marker[0] && marker.length >= fence.marker.length) fence = undefined;
+        return '';
+      }
     }
-    if (marker) { if (closes[i]) fence = marker; return ''; }
-    return line.replace(/`([^`]+)`/g, (span, inner: string, at: number) =>
-      inner.trim() === 'NO_FINDINGS' || VERDICT_LINE.test(inner.trim()) || /^\[?(?:P[0-3]|critical|high|medium|low)\]?$/i.test(inner.trim()) && CODE_LABEL_BEFORE.test(line.slice(0, at)) ? inner : ' ');
-  }).join('\n');
+    if (marker) { if (closes[i]) fence = { marker, depth: d }; return ''; }
+    return line;
+  });
+}
+
+function withoutCode(text: string, readUnclosed = false): string {
+  return withoutFences(text, readUnclosed).map(line =>
+    line.replace(/`([^`]+)`/g, (span, inner: string, at: number) =>
+      inner.trim() === 'NO_FINDINGS' || VERDICT_LINE.test(inner.trim()) || /^\[?(?:P[0-3]|critical|high|medium|low)\]?$/i.test(inner.trim()) && CODE_LABEL_BEFORE.test(line.slice(0, at)) ? inner : ' '),
+  ).join('\n');
 }
 
 /**
@@ -361,7 +454,6 @@ const NUMBERED_ITEM = /^(?:\*\*|__)?\(?\d{1,3}[.)][\t ]+\S.*$/gm;
 
 export function classifyOutsideReview(input: OutsideReviewInput): OutsideReviewClassification {
   const { token, body } = verdictLine(input.text);
-  const plain = plainReview(body);
   const reviewed = input.gate !== 'proposal';
   const code = withoutCode(body), plainCode = plainReview(code);
   const read = withoutCode(body, true), plainRead = plainReview(read);
@@ -391,13 +483,13 @@ export function classifyOutsideReview(input: OutsideReviewInput): OutsideReviewC
     const score = Number(scores[0]![1]);
     return { ...result(score >= 7 ? 'clean' : 'findings'), score };
   }
-  if ((input.gate === 'review' || input.gate === 'proposal') && ![plain, plainReview(marked)].some(hasRecommendation)) {
+  // A last explicit not-ready blocks even when the only parsed severities are advisory.
+  const notReady = reviewed && verdicts.some(v => v !== undefined && /^not[\t ]+ready\b/i.test(v));
+  if ((input.gate === 'review' || input.gate === 'proposal') && !hasRecommendation(body, reviewed && (blocking || notReady)) && !hasRecommendation(marked, false)) {
     return result('unavailable', 'missing_markers', 'missing review completion recommendation');
   }
   if (!reviewed) return result(blocking ? 'findings' : 'clean');
   const unparsed = firstUnparsed(read);
-  // A last explicit not-ready blocks even when the only parsed severities are advisory.
-  const notReady = verdicts.some(v => v !== undefined && /^not[\t ]+ready\b/i.test(v));
   if (blocking || notReady) return { ...result('findings'), ...(unparsed ? { unparsed } : {}) };
   if (unparsed) return { ...result('unverified', 'unparsed_severity', unparsed), unparsed };
   const unready = verdicts.find(v => v !== undefined && !/^NO_?FINDINGS$/.test(v) && (!READY_VERDICT.test(v) || v.includes('?') || UNVERIFIED_CLAIM.test(v)));
