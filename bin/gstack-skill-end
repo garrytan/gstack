@@ -120,6 +120,13 @@ if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
       fi
     fi ;;
   esac
+  # Treat unexpanded stub placeholders as omitted so deterministic fallbacks
+  # still apply and literal tokens do not pollute fixed-list enums as unknown.
+  case "$EXIT_REASON" in R|REASON|EXIT_REASON) EXIT_REASON="" ;; esac
+  case "$INVOKED" in I|INVOKED) INVOKED="" ;; esac
+  case "$MODEL_FAMILY" in F|FAMILY|MODEL_FAMILY) MODEL_FAMILY="" ;; esac
+  case "$CHECKS" in C|CHECKS) CHECKS="" ;; esac
+  case "$USED_BROWSE" in YN|USED_BROWSE) USED_BROWSE="no" ;; esac
   # Deterministic fallbacks for omitted fields and canonical normalization of
   # known model IDs to the fixed telemetry enum (never guess unknown values).
   [ -z "$EXIT_REASON" ] && [ "$OUTCOME" = "success" ] && EXIT_REASON="completed"
@@ -130,12 +137,12 @@ if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
   case "$MODEL_FAMILY" in
     ''|*$'\n'*) ;;
     *)
-      _mf_norm=$(printf '%s' "$MODEL_FAMILY" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/\[[^]]*\]$//' -e 's/[[:space:]]*$//' -e 's#^[a-z0-9._-]*/##')
+      _mf_norm=$(printf '%s' "$MODEL_FAMILY" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/\[[^]]*\]$//' -e 's/[[:space:]]*$//' -e 's#^[a-z0-9._-]*/##' -e 's/^\([a-z0-9-]*\.\)\{0,1\}anthropic\.//' -e 's/-v[0-9][0-9]*:[0-9][0-9]*$//')
       case "$_mf_norm" in
         claude_opus|claude_sonnet|claude_haiku|claude_other|gpt|gemini|other) MODEL_FAMILY="$_mf_norm" ;;
-        claude-opus|claude-opus[-_.]*|claude_opus[-_.]*|opus|opus[-_.]*) MODEL_FAMILY=claude_opus ;;
-        claude-sonnet|claude-sonnet[-_.]*|claude_sonnet[-_.]*|sonnet|sonnet[-_.]*) MODEL_FAMILY=claude_sonnet ;;
-        claude-haiku|claude-haiku[-_.]*|claude_haiku[-_.]*|haiku|haiku[-_.]*) MODEL_FAMILY=claude_haiku ;;
+        claude-opus|claude-opus[-_.]*|claude_opus[-_.]*|claude-[0-9]*[-_.]opus|claude-[0-9]*[-_.]opus[-_.]*|opus|opus[-_.]*) MODEL_FAMILY=claude_opus ;;
+        claude-sonnet|claude-sonnet[-_.]*|claude_sonnet[-_.]*|claude-[0-9]*[-_.]sonnet|claude-[0-9]*[-_.]sonnet[-_.]*|sonnet|sonnet[-_.]*) MODEL_FAMILY=claude_sonnet ;;
+        claude-haiku|claude-haiku[-_.]*|claude_haiku[-_.]*|claude-[0-9]*[-_.]haiku|claude-[0-9]*[-_.]haiku[-_.]*|haiku|haiku[-_.]*) MODEL_FAMILY=claude_haiku ;;
         claude|claude[-_.]*|fable|fable[-_.]*) MODEL_FAMILY=claude_other ;;
         gpt[-_.]*|chatgpt|chatgpt[-_.]*|o1|o1[-_.]*|o3|o3[-_.]*|o4|o4[-_.]*|codex|codex[-_.]*) MODEL_FAMILY=gpt ;;
         gemini[-_.]*) MODEL_FAMILY=gemini ;;

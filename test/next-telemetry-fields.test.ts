@@ -159,6 +159,19 @@ describe.skipIf(process.platform === 'win32')('gstack-skill-end next fields', ()
       .toEqual([null, 'claude_opus', 'claude_sonnet', 'gemini', 'gpt', 'claude_other', 'unknown']);
     expect(byId.get('99-17')?.checks).toBe('not_run');
   });
+
+  test('Bedrock and version-first Claude IDs normalize accurately and unexpanded stub placeholders fall back like omitted flags', async () => {
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-20'], { ANTHROPIC_MODEL: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-21'], { ANTHROPIC_MODEL: 'anthropic.claude-opus-5-5-v1:0' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-22'], { ANTHROPIC_MODEL: 'claude-3-5-sonnet-20241022' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-23'], { ANTHROPIC_MODEL: 'claude-3-opus-20240229' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-24'], { ANTHROPIC_MODEL: 'claude-3-5-haiku-20241022' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-25', '--exit-reason', 'R', '--invoked', 'I', '--model-family', 'F', '--checks', 'C', '--used-browse', 'YN'], { GSTACK_MODEL: 'anthropic/claude-opus-5-5' });
+    const byId = new Map((await eventually(6)).map(e => [e.session_id, e]));
+    expect(['99-20', '99-21', '99-22', '99-23', '99-24'].map(id => byId.get(id)?.model_family))
+      .toEqual(['claude_sonnet', 'claude_opus', 'claude_sonnet', 'claude_opus', 'claude_haiku']);
+    expect(byId.get('99-25')).toMatchObject({ exit_reason: 'completed', invoked: null, model_family: 'claude_opus', checks: null, used_browse: false });
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('gstack-telemetry-sync batch size', () => {

@@ -29,11 +29,11 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
   const refPath = fullPreambleRefPath(ctx);
   const stub = [
     '## Claims Need Evidence',
-    '- Probe 1st;verbatim err/doc;cmd+rev,stderr on,kind+gaps,null=ok,1x',
+    'Probe 1st;verbatim err/doc;cmd+rev,stderr on,kind+gaps,null=ok,1x',
     '## Ground Rules',
-    `- No dump:\`env\`,bare \`printenv\`,\`set\`/\`-x\`,\`export\`/\`-p\`/\`-n\`/\`$(...)\`,\`declare -p\`/\`-x\`,\`typeset -p\`,\`git config --list\`/\`-l\`,\`ps aux\`/\`-ef\`/\`-o args\`,\`docker top ... args\`,\`docker inspect\` Env;git config --get;[ -n "\${NAME:-}" ] && echo set;${ctx.paths.binDir}/gstack-paths --get GSTACK_STATE_ROOT;gstack-pr-wait <n> --until green;no placeholders`,
+    `- Ban:\`env\`,bare \`printenv\`,\`set\`/\`-x\`,\`export\`/\`-p\`/\`-n\`/\`$(...)\`,\`declare -p\`/\`-x\`,\`typeset -p\`,\`git config --list\`/\`-l\`,\`ps aux\`/\`-ef\`/\`-o args\`,\`docker top ... args\`,\`docker inspect\` Env;git config --get;[ -n "\${NAME:-}" ] && echo set;${ctx.paths.binDir}/gstack-paths --get GSTACK_STATE_ROOT;gstack-pr-wait <n> --until green;no placeholders`,
     '## Completion Status & Questions',
-    '- DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;PLAN MODE EXCEPTION;--outcome success|error|abort|unknown;--used-browse yes|no',
+    '- DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome success|error|abort|unknown;--used-browse yes|no:',
     '```bash',
     `${ctx.paths.binDir}/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id SESSION_ID --tel-start TEL_START --used-browse YN --error-message "" --failed-step "" --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true`,
     '```',

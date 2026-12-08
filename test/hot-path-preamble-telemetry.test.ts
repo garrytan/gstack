@@ -77,6 +77,8 @@ describe('hot-path preamble gstack-skill-end telemetry parity', () => {
       expect(fence, host.name).not.toBe('');
       expect(extractSkillEndFlags(fence), host.name).toEqual(canonicalFlags);
       expect(fence, host.name).toContain('2>/dev/null || true');
+      const beforeFence = stub.slice(0, stub.indexOf('```bash')).trimEnd().split('\n').at(-1) ?? '';
+      expect(beforeFence, `${host.name} must keep run-last cue before gstack-skill-end fence`).toMatch(/\blast\b/i);
       expect(Buffer.byteLength(stub, 'utf8'), host.name).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
       expect(Buffer.byteLength(generateSharedPreambleFile(ctx), 'utf8'), host.name).toBeLessThanOrEqual(
         HOT_PATH_PREAMBLE_MAX_BYTES,
