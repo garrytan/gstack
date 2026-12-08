@@ -88,8 +88,10 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
     ];
     for (const { label, text } of skillDocs) {
-      expect(text, `${label}: missing non-blocking simplification lens`).toContain('simplification lens (scope creep, moving parts, CC>10)');
+      expect(text, `${label}: missing non-blocking simplification lens`).toContain('advisory simplification (scope creep, moving parts, CC>10)');
       expect(text, `${label}: guesses must stay in never-CRITICAL INFORMATIONAL list`).toMatch(/INFORMATIONAL` \(never `CRITICAL`\):\*\*[^\n]*guesses/);
+      expect(text, `${label}: missing (max severity) dedup rule`).toContain('**One root cause = one finding** (max severity).');
+      expect(text, `${label}: missing bad flag/arg contract rule`).toContain('(bad flag/arg, exit `0` on err)');
       expect(text, `${label}: missing CRITICAL blocking floor`).toContain('would fail a test, break production, or lose data or secrets');
     }
 
@@ -99,11 +101,12 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'), 'utf8').replace(/\r\n/g, '\n') },
     ];
     for (const { label, text } of fullWorkflowDocs) {
-      expect(text, `${label}: missing full Non-blocking Simplification Lens`).toContain('**Non-blocking Simplification Lens (`INFORMATIONAL` only — never `CRITICAL`):**');
+      expect(text, `${label}: missing full Non-blocking Simplification Lens`).toContain('**Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, ASK-only in Fix-First):**');
       expect(text, `${label}: missing Scope creep check`).toContain('1. **Scope creep:**');
       expect(text, `${label}: missing Moving parts check`).toContain('2. **Moving parts:**');
       expect(text, `${label}: missing Complexity hotspot check`).toContain('3. **Complexity hotspot (optional deterministic check):**');
       expect(text, `${label}: missing zero blocking power guard`).toContain('zero blocking power');
+      expect(text, `${label}: missing advisory:true ASK-only Fix-First guard`).toContain('always emit with `advisory:true` so Step 5a keeps it ASK-only');
     }
   });
 

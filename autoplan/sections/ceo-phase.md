@@ -24,7 +24,7 @@ announcement. Dispatching a reviewer never completes its step.
   first. For every new moving part (service, store, state machine, abstraction, or
   config flag), state in one line what simpler alternative was rejected and why; an
   unjustified moving part is a finding.
-- Alternatives: pick highest completeness (P1). If tied, pick simplest (P5).
+- Alternatives: pick highest completeness (P1). If tied, pick simplest (P3/P5).
   If top 2 are close → mark TASTE DECISION.
 - Scope expansion: in blast radius + <1d CC → approve (P2). Outside → defer to TODOS.md (P3).
   Duplicates → reject (P4). Borderline (3-5 files) → mark TASTE DECISION.

@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import { ROOT, SMALL_PLAN, autoplan, env, journal, readRun } from './helpers/autoplan-run-fixture';
 import { capyRunner } from './helpers/autoplan-capy';
 import { captureDraft } from '../lib/autoplan-lean';
-import { PLAIN_PROSE_THESIS, SUBTRACT_MOVING_PARTS, ZERO_LLM_BASELINE, writePrompts, type Phase } from '../lib/autoplan-prompts';
+import { PLAIN_PROSE_THESIS_CHECK, SUBTRACT_MOVING_PARTS, ZERO_LLM_BASELINE, writePrompts, type Phase } from '../lib/autoplan-prompts';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-lean-'));
 afterAll(() => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -603,14 +603,14 @@ describe('zero-LLM deterministic baseline check in unattended CEO prompts', () =
 describe('plain-prose thesis and subtraction check in unattended CEO prompts', () => {
   const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
 
-  test('matches the interactive /autoplan Phase 1 CEO wording verbatim', () => {
+  test('aligns with the interactive /autoplan Phase 1 CEO wording and preserves the INPUT: receipt line', () => {
     const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'ceo-phase.md.tmpl'), 'utf8');
-    const thesisMatch = /^- \*\*(Plain-prose thesis first:)\*\*([\s\S]*?)(?=\n- |\n\n)/m.exec(tmpl);
     const subMatch = /^- \*\*(Subtract & justify moving parts:)\*\*([\s\S]*?)(?=\n- |\n\n)/m.exec(tmpl);
-    expect(thesisMatch).not.toBeNull();
     expect(subMatch).not.toBeNull();
-    expect(PLAIN_PROSE_THESIS).toBe(`${thesisMatch![1]}${thesisMatch![2]}`.replace(/\s+/g, ' ').trim());
     expect(SUBTRACT_MOVING_PARTS).toBe(`${subMatch![1]}${subMatch![2]}`.replace(/\s+/g, ' ').trim());
+    expect(PLAIN_PROSE_THESIS_CHECK).toContain('3–5 sentence plain-English thesis');
+    expect(PLAIN_PROSE_THESIS_CHECK).toContain('missing or muddy thesis is a finding');
+    expect(PLAIN_PROSE_THESIS_CHECK).toContain('after the required INPUT: line');
   });
 
   test('appears once in --kind feature and Capy-default lean CEO lens prompts', () => {
@@ -619,7 +619,7 @@ describe('plain-prose thesis and subtraction check in unattended CEO prompts', (
     const feature = run(['next', '--kind', 'feature', '--base', 'main', '--out', featureOut, '--plan', plan('p10-feature'), '--no-ui'], cwd);
     expect(feature.status, feature.stderr).toBe(0);
     const featurePrompt = fs.readFileSync(path.join(featureOut, 'eng-native-prompt.md'), 'utf8');
-    for (const rule of [PLAIN_PROSE_THESIS, SUBTRACT_MOVING_PARTS]) {
+    for (const rule of [PLAIN_PROSE_THESIS_CHECK, SUBTRACT_MOVING_PARTS]) {
       expect(occurrences(featurePrompt, rule)).toBe(1);
       expect(featurePrompt.indexOf(rule)).toBeGreaterThan(featurePrompt.indexOf('### CEO lens'));
       expect(featurePrompt.indexOf(rule)).toBeLessThan(featurePrompt.indexOf('### Eng lens'));
@@ -632,7 +632,7 @@ describe('plain-prose thesis and subtraction check in unattended CEO prompts', (
       expect(capyRes.status, capyRes.stderr).toBe(0);
       const capyPrompt = fs.readFileSync(path.join(capyOut, 'eng-native-prompt.md'), 'utf8');
       const beforeDraft = capyPrompt.slice(0, capyPrompt.indexOf('DRAFT CODE'));
-      for (const rule of [PLAIN_PROSE_THESIS, SUBTRACT_MOVING_PARTS]) {
+      for (const rule of [PLAIN_PROSE_THESIS_CHECK, SUBTRACT_MOVING_PARTS]) {
         expect(occurrences(beforeDraft, rule)).toBe(1);
         expect(beforeDraft.indexOf(rule)).toBeGreaterThan(beforeDraft.indexOf('### CEO lens'));
         expect(beforeDraft.indexOf(rule)).toBeLessThan(beforeDraft.indexOf('### Eng lens'));
@@ -649,7 +649,7 @@ describe('plain-prose thesis and subtraction check in unattended CEO prompts', (
       expect(res.status, res.stderr).toBe(0);
       const nativePrompt = fs.readFileSync(path.join(out, 'ceo-native-prompt.md'), 'utf8');
       const outsidePrompt = fs.readFileSync(path.join(out, 'ceo-outside-prompt.md'), 'utf8');
-      for (const rule of [PLAIN_PROSE_THESIS, SUBTRACT_MOVING_PARTS]) {
+      for (const rule of [PLAIN_PROSE_THESIS_CHECK, SUBTRACT_MOVING_PARTS]) {
         expect(occurrences(nativePrompt, rule), `${label} native`).toBe(1);
         expect(occurrences(outsidePrompt, rule), `${label} outside`).toBe(1);
       }
@@ -661,7 +661,7 @@ describe('plain-prose thesis and subtraction check in unattended CEO prompts', (
     fs.writeFileSync(snapshotPath, '# Plan\nAdd a deterministic parser.\n');
     for (const phase of ['design', 'dx', 'eng'] as Phase[]) {
       const prompts = writePrompts({ phase, snapshot: { nativePrompt: `review ${phase}\n`, snapshotPath, sha256: 'a'.repeat(64) }, outDir: out, priorConsensus: [] });
-      for (const rule of [PLAIN_PROSE_THESIS, SUBTRACT_MOVING_PARTS]) {
+      for (const rule of [PLAIN_PROSE_THESIS_CHECK, SUBTRACT_MOVING_PARTS]) {
         expect(fs.readFileSync(prompts.native, 'utf8')).not.toContain(rule);
         expect(fs.readFileSync(prompts.outside, 'utf8')).not.toContain(rule);
       }
