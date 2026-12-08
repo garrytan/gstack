@@ -1,0 +1,1 @@
+- `$D compare` now keeps images whose extension is uppercase, such as `Hero.PNG` or `Card.JPG`, when `--images` is a glob, and it refuses an empty image list with an error instead of building (and with `--serve`, opening) a comparison board with no options. Contributed by @Barack-zero-to-one
