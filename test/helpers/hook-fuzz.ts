@@ -17,7 +17,7 @@ export function seeded(seed: number): () => number {
   };
 }
 
-const OTHER_PROGRAMS = ['rm', 'find', 'rsync', 'shred', 'unlink', 'sudo', 'kubectl', 'docker', 'terraform', 'psql', 'aws', 'dd', 'mkfs.ext4', 'wipefs', 'cd', 'env', 'xargs', 'bash', 'gh', 'helm', 'redis-cli', 'dropdb', '/bin/rm', '/usr/bin/git', 'cmd', 'pwsh', 'npm', 'make', 'fly', 'heroku', 'bfg'];
+const OTHER_PROGRAMS = ['rm', 'find', 'rsync', 'shred', 'unlink', 'sudo', 'kubectl', 'docker', 'terraform', 'psql', 'aws', 'dd', 'mkfs.ext4', 'wipefs', 'cd', 'env', 'xargs', 'bash', 'gh', 'helm', 'redis-cli', 'dropdb', '/bin/rm', '/usr/bin/git', 'cmd', 'pwsh', 'npm', 'make', 'fly', 'heroku', 'bfg', 'Remove-Item', 'Format-Volume', 'Clear-Disk', 'Clear-Content', 'Invoke-Expression', 'Start-Process'];
 const GIT_WORDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame', 'grep', 'push', 'reset', 'checkout', 'switch', 'restore', 'clean', 'stash', 'worktree', 'filter-branch', 'filter-repo', 'reflog', 'gc', 'commit', 'branch', '-C', '-c'];
 const RISKY_WORDS = [
   'rm', 'git', 'find', 'rsync', 'shred', 'unlink', 'wipefs', 'cd', 'pushd', '/bin/rm', '/usr/bin/git', 'a/rm', 'x:-rm', 'dd', 'mkfs.ext4', 'mkfs', 'diskutil', 'eraseDisk', 'of=/dev/sda', 'if=/dev/zero',
@@ -26,7 +26,7 @@ const RISKY_WORDS = [
   '/', '/etc', '/var/data', '/usr', '/home', '/etc/passwd', '..', '../..', 'psql', 'mysql', 'sqlite3', 'DROP', 'TABLE', 'table', 'database', 'users', 'truncate', 'TRUNCATE', 'delete', 'from', 'schema',
   'kubectl', 'pod', 'docker', 'system', 'prune', 'volume', 'terraform', 'destroy', 'apply', '-destroy', 'pulumi', 'aws', 's3', 'rb', 'ec2', 'terminate-instances', 'gcloud', 'az', 'fly', 'apps', 'heroku',
   'pg:reset', 'apps:destroy', 'helm', 'uninstall', 'gh', 'repo', 'release', 'prisma', 'migrate', 'db', 'alembic', 'downgrade', 'base', 'supabase', 'rails', 'rake', 'db:reset', 'db:drop', 'manage.py', 'flush',
-  'redis-cli', 'flushall', 'dropdb', 'bfg', '--strip-blobs-bigger-than', 'powershell', 'pwsh', 'cmd', '/c', 'rd', '/s', '-enc', 'abc', 'Remove-Item', '-Recurse',
+  'redis-cli', 'flushall', 'dropdb', 'bfg', '--strip-blobs-bigger-than', 'powershell', 'pwsh', 'cmd', '/c', 'rd', '/s', '-enc', 'abc', 'Remove-Item', '-Recurse', '-Force', 'Format-Volume', 'Clear-Disk', 'Clear-Content', 'Invoke-Expression', 'Start-Process', '[IO.Directory]::Delete',
 ];
 const PLAIN_WORDS = ['-la', '-n', '5', '--oneline', '--stat', 'foo', 'bar.txt', 'src/lib', '--format=%h', 'README.md', 'node_modules', 'dist', '/tmp/x', 'x', 'bucket', '1M', 'a,b', 'user@host:path', 'v1.2.3+build'];
 const SYNTAX = [';', '&&', '||', '|', '>', '>>', '<', '$(', ')', '`', '$HOME', '$IFS', '${IFS}', '"x"', "'y'", '\n', '\t', '*', '#', '\\', '~', '~/', '>/dev/sda', '| sh', 'base64 -d'];
