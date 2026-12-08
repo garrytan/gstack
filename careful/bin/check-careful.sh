@@ -1650,21 +1650,72 @@ case "$CMD" in
     ;;
 esac
 
+# Statement-prefix classifier shared by Bash/Codex PowerShell checks and the
+# SQL TRUNCATE / cloud checks below: skips grep/rg/git grep and unpiped
+# echo/printf text so quoted mentions do not false-positive.
+_careful_stmt_at() {
+  local pre="${2%%"$1"*}" post="${2#*"$1"}" tail
+  _S="${pre##*[;&|$_NL]}"
+  tail="${post%%[;&|$_NL]*}"
+  _R="${post:${#tail}:2}"
+  _D="$post"
+  _TL="$tail"
+}
+_careful_text_only() {
+  local w sep="$2"
+  set -f
+  set -- $1
+  set +f
+  while [ $# -gt 0 ]; do case "$1" in sudo|env|command|*=*|'('|'{') shift ;; *) break ;; esac; done
+  w="${1:-}"; w="${w#(}"
+  case "$w" in
+    grep|egrep|fgrep|zgrep|rg|ag|ack) return 0 ;;
+    git) [ "${2:-}" = grep ] && return 0 ;;
+    echo|printf)
+      # Printed text that goes on to a pipe or a file may be run later.
+      sep="${_D//||/}"
+      case "$_S$_TL$sep" in *'|'*|*'>'*) ;; *) return 0 ;; esac ;;
+  esac
+  return 1
+}
+_careful_ps_rule_matches() {
+  local _re="$1" _rest="$2" _has_bt="$3" _m
+  while [[ $_rest =~ $_re ]]; do
+    _m="${BASH_REMATCH[0]}"
+    case "$_m" in
+      ';'*|'&'*|'|'*|"$_NL"*) return 0 ;;
+    esac
+    _careful_stmt_at "$_m" "$_rest"
+    if [ "$_has_bt" -eq 0 ] && case "$_S$_m" in *'$('*) false ;; *) true ;; esac && _careful_text_only "$_S" "$_R"; then
+      [ "$_D" = "$_rest" ] && return 0
+      _rest="$_D"
+      continue
+    fi
+    return 0
+  done
+  return 1
+}
+
 # --- PowerShell and cmd table (#3067) ---
 # Runs on the PowerShell tool's command, and on the part of any command from a
 # nested `powershell`/`pwsh`/`cmd` launcher onward (`pwsh -c "..."`,
-# `cmd /c rd /s /q x`, Git Bash's `cmd //c`). Plain Bash commands never reach
-# it, so Bash keeps exactly its old behavior. Best-effort: PowerShell can
-# build commands at runtime, so encoded and dynamic forms ask instead of being
-# parsed, and Claude Code permission deny rules stay the stronger layer.
-# Matching is bash [[ =~ ]] on the already-lowercased command (POSIX ERE,
-# bash 3.2 compatible): no added subprocess on the per-command path.
+# `cmd /c rd /s /q x`, Git Bash's `cmd //c`). For Bash/omitted tool_name
+# (including Codex hooks, which always report tool_name=Bash even on Windows
+# PowerShell), a second additive pass checks unambiguous PowerShell cmdlets and
+# .NET delete calls everywhere, plus PowerShell short aliases and cmd /s
+# switches on native Windows Codex sessions, using unquoted command position
+# and commit-message masking so ordinary Bash commands never false-positive.
+# Best-effort: PowerShell can build commands at runtime, so encoded and dynamic
+# forms ask instead of being parsed, and Claude Code permission deny rules stay
+# the stronger layer. Matching is bash [[ =~ ]] on the already-lowercased
+# command (POSIX ERE, bash 3.2 compatible): no added subprocess on the hot path.
 _WIN_SCAN=""
 [ "$TOOL_NAME" = "PowerShell" ] && _WIN_SCAN="$CMD_LOWER"
 _WIN_LAUNCH_RE='(^|[^a-z0-9_.$-])((powershell|pwsh|cmd)(\.exe)?([[:space:]].*)?)$'
 if [ -z "$_WIN_SCAN" ] && [[ $CMD_LOWER =~ $_WIN_LAUNCH_RE ]]; then
   _WIN_SCAN="${BASH_REMATCH[2]}"
 fi
+_WHY_DYNAMIC="Encoded or dynamic PowerShell can't be inspected, so /careful cannot tell what it will run. Read it before approving; Claude Code permission deny rules (for example \"PowerShell(Remove-Item *)\") are the stronger layer."
 if [ -n "$_WIN_SCAN" ]; then
   # cmd escapes with ^ (r^d is rd) and PowerShell with a backtick
   # (Re`move-Item is Remove-Item); dropping both only joins characters.
@@ -1677,7 +1728,6 @@ if [ -n "$_WIN_SCAN" ]; then
   _CP="(^|[;&|({}\"'${_NL}]|(powershell|pwsh|cmd)(\.exe)?([[:space:]]+(-|/+)[a-z]+([[:space:]:=]+[a-z0-9_.-]+)?)*)[[:space:]]*"
   _STMT="[^;|${_NL}]*"
   _CMD_STMT="[^;|&${_NL}]*"
-  _WHY_DYNAMIC="Encoded or dynamic PowerShell can't be inspected, so /careful cannot tell what it will run. Read it before approving; Claude Code permission deny rules (for example \"PowerShell(Remove-Item *)\") are the stronger layer."
   # One table: pattern name, ERE, warning. Parameters match any unique
   # prefix PowerShell accepts (-r/-rec/-recurse, -fo/-forc/-force; -f alone
   # is ambiguous with -Filter), with or without a :$true value.
@@ -1727,6 +1777,101 @@ if [ -n "$_WIN_SCAN" ]; then
     _WI=$((_WI + 3))
   done
 fi
+if [ -z "$WARN" ] && [ "$TOOL_NAME" != "PowerShell" ]; then
+  # Additive PowerShell coverage for tool_name=Bash (or omitted tool_name):
+  # Codex on Windows executes PowerShell natively while reporting tool_name=Bash.
+  # Unquoted command position + commit-message masking avoids false positives on
+  # quoted echo/rg/grep arguments and ordinary POSIX commands.
+  _NL=$'\n'
+  _PS_CP="(^|[;&|({${_NL}])[[:space:]]*"
+  _STMT="[^;|${_NL}]*"
+  _CMD_STMT="[^;|&${_NL}]*"
+  _PS_HAS_BT=0
+  case "$CMD_MEDIUM_LOWER" in *"$_BT"*) _PS_HAS_BT=1 ;; esac
+  if [ "${GSTACK_HOOK_IS_WINDOWS:-0}" = 1 ] && [ "${GSTACK_HOOK_HOST:-}" = "codex" ]; then
+    _PS_SCAN="${CMD_MEDIUM_LOWER//^/}"
+    _PS_SCAN="${_PS_SCAN//\`/}"
+    _PS_BASH_RULES=(
+      ps_remove_item
+      "${_PS_CP}(remove-item|rm|ri|del|erase|rd|rmdir)[[:space:]](${_STMT}[[:space:]])?-(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)([[:space:]:]|$)"
+      "Destructive: PowerShell Remove-Item (or rm/ri/del/erase/rd/rmdir) with -Recurse or -Force. This permanently removes files."
+      cmd_rd_s
+      "${_PS_CP}(rd|rmdir)[[:space:]](${_CMD_STMT}[[:space:]])?(/[a-z])*/s([[:space:]/]|$)"
+      "Destructive: cmd rd/rmdir /s deletes a whole directory tree."
+      cmd_del_s
+      "${_PS_CP}(del|erase)[[:space:]](${_CMD_STMT}[[:space:]])?(/[a-z])*/s([[:space:]/]|$)"
+      "Destructive: cmd del/erase /s deletes matching files in every subdirectory."
+      ps_format_volume
+      "${_PS_CP}format-volume([[:space:]]|$)"
+      "Destructive: Format-Volume erases a whole volume."
+      ps_clear_disk
+      "${_PS_CP}clear-disk([[:space:]]|$)"
+      "Destructive: Clear-Disk wipes every partition on a disk."
+      ps_clear_content
+      "${_PS_CP}(clear-content|clc)([[:space:]]|$)"
+      "Destructive: Clear-Content empties files (like truncate)."
+      ps_dotnet_delete
+      '\[(system\.)?io\.(directory|file)\]::delete'
+      "Destructive: .NET [IO.Directory]::Delete / [IO.File]::Delete removes files without Remove-Item."
+      ps_invoke_expression
+      "${_PS_CP}(invoke-expression|iex)([[:space:](]|$)"
+      "PowerShell Invoke-Expression (iex). ${_WHY_DYNAMIC}"
+      ps_start_process_shell
+      "${_PS_CP}(start-process|saps|start)[[:space:]](${_STMT}[[:space:]\"',])?(powershell|pwsh|cmd|bash|wsl|sh)(\.exe)?([[:space:]\"',]|$)"
+      "Start-Process launching another shell. ${_WHY_DYNAMIC}"
+      ps_call_operator
+      "(^|[^&])&[[:space:]]*[\$(]"
+      "PowerShell call operator on a variable or expression (& \$cmd). ${_WHY_DYNAMIC}"
+    )
+    _WI=0
+    while [ "$_WI" -lt "${#_PS_BASH_RULES[@]}" ]; do
+      if _careful_ps_rule_matches "${_PS_BASH_RULES[$((_WI + 1))]}" "$_PS_SCAN" "$_PS_HAS_BT"; then
+        PATTERN="${_PS_BASH_RULES[$_WI]}"
+        WARN="${_PS_BASH_RULES[$((_WI + 2))]} (pattern: $PATTERN)"
+        break
+      fi
+      _WI=$((_WI + 3))
+    done
+  else
+    _PS_SCAN="${CMD_MEDIUM_LOWER//\`/}"
+    case "$_PS_SCAN" in
+      *remove-item*|*format-volume*|*clear-disk*|*clear-content*|*::delete*|*invoke-expression*|*start-process*)
+        _PS_BASH_RULES=(
+          ps_remove_item
+          "${_PS_CP}remove-item[[:space:]](${_STMT}[[:space:]])?-(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)([[:space:]:]|$)"
+          "Destructive: PowerShell Remove-Item (or rm/ri/del/erase/rd/rmdir) with -Recurse or -Force. This permanently removes files."
+          ps_format_volume
+          "${_PS_CP}format-volume([[:space:]]|$)"
+          "Destructive: Format-Volume erases a whole volume."
+          ps_clear_disk
+          "${_PS_CP}clear-disk([[:space:]]|$)"
+          "Destructive: Clear-Disk wipes every partition on a disk."
+          ps_clear_content
+          "${_PS_CP}clear-content([[:space:]]|$)"
+          "Destructive: Clear-Content empties files (like truncate)."
+          ps_dotnet_delete
+          '\[(system\.)?io\.(directory|file)\]::delete'
+          "Destructive: .NET [IO.Directory]::Delete / [IO.File]::Delete removes files without Remove-Item."
+          ps_invoke_expression
+          "${_PS_CP}invoke-expression([[:space:](]|$)"
+          "PowerShell Invoke-Expression (iex). ${_WHY_DYNAMIC}"
+          ps_start_process_shell
+          "${_PS_CP}start-process[[:space:]](${_STMT}[[:space:]\"',])?(powershell|pwsh|cmd|bash|wsl|sh)(\.exe)?([[:space:]\"',]|$)"
+          "Start-Process launching another shell. ${_WHY_DYNAMIC}"
+        )
+        _WI=0
+        while [ "$_WI" -lt "${#_PS_BASH_RULES[@]}" ]; do
+          if _careful_ps_rule_matches "${_PS_BASH_RULES[$((_WI + 1))]}" "$_PS_SCAN" "$_PS_HAS_BT"; then
+            PATTERN="${_PS_BASH_RULES[$_WI]}"
+            WARN="${_PS_BASH_RULES[$((_WI + 2))]} (pattern: $PATTERN)"
+            break
+          fi
+          _WI=$((_WI + 3))
+        done
+        ;;
+    esac
+  fi
+fi
 
 # rm -rf / rm -r / rm -R / rm --recursive with a target that is not scratch
 # (GEVA-560: /tmp, mktemp, caches and build artifacts no longer ask).
@@ -1748,32 +1893,8 @@ fi
 _RX_TRUNC="(^|[^[:alnum:]_])truncate[[:space:]]+table([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])truncate[[:space:]]+[[:alnum:]_.\"${_BT}]+[[:space:]]*(;|cascade([^[:alnum:]_]|\$)|restart([^[:alnum:]_]|\$))"
 _RX_TRUNC_ANY="(^|[^[:alnum:]_])truncate[[:space:]]+[[:alnum:]_.\"${_BT}]"
 # The SQL shape alone does not count inside a search (grep, rg, git grep) or
-# text printed with echo or printf that is not piped on to another command.
-_careful_stmt_at() {
-  local pre="${2%%"$1"*}" post="${2#*"$1"}" tail
-  _S="${pre##*[;&|$_NL]}"
-  tail="${post%%[;&|$_NL]*}"
-  _R="${post:${#tail}:2}"
-  _D="$post"
-  _TL="$tail"
-}
-_careful_text_only() {
-  local w sep="$2"
-  set -f
-  set -- $1
-  set +f
-  while [ $# -gt 0 ]; do case "$1" in sudo|env|command|*=*|'('|'{') shift ;; *) break ;; esac; done
-  w="${1:-}"; w="${w#(}"
-  case "$w" in
-    grep|egrep|fgrep|zgrep|rg|ag|ack) return 0 ;;
-    git) [ "${2:-}" = grep ] && return 0 ;;
-    echo|printf)
-      # Printed text that goes on to a pipe or a file may be run later.
-      sep="${_D//||/}"
-      case "$_S$_TL$sep" in *'|'*|*'>'*) ;; *) return 0 ;; esac ;;
-  esac
-  return 1
-}
+# text printed with echo or printf that is not piped on to another command
+# (uses _careful_stmt_at and _careful_text_only defined above).
 if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *truncate*) true ;; *) false ;; esac; then
   _hit=0
   if [[ $CMD_MEDIUM_LOWER =~ $_RX_TRUNC_ANY ]] && [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then _hit=1; fi

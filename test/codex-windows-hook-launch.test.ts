@@ -445,34 +445,45 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
     const contractCmd: string = doc.hooks.Stop[0].hooks[0].commandWindows;
     expect(guardCmd).toContain(isolatedBunDir.replaceAll('\\', '/'));
 
-    // Strip every PATH directory containing bun (and isolatedBunDir) while keeping system tools
-    // and node/python3 for check-careful.sh's JSON extractor so commandWindows must supply Bun.
+    // Strip every PATH directory containing bun, python3, or node (and isolatedBunDir)
+    // so commandWindows supplies the ONLY runtime (Bun) for both the TypeScript hook
+    // entrypoint and careful/bin/hook-extract.sh's JSON extractor.
     const sysRoot = process.env.SystemRoot ?? 'C:\\Windows';
     const rawPath = Object.entries(process.env).find(([k]) => /^path$/i.test(k))?.[1] ?? '';
     const isoNorm = path.resolve(isolatedBunDir).toLowerCase();
-    const pathWithoutBun = rawPath
+    const pathWithoutRuntimes = rawPath
       .split(';')
       .filter((entry) => {
         const trimmed = entry.trim();
         if (!trimmed) return false;
         if (path.resolve(trimmed).toLowerCase() === isoNorm) return false;
-        return !fs.existsSync(path.join(trimmed, 'bun.exe')) && !fs.existsSync(path.join(trimmed, 'bun'));
+        return (
+          !fs.existsSync(path.join(trimmed, 'bun.exe')) &&
+          !fs.existsSync(path.join(trimmed, 'bun')) &&
+          !fs.existsSync(path.join(trimmed, 'python3.exe')) &&
+          !fs.existsSync(path.join(trimmed, 'python3')) &&
+          !fs.existsSync(path.join(trimmed, 'node.exe')) &&
+          !fs.existsSync(path.join(trimmed, 'node'))
+        );
       })
       .join(';');
-    expect(Bun.which('bun', { PATH: pathWithoutBun })).toBeNull();
+    expect(Bun.which('bun', { PATH: pathWithoutRuntimes })).toBeNull();
+    expect(Bun.which('python3', { PATH: pathWithoutRuntimes })).toBeNull();
+    expect(Bun.which('node', { PATH: pathWithoutRuntimes })).toBeNull();
     const psExe = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const runHook = (commandWindows: string, payload: unknown) => {
+    const runHook = (commandWindows: string, payload: unknown, extraEnv: Record<string, string> = {}) => {
       const env: NodeJS.ProcessEnv = {};
       for (const [k, v] of Object.entries(process.env)) {
         if (!/^path$/i.test(k) && v !== undefined) env[k] = v;
       }
-      env.PATH = pathWithoutBun;
+      env.PATH = pathWithoutRuntimes;
       env.CODEX_HOME = codexHome;
       env.GSTACK_INSTALLED_SKILLS_DIR = '';
       env.GSTACK_STATE_ROOT = stateRoot;
       env.GSTACK_DESTRUCTIVE_GUARD = 'on';
       env.GSTACK_SKILL_ROUTING = 'on';
       env.GSTACK_SKILL_CONTRACTS = 'on';
+      Object.assign(env, extraEnv);
       const wrapped = commandWindows + '\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1';
       return spawnSync(psExe, ['-NoProfile', '-Command', wrapped], {
         input: JSON.stringify(payload),
@@ -482,17 +493,63 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       });
     };
 
-    const guardRes = runHook(guardCmd, {
-      hook_event_name: 'PreToolUse',
-      tool_name: 'Bash',
-      tool_input: { command: 'rm -rf /' },
-      cwd: workDir,
-    });
+    const guardRes = runHook(
+      guardCmd,
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'rm -rf /' },
+        cwd: workDir,
+      },
+      { GSTACK_SESSION_KIND: '', GSTACK_HEADLESS: '1' },
+    );
     expect(guardRes.status, 'stdout=' + guardRes.stdout + '\nstderr=' + guardRes.stderr).toBe(0);
+    const guardOut = JSON.parse(guardRes.stdout);
     expect(
-      JSON.parse(guardRes.stdout).hookSpecificOutput?.permissionDecision,
+      guardOut.hookSpecificOutput?.permissionDecision,
       'stdout=' + guardRes.stdout + '\nstderr=' + guardRes.stderr,
     ).toBe('deny');
+    expect(guardOut.hookSpecificOutput?.permissionDecisionReason, guardRes.stdout).toContain('[careful][HIGH]');
+    expect(guardOut.hookSpecificOutput?.permissionDecisionReason, guardRes.stdout).not.toContain('Could not parse');
+    expect(guardOut.systemMessage, guardRes.stdout).toBeUndefined();
+
+    // Native PowerShell commands sent under Codex's Bash matcher must also be blocked on Windows.
+    const interactiveEnv = { GSTACK_SESSION_KIND: '', GSTACK_HEADLESS: '', OPENCLAW_SESSION: '', CI: '', GITHUB_ACTIONS: '', CODEX_THREAD_ID: '' };
+    for (const [psCmd, pattern] of [
+      ['Remove-Item -Recurse -Force C:\\proj', 'ps_remove_item'],
+      ['Get-ChildItem build | ri -r -fo', 'ps_remove_item'],
+      ['Format-Volume -DriveLetter D', 'ps_format_volume'],
+    ]) {
+      const psRes = runHook(
+        guardCmd,
+        {
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Bash',
+          tool_input: { command: psCmd },
+          cwd: workDir,
+        },
+        interactiveEnv,
+      );
+      expect(psRes.status, psCmd + ' stderr=' + psRes.stderr).toBe(0);
+      const psOut = JSON.parse(psRes.stdout);
+      expect(psOut.hookSpecificOutput?.permissionDecision, psCmd + ' stdout=' + psRes.stdout).toBe('deny');
+      expect(psOut.hookSpecificOutput?.permissionDecisionReason, psCmd).toContain('pattern: ' + pattern);
+    }
+
+    for (const safeCmd of ['Remove-Item x.txt', 'git status']) {
+      const safeRes = runHook(
+        guardCmd,
+        {
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Bash',
+          tool_input: { command: safeCmd },
+          cwd: workDir,
+        },
+        interactiveEnv,
+      );
+      expect(safeRes.status, safeCmd + ' stderr=' + safeRes.stderr).toBe(0);
+      expect(safeRes.stdout.trim(), safeCmd).toBe('');
+    }
 
     const freezeDeny = runHook(freezeCmd, {
       hook_event_name: 'PreToolUse',
