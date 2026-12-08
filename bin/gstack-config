@@ -210,9 +210,11 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # agent_model: the model for gstack agents (lanes, subagents, reviewers): host,
 # a family (opus, fable, sonnet, haiku, astra, sol, luna, terra, neon) or <provider>/<model>.
 # Absent = host. A preference, not a policy: gstack-models resolve --role agent.
-# ux_design_model: optional model preference for UX, UI, and design work (specs,
-# mockups, UI builds, design polish); same values as agent_model. Absent = falls
-# back to agent_model (then host): gstack-models resolve --role ux_design.
+# ux_design_model: optional model preference strictly for UX, UI, and design
+# views/components (plus bounded hard/security escalation legs); backend, infra,
+# OAuth, stream proxies, VPNs, CV/data pipelines, push notifications, tests, and
+# plumbing stay on agent_model. Same values as agent_model. Absent = falls back
+# to agent_model (then host): gstack-models resolve --role ux_design.
 # Invalid writes are rejected and preserve the stored value.
 # codex_effort:             # Codex reasoning effort for outside reviews and /codex:
 #                           #   minimal | low | medium | high | xhigh | max | ultra.

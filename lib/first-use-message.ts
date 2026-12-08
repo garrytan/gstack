@@ -9,6 +9,7 @@
  * renderBrief() is what the cold checker from the other model family is given, and nothing more.
  */
 import { buildLabel, type Decision, type FirstUseError, type Manifest } from './first-use';
+import { isUiPlatform } from './first-use-visual-gate';
 
 /** A play link; exactly one is `install`: the route the owner gets this exact build from (an invite, a store page or the deployed URL). */
 export interface PlayLink { url: string; label: string; login_gated?: boolean; install?: boolean }
@@ -28,7 +29,7 @@ export interface PlaySpec {
   links: PlayLink[]; device: string; setup: string; account: string; target: PlayTarget; what: string; start: string; steps: PlayStep[]; action_writes?: ActionWrites[];
   /** The one user task the owner finishes start to finish on the delivered build (R140), checked as the last step. */
   task: PlayStep;
-  controls: string; minutes: number; learn: string; report: string; quirks: string; reply_word: string; full_house?: FullHouse | string;
+  controls: string; minutes: number; learn: string; report: string; quirks: string; reply_word: string; full_house?: FullHouse | string; visual_gate?: boolean;
 }
 /** R47's ten parts in order, with the play-spec fields each one reads. */
 export const PLAY_PARTS: Array<{ part: string; fields: Array<keyof PlaySpec> }> = [
@@ -92,9 +93,15 @@ export function checkPlaySpec(raw: unknown, platform?: string): { spec: PlaySpec
   const acts = o.action_writes === undefined ? undefined : Array.isArray(o.action_writes) ? o.action_writes as Array<Record<string, unknown>> : [];
   if (acts ? acts.length !== 5 || !acts.every(a => !!str(a?.writes)) : kind === 'real') bad.add('action_writes');
   const fullHouse = checkFullHouse(o.full_house, platform);
-  if (bad.size || 'bad' in fullHouse) {
+  const badVisualGate = o.visual_gate !== undefined && typeof o.visual_gate !== 'boolean'
+    ? 'visual_gate must be true or false'
+    : o.visual_gate === false && isUiPlatform(platform)
+      ? `visual_gate cannot be disabled on UI platform ${platform} (ios, android, web, and macos require the pre-handoff visual & taste gate)`
+      : undefined;
+  if (bad.size || 'bad' in fullHouse || badVisualGate) {
     const parts = PLAY_PARTS.filter(p => p.fields.some(f => bad.has(f))).map(p => `${p.part} (${p.fields.filter(f => bad.has(f)).join(', ')})`);
     if ('bad' in fullHouse) parts.push(`Full-house layout (full_house: ${fullHouse.bad})`);
+    if (badVisualGate) parts.push(`Visual & taste gate (${badVisualGate})`);
     return { error: { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: `missing or invalid: ${parts.join('; ')}` } };
   }
   const installs = links.filter(l => l.install === true).length;
@@ -117,7 +124,8 @@ export function checkPlaySpec(raw: unknown, platform?: string): { spec: PlaySpec
     steps: steps.map(s => ({ text: str(s.text), ...writesOf(s) })), task: { text: str(task.text), ...writesOf(task) },
     ...(acts ? { action_writes: acts.map(writesOf) } : {}),
     ...(o.full_house !== undefined ? { full_house: fullHouse.value } : {}),
-    ...Object.fromEntries(TEXT_FIELDS.map(f => [f, str(o[f])])) as Omit<PlaySpec, 'links' | 'minutes' | 'target' | 'steps' | 'task' | 'action_writes'>,
+    ...(typeof o.visual_gate === 'boolean' ? { visual_gate: o.visual_gate } : {}),
+    ...Object.fromEntries(TEXT_FIELDS.map(f => [f, str(o[f])])) as Record<typeof TEXT_FIELDS[number], string>,
   };
   return { spec };
 }
@@ -158,6 +166,16 @@ export function renderPlayMessage(d: Decision, now: Date = new Date()): string {
     ...d.verdicts.filter(v => v.notice).map(v => `- At step ${v.n} you'll see: ${v.notice}`),
     ...(d.layout?.findings ?? []).filter(x => x.waiver).map(x => `- On a crowded screen, ${x.rule === 'text-overlap' ? 'overlapping on purpose' : 'cut short on purpose'}: ${x.locator && x.evidence.endsWith(` at ${x.locator}`) ? x.evidence.slice(0, -` at ${x.locator}`.length) : x.evidence} (the builder's reason: ${x.waiver})`)];
   const limits = d.layout && m.full_house ? [`**Checked at the limits:** the builder declared them as ${m.full_house.limits}; gstack measured those screens at ${d.layout.viewports.join(' and ')} and found no cut-off or overlapping text${d.layout.waived ? ` beyond the ${d.layout.waived} left on purpose above` : ''}.`, ''] : [];
+  const visualGate = d.visual_gate ? (() => {
+    const vg = d.visual_gate;
+    const shots = Array.isArray(vg.screenshots) ? vg.screenshots : [];
+    const benches = Array.isArray(vg.benchmarks) ? vg.benchmarks : [];
+    const judgesList = Array.isArray(vg.judges) ? vg.judges : [];
+    const forms = [...new Set(shots.map(s => s.form_factor))].join(', ');
+    const apps = [...new Set(benches.map(b => `${b.app} (${b.source})`))].join(', ');
+    const judges = judgesList.map(j => j.model).join(' + ');
+    return [`**Visual & taste gate:** ${shots.length} target-form-factor screenshot${shots.length === 1 ? '' : 's'} (${forms}), benchmarked against ${apps}, graded by ${judges} with zero open P0/P1 visual, layout, truncation, or taste defects.`, ''];
+  })() : [];
   const held = /^none$/i.test(m.holding.build) ? 'none yet: this is your first build of it.'
     : `${m.holding.build}. Known defects in it: ${m.holding.defects}.`;
   return [
@@ -166,6 +184,7 @@ export function renderPlayMessage(d: Decision, now: Date = new Date()): string {
     `**What you'll notice:**`, ...(notice.length ? notice : ['- nothing beyond the known quirks above']), '',
     `**The build on your device now:** ${held}`, '',
     ...limits,
+    ...visualGate,
     `**Checked before it reached you:** an agent from another model family (${m.checker.model}) followed these exact steps on ${targetLabel(m.play.target)}, on a ${platformName[m.build.platform]} ${m.build.platform === 'ios' || m.build.platform === 'android' ? 'device' : 'setup'} like yours. One line per step:`,
     ...d.verdicts.map(v => `- ${v.n} (${v.verdict}): ${v.line}`),
     '',

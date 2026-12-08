@@ -30,6 +30,11 @@ export const AGENT_MODEL_EXEMPTIONS = Object.freeze([
   'a model under test in an eval (gstack-models resolve --role eval-arms, /eval-plan arms)',
 ]);
 
+export const UX_DESIGN_SCOPE = Object.freeze({
+  strictlyFor: 'UX, UI, and design views/components (plus bounded hard/security escalation legs)',
+  keepOnAgentModel: 'backend, infrastructure, OAuth, stream proxies, VPNs, computer vision/data pipelines, push notifications, tests, and plumbing',
+});
+
 const PROVIDER_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/;
 
@@ -83,6 +88,7 @@ export interface UxDesignModelSelection {
     agentFallback: string | null;
   };
   crossFamilyReview: CrossFamilyReviewGuidance;
+  scope: { readonly strictlyFor: string; readonly keepOnAgentModel: string };
   warnings: string[];
   exemptions: readonly string[];
 }
@@ -432,6 +438,7 @@ export function resolveUxDesignModel(opts: { env?: StateRootEnv; platform?: Node
         source,
         sources,
         crossFamilyReview: selectCrossFamilyReviewers(null, null),
+        scope: UX_DESIGN_SCOPE,
         warnings: prefs.warnings,
         exemptions: AGENT_MODEL_EXEMPTIONS,
       };
@@ -448,6 +455,7 @@ export function resolveUxDesignModel(opts: { env?: StateRootEnv; platform?: Node
       source,
       sources,
       crossFamilyReview: selectCrossFamilyReviewers(parsed.provider, parsed.model),
+      scope: UX_DESIGN_SCOPE,
       warnings: prefs.warnings,
       exemptions: AGENT_MODEL_EXEMPTIONS,
     };
@@ -484,6 +492,7 @@ export function resolveUxDesignModel(opts: { env?: StateRootEnv; platform?: Node
       agentFallback: isDefaultHost ? null : agent.value,
     },
     crossFamilyReview: selectCrossFamilyReviewers(agent.provider, agent.model),
+    scope: UX_DESIGN_SCOPE,
     warnings,
     exemptions: AGENT_MODEL_EXEMPTIONS,
   };
@@ -506,6 +515,7 @@ export function renderUxDesignModel(s: UxDesignModelSelection): string[] {
     : s.status === 'selected'
       ? `  cross-family reviewers: provider family for ${s.id} is unrecognized; choose a reviewer from a different model provider family (allowed frontier families: ${cfr.allowedFamilies.join(', ')})`
       : `  cross-family reviewers: choose a provider family different from the running host (allowed frontier families: ${cfr.allowedFamilies.join(', ')})`));
+  lines.push(`  scope: strictly ${s.scope.strictlyFor}; keep ${s.scope.keepOnAgentModel} on agent_model (e.g. google/gemini-4-neon xhigh)`);
   lines.push(`  exempt: ${s.exemptions.join('; ')}`);
   lines.push('  change it on this machine: gstack-config set ux_design_model <host|family|provider/model>; keep it across Capy machines: ux_design_model in the skill folder\'s preferences.yaml');
   for (const w of s.warnings) lines.push(`  warning: ${sanitize(w)}`);

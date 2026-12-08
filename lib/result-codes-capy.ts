@@ -177,8 +177,8 @@ export const CAPY_RESULT_CODES = {
   },
   FIRST_USE_SAME_FAMILY: {
     anchor: 'first-use-same-family', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the checker is from the builder’s model family, its family is unknown, or a result was recorded by a model other than the run’s checker family',
-    fix: 'name the builder and checker as provider/model ids from different families (for example anthropic/… and openai/…), and record results only from the checker',
+    summary: 'the checker or a visual-gate judge shares the builder/UI-builder model family, has an unrecognized family, has fewer than two distinct recognized non-builder visual judge families, or recorded a result outside the run’s checker family',
+    fix: 'use recognized provider/model ids from different families than the builder/UI builder (recommended: google/gemini-4-carbon and openai/gpt-6.2-astra for Anthropic UI), and record step results only from the checker',
   },
   FIRST_USE_NO_PRIVATE_DRIVE: {
     anchor: 'first-use-no-private-drive', doc: 'crew/docs/troubleshooting.md',
@@ -192,7 +192,7 @@ export const CAPY_RESULT_CODES = {
   },
   FIRST_USE_REFUSED: {
     anchor: 'first-use-refused', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the build has not cleared its first-use check, so no try-it message or "v1 is ready" report may go out',
-    fix: 'act on each reason the line lists: fix and replay each unplayed, broken, wrong, thin day-one or needs-lookup step, rerun links within 15 minutes of sending, add the predicted score, or start a new run for a new build or changed rows or quotes',
+    summary: 'the build has not cleared its first-use check or pre-handoff visual & taste gate, so no try-it message or "v1 is ready" report may go out',
+    fix: 'act on each reason the line lists: fix and replay each unplayed, broken, wrong, thin day-one or needs-lookup step, rerun links within 15 minutes of sending, clear gstack-first-use visual-gate on UI platforms with zero open P0/P1 defects, add the predicted score, or start a new run for a new build or changed rows or quotes',
   },
 } satisfies Record<string, ResultCode>;

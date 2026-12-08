@@ -2,16 +2,17 @@
 /**
  * gstack-first-use — the cold first-use check for a first version or app build (docs/first-use-check.md).
  *
- *   gstack-first-use start   --app <slug> --plan <plan.md> --play <play.json> --platform ios|android|web|macos|server --commit <sha>
- *                            (--testflight <build> | --deploy <version>) [--phone-build <id>] --holding <build label|none> --holding-defects <list|none>
- *                            --builder <model> --checker <model> [--json]
- *   gstack-first-use brief   --run <dir>
- *   gstack-first-use record  --run <dir> --step <n> --verdict useful|thin|wrong|broken --line <text> --evidence <file> --device <text>
- *                            --account <text> --target <text> --by <model> [--needs-lookup <text>] [--notice <text>] [--json]
- *   gstack-first-use predict --run <dir> --score <1-10> --why <text> --by <model> [--json]
- *   gstack-first-use links   --run <dir> --account <owner-equivalent account> --device-class ios|android|web [--json]
- *   gstack-first-use layout  --run <dir> [--json]
- *   gstack-first-use check   --run <dir> --platform … --commit … (--testflight … | --deploy …) [--json]
+ *   gstack-first-use start       --app <slug> --plan <plan.md> --play <play.json> --platform ios|android|web|macos|server --commit <sha>
+ *                                (--testflight <build> | --deploy <version>) [--phone-build <id>] --holding <build label|none> --holding-defects <list|none>
+ *                                --builder <model> [--ui-builder <model>] --checker <model> [--json]
+ *   gstack-first-use brief       --run <dir>
+ *   gstack-first-use record      --run <dir> --step <n> --verdict useful|thin|wrong|broken --line <text> --evidence <file> --device <text>
+ *                                --account <text> --target <text> --by <model> [--needs-lookup <text>] [--notice <text>] [--json]
+ *   gstack-first-use predict     --run <dir> --score <1-10> --why <text> --by <model> [--json]
+ *   gstack-first-use links       --run <dir> --account <owner-equivalent account> --device-class ios|android|web|macos|server [--json]
+ *   gstack-first-use layout      --run <dir> [--json]
+ *   gstack-first-use visual-gate --run <dir> (--spec <visual-gate.json> | --build-fingerprint <fp> --screenshot … --form-factor … --benchmark … --judge … [--defect …]) [--json]
+ *   gstack-first-use check       --run <dir> --platform … --commit … (--testflight … | --deploy …) [--json]
  *   gstack-first-use message --run <dir> --platform … --commit … (--testflight … | --deploy …)
  *   gstack-first-use score   --run <dir> --score <1-10> --words "<owner's exact words>" --by <who relayed them> [--json]
  *   gstack-first-use show    --run <dir> [--json]
@@ -32,23 +33,31 @@ import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { buildLabel, checkLinks, decide, ownerScore, predict, readManifest, recordResult, recordRoot, startRun, type BuildId, type FirstUseError } from '../lib/first-use';
 import { runLayout } from '../lib/first-use-layout';
 import { renderBrief, renderPlayMessage } from '../lib/first-use-message';
+import { isUiPlatform, parseVisualGateCli, recommendedVisualJudges, recordVisualGate, uiBuilderOf } from '../lib/first-use-visual-gate';
 import { APP_CODE_FIX, appCodeAnchor, type AppCode } from '../lib/design-lint/render-app';
 import { resultLine } from '../lib/result-codes';
 
 const HELP = `gstack-first-use — a cold first-use check: the owner's exact try-it steps, run on the real target before the owner is asked (docs/first-use-check.md)
 
-  start   --app <slug> --plan <plan.md> --play <play.json> --platform ios|android|web|macos|server --commit <sha>
-          (--testflight <build> | --deploy <version>) [--phone-build <id>] --holding <build label|none> --holding-defects <list|none>
-          --builder <model> --checker <model> [--json]
-          --phone-build: ios and android only, the 26-character id of Capy's mobile build of --commit that the cloud phone installs
-  brief   --run <dir>                     what the checker from the other model family is given
-  record  --run <dir> --step <n> --verdict useful|thin|wrong|broken --line <text> --evidence <file> --device <text> --account <text>
-          --target <text> --by <model> [--needs-lookup <text>] [--notice <text>]
-  predict --run <dir> --score <1-10> --why <text> --by <model>
-  links   --run <dir> --account <text> --device-class ios|android|web|macos|server   check every play link now, as the owner-equivalent audience
-  layout  --run <dir>                     measure the play spec's crowded screens (full_house) with no model:
-          exit 0 clean, 1 cut-off or overlapping text, 4 a state was not measured, 3 nothing to measure
-  check   --run <dir> --platform … --commit … (--testflight … | --deploy …)    FIRST_USE: pass, or refused
+  start       --app <slug> --plan <plan.md> --play <play.json> --platform ios|android|web|macos|server --commit <sha>
+              (--testflight <build> | --deploy <version>) [--phone-build <id>] --holding <build label|none> --holding-defects <list|none>
+              --builder <model> [--ui-builder <model>] --checker <model> [--json]
+              --phone-build: ios and android only, the 26-character id of Capy's mobile build of --commit that the cloud phone installs
+              --ui-builder: optional UX/UI authoring model when distinct from --builder (excludes its family from visual judges)
+  brief       --run <dir>                 what the checker from the other model family is given
+  record      --run <dir> --step <n> --verdict useful|thin|wrong|broken --line <text> --evidence <file> --device <text> --account <text>
+              --target <text> --by <model> [--needs-lookup <text>] [--notice <text>]
+  predict     --run <dir> --score <1-10> --why <text> --by <model>
+  links       --run <dir> --account <text> --device-class ios|android|web|macos|server   check every play link now, as the owner-equivalent audience
+  layout      --run <dir>                 measure the play spec's crowded screens (full_house) with no model:
+              exit 0 clean, 1 cut-off or overlapping text, 4 a state was not measured, 3 nothing to measure
+  visual-gate --run <dir> --spec <visual-gate.json> [--json]
+              or inline: --build-fingerprint <fp> --screenshot <file[|form_factor[|screen]]> [--form-factor <label>]
+              --benchmark <appllama|live-reference|app|ref|notes> (or --benchmark-source/--benchmark-app/--benchmark-ref/--benchmark-notes)
+              --judge <model|pass|fail|summary|sha256[,sha256...]> (repeat for >=2 recognized non-builder families)
+              [--defect <id|P0..P3|visual|layout|truncation|taste|open|resolved|summary[|resolution]>]
+              Required on ios, android, web, and macos (exempt on server unless opted in): exit 0 pass, 1 open P0/P1 defects or invalid input, 3 refused
+  check       --run <dir> --platform … --commit … (--testflight … | --deploy …)    FIRST_USE: pass, or refused
   message --run <dir> --platform … --commit … (--testflight … | --deploy …)    the try-it message, only after a pass
   score   --run <dir> --score <1-10> --words "<owner's exact words>" --by <who relayed them>
   show    --run <dir> [--json]
@@ -80,14 +89,18 @@ function cmdStart(a: string[], json: boolean): number {
   if ('error' in root) return refuse('start', root.error);
   let play: unknown;
   try { play = JSON.parse(fs.readFileSync(flag(a, '--play')!, 'utf8')); } catch { return refuse('start', { code: 'FIRST_USE_PLAY_SPEC_INCOMPLETE', detail: `${flag(a, '--play')} is not a readable JSON play spec` }); }
-  const r = startRun({ root: root.root, app: flag(a, '--app')!, planPath: flag(a, '--plan')!, build: buildArgs(a), phoneBuild: flag(a, '--phone-build'), play, playDir: path.dirname(path.resolve(flag(a, '--play')!)), holding: { build: flag(a, '--holding'), defects: flag(a, '--holding-defects') }, builder: flag(a, '--builder')!, checker: flag(a, '--checker')! });
+  const r = startRun({ root: root.root, app: flag(a, '--app')!, planPath: flag(a, '--plan')!, build: buildArgs(a), phoneBuild: flag(a, '--phone-build'), play, playDir: path.dirname(path.resolve(flag(a, '--play')!)), holding: { build: flag(a, '--holding'), defects: flag(a, '--holding-defects') }, builder: flag(a, '--builder')!, uiBuilder: flag(a, '--ui-builder'), checker: flag(a, '--checker')! });
   if ('error' in r) return refuse('start', r.error);
   const m = r.manifest;
-  if (json) { say(JSON.stringify({ run: r.dir, steps: m.steps.length, actions: m.actions.length, quotes: m.quotes.length, rows_sha256: m.source.rows_sha256, try_sha256: m.try_sha256, target: m.play.target, build: m.build })); return EXIT.ok; }
+  if (json) { say(JSON.stringify({ run: r.dir, steps: m.steps.length, actions: m.actions.length, quotes: m.quotes.length, rows_sha256: m.source.rows_sha256, try_sha256: m.try_sha256, target: m.play.target, build: m.build, ...(m.ui_builder ? { ui_builder: m.ui_builder } : {}) })); return EXIT.ok; }
   say(`FIRST_USE_RUN: ${r.dir}`);
   say(`FIRST_USE_FROZEN: ${m.steps.length} steps (${m.actions.length} day-one actions) quotes=${m.quotes.length} rows=${m.source.rows_sha256.slice(0, 12)} try=${m.try_sha256.slice(0, 12)} target=${m.play.target.kind}:${m.play.target.name} build=${buildLabel(m.build)} checker=${m.checker.model}`);
   m.steps.forEach(x => say(`  ${x.n}. ${x.text}${x.writes === 'none' ? '' : ` (writes: ${x.writes})`}`));
   if (m.full_house) say(`NEXT: gstack-first-use layout --run "${r.dir}"  (measures the crowded screens: ${m.full_house.limits})`);
+  if (isUiPlatform(m.build.platform) || m.play.visual_gate === true) {
+    const uiBuilder = uiBuilderOf(m);
+    say(`NEXT: gstack-first-use visual-gate --run "${r.dir}" --spec <visual-gate.json>  (build_fingerprint=${m.build.fingerprint}; screenshots >=64x64, reference benchmark, >=2 recognized non-${uiBuilder.family} visual judges [${recommendedVisualJudges(uiBuilder.family).join(' + ')}], zero open P0/P1 defects)`);
+  }
   say(`NEXT: gstack-first-use brief --run "${r.dir}"  (give it to one fresh agent on ${m.checker.model}, never a ${m.builder.family} model)`);
   return EXIT.ok;
 }
@@ -97,15 +110,38 @@ function cmdShow(dir: string, json: boolean): number {
   if ('error' in read) return refuse('show', read.error);
   const m = read.manifest;
   const d = decide(dir, m.build);
-  const summary = { app: m.app, build: buildLabel(m.build), checker: m.checker.model, steps: m.steps.length, passed: d.passed, verdicts: d.verdicts, reasons: d.reasons,
+  const vg = d.visual_gate ? {
+    verdict: typeof d.visual_gate.verdict === 'string' ? d.visual_gate.verdict : 'invalid',
+    screenshots: Array.isArray(d.visual_gate.screenshots) ? d.visual_gate.screenshots.length : 0,
+    benchmarks: Array.isArray(d.visual_gate.benchmarks) ? d.visual_gate.benchmarks.length : 0,
+    judges: Array.isArray(d.visual_gate.judges) ? d.visual_gate.judges.map(j => (j && typeof j === 'object' && typeof j.model === 'string' ? j.model : 'invalid')) : [],
+    open_p0: typeof d.visual_gate.open_p0 === 'number' ? d.visual_gate.open_p0 : 0,
+    open_p1: typeof d.visual_gate.open_p1 === 'number' ? d.visual_gate.open_p1 : 0,
+  } : null;
+  const summary = { app: m.app, build: buildLabel(m.build), checker: m.checker.model, steps: m.steps.length, passed: d.passed, verdicts: d.verdicts, visual_gate: vg, reasons: d.reasons,
     predicted: d.prediction?.score ?? null, owner: d.owner ? { score: d.owner.score, words: d.owner.words, at: d.owner.at } : null,
     gap: d.prediction && d.owner ? d.owner.score - d.prediction.score : null };
   if (json) { say(JSON.stringify(summary)); return EXIT.ok; }
   say(`FIRST_USE_SHOW: app=${m.app} build=${summary.build} passed=${d.passed}/${m.steps.length} predicted=${summary.predicted ?? 'none'} owner=${summary.owner?.score ?? 'none'}${summary.gap === null ? '' : ` gap=${summary.gap > 0 ? '+' : ''}${summary.gap}`}`);
+  if (vg) say(`VISUAL_GATE: ${vg.verdict} screenshots=${vg.screenshots} benchmarks=${vg.benchmarks} judges=${vg.judges.join(',')} open_p0=${vg.open_p0} open_p1=${vg.open_p1}`);
   for (const v of d.verdicts) say(`STEP: ${v.n} ${v.verdict} ${v.line}`);
   if (summary.owner) say(`OWNER_WORDS: ${summary.owner.words}`);
   for (const r of d.reasons) say(`OPEN: ${r}`);
   return EXIT.ok;
+}
+
+function cmdVisualGate(dir: string, a: string[], json: boolean): number {
+  const parsed = parseVisualGateCli(a);
+  if ('usage' in parsed) { process.stderr.write(`gstack-first-use: ${parsed.usage}\n`); return EXIT.usage; }
+  if ('error' in parsed) return refuse('visual-gate', parsed.error);
+  const r = recordVisualGate({ dir, input: parsed.input, baseDir: parsed.baseDir });
+  if ('error' in r) return refuse('visual-gate', r.error);
+  const x = r.receipt;
+  if (json) { say(JSON.stringify({ receipt: x, file: r.file })); return x.verdict === 'pass' ? EXIT.ok : EXIT.fail; }
+  say(`FIRST_USE_VISUAL_GATE: ${x.verdict} screenshots=${x.screenshots.length} benchmarks=${x.benchmarks.length} judges=${x.judges.map(j => j.model).join(',')} open_p0=${x.open_p0} open_p1=${x.open_p1} receipt=${r.file}`);
+  for (const j of x.judges.filter(item => item.verdict === 'fail')) say(`VISUAL_GATE_JUDGE_FAIL: ${j.model} (${j.family}): ${j.summary}`);
+  for (const f of x.findings) say(`VISUAL_GATE_FINDING: ${f.severity} [${f.category}] ${f.status} ${f.id}: ${f.summary}${f.resolution ? ` (resolved: ${f.resolution})` : ''}`);
+  return x.verdict === 'pass' ? EXIT.ok : EXIT.fail;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -114,10 +150,11 @@ async function main(argv: string[]): Promise<number> {
   const json = a.includes('--json');
   if (cmd === 'root') { const r = recordRoot(); if ('error' in r) return refuse('root', r.error); say(`FIRST_USE_ROOT: ${r.root}`); return EXIT.ok; }
   if (cmd === 'start') return cmdStart(a, json);
-  if (!['brief', 'record', 'predict', 'links', 'layout', 'check', 'message', 'score', 'show'].includes(cmd)) { process.stderr.write(`gstack-first-use: unknown command ${cmd}\n${HELP}\n`); return EXIT.usage; }
+  if (!['brief', 'record', 'predict', 'links', 'layout', 'visual-gate', 'check', 'message', 'score', 'show'].includes(cmd)) { process.stderr.write(`gstack-first-use: unknown command ${cmd}\n${HELP}\n`); return EXIT.usage; }
   const dir = runDir(cmd, a);
   if (typeof dir === 'number') return dir;
   if (cmd === 'show') return cmdShow(dir, json);
+  if (cmd === 'visual-gate') return cmdVisualGate(dir, a, json);
   if (cmd === 'brief') {
     const read = readManifest(dir);
     if ('error' in read) return refuse(cmd, read.error);
@@ -168,8 +205,13 @@ async function main(argv: string[]): Promise<number> {
   if (!d.ok) return refuse(cmd, { code: 'FIRST_USE_REFUSED', detail: d.reasons.join('; ') });
   if (cmd === 'message') { process.stdout.write(renderPlayMessage(d)); return EXIT.ok; }
   const m = d.manifest!;
-  say(json ? JSON.stringify({ ok: true, app: m.app, build: m.build, passed: d.passed, verdicts: d.verdicts, links: d.links.length, predicted: d.prediction?.score })
-    : `FIRST_USE: pass app=${m.app} build=${buildLabel(m.build)} steps=${d.passed}/${m.steps.length} thin=${d.verdicts.filter(v => v.verdict === 'thin').length} notices=${d.verdicts.filter(v => v.notice).length} links=${d.links.length}/${m.play.links.length} checker=${m.checker.model} predicted=${d.prediction?.score}`);
+  const vg = d.visual_gate;
+  if (json) {
+    say(JSON.stringify({ ok: true, app: m.app, build: m.build, passed: d.passed, verdicts: d.verdicts, links: d.links.length, predicted: d.prediction?.score, ...(vg ? { visual_gate: { verdict: vg.verdict, screenshots: vg.screenshots.length, benchmarks: vg.benchmarks.length, judges: vg.judges.map(j => j.model), open_p0: vg.open_p0, open_p1: vg.open_p1 } } : {}) }));
+  } else {
+    say(`FIRST_USE: pass app=${m.app} build=${buildLabel(m.build)} steps=${d.passed}/${m.steps.length} thin=${d.verdicts.filter(v => v.verdict === 'thin').length} notices=${d.verdicts.filter(v => v.notice).length} links=${d.links.length}/${m.play.links.length} checker=${m.checker.model} predicted=${d.prediction?.score}`);
+    if (vg) say(`FIRST_USE_VISUAL_GATE: ${vg.verdict} screenshots=${vg.screenshots.length} benchmarks=${vg.benchmarks.length} judges=${vg.judges.map(j => j.model).join(',')} open_p0=${vg.open_p0} open_p1=${vg.open_p1}`);
+  }
   return EXIT.ok;
 }
 

@@ -484,4 +484,39 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     setConfig(badFallbackEnv, 'agent_model: not-a-model\n');
     expect(() => resolveUxDesignModel({ env: badFallbackEnv })).toThrow(/while falling back from unset ux_design_model to agent_model/);
   });
+
+  test('gstack-models help, resolve output, docs/model-policy.md, and factory.md enforce the strict UI-only vs backend model split', () => {
+    const base = tmp();
+    const prefs = path.join(base, 'preferences.yaml');
+    fs.writeFileSync(prefs, 'agent_model: neon\nux_design_model: fable\n');
+    const e = env(base, { GSTACK_PREFERENCES_FILE: prefs });
+
+    const help = modelsMain(['--help'], e);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain('strictly for UX, UI, and');
+    expect(help.stdout).toContain('stream proxies, VPNs');
+    expect(help.stdout).toContain('push notifications, tests, and plumbing');
+    expect(help.stdout).toContain('MUST stay on agent_model');
+
+    const resolvedHuman = modelsMain(['resolve', '--role', 'ux_design'], e);
+    expect(resolvedHuman.code).toBe(0);
+    expect(resolvedHuman.stdout).toContain('scope: strictly UX, UI, and design views/components (plus bounded hard/security escalation legs)');
+    expect(resolvedHuman.stdout).toContain('backend, infrastructure, OAuth, stream proxies, VPNs, computer vision/data pipelines, push notifications, tests, and plumbing on agent_model');
+
+    const resolvedJson = JSON.parse(modelsMain(['resolve', '--role', 'design', '--json'], e).stdout);
+    expect(resolvedJson.ux_design.scope).toEqual({
+      strictlyFor: 'UX, UI, and design views/components (plus bounded hard/security escalation legs)',
+      keepOnAgentModel: 'backend, infrastructure, OAuth, stream proxies, VPNs, computer vision/data pipelines, push notifications, tests, and plumbing',
+    });
+
+    const policyDoc = fs.readFileSync(path.join(REPO, 'docs', 'model-policy.md'), 'utf8');
+    expect(policyDoc).toContain('Strict UI-only vs backend model split.');
+    expect(policyDoc).toContain('strictly for UX, UI, and design');
+    expect(policyDoc).toContain('stream proxies, VPNs, computer vision and data pipelines');
+    expect(policyDoc).toContain('push notifications, test suites, and general plumbing');
+
+    const factoryDoc = fs.readFileSync(path.join(REPO, 'capy', 'skill', 'gstack', 'factory.md'), 'utf8');
+    expect(factoryDoc).toContain('strictly for UX, UI, and design views/components');
+    expect(factoryDoc).toContain('gstack-first-use visual-gate');
+  });
 });

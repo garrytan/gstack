@@ -173,10 +173,9 @@ A value gstack can't use stops only the agent role, naming the file and the fix.
 
 ### Optional UX/design model preference
 
-To route UX, UI, and design work (specs, mockups, UI builds, design polish) to a
-dedicated design-strong model while keeping backend, infrastructure, and test
-work on `agent_model`, set `ux_design_model` and resolve it with `--role
-ux_design` (alias `--role design`):
+To route UX, UI, and design views/components to a dedicated design-strong model
+while keeping all non-UI engineering on `agent_model`, set `ux_design_model`
+and resolve it with `--role ux_design` (alias `--role design`):
 
 ```bash
 "$GSTACK_ROOT/bin/gstack-config" set ux_design_model fable
@@ -194,6 +193,17 @@ installs with no `ux_design_model` line continue resolving unchanged through
 `agent_model` or `host`. An explicit `ux_design_model: host` keeps the running
 agent's own model rather than falling back to `agent_model`.
 
+**Strict UI-only vs backend model split.** `ux_design_model` (for example
+`anthropic/claude-fable-5-2`) is **strictly for UX, UI, and design
+views/components** — design specs, visual mockups, SwiftUI/React/HTML views,
+layout/styling, and design polish — plus bounded hard/security escalation legs
+triggered under `gstack-models classify`. Backend services, infrastructure,
+OAuth and auth flows, stream proxies, VPNs, computer vision and data pipelines,
+push notifications, test suites, and general plumbing **must stay on the default
+builder model** (`agent_model`, for example `google/gemini-4-neon` at
+`xhigh` reasoning). Do not route non-UI implementation slices onto
+`ux_design_model`.
+
 **Cross-family review invariant.** Cross-family reviewers must always belong to
 a different provider family than the model that authored the work — never the
 same family reviewing itself. When an Anthropic model authors UX/UI work (for
@@ -202,9 +212,16 @@ cross-family reviewers must resolve to a non-Anthropic family (OpenAI or Google,
 such as `openai/gpt-6.2-astra` or `google/gemini-4-neon`), never Anthropic.
 Likewise, a Google authoring model pairs with Anthropic or OpenAI reviewers, and
 an OpenAI authoring model pairs with Anthropic or Google reviewers.
-`gstack-models resolve --role ux_design` (and `--role design`) prints this
-constraint alongside its `crossFamilyReview` JSON block (`excludedFamily`,
-`allowedFamilies`, `primary`, and `recommended`).
+`gstack-models resolve --role ux_design` (and `--role design`) prints both
+this cross-family constraint and the UI-only vs backend `scope` alongside its
+`crossFamilyReview` JSON block (`excludedFamily`, `allowedFamilies`,
+`primary`, and `recommended`). For pre-handoff UI visual checks
+(`gstack-first-use visual-gate`), Anthropic-authored UI requires at least two
+distinct recognized non-Anthropic visual judge families — recommended
+`google/gemini-4-carbon` + `openai/gpt-6.2-astra` — with every judge bound to
+`build_fingerprint` and captured `screenshot_sha256s`, failing closed if any
+judge shares the UI builder's provider family or uses an unrecognized model
+family.
 
 **On Capy.** Each cloud machine starts fresh, so config.yaml does not carry
 over. Keep your preferences in `preferences.yaml` next to the gstack skill's
