@@ -87,7 +87,13 @@ function readStdin(): Promise<string> {
   });
 }
 
-function passThrough(additionalContext?: string): void {
+function writeStdout(text: string): Promise<void> {
+  return new Promise((resolve) => {
+    process.stdout.write(text, () => resolve());
+  });
+}
+
+async function passThrough(additionalContext?: string): Promise<never> {
   // Abstain = exit 0 with EMPTY stdout (#2035, #2006). Never emit a
   // permissionDecision here: 'defer' is a real PreToolUse value, but since
   // Claude Code v2.1.89 its semantics are "pause this tool call for external
@@ -97,7 +103,7 @@ function passThrough(additionalContext?: string): void {
   // additionalContext-only hookSpecificOutput is the documented shape for
   // injecting context (plan-tune memory nuggets) without a decision.
   if (additionalContext) {
-    process.stdout.write(
+    await writeStdout(
       JSON.stringify({
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
@@ -109,8 +115,8 @@ function passThrough(additionalContext?: string): void {
   process.exit(0);
 }
 
-function deny(reason: string): void {
-  process.stdout.write(
+async function deny(reason: string): Promise<never> {
+  await writeStdout(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
@@ -362,7 +368,7 @@ function logAutoDecided(
 async function main(): Promise<void> {
   const raw = await readStdin();
   if (!raw.trim()) {
-    passThrough();
+    await passThrough();
     return;
   }
   let stdin: HookStdin;
@@ -370,7 +376,7 @@ async function main(): Promise<void> {
     stdin = JSON.parse(raw);
   } catch (e) {
     logHookError(`stdin parse failed: ${(e as Error).message}`);
-    passThrough();
+    await passThrough();
     return;
   }
 
@@ -379,13 +385,13 @@ async function main(): Promise<void> {
     toolName !== 'AskUserQuestion' &&
     !toolName.match(/^mcp__.+__AskUserQuestion$/)
   ) {
-    passThrough();
+    await passThrough();
     return;
   }
 
   const questions = stdin.tool_input?.questions || [];
   if (questions.length === 0) {
-    passThrough();
+    await passThrough();
     return;
   }
 
@@ -481,7 +487,7 @@ async function main(): Promise<void> {
       (d) =>
         `[plan-tune auto-decide] ${d.id} → ${d.recommended} (your never-ask preference). Proceed with that option without re-prompting. Change with /plan-tune.`,
     );
-    deny(reasonLines.join('\n'));
+    await deny(reasonLines.join('\n'));
     return;
   }
 
@@ -548,7 +554,7 @@ async function main(): Promise<void> {
           'spawned-env-deny',
         );
       }
-      deny(
+      await deny(
         `${CONDUCTOR_SPAWNED_DENY_REASON} (spawned driver: ${driver})` +
           (oneWayNotes.length ? `\n${oneWayNotes.join('\n')}` : '') +
           (memoryContext ? `\n${memoryContext}` : ''),
@@ -565,14 +571,18 @@ async function main(): Promise<void> {
       '(PostToolUse will not fire on a prose path). ' +
       SPAWNED_ESCAPE_SENTENCE +
       (memoryContext ? `\n${memoryContext}` : '');
-    deny(conductorReason);
+    await deny(conductorReason);
     return;
   }
 
-  passThrough(memoryContext);
+  await passThrough(memoryContext);
 }
 
-main().catch((e) => {
-  logHookError(`main crash: ${(e as Error).message}`);
-  passThrough();
-});
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (e) {
+    logHookError(`main crash: ${(e as Error).message}`);
+    await passThrough();
+  }
+}

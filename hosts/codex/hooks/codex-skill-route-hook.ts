@@ -8,4 +8,6 @@
  */
 import { runSkillRouteHook } from '../../claude/hooks/skill-route-hook.ts';
 
-runSkillRouteHook('codex');
+if (import.meta.main) {
+  await runSkillRouteHook('codex');
+}

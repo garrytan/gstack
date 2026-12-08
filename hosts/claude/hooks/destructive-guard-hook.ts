@@ -71,6 +71,12 @@ export async function carefulDecision(input?: string | Uint8Array): Promise<Care
   try { return { decision: JSON.parse(out) }; } catch { return { raw: out }; }
 }
 
+function writeStdout(text: string): Promise<void> {
+  return new Promise((resolve) => {
+    process.stdout.write(text, () => resolve());
+  });
+}
+
 async function main(): Promise<void> {
   let bytes: Uint8Array | undefined;
   try {
@@ -80,7 +86,7 @@ async function main(): Promise<void> {
   }
   const careful = await carefulDecision(bytes);
   if (!careful) return;
-  if ('raw' in careful) { process.stdout.write(careful.raw + '\n'); return; }
+  if ('raw' in careful) { await writeStdout(careful.raw + '\n'); return; }
   const decision = careful.decision;
   const o = decision.hookSpecificOutput;
   if (o?.permissionDecision === 'ask') {
@@ -90,14 +96,20 @@ async function main(): Promise<void> {
     const sdkHostAnswers = !!(process.env.CONDUCTOR_WORKSPACE_PATH || process.env.CONDUCTOR_PORT) || saysInteractive;
     const kind = ep === 'sdk-cli' || (ep.startsWith('sdk-') && !sdkHostAnswers) ? 'headless' : saysInteractive ? 'interactive' : (await import('./spawn-bin')).sessionKind(2000);
     if (kind && kind !== 'interactive') {
-      process.stdout.write(JSON.stringify({ systemMessage: `${reason} Allowed without asking: this ${kind} session has nobody to answer.` }) + '\n');
+      await writeStdout(JSON.stringify({ systemMessage: `${reason} Allowed without asking: this ${kind} session has nobody to answer.` }) + '\n');
       return;
     }
     o.permissionDecisionReason = reason;
   }
-  process.stdout.write(JSON.stringify(decision) + '\n');
+  await writeStdout(JSON.stringify(decision) + '\n');
 }
 
 if (import.meta.main) {
-  main().catch(() => {}).finally(() => process.exit(0));
+  try {
+    await main();
+  } catch {
+    // fail open
+  } finally {
+    process.exit(0);
+  }
 }
