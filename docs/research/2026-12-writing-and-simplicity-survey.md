@@ -7,7 +7,7 @@
 
 ## Key Takeaways
 
-- **We learned that plain-prose thinking before schemas and focused scope constraints beat both "keep it simple" slogans and rigid precision checklists.** Across 15 permissive open-source skill/harness repos and 2024–2026 empirical LLM studies, format constraints degrade reasoning before prose is settled, stacked rule lists collapse compliance (96% down to 20% at 20 constraints), and coding agents default to bloated patches (median 0.67x–8.20x human reference size, 2.2x human verbosity, and rising complexity erosion in 80% of iterative runs). **You should** add one short principle to `garrytan/gstack/ETHOS.md` (`10. Clear Thinking, Fewer Moving Parts`), require a 3–5 sentence plain-prose thesis plus a subtraction check in `/autoplan` before schemas/tables, and add a non-blocking simplification lens to `/review`.
+- **We learned that plain-prose thinking before schemas and focused scope constraints beat both "keep it simple" slogans and rigid precision checklists.** Across 15 surveyed entries covering 16 MIT/Apache-2.0 open-source skill and harness repos and 2024–2026 empirical LLM studies, format constraints degrade reasoning before prose is settled, stacked rule lists collapse compliance (96% down to 20% at 20 constraints), and coding agents default to bloated patches (median 0.67x–8.20x human reference size, 2.2x human verbosity, and rising complexity erosion in 80% of iterative runs). **You should** add one short principle to `garrytan/gstack/ETHOS.md` (`10. Clear Thinking, Fewer Moving Parts`), require a 3–5 sentence plain-prose thesis plus a subtraction check in `/autoplan` before schemas/tables, and add a non-blocking simplification lens to `/review`.
 - **We learned that naive "keep it simple / minimal lines" prompts backfire and clash with Boil the Ocean.** In Desai et al. (Dec 2026, arXiv:2612.04613), a short minimality prompt cut over-engineering by 40% across 14 models, but 81% of the win came from stopping unrequested file creep — and forbidding tests/error handling stripped test lines (e.g., 53% to 5% on GPT-5.4) and dropped GPT-5.4 resolution by **-7.6 percentage points**. **You should** harmonize Principle 1 (`Boil the Ocean`) with Principle 10 explicitly: *boil the real requirement (complete behavior and real tests), never the mechanism (fewer moving parts, zero speculative creep)*.
 - **We learned that one-shot prompt slogans shift initial code quality but do not stop long-horizon bloat, whereas structural feedback loops do.** `SlopCodeBench` (Mar 2026, arXiv:2603.24755) shows quality prompts shift the starting intercept but leave iterative erosion slope unchanged; `Metrics-in-the-Loop` (Nov 2026, arXiv:2611.23817) shows cheap automated cyclomatic-complexity feedback on changed functions cuts structural erosion by 7.8–24.6 pp with no drop in held-out correctness. **You should** test the proposed wording under `ETHOS.md` Principle 9 (`Earn Its Place`) with a `<$25` Stage-0 smoke plus a 4-arm comparison (including a naive-simplicity failure control) measuring both held-out `pass^3` and `OES_creep` / `E_10`.
 
@@ -19,7 +19,7 @@
 
 ---
 
-## Part 1 — Survey of 15 Permissive Open-Source Skill, Harness, and Agent-Rule Repos
+## Part 1 — Survey of 15 Entries Covering 16 MIT/Apache-2.0 Skill, Harness, and Agent-Rule Repos
 
 ### 1.1 Comparison Matrix
 
@@ -58,7 +58,7 @@
 
 ### 1.3 What Actually Works vs. Empty Slogans
 
-Across all 15 repos, a sharp divide separates **structural mechanisms that change agent behavior** from **platitudes models ignore**:
+Across all 15 entries (16 repositories), a sharp divide separates **structural mechanisms that change agent behavior** from **platitudes models ignore**:
 
 | Empty Slogans (Models Ignore or Misapply) | Enforceable Structural Tactics (Actually Move Behavior) |
 |---|---|
