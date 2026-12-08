@@ -80,6 +80,9 @@ describe('hot-path preamble gstack-skill-end telemetry parity', () => {
       expect(fence, `${host.name} must not hardcode empty error flags`).toContain('--error-message "E" --failed-step "S"');
       const beforeFence = stub.slice(0, stub.indexOf('```bash')).trimEnd().split('\n').at(-1) ?? '';
       expect(beforeFence, `${host.name} must keep run-last cue before gstack-skill-end fence`).toMatch(/\blast\b/i);
+      expect(beforeFence, `${host.name} must preserve PLAN MODE EXCEPTION marker for gstack-skill-end`).toContain(
+        'PLAN MODE EXCEPTION',
+      );
       expect(beforeFence, `${host.name} must document error/enum legend pointer`).toContain('E/S:err;RIFC:Full');
       expect(stub, `${host.name} must separate Ban: from Use: commands`).toContain(';Use:git config --get');
       expect(stub, `${host.name} must preserve Conductor prose+STOP rule`).toContain('CONDUCTOR_SESSION: true=prose+STOP');
