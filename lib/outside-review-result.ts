@@ -214,7 +214,8 @@ const RECOMMENDATION_MARKER = /(?:^[\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\
 const WHOLE_LINE_CODE_REC = /^([\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?[*]*)`([^`\r\n]+)`([*_\t ]*)$/;
 const INLINE_ABBREV = /(?:^|[^\p{L}])(?:e\.g|i\.e|vs|etc|cf)$/iu;
 const TRAILING_FINDING_META = /(?:[.;]? |^)(?:(?:Severity|Priority) ?[:=] ?(?:Critical|High|Medium|Low|P[0-3])|Blocks ?[:=] ?(?:yes|no))[ .]*$/i;
-const TRAILING_LINK_OR_REF = /(?:^|(?<=[.!?\u3002\uFF01\uFF1F]) ?)(?:(?:\[[^\]\r\n]+\]\([^)\r\n]+\)|\[[^\]\r\n]*:\d+(?:[-\u2013]\d+)?\])[ ,.;]*)+$|(?:^| )\([^)\s\r\n]*\.[A-Za-z0-9]+:\d+(?:[-\u2013]\d+)?\)[ .]*$/u;
+const TRAILING_PAREN_REF = /(?:^| )\([^)\s\r\n]*\.[A-Za-z0-9]+:\d+(?:[-\u2013]\d+)?\)[ .]*$/;
+const FILE_LINE_REF = /:\d+(?:[-\u2013]\d+)?$/;
 
 const stripEdgePunct = (s: string) => s.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '');
 const letterCount = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
@@ -277,14 +278,44 @@ function hasRecommendationRationale(raw: string): boolean {
   return false;
 }
 
+function peelTrailingLinks(s: string): string {
+  let end = s.length;
+  while (end > 0) {
+    let i = end;
+    while (i > 0 && ' ,.;'.includes(s[i - 1]!)) i--;
+    if (i === 0) break;
+    let start = -1;
+    if (s[i - 1] === ')') {
+      const openParen = s.lastIndexOf('(', i - 2);
+      if (openParen > 0 && s[openParen - 1] === ']') {
+        const openBracket = s.lastIndexOf('[', openParen - 2);
+        if (openBracket >= 0 && !s.slice(openBracket + 1, openParen - 1).includes(']')) start = openBracket;
+      }
+    } else if (s[i - 1] === ']') {
+      const openBracket = s.lastIndexOf('[', i - 2);
+      const inner = openBracket >= 0 ? s.slice(openBracket + 1, i - 1) : '';
+      if (openBracket >= 0 && !inner.includes(']') && FILE_LINE_REF.test(inner)) start = openBracket;
+    }
+    if (start < 0) break;
+    end = start;
+  }
+  if (end === s.length) return s;
+  const before = s.slice(0, end).trimEnd();
+  return !before || /[.!?\u3002\uFF01\uFF1F]$/.test(before) ? before : s;
+}
+
+function stripTrailingRegex(s: string, re: RegExp, maxTail: number): string {
+  const cut = Math.max(0, s.length - maxTail);
+  const tail = (cut > 0 ? '\u0000' : '') + s.slice(cut);
+  const stripped = tail.replace(re, '');
+  return (s.slice(0, cut) + (cut > 0 ? stripped.slice(1) : stripped)).trim();
+}
+
 function stripTrailingFindingMeta(raw: string): string {
-  // Collapse whitespace runs and scan only a bounded tail so unanchored $ regexes stay linear on adversarial bodies.
+  // Collapse whitespace runs, peel arbitrary-length trailing link chains in O(n), and bound single-token regexes.
   let out = raw.replace(/[\t ]+/g, ' ').trim();
   for (let i = 0; i < 8; i++) {
-    const cut = Math.max(0, out.length - 512);
-    const tail = (cut > 0 ? '\u0000' : '') + out.slice(cut);
-    const stripped = tail.replace(TRAILING_FINDING_META, '').replace(TRAILING_LINK_OR_REF, '');
-    const next = (out.slice(0, cut) + (cut > 0 ? stripped.slice(1) : stripped)).trim();
+    const next = peelTrailingLinks(stripTrailingRegex(stripTrailingRegex(out, TRAILING_FINDING_META, 64), TRAILING_PAREN_REF, 256));
     if (next === out) break;
     out = next;
   }

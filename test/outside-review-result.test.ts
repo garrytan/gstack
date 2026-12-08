@@ -1051,8 +1051,26 @@ describe('inline Recommendation: markers inside finding paragraphs (#5185)', () 
 
     const repeatedLinks = `1. **High — Bug.** X. Recommendation: fix it. ${'[a](b) '.repeat(5000)}x\nVERDICT: FINDINGS`;
     started = performance.now();
-    classifyOutsideReview({ text: repeatedLinks, gate: 'review' });
+    const repeatedLinksResult = classifyOutsideReview({ text: repeatedLinks, gate: 'review' });
     expect(performance.now() - started).toBeLessThan(500);
+    expect(repeatedLinksResult.verdict).toBe('findings');
+
+    const trailingLinksOnly = `1. **High — Bug.** X. Recommendation: fix it. ${'[a](b) '.repeat(5000)}\nVERDICT: FINDINGS`;
+    started = performance.now();
+    const trailingLinksOnlyResult = classifyOutsideReview({ text: trailingLinksOnly, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect([trailingLinksOnlyResult.verdict, trailingLinksOnlyResult.reason]).toEqual(['unavailable', 'missing_markers']);
+
+    // Bare recommendation followed by a >512-char chain of file links still fails closed.
+    const longLinkChain = Array.from(
+      { length: 8 },
+      (_, i) => `[src/m${i}/handler.ts:${10 + i}](https://github.com/org/repo/blob/main/src/m${i}/handler.ts#L${10 + i})`,
+    ).join(' ');
+    const longChainResult = classifyOutsideReview({
+      text: `1. **High — Bug.** X. Recommendation: update the wrapper. ${longLinkChain}\nVERDICT: FINDINGS`,
+      gate: 'review',
+    });
+    expect([longChainResult.verdict, longChainResult.reason]).toEqual(['unavailable', 'missing_markers']);
 
     // Long (>512-char) bare recommendation ending with a file link still fails closed.
     const longBareWithLink = `1. **High — Bug.** X. Recommendation: ${'update '.repeat(90)}the wrapper. [example.test.sql:10](tests/example.test.sql#L10)\nVERDICT: FINDINGS`;
