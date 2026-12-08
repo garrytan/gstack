@@ -294,7 +294,10 @@ function classifyScriptName(name: string): CommandKind {
     return hasNonTestSuiteWord ? 'runs_tests' : 'compile_only';
   }
   if (words.some((w) => TEST_SCRIPT_WORDS.has(w))) return 'runs_tests';
-  if (words.every((w) => BUILD_SCRIPT_WORDS.has(w) || w === 'all' || w === 'prod' || w === 'dev' || w === 'only' || w === 'strict' || w === 'ci')) {
+  if (
+    words.some((w) => BUILD_SCRIPT_WORDS.has(w)) &&
+    words.every((w) => BUILD_SCRIPT_WORDS.has(w) || w === 'all' || w === 'prod' || w === 'dev' || w === 'only' || w === 'strict' || w === 'ci')
+  ) {
     return 'compile_only';
   }
   return 'other';
@@ -521,13 +524,14 @@ export function commandRunsTests(spec: CommandSpec): boolean {
 }
 
 export function verifyCmdRequiresFullExit(spec: CommandSpec): boolean {
-  let activeCount = 0;
+  let compileCount = 0;
   for (const seg of extractCommandSegments(spec)) {
     const kind = classifyCommandTokens(seg);
-    if (kind === 'runs_tests') return true;
-    if (kind !== 'plumbing') activeCount += 1;
+    if (kind === 'plumbing') continue;
+    if (kind !== 'compile_only') return true;
+    compileCount += 1;
   }
-  return activeCount > 1;
+  return compileCount !== 1;
 }
 
 export function formatStructuredWarning(warning: PortStructuredWarning): string {

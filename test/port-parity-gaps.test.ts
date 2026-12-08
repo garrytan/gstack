@@ -1146,11 +1146,14 @@ describe('gstack-port plan --verify', () => {
     const broken = (r: string) => write(r, 'test/z.test.mod', 'need ../src/a.mod neverDefined\n');
     const all = verifyRepo({ trunkExtra: broken });
     expect(runPort(all.repo, all.state, VERIFY_ARGS).status).toBe(1);
-    const scoped = verifyRepo({ trunkExtra: broken, commands: { verify_scope: 'port_paths' } });
+    const tcDir = makeTempDir();
+    const tcStub = path.join(tcDir, 'typecheck.mjs');
+    fs.writeFileSync(tcStub, CHECKER);
+    const scoped = verifyRepo({ trunkExtra: broken, commands: { verify_scope: 'port_paths', verify_cmd: { argv: [BUN, tcStub] } } });
     const ok = runPort(scoped.repo, scoped.state, VERIFY_ARGS);
     expect(ok.status).toBe(0);
     expect(ok.json().result!.verify.scope).toBe('port_paths');
-    const silent = verifyRepo({ commands: { verify_scope: 'port_paths', env_passthrough: ['CHECK_MODE'] } });
+    const silent = verifyRepo({ commands: { verify_scope: 'port_paths', verify_cmd: { argv: [BUN, tcStub] }, env_passthrough: ['CHECK_MODE'] } });
     const crash = runPort(silent.repo, silent.state, VERIFY_ARGS, { CHECK_MODE: 'silent-crash' });
     expect(crash.status).toBe(3);
     expect(crash.json().error?.detail).toContain('already fails on the merge base');

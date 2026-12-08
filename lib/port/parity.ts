@@ -23,6 +23,14 @@ import { compareJsonLexical, isValidIsoDate, validateTolerances, type ParityTole
 import { PortError, type CommandSpec, type LoadedPortConfig } from './types';
 
 const MAX_CASES_BYTES = 1024 * 1024;
+const ARM_CASE_BINDING_RE = /\{(?:case|args)\}/;
+
+function armCmdBindsCase(spec: CommandSpec): boolean {
+  return (
+    spec.argv.some((arg) => ARM_CASE_BINDING_RE.test(arg)) ||
+    Object.values(spec.env ?? {}).some((val) => ARM_CASE_BINDING_RE.test(val))
+  );
+}
 const MAX_ENVELOPE_BYTES = 64 * 1024;
 const MAX_DETAIL_CHARS = 600;
 
@@ -223,6 +231,7 @@ async function captureArm(ctx: {
       extraEnv: {
         ...expandSpecEnv(ctx.spec, { arm: ctx.arm, case: ctx.parityCase.id, artifact_dir: artifactDir, worktree: ctx.workDir, ...(ctx.headSha ? { head: ctx.headSha } : {}) }),
         GSTACK_PORT_ARM: ctx.arm,
+        GSTACK_PORT_CASE: ctx.parityCase.id,
         GSTACK_PORT_ARTIFACT_DIR: artifactDir,
       },
       timeoutMs: ctx.loaded.config.commands?.timeout_ms,
@@ -365,16 +374,34 @@ function judgeCase(
     return harness('reference arm exited ' + ref.exitCode + ' on an expected-success case' + (port.exitCode !== 0 ? ' (port arm exited ' + port.exitCode + ' too: shared crash)' : ''));
   }
   if (cfg.refusal) {
-    const hit = (c: ArmCapture) => cfg.refusal!.test(c.stdout.toString('utf8')) || cfg.refusal!.test(c.stderr.toString('utf8'));
-    if (hit(port)) {
+    const hit = (c: ArmCapture): string | null => {
+      if (cfg.refusal!.test(c.stdout.toString('utf8'))) return 'stdout';
+      if (cfg.refusal!.test(c.stderr.toString('utf8'))) return 'stderr';
+      for (const name of parityCase.artifacts) {
+        const buf = c.artifacts.get(name);
+        if (!buf) continue;
+        if (cfg.refusal!.test(buf.toString('utf8'))) return 'artifact "' + name + '"';
+      }
+      return null;
+    };
+    const portHit = hit(port);
+    const refHit = hit(ref);
+    if (portHit) {
       return {
         ...base,
         status: 'refused',
-        detail: hit(ref)
-          ? 'both arms printed the refusal pattern; equal refusals are not parity'
+        detail: refHit
+          ? 'both arms printed the refusal pattern (' + portHit + '); equal refusals are not parity'
           : parityCase.expected_outcome === 'error'
-            ? 'port arm printed the refusal pattern on an expected-error case; a refusal is not error-path parity'
-            : 'port arm refused a call the reference arm served',
+            ? 'port arm printed the refusal pattern in ' + portHit + ' on an expected-error case; a refusal is not error-path parity'
+            : 'port arm refused a call the reference arm served (' + portHit + ')',
+      };
+    }
+    if (refHit) {
+      return {
+        ...base,
+        status: 'refused',
+        detail: 'reference arm printed the refusal pattern in ' + refHit + '; a refused reference call cannot certify parity',
       };
     }
   }
@@ -409,6 +436,12 @@ export async function runParity(opts: RunParityOpts): Promise<ParityResult> {
   const headSha = effectiveHeadRef ? revParse(repoRoot, effectiveHeadRef) : null;
   const casesText = readCasesText(repoRoot, loaded, parityCfg.cases_file, headSha);
   const cases = parseParityCases(casesText.text, casesText.source);
+  if ((cases.length > 1 || cases.some((c) => c.args.length > 0)) && !armCmdBindsCase(parityCfg.arm_cmd)) {
+    throw new PortError(
+      'PORT_CONFIG_INVALID',
+      'parity.arm_cmd must reference {case} or {args} in argv or env when running multiple cases or cases with args',
+    );
+  }
   const caseIds = new Set(cases.map((c) => c.id));
   for (const tol of tolerances) {
     const unknown = tol.cases.find((c) => !caseIds.has(c));

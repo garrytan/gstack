@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import { bunIsolationArgs, emptyBunConfig } from '../bun-isolation';
+import { expandSpecEnv } from './cmd-vars';
 import { redactFindingSpans } from '../redact-engine';
 import { SafeReportRootError, assertOwnedPath } from '../safe-report-root';
 import { spawnSync } from '../spawn-sync';
@@ -333,6 +334,7 @@ export function buildAllowlistedEnv(
   opts: {
     envPassthrough?: readonly string[];
     extraEnv?: Record<string, string>;
+    vars?: Record<string, string | string[] | undefined>;
     baseEnv?: NodeJS.ProcessEnv;
   } = {},
 ): Record<string, string> {
@@ -350,7 +352,12 @@ export function buildAllowlistedEnv(
     }
   }
   if (spec.env) {
-    for (const [k, v] of Object.entries(spec.env)) out[k] = v;
+    const strVars: Record<string, string> = {};
+    for (const [k, v] of Object.entries(opts.vars ?? {})) {
+      if (typeof v === 'string') strVars[k] = v;
+    }
+    const expandedEnv = Object.keys(strVars).length > 0 ? expandSpecEnv(spec, strVars) : spec.env;
+    for (const [k, v] of Object.entries(expandedEnv)) out[k] = v;
   }
   if (opts.extraEnv) {
     for (const [k, v] of Object.entries(opts.extraEnv)) out[k] = v;
@@ -507,6 +514,7 @@ export async function runAdapterCommand(opts: RunAdapterOpts): Promise<AdapterRu
   const env = buildAllowlistedEnv(opts.spec, {
     envPassthrough: opts.envPassthrough,
     extraEnv: opts.extraEnv,
+    vars: opts.vars,
   });
 
   const detached = process.platform !== 'win32';

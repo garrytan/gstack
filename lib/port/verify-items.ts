@@ -17,7 +17,7 @@ import {
   type SliceSpec,
   type TreeEntry,
 } from './types';
-import { verifyCmdRequiresFullExit } from './verify-cmd-check';
+export { compilerErrorPaths, failsInVerifyScope, isExistingWorktreeFile } from './verify-scope';
 import { synthFilePart, type HunkFile } from './verify-hunks';
 
 export interface VerifyItem {
@@ -731,62 +731,4 @@ export function validateResumeSlicesInventory(
   }
 }
 
-const RUNTIME_CRASH_RE =
-  /(?:^\s+at\s+(?:.*\()?[^()\n]+:\d+(?::\d+)?\)?\s*$|^Traceback \(most recent call last\):|^thread '[^']*' panicked at|^panic:|\bFATAL ERROR:|\bJavaScript heap out of memory\b|\b(?:SyntaxError|ReferenceError|TypeError|RangeError|URIError|UnhandledPromiseRejection):)/m;
 
-export function isExistingWorktreeFile(worktreeDir: string, rel: string): boolean {
-  if (!rel || path.isAbsolute(rel) || rel.startsWith('node_modules/') || rel.includes('/node_modules/') || rel.split('/').includes('..')) {
-    return false;
-  }
-  try {
-    return fs.statSync(path.join(worktreeDir, rel)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-export function compilerErrorPaths(
-  output: string,
-  worktreeDir: string,
-  resolve: (candidate: string) => string | null,
-): { resolved: Set<string>; hasUnresolved: boolean } {
-  const resolved = new Set<string>();
-  let hasUnresolved = false;
-  const text = output.split(worktreeDir + '/').join('').split(worktreeDir + '\\').join('');
-  const hasRustError = /^error(?:\[E\d+\])?:/m.test(text);
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.length > 2000 ? rawLine.slice(0, 2000) : rawLine;
-    const m =
-      /^\s*(.+?)\(\d+,\d+\):\s*error\b/i.exec(line) ??
-      /^\s*([^:\r\n]+?):\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/i.exec(line) ??
-      (hasRustError ? /^\s*-->\s*([^:\r\n]+?):\d+(?::\d+)?/.exec(line) : null);
-    if (!m) continue;
-    const clean = m[1]!.trim().replace(/\\/g, '/').replace(/^\.\//, '');
-    if (!clean) { hasUnresolved = true; continue; }
-    if (clean.startsWith('node_modules/') || clean.includes('/node_modules/')) continue;
-    if (clean.split('/').includes('..')) { hasUnresolved = true; continue; }
-    const hit = resolve(clean);
-    if (hit) resolved.add(hit);
-    else hasUnresolved = true;
-  }
-  return { resolved, hasUnresolved };
-}
-
-export function failsInVerifyScope(opts: {
-  verifyScope: 'all' | 'port_paths' | undefined;
-  verifyCmd?: CommandSpec;
-  res: AdapterRunResult;
-  output: string;
-  worktreeDir: string;
-  resolve: (candidate: string) => string | null;
-  diagnosticPaths: Iterable<string>;
-  isCounted: (relPath: string) => boolean;
-}): boolean {
-  if ((opts.verifyScope ?? 'all') === 'all' || (opts.verifyCmd && verifyCmdRequiresFullExit(opts.verifyCmd))) return true;
-  if (opts.res.signalCode !== null || opts.res.exitCode === null || opts.res.exitCode >= 128 || opts.res.stdoutTruncated || opts.res.stderrTruncated) return true;
-  if (RUNTIME_CRASH_RE.test(opts.output)) return true;
-  for (const p of opts.diagnosticPaths) if (opts.isCounted(p)) return true;
-  const { resolved, hasUnresolved } = compilerErrorPaths(opts.output, opts.worktreeDir, opts.resolve);
-  if (hasUnresolved || resolved.size === 0) return true;
-  return [...resolved].some((p) => opts.isCounted(p));
-}
