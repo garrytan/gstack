@@ -717,7 +717,8 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     // with provider-aware fallback, $25-$100/leg cap, max 2 hops, eval-subject immunity, default off / auto_escalate on opt-in).
     // 7,200 for the zero-LLM baseline clause (point 1), cross-family review default (point 13),
     // bounded new-app vertical slice (point 18), and plain notes/ + 10-line Owner Card starter (point 21).
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(7200);
+    // 7,375 for point 13's optional ux_design/design role and ux_design_model preference with cross-family review guidance.
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(7375);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
   });

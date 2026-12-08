@@ -319,6 +319,14 @@ if [ ! -e "$prefs_file" ]; then
 # Cross-family outside-voice reviews always use a different model family.
 #
 # agent_model: host
+#
+# Optional: route UX, UI, and design work (specs, mockups, UI builds, design
+# polish) to a dedicated model while keeping backend/infra/test work on
+# agent_model. Unset falls back to agent_model (then host).
+# Cross-family reviewers must still use a different provider family than the
+# authoring model (for example, OpenAI or Google when Anthropic authors UX/UI).
+#
+# ux_design_model: fable
 PREFS
 fi
 
@@ -337,7 +345,7 @@ $MARKER_START
 
 At the start of each session on a Capy cloud machine, load the \`gstack\` skill and run its installation check (\`bash scripts/install.sh --check\`, resolved relative to the \`gstack\` skill's \`SKILL.md\`) before starting work. If the check fails, follow the skill's session-start steps; treat a session with no \`gstack: ok\` line from this machine as having no gstack and run no gstack workflow. Repeat this check on each separate task machine.
 
-Read \`factory.md\` once per session for the Software Factory workflow rules (plan new functionality with \`/autoplan\` including a zero-LLM baseline check, run \`/gstack-ship\` to a verified receipt before calling a PR ready, use a different provider model family for outside-voice reviews and eval judges, and keep plain Markdown \`notes/\` + your 10-line Owner Card up to date).
+Read \`factory.md\` once per session for the Software Factory workflow rules (plan new functionality with \`/autoplan\` including a zero-LLM baseline check, run \`/gstack-ship\` to a verified receipt before calling a PR ready, use a different provider family for outside-voice reviews and keep all three frontier judge families on plan/spec/design/writing evals, and keep plain Markdown \`notes/\` + your 10-line Owner Card up to date).
 
 $merge_policy_line
 - **Work autonomously, ask plainly:** Keep working on scoped tasks without asking whether to continue; stop only for a product decision, spend over your stated cap (or before starting paid cloud resources or paid evals when no cap is set), access, or credentials. Never rotate keys automatically or expose secrets.

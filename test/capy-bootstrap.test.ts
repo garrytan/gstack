@@ -121,6 +121,8 @@ describe('capy/bootstrap.sh', () => {
     const prefsPath = path.join(skillDir, 'preferences.yaml');
     expect(fs.existsSync(prefsPath)).toBe(true);
     expect(readPreferencesFile(prefsPath)).toEqual({ value: null, warnings: [] });
+    expect(readPreferencesFile(prefsPath, 'ux_design_model')).toEqual({ value: null, warnings: [] });
+    expect(fs.readFileSync(prefsPath, 'utf8')).toContain('# ux_design_model:');
 
     // Starter AGENTS.md created with sentinel markers and safe ask-before-merge policy.
     const agents = fs.readFileSync(path.join(drive, 'AGENTS.md'), 'utf8');
@@ -130,6 +132,7 @@ describe('capy/bootstrap.sh', () => {
     expect(agents).not.toContain('merge-on-green opted in');
     expect(agents).toContain('factory.md');
     expect(agents).toContain('install.sh --check');
+    expect(agents).toContain('keep all three frontier judge families on plan/spec/design/writing evals');
   });
 
   test('idempotent re-run preserves existing AGENTS.md user text and custom preferences.yaml', () => {
