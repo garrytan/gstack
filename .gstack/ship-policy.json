@@ -25,5 +25,23 @@
     "merged_ci": { "workflow": "free-tests.yml", "profile": "ci-reuse/free-tests" }
   },
   "release_gate": { "cadence_hours": 8, "gate_workflow": "evals.yml", "branch": "main", "stable_ref": "stable", "check_name": "main-backstop", "on_red": "hold-release", "bisect_spend_cap_usd": 80 },
-  "min_gstack_version": "1.96.0.0"
+  "review_exclude_paths": ["lib/diagram-render/dist/diagram-render.html"],
+  "review_built": {
+    "targets": [
+      {
+        "artifact": "lib/diagram-render/dist/diagram-render.html",
+        "cwd": "lib/diagram-render",
+        "command": "bun --no-env-file install --frozen-lockfile --ignore-scripts && bun --no-env-file run scripts/build.ts",
+        "inputs": [
+          "lib/diagram-render/bun.lock",
+          "lib/diagram-render/package.json",
+          "lib/diagram-render/scripts",
+          "lib/diagram-render/src"
+        ],
+        "manifest": "lib/diagram-render/dist/BUILD_INFO.json",
+        "timeout_s": 180
+      }
+    ]
+  },
+  "min_gstack_version": "1.109.1.0"
 }
