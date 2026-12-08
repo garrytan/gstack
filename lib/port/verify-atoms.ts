@@ -5,9 +5,9 @@
  * line-level edges from `edges_cmd` onto whichever granularity each file currently sits at.
  */
 import { runGit, runGitBuffer } from './git';
-import { cutChunks, indentUnit, nameTokens, scrubNoise, textSymbols, type ChunkSpan } from './text-cut';
+import { buildSideLayout, cutChunks, enclosingBlockSpan, indentUnit, nameTokens, scrubNoise, textLineCount, textSymbols, type ChunkSpan, type SideLayout } from './text-cut';
 import { PortError, type GitDiffEntry, type LineCountMode, type PortEdgeEndpoint, type PortEdgeRecord } from './types';
-import type { HunkFile } from './verify-hunks';
+import { renderHunkFile, type HunkFile } from './verify-hunks';
 import type { PathLineInfo } from './verify-items';
 
 const MAX_SPLIT_BYTES = 2_000_000;
@@ -18,6 +18,8 @@ interface ChunkSymbols {
   locals: Set<string>;
   oldDefs: Set<string>;
   oldLocals: Set<string>;
+  signatures: Set<string>;
+  implMembers: Set<string>;
   tokens: Set<string>;
 }
 
@@ -53,6 +55,9 @@ export interface Atom {
   locals: Set<string>;
   oldDefs: Set<string>;
   oldLocals: Set<string>;
+  signatures?: Set<string>;
+  implMembers?: Set<string>;
+  scopes?: Set<string>;
   /** Extra order learned from plan hints or failed verify runs (target -> reason/symbol). */
   needs: Map<Atom, string>;
   blockedUntil: number;
@@ -194,17 +199,21 @@ export function loadAtomFiles(
   });
 }
 
-function chunkSymbols(file: AtomFile, id: number): ChunkSymbols {
+export function chunkSymbols(file: AtomFile, id: number): ChunkSymbols {
   const cached = file.syms[id];
   if (cached) return cached;
   const h = file.hf!.hunks[id]!;
   const neu = textSymbols(h.newText, file.unit);
   const old = textSymbols(h.oldText, file.unit);
+  const implMembers = new Set<string>();
+  for (const m of neu.member) if (!neu.signature.has(m)) implMembers.add(m);
   const made: ChunkSymbols = {
     defs: new Set([...neu.top, ...neu.member]),
     locals: new Set([...neu.local, ...neu.imports]),
     oldDefs: new Set([...old.top, ...old.member]),
     oldLocals: new Set([...old.local, ...old.imports]),
+    signatures: neu.signature,
+    implMembers,
     tokens: nameTokens(scrubNoise(h.oldText + '\n' + h.newText)),
   };
   file.syms[id] = made;
@@ -225,6 +234,9 @@ function makeAtom(file: AtomFile, kind: Atom['kind'], chunks: number[], level: A
     locals: new Set(),
     oldDefs: new Set(),
     oldLocals: new Set(),
+    signatures: new Set(),
+    implMembers: new Set(),
+    scopes: new Set(),
     needs: new Map(),
     blockedUntil: 0,
     blocks: 0,
@@ -236,6 +248,10 @@ function makeAtom(file: AtomFile, kind: Atom['kind'], chunks: number[], level: A
       for (const n of s.locals) atom.locals.add(n);
       for (const n of s.oldDefs) atom.oldDefs.add(n);
       for (const n of s.oldLocals) atom.oldLocals.add(n);
+      for (const n of s.signatures) atom.signatures!.add(n);
+      for (const n of s.implMembers) atom.implMembers!.add(n);
+      const scope = file.scopeOf[id];
+      if (scope) atom.scopes!.add(scope);
     }
   }
   return atom;
@@ -304,7 +320,7 @@ export function refineAtom(atom: Atom): Atom[] | null {
   return parts;
 }
 
-function carries(atom: Atom, name: string): boolean {
+export function atomCarries(atom: Atom, name: string): boolean {
   return atom.defs.has(name) || atom.locals.has(name) || atom.oldDefs.has(name) || atom.oldLocals.has(name);
 }
 
@@ -312,7 +328,7 @@ function carries(atom: Atom, name: string): boolean {
 export function applyRefinement(pool: readonly Atom[], cut: ReadonlyMap<Atom, Atom[]>): Atom[] {
   for (const [parent, kids] of cut) {
     for (const [need, name] of parent.needs) {
-      const holders = name === '' ? [] : kids.filter((k) => carries(k, name));
+      const holders = name === '' ? [] : kids.filter((k) => atomCarries(k, name));
       for (const kid of holders.length > 0 ? holders : kids) kid.needs.set(need, name);
     }
   }
@@ -323,7 +339,7 @@ export function applyRefinement(pool: readonly Atom[], cut: ReadonlyMap<Atom, At
       if (!kids) continue;
       a.needs.delete(need);
       const declaring = name === '' ? [] : kids.filter((k) => k.defs.has(name) || k.locals.has(name));
-      const holders = declaring.length > 0 || name === '' ? declaring : kids.filter((k) => carries(k, name));
+      const holders = declaring.length > 0 || name === '' ? declaring : kids.filter((k) => atomCarries(k, name));
       for (const kid of holders.length > 0 ? holders : kids) if (kid !== a) a.needs.set(kid, name);
     }
   }
@@ -342,35 +358,153 @@ export function mentions(from: AtomFile, to: AtomFile): boolean {
   return from !== to && from.words.has(to.key);
 }
 
+interface ChunkPos {
+  id: number;
+  atom: Atom | null;
+  landed: boolean;
+  oldStart: number;
+  oldEnd: number;
+  oldAnchor: number;
+  newStart: number;
+  newEnd: number;
+  newAnchor: number;
+}
+
 interface LineIndex {
   trunk: Map<number, Atom[]>;
   base: Map<number, Atom[]>;
+  landedTrunk: Set<number>;
+  landedBase: Set<number>;
+  chunks: ChunkPos[];
   maxTrunk: number;
   maxBase: number;
+  maxLandedTrunk: number;
+  maxLandedBase: number;
+  trunkLayout?: SideLayout;
+  baseLayout?: SideLayout;
+  blockCache?: Map<string, Atom[]>;
+}
+
+function computeChunkPositions(file: AtomFile, ownerMap: ReadonlyMap<number, Atom>): ChunkPos[] {
+  const out: ChunkPos[] = [];
+  let oldPos = 0;
+  let newPos = 0;
+  for (const seg of file.hf!.segs) {
+    if ('same' in seg) {
+      const n = textLineCount(seg.same);
+      oldPos += n;
+      newPos += n;
+      continue;
+    }
+    const id = seg.hunk.id;
+    const oldLen = textLineCount(seg.hunk.oldText);
+    const newLen = textLineCount(seg.hunk.newText);
+    out.push({
+      id,
+      atom: ownerMap.get(id) ?? null,
+      landed: file.hf!.landed.has(id),
+      oldStart: oldLen > 0 ? oldPos + 1 : 0,
+      oldEnd: oldLen > 0 ? oldPos + oldLen : 0,
+      oldAnchor: oldPos,
+      newStart: newLen > 0 ? newPos + 1 : 0,
+      newEnd: newLen > 0 ? newPos + newLen : 0,
+      newAnchor: newPos,
+    });
+    oldPos += oldLen;
+    newPos += newLen;
+  }
+  return out;
 }
 
 function buildLineIndex(file: AtomFile, ownerMap: ReadonlyMap<number, Atom>): LineIndex {
   const trunk = new Map<number, Atom[]>();
   const base = new Map<number, Atom[]>();
+  const landedTrunk = new Set<number>();
+  const landedBase = new Set<number>();
   let maxTrunk = 0;
   let maxBase = 0;
+  let maxLandedTrunk = 0;
+  let maxLandedBase = 0;
   const add = (map: Map<number, Atom[]>, line: number, atom: Atom): void => {
     const arr = map.get(line);
     if (!arr) map.set(line, [atom]);
     else if (arr[arr.length - 1] !== atom && !arr.includes(atom)) arr.push(atom);
   };
-  for (const [id, atom] of ownerMap) {
-    const sp = file.spans[id]!;
-    if (sp.newStart > 0) {
-      if (sp.newEnd > maxTrunk) maxTrunk = sp.newEnd;
-      for (let ln = sp.newStart; ln <= sp.newEnd; ln += 1) add(trunk, ln, atom);
-    }
-    if (sp.oldStart > 0) {
-      if (sp.oldEnd > maxBase) maxBase = sp.oldEnd;
-      for (let ln = sp.oldStart; ln <= sp.oldEnd; ln += 1) add(base, ln, atom);
+  const chunks = computeChunkPositions(file, ownerMap);
+  for (const cp of chunks) {
+    if (cp.atom) {
+      if (cp.newStart > 0) {
+        if (cp.newEnd > maxTrunk) maxTrunk = cp.newEnd;
+        for (let ln = cp.newStart; ln <= cp.newEnd; ln += 1) add(trunk, ln, cp.atom);
+      }
+      if (cp.oldStart > 0) {
+        if (cp.oldEnd > maxBase) maxBase = cp.oldEnd;
+        for (let ln = cp.oldStart; ln <= cp.oldEnd; ln += 1) add(base, ln, cp.atom);
+      }
+    } else if (cp.landed) {
+      if (cp.newStart > 0) {
+        if (cp.newEnd > maxLandedTrunk) maxLandedTrunk = cp.newEnd;
+        for (let ln = cp.newStart; ln <= cp.newEnd; ln += 1) landedTrunk.add(ln);
+      }
+      if (cp.oldStart > 0) {
+        if (cp.oldEnd > maxLandedBase) maxLandedBase = cp.oldEnd;
+        for (let ln = cp.oldStart; ln <= cp.oldEnd; ln += 1) landedBase.add(ln);
+      }
     }
   }
-  return { trunk, base, maxTrunk, maxBase };
+  return { trunk, base, landedTrunk, landedBase, chunks, maxTrunk, maxBase, maxLandedTrunk, maxLandedBase };
+}
+
+function sideLayoutOf(file: AtomFile, idx: LineIndex, side: 'trunk' | 'base'): SideLayout {
+  if (side === 'trunk') {
+    idx.trunkLayout ??= buildSideLayout(renderHunkFile(file.hf!, new Set(file.hf!.hunks.map((h) => h.id))));
+    return idx.trunkLayout;
+  }
+  idx.baseLayout ??= buildSideLayout(renderHunkFile(file.hf!, new Set()));
+  return idx.baseLayout;
+}
+
+function rangeHitsDirect(
+  map: ReadonlyMap<number, Atom[]>,
+  maxLine: number,
+  landed: ReadonlySet<number>,
+  maxLanded: number,
+  lo: number,
+  rawHi: number,
+): { unlanded: Atom[]; sawLanded: boolean } {
+  const hit = new Set<Atom>();
+  if (lo <= maxLine && map.size > 0) {
+    const hi = Math.min(rawHi, maxLine);
+    if (hi - lo <= map.size) {
+      for (let ln = lo; ln <= hi; ln += 1) for (const a of map.get(ln) ?? []) hit.add(a);
+    } else {
+      for (const [ln, list] of map) if (ln >= lo && ln <= hi) for (const a of list) hit.add(a);
+    }
+  }
+  if (hit.size > 0) return { unlanded: [...hit], sawLanded: false };
+  if (lo <= maxLanded && landed.size > 0) {
+    const hi = Math.min(rawHi, maxLanded);
+    if (hi - lo <= landed.size) {
+      for (let ln = lo; ln <= hi; ln += 1) if (landed.has(ln)) return { unlanded: [], sawLanded: true };
+    } else {
+      for (const ln of landed) if (ln >= lo && ln <= hi) return { unlanded: [], sawLanded: true };
+    }
+  }
+  return { unlanded: [], sawLanded: false };
+}
+
+function chunksInBlock(chunks: readonly ChunkPos[], side: 'trunk' | 'base', bLo: number, bHi: number): { unlanded: Atom[]; sawLanded: boolean } {
+  const hit = new Set<Atom>();
+  let sawLanded = false;
+  for (const cp of chunks) {
+    const start = side === 'trunk' ? cp.newStart : cp.oldStart;
+    const end = side === 'trunk' ? cp.newEnd : cp.oldEnd;
+    const anchor = side === 'trunk' ? cp.newAnchor : cp.oldAnchor;
+    if (!(start > 0 ? end >= bLo && start <= bHi : anchor >= bLo && anchor < bHi)) continue;
+    if (cp.atom) hit.add(cp.atom);
+    else if (cp.landed) sawLanded = true;
+  }
+  return { unlanded: [...hit], sawLanded };
 }
 
 function resolveEndpointAtoms(
@@ -384,54 +518,74 @@ function resolveEndpointAtoms(
   if (!atoms || atoms.length === 0) return [];
   const file = atoms[0]!.file;
   const side = ep.side ?? defaultSide;
-  if (!file.hf) {
-    if (ep.line !== undefined && side === 'trunk' && file.entry.status === 'D') return [];
-    return atoms;
-  }
-  if (atoms.length === 1 && atoms[0]!.level === 0) {
-    if (ep.line !== undefined && side === 'base' && file.entry.status === 'A') return [];
-    return atoms;
-  }
-  const matchMember = (): Atom[] => {
-    if (!ep.member) return [];
-    const ownerMap = chunkOwner.get(file)!;
+  if (ep.line !== undefined && side === 'trunk' && file.entry.status === 'D') return [];
+  if (ep.line !== undefined && side === 'base' && file.entry.status === 'A') return [];
+  if (!file.hf) return atoms;
+  if (atoms.length === 1 && atoms[0]!.level === 0) return atoms;
+
+  const ownerMap = chunkOwner.get(file)!;
+  const matchMember = (): { unlanded: Atom[]; sawLanded: boolean } => {
+    if (!ep.member) return { unlanded: [], sawLanded: false };
     const hit = new Set<Atom>();
-    for (const [id, atom] of ownerMap) {
-      const s = chunkSymbols(file, id);
-      if (s.defs.has(ep.member) || s.oldDefs.has(ep.member) || s.locals.has(ep.member) || s.tokens.has(ep.member)) hit.add(atom);
+    let sawLanded = false;
+    for (const h of file.hf!.hunks) {
+      const s = chunkSymbols(file, h.id);
+      const matches =
+        file.scopeOf[h.id] === ep.member ||
+        s.defs.has(ep.member) ||
+        s.oldDefs.has(ep.member) ||
+        s.locals.has(ep.member) ||
+        s.tokens.has(ep.member);
+      if (!matches) continue;
+      const owner = ownerMap.get(h.id);
+      if (owner) hit.add(owner);
+      else if (file.hf!.landed.has(h.id)) sawLanded = true;
     }
-    return [...hit];
+    return { unlanded: [...hit], sawLanded };
   };
   if (ep.line === undefined) {
     const byMember = matchMember();
-    return byMember.length > 0 ? byMember : atoms;
+    if (byMember.unlanded.length > 0) return byMember.unlanded;
+    if (byMember.sawLanded) return [];
+    return atoms;
   }
+
   let idx = lineIndexes.get(file);
   if (!idx) {
-    idx = buildLineIndex(file, chunkOwner.get(file)!);
+    idx = buildLineIndex(file, ownerMap);
     lineIndexes.set(file, idx);
   }
-  const map = side === 'trunk' ? idx.trunk : idx.base;
-  const maxLine = side === 'trunk' ? idx.maxTrunk : idx.maxBase;
   const lo = ep.line;
-  if (lo > maxLine || map.size === 0) return matchMember();
-  const hi = Math.min(ep.end_line ?? ep.line, maxLine);
-  if (hi < lo) return matchMember();
-  if (lo === hi) {
-    const direct = map.get(lo);
-    return direct && direct.length > 0 ? direct : matchMember();
+  const rawHi = ep.end_line ?? ep.line;
+  const direct = rangeHitsDirect(
+    side === 'trunk' ? idx.trunk : idx.base,
+    side === 'trunk' ? idx.maxTrunk : idx.maxBase,
+    side === 'trunk' ? idx.landedTrunk : idx.landedBase,
+    side === 'trunk' ? idx.maxLandedTrunk : idx.maxLandedBase,
+    lo,
+    rawHi,
+  );
+  if (direct.unlanded.length > 0) return direct.unlanded;
+  if (direct.sawLanded) return [];
+
+  const byMember = matchMember();
+  if (byMember.unlanded.length > 0) return byMember.unlanded;
+  if (byMember.sawLanded) return [];
+
+  const cacheKey = side + ':' + lo + ':' + rawHi;
+  idx.blockCache ??= new Map();
+  const cached = idx.blockCache.get(cacheKey);
+  if (cached) return cached;
+  const layout = sideLayoutOf(file, idx, side);
+  const span = enclosingBlockSpan(layout, lo, Math.min(rawHi, layout.lineCount));
+  let resolved: Atom[] = atoms;
+  if (span) {
+    const byBlock = chunksInBlock(idx.chunks, side, span[0], span[1]);
+    if (byBlock.unlanded.length > 0) resolved = byBlock.unlanded;
+    else if (byBlock.sawLanded) resolved = [];
   }
-  const hit = new Set<Atom>();
-  if (hi - lo <= map.size) {
-    for (let ln = lo; ln <= hi; ln += 1) {
-      for (const a of map.get(ln) ?? []) hit.add(a);
-    }
-  } else {
-    for (const [ln, list] of map) {
-      if (ln >= lo && ln <= hi) for (const a of list) hit.add(a);
-    }
-  }
-  return hit.size > 0 ? [...hit] : matchMember();
+  idx.blockCache.set(cacheKey, resolved);
+  return resolved;
 }
 
 function addIntraFileStructuralEdges(
@@ -490,6 +644,7 @@ function addIntraFileStructuralEdges(
 export function projectExactEdges(
   pool: readonly Atom[],
   rawEdges: readonly PortEdgeRecord[],
+  ignoredOneWayEdges?: ReadonlySet<string>,
 ): { edges: Map<Atom, Set<Atom>>; exactPairs: Set<string> } {
   const edges = new Map<Atom, Set<Atom>>();
   const exactPairs = new Set<string>();
@@ -537,6 +692,9 @@ export function projectExactEdges(
     for (const f of froms) {
       for (const t of tos) {
         if (f === t) continue;
+        if (!bi && ignoredOneWayEdges && ignoredOneWayEdges.size > 0 && f.file !== t.file && ignoredOneWayEdges.has(f.file.path + '->' + t.file.path)) {
+          continue;
+        }
         link(f, t, true);
         sawExactEdgeFrom.add(f);
         if (bi) {

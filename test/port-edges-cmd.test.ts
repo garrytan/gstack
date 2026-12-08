@@ -7,6 +7,8 @@ import { parseEdgesCmdFlag, parseEdgesJsonl } from '../lib/port/edges-cmd';
 import { cutChunks, indentUnit, lineStates, scrubNoise, statementChunks } from '../lib/port/text-cut';
 import { splitIntoHunks } from '../lib/port/verify-hunks';
 import { failsInVerifyScope } from '../lib/port/verify-items';
+import { blameCulprit } from '../lib/port/verify-read';
+import type { Atom, AtomFile } from '../lib/port/verify-atoms';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -1609,6 +1611,555 @@ describe('edges_cmd exact topological / SCC planning + verification', () => {
       expect(chainedFail.json().result?.slices.every((s) => s.verification === 'unverified')).toBe(true);
     },
   );
+
+test('preserves exact co_land edge anchored to an unchanged declaration line after multi-region refinement', () => {
+    const { repo, state, tools } = newRepo();
+    const spacer = Array.from({ length: 5 }, (_, i) => '// spacer ' + i).join('\n');
+    // Line 10 in src/a.toy is unchanged `fn beta() {`; its body changes on lines 11-12.
+    write(tools, 'refined-decl-edges.mjs', [
+      "console.log(JSON.stringify({ from: { path: 'src/a.toy', line: 10 }, to: { path: 'src/b.toy', line: 1 }, kind: 'co_land', bidirectional: true }));",
+    ].join('\n'));
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/a.toy', [
+      'fn alpha() {',
+      '  return 1;',
+      '  let a = 1;',
+      '}',
+      spacer,
+      'fn beta() {',
+      '  return 2;',
+      '  let b = 2;',
+      '}',
+      '',
+    ].join('\n'));
+    write(repo, 'src/b.toy', [
+      'fn partner() {',
+      '  s1();',
+      '  s2();',
+      '  s3();',
+      '  s4();',
+      '}',
+      '',
+    ].join('\n'));
+    writeConfig(repo, {
+      limits: { cap_source_lines: 6, line_count_mode: 'added' },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'refined-decl-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/a.toy', [
+      'fn alpha() {',
+      '  return 10;',
+      '  let a = 10;',
+      '}',
+      spacer,
+      'fn beta() {',
+      '  return 20;',
+      '  let b = 20;',
+      '}',
+      '',
+    ].join('\n'));
+    write(repo, 'src/b.toy', [
+      'fn partner() {',
+      '  n1();',
+      '  n2();',
+      '  n3();',
+      '  n4();',
+      '}',
+      '',
+    ].join('\n'));
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    // Cap 6 forces src/a.toy (4L) + src/b.toy (4L) = 8L to refine src/a.toy into alpha (2L) and beta (2L).
+    // The co_land edge on unchanged line 10 (`fn beta() {`) MUST keep src/b.toy (4L) in the same slice as beta's body change.
+    const r6 = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+    expect(r6.status).toBe(0);
+    const plan6 = r6.json().result!;
+    expect(plan6.dep_order).toBe('full');
+    const bSliceIdx = plan6.slices.findIndex((s) => s.files.includes('src/b.toy'));
+    expect(bSliceIdx).toBeGreaterThanOrEqual(0);
+    const bSlice = plan6.slices[bSliceIdx]!;
+    const aPartInBSlice = (bSlice.file_parts ?? []).find((fp) => fp.path === 'src/a.toy');
+    expect(aPartInBSlice).toBeDefined();
+    expect(aPartInBSlice!.patch).toContain('return 20;');
+    expect(aPartInBSlice!.patch).not.toContain('return 10;');
+    const trees = landSlices(repo, mergeBase, trunkSha, plan6.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+
+    // Cap 5: src/b.toy (4L) + beta (2L) = 6L > 5 MUST fail closed with PORT_SLICE_SCC_OVERSIZED rather than dropping the edge.
+    const r5 = runPort(repo, state, ['plan', '--trust', 'worktree', '--cap', '5', '--allow-repo-commands', '--json']);
+    expect(r5.status).not.toBe(0);
+    expect(r5.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+
+    // Non-block unchanged line anchor (line 5, spacer comment) under cap 5 must also be conservatively retained.
+    write(tools, 'spacer-line-edges.mjs', [
+      "console.log(JSON.stringify({ from: { path: 'src/a.toy', line: 5 }, to: { path: 'src/b.toy', line: 1 }, kind: 'co_land', bidirectional: true }));",
+    ].join('\n'));
+    const rSpacer = runPort(repo, state, [
+      'plan', '--trust', 'worktree', '--cap', '5', '--allow-repo-commands',
+      '--edges-cmd', JSON.stringify([BUN, path.join(tools, 'spacer-line-edges.mjs')]),
+      '--json',
+    ]);
+    expect(rSpacer.status).not.toBe(0);
+    expect(rSpacer.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+  });
+
+  test('orders and repairs an interface-member addition across many implementing files without stalling', () => {
+    const implCount = 12; // Exceeds MAX_PROVIDER_FILES (6)
+    const pad = Array.from({ length: 5 }, (_, i) => '// pad ' + i).join('\n');
+    const tsconfig = JSON.stringify({
+      compilerOptions: { target: 'esnext', module: 'esnext', moduleResolution: 'bundler', strict: true, noEmit: true, skipLibCheck: true, types: [], lib: ['esnext'] },
+      include: ['src'],
+    }) + '\n';
+
+    // Subcase A: interface adds 4 required methods across 4 regions + new type, with 12 implementing files
+    // and edges_cmd omitting reverse iface -> impl edges. Must converge cleanly without stalling or spinning.
+    {
+      const { repo, state, tools } = newRepo();
+      write(repo, 'tsconfig.json', tsconfig);
+      write(repo, 'src/service.ts', [
+        'export interface BaseInput { raw: string; }',
+        pad,
+        'export interface Service {',
+        '  ping(): string;',
+        '}',
+        '',
+      ].join('\n'));
+      for (let i = 1; i <= implCount; i += 1) {
+        const tag = String(i).padStart(2, '0');
+        write(repo, 'src/impl-' + tag + '.ts', [
+          "import type { Service } from './service';",
+          'export class Impl' + tag + ' implements Service {',
+          '  ping(): string { return "ok"; }',
+          '}',
+          '',
+        ].join('\n'));
+      }
+      write(repo, 'src/caller.ts', [
+        "import type { Service } from './service';",
+        'export function run(s: Service): string {',
+        '  return s.ping();',
+        '}',
+        '',
+      ].join('\n'));
+      write(tools, 'forward-edges.mjs', [
+        "const emit = (from, to, kind) => console.log(JSON.stringify({ from, to, kind }));",
+        'for (let i = 1; i <= ' + implCount + '; i += 1) {',
+        "  const tag = String(i).padStart(2, '0');",
+        "  emit({ path: 'src/impl-' + tag + '.ts', line: 1 }, { path: 'src/service.ts', line: 2 }, 'type');",
+        '}',
+        "emit({ path: 'src/caller.ts', line: 3 }, { path: 'src/service.ts', line: 10 }, 'value');",
+      ].join('\n'));
+      writeConfig(repo, {
+        limits: { cap_source_lines: 14 },
+        commands: {
+          edges_cmd: { argv: [BUN, path.join(tools, 'forward-edges.mjs')] },
+          verify_cmd: { argv: [BUN, TSC_JS, '--pretty', 'false', '-p', 'tsconfig.json'], timeout_ms: 120_000 },
+        },
+      });
+      const mergeBase = commitAll(repo, 'base');
+      git(repo, ['checkout', '-q', '-b', 'trunk']);
+      write(repo, 'src/service.ts', [
+        'export interface BaseInput { raw: string; }',
+        'export interface SyncInput { key: string; }',
+        pad,
+        'export interface Service {',
+        '  ping(): string;',
+        '  syncA(input: SyncInput): number;',
+        pad,
+        '  syncB(input: SyncInput): number;',
+        pad,
+        '  syncC(input: SyncInput): number;',
+        pad,
+        '  syncD(input: SyncInput): number;',
+        '}',
+        '',
+      ].join('\n'));
+      for (let i = 1; i <= implCount; i += 1) {
+        const tag = String(i).padStart(2, '0');
+        write(repo, 'src/impl-' + tag + '.ts', [
+          "import type { Service, SyncInput } from './service';",
+          'export class Impl' + tag + ' implements Service {',
+          '  ping(): string { return "ok"; }',
+          '  syncA(input: SyncInput): number { return input.key.length + 1; }',
+          '  syncB(input: SyncInput): number { return input.key.length + 2; }',
+          '  syncC(input: SyncInput): number { return input.key.length + 3; }',
+          '  syncD(input: SyncInput): number { return input.key.length + 4; }',
+          '}',
+          '',
+        ].join('\n'));
+      }
+      write(repo, 'src/caller.ts', [
+        "import type { Service } from './service';",
+        'export function run(s: Service): string {',
+        "  return s.ping() + s.syncA({ key: 'a' }) + s.syncB({ key: 'b' }) + s.syncC({ key: 'c' }) + s.syncD({ key: 'd' });",
+        '}',
+        '',
+      ].join('\n'));
+      const trunkSha = commitAll(repo, 'trunk');
+      git(repo, ['checkout', '-q', 'main']);
+
+      const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--max-verify-runs', '25', '--json']);
+      expect(r.status).toBe(0);
+      const plan = r.json().result!;
+      expect(plan.plan_status).toBe('verified');
+      expect(plan.slices.every((s) => s.verification === 'verified' && s.source_lines <= 14)).toBe(true);
+      const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+      expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+    }
+
+    // Subcase B: edges_cmd emits impl -> service import edge on unchanged interface header while service adds a
+    // required member. Verify/repair must not stall at slice 0; it must recover and land all implementing files first.
+    {
+      const { repo, state, tools } = newRepo();
+      write(repo, 'tsconfig.json', tsconfig);
+      write(repo, 'src/service.ts', [
+        'export interface Service {',
+        '  ping(): string;',
+        '}',
+        '',
+      ].join('\n'));
+      for (let i = 1; i <= implCount; i += 1) {
+        const tag = String(i).padStart(2, '0');
+        write(repo, 'src/impl-' + tag + '.ts', [
+          "import type { Service } from './service';",
+          'export class Impl' + tag + ' implements Service {',
+          '  ping(): string { return "ok"; }',
+          '}',
+          '',
+        ].join('\n'));
+      }
+      write(repo, 'src/caller.ts', [
+        "import type { Service } from './service';",
+        'export function run(s: Service): string {',
+        '  return s.ping();',
+        '}',
+        '',
+      ].join('\n'));
+      write(tools, 'import-edges.mjs', [
+        "const emit = (from, to, kind) => console.log(JSON.stringify({ from, to, kind }));",
+        'for (let i = 1; i <= ' + implCount + '; i += 1) {',
+        "  const tag = String(i).padStart(2, '0');",
+        "  emit({ path: 'src/impl-' + tag + '.ts', line: 1 }, { path: 'src/service.ts', line: 1 }, 'import');",
+        '}',
+        "emit({ path: 'src/caller.ts', line: 3 }, { path: 'src/service.ts', line: 3 }, 'value');",
+      ].join('\n'));
+      writeConfig(repo, {
+        limits: { cap_source_lines: 10 },
+        commands: {
+          edges_cmd: { argv: [BUN, path.join(tools, 'import-edges.mjs')] },
+          verify_cmd: { argv: [BUN, TSC_JS, '--pretty', 'false', '-p', 'tsconfig.json'], timeout_ms: 120_000 },
+        },
+      });
+      const mergeBase = commitAll(repo, 'base');
+      git(repo, ['checkout', '-q', '-b', 'trunk']);
+      write(repo, 'src/service.ts', [
+        'export interface Service {',
+        '  ping(): string;',
+        '  syncRecord(id: string): number;',
+        '}',
+        '',
+      ].join('\n'));
+      for (let i = 1; i <= implCount; i += 1) {
+        const tag = String(i).padStart(2, '0');
+        write(repo, 'src/impl-' + tag + '.ts', [
+          "import type { Service } from './service';",
+          'export class Impl' + tag + ' implements Service {',
+          '  ping(): string { return "ok"; }',
+          '  syncRecord(id: string): number { return id.length + ' + i + '; }',
+          '}',
+          '',
+        ].join('\n'));
+      }
+      write(repo, 'src/caller.ts', [
+        "import type { Service } from './service';",
+        'export function run(s: Service): string {',
+        "  return s.ping() + s.syncRecord('x');",
+        '}',
+        '',
+      ].join('\n'));
+      const trunkSha = commitAll(repo, 'trunk');
+      git(repo, ['checkout', '-q', 'main']);
+
+      const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--max-verify-runs', '25', '--json']);
+      expect(r.status).toBe(0);
+      const plan = r.json().result!;
+      expect(plan.plan_status).toBe('verified');
+      expect(plan.slices.every((s) => s.verification === 'verified' && s.source_lines <= 10)).toBe(true);
+      const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+      expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+    }
+
+    // Subcase C: pure dynamic repair when an existing interface method tightens its return type (ping(): 'ok')
+    // across 12 implementing files (> MAX_PROVIDER_FILES=6) with service scheduled first by caller -> service.
+    {
+      const { repo, state, tools } = newRepo();
+      write(repo, 'tsconfig.json', tsconfig);
+      write(repo, 'src/service.ts', [
+        'export interface Service {',
+        '  ping(): string;',
+        '}',
+        '',
+      ].join('\n'));
+      for (let i = 1; i <= implCount; i += 1) {
+        const tag = String(i).padStart(2, '0');
+        write(repo, 'src/impl-' + tag + '.ts', [
+          "import type { Service } from './service';",
+          'export class Impl' + tag + ' implements Service {',
+          '  ping(): string {',
+          "    return 'ok';",
+          '  }',
+          '}',
+          '',
+        ].join('\n'));
+      }
+      write(repo, 'src/caller.ts', [
+        "import type { Service } from './service';",
+        'export function run(s: Service): string {',
+        '  return s.ping();',
+        '}',
+        '',
+      ].join('\n'));
+      write(tools, 'caller-only-edges.mjs', [
+        "console.log(JSON.stringify({ from: { path: 'src/caller.ts', line: 3 }, to: { path: 'src/service.ts', line: 2 }, kind: 'value' }));",
+      ].join('\n'));
+      writeConfig(repo, {
+        limits: { cap_source_lines: 4 },
+        commands: {
+          edges_cmd: { argv: [BUN, path.join(tools, 'caller-only-edges.mjs')] },
+          verify_cmd: { argv: [BUN, TSC_JS, '--pretty', 'false', '-p', 'tsconfig.json'], timeout_ms: 120_000 },
+        },
+      });
+      const mergeBase = commitAll(repo, 'base');
+      git(repo, ['checkout', '-q', '-b', 'trunk']);
+      write(repo, 'src/service.ts', [
+        'export interface Service {',
+        "  ping(): 'ok';",
+        '}',
+        '',
+      ].join('\n'));
+      for (let i = 1; i <= implCount; i += 1) {
+        const tag = String(i).padStart(2, '0');
+        write(repo, 'src/impl-' + tag + '.ts', [
+          "import type { Service } from './service';",
+          'export class Impl' + tag + ' implements Service {',
+          "  ping(): 'ok' {",
+          "    return 'ok';",
+          '  }',
+          '}',
+          '',
+        ].join('\n'));
+      }
+      write(repo, 'src/caller.ts', [
+        "import type { Service } from './service';",
+        "export function run(s: Service): 'ok' {",
+        '  return s.ping();',
+        '}',
+        '',
+      ].join('\n'));
+      const trunkSha = commitAll(repo, 'trunk');
+      git(repo, ['checkout', '-q', 'main']);
+
+      const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--max-verify-runs', '25', '--json']);
+      expect(r.status).toBe(0);
+      const plan = r.json().result!;
+      expect(plan.plan_status).toBe('verified');
+      expect(plan.slices.every((s) => s.verification === 'verified' && s.source_lines <= 4)).toBe(true);
+      // Repair must learn all 12 pending implementing files in round 1 instead of repeatedly bisect-deferring service.ts.
+      const deferCount = (plan.verify?.repairs ?? []).filter(
+        (rep: { action: string; items: string[] }) => (rep.action === 'defer' || rep.action === 'bisect_defer') && rep.items.includes('src/service.ts'),
+      ).length;
+      expect(deferCount).toBeLessThanOrEqual(1);
+      const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+      expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+    }
+  });
+
+  test('preserves valid providers under cascading compiler errors across 2 files and 7 atoms', () => {
+    // Subcase A: direct blameCulprit 2-file / 7-atom probe (must not return 0 fixers when 7 atoms span only 2 files).
+    const mkFile = (filePath: string): AtomFile => ({
+      path: filePath,
+      entry: { path: filePath, status: 'M', oldMode: '100644', newMode: '100644', oldOid: '0', newOid: '1', added: 1, deleted: 0, binary: false, symlink: false },
+      info: { counted: true, lines: 1, excluded: 0, strict: false, strictReasons: [] },
+      hf: null, regionOf: [], glued: [], scopeOf: [], spans: [],
+      baseNames: new Set(), headNames: new Set(), words: new Set(), key: filePath, unit: 2, rank: 0, syms: [],
+    });
+    const mkAtom = (id: number, file: AtomFile, defs: string[]): Atom => ({
+      id, file, kind: 'chunks', chunks: [id], level: 1, lines: 1,
+      defs: new Set(defs), locals: new Set(), oldDefs: new Set(), oldLocals: new Set(),
+      needs: new Map(), blockedUntil: 0, blocks: 0,
+    });
+    const providerFile = mkFile('src/provider.toy');
+    const consumerFile = mkFile('src/consumer.toy');
+    const culprit = mkAtom(100, consumerFile, ['brokenCaller']);
+    const validProvider = mkAtom(1, providerFile, ['realProvider']);
+    const otherAtoms = Array.from({ length: 6 }, (_, i) => mkAtom(2 + i, consumerFile, ['cascadeSym' + i]));
+    const pool = [culprit, validProvider, ...otherAtoms]; // 7 pending atoms across 2 files + culprit
+    const cand = new Set<Atom>([culprit]);
+    const diags = [
+      { path: 'src/consumer.toy', line: 10, names: ['realProvider'], text: 'missing realProvider' },
+      ...otherAtoms.map((_, i) => ({ path: 'src/consumer.toy', line: 20 + i, names: ['cascadeSym' + i], text: 'cascading cascadeSym' + i })),
+    ];
+    const blamed = blameCulprit([culprit], cand, pool, diags, () => null, 6);
+    expect(blamed).toBeGreaterThan(0);
+    expect(culprit.needs.has(validProvider)).toBe(true);
+
+    // Even when cascading diagnostics span 7 distinct files (> maxFiles=6), the unique 1-file provider is still preserved.
+    const culprit2 = mkAtom(200, consumerFile, ['brokenCaller2']);
+    const noiseFiles = Array.from({ length: 6 }, (_, i) => mkAtom(210 + i, mkFile('src/noise-' + i + '.toy'), ['noiseSym' + i]));
+    const diags7Files = [
+      ...noiseFiles.map((_, i) => ({ path: 'src/consumer.toy', line: 30 + i, names: ['noiseSym' + i], text: 'noise ' + i })),
+      { path: 'src/consumer.toy', line: 40, names: ['realProvider'], text: 'missing realProvider' },
+    ];
+    // Give noiseSym0..5 two files each so unique 1-file realProvider is strictly narrower and wins even when appearing later.
+    const dupNoise = noiseFiles.map((a, i) => mkAtom(230 + i, mkFile('src/noise-dup-' + i + '.toy'), ['noiseSym' + i]));
+    const blamed7 = blameCulprit([culprit2], new Set([culprit2]), [culprit2, validProvider, ...noiseFiles, ...dupNoise], diags7Files, () => null, 6);
+    expect(blamed7).toBeGreaterThan(0);
+    expect(culprit2.needs.has(validProvider)).toBe(true);
+
+    // Subcase B: end-to-end 2-file / 7-atom verification with cascading errors and 0 fixers:
+    // valid provider src/provider.toy must NEVER be deferred/dropped while broken consumer chunk is deferred.
+    const { repo, state, tools } = newRepo();
+    const pad = Array.from({ length: 5 }, (_, i) => '// gap ' + i).join('\n');
+    const baseConsumerLines: string[] = [];
+    const headConsumerLines: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      baseConsumerLines.push('fn c' + i + '() { return ' + i + '; }');
+      if (i === 0) headConsumerLines.push('fn c0() { return validProvider() + needLate6(); }');
+      else if (i === 5) headConsumerLines.push('fn needLate6() { return 6; }');
+      else headConsumerLines.push('fn c' + i + '() { return ' + (100 + i) + '; }');
+      if (i < 5) {
+        if (i === 2) {
+          baseConsumerLines.push(pad, '// use validProvider(c0())', 'const keepRef = validProvider;', pad);
+          headConsumerLines.push(pad, '// use validProvider(c0())', 'const keepRef = validProvider;', pad);
+        } else {
+          baseConsumerLines.push(pad);
+          headConsumerLines.push(pad);
+        }
+      }
+    }
+    write(repo, 'src/provider.toy', 'export fn validProvider() { return 0; }\n');
+    write(repo, 'src/consumer.toy', baseConsumerLines.join('\n') + '\n');
+    write(tools, 'cascade-edges.mjs', [
+      "console.log(JSON.stringify({ from: { path: 'src/consumer.toy', line: 1 }, to: { path: 'src/provider.toy', line: 1 }, kind: 'value' }));",
+    ].join('\n'));
+    write(tools, 'cascade-verify.mjs', [
+      "import fs from 'node:fs';",
+      "const consumer = fs.readFileSync('src/consumer.toy', 'utf8');",
+      "const lines = consumer.split(/\\r?\\n/);",
+      "const keepLine = lines.findIndex((l) => l.includes('const keepRef = validProvider;')) + 1;",
+      "if (consumer.includes('needLate6()') && !consumer.includes('fn needLate6()')) {",
+      "  console.error('src/consumer.toy:1:1: error: unresolved call in consumer chunk');",
+      "  console.error('src/consumer.toy:' + keepLine + ':1: error: cascading type failure on validProvider');",
+      "  console.error('src/provider.toy:1:1: error: cascading diagnostic from consumer failure');",
+      '  process.exit(1);',
+      '}',
+      'process.exit(0);',
+    ].join('\n'));
+    writeConfig(repo, {
+      limits: { cap_source_lines: 4, line_count_mode: 'added' },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'cascade-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'cascade-verify.mjs')] },
+      },
+    });
+    const mergeBase = commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/provider.toy', 'export fn validProvider() { return 42; }\n');
+    write(repo, 'src/consumer.toy', headConsumerLines.join('\n') + '\n');
+    const trunkSha = commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+    expect(r.status).toBe(0);
+    const plan = r.json().result!;
+    expect(plan.plan_status).toBe('verified');
+    expect(plan.slices[0]!.files).toContain('src/provider.toy');
+    const providerDrops = (plan.verify?.repairs ?? []).filter(
+      (rep: { action: string; items: string[] }) => (rep.action === 'defer' || rep.action === 'bisect_defer') && rep.items.includes('src/provider.toy'),
+    );
+    expect(providerDrops).toEqual([]);
+    const trees = landSlices(repo, mergeBase, trunkSha, plan.slices);
+    expect(trees[trees.length - 1]).toBe(git(repo, ['rev-parse', trunkSha + '^{tree}']));
+  });
+
+  test('emits only real existing graph edges in oversized-cycle cycle_break hints (4-file repro)', () => {
+    const { repo, state, tools } = newRepo();
+    // 4-file cycle: a -> c -> b -> d -> a. Note that a -> b DOES NOT EXIST in the graph!
+    const realEdges: Array<[string, string]> = [
+      ['src/a.toy', 'src/c.toy'],
+      ['src/c.toy', 'src/b.toy'],
+      ['src/b.toy', 'src/d.toy'],
+      ['src/d.toy', 'src/a.toy'],
+    ];
+    const realEdgeSet = new Set(realEdges.map(([f, t]) => f + '->' + t));
+    write(
+      tools,
+      'four-file-cycle.mjs',
+      realEdges
+        .map(([f, t]) => 'console.log(JSON.stringify({ from: { path: ' + JSON.stringify(f) + ' }, to: { path: ' + JSON.stringify(t) + " }, kind: 'value' }));")
+        .join('\n') + '\n',
+    );
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/keep.toy', 'keep\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 4 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'four-file-cycle.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    // Newly added 2-line files stay whole under the whole-new-file rule, so each is 1 atom.
+    for (const name of ['a', 'b', 'c', 'd']) {
+      write(repo, 'src/' + name + '.toy', name + '1a\n' + name + '1b\n');
+    }
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    for (const extraArgs of [[], ['--verify']]) {
+      const r = runPort(repo, state, ['plan', '--trust', 'worktree', ...extraArgs, '--allow-repo-commands', '--json']);
+      expect(r.status).not.toBe(0);
+      expect(r.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+      const sccs = r.json().result?.oversized_sccs ?? [];
+      expect(sccs.length).toBe(1);
+      expect(sccs[0]!.members).toEqual(['src/a.toy', 'src/b.toy', 'src/c.toy', 'src/d.toy']);
+      const hint = sccs[0]!.cycle_break;
+      expect(realEdgeSet.has(hint.from + '->' + hint.to)).toBe(true);
+    }
+
+    // Also verify refined chunk-level oversized SCC emits an edge whose file pair exists in realEdgeSet (never a#chunk-1 -> a#chunk-2 or a -> b).
+    const repo2 = newRepo();
+    write(
+      repo2.tools,
+      'four-file-cycle.mjs',
+      realEdges
+        .map(([f, t]) => 'console.log(JSON.stringify({ from: { path: ' + JSON.stringify(f) + ' }, to: { path: ' + JSON.stringify(t) + " }, kind: 'value' }));")
+        .join('\n') + '\n',
+    );
+    for (const name of ['a', 'b', 'c', 'd']) write(repo2.repo, 'src/' + name + '.toy', name + '0a\n' + name + '0b\n');
+    writeConfig(repo2.repo, {
+      limits: { cap_source_lines: 4 },
+      commands: { edges_cmd: { argv: [BUN, path.join(repo2.tools, 'four-file-cycle.mjs')] } },
+    });
+    commitAll(repo2.repo, 'base');
+    git(repo2.repo, ['checkout', '-q', '-b', 'trunk']);
+    for (const name of ['a', 'b', 'c', 'd']) write(repo2.repo, 'src/' + name + '.toy', name + '1a\n' + name + '1b\n');
+    commitAll(repo2.repo, 'trunk');
+    git(repo2.repo, ['checkout', '-q', 'main']);
+
+    const rRefined = runPort(repo2.repo, repo2.state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+    expect(rRefined.status).not.toBe(0);
+    expect(rRefined.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+    const hint2 = rRefined.json().result!.oversized_sccs[0]!.cycle_break;
+    const fileOf = (k: string) => k.replace(/#chunk-.*$/, '');
+    expect(realEdgeSet.has(fileOf(hint2.from) + '->' + fileOf(hint2.to))).toBe(true);
+  });
 
   test('PR 3 planner modules stay 100% language-, tool-, and repository-agnostic', () => {
     const mods = ['text-cut', 'edges-cmd', 'verify-read', 'verify-atoms', 'verify-slices', 'verify-edges', 'verify-edges-repair'];

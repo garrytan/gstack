@@ -1,5 +1,5 @@
 /** Reads what a failed command printed: the places it points at and the names it mentions. Knows no tool's output format beyond `path:line`. */
-import type { Atom } from './verify-atoms';
+import type { Atom, AtomFile } from './verify-atoms';
 import { messageNames } from './text-cut';
 
 const MAX_DIAGNOSTICS = 5000;
@@ -62,7 +62,7 @@ export function blameCulprit(
   cand: ReadonlySet<Atom>,
   pool: readonly Atom[],
   found: readonly Diagnostic[],
-  under: (d: Diagnostic) => Atom | null,
+  under: (d: Diagnostic) => Atom | readonly Atom[] | null,
   maxFiles: number,
 ): number {
   const makers = new Map<string, Atom[]>();
@@ -70,18 +70,48 @@ export function blameCulprit(
     if (cand.has(a)) continue;
     for (const n of new Set([...a.defs, ...a.oldDefs])) makers.set(n, [...(makers.get(n) ?? []), a]);
   }
-  const fixers = new Map<Atom, string>();
-  for (const d of found) {
-    const at = under(d);
-    if (at && !cand.has(at)) fixers.set(at, '');
+  const culpritNames = new Set<string>();
+  for (const c of culprit) {
+    for (const n of c.defs) culpritNames.add(n);
+    for (const n of c.oldDefs) culpritNames.add(n);
+    for (const n of c.locals) culpritNames.add(n);
+    for (const n of c.oldLocals) culpritNames.add(n);
+  }
+  const directFixers = new Map<Atom, string>();
+  const symbolFixers = new Map<Atom, string>();
+  const symbolFiles = new Set<AtomFile>();
+  const allCandidates: Array<{ diagIndex: number; name: string; list: Atom[]; files: AtomFile[] }> = [];
+  const seenSyms = new Set<string>();
+  for (let di = 0; di < found.length; di += 1) {
+    const d = found[di]!;
+    const raw = under(d);
+    const hits = raw ? (Array.isArray(raw) ? raw : [raw]) : [];
+    for (const at of hits) {
+      if (cand.has(at)) continue;
+      const sym = d.names.find((n) => culpritNames.has(n) && (at.defs.has(n) || at.oldDefs.has(n))) ?? d.names.find((n) => culpritNames.has(n)) ?? '';
+      if (!directFixers.has(at) || (directFixers.get(at) === '' && sym !== '')) directFixers.set(at, sym);
+    }
     for (const name of d.names.slice(0, 16)) {
+      if (seenSyms.has(name)) continue;
+      seenSyms.add(name);
       const list = makers.get(name) ?? [];
-      if (list.length > 0 && new Set(list.map((a) => a.file)).size <= maxFiles) {
-        for (const a of list) fixers.set(a, name);
-      }
+      if (list.length === 0) continue;
+      const files = [...new Set(list.map((a) => a.file))];
+      if (files.length <= maxFiles) allCandidates.push({ diagIndex: di, name, list, files });
     }
   }
-  if (fixers.size > maxFiles) return 0;
-  for (const c of culprit) for (const [f, name] of fixers) c.needs.set(f, name);
-  return fixers.size;
+  allCandidates.sort((a, b) => a.files.length - b.files.length || a.diagIndex - b.diagIndex);
+  for (const { name, list, files } of allCandidates) {
+    let addedFiles = 0;
+    for (const f of files) if (!symbolFiles.has(f)) addedFiles += 1;
+    if (symbolFiles.size + addedFiles > maxFiles) continue;
+    for (const f of files) symbolFiles.add(f);
+    for (const a of list) if (!symbolFixers.has(a)) symbolFixers.set(a, name);
+  }
+  const combined = new Map<Atom, string>(symbolFixers);
+  for (const [at, sym] of directFixers) {
+    if (!combined.has(at) || sym !== '') combined.set(at, sym);
+  }
+  for (const c of culprit) for (const [f, name] of combined) c.needs.set(f, name);
+  return combined.size;
 }

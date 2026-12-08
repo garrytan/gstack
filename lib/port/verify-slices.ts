@@ -19,7 +19,7 @@ import {
 import { classifyDiffEntry } from './plan';
 import { buildGitUnifiedPatch, computeGitBlobOid, measureDiffPartLines, parsePatchRanges } from './plan-hunk-parse';
 import { buildCutRecipe } from './plan-scc';
-import { textLineCount } from './text-cut';
+import { buildSideLayout, enclosingBlockSpan, textLineCount, type SideLayout } from './text-cut';
 import {
   PortError,
   type GitDiffEntry,
@@ -403,4 +403,38 @@ export function nearest(
     }
   }
   return { ours: ours?.atom ?? null, pending: pending?.atom ?? null };
+}
+
+/** Finds pending atoms of `file` whose current base/partially-landed declaration block owns `line` (1-based). */
+export function pendingAtomsInBlock(
+  file: AtomFile,
+  line: number,
+  pending: readonly Atom[],
+  layoutCache: Map<AtomFile, SideLayout | null>,
+): Atom[] {
+  if (!file.hf || line < 1 || pending.length === 0) return [];
+  let layout = layoutCache.get(file);
+  if (layout === undefined) {
+    layout = buildSideLayout(renderHunkFile(file.hf, file.hf.landed));
+    layoutCache.set(file, layout);
+  }
+  if (!layout) return [];
+  const span = enclosingBlockSpan(layout, line, line);
+  if (!span) return [];
+  const ownerMap = new Map<number, Atom>();
+  for (const a of pending) if (a.kind === 'chunks') for (const id of a.chunks) ownerMap.set(id, a);
+  const hit = new Set<Atom>();
+  let pos = 0;
+  for (const seg of file.hf.segs) {
+    if ('same' in seg) {
+      pos += textLineCount(seg.same);
+      continue;
+    }
+    const id = seg.hunk.id;
+    const n = textLineCount(file.hf.landed.has(id) ? seg.hunk.newText : seg.hunk.oldText);
+    const atom = ownerMap.get(id);
+    if (atom && (n > 0 ? pos + n >= span[0] && pos + 1 <= span[1] : pos >= span[0] && pos < span[1])) hit.add(atom);
+    pos += n;
+  }
+  return [...hit];
 }

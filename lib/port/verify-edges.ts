@@ -12,11 +12,12 @@ import { runEdgesCmd } from './edges-cmd';
 import { registerCleanupHook } from './exec';
 import { createPrivateWorktree, diffNumstatAndRaw, listTreeEntries, matchesAnyGlob } from './git';
 import { computeVerifyConfigSha, filterMigrationEntries, isCountedSourcePath, matchMemberForFile } from './plan';
-import { PortError, type CommandSpec, type OversizedScc, type PlanResult, type PlanVerifySummary } from './types';
+import { PortError, type CommandSpec, type PlanResult, type PlanVerifySummary } from './types';
 import type { PlanPostContext, VerifyPlanOpts } from './verify';
 import { checkVerifyCommandWarnings, formatStructuredWarning } from './verify-cmd-check';
 import {
   applyRefinement,
+  atomCarries,
   initialAtoms,
   loadAtomFiles,
   mayCut,
@@ -26,6 +27,7 @@ import {
   type Atom,
 } from './verify-atoms';
 import {
+  addContractImplementationOrder,
   bisectSlice,
   ensureSetup,
   keyOf,
@@ -34,6 +36,7 @@ import {
   recordNote,
   runChecks,
   sliceNo,
+  toOversizedSccs,
   unitsOf,
   type EdgeRun,
   type Prepared,
@@ -59,6 +62,8 @@ interface Graph {
   groups: Atom[][];
   deps: Array<Set<number>>;
   unblocks: number[];
+  edges: Map<Atom, Set<Atom>>;
+  exactPairs: Set<string>;
 }
 
 function poolOrder(a: Atom, b: Atom): number {
@@ -103,12 +108,69 @@ function cutBusiestInGroups(
   return cut;
 }
 
+function separateLearnedCycleAtoms(bad: readonly Atom[][], cap: number): Map<Atom, Atom[]> {
+  const cut = new Map<Atom, Atom[]>();
+  for (const g of bad) {
+    const inside = new Set(g);
+    for (const a of g) {
+      if (cut.has(a) || a.kind !== 'chunks' || a.chunks.length < 2 || a.level >= 2 || !mayCut(a, cap)) continue;
+      const syms = new Set<string>();
+      for (const [need, reason] of a.needs) {
+        if (inside.has(need) && reason !== '' && !reason.startsWith('hint:')) syms.add(reason);
+      }
+      if (syms.size === 0) continue;
+      const parts = refineAtom(a);
+      if (!parts) continue;
+      if ([...syms].some((sym) => parts.some((p) => atomCarries(p, sym)) && parts.some((p) => !atomCarries(p, sym)))) {
+        cut.set(a, parts);
+      }
+    }
+  }
+  return cut;
+}
+
+function relaxContradictedOneWayEdges(run: EdgeRun, bad: readonly Atom[][], exactPairs: ReadonlySet<string>): boolean {
+  if (!run.verify || run.verifiedBreaks.size === 0) return false;
+  let relaxed = false;
+  for (const g of bad) {
+    for (const u of g) {
+      for (const v of g) {
+        if (u === v || u.file === v.file) continue;
+        const forward = u.file.path + '->' + v.file.path;
+        const reverse = v.file.path + '->' + u.file.path;
+        if (!run.verifiedBreaks.has(forward) || run.verifiedBreaks.has(reverse)) continue;
+        if (!exactPairs.has(v.id + ':' + u.id) || exactPairs.has(u.id + ':' + v.id)) continue;
+        if (!run.ignoredOneWayEdges.has(reverse)) {
+          run.ignoredOneWayEdges.add(reverse);
+          relaxed = true;
+        }
+      }
+    }
+  }
+  if (relaxed) {
+    run.opts.log?.('verify: relaxed one-way exact edge(s) contradicted by failing pending-file verification diagnostics');
+  }
+  return relaxed;
+}
+
 function buildExactGraph(run: EdgeRun): Graph {
   for (;;) {
     run.pool.sort(poolOrder);
-    const { edges } = projectExactEdges(run.pool, run.rawEdges);
+    const { edges, exactPairs } = projectExactEdges(run.pool, run.rawEdges, run.ignoredOneWayEdges);
     const groups = orderedGroups(run.pool, edges);
     const bad = groups.filter((g) => linesOf(g) > run.cap || isMixedStrict(g));
+    const sepCut = separateLearnedCycleAtoms(bad, run.cap);
+    if (sepCut.size > 0) {
+      run.pool = applyRefinement(run.pool, sepCut);
+      recordNote(
+        run,
+        'split',
+        [...sepCut.keys()],
+        'separated learned dependency inside cycle over cap ' + run.cap + ' into ' + [...sepCut.values()].reduce((n, p) => n + p.length, 0) + ' pieces',
+      );
+      continue;
+    }
+    if (relaxContradictedOneWayEdges(run, bad, exactPairs)) continue;
     let forgotAny = false;
     for (const g of bad) {
       const inside = new Set(g);
@@ -154,7 +216,7 @@ function buildExactGraph(run: EdgeRun): Graph {
       if (weight === 0) continue;
       for (const dep of deps[i]!) unblocks[dep] = (unblocks[dep] ?? 0) + weight;
     }
-    return { groups, deps, unblocks };
+    return { groups, deps, unblocks, edges, exactPairs };
   }
 }
 
@@ -297,25 +359,12 @@ function tailSlices(run: EdgeRun): SliceWork[] {
   return out;
 }
 
-function toOversizedSccs(groups: readonly Atom[][], cap: number): OversizedScc[] {
-  return groups.map((g) => {
-    const members = [...new Set(g.map(keyOf))].sort();
-    const from = members[0] ?? 'unknown';
-    const to = members[1] ?? from;
-    return {
-      members,
-      source_lines: linesOf(g),
-      cap_source_lines: cap,
-      cycle_break: {
-        from,
-        to,
-        suggestion: 'split or decouple the exact-edge cycle so each slice fits within cap ' + cap,
-      },
-    };
-  });
-}
-
-function snapshot(run: EdgeRun, oversizedGroups?: readonly Atom[][]): PlanResult {
+function snapshot(
+  run: EdgeRun,
+  oversizedGroups?: readonly Atom[][],
+  oversizedEdges?: ReadonlyMap<Atom, ReadonlySet<Atom>>,
+  oversizedExactPairs?: ReadonlySet<string>,
+): PlanResult {
   const slices = buildSpecs(run.prior, [...run.done, ...tailSlices(run)], {
     cutMode: run.post.cutMode,
     mergeBase: run.post.mergeBase,
@@ -329,7 +378,8 @@ function snapshot(run: EdgeRun, oversizedGroups?: readonly Atom[][]): PlanResult
   const verified = slices.filter((s) => s.verification === 'verified').length;
   const overCapWarn = overCapSlicesWarning(slices, run.cap);
   const warnings = overCapWarn ? [...(run.plan.warnings ?? []), overCapWarn] : (run.plan.warnings ?? []);
-  const oversizedSccs = oversizedGroups && oversizedGroups.length > 0 ? toOversizedSccs(oversizedGroups, run.cap) : [];
+  const oversizedSccs =
+    oversizedGroups && oversizedGroups.length > 0 ? toOversizedSccs(oversizedGroups, run.cap, oversizedEdges, oversizedExactPairs) : [];
   if (!run.verify) {
     return {
       ...run.plan,
@@ -376,7 +426,8 @@ function incompleteError(run: EdgeRun, why: string): PortError {
 
 async function settleVerifiedSlice(run: EdgeRun): Promise<boolean> {
   const mkInc = (why: string) => incompleteError(run, why);
-  let picked = packReady(run, buildExactGraph(run));
+  let graph = buildExactGraph(run);
+  let picked = packReady(run, graph);
   if (picked.groups.length === 0) return false;
   const allowed = new Set<unknown>(picked.groups.flat().flatMap(unitsOf));
   let fallback: Prepared | null = null;
@@ -390,18 +441,22 @@ async function settleVerifiedSlice(run: EdgeRun): Promise<boolean> {
       return true;
     }
     rounds += 1;
-    const learned = learnFromFailure(run, out, new Set(prep.atoms));
+    const learned = learnFromFailure(run, out, new Set(prep.atoms), graph.edges);
     for (const a of learned.wanted) for (const u of unitsOf(a)) allowed.add(u);
-    let next =
-      learned.changed && rounds <= MAX_LEARN_ROUNDS
-        ? packReady(run, buildExactGraph(run), rounds <= 2 ? undefined : { allowed, strict: picked.strict })
-        : null;
+    let next: { groups: Atom[][]; strict: boolean } | null = null;
+    if (learned.changed && rounds <= MAX_LEARN_ROUNDS) {
+      graph = buildExactGraph(run);
+      const openPack = rounds <= 2;
+      next = packReady(run, graph, openPack ? undefined : { allowed, strict: picked.strict });
+      if (openPack) for (const a of next.groups.flat()) for (const u of unitsOf(a)) allowed.add(u);
+    }
     if (!next || sameAtoms(next.groups, prep.groups)) {
       const cut = await bisectSlice(run, prep.groups, out, prepareSlice, mkInc);
       bisects += 1;
       if (cut.passed && (!fallback || cut.passed.source > fallback.source)) fallback = cut.passed;
       for (const a of cut.culprit) for (const u of unitsOf(a)) allowed.delete(u);
-      next = packReady(run, buildExactGraph(run), { allowed, strict: picked.strict });
+      graph = buildExactGraph(run);
+      next = packReady(run, graph, { allowed, strict: picked.strict });
       if (fallback && sameAtoms(next.groups, fallback.groups)) {
         landSlice(run, fallback, picked.strict);
         return true;
@@ -411,7 +466,13 @@ async function settleVerifiedSlice(run: EdgeRun): Promise<boolean> {
       landSlice(run, fallback, picked.strict);
       return true;
     }
-    picked = next.groups.length > 0 ? next : packReady(run, buildExactGraph(run));
+    if (next.groups.length > 0) {
+      picked = next;
+    } else {
+      graph = buildExactGraph(run);
+      picked = packReady(run, graph);
+      for (const a of picked.groups.flat()) for (const u of unitsOf(a)) allowed.add(u);
+    }
   }
   if (fallback) {
     landSlice(run, fallback, picked.strict);
@@ -516,7 +577,7 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
         throw new PortError(
           'PORT_SLICE_SCC_OVERSIZED',
           oversized.length + ' dependency cycle(s) exceed cap ' + run.cap + ' source lines (largest ' + linesOf(oversized[0]!) + ' lines across ' + new Set(oversized[0]!.map((a) => a.file.path)).size + ' file(s))',
-          { gateResult: snapshot(run, oversized) },
+          { gateResult: snapshot(run, oversized, graph.edges, graph.exactPairs) },
         );
       }
       const picked = packReady(run, graph);
@@ -527,6 +588,7 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
   }
   while (run.pool.length > 0) {
     const prevTree = run.lastTree;
+    const prevWaiting = run.pool.filter((a) => a.blockedUntil > sliceNo(run)).length;
     if (await settleVerifiedSlice(run)) {
       if (run.pool.length > 0) {
         const snap = snapshot(run);
@@ -537,8 +599,10 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
       continue;
     }
     const waiting = run.pool.filter((a) => a.blockedUntil > sliceNo(run));
+    if (waiting.length > prevWaiting && packReady(run, buildExactGraph(run)).groups.length > 0) continue;
     if (waiting.length === 0 || run.lastChanceTree === run.lastTree) {
-      const stuck = buildExactGraph(run).groups.filter((g) => linesOf(g) > run.cap).sort((x, y) => linesOf(y) - linesOf(x));
+      const stuckGraph = buildExactGraph(run);
+      const stuck = stuckGraph.groups.filter((g) => linesOf(g) > run.cap).sort((x, y) => linesOf(y) - linesOf(x));
       if (stuck.length > 0) {
         const largestFiles = new Set(stuck[0]!.map((a) => a.file.path)).size;
         run.opts.log?.(
@@ -547,7 +611,7 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
         throw new PortError(
           'PORT_SLICE_SCC_OVERSIZED',
           stuck.length + ' dependency cycle(s) exceed cap ' + run.cap + ' source lines (largest ' + linesOf(stuck[0]!) + ' lines across ' + largestFiles + ' file(s))',
-          { gateResult: snapshot(run, stuck) },
+          { gateResult: snapshot(run, stuck, stuckGraph.edges, stuckGraph.exactPairs) },
         );
       }
       return;
@@ -628,10 +692,12 @@ export async function planWithEdgesCmd(
         ...(verifyWarnings.length > 0 ? { warnings: verifyWarnings } : {}),
       },
       setupSig: null, setupKeep: new Set(), lastDiagnostics: '', lastChanceTree: '', seen: new Set(),
+      verifiedBreaks: new Set(), ignoredOneWayEdges: new Set(),
     };
     run = activeRun;
     applyMemberMapDepsToPool(activeRun);
     activeRun.summary.hint_notes = applyPlanHintsToPool(activeRun);
+    addContractImplementationOrder(activeRun.pool);
     if (opts.verify) {
       if (prior.length === 0) {
         gitIn(wt, ['read-tree', '--reset', '-u', baseTree]);

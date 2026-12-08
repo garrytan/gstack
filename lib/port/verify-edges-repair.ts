@@ -9,11 +9,12 @@ import { expandSpecEnv } from './cmd-vars';
 import { assertAdapterSucceeded, clipRedactedTail, runAdapterCommand, type AdapterRunResult } from './exec';
 import { matchesAnyGlob, runGit } from './git';
 import { DEFAULT_LOCKFILE_GLOBS, isCountedSourcePath } from './plan';
-import { nameTokens, quotedPaths, scrubNoise } from './text-cut';
+import { nameTokens, quotedPaths, scrubNoise, type SideLayout } from './text-cut';
 import {
   PortError,
   type CommandSpec,
   type PlanResult,
+  type OversizedScc,
   type PlanVerifyRepair,
   type PlanVerifySummary,
   type PortEdgeRecord,
@@ -23,6 +24,7 @@ import {
 import type { PlanPostContext, VerifyPlanOpts } from './verify';
 import {
   applyRefinement,
+  chunkSymbols,
   definitionIndex,
   mayCut,
   mentions,
@@ -32,7 +34,7 @@ import {
 } from './verify-atoms';
 import { failsInVerifyScope, isExistingWorktreeFile } from './verify-items';
 import { blameCulprit, looseDiagnostic, parseDiagnostics, type Diagnostic } from './verify-read';
-import { gitIn, listWorktreeExtras, locate, nearest, type SliceWork } from './verify-slices';
+import { gitIn, listWorktreeExtras, locate, nearest, pendingAtomsInBlock, type SliceWork } from './verify-slices';
 
 export const DEFAULT_MAX_RUNS = 400;
 const MAX_PROVIDER_FILES = 6;
@@ -71,6 +73,8 @@ export interface EdgeRun {
   lastDiagnostics: string;
   lastChanceTree: string;
   seen: Set<string>;
+  verifiedBreaks: Set<string>;
+  ignoredOneWayEdges: Set<string>;
 }
 
 export function linesOf(atoms: readonly Atom[]): number {
@@ -264,8 +268,208 @@ export async function runChecks(
   return { ok: true, stage: 'verify', output: '' };
 }
 
+/**
+ * Orders brand-new required bodyless member signatures added inside an existing (base-present)
+ * enclosing declaration after matching body-bearing member implementations in other modified files.
+ */
+export function addContractImplementationOrder(pool: readonly Atom[]): void {
+  const implIndex = new Map<string, Atom[]>();
+  for (const a of pool) {
+    if (a.kind !== 'chunks' || !a.implMembers) continue;
+    for (const sym of a.implMembers) {
+      if (a.file.baseNames.has(sym)) continue;
+      implIndex.set(sym, [...(implIndex.get(sym) ?? []), a]);
+    }
+  }
+  if (implIndex.size === 0) return;
+  for (const a of pool) {
+    if (a.kind !== 'chunks' || a.file.entry.status !== 'M') continue;
+    for (const id of a.chunks) {
+      const scope = a.file.scopeOf[id];
+      if (!scope || !a.file.baseNames.has(scope)) continue;
+      const s = chunkSymbols(a.file, id);
+      for (const sym of s.signatures) {
+        if (a.file.baseNames.has(sym)) continue;
+        for (const impl of implIndex.get(sym) ?? []) {
+          if (impl.file === a.file || !impl.file.words.has(scope)) continue;
+          if (!a.needs.has(impl)) a.needs.set(impl, sym);
+        }
+      }
+    }
+  }
+}
+
+function resolvePendingForDiag(
+  file: AtomFile | undefined,
+  line: number,
+  names: readonly string[],
+  cand: ReadonlySet<Atom>,
+  atomOf: ReadonlyMap<unknown, Atom>,
+  byFile: ReadonlyMap<AtomFile, Atom[]>,
+  layoutCache: Map<AtomFile, SideLayout | null>,
+): Atom[] {
+  if (!file) return [];
+  const where = locate(file, line, cand, atomOf);
+  if (where) return where.inCandidate ? [] : [where.atom];
+  const pending = (byFile.get(file) ?? []).filter((a) => !cand.has(a));
+  if (pending.length === 0) return [];
+  const byDef = pending.filter((a) => names.some((n) => a.defs.has(n) || a.oldDefs.has(n)));
+  if (byDef.length > 0) return byDef;
+  const byCarry = pending.filter((a) => names.some((n) => a.locals.has(n) || a.oldLocals.has(n) || Boolean(a.scopes?.has(n))));
+  if (byCarry.length > 0) return byCarry;
+  const byBlock = pendingAtomsInBlock(file, line, pending, layoutCache);
+  if (byBlock.length > 0) return byBlock;
+  if (pending.length === 1) return pending;
+  const near = nearest(file, line, cand, atomOf);
+  return near.pending ? [near.pending] : [];
+}
+
+function buildCandMatcher(cand: ReadonlySet<Atom>): (diagNames: readonly string[], lineToks: readonly string[]) => { atoms: Atom[]; sym: string; fromDiagNames: boolean } {
+  const byDef = new Map<string, Atom[]>();
+  const byScope = new Map<string, Atom[]>();
+  const byName = new Map<string, Atom[]>();
+  const put = (map: Map<string, Atom[]>, key: string, atom: Atom): void => {
+    const arr = map.get(key);
+    if (!arr) map.set(key, [atom]);
+    else if (!arr.includes(atom)) arr.push(atom);
+  };
+  for (const a of cand) {
+    for (const n of new Set([...a.defs, ...a.oldDefs])) {
+      put(byDef, n, a);
+      put(byName, n, a);
+    }
+    for (const s of a.scopes ?? []) {
+      put(byScope, s, a);
+      put(byName, s, a);
+    }
+    for (const n of new Set([...a.locals, ...a.oldLocals])) put(byName, n, a);
+  }
+  const lookup = (tokens: readonly string[], index: ReadonlyMap<string, Atom[]>): { atoms: Atom[]; sym: string } => {
+    const hit = new Set<Atom>();
+    let firstSym = '';
+    for (const tok of tokens) {
+      const list = index.get(tok) ?? [];
+      if (list.length === 0 || new Set(list.map((a) => a.file)).size > MAX_PROVIDER_FILES) continue;
+      if (!firstSym) firstSym = tok;
+      for (const a of list) hit.add(a);
+    }
+    if (hit.size === 0 || new Set([...hit].map((a) => a.file)).size > MAX_PROVIDER_FILES) return { atoms: [], sym: '' };
+    return { atoms: [...hit], sym: firstSym };
+  };
+  return (diagNames, lineToks) => {
+    for (const idx of [byDef, byScope, byName]) {
+      const r = lookup(diagNames, idx);
+      if (r.atoms.length > 0) return { ...r, fromDiagNames: true };
+    }
+    for (const idx of [byDef, byScope, byName]) {
+      const r = lookup(lineToks, idx);
+      if (r.atoms.length > 0) return { ...r, fromDiagNames: false };
+    }
+    return { atoms: [], sym: '', fromDiagNames: false };
+  };
+}
+
+function reachesInSet(start: Atom, goal: Atom, scope: ReadonlySet<Atom>, edges: ReadonlyMap<Atom, ReadonlySet<Atom>>): boolean {
+  const seen = new Set<Atom>([start]);
+  const queue: Atom[] = [start];
+  while (queue.length > 0) {
+    const cur = queue.pop()!;
+    for (const next of edges.get(cur) ?? []) {
+      if (next === goal) return true;
+      if (!scope.has(next) || seen.has(next)) continue;
+      seen.add(next);
+      queue.push(next);
+    }
+  }
+  return false;
+}
+
+function atomMentionsDef(consumer: Atom, provider: Atom): boolean {
+  if (consumer === provider || provider.defs.size === 0) return false;
+  if (consumer.kind === 'chunks') {
+    for (const id of consumer.chunks) {
+      const toks = chunkSymbols(consumer.file, id).tokens;
+      for (const d of provider.defs) if (!consumer.defs.has(d) && toks.has(d)) return true;
+    }
+    return false;
+  }
+  for (const d of provider.defs) if (consumer.file.words.has(d)) return true;
+  return false;
+}
+
+/** Excludes strict providers whose dependents also failed in `targets` so cascading errors defer consumers first. */
+function filterConsumersToDefer(
+  targets: ReadonlySet<Atom>,
+  cand: ReadonlySet<Atom>,
+  edges: ReadonlyMap<Atom, ReadonlySet<Atom>>,
+): Atom[] {
+  if (targets.size <= 1) return [...targets];
+  const dependsOn = (from: Atom, to: Atom): boolean => reachesInSet(from, to, cand, edges) || atomMentionsDef(from, to);
+  const kept: Atom[] = [];
+  for (const a of targets) {
+    let isStrictProvider = false;
+    for (const other of targets) {
+      if (other === a) continue;
+      if (dependsOn(other, a) && !dependsOn(a, other)) {
+        isStrictProvider = true;
+        break;
+      }
+    }
+    if (!isStrictProvider) kept.push(a);
+  }
+  return kept.length > 0 ? kept : [...targets];
+}
+
+function hasCandDependent(atom: Atom, cand: ReadonlySet<Atom>, edges: ReadonlyMap<Atom, ReadonlySet<Atom>>): boolean {
+  for (const other of cand) {
+    if (other !== atom && reachesInSet(other, atom, cand, edges) && !reachesInSet(atom, other, cand, edges)) return true;
+  }
+  return false;
+}
+
+function linkDirectCandidateDiag(
+  d: Diagnostic,
+  file: AtomFile | undefined,
+  atom: Atom,
+  cand: ReadonlySet<Atom>,
+  defsIdx: ReadonlyMap<string, Atom[]>,
+  byFile: ReadonlyMap<AtomFile, Atom[]>,
+  tie: (from: Atom, to: Atom, sym: string) => void,
+): boolean {
+  let linked = false;
+  for (const name of d.names.slice(0, 12)) {
+    const providers = (defsIdx.get(name) ?? []).filter((a) => !cand.has(a));
+    const near = providers.filter((a) => a.file === file || (file !== undefined && mentions(file, a.file)));
+    const pick = near.length > 0 ? near : new Set(providers.map((a) => a.file)).size <= MAX_PROVIDER_FILES ? providers : [];
+    for (const p of pick) {
+      tie(atom, p, name);
+      linked = true;
+    }
+  }
+  if (!linked && file) {
+    for (const spec of quotedPaths(d.text)) {
+      const want = (spec.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(d.path), spec)) : spec.replace(/^[@~]\//, '')).replace(/\.[A-Za-z0-9_]+$/, '');
+      for (const [f, atoms] of byFile) {
+        const have = f.path.replace(/\.[A-Za-z0-9_]+$/, '');
+        if (f !== file && (have === want || have.endsWith('/' + want))) {
+          for (const p of atoms.filter((a) => !cand.has(a)).slice(0, 2)) {
+            tie(atom, p, '');
+            linked = true;
+          }
+        }
+      }
+    }
+  }
+  return linked;
+}
+
 /** Targeted fallback repair when a verified slice hits an edge `edges_cmd` did not capture. */
-export function learnFromFailure(run: EdgeRun, out: CheckOutcome, cand: ReadonlySet<Atom>): { changed: boolean; wanted: Set<Atom> } {
+export function learnFromFailure(
+  run: EdgeRun,
+  out: CheckOutcome,
+  cand: ReadonlySet<Atom>,
+  edges: ReadonlyMap<Atom, ReadonlySet<Atom>> = new Map(),
+): { changed: boolean; wanted: Set<Atom> } {
   const atomOf = new Map<unknown, Atom>();
   const byFile = new Map<AtomFile, Atom[]>();
   for (const a of run.pool) {
@@ -273,19 +477,39 @@ export function learnFromFailure(run: EdgeRun, out: CheckOutcome, cand: Readonly
     byFile.set(a.file, [...(byFile.get(a.file) ?? []), a]);
   }
   const defsIdx = definitionIndex(run.pool);
-  const candByName = new Map<string, Atom[]>();
-  for (const a of cand) {
-    for (const n of new Set([...a.defs, ...a.oldDefs, ...a.locals, ...a.oldLocals])) {
-      candByName.set(n, [...(candByName.get(n) ?? []), a]);
-    }
-  }
+  const matchCand = buildCandMatcher(cand);
+  const layoutCache = new Map<AtomFile, SideLayout | null>();
   const wanted = new Set<Atom>();
   const blocked = new Set<Atom>();
+  const directUnlinked = new Set<Atom>();
+  const indirectDiags: Diagnostic[] = [];
   let changed = false;
   const tie = (from: Atom, to: Atom, sym: string): void => {
     if (from === to || from.needs.has(to)) return;
     from.needs.set(to, sym);
+    if (from.file !== to.file) {
+      const pair = from.file.path + '->' + to.file.path;
+      if (run.ignoredOneWayEdges.delete(pair)) run.verifiedBreaks.add(pair);
+    }
     changed = true;
+  };
+  const readDiagLine = (d: Diagnostic): string => {
+    if (!d.path || d.line <= 0) return '';
+    try {
+      return fs.readFileSync(path.join(run.wt, d.path), 'utf8').split('\n')[d.line - 1] ?? '';
+    } catch {
+      return '';
+    }
+  };
+  const linkToPending = (d: Diagnostic, targets: readonly Atom[], extraNames: readonly string[]): boolean => {
+    let linkedAny = false;
+    for (const name of new Set([...d.names.slice(0, 12), ...extraNames])) {
+      const providers = (defsIdx.get(name) ?? []).filter((a) => !cand.has(a));
+      if (providers.length === 0 || new Set(providers.map((a) => a.file)).size > MAX_PROVIDER_FILES) continue;
+      for (const t of targets) for (const p of providers) tie(t, p, name);
+      linkedAny = true;
+    }
+    return linkedAny;
   };
   const scoped = diagnosticsInScope(run, out.stage, out.output);
   const inner =
@@ -297,85 +521,73 @@ export function learnFromFailure(run: EdgeRun, out: CheckOutcome, cand: Readonly
       : undefined;
   const list = inner ? [inner] : out.stage === 'smoke' ? (looseDiagnostic(out.output) ? [looseDiagnostic(out.output)!] : []) : scoped;
 
+  // Pass 1: high-confidence diagnostics (direct candidate lines and failing pending files).
   for (const d of list) {
     const file = run.byPath.get(d.path);
     const where = file ? locate(file, d.line, cand, atomOf) : null;
     if (where?.inCandidate) {
-      let linked = false;
-      for (const name of d.names.slice(0, 12)) {
-        const providers = (defsIdx.get(name) ?? []).filter((a) => !cand.has(a));
-        const near = providers.filter((a) => a.file === file || (file !== undefined && mentions(file, a.file)));
-        const pick = near.length > 0 ? near : new Set(providers.map((a) => a.file)).size <= MAX_PROVIDER_FILES ? providers : [];
-        for (const p of pick) {
-          tie(where.atom, p, name);
-          linked = true;
+      if (!linkDirectCandidateDiag(d, file, where.atom, cand, defsIdx, byFile, tie)) directUnlinked.add(where.atom);
+      continue;
+    }
+    const fileHasCand = file ? (byFile.get(file) ?? []).some((a) => cand.has(a)) : false;
+    const pendingTargets =
+      where && !where.inCandidate
+        ? [where.atom]
+        : file && !fileHasCand
+          ? resolvePendingForDiag(file, d.line, d.names.slice(0, 12), cand, atomOf, byFile, layoutCache)
+          : [];
+    if (pendingTargets.length > 0) {
+      const lineToks = [...nameTokens(scrubNoise(readDiagLine(d)))].slice(0, 16);
+      const matched = matchCand(d.names.slice(0, 12), lineToks);
+      if (matched.atoms.length > 0) {
+        for (const c of matched.atoms) {
+          for (const target of pendingTargets) {
+            tie(c, target, matched.sym);
+            if (c.file !== target.file) run.verifiedBreaks.add(c.file.path + '->' + target.file.path);
+          }
         }
-      }
-      if (!linked && file) {
-        for (const spec of quotedPaths(d.text)) {
-          const want = (spec.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(d.path), spec)) : spec.replace(/^[@~]\//, '')).replace(/\.[A-Za-z0-9_]+$/, '');
-          for (const [f, atoms] of byFile) {
-            const have = f.path.replace(/\.[A-Za-z0-9_]+$/, '');
-            if (f !== file && (have === want || have.endsWith('/' + want))) {
-              for (const p of atoms.filter((a) => !cand.has(a)).slice(0, 2)) {
-                tie(where.atom, p, '');
-                linked = true;
-              }
-            }
+      } else {
+        for (const target of pendingTargets) {
+          if (!wanted.has(target)) {
+            wanted.add(target);
+            changed = true;
           }
         }
       }
-      if (!linked) blockAtom(run, where.atom, blocked);
       continue;
     }
-    const readDiagLine = (): string => {
-      if (!d.path || d.line <= 0) return '';
-      try {
-        return fs.readFileSync(path.join(run.wt, d.path), 'utf8').split('\n')[d.line - 1] ?? '';
-      } catch {
-        return '';
-      }
-    };
-    if (where && !where.inCandidate) {
-      let tiedAny = false;
-      const probeNames = [...new Set([...d.names.slice(0, 12), ...[...nameTokens(scrubNoise(readDiagLine()))].slice(0, 16)])];
-      for (const name of probeNames) {
-        const mine = candByName.get(name) ?? [];
-        if (mine.length > 0 && new Set(mine.map((a) => a.file)).size <= MAX_PROVIDER_FILES) {
-          for (const c of mine) {
-            tie(c, where.atom, name);
-            tiedAny = true;
-          }
-        }
-      }
-      if (!tiedAny && !wanted.has(where.atom)) {
-        wanted.add(where.atom);
-        changed = true;
-      }
-      continue;
-    }
-    const linkToPending = (targets: readonly Atom[], extraNames: readonly string[]): boolean => {
-      let linkedAny = false;
-      const names = [...new Set([...d.names.slice(0, 12), ...extraNames])];
-      for (const name of names) {
-        const providers = (defsIdx.get(name) ?? []).filter((a) => !cand.has(a));
-        if (providers.length === 0 || new Set(providers.map((a) => a.file)).size > MAX_PROVIDER_FILES) continue;
-        for (const t of targets) for (const p of providers) tie(t, p, name);
-        linkedAny = true;
-      }
-      return linkedAny;
-    };
+    indirectDiags.push(d);
+  }
+  if (directUnlinked.size > 0) {
+    for (const atom of filterConsumersToDefer(directUnlinked, cand, edges)) blockAtom(run, atom, blocked);
+  }
+
+  // Pass 2: unchanged-line diagnostics in candidate or unchanged files (always link to pending; never drop valid providers on cascades).
+  const pass1Acted = changed || blocked.size > 0;
+  for (const d of indirectDiags) {
+    const file = run.byPath.get(d.path);
     const near = file ? nearest(file, d.line, cand, atomOf) : { ours: null, pending: null };
-    if (near.ours && near.pending) tie(near.ours, near.pending, '');
-    else if (near.ours) {
-      const lineToks = [...nameTokens(scrubNoise(readDiagLine()))].slice(0, 16);
-      if (!linkToPending([near.ours], lineToks)) blockAtom(run, near.ours, blocked);
-    } else if (d.path && d.line > 0) {
-      const lineToks = [...nameTokens(scrubNoise(readDiagLine()))];
-      const hits = new Set<Atom>();
-      for (const tok of lineToks) for (const c of candByName.get(tok) ?? []) hits.add(c);
-      if (hits.size > 0 && hits.size <= MAX_PROVIDER_FILES) {
-        if (!linkToPending([...hits], lineToks.slice(0, 16))) for (const c of hits) blockAtom(run, c, blocked);
+    if (near.ours && near.pending) {
+      tie(near.ours, near.pending, '');
+      continue;
+    }
+    if (near.ours) {
+      const lineToks = [...nameTokens(scrubNoise(readDiagLine(d)))].slice(0, 16);
+      if (!linkToPending(d, [near.ours], lineToks) && !pass1Acted && (cand.size === 1 || !hasCandDependent(near.ours, cand, edges))) {
+        blockAtom(run, near.ours, blocked);
+      }
+      continue;
+    }
+    if (d.path && d.line > 0) {
+      const lineToks = [...nameTokens(scrubNoise(readDiagLine(d)))].slice(0, 16);
+      const matched = matchCand(d.names.slice(0, 12), lineToks);
+      if (matched.atoms.length > 0) {
+        const linked = linkToPending(d, matched.atoms, lineToks);
+        if (!linked && !pass1Acted && matched.fromDiagNames) {
+          for (const c of filterConsumersToDefer(new Set(matched.atoms), cand, edges)) {
+            if (cand.size === 1 || !hasCandDependent(c, cand, edges)) blockAtom(run, c, blocked);
+          }
+        }
       }
     }
   }
@@ -421,7 +633,12 @@ export async function bisectSlice(
   const culprit = groups[hi - 1]!;
   const cand = new Set(groups.slice(0, hi).flat());
   const atomOf = new Map<unknown, Atom>();
-  for (const a of run.pool) for (const u of unitsOf(a)) atomOf.set(u, a);
+  const byFile = new Map<AtomFile, Atom[]>();
+  for (const a of run.pool) {
+    for (const u of unitsOf(a)) atomOf.set(u, a);
+    byFile.set(a.file, [...(byFile.get(a.file) ?? []), a]);
+  }
+  const layoutCache = new Map<AtomFile, SideLayout | null>();
   const found = diagnosticsInScope(run, failing.stage, failing.output);
   const blamed = blameCulprit(
     culprit,
@@ -430,7 +647,13 @@ export async function bisectSlice(
     found,
     (d) => {
       const f = run.byPath.get(d.path);
-      return f ? locate(f, d.line, cand, atomOf)?.atom ?? null : null;
+      const targets = resolvePendingForDiag(f, d.line, d.names.slice(0, 12), cand, atomOf, byFile, layoutCache);
+      for (const c of culprit) {
+        for (const t of targets) {
+          if (c.file !== t.file) run.verifiedBreaks.add(c.file.path + '->' + t.file.path);
+        }
+      }
+      return targets;
     },
     MAX_PROVIDER_FILES,
   );
@@ -454,4 +677,64 @@ export async function bisectSlice(
     );
   }
   return { culprit, passed };
+}
+
+function pickRealCycleEdge(
+  g: readonly Atom[],
+  edges: ReadonlyMap<Atom, ReadonlySet<Atom>> | undefined,
+  exactPairs: ReadonlySet<string> | undefined,
+): { from: string; to: string } {
+  const members = [...new Set(g.map(keyOf))].sort();
+  const fallback = { from: members[0] ?? 'unknown', to: members[1] ?? members[0] ?? 'unknown' };
+  if (!edges || g.length < 2) return fallback;
+  const inside = new Set(g);
+  const distinct: Array<{ from: string; to: string; exact: boolean; crossFile: boolean; lines: number }> = [];
+  const sameKey: Array<{ from: string; to: string }> = [];
+  for (const u of g) {
+    const uKey = keyOf(u);
+    for (const v of edges.get(u) ?? []) {
+      if (v === u || !inside.has(v)) continue;
+      const vKey = keyOf(v);
+      if (uKey !== vKey) {
+        distinct.push({ from: uKey, to: vKey, exact: Boolean(exactPairs?.has(u.id + ':' + v.id)), crossFile: u.file !== v.file, lines: u.lines });
+      } else {
+        sameKey.push({ from: uKey, to: vKey });
+      }
+    }
+  }
+  if (distinct.length > 0) {
+    distinct.sort(
+      (a, b) =>
+        Number(b.exact) - Number(a.exact) ||
+        Number(b.crossFile) - Number(a.crossFile) ||
+        a.lines - b.lines ||
+        a.from.localeCompare(b.from) ||
+        a.to.localeCompare(b.to),
+    );
+    return { from: distinct[0]!.from, to: distinct[0]!.to };
+  }
+  return sameKey[0] ?? fallback;
+}
+
+/** Formats oversized SCCs using only real existing directed edges from `edges` in each `cycle_break` hint. */
+export function toOversizedSccs(
+  groups: readonly Atom[][],
+  cap: number,
+  edges?: ReadonlyMap<Atom, ReadonlySet<Atom>>,
+  exactPairs?: ReadonlySet<string>,
+): OversizedScc[] {
+  return groups.map((g) => {
+    const members = [...new Set(g.map(keyOf))].sort();
+    const { from, to } = pickRealCycleEdge(g, edges, exactPairs);
+    return {
+      members,
+      source_lines: linesOf(g),
+      cap_source_lines: cap,
+      cycle_break: {
+        from,
+        to,
+        suggestion: 'split or decouple the exact-edge cycle so each slice fits within cap ' + cap,
+      },
+    };
+  });
 }

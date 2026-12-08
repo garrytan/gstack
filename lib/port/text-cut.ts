@@ -28,7 +28,7 @@ const VARIABLE_KEYWORDS = new Set(['const', 'let', 'var', 'val']);
 const UNPACK_DECL_RE = /(?:^|[^A-Za-z0-9_$.])(?:const|let|var|val)[ \t]*[[{(]([^=]*)[\]})][ \t]*(?::[^=]*)?=/;
 const KEYWORD_DECL_RE = new RegExp('(?:^|[^A-Za-z0-9_$.])(' + DECL_KEYWORDS + ')\\*?[ \\t]+(?:\\([^)]*\\)[ \\t]*)?([A-Za-z_$][A-Za-z0-9_$]*)', 'g');
 const MODIFIERS = 'export|public|private|protected|static|async|abstract|readonly|override|declare|pub(?:\\([a-z ]+\\))?|final|virtual|get|set|default|unsafe|extern|open|internal';
-const MEMBER_DECL_RE = new RegExp('^[ \\t]*(?:(?:' + MODIFIERS + ')[ \\t]+)*([A-Za-z_$][A-Za-z0-9_$]*)[ \\t]*(?:<[^<>()]*>)?[ \\t]*[?!]?[ \\t]*([(:=])(.*)$');
+const MEMBER_DECL_RE = new RegExp('^[ \\t]*(?:(?:' + MODIFIERS + ')[ \\t]+)*([A-Za-z_$][A-Za-z0-9_$]*)[ \\t]*(?:<[^<>()]*>)?[ \\t]*([?!])?[ \\t]*([(:=])(.*)$');
 const IMPORT_LINE_RE = /^[ \t]*(?:import\b|from[ \t]+\S+[ \t]+import\b|(?:pub(?:\([a-z ]+\))?[ \t]+)?use[ \t]|using[ \t]|extern[ \t]+crate\b|export[ \t]*(?:\*|\{|type[ \t]*\{))/;
 
 export interface TextSymbols {
@@ -53,6 +53,13 @@ export interface LineStates {
   stack: string[];
   code: boolean[];
   sound: boolean;
+}
+
+export interface SideLayout {
+  lineCount: number;
+  depth: number[];
+  sound: boolean;
+  scrubbed: string[];
 }
 
 export interface CutChunksResult {
@@ -360,6 +367,86 @@ export function lineStates(text: string): LineStates {
   return { depth, stack, code, sound };
 }
 
+/** Cached scrubbed-line and bracket-depth layout for mapping unchanged declaration lines to their owned blocks. */
+export function buildSideLayout(text: string): SideLayout {
+  const scrubbed = scrubNoise(text).split('\n');
+  if (text.endsWith('\n') && scrubbed.length > 0 && scrubbed[scrubbed.length - 1] === '') scrubbed.pop();
+  const depth: number[] = [];
+  const open: string[] = [];
+  let sound = true;
+  for (const line of scrubbed) {
+    depth.push(open.length);
+    if (!advanceStack(open, line)) sound = false;
+  }
+  if (open.length !== 0) sound = false;
+  return { lineCount: scrubbed.length, depth, sound, scrubbed };
+}
+
+/**
+ * Returns the 1-based inclusive line span of the declaration/block owned by or enclosing [lo, hi],
+ * supporting both brace/bracket blocks (including multi-line headers and Allman braces) and indented blocks.
+ */
+export function enclosingBlockSpan(layout: SideLayout, lo: number, hi: number): [number, number] | null {
+  const n = layout.lineCount;
+  if (n === 0 || lo < 1 || lo > n) return null;
+  const idx = lo - 1;
+  const endHi = Math.min(Math.max(hi, lo), n) - 1;
+  const depthAfter = (k: number): number => (k + 1 < n ? layout.depth[k + 1]! : 0);
+  const nextNonBlank = (from: number): number => {
+    for (let k = from; k < n; k += 1) if (layout.scrubbed[k]!.trim() !== '') return k;
+    return -1;
+  };
+  const closeFrom = (start: number, baseDepth: number): number => {
+    let j = start;
+    while (j < n && depthAfter(j) > baseDepth) j += 1;
+    return Math.min(j, n - 1);
+  };
+  if (layout.sound) {
+    const d0 = layout.depth[idx]!;
+    const dAfterHi = depthAfter(endHi);
+    if (dAfterHi > d0) {
+      let end = closeFrom(endHi + 1, d0);
+      if (depthAfter(end) === d0 && !/[;}][ \t]*$/.test(layout.scrubbed[end]!)) {
+        const next = nextNonBlank(end + 1);
+        if (next >= 0 && layout.depth[next] === d0 && depthAfter(next) > d0 && /^\s*(?:\{|where\b|throws\b|->|:)/.test(layout.scrubbed[next]!)) {
+          end = closeFrom(next + 1, d0);
+        }
+      }
+      return [lo, end + 1];
+    }
+    if (dAfterHi === d0 && !/[;}][ \t]*$/.test(layout.scrubbed[endHi]!)) {
+      const next = nextNonBlank(endHi + 1);
+      if (next >= 0 && layout.depth[next] === d0 && depthAfter(next) > d0 && /^\s*\{/.test(layout.scrubbed[next]!)) {
+        return [lo, closeFrom(next + 1, d0) + 1];
+      }
+    }
+  }
+  const headLine = layout.scrubbed[idx]!;
+  if (headLine.trim() !== '' && !/[;}][ \t]*$/.test(headLine)) {
+    const baseW = indentWidth(headLine);
+    const next = nextNonBlank(endHi + 1);
+    if (next >= 0 && indentWidth(layout.scrubbed[next]!) > baseW) {
+      let lastBody = next;
+      for (let j = next; j < n; j += 1) {
+        const t = layout.scrubbed[j]!;
+        if (t.trim() === '') continue;
+        if (indentWidth(t) <= baseW) break;
+        lastBody = j;
+      }
+      return [lo, lastBody + 1];
+    }
+  }
+  if (layout.sound && layout.depth[idx]! > 0) {
+    const d0 = layout.depth[idx]!;
+    for (let p = idx - 1; p >= 0; p -= 1) {
+      if (layout.depth[p]! < d0 && depthAfter(p) >= d0) {
+        return [p + 1, closeFrom(idx, layout.depth[p]!) + 1];
+      }
+    }
+  }
+  return null;
+}
+
 export function enclosingNames(text: string): string[] {
   const out: string[] = [];
   let current = '';
@@ -420,12 +507,15 @@ export function textSymbols(text: string, unit: number): TextSymbols {
     const scoped = w === floor ? out.local : inner;
     const bucket = w === 0 ? out.top : w <= unit ? out.member : scoped;
     for (const m of line.matchAll(KEYWORD_DECL_RE)) {
-      if (usableName(m[2]!)) (w > 0 && VARIABLE_KEYWORDS.has(m[1]!) ? scoped : bucket).add(m[2]!);
+      if (!usableName(m[2]!)) continue;
+      const target = w > 0 && VARIABLE_KEYWORDS.has(m[1]!) ? scoped : bucket;
+      target.add(m[2]!);
+      if (target === out.member && !VARIABLE_KEYWORDS.has(m[1]!) && bodyless(lines, at)) out.signature.add(m[2]!);
     }
     const member = MEMBER_DECL_RE.exec(line);
-    if (member && usableName(member[1]!) && memberLineDeclares(member[2]!, member[3]!)) {
-      (w > 0 && member[2] === '=' ? scoped : bucket).add(member[1]!);
-      if (bucket === out.member && member[2] !== '=' && bodyless(lines, at)) out.signature.add(member[1]!);
+    if (member && usableName(member[1]!) && memberLineDeclares(member[3]!, member[4]!)) {
+      (w > 0 && member[3] === '=' ? scoped : bucket).add(member[1]!);
+      if (bucket === out.member && member[2] !== '?' && member[3] !== '=' && bodyless(lines, at)) out.signature.add(member[1]!);
     }
     const unpacked = UNPACK_DECL_RE.exec(line);
     if (unpacked) for (const n of nameTokens(unpacked[1]!)) (w > 0 ? scoped : bucket).add(n);
