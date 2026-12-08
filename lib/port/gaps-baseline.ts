@@ -118,7 +118,7 @@ function parseBaselineStatus(
   if (lenientStatus) return 'safe';
   baselineInvalid(
     lineNo,
-    'unknown status "' + (raw ?? '').trim() + '"; expected "safe", "safe-<category>", "known-gap", or "refused"',
+    'unknown status "' + (raw ?? '').trim() + '"; expected "safe", "safe-<category>", "known-gap", or "refused" (rename legacy safe categories to "safe" or "safe-<category>")',
   );
 }
 
@@ -217,8 +217,14 @@ export function citeResolves(repoRoot: string, headSha: string, row: GapRow): bo
     if (file.startsWith('/') || file.includes('\0')) return false;
     let total = lineCounts.get(file);
     if (total === undefined) {
-      const blob = runGit(repoRoot, ['show', headSha + ':' + file], { timeout: 15_000, maxBuffer: MAX_BASELINE_BYTES * 4 });
-      total = blob.ok ? countBlobLines(blob.stdout) : null;
+      const ls = runGit(repoRoot, ['ls-tree', headSha, '--', file], { timeout: 15_000 });
+      const isRegularBlob = ls.ok && /^100(?:644|755)\s+blob\s+[0-9a-f]+\t/.test(ls.stdout.trim());
+      if (!isRegularBlob) {
+        total = null;
+      } else {
+        const blob = runGit(repoRoot, ['show', headSha + ':' + file], { timeout: 15_000, maxBuffer: MAX_BASELINE_BYTES * 4 });
+        total = blob.ok ? countBlobLines(blob.stdout) : null;
+      }
       lineCounts.set(file, total);
     }
     if (total === null || !Number.isInteger(line) || line < 1 || line > total) return false;
@@ -255,6 +261,25 @@ export function validateReviewedEntryEvidence(opts: {
   return null;
 }
 
+function codeownersPatternMatches(pattern: string, normPath: string): boolean {
+  let pat = pattern.trim();
+  if (!pat || pat.startsWith('!')) return false;
+  const anchored = pat.startsWith('/') || pat.slice(0, -1).includes('/');
+  pat = pat.replace(/^\/+/, '');
+  if (pat.endsWith('/')) {
+    const dir = pat.slice(0, -1);
+    return anchored ? normPath.startsWith(dir + '/') : ('/' + normPath).includes('/' + dir + '/');
+  }
+  const reSrc = pat
+    .replace(/[.+^$()|[\]\\]/g, '\\$&')
+    .replace(/\*\*/g, '___DS___')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+    .replace(/___DS___/g, '.*');
+  if (anchored) return new RegExp('^' + reSrc + '(?:/.*)?$').test(normPath);
+  return new RegExp('(?:^|/)' + reSrc + '(?:/.*)?$').test(normPath);
+}
+
 export function warnIfBaselineMissingCodeowners(
   repoRoot: string,
   headSha: string,
@@ -267,9 +292,18 @@ export function warnIfBaselineMissingCodeowners(
     const blob = readBaseBlob(repoRoot, headSha, rel, 512 * 1024);
     if (!blob.found) continue;
     const lines = blob.content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-    if (lines.some((l) => l.includes(normBase) || l.includes(normBase.split('/').pop()!))) return;
+    let covered = false;
+    for (const line of lines) {
+      const parts = line.split(/\s+/);
+      const pattern = parts[0] ?? '';
+      const owners = parts.slice(1).filter((o) => !o.startsWith('#'));
+      if (codeownersPatternMatches(pattern, normBase)) {
+        covered = owners.length > 0;
+      }
+    }
+    if (covered) return;
   }
   warnings.push(
-    'gaps.accept_new_rows uses "codeowners" policy, but no CODEOWNERS rule references "' + normBase + '"; add a CODEOWNERS entry or set accept_new_rows to "label" or "never"',
+    'gaps.accept_new_rows uses "codeowners" policy, but no CODEOWNERS rule covers "' + normBase + '"; add a CODEOWNERS entry or set accept_new_rows to "label" or "never"',
   );
 }

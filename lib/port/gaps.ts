@@ -130,11 +130,12 @@ function computeRangeGrants(
   label: string,
   fromSha: string,
   toSha: string,
+  headSha: string,
 ): RangeGrant[] {
   const toBlob = readBaseBlob(repoRoot, toSha, baselineFile, MAX_BASELINE_BYTES);
   if (!toBlob.found) return [];
   const fromBlob = readBaseBlob(repoRoot, fromSha, baselineFile, MAX_BASELINE_BYTES);
-  const toMap = aggregateBaseline(parseBaselineRows(toBlob.content));
+  const toMap = aggregateBaseline(parseBaselineRows(toBlob.content, { lenientStatus: toSha !== headSha }));
   const fromMap = fromBlob.found ? aggregateBaseline(parseBaselineRows(fromBlob.content, { lenientStatus: true })) : new Map<string, BaselineGroup>();
   const grants: RangeGrant[] = [];
   for (const [key, toGroup] of toMap) {
@@ -202,14 +203,14 @@ function buildScopedAllowances(
     : null;
   const chain = revList?.ok ? revList.stdout.trim().split('\n').filter(Boolean) : [];
   if (chain.length === 0) {
-    for (const r of resolved) for (const g of computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha)) creditGrant(map, g);
+    for (const r of resolved) for (const g of computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, headSha)) creditGrant(map, g);
     return map;
   }
   const chainSet = new Set(chain);
   const byCommit = new Map<string, RangeGrant[]>();
   const pendingOffChain: RangeGrant[] = [];
   for (const r of resolved) {
-    const grants = computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha);
+    const grants = computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, headSha);
     if (grants.length === 0) continue;
     const targetSha =
       (r.anchorSha && chainSet.has(r.anchorSha) ? r.anchorSha : undefined) ??
@@ -438,21 +439,35 @@ function initBaseline(repoRoot: string, loaded: LoadedPortConfig, relPath: strin
   return relPath;
 }
 
-function checkEditedUnchangedEvidence(
-  repoRoot: string,
-  headSha: string,
-  headGroup: BaselineGroup,
-  prevGroup: BaselineGroup,
-  result: GapsResult,
-): void {
+function checkEditedUnchangedEvidence(opts: {
+  repoRoot: string;
+  headSha: string;
+  headGroup: BaselineGroup;
+  prevGroup: BaselineGroup;
+  policy: AcceptPolicy;
+  label?: string;
+  labels: readonly string[];
+  result: GapsResult;
+}): void {
+  const { repoRoot, headSha, headGroup, prevGroup, policy, label, labels, result } = opts;
   const evKey = (r: GapRow) => (r.reason ?? '').trim() + '\0' + (r.cite ?? '').trim();
   const prevEvidence = new Set(prevGroup.entries.map(evKey));
   const edited = headGroup.entries.filter((e) => !prevEvidence.has(evKey(e)));
   if (edited.length === 0) return;
   const row = headGroup.row;
   const prevHadReason = prevGroup.entries.some((e) => Boolean((e.reason ?? '').trim()));
+  const hasLabel = Boolean(label && labels.includes(label));
   for (const entry of edited) {
     if (row.status === 'safe') {
+      if (policy === 'label') {
+        if (citeResolves(repoRoot, headSha, entry) === false) {
+          result.weakened.push(finding('weakened', row, prevGroup.row.count, row.count, 'unchanged safe row cite does not exist at the head commit'));
+          return;
+        }
+        if (hasLabel) continue;
+        result.weakened.push(finding('weakened', row, prevGroup.row.count, row.count, 'unchanged safe row edited without approval label "' + (label ?? '') + '"'));
+        return;
+      }
       const err = validateReviewedEntryEvidence({ entry, repoRoot, headSha });
       if (err) {
         result.weakened.push(finding('weakened', row, prevGroup.row.count, row.count, 'unchanged safe row evidence degraded: ' + err));
@@ -526,6 +541,13 @@ function compareBaselines(ctx: {
         result.weakened.push(finding('weakened', row, baseCount, row.count, what + ': ' + verdict.refused));
       }
     }
+    if (
+      gapsCfg.baseline_file &&
+      (gapsCfg.accept_new_rows ?? 'codeowners') === 'codeowners' &&
+      ctx.headBaseline.some((r) => r.status === 'safe')
+    ) {
+      warnIfBaselineMissingCodeowners(ctx.repoRoot, ctx.headSha, gapsCfg.baseline_file, result.warnings);
+    }
     return;
   }
   result.baseline_state = 'compared';
@@ -535,11 +557,20 @@ function compareBaselines(ctx: {
     const prevGroup = base.get(key);
     const prev = prevGroup?.row;
     const statusChanged = Boolean(prev && prev.status !== row.status);
+    const policy: AcceptPolicy = row.status === 'safe' ? gapsCfg.accept_new_rows ?? 'codeowners' : gapsCfg.accept_known_gap_rows ?? 'never';
     if (prev && row.count <= prev.count && !statusChanged) {
-      checkEditedUnchangedEvidence(ctx.repoRoot, ctx.headSha, headGroup, prevGroup!, result);
+      checkEditedUnchangedEvidence({
+        repoRoot: ctx.repoRoot,
+        headSha: ctx.headSha,
+        headGroup,
+        prevGroup: prevGroup!,
+        policy,
+        label: gapsCfg.accept_label,
+        labels: ctx.labels,
+        result,
+      });
       continue;
     }
-    const policy: AcceptPolicy = row.status === 'safe' ? gapsCfg.accept_new_rows ?? 'codeowners' : gapsCfg.accept_known_gap_rows ?? 'never';
     const verdict = judgeBaselineChange({
       key,
       row,

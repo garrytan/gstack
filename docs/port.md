@@ -155,7 +155,7 @@ Rules that never bend:
 After a repair, `files`, `file_parts`, and `deleted_files` are the authority for what a slice holds; `members` still names the slice's original grouping. When base is not an ancestor of trunk, verification runs on the merge base plus slices, so run `sync` first. Carve pull requests from the written plan file, and pass the same file to `status --plan plan.json` so landing progress follows the repaired slices (`ready_to_cut` stays `false` once `merge_base` or `trunk_sha` moves).
 
 ### `parity`
-Runs `parity.arm_cmd` once per case and arm (`{arm}`, `{case}`, `{args}`, `{artifact_dir}`; the arm and case are also in `GSTACK_PORT_ARM` and `GSTACK_PORT_CASE`, and `arm_cmd` must bind `{case}` or `{args}` when multiple cases or non-empty case `args` are defined) and compares the product output of each port arm with the reference arm. When `--head <ref>` is passed (or under `--ci`), the arms execute in an isolated detached worktree of that commit. Cases live in `parity.cases_file`:
+Runs `parity.arm_cmd` once per case and arm (`{arm}`, `{case}`, `{args}`, `{artifact_dir}`; the arm and case are also in `GSTACK_PORT_ARM` and `GSTACK_PORT_CASE`, and `arm_cmd` must bind `{case}` or distinct `{args}` in `argv`, or `{case}` in a non-reserved `env` variable, when multiple cases or non-empty case `args` are defined) and compares the product output of each port arm with the reference arm. When `--head <ref>` is passed (or under `--ci`), the arms execute in an isolated detached worktree of that commit. Cases live in `parity.cases_file`:
 
 ```json
 { "schema_version": 1, "cases": [

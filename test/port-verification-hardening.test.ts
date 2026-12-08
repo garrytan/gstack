@@ -452,7 +452,7 @@ describe('port verification gate hardening', () => {
     expect(r3c.status).toBe(1);
     const b3c = r3c.json();
     expect(b3c.error.code).toBe('PORT_SLICE_MISSING_PARITY');
-    expect(b3c.result.strict).toBe(true);
+    expect(b3c.result.missing_parity_files).toContain('tests/parity/engine.test.ts');
 
     // 3c rename-out: Renaming ci_parity test outside ci_parity.globs MUST also fail closed
     git(repo, ['checkout', '-q', 'main']);
@@ -466,7 +466,7 @@ describe('port verification gate hardening', () => {
     });
     expect(r3cRen.status).toBe(1);
     expect(r3cRen.json().error.code).toBe('PORT_SLICE_MISSING_PARITY');
-    expect(r3cRen.json().result.strict).toBe(true);
+    expect(r3cRen.json().result.missing_parity_files).toContain('tests/parity/engine.test.ts');
   }, 60_000);
 
   test('4: parity_test_cmd.env interpolates {arm} consistently across check-slice, audit, and sync', () => {
@@ -1153,5 +1153,220 @@ describe('port verification gate hardening', () => {
     });
     expect(envArgsRes.status).toBe(2);
     expect(envArgsRes.json().error.code).toBe('PORT_CONFIG_INVALID');
+  }, 60_000);
+
+  test('9: voice hardening — direct compile-only check, runner-specific summary isolation, orphan test retirement, directory citation, reserved parity env, Rust warning span', () => {
+    // 9a: verifyCmdRequiresFullExit rejects package scripts & targets (npm run build, make build, bun scripts/typecheck.mjs)
+    expect(verifyCmdRequiresFullExit({ argv: ['npm', 'run', 'build'] })).toBe(true);
+    expect(verifyCmdRequiresFullExit({ argv: ['bun', 'run', 'typecheck'] })).toBe(true);
+    expect(verifyCmdRequiresFullExit({ argv: ['make', 'build'] })).toBe(true);
+    expect(verifyCmdRequiresFullExit({ argv: [BUN, 'scripts/typecheck.mjs'] })).toBe(true);
+    expect(verifyCmdRequiresFullExit({ argv: ['bunx', 'tsc', '--noEmit'] })).toBe(false);
+    expect(verifyCmdRequiresFullExit({ argv: ['cargo', 'check'] })).toBe(false);
+
+    // 9b: runner-specific summary isolation blocks foreign runner counts under bun test, allows mixed Go warning, parses nextest
+    const bunWithPytestSpoof = parseParityTestSummary(
+      Buffer.from('=== 1 passed in 0.01s ===\n'),
+      0,
+      ['tests/parity/a.test.ts'],
+      Buffer.from(''),
+      { commandArgv: ['bun', 'test', '{files}'] },
+    );
+    expect(bunWithPytestSpoof.executedCases).toBe(0);
+    const bunWithJestSpoof = parseParityTestSummary(
+      Buffer.from('Tests: 1 passed, 1 total\n'),
+      0,
+      ['tests/parity/a.test.ts'],
+      Buffer.from(''),
+      { commandArgv: ['bun', 'test', '{files}'] },
+    );
+    expect(bunWithJestSpoof.executedCases).toBe(0);
+    const goMixedWarn = parseParityTestSummary(
+      Buffer.from('=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nok  \tex/a\t0.002s\ntesting: warning: no tests to run\nok  \tex/b\t0.001s [no tests to run]\n'),
+      0,
+      ['a/add_test.go'],
+      Buffer.from(''),
+      { commandArgv: ['go', 'test', '-v', './a', './b'] },
+    );
+    expect(goMixedWarn.passedCases).toBe(1);
+    const nextest = parseParityTestSummary(
+      Buffer.from('Summary [   0.042s] 3 tests run: 3 passed, 0 skipped\n'),
+      0,
+      ['tests/parity.rs'],
+      Buffer.from(''),
+      { commandArgv: ['cargo', 'nextest', 'run', '{files}'] },
+    );
+    expect(nextest.passedCases).toBe(3);
+
+    // 9c: check-slice --ci allows retiring a dead source + its parity test together AND allows retiring an already-orphaned parity test
+    const rRetire = initRepo();
+    writeFileRel(rRetire.repo, 'src/port/keep.ts', 'export const k = 1;\n');
+    writeFileRel(rRetire.repo, 'src/port/old.ts', 'export const old = 0;\n');
+    writeFileRel(rRetire.repo, 'tests/parity/keep.test.ts', "import { expect, test } from 'bun:test';\nimport { k } from '../../src/port/keep';\ntest('k', () => expect(k).toBe(1));\n");
+    writeFileRel(rRetire.repo, 'tests/parity/old.test.ts', "import { expect, test } from 'bun:test';\nimport { old } from '../../src/port/old';\ntest('old', () => expect(old).toBe(0));\n");
+    writeFileRel(
+      rRetire.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        arms: { reference_arm: 'ref', port_arms: ['port'] },
+        paths: { port_paths: ['src/port/**'], test_globs: ['tests/**'] },
+        ci_parity: { globs: ['tests/parity/**/*.test.ts'], require_per_slice: true },
+        commands: { parity_test_cmd: { argv: [BUN, ...bunIsolationArgs(), 'test', '{files}'] } },
+      }),
+    );
+    commitAll(rRetire.repo, 'base');
+    git(rRetire.repo, ['checkout', '-q', '-b', 'retire-old']);
+    fs.rmSync(path.join(rRetire.repo, 'src/port/old.ts'));
+    fs.rmSync(path.join(rRetire.repo, 'tests/parity/old.test.ts'));
+    commitAll(rRetire.repo, 'retire dead module and its parity test');
+    const retireRes = runPort(['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--json'], {
+      cwd: rRetire.repo,
+      stateRoot: rRetire.stateRoot,
+    });
+    expect(retireRes.status).toBe(0);
+
+    // 9d: gaps rejects directory citation (src:1), honors label policy on unchanged safe row edit, warns on missing CODEOWNERS during adoption
+    const rDirCite = initRepo();
+    writeFileRel(rDirCite.repo, 'src/a.ts', 'export const a = 1;\n');
+    writeFileRel(rDirCite.repo, 'tools/scan.mjs', "console.log('src/a.ts:1\tfn\tlegacyCall');\n");
+    writeFileRel(
+      rDirCite.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'main',
+        paths: { port_paths: ['src/**'] },
+        commands: { gap_cmd: { argv: [BUN, 'tools/scan.mjs', '{target}'] } },
+        gaps: { baseline_file: '.gstack/gaps.tsv', accept_new_rows: 'codeowners', accept_known_gap_rows: 'never' },
+      }),
+    );
+    commitAll(rDirCite.repo, 'base');
+    git(rDirCite.repo, ['checkout', '-q', '-b', 'dir-cite']);
+    writeFileRel(
+      rDirCite.repo,
+      '.gstack/gaps.tsv',
+      'path\tsymbol\tmember\tcallee\tcount\tstatus\tcite\treason\n' +
+        'src/a.ts\tfn\t\tlegacyCall\t1\tsafe\tsrc:1\treviewed safe call citing a directory instead of a file\n',
+    );
+    commitAll(rDirCite.repo, 'cite directory');
+    const dirCiteRes = runPort(['gaps', '--ci', '--base', 'main', '--head', 'HEAD', '--allow-repo-commands', '--json'], {
+      cwd: rDirCite.repo,
+      stateRoot: rDirCite.stateRoot,
+    });
+    expect(dirCiteRes.status).toBe(1);
+    expect(dirCiteRes.json().error.code).toBe('PORT_GAP_BASELINE_WEAKENED');
+
+    // Label policy allows editing unchanged safe row reason when approval label is present
+    const rLabelEdit = initRepo();
+    writeFileRel(rLabelEdit.repo, 'src/a.ts', 'export const a = 1;\n');
+    writeFileRel(rLabelEdit.repo, 'tools/scan.mjs', "console.log('src/a.ts:1\tfn\tlegacyCall');\n");
+    writeFileRel(
+      rLabelEdit.repo,
+      '.gstack/gaps.tsv',
+      'path\tsymbol\tmember\tcallee\tcount\tstatus\treason\n' +
+        'src/a.ts\tfn\t\tlegacyCall\t1\tsafe\tinitial label-approved reason\n',
+    );
+    writeFileRel(
+      rLabelEdit.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'main',
+        paths: { port_paths: ['src/**'] },
+        commands: { gap_cmd: { argv: [BUN, 'tools/scan.mjs', '{target}'] } },
+        gaps: { baseline_file: '.gstack/gaps.tsv', accept_new_rows: 'label', accept_label: 'gap-ok', accept_known_gap_rows: 'never' },
+      }),
+    );
+    commitAll(rLabelEdit.repo, 'base');
+    git(rLabelEdit.repo, ['checkout', '-q', '-b', 'edit-reason']);
+    writeFileRel(
+      rLabelEdit.repo,
+      '.gstack/gaps.tsv',
+      'path\tsymbol\tmember\tcallee\tcount\tstatus\treason\n' +
+        'src/a.ts\tfn\t\tlegacyCall\t1\tsafe\tupdated reason approved by label\n',
+    );
+    commitAll(rLabelEdit.repo, 'update reason');
+    const lblNoRes = runPort(['gaps', '--ci', '--base', 'main', '--head', 'HEAD', '--allow-repo-commands', '--json'], {
+      cwd: rLabelEdit.repo,
+      stateRoot: rLabelEdit.stateRoot,
+    });
+    expect(lblNoRes.status).toBe(1);
+    const lblYesRes = runPort(
+      ['gaps', '--ci', '--base', 'main', '--head', 'HEAD', '--label', 'gap-ok', '--allow-repo-commands', '--json'],
+      { cwd: rLabelEdit.repo, stateRoot: rLabelEdit.stateRoot },
+    );
+    expect(lblYesRes.status).toBe(0);
+
+    // 9e: parity rejects reserved GSTACK_PORT_ARM env binding and identical empty args under {args}-only binding
+    const rResv = initRepo();
+    writeFileRel(rResv.repo, 'tools/arm.mjs', "console.log('same');\n");
+    writeFileRel(rResv.repo, 'parity-cases.json', JSON.stringify({ schema_version: 1, cases: [{ id: 'c1' }, { id: 'c2' }] }));
+    writeFileRel(
+      rResv.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'main',
+        paths: { port_paths: ['src/**'] },
+        arms: { reference_arm: 'ref', port_arms: ['port'] },
+        parity: { arm_cmd: { argv: [BUN, 'tools/arm.mjs', '{arm}'], env: { GSTACK_PORT_ARM: '{case}' } }, cases_file: 'parity-cases.json' },
+      }),
+    );
+    commitAll(rResv.repo, 'base');
+    const resvRes = runPort(['parity', '--ci', '--base', 'main', '--head', 'HEAD', '--allow-repo-commands', '--json'], {
+      cwd: rResv.repo,
+      stateRoot: rResv.stateRoot,
+    });
+    expect(resvRes.status).toBe(2);
+    expect(resvRes.json().error.code).toBe('PORT_CONFIG_INVALID');
+
+    const rDupArgs = initRepo();
+    writeFileRel(rDupArgs.repo, 'tools/arm.mjs', "console.log('same');\n");
+    writeFileRel(rDupArgs.repo, 'parity-cases.json', JSON.stringify({ schema_version: 1, cases: [{ id: 'c1', args: [] }, { id: 'c2', args: [] }] }));
+    writeFileRel(
+      rDupArgs.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'main',
+        paths: { port_paths: ['src/**'] },
+        arms: { reference_arm: 'ref', port_arms: ['port'] },
+        parity: { arm_cmd: { argv: [BUN, 'tools/arm.mjs', '{arm}', '{args}'] }, cases_file: 'parity-cases.json' },
+      }),
+    );
+    commitAll(rDupArgs.repo, 'base');
+    const dupArgsRes = runPort(['parity', '--ci', '--base', 'main', '--head', 'HEAD', '--allow-repo-commands', '--json'], {
+      cwd: rDupArgs.repo,
+      stateRoot: rDupArgs.stateRoot,
+    });
+    expect(dupArgsRes.status).toBe(2);
+    expect(dupArgsRes.json().error.code).toBe('PORT_CONFIG_INVALID');
+
+    // 9f: fileless Rust error followed by a warning span stays unresolved in failsInVerifyScope
+    const rustBuildFailWithWarn = [
+      'error: failed to run custom build command for `p v0.1.0`',
+      'warning: unused variable: `x`',
+      ' --> tests/helper.rs:3:9',
+      'error: could not compile `p`',
+    ].join('\n');
+    expect(
+      failsInVerifyScope({
+        verifyScope: 'port_paths',
+        verifyCmd: { argv: ['cargo', 'check'] },
+        res: { exitCode: 1, signalCode: null, stdoutTruncated: false, stderrTruncated: false } as any,
+        output: rustBuildFailWithWarn,
+        worktreeDir: path.join(os.tmpdir(), 'wt'),
+        resolve: (c) => c,
+        diagnosticPaths: [],
+        isCounted: (p) => p.startsWith('src/'),
+      }),
+    ).toBe(true);
   }, 60_000);
 });

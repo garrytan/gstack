@@ -122,10 +122,7 @@ function findRemovedCoveringParity(opts: {
       removed.add(f);
       continue;
     }
-    if (loaded.effectiveCi && requireParity && changedSourceCount === 0) {
-      removed.add(f);
-      continue;
-    }
+
     const entry = baseTree.get(f);
     const body = entry ? blobs.get(entry.oid) : undefined;
     if (body !== undefined) {
@@ -550,6 +547,7 @@ function summarizeSliceDiff(
   const ciGlobs = loaded.config.ci_parity?.globs ?? [];
   const declaredParitySet = new Set(loaded.memberMap.flatMap((m) => m.parity_files ?? []));
   const deletedCiParityFiles: string[] = [];
+  const deletedSourceSet = new Set<string>();
   const countLines = (oid: string) => countBlobLines(repoRoot, oid);
   for (const entry of diffEntries) {
     const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode, countLines);
@@ -559,7 +557,10 @@ function summarizeSliceDiff(
     );
     if (cls.countedSource) {
       sourceLines += cls.lines;
-      if (!cls.excluded) changedSourceFiles.push(entry.path);
+      if (!cls.excluded) {
+        changedSourceFiles.push(entry.path);
+        if (entry.status === 'D') deletedSourceSet.add(entry.path);
+      }
       if (oldCountedSource && entry.oldPath && (cls.excluded || !changedSourceFiles.includes(entry.oldPath))) {
         changedSourceFiles.push(entry.oldPath);
       }
@@ -580,13 +581,13 @@ function summarizeSliceDiff(
       strictMemberGlobs.length > 0 &&
       (matchesAnyGlob(entry.path, strictMemberGlobs) ||
         Boolean(entry.oldPath && matchesAnyGlob(entry.oldPath, strictMemberGlobs)));
-    if (cls.strict || strictByMember || deletedParity) {
-      strictPaths.push(deletedParity ?? entry.path);
+    if (cls.strict || strictByMember) {
+      strictPaths.push(entry.path);
       strictSourceSet.add(entry.path);
       if (entry.oldPath) strictSourceSet.add(entry.oldPath);
     }
   }
-  return { sourceLines, excludedLines, strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, changedFiles, deletedCiParityFiles };
+  return { sourceLines, excludedLines, strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, changedFiles, deletedCiParityFiles, deletedSourceSet };
 }
 
 export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSliceResult> {
@@ -616,7 +617,7 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
 
   const baseTree = listTreeEntries(repoRoot, mergeBase);
   const headTree = listTreeEntries(repoRoot, headSha);
-  const { sourceLines, excludedLines, strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, changedFiles, deletedCiParityFiles } =
+  const { sourceLines, excludedLines, strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, changedFiles, deletedCiParityFiles, deletedSourceSet } =
     summarizeSliceDiff(repoRoot, loaded, mergeBase, headSha, lineMode);
 
   const requireParity =
@@ -694,7 +695,7 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
       removedRequiredParity,
       requiredArms,
       requireParity,
-      changedSourceCount: changedSourceFiles.length,
+      changedSourceCount: changedSourceFiles.filter((f) => headTree.has(f) || !deletedSourceSet.has(f)).length,
       filesOverride: opts.parityFilesOverride,
       allowRepoCommands: Boolean(opts.allowRepoCommands),
       maxOutputBytes,
@@ -709,7 +710,8 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
       { gateResult: result },
     );
   }
-  if (requireParity && changedSourceFiles.length > 0) {
+  const parityRelevantSources = changedSourceFiles.filter((f) => headTree.has(f) || !deletedSourceSet.has(f));
+  if (requireParity && parityRelevantSources.length > 0) {
     if (requiredParityFiles.length === 0) {
       throw new PortError(
         'PORT_SLICE_MISSING_PARITY',

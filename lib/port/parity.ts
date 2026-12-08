@@ -23,13 +23,34 @@ import { compareJsonLexical, isValidIsoDate, validateTolerances, type ParityTole
 import { PortError, type CommandSpec, type LoadedPortConfig } from './types';
 
 const MAX_CASES_BYTES = 1024 * 1024;
-const ARM_ARGV_CASE_BINDING_RE = /\{(?:case|args)\}/;
-const ARM_ENV_CASE_BINDING_RE = /\{case\}/;
+const RESERVED_PARITY_ENV_KEYS = new Set(['GSTACK_PORT_ARM', 'GSTACK_PORT_CASE', 'GSTACK_PORT_ARTIFACT_DIR']);
 
-function armCmdBindsCase(spec: CommandSpec): boolean {
+function armCmdBindsCaseId(spec: CommandSpec): boolean {
   return (
-    spec.argv.some((arg) => ARM_ARGV_CASE_BINDING_RE.test(arg)) ||
-    Object.values(spec.env ?? {}).some((val) => ARM_ENV_CASE_BINDING_RE.test(val))
+    spec.argv.some((arg) => /\{case\}/.test(arg)) ||
+    Object.entries(spec.env ?? {}).some(([k, val]) => !RESERVED_PARITY_ENV_KEYS.has(k) && /\{case\}/.test(val))
+  );
+}
+
+function armCmdBindsArgs(spec: CommandSpec): boolean {
+  return spec.argv.some((arg) => /\{args\}/.test(arg));
+}
+
+function validateArmCmdCaseBinding(spec: CommandSpec, cases: readonly ParityCaseSpec[]): void {
+  const needsBinding = cases.length > 1 || cases.some((c) => c.args.length > 0);
+  if (!needsBinding) return;
+  if (armCmdBindsCaseId(spec)) return;
+  if (armCmdBindsArgs(spec)) {
+    const distinctArgs = new Set(cases.map((c) => JSON.stringify(c.args))).size;
+    if (cases.length <= 1 || distinctArgs === cases.length) return;
+    throw new PortError(
+      'PORT_CONFIG_INVALID',
+      'parity.arm_cmd binds only {args}, which does not distinguish multiple cases with identical/empty args; bind {case} in argv or a non-reserved env variable',
+    );
+  }
+  throw new PortError(
+    'PORT_CONFIG_INVALID',
+    'parity.arm_cmd must reference {case} or {args} in argv, or {case} in a non-reserved env variable, when multiple cases or case args are configured',
   );
 }
 const MAX_ENVELOPE_BYTES = 64 * 1024;
@@ -437,12 +458,7 @@ export async function runParity(opts: RunParityOpts): Promise<ParityResult> {
   const headSha = effectiveHeadRef ? revParse(repoRoot, effectiveHeadRef) : null;
   const casesText = readCasesText(repoRoot, loaded, parityCfg.cases_file, headSha);
   const cases = parseParityCases(casesText.text, casesText.source);
-  if ((cases.length > 1 || cases.some((c) => c.args.length > 0)) && !armCmdBindsCase(parityCfg.arm_cmd)) {
-    throw new PortError(
-      'PORT_CONFIG_INVALID',
-      'parity.arm_cmd must reference {case} or {args} in argv or env when running multiple cases or cases with args',
-    );
-  }
+  validateArmCmdCaseBinding(parityCfg.arm_cmd, cases);
   const caseIds = new Set(cases.map((c) => c.id));
   for (const tol of tolerances) {
     const unknown = tol.cases.find((c) => !caseIds.has(c));

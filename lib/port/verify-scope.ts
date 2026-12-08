@@ -14,6 +14,7 @@ const FILELESS_COMPILER_ERROR_RE =
   /(?:^\s*error\s+TS\d+:|^\s*(?:(?:[^\s:]*[/\\])?(?:cc|gcc|g\+\+|clang|clang\+\+|c\+\+|javac|go|tsc|mypy|pyright|swiftc|dotnet)\s*:\s*)?fatal\s+error\s*:|^\s*(?:[^\s:]*[/\\])?(?:cc|gcc|g\+\+|clang|clang\+\+|c\+\+|javac|go|tsc)\s*:\s*error\s*:)/i;
 
 const RUST_ERROR_HEADER_RE = /^\s*error(?:\[E\d+\])?:/;
+const RUST_WARNING_HEADER_RE = /^\s*warning(?:\[[^\]]+\])?:/;
 const RUST_SUMMARY_ERROR_RE = /^\s*error:\s+(?:aborting due to|could not compile\b)/i;
 
 export function isExistingWorktreeFile(worktreeDir: string, rel: string): boolean {
@@ -37,9 +38,30 @@ export function compilerErrorPaths(
   const text = output.split(worktreeDir + '/').join('').split(worktreeDir + '\\').join('');
   const hasRustError = /^error(?:\[E\d+\])?:/m.test(text);
   let pendingRustError = false;
+  let rustDiagKind: 'error' | 'warning' | null = null;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.length > 2000 ? rawLine.slice(0, 2000) : rawLine;
-    const rustSpan = hasRustError ? /^\s*-->\s*([^:\r\n]+?):\d+(?::\d+)?/.exec(line) : null;
+    if (RUST_WARNING_HEADER_RE.test(line)) {
+      if (pendingRustError) {
+        hasUnresolved = true;
+        pendingRustError = false;
+      }
+      rustDiagKind = 'warning';
+      continue;
+    }
+    if (RUST_ERROR_HEADER_RE.test(line)) {
+      if (RUST_SUMMARY_ERROR_RE.test(line)) {
+        rustDiagKind = null;
+        continue;
+      }
+      if (pendingRustError) hasUnresolved = true;
+      pendingRustError = true;
+      rustDiagKind = 'error';
+      continue;
+    }
+    const rawRustSpan = hasRustError ? /^\s*-->\s*([^:\r\n]+?):\d+(?::\d+)?/.exec(line) : null;
+    if (rawRustSpan && rustDiagKind === 'warning') continue;
+    const rustSpan = rawRustSpan;
     const m =
       /^\s*(.+?)\(\d+,\d+\):\s*error\b/i.exec(line) ??
       /^\s*([^:\r\n]+?):\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/i.exec(line) ??
@@ -57,12 +79,6 @@ export function compilerErrorPaths(
     }
     if (LINKER_LINE_RE.test(line) || FILELESS_COMPILER_ERROR_RE.test(line)) {
       hasUnresolved = true;
-      continue;
-    }
-    if (RUST_ERROR_HEADER_RE.test(line)) {
-      if (RUST_SUMMARY_ERROR_RE.test(line)) continue;
-      if (pendingRustError) hasUnresolved = true;
-      pendingRustError = true;
     }
   }
   if (pendingRustError) hasUnresolved = true;

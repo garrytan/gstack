@@ -270,7 +270,23 @@ function parseCargoOutput(
   const outScan = scanCargoStream(stdoutText);
   const errScan = stderrText ? scanCargoStream(stderrText) : { headers: [], results: [], interleavedFiles: [] };
   const allResults = [...outScan.results, ...errScan.results];
-  if (allResults.length === 0) return null;
+  if (allResults.length === 0) {
+    const combined = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
+    const nx = /^Summary\s+\[[^\]]+\]\s+(\d+)\s+tests?\s+run:\s+(\d+)\s+passed(?:,\s+(\d+)\s+failed)?(?:,\s+(\d+)\s+skipped)?/im.exec(combined);
+    if (!nx) return null;
+    const passed = Number.parseInt(nx[2]!, 10);
+    const failed = nx[3] ? Number.parseInt(nx[3], 10) : 0;
+    const skipped = nx[4] ? Number.parseInt(nx[4], 10) : 0;
+    const executed = Math.max(Number.parseInt(nx[1]!, 10), passed + failed + skipped);
+    return {
+      filesExecuted: allowSingleFileFallback && requestedFiles.length <= 1 ? [...requestedFiles] : [],
+      executedCases: executed,
+      passedCases: passed,
+      skippedCases: skipped,
+      failedCases: failed,
+      structured: false,
+    };
+  }
 
   let passed = 0;
   let failed = 0;
@@ -364,15 +380,36 @@ function collectExecutedFileHeaders(text: string, runner: ParityRunnerKind): str
   return [...files];
 }
 
-function parseRunnerSummaryLines(text: string, resolvedFiles: string[]): ParityTestSummary | null {
-  const summaryLines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(
-      (l) =>
-        !/^(?:\((?:pass|fail|skip|todo)\)|[✓✗×✔✘]|ok\s+\d+|not\s+ok\s+\d+)/i.test(l) &&
-        (/^(?:\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|tests?:\s+|tests\s+(?:\d+\s+(?:passed|failed|skipped|todo)\s*\|?\s*)+\(\d+\)|=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b)/i.test(l)),
+function summaryLineMatchesRunner(line: string, runner: ParityRunnerKind): boolean {
+  if (/^(?:\((?:pass|fail|skip|todo)\)|[✓✗×✔✘]|ok\s+\d+|not\s+ok\s+\d+)/i.test(line)) return false;
+  if (runner === 'bun') {
+    return /^\d+\s+(?:pass|fail|skip|todo)\b/i.test(line);
+  }
+  if (runner === 'pytest') {
+    return /^=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b/i.test(line);
+  }
+  if (runner === 'jest' || runner === 'vitest') {
+    return /^(?:tests?:\s+|tests\s+(?:\d+\s+(?:passed|failed|skipped|todo)\s*\|?\s*)+\(\d+\))/i.test(line);
+  }
+  if (runner === 'mocha') {
+    return /^\d+\s+(?:passing|failing|pending)\b/i.test(line);
+  }
+  return /^(?:\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|tests?:\s+|tests\s+(?:\d+\s+(?:passed|failed|skipped|todo)\s*\|?\s*)+\(\d+\)|=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b)/i.test(line);
+}
+
+function parseRunnerSummaryLines(
+  text: string,
+  resolvedFiles: string[],
+  runner: ParityRunnerKind = 'unknown',
+): ParityTestSummary | null {
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  const summaryLines = lines.filter((l) => summaryLineMatchesRunner(l, runner));
+  if (runner === 'bun') {
+    const hasBunFooter = lines.some(
+      (l) => /^\d+\s+fail\b/i.test(l) || /^Ran\s+\d+\s+tests?\s+across\s+\d+\s+files?/i.test(l),
     );
+    if (!hasBunFooter) return null;
+  }
   if (summaryLines.length === 0) return null;
   const scope = summaryLines.join('\n');
   const passMatches = [...scope.matchAll(/\b(\d+)\s+pass(?:ed|ing)?\b/gi)];
@@ -532,17 +569,20 @@ export function parseParityTestSummary(
   if (jsonObj) return parseStructuredSummary(jsonObj, requestedFiles, allowSingleFileFallback);
 
   const text = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
-  if (STRICT_ZERO_TEST_RE.test(text)) return emptySummary();
-
   const fileHeaders = collectExecutedFileHeaders(text, effectiveRunner);
   const resolvedFiles =
     fileHeaders.length > 0 ? fileHeaders : allowSingleFileFallback && requestedFiles.length <= 1 ? [...requestedFiles] : [];
 
+  if (effectiveRunner === 'go') {
+    const goVerbose = parseGoVerboseOutput(text, exitCode, resolvedFiles);
+    if (goVerbose) return goVerbose;
+    if (STRICT_ZERO_TEST_RE.test(text)) return emptySummary();
+    return parseGoPkgFailOutput(text, exitCode, resolvedFiles) ?? emptySummary();
+  }
+  if (STRICT_ZERO_TEST_RE.test(text)) return emptySummary();
+
   if (effectiveRunner === 'cargo') {
     return parseCargoOutput(stdoutText, stderrText, requestedFiles, allowSingleFileFallback) ?? emptySummary();
-  }
-  if (effectiveRunner === 'go') {
-    return parseGoVerboseOutput(text, exitCode, resolvedFiles) ?? parseGoPkgFailOutput(text, exitCode, resolvedFiles) ?? emptySummary();
   }
   if (effectiveRunner === 'unittest') {
     if (ZERO_TEST_RE.test(text)) return emptySummary();
@@ -550,11 +590,11 @@ export function parseParityTestSummary(
   }
   if (effectiveRunner === 'bun' || effectiveRunner === 'pytest' || effectiveRunner === 'vitest' || effectiveRunner === 'mocha') {
     if (ZERO_TEST_RE.test(text)) return emptySummary();
-    return parseRunnerSummaryLines(text, resolvedFiles) ?? emptySummary();
+    return parseRunnerSummaryLines(text, resolvedFiles, effectiveRunner) ?? emptySummary();
   }
   if (effectiveRunner === 'jest') {
     if (ZERO_TEST_RE.test(text)) return emptySummary();
-    return parseRunnerSummaryLines(text, resolvedFiles) ?? parseJestPassFallback(text, exitCode, resolvedFiles) ?? emptySummary();
+    return parseRunnerSummaryLines(text, resolvedFiles, 'jest') ?? parseJestPassFallback(text, exitCode, resolvedFiles) ?? emptySummary();
   }
 
   // Unknown/custom wrapper: evaluate runner summaries together so spoofed Cargo/Go lines never override real runner skips/failures.
