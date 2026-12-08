@@ -165,10 +165,10 @@ describe('QA-only cross-host lazy rendering', () => {
         expect(fs.readFileSync(path.join(rendered, dir, 'SKILL.md'), 'utf8')).not.toContain(body.split('\n').slice(2).join('\n').trim());
       }
       const outside = generated.artifacts.filter(artifact => artifact.host === host.name && artifact.kind === 'section'
-        && !/^(?:qa|qa-only|ship|plan-ceo-review|plan-eng-review|office-hours|design-review|review|autoplan)\//.test(artifact.relativePath)
-        && !/\/gstack-(?:qa(?:-only)?|ship|plan-ceo-review|plan-eng-review|office-hours|design-review|review|autoplan)\//.test(artifact.relativePath));
+        && !/^(?:qa|qa-only|ship|plan-ceo-review|plan-eng-review|office-hours|design-review|review|autoplan|learn)\//.test(artifact.relativePath)
+        && !/\/gstack-(?:qa(?:-only)?|ship|plan-ceo-review|plan-eng-review|office-hours|design-review|review|autoplan|learn)\//.test(artifact.relativePath));
       expect(outside.length > 0).toBe(host.name === 'claude');
-      // C4: ship and review are carved on every host; external pointers are relative to the installed skill.
+      // C4: ship, review and learn are carved on every host; external pointers are relative to the installed skill.
       const ctx = context(host.name, 'ship');
       const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'ship/sections/manifest.json'), 'utf8'));
       const entry = manifest.sections[0];
@@ -178,6 +178,7 @@ describe('QA-only cross-host lazy rendering', () => {
         : `\`sections/${entry.file}\` relative to the installed \`gstack-ship\` SKILL.md directory`;
       expect(SECTION(ctx, [entry.id])).toBe(`> **STOP.** Before ${entry.trigger}, Read ${pointer} and execute it\n> in full. Do not work from memory — that section is the source of truth for this step.`);
       expect(usesLazySections(host.name, 'review')).toBe(true);
+      expect(usesLazySections(host.name, 'learn')).toBe(true);
       // Skills carved only on Claude still inline their sections elsewhere.
       const codexCtx = context(host.name, 'codex');
       const codexEntry = JSON.parse(fs.readFileSync(path.join(ROOT, 'codex/sections/manifest.json'), 'utf8')).sections[0];
