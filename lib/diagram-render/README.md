@@ -14,8 +14,8 @@ The built page is **committed** (eng-review D2): rendering works with zero
 network at install time and render time, and there is no npm supply-chain
 surface in `./setup`. The drift test (`test/diagram-render-drift.test.ts`)
 fails CI if `dist/` is edited by hand or falls out of sync with `BUILD_INFO.json`.
-It also checks that the bundled DOMPurify is the `package.json` override and that
-the bundle carries no Google API key.
+It also checks that the bundled DOMPurify is the `package.json` override, that
+the bundle carries no Google API key, and that it embeds no host build path.
 
 ## Page API (window functions)
 
@@ -49,6 +49,10 @@ gstack's `.gstack/ship-policy.json` declares `dist/diagram-render.html` under
 `package.json`, `bun.lock`, `scripts/` and `src/` in isolated staging and, when the
 bytes match, leave it out of the review diff. Those inputs and `dist/BUILD_INFO.json`
 stay in full review ([docs/ship-policy.md](../../docs/ship-policy.md#review_built-deterministic-build-artifacts)).
+
+`scripts/build.ts` defines `__dirname` and `__filename` as empty strings so the
+bundle bytes do not depend on the directory it was built in (isolated staging
+rebuilds match the committed page).
 
 `scripts/build.ts` empties the one `VITE_APP_FIREBASE_CONFIG` literal in
 `@excalidraw/excalidraw`'s npm bundle (a public Firebase client key the offline page
