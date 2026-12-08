@@ -15,7 +15,7 @@ import type { eligibleFreeRetryFiles as EligibleFreeRetryFiles } from '../../scr
 const ROOT = path.resolve(import.meta.dir, '../..');
 
 export const SETTLEMENT_MODE_GROUPS = {
-  lifecycle: ['success', 'failure', 'timeout', 'cancel', 'cancel-force', 'cancel-cold-probes', 'settle-cold-probes', 'settle-slow-exit', 'cancel-vanishing-record',
+  lifecycle: ['success', 'failure', 'timeout', 'cancel', 'cancel-force', 'cancel-double-signal', 'cancel-cold-probes', 'settle-cold-probes', 'settle-partial-capture', 'settle-slow-exit', 'cancel-vanishing-record',
     'identity-probe-exit'],
   ownership: ['endpoint-mix', 'full-state-mix', 'terminal-mix', 'chromium-mix', 'replaced-pid', 'stale-child-start', 'replaced-start',
     'exit-environment-race', 'exit-mm-empty-environ', 'live-empty-environ', 'unavailable-environment', 'directory-remove-failure'],
@@ -83,12 +83,13 @@ if (role === 'leaf') {
     else finish();
   });
 } else if (role === 'shard') {
+  if (mode === 'settle-partial-capture') await Bun.sleep(1150);
   const daemon = spawn(process.execPath, [import.meta.filename, 'daemon', directory, mode], {
     detached:true, stdio:'ignore', env:process.env,
   });
   daemon.unref();
   await wait(file('.ready'));
-  if (!mode.endsWith('cold-probes')) await Bun.sleep(400);
+  if (!mode.endsWith('cold-probes') && mode !== 'settle-partial-capture') await Bun.sleep(400);
   const own = JSON.parse(fs.readFileSync(file('.ready'), 'utf8'));
   if (mode.includes('mix') || mode === 'replaced-pid') {
     const sibling = JSON.parse(fs.readFileSync(path.join(directory, 'sibling.ready'), 'utf8'));
@@ -105,12 +106,16 @@ if (role === 'leaf') {
   }
   if (mode === 'stale-child-start') write(process.env.BROWSE_STATE_FILE, {...own.state, chromiumStartTime:'stale'});
   if (mode === 'replaced-start') write(file('.replace-start'), true);
+  if (mode === 'settle-partial-capture') {
+    fs.writeFileSync(file('.stall-pid'), String(own.owned[2].pid));
+    fs.writeFileSync(file('.stall-until'), String(Date.now() + 5500));
+  }
   write(file('.shard-ready'), true);
   if (mode === 'timeout' || mode.startsWith('cancel')) await new Promise(() => {});
   console.log('Ran 3 tests across 1 files. [12.00ms]');
   process.exit(mode === 'failure' ? 3 : 0);
 } else if (role === 'harness') {
-  if (mode === 'settle-cold-probes') Object.defineProperty(process, 'platform', {value:'darwin'});
+  if (mode === 'settle-cold-probes' || mode === 'settle-partial-capture') Object.defineProperty(process, 'platform', {value:'darwin'});
   let spy;
   if (['replaced-start', 'exit-environment-race', 'exit-mm-empty-environ', 'live-empty-environ', 'unavailable-environment', 'settle-slow-exit'].includes(mode)) {
     const original = fs.readFileSync;
@@ -192,8 +197,8 @@ function ownershipProcessAlive(identity: { pid: number; start: string; ticks: st
 /** The caller passes the runner's retry-eligibility rule: an unattributed settlement failure must never be retried. */
 export function registerOwnedBrowserSettlementCases(modes: readonly string[], { eligibleFreeRetryFiles }: { eligibleFreeRetryFiles: typeof EligibleFreeRetryFiles }): void {
   for (const mode of modes) {
-    const probeShim = mode.endsWith('cold-probes') || mode === 'identity-probe-exit';
-    test.skipIf(process.platform === 'win32' || ((['replaced-start', 'exit-environment-race', 'exit-mm-empty-environ', 'live-empty-environ', 'unavailable-environment', 'settle-slow-exit', 'cancel-vanishing-record'].includes(mode) || probeShim) && process.platform !== 'linux'))(mode, async () => {
+    const probeShim = mode.endsWith('cold-probes') || mode === 'settle-partial-capture' || mode === 'identity-probe-exit';
+    test.skipIf(process.platform === 'win32' || ((['cancel-double-signal', 'replaced-start', 'exit-environment-race', 'exit-mm-empty-environ', 'live-empty-environ', 'unavailable-environment', 'settle-slow-exit', 'cancel-vanishing-record'].includes(mode) || probeShim) && process.platform !== 'linux'))(mode, async () => {
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'free-owned-browser-'));
       const actor = path.join(directory, 'actor.ts');
       fs.writeFileSync(actor, OWNERSHIP_ACTOR);
@@ -230,6 +235,32 @@ export function registerOwnedBrowserSettlementCases(modes: readonly string[], { 
           ].join('\n');
           fs.writeFileSync(path.join(bin, tool), shim, { mode: 0o755 });
         }
+      } else if (mode === 'settle-partial-capture') {
+        // CI runs 47987314996 and 47316810743: slow probes prevented capture() from reaching the
+        // second leaf before forceAt (5000ms), after which forced settlement skipped capture and
+        // left the uncaptured leaf alive. Stall probes for owned[2] until forceAt so the forced
+        // recovery pass must finish discovering and killing the remaining descendant tree.
+        fs.mkdirSync(bin);
+        const realPs = Bun.which('ps');
+        if (!realPs) throw new Error('missing required probe tool: ps');
+        fs.writeFileSync(path.join(bin, 'ps'), [
+          '#!/bin/sh',
+          'set -u',
+          `pid_file=${JSON.stringify(path.join(directory, 'owned.stall-pid'))}`,
+          `until_file=${JSON.stringify(path.join(directory, 'owned.stall-until'))}`,
+          'if [ -f "$pid_file" ] && [ -f "$until_file" ]; then',
+          '  target=$(cat "$pid_file")',
+          '  until=$(cat "$until_file")',
+          '  now=$(date +%s%3N)',
+          '  if [ "$now" -lt "$until" ]; then',
+          '    for a in "$@"; do',
+          '      if [ "$a" = "$target" ]; then sleep 0.6 </dev/null >/dev/null 2>&1; break; fi',
+          '    done',
+          '  fi',
+          'fi',
+          `exec ${JSON.stringify(realPs)} "$@"`,
+          '',
+        ].join('\n'), { mode: 0o755 });
       } else if (mode === 'identity-probe-exit') {
         // Run 44850005025 (quick-bun-default, 41729a02): an owned browser child exited while the runner's
         // `ps -o lstart=` identity probe ran, and the shard failed with 'native process identity unavailable'.
@@ -278,6 +309,7 @@ export function registerOwnedBrowserSettlementCases(modes: readonly string[], { 
         if (mode.startsWith('cancel')) {
           cancelledAt = Date.now();
           harness.kill('SIGTERM');
+          if (mode === 'cancel-double-signal') { await Bun.sleep(30); harness.kill('SIGTERM'); }
         }
         const watchdog = setTimeout(() => harness.kill('SIGKILL'), 20000);
         let exit: number;
@@ -286,11 +318,17 @@ export function registerOwnedBrowserSettlementCases(modes: readonly string[], { 
         expect({ exit, output }).toEqual({ exit: mode.startsWith('cancel') ? 143 : 0, output: expect.any(String) });
         const own = JSON.parse(fs.readFileSync(path.join(directory, 'owned.ready'), 'utf8'));
         const other = JSON.parse(fs.readFileSync(path.join(directory, 'sibling.ready'), 'utf8'));
+        if (mode === 'cancel-double-signal') {
+          await Bun.sleep(100);
+          expect(own.owned.map(ownershipProcessAlive)).toEqual([false, false, false]);
+          expect(other.owned.map(ownershipProcessAlive)).toEqual([true, true, true]);
+          return;
+        }
         const result = JSON.parse(fs.readFileSync(path.join(directory, 'owned.result'), 'utf8'));
         expect(output).not.toContain(own.state.token);
         expect(output).not.toContain(other.state.token);
         const invalid = ['full-state-mix', 'terminal-mix', 'chromium-mix', 'replaced-pid', 'stale-child-start', 'replaced-start',
-          'live-empty-environ', 'unavailable-environment', 'directory-remove-failure', 'settle-cold-probes'].includes(mode);
+          'live-empty-environ', 'unavailable-environment', 'directory-remove-failure', 'settle-cold-probes', 'settle-partial-capture'].includes(mode);
         expect(result.status, output).toBe(mode === 'timeout' ? 'timed-out' : invalid || mode === 'failure' || mode.startsWith('cancel') ? 'failed' : 'passed');
         expect(result.unattributedFailures, output).toBe(invalid || mode === 'timeout' || mode.startsWith('cancel') ? 1 : 0);
         // Run 13 (feaa28d) and a 16-vCPU stress run: the cancelled daemon's state file

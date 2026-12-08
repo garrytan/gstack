@@ -113,6 +113,7 @@ export const FREE_FIXTURES: Readonly<Record<string, readonly string[]>> = {
   'test/fixtures/devex-narrative-confirmation-36641820398.json': ['test/plan-floor-review.test.ts'],
   'test/fixtures/devex-narrative-confirmation-36794871032.json': ['test/plan-floor-review.test.ts'],
   'test/fixtures/devex-review-l-calls.json': ['test/plan-count-completion.test.ts'],
+  'test/fixtures/devex-tthw-preamble-48021235170.json': ['test/plan-floor-review.test.ts'],
   'test/fixtures/devex-tthw-sdk-call-opus.json': ['test/plan-floor-review.test.ts'],
   'test/fixtures/disabled-plan-attribution-36597762183.json': ['test/disabled-plan-review-evidence.test.ts'],
   'test/fixtures/disabled-plan-attribution-local-rerun.json': ['test/disabled-plan-review-evidence.test.ts'],

@@ -38,14 +38,64 @@ const editBlock = fenceAfter('**Existing open PR/MR**');
 const createBlock = fenceAfter('**No open PR/MR:**');
 
 /**
- * One deadline per case, under the runner's 30s per-test timeout. On Windows Free
- * Tests the first posting case in the file took 2.4-25.2s (40 runs) and four times
- * hit bun's timeout, which killed only the bash child: its descendants kept the root
- * as their working directory, so cleanup failed with EBUSY and hid the timeout. A
- * block still running at the deadline is killed with its whole tree, and the error
- * names the stage and what the earlier stages took.
+ * One deadline per case, strictly under the case's test timeout. On Windows Free
+ * Tests each posting case spawns ~19 nested Git Bash / git / bun processes, taking
+ * 2.4-25.2s+ under shard contention (and hitting 27s in run 48028811322 shard 6
+ * before cleanup EBUSY masked the deadline error). Give win32 a 55s deadline and
+ * 85s test timeout (covering 15s taskkill + 250ms drain + 5s cleanup retry),
+ * kill the whole tree at the deadline, retry transient Windows EBUSY handle release
+ * during cleanup, and never let cleanup errors mask a thrown test error.
  */
-const CASE_DEADLINE_MS = 27_000;
+const CASE_DEADLINE_MS = process.platform === 'win32' ? 55_000 : 27_000;
+const CASE_TEST_TIMEOUT_MS = process.platform === 'win32' ? 85_000 : 30_000;
+const TRANSIENT_RM_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY']);
+
+async function removeTempRoot(
+  root: string,
+  opts: {
+    platform?: NodeJS.Platform;
+    maxWaitMs?: number;
+    stepMs?: number;
+    rm?: (target: string) => void;
+    sleep?: (ms: number) => Promise<unknown>;
+  } = {},
+): Promise<void> {
+  const platform = opts.platform ?? process.platform;
+  const rm = opts.rm ?? ((target: string) => rmSync(target, { recursive: true, force: true }));
+  if (platform !== 'win32') { rm(root); return; }
+  const sleep = opts.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const deadline = performance.now() + (opts.maxWaitMs ?? 5_000);
+  const stepMs = opts.stepMs ?? 50;
+  for (;;) {
+    try { rm(root); return; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (!code || !TRANSIENT_RM_CODES.has(code) || performance.now() >= deadline) throw error;
+      await sleep(stepMs);
+    }
+  }
+}
+
+async function withTempRoot<T>(
+  prefix: string,
+  body: (root: string) => Promise<T> | T,
+  cleanup: (root: string) => Promise<void> = removeTempRoot,
+): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  let failed = false;
+  try {
+    return await body(root);
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      await cleanup(root);
+    } catch (cleanupError) {
+      if (!failed) throw cleanupError;
+    }
+  }
+}
 
 /**
  * A repo whose origin is GitHub, a stub gh that records argv and stdin, and
@@ -90,6 +140,7 @@ exit 0
     if (expired) {
       killGroup(child.pid, 'SIGKILL');
       await child.exited;
+      await Promise.race([output.catch(() => {}), Bun.sleep(250)]);
       throw new Error(`${stage} still running at the ${deadlineMs}ms case deadline after ${Math.round(performance.now() - stageStart)}ms; process tree killed; earlier stages: ${stages.join(', ')}`);
     }
     stages.push(`${stage} ${Math.round(performance.now() - stageStart)}ms`);
@@ -122,8 +173,7 @@ async function composed(root: string, opts: { title?: string; top?: string } = {
 const postsThroughStubGh = (failure: string) => process.platform === 'win32' && failure === 'none';
 for (const failure of ['none', 'body', 'title'] as const) {
   test.skipIf(postsThroughStubGh(failure))(`publication posts only scanned bytes through gstack-post: ${failure}`, async () => {
-    const root = mkdtempSync(join(tmpdir(), 'ship-post-'));
-    try {
+    await withTempRoot('ship-post-', async (root) => {
       const secret = 'AKIA' + '1234567890ABCDEF';
       const c = await composed(root, {
         top: failure === 'body' ? `## What changed\nkey ${secret}\n\n## Documentation` : undefined,
@@ -139,10 +189,8 @@ for (const failure of ['none', 'body', 'title'] as const) {
         expect(result.stdout.toString()).toContain(`HIGH RULE: aws.access_key LINE: ${failure === 'body' ? 3 : 1} PART: ${failure}`);
         expect(c.calls()).toEqual([]);
       }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+    });
+  }, CASE_TEST_TIMEOUT_MS);
 }
 
 /** True when the pid is gone within a second of the kill. */
@@ -154,38 +202,86 @@ async function exitsSoon(pid: number) {
 }
 
 test('a block still running at the case deadline is killed with its whole tree before cleanup', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'ship-post-deadline-'));
-  try {
+  await withTempRoot('ship-post-deadline-', async (root) => {
     const pidFile = join(root, 'holder.pid');
     const repo = publicationRepo(root, 1_500, { deadlineAfterSetup: true });
     await expect(repo.run('publish', `sh -c 'echo $$ > "${pidFile}.tmp" && mv "${pidFile}.tmp" "${pidFile}"; exec sleep 30'\necho unreachable`))
       .rejects.toThrow(/^publish still running at the 1500ms case deadline after \d+ms; process tree killed; earlier stages: setup \d+ms$/);
     if (process.platform !== 'win32') expect(await exitsSoon(Number(readFileSync(pidFile, 'utf8')))).toBe(true);
-    rmSync(root, { recursive: true, force: true });
+    await removeTempRoot(root);
     expect(existsSync(root)).toBe(false);
-  } finally {
+  });
+});
+
+test('Windows temp cleanup retries transient EBUSY and preserves primary test errors', async () => {
+  const busy = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+  const denied = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+  let attempts = 0;
+  await removeTempRoot('/fake/win-busy', {
+    platform: 'win32',
+    maxWaitMs: 500,
+    stepMs: 1,
+    sleep: async () => {},
+    rm: () => { if (++attempts < 3) throw busy; },
+  });
+  expect(attempts).toBe(3);
+
+  let persistentAttempts = 0;
+  await expect(removeTempRoot('/fake/win-stuck', {
+    platform: 'win32',
+    maxWaitMs: 20,
+    stepMs: 5,
+    rm: () => { persistentAttempts++; throw busy; },
+  })).rejects.toThrow('EBUSY');
+  expect(persistentAttempts).toBeGreaterThan(1);
+
+  let deniedAttempts = 0;
+  await expect(removeTempRoot('/fake/win-denied', {
+    platform: 'win32',
+    maxWaitMs: 500,
+    stepMs: 1,
+    sleep: async () => {},
+    rm: () => { deniedAttempts++; throw denied; },
+  })).rejects.toThrow('EACCES');
+  expect(deniedAttempts).toBe(1);
+
+  let posixAttempts = 0;
+  await expect(removeTempRoot('/fake/posix-busy', {
+    platform: 'linux',
+    rm: () => { posixAttempts++; throw busy; },
+  })).rejects.toThrow('EBUSY');
+  expect(posixAttempts).toBe(1);
+
+  let created = '';
+  await expect(withTempRoot('ship-post-mask-', (root) => {
+    created = root;
+    throw new Error('publish still running at the case deadline');
+  }, async (root) => {
     rmSync(root, { recursive: true, force: true });
-  }
+    throw busy;
+  })).rejects.toThrow('publish still running at the case deadline');
+  expect(existsSync(created)).toBe(false);
+
+  await expect(withTempRoot('ship-post-cleanup-fail-', () => 'ok', async (root) => {
+    rmSync(root, { recursive: true, force: true });
+    throw busy;
+  })).rejects.toThrow('EBUSY');
 });
 
 // A block that exits while a background child still holds its output is still running: the deadline covers
 // the pipes too, not only bash's exit. POSIX only: on Windows the exited bash leaves no tree for taskkill /T.
 test.skipIf(process.platform === 'win32')('a block whose background child holds its output past the deadline is killed too', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'ship-post-pipe-'));
-  try {
+  await withTempRoot('ship-post-pipe-', async (root) => {
     const pidFile = join(root, 'holder.pid');
     const repo = publicationRepo(root, 1_500, { deadlineAfterSetup: true });
     await expect(repo.run('publish', `sleep 30 &\necho $! > "${pidFile}.tmp" && mv "${pidFile}.tmp" "${pidFile}"`))
       .rejects.toThrow(/^publish still running at the 1500ms case deadline after \d+ms; process tree killed; earlier stages: setup \d+ms$/);
     expect(await exitsSoon(Number(readFileSync(pidFile, 'utf8')))).toBe(true);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
 test.skipIf(process.platform === 'win32')('MEDIUM findings publish nothing until the block reruns with the printed token', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'ship-post-medium-'));
-  try {
+  await withTempRoot('ship-post-medium-', async (root) => {
     const c = await composed(root, { top: '## What changed\nThanks jane.roe@acme-corp.io\n\n## Documentation' });
     const first = await c.publish(editBlock);
     expect(first.exitCode).toBe(2);
@@ -202,16 +298,13 @@ test.skipIf(process.platform === 'win32')('MEDIUM findings publish nothing until
       ['pr', 'edit', '9', '--title=v1.2.3.4 fix: publication checks'],
     ]);
     expect(calls[0]!.stdin).toBe(foldSections(readFileSync(c.bodyFile, 'utf8')));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
-test('publication composes the saved documentation section unchanged and refuses to compose without it', () => {
+test('publication composes the saved documentation section unchanged and refuses to compose without it', async () => {
   const block = composeBlock;
   const compose = block.slice(block.indexOf('PR_BODY_FILE=$(mktemp'), block.indexOf('echo "PR_BODY_FILE:'));
-  const root = mkdtempSync(join(tmpdir(), 'ship-compose-'));
-  try {
+  await withTempRoot('ship-compose-', (root) => {
     installBins(root);
     const section = '**Status:** current — no edits.\n\n- Diagram drift: none (no diagrams in any doc).';
     writeFileSync(join(root, 'section.md'), section);
@@ -239,9 +332,7 @@ test('publication composes the saved documentation section unchanged and refuses
     });
     expect(unset.exitCode).not.toBe(0);
     expect(unset.stderr.toString()).toContain('Restore the saved Step 14.5 section file path');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
 test('publication reports unavailable triage separately from an empty successful fetch', () => {
