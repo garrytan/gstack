@@ -88,6 +88,7 @@ coverage, not a completed review.
 | `model_smart_claude` | Catalog's Anthropic smart model | Explicit Anthropic model identifier |
 | `model_smart_openai` | Catalog's OpenAI smart model | Explicit OpenAI model identifier |
 | `agent_model` | unset (`host`) | `host`, a family or `<provider>/<model>`; see [your model preference](#your-model-preference) |
+| `ux_design_model` | unset (falls back to `agent_model`, then `host`) | `host`, a family or `<provider>/<model>`; see [optional UX/design model preference](#optional-uxdesign-model-preference) |
 
 For plan reviews, a model named for that invocation wins over
 `GSTACK_CLAUDE_MODEL` or `GSTACK_CODEX_MODEL`. That environment override wins over
@@ -170,26 +171,64 @@ A value gstack can't use stops only the agent role, naming the file and the fix.
 `plan-review`, `implementation` and `eval-arms` keep resolving, and
 `gstack-models list` shows the problem in its agent block.
 
+### Optional UX/design model preference
+
+To route UX, UI, and design work (specs, mockups, UI builds, design polish) to a
+dedicated design-strong model while keeping backend, infrastructure, and test
+work on `agent_model`, set `ux_design_model` and resolve it with `--role
+ux_design` (alias `--role design`):
+
+```bash
+"$GSTACK_ROOT/bin/gstack-config" set ux_design_model fable
+"$GSTACK_ROOT/bin/gstack-models" resolve --role ux_design
+"$GSTACK_ROOT/bin/gstack-models" resolve --role design --json
+```
+
+`ux_design_model` accepts the same values as `agent_model` (`host`, a coding
+family, or `<provider>/<model>`; read-only audit-only models such as `carbon`
+and `google/gemini-4-carbon` are refused). Precedence is `--request <model>`
+(one job, never saved), then `ux_design_model` in this machine's `config.yaml`,
+then `ux_design_model` in `GSTACK_PREFERENCES_FILE` (`preferences.yaml`), then
+graceful fallback to `agent_model` (or `host` when both are unset). Existing
+installs with no `ux_design_model` line continue resolving unchanged through
+`agent_model` or `host`. An explicit `ux_design_model: host` keeps the running
+agent's own model rather than falling back to `agent_model`.
+
+**Cross-family review invariant.** Cross-family reviewers must always belong to
+a different provider family than the model that authored the work — never the
+same family reviewing itself. When an Anthropic model authors UX/UI work (for
+example `ux_design_model: fable` resolving to `anthropic/claude-fable-5-2`),
+cross-family reviewers must resolve to a non-Anthropic family (OpenAI or Google,
+such as `openai/gpt-6.2-astra` or `google/gemini-4-neon`), never Anthropic.
+Likewise, a Google authoring model pairs with Anthropic or OpenAI reviewers, and
+an OpenAI authoring model pairs with Anthropic or Google reviewers.
+`gstack-models resolve --role ux_design` (and `--role design`) prints this
+constraint alongside its `crossFamilyReview` JSON block (`excludedFamily`,
+`allowedFamilies`, `primary`, and `recommended`).
+
 **On Capy.** Each cloud machine starts fresh, so config.yaml does not carry
-over. Keep the preference in `preferences.yaml` next to the gstack skill's
-SKILL.md in your Drive: one `agent_model: <value>` line, with `#` comments
-allowed. The file may also hold `telemetry_capy: anonymous`, which opts gstack's
-own Capy sessions in to anonymous telemetry, and `telemetry_capy_source: gt`,
-which labels those rows `gt` ([privacy](privacy.md)); any other key is ignored
-with a warning. The session start puts the
-file's path in the launch file as `GSTACK_PREFERENCES_FILE` and gstack reads it
-where it is: nothing is copied, and `--check` never writes the skill folder. Agents write that
-file only when you ask them to remember a preference. To change or clear it for
-good, edit or delete that line; `gstack-config unset agent_model` clears this
-machine only. Copying a newer `capy/skill/gstack/` over the skill folder leaves
-`preferences.yaml` alone, because the shipped folder has no such file.
+over. Keep your preferences in `preferences.yaml` next to the gstack skill's
+SKILL.md in your Drive: one `agent_model: <value>` line and an optional
+`ux_design_model: <value>` line, with `#` comments allowed. The file may also
+hold `telemetry_capy: anonymous`, which opts gstack's own Capy sessions in to
+anonymous telemetry, and `telemetry_capy_source: gt`, which labels those rows
+`gt` ([privacy](privacy.md)); any other key is ignored with a warning. The
+session start puts the file's path in the launch file as `GSTACK_PREFERENCES_FILE`
+and gstack reads it where it is: nothing is copied, and `--check` never writes
+the skill folder. Agents write that file only when you ask them to remember a
+preference. To change or clear a preference for good, edit or delete its line;
+`gstack-config unset agent_model` and `gstack-config unset ux_design_model` clear
+this machine only. Copying a newer `capy/skill/gstack/` over the skill folder
+leaves `preferences.yaml` alone, because the shipped folder has no such file.
 
 A Capy session with no gstack checkout (a Captain or coordinator that runs
 `install.sh --check --for none`) can't run the resolver, so the skill tells it
-to read the `agent_model` line itself. There a family means the newest model of
-that family the host lists, while the resolver maps each family to the id in
-its table (today they agree: `opus` is `anthropic/claude-opus-5-5`). Anything
-it can't use means the session keeps its own model and says so.
+to read the `agent_model` (and optional `ux_design_model`) lines itself. There a
+family means the newest model of that family the host lists, while the resolver
+maps each family to the id in its table (today they agree: `opus` is
+`anthropic/claude-opus-5-5` and `fable` is `anthropic/claude-fable-5-2`).
+Anything it can't use means the session keeps its own model (or falls back to
+`agent_model` for UX/design) and says so.
 
 ### When to pay for the frontier tier
 
@@ -296,6 +335,30 @@ review routes to the non-Google frontier model (`claude-fable-5-2` or `gpt-6.2-a
 - **Per-leg budget cap and outside opt-out:** `cap_usd` stays strictly in `[$25, $100]` per escalated leg (never rounded up; `<$5` for the read-only preflight audit). Callers bind escalated legs against `autoplan`'s `spend_cap_usd` or `gstack-ship-budget`, and preflight audits skip outside providers when `--no-outside` or `codex_reviews: disabled` is active.
 - **Maximum hops:** `classify` is stateless and writes nothing to disk; callers pass incremented `--hops <n>` (using `next_hops`) on repeat invocations. `max_hops` is `2`, and `--hops >= 2` refuses escalation with `escalate: false` and `reason: "max_hops_reached"`.
 - **Eval-subject immunity:** When `--eval-subject`, `GSTACK_EVAL_SUBJECT=1`, `EVALS_RUN_ID`, or `GSTACK_EVAL_DIR` is set, `classify` always returns `escalate: false` with `reason: "eval_subject_immune"` so models under test are never swapped.
+
+## Cross-modal evaluation judges
+
+Cross-modal evaluations of plans, specs, designs, docs, and writing keep all
+three frontier provider families seated together on the judge panel:
+
+- **Anthropic:** `anthropic/claude-opus-5-5` (or `anthropic/claude-fable-5-2`)
+- **OpenAI:** `openai/gpt-6.2-astra`
+- **Google (read-only judge):** `google/gemini-4-carbon`
+
+Keep `google/gemini-4-carbon` seated alongside the Anthropic and OpenAI frontier
+judges for plan, spec, design, doc, and writing evaluations — do **not** drop
+the Google judge or swap it out for a weaker fallback (such as
+`deepseek/deepseek-v4-pro`), even when the draft being evaluated was authored on
+`google/gemini-4-neon`. `google/gemini-4-carbon` remains strictly read-only /
+judge-only and never runs inside coding or authoring loops.
+
+Restrict the strict provider-off-own-rows judge firewall to **publishable
+model-vs-model benchmarks** where that provider's model is a scored subject
+under test (for example, keeping Google judges off Google's own scored rows when
+benchmarking `gemini-4-neon` or `gemini-4-carbon` as subjects). When excluding a
+scored provider's family leaves fewer than three independent judge families on
+those benchmark rows, prefer a strong independent fourth provider family such as
+`xai/grok-4.7` or `meta/muse-spark-1.3` over `deepseek/deepseek-v4-pro`.
 
 ## Reasoning effort
 
@@ -425,9 +488,11 @@ an environment pin. See [selection recovery](troubleshooting.md#model-policy-sel
 `gstack-models` with no arguments is `list`. Both `list` and `resolve` accept
 `--json`. Plan-review resolution requires `--provider anthropic|openai`;
 implementation resolution can omit the provider to return both recommendations.
-Agent resolution (`--role agent`) takes no `--provider`; its JSON carries an
-`agent` object instead of `selections`, and `list --json` adds the same
-top-level `agent` key.
+Agent resolution (`--role agent`) and UX/design resolution (`--role ux_design`,
+alias `--role design`) take no `--provider` and accept `--request <model>`;
+their JSON carries a top-level `agent` or `ux_design` object (including
+`crossFamilyReview` for `ux_design`) instead of `selections`, and `list --json`
+adds both top-level `agent` and `ux_design` keys.
 
 ```bash
 "$GSTACK_ROOT/bin/gstack-models" resolve --role plan-review --provider anthropic --json

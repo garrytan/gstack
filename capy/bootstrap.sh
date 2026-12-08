@@ -319,6 +319,14 @@ if [ ! -e "$prefs_file" ]; then
 # Cross-family outside-voice reviews always use a different model family.
 #
 # agent_model: host
+#
+# Optional: route UX, UI, and design work (specs, mockups, UI builds, design
+# polish) to a dedicated model while keeping backend/infra/test work on
+# agent_model. Unset falls back to agent_model (then host).
+# Cross-family reviewers must still use a different provider family than the
+# authoring model (for example, OpenAI or Google when Anthropic authors UX/UI).
+#
+# ux_design_model: fable
 PREFS
 fi
 

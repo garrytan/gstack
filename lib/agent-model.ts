@@ -14,9 +14,12 @@ import { MODEL_FAMILIES, newestModel } from './model-families';
  */
 
 export const AGENT_MODEL_KEY = 'agent_model' as const;
+export const UX_DESIGN_MODEL_KEY = 'ux_design_model' as const;
+export type PreferenceModelKey = typeof AGENT_MODEL_KEY | typeof UX_DESIGN_MODEL_KEY;
 export const PREFERENCES_FILE_MAX_BYTES = 4096;
 /** Other keys gstack reads from the preferences file: bin/gstack-telemetry-tier reads the telemetry ones. */
 const OTHER_PREFERENCE_KEYS = new Set(['telemetry_capy', 'telemetry_capy_source']);
+const KNOWN_PREFERENCE_KEYS = new Set<string>([AGENT_MODEL_KEY, UX_DESIGN_MODEL_KEY, ...OTHER_PREFERENCE_KEYS]);
 const DOCS = 'https://github.com/garrytan/gstack/blob/main/docs/model-policy.md#your-model-preference';
 
 /** Family names a preference may use: lib/model-families.ts, the table gstack's tier catalog also reads. */
@@ -31,6 +34,19 @@ const PROVIDER_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/;
 
 export type AgentModelSourceKind = 'request' | 'config' | 'preferences' | 'default';
+export type UxDesignModelSourceKind = AgentModelSourceKind | 'agent_fallback';
+export type FrontierReviewFamily = 'anthropic' | 'openai' | 'google';
+
+export interface CrossFamilyReviewGuidance {
+  /** Provider family of the authoring model that cross-family reviewers must not share; null when host-controlled. */
+  excludedFamily: string | null;
+  /** Frontier provider families eligible to review this authoring model (never includes excludedFamily). */
+  allowedFamilies: FrontierReviewFamily[];
+  /** Recommended cross-family reviewer model IDs in preference order (empty when host-controlled). */
+  recommended: string[];
+  /** Primary recommended cross-family reviewer model ID, or null when host-controlled. */
+  primary: string | null;
+}
 
 export interface AgentModelSelection {
   role: 'agent';
@@ -47,12 +63,45 @@ export interface AgentModelSelection {
   exemptions: readonly string[];
 }
 
+export interface UxDesignModelSelection {
+  role: 'ux_design';
+  status: 'selected' | 'host';
+  provider: string | null;
+  model: string | null;
+  /** Provider-qualified id, the form a Capy model field takes; null in host mode (omit the model field). */
+  id: string | null;
+  family: string | null;
+  value: string;
+  /** True when ux_design_model was unset and resolution fell back to agent_model (or host default). */
+  fallbackToAgent: boolean;
+  source: { kind: UxDesignModelSourceKind; path: string | null; agentSource?: AgentModelSourceKind };
+  sources: {
+    config: string | null;
+    configPath: string | null;
+    preferences: string | null;
+    preferencesPath: string | null;
+    agentFallback: string | null;
+  };
+  crossFamilyReview: CrossFamilyReviewGuidance;
+  warnings: string[];
+  exemptions: readonly string[];
+}
+
 export class AgentModelError extends Error {
-  constructor(readonly problem: string, readonly cause: string, readonly repair: string[]) {
+  readonly reason: 'invalid_agent_model' | 'invalid_ux_design_model';
+  readonly key: PreferenceModelKey;
+  constructor(
+    readonly problem: string,
+    readonly cause: string,
+    readonly repair: string[],
+    key: PreferenceModelKey = AGENT_MODEL_KEY,
+  ) {
     super(problem);
+    this.key = key;
+    this.reason = key === UX_DESIGN_MODEL_KEY ? 'invalid_ux_design_model' : 'invalid_agent_model';
   }
   toJSON() {
-    return { reason: 'invalid_agent_model', problem: this.problem, cause: this.cause, key: AGENT_MODEL_KEY, repair: this.repair, docs: DOCS };
+    return { reason: this.reason, problem: this.problem, cause: this.cause, key: this.key, repair: this.repair, docs: DOCS };
   }
 }
 
@@ -92,23 +141,107 @@ export function parseAgentModel(raw: string): Parsed | null {
   return { kind: 'model', provider, model, family: null };
 }
 
-function invalid(value: string, where: string, repair: string[]): AgentModelError {
+const FRONTIER_REVIEW_MODELS: Readonly<Record<FrontierReviewFamily, string>> = Object.freeze({
+  anthropic: `anthropic/${newestModel('opus')}`,
+  openai: `openai/${newestModel('astra')}`,
+  google: `google/${newestModel('neon')}`,
+});
+
+const PROVIDER_FAMILY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  gemini: 'google',
+  'particle-ai': 'deepseek',
+  particle: 'deepseek',
+  moonshotai: 'moonshot',
+  'meta-llama': 'meta',
+  mistralai: 'mistral',
+  alibaba: 'qwen',
+});
+
+/** Normalize a model's provider family for cross-family review checks (returns null when unknown/host). */
+export function authorProviderFamily(provider: string | null, model: string | null = null): string | null {
+  const p = (provider ?? '').trim().toLowerCase();
+  const m = (model ?? '').trim().toLowerCase();
+  if (!p && !m) return null;
+  if (p === 'anthropic' || p === 'openai' || p === 'google') return p;
+  if (p in PROVIDER_FAMILY_ALIASES) return PROVIDER_FAMILY_ALIASES[p];
+  if (/(?:^|[.:])claude(?:$|[-._])/.test(m)) return 'anthropic';
+  if (/(?:^|[.:])(?:gpt-|o[0-9](?:-|$)|codex|chatgpt)/.test(m)) return 'openai';
+  if (/(?:^|[.:])(?:gemini|gemma)(?:$|[-._])/.test(m)) return 'google';
+  return p || null;
+}
+
+function modelIdFamily(idOrFamily: string | null | undefined): string | null {
+  const raw = (idOrFamily ?? '').trim();
+  if (!raw || raw.toLowerCase() === 'host') return null;
+  const known = MODEL_FAMILIES.find(f => f.family === raw.toLowerCase());
+  if (known) return authorProviderFamily(known.provider, known.model);
+  const slash = raw.indexOf('/');
+  if (slash >= 0) return authorProviderFamily(raw.slice(0, slash), raw.slice(slash + 1));
+  return authorProviderFamily(null, raw);
+}
+
+/** Return true iff author and reviewer both have recognized provider families and belong to different families. */
+export function isCrossFamilyReviewer(authorModelId: string | null | undefined, reviewerModelId: string | null | undefined): boolean {
+  const authorFam = modelIdFamily(authorModelId);
+  const reviewerFam = modelIdFamily(reviewerModelId);
+  if (!authorFam || !reviewerFam) return false;
+  return authorFam !== reviewerFam;
+}
+
+/** Pick cross-family reviewer families and models for a given authoring provider/model; never same-family. */
+export function selectCrossFamilyReviewers(authorProvider: string | null, authorModel: string | null = null): CrossFamilyReviewGuidance {
+  const excludedFamily = authorProviderFamily(authorProvider, authorModel);
+  if (!excludedFamily) {
+    return {
+      excludedFamily: null,
+      allowedFamilies: ['anthropic', 'openai', 'google'],
+      recommended: [],
+      primary: null,
+    };
+  }
+  const order: FrontierReviewFamily[] = excludedFamily === 'anthropic'
+    ? ['openai', 'google']
+    : excludedFamily === 'google'
+      ? ['anthropic', 'openai']
+      : excludedFamily === 'openai'
+        ? ['anthropic', 'google']
+        : ['anthropic', 'openai', 'google'];
+  const allowedFamilies = order.filter(f => f !== excludedFamily);
+  const recommended = allowedFamilies.map(f => FRONTIER_REVIEW_MODELS[f]);
+  if (
+    allowedFamilies.includes(excludedFamily as FrontierReviewFamily)
+    || recommended.some(id => modelIdFamily(id) === excludedFamily)
+  ) {
+    throw new Error(`invariant violation: cross-family reviewer collides with author family ${excludedFamily}`);
+  }
+  return {
+    excludedFamily,
+    allowedFamilies,
+    recommended,
+    primary: recommended[0] ?? null,
+  };
+}
+
+function invalid(value: string, where: string, repair: string[], key: PreferenceModelKey = AGENT_MODEL_KEY): AgentModelError {
   if (isAuditOnlyAgentValue(value)) {
     return new AgentModelError(
-      `agent_model '${sanitize(value)}' in ${where} is restricted to read-only audits`,
+      `${key} '${sanitize(value)}' in ${where} is restricted to read-only audits`,
       `carbon (google/${newestModel('carbon')}) cannot run in coding loops; use host, a family (${AGENT_MODEL_FAMILY_NAMES.join(', ')}) or a provider-qualified coding model`,
       repair,
+      key,
     );
   }
+  const example = key === UX_DESIGN_MODEL_KEY ? newestModel('fable') : newestModel('opus');
   return new AgentModelError(
-    `agent_model '${sanitize(value)}' in ${where} is not a model gstack can use`,
-    `use host, a family (${AGENT_MODEL_FAMILY_NAMES.join(', ')}) or a provider-qualified id such as anthropic/${newestModel('opus')}`,
+    `${key} '${sanitize(value)}' in ${where} is not a model gstack can use`,
+    `use host, a family (${AGENT_MODEL_FAMILY_NAMES.join(', ')}) or a provider-qualified id such as anthropic/${example}`,
     repair,
+    key,
   );
 }
 
-/** Read agent_model from a preferences file: `key: value` lines, # comments, at most 4 KB. Keys gstack reads elsewhere pass silently, unknown keys warn; a duplicate agent_model is an error. */
-export function readPreferencesFile(file: string): { value: string | null; warnings: string[] } {
+/** Read a model preference key (default agent_model) from a preferences file: `key: value` lines, # comments, at most 4 KB. Known preference keys pass silently, unknown keys warn; duplicate lines for the requested key are an error. */
+export function readPreferencesFile(file: string, key: PreferenceModelKey = AGENT_MODEL_KEY): { value: string | null; warnings: string[] } {
   let text: string;
   try {
     const stat = fs.statSync(file);
@@ -127,9 +260,13 @@ export function readPreferencesFile(file: string): { value: string | null; warni
     if (trimmed === '' || trimmed.startsWith('#')) return;
     const m = /^([a-z][a-z0-9_]*):(.*)$/.exec(line);
     if (!m) { warnings.push(`${file}:${i + 1} is not a 'key: value' line; ignored`); return; }
-    if (OTHER_PREFERENCE_KEYS.has(m[1])) return;
-    if (m[1] !== AGENT_MODEL_KEY) { warnings.push(`${file}:${i + 1} sets '${sanitize(m[1])}', which gstack does not read from preferences; ignored`); return; }
-    if (value !== null) throw new AgentModelError(`${file} sets agent_model twice`, 'keep one agent_model line', [`edit ${file}`]);
+    if (m[1] !== key) {
+      if (!KNOWN_PREFERENCE_KEYS.has(m[1])) {
+        warnings.push(`${file}:${i + 1} sets '${sanitize(m[1])}', which gstack does not read from preferences; ignored`);
+      }
+      return;
+    }
+    if (value !== null) throw new AgentModelError(`${file} sets ${key} twice`, `keep one ${key} line`, [`edit ${file}`], key);
     value = m[2].replace(/\s#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2');
   });
   return { value: value === '' ? null : value, warnings };
@@ -179,6 +316,112 @@ export function renderAgentModel(s: AgentModelSelection): string[] {
   lines.push(printable(`  config.yaml agent_model: ${s.sources.config ?? 'unset'}; preferences agent_model: ${s.sources.preferences ?? 'unset'}${s.sources.preferencesPath ? ` (${s.sources.preferencesPath})` : ' (GSTACK_PREFERENCES_FILE unset)'}`));
   lines.push(`  exempt: ${s.exemptions.join('; ')}`);
   lines.push('  change it on this machine: gstack-config set agent_model <host|family|provider/model>; keep it across Capy machines: agent_model in the skill folder\'s preferences.yaml');
+  for (const w of s.warnings) lines.push(`  warning: ${sanitize(w)}`);
+  return lines;
+}
+
+export function resolveUxDesignModel(opts: { env?: StateRootEnv; platform?: NodeJS.Platform; request?: string } = {}): UxDesignModelSelection {
+  const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform;
+  const reading = readConfigKeyWithRoot(UX_DESIGN_MODEL_KEY, env, platform);
+  const configPath = reading.root ? path.join(reading.root, 'config.yaml') : null;
+  const preferencesPath = env.GSTACK_PREFERENCES_FILE?.trim() || null;
+  let prefs: { value: string | null; warnings: string[] } = { value: null, warnings: [] };
+  try {
+    if (preferencesPath) prefs = readPreferencesFile(preferencesPath, UX_DESIGN_MODEL_KEY);
+  } catch (error) {
+    if (!(error instanceof AgentModelError) || (opts.request === undefined && reading.value === null)) throw error;
+    prefs = { value: null, warnings: [`${error.problem}; ignored because a higher-priority source is set`] };
+  }
+  const candidates: Array<{ kind: AgentModelSourceKind; value: string | null; path: string | null; repair: string[] }> = [
+    { kind: 'request', value: opts.request ?? null, path: null, repair: ['pass --request host, a family or <provider>/<model>'] },
+    { kind: 'config', value: reading.value, path: configPath, repair: ['gstack-config set ux_design_model <host|family|provider/model>', 'gstack-config unset ux_design_model'] },
+    { kind: 'preferences', value: prefs.value, path: preferencesPath, repair: [`edit ux_design_model in ${preferencesPath}`] },
+  ];
+  const winner = candidates.find(c => c.value !== null);
+  if (winner) {
+    const parsed = parseAgentModel(winner.value!);
+    if (!parsed) throw invalid(winner.value!, winner.kind === 'request' ? 'this request' : winner.path ?? winner.kind, winner.repair, UX_DESIGN_MODEL_KEY);
+    const source = { kind: winner.kind, path: winner.path };
+    const sources = { config: reading.value, configPath, preferences: prefs.value, preferencesPath, agentFallback: null };
+    if (parsed.kind === 'host') {
+      return {
+        role: 'ux_design',
+        status: 'host',
+        provider: null,
+        model: null,
+        id: null,
+        family: null,
+        value: 'host',
+        fallbackToAgent: false,
+        source,
+        sources,
+        crossFamilyReview: selectCrossFamilyReviewers(null, null),
+        warnings: prefs.warnings,
+        exemptions: AGENT_MODEL_EXEMPTIONS,
+      };
+    }
+    return {
+      role: 'ux_design',
+      status: 'selected',
+      provider: parsed.provider,
+      model: parsed.model,
+      id: `${parsed.provider}/${parsed.model}`,
+      family: parsed.family,
+      value: winner.value!.trim(),
+      fallbackToAgent: false,
+      source,
+      sources,
+      crossFamilyReview: selectCrossFamilyReviewers(parsed.provider, parsed.model),
+      warnings: prefs.warnings,
+      exemptions: AGENT_MODEL_EXEMPTIONS,
+    };
+  }
+  const agent = resolveAgentModel({ env, platform });
+  const warnings = [...new Set([...prefs.warnings, ...agent.warnings])];
+  const isDefaultHost = agent.status === 'host' && agent.source.kind === 'default';
+  return {
+    role: 'ux_design',
+    status: agent.status,
+    provider: agent.provider,
+    model: agent.model,
+    id: agent.id,
+    family: agent.family,
+    value: agent.value,
+    fallbackToAgent: true,
+    source: isDefaultHost
+      ? { kind: 'default', path: null, agentSource: 'default' }
+      : { kind: 'agent_fallback', path: agent.source.path, agentSource: agent.source.kind },
+    sources: {
+      config: reading.value,
+      configPath,
+      preferences: prefs.value,
+      preferencesPath,
+      agentFallback: isDefaultHost ? null : agent.value,
+    },
+    crossFamilyReview: selectCrossFamilyReviewers(agent.provider, agent.model),
+    warnings,
+    exemptions: AGENT_MODEL_EXEMPTIONS,
+  };
+}
+
+export function renderUxDesignModel(s: UxDesignModelSelection): string[] {
+  const from = s.source.kind === 'default' ? 'no ux_design_model or agent_model preference set'
+    : s.source.kind === 'request' ? 'requested for this job, not saved'
+      : s.source.kind === 'agent_fallback'
+        ? `fell back to agent_model (from ${s.source.path ?? s.source.agentSource ?? 'agent_model'}, ${s.source.agentSource === 'config' ? 'this machine' : 'the preferences file'})`
+        : `from ux_design_model in ${s.source.path}, ${s.source.kind === 'config' ? 'this machine' : 'the preferences file'}`;
+  const lines = [s.status === 'host'
+    ? `ux_design: host - keep the running agent's own model and omit the model field (${from})`
+    : `ux_design: ${s.id}${s.family ? ` (${s.family})` : ''} - ${from}`].map(printable);
+  const fallbackNote = s.fallbackToAgent && s.sources.agentFallback ? `; fallback agent_model: ${s.sources.agentFallback}` : '';
+  lines.push(printable(`  config.yaml ux_design_model: ${s.sources.config ?? 'unset'}; preferences ux_design_model: ${s.sources.preferences ?? 'unset'}${s.sources.preferencesPath ? ` (${s.sources.preferencesPath})` : ' (GSTACK_PREFERENCES_FILE unset)'}${fallbackNote}`));
+  const cfr = s.crossFamilyReview;
+  lines.push(printable(cfr.excludedFamily
+    ? `  cross-family reviewers: ${cfr.recommended.join(', ')} (allowed families: ${cfr.allowedFamilies.join(', ')}; excludes: ${cfr.excludedFamily})`
+    : `  cross-family reviewers: choose a provider family different from the running host (allowed frontier families: ${cfr.allowedFamilies.join(', ')})`));
+  lines.push(`  exempt: ${s.exemptions.join('; ')}`);
+  lines.push('  change it on this machine: gstack-config set ux_design_model <host|family|provider/model>; keep it across Capy machines: ux_design_model in the skill folder\'s preferences.yaml');
   for (const w of s.warnings) lines.push(`  warning: ${sanitize(w)}`);
   return lines;
 }

@@ -121,6 +121,8 @@ describe('capy/bootstrap.sh', () => {
     const prefsPath = path.join(skillDir, 'preferences.yaml');
     expect(fs.existsSync(prefsPath)).toBe(true);
     expect(readPreferencesFile(prefsPath)).toEqual({ value: null, warnings: [] });
+    expect(readPreferencesFile(prefsPath, 'ux_design_model')).toEqual({ value: null, warnings: [] });
+    expect(fs.readFileSync(prefsPath, 'utf8')).toContain('# ux_design_model:');
 
     // Starter AGENTS.md created with sentinel markers and safe ask-before-merge policy.
     const agents = fs.readFileSync(path.join(drive, 'AGENTS.md'), 'utf8');
