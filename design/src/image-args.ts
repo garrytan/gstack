@@ -26,6 +26,7 @@ export async function resolveImagePaths(input: string | undefined, imagesFile?: 
     }
     const list = parseStringArray(text);
     if (!list) throw new Error(`--images-file ${imagesFile} must contain a JSON array of image path strings`);
+    if (!list.length) throw new Error(`--images-file ${imagesFile} holds no image paths`);
     return list;
   }
 
@@ -35,6 +36,7 @@ export async function resolveImagePaths(input: string | undefined, imagesFile?: 
 
   if (input.trimStart().startsWith("[")) {
     const list = parseStringArray(input);
+    if (list && !list.length) throw new Error("--images [] holds no image paths");
     if (list) return list;
   }
 
@@ -42,10 +44,9 @@ export async function resolveImagePaths(input: string | undefined, imagesFile?: 
     const glob = new Bun.Glob(input);
     const paths: string[] = [];
     for await (const match of glob.scan({ absolute: true })) {
-      if (match.endsWith(".png") || match.endsWith(".jpg") || match.endsWith(".jpeg")) {
-        paths.push(match);
-      }
+      if (/\.(png|jpe?g)$/i.test(match)) paths.push(match);
     }
+    if (!paths.length) throw new Error(`--images ${input} matched no .png, .jpg or .jpeg file`);
     return paths.sort();
   }
 

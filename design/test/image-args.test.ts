@@ -50,3 +50,29 @@ test("--images-file must hold a JSON array of strings", async () => {
   await expect(resolveImagePaths(undefined, bad)).rejects.toThrow("JSON array");
   await expect(resolveImagePaths(undefined, path.join(dir, "none.json"))).rejects.toThrow("cannot read --images-file");
 });
+
+// Value: protects=a glob keeps .PNG/.JPG files whatever the case of the extension; fails_when=the extension check is
+//   case-sensitive and screenshots named Hero.PNG drop out of the board without a word; why_new=no glob test had an
+//   uppercase extension; seam=none
+test("--images glob matches .png, .jpg and .jpeg in any case", async () => {
+  for (const f of ["Hero.PNG", "card.JPG", "x.jpeg", "notes.txt"]) fs.writeFileSync(path.join(dir, f), "x");
+  const got = (await resolveImagePaths(path.join(dir, "*"))).map(p => path.basename(p));
+  expect(got).toEqual(["Hero.PNG", "card.JPG", "x.jpeg"]);
+});
+
+// Value: protects=an empty image list is refused instead of building a board with no options; fails_when=a glob that
+//   matches nothing or an empty JSON list builds (and with --serve publishes) an empty board, exit 0;
+//   why_new=only a malformed list was refused; seam=none
+test("an empty image list is refused, and compare writes no board", async () => {
+  const empty = path.join(dir, "board-images.json");
+  fs.writeFileSync(empty, "[]");
+  await expect(resolveImagePaths(path.join(dir, "*.png"))).rejects.toThrow("matched no .png, .jpg or .jpeg file");
+  await expect(resolveImagePaths(undefined, empty)).rejects.toThrow("holds no image paths");
+  await expect(resolveImagePaths("[]")).rejects.toThrow("holds no image paths");
+  const board = path.join(dir, "board.html");
+  const r = spawnSync(process.execPath, ["--no-env-file", path.join(import.meta.dir, "..", "src", "cli.ts"),
+    "compare", "--images-file", empty, "--output", board], { encoding: "utf8", timeout: 30_000, env: { PATH: process.env.PATH!, HOME: dir } });
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain("holds no image paths");
+  expect(fs.existsSync(board)).toBe(false);
+});
