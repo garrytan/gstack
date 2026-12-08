@@ -41,12 +41,13 @@ const createBlock = fenceAfter('**No open PR/MR:**');
  * One deadline per case, strictly under the case's test timeout. On Windows Free
  * Tests each posting case spawns ~19 nested Git Bash / git / bun processes, taking
  * 2.4-25.2s+ under shard contention (and hitting 27s in run 48028811322 shard 6
- * before cleanup EBUSY masked the deadline error). Give win32 a 55s/60s budget,
+ * before cleanup EBUSY masked the deadline error). Give win32 a 55s deadline and
+ * 85s test timeout (covering 15s taskkill + 250ms drain + 5s cleanup retry),
  * kill the whole tree at the deadline, retry transient Windows EBUSY handle release
  * during cleanup, and never let cleanup errors mask a thrown test error.
  */
 const CASE_DEADLINE_MS = process.platform === 'win32' ? 55_000 : 27_000;
-const CASE_TEST_TIMEOUT_MS = process.platform === 'win32' ? 60_000 : 30_000;
+const CASE_TEST_TIMEOUT_MS = process.platform === 'win32' ? 85_000 : 30_000;
 const TRANSIENT_RM_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY']);
 
 async function removeTempRoot(

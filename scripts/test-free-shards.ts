@@ -1439,8 +1439,11 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     if (previous && previous.start !== identity.start) throw new BrowserCleanupError('captured process identity was replaced');
     identities.set(identity.pid, identity);
   };
-  const retryableStop = (error: unknown) =>
-    error instanceof CaptureStopped || (error instanceof BrowserCleanupError && error.message === 'browser identity probe did not complete');
+  const retryableStop = (error: unknown) => error instanceof CaptureStopped || (error instanceof BrowserCleanupError && error.message === 'browser identity probe did not complete');
+  const mapLimit = async <T, U>(items: T[], limit: number, fn: (item: T) => Promise<U>, out: U[] = []): Promise<U[]> => {
+    for (let i = 0; i < items.length; i += limit) out.push(...await Promise.all(items.slice(i, i + limit).map(fn)));
+    return out;
+  };
   const descendants = async (capture: Capture, parent: Identity, visited: Set<number>, parallel = false): Promise<void> => {
     check(capture);
     if (visited.has(parent.pid)) return;
@@ -1461,11 +1464,12 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       children = result.stdout.trim().split(/\s+/).filter(Boolean).map(Number);
     }
     if (parallel) {
-      const direct = (await Promise.all(children.map(pid => inspect(capture, pid)))).filter((c): c is Inspected => !!c && c.parent === parent.pid);
-      if (!direct.length || !await live(capture, parent)) return;
-      const next = direct.map(child => ({ ...child, daemon: parent.daemon, root: false }));
+      const unseen = [...new Set(children)].filter(pid => !visited.has(pid));
+      if (visited.size + unseen.length > 256) throw new BrowserCleanupError('owned browser process limit exceeded');
+      const next = (await mapLimit(unseen, 8, pid => inspect(capture, pid))).filter((c): c is Inspected => !!c && c.parent === parent.pid).map(c => ({ ...c, daemon: parent.daemon, root: false }));
+      if (!next.length || !await live(capture, parent)) return;
       for (const identity of next) remember(capture, identity);
-      await Promise.all(next.map(identity => descendants(capture, identity, visited, true)));
+      await mapLimit(next, 2, identity => descendants(capture, identity, visited, true));
       return;
     }
     for (const pid of children) {
@@ -1477,8 +1481,8 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     }
   };
   const capture = async (operation: Capture, treeOnly = false) => {
-    check(operation);
-    if (!treeOnly) ready = true;
+    const inStopping = stopping; check(operation);
+    if (!treeOnly) { ready = true; treeCaptured = false; }
     if (process.platform === 'win32') return;
     try {
       if (fs.realpathSync(stateDir) !== stateDir) throw new BrowserCleanupError('shard directory was replaced');
@@ -1493,7 +1497,7 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
             const after = await inspect(operation, current.pid);
             const known = identities.get(current.pid);
             if (!after || (known?.root && known.start === current.start && after.start === current.start && after.exiting)) {
-              if (!after) treeCaptured = true;
+              if (!after && inStopping) treeCaptured = true;
               ready = false;
               return;
             }
@@ -1505,7 +1509,7 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
         }
       }
       for (const identity of identities.values()) if (identity.root) await descendants(operation, identity, new Set(), treeOnly);
-      treeCaptured = true;
+      if (inStopping) treeCaptured = true;
       if (treeOnly) return;
       const validateChild = async (pid: unknown, start: unknown, daemon: unknown) => {
         check(operation);
@@ -1536,7 +1540,7 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       operation.records = [JSON.stringify(state), JSON.stringify(agent)];
     } catch (error) {
       check(operation);
-      if (!retryableStop(error)) treeCaptured = true;
+      if (inStopping && !retryableStop(error)) treeCaptured = true;
       ready = false;
       failure(error);
     }
@@ -1573,12 +1577,12 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
   };
   const signalOwned = async (operation: Capture, force: boolean) => {
     const all = [...identities.values()];
-    if (force) await Promise.all(all.filter(id => !id.root).map(id => signalOne(operation, id, true)));
+    if (force) await mapLimit(all.filter(id => !id.root), 8, id => signalOne(operation, id, true));
     for (const identity of all) if (identity.root) await signalOne(operation, identity, force);
   };
   const forceLinux = () => {
-    if (process.platform !== 'linux') return;
-    for (const identity of identities.values()) {
+    if (process.platform !== 'linux' || !treeCaptured) return;
+    for (const identity of [...identities.values()].sort((a, b) => Number(a.root) - Number(b.root))) {
       try {
         const current = inspectLinux(identity.pid);
         if (!current) continue;
@@ -1604,8 +1608,8 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       try {
         if (!forced || !treeCaptured) await capture(operation, forced);
         if (stopping) {
-          await signalOwned(operation, forced);
-          const stillAlive = (await Promise.all([...identities.values()].map(identity => live(operation, identity)))).some(Boolean);
+          if (!forced || treeCaptured) await signalOwned(operation, forced);
+          const stillAlive = (await mapLimit([...identities.values()], 8, identity => live(operation, identity))).some(Boolean);
           check(operation);
           alive = stillAlive || !treeCaptured;
           observed = true;

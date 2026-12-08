@@ -197,10 +197,12 @@ function deterministicPlanFloorFinding(input: PlanFloorReview): PlanFloorAssessm
   const brief = firstLine.replace(/^D\d+(?:\s*\(re-ask\))?\s*[—–:-]\s*/i, '');
   const currentQuestion = /^D\d+\s*\(re-ask\)/i.test(firstLine) ? brief.split(/\.\s+/).at(-1)! : brief;
   let questionQuote = currentQuestion.match(targetQuestionRe)?.[0];
-  if (!questionQuote && (q.question.replace(/\[\?\]/g, '').match(/\?/g)?.length ?? 0) === 1) {
+  const nonCurrentFraming = /\b(?:previously|earlier|already)\s+(?:asked|decided|chosen|settled|answered|resolved)\b|\b(?:archived|historical)\s+question\b|\bnot\s+a\s+new\s+(?:decision|question)\b|\bfor\s+(?:reference|context)\s+only\b/i;
+  if (!questionQuote && /\b(?:tthw|time[- ]to[- ]first[- ]call|time[- ]to[- ]hello[- ]world)\b/i.test(q.header) && (q.question.replace(/\[\?\]/g, '').match(/\?/g)?.length ?? 0) === 1) {
     const soleLine = q.question.split(/\r?\n/).find(line => line.replace(/\[\?\]/g, '').includes('?'))?.trim() ?? '';
     const soleSentence = soleLine.split(/[.!]\s+/).find(part => part.replace(/\[\?\]/g, '').includes('?'))?.trim() ?? '';
-    questionQuote = soleSentence.match(targetQuestionRe)?.[0];
+    const beforeSole = soleSentence ? q.question.slice(0, q.question.indexOf(soleSentence)) : q.question;
+    if (!nonCurrentFraming.test(beforeSole)) questionQuote = soleSentence.match(targetQuestionRe)?.[0];
   }
   const optionIndex = q.options.findIndex(o => /^(?:(?:under|<)\s*10\s*min\b|(?:champion|competitive|current trajectory)(?=$|\s*[(,]))/i.test(o.label.replace(/^[A-D][).:]\s*/, '').trim()));
   const option = optionIndex >= 0 ? q.options[optionIndex] : undefined;

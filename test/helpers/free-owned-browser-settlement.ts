@@ -83,6 +83,7 @@ if (role === 'leaf') {
     else finish();
   });
 } else if (role === 'shard') {
+  if (mode === 'settle-partial-capture') await Bun.sleep(1150);
   const daemon = spawn(process.execPath, [import.meta.filename, 'daemon', directory, mode], {
     detached:true, stdio:'ignore', env:process.env,
   });
@@ -107,7 +108,7 @@ if (role === 'leaf') {
   if (mode === 'replaced-start') write(file('.replace-start'), true);
   if (mode === 'settle-partial-capture') {
     fs.writeFileSync(file('.stall-pid'), String(own.owned[2].pid));
-    fs.writeFileSync(file('.stall-until'), String(Date.now() + 4950));
+    fs.writeFileSync(file('.stall-until'), String(Date.now() + 5500));
   }
   write(file('.shard-ready'), true);
   if (mode === 'timeout' || mode.startsWith('cancel')) await new Promise(() => {});
