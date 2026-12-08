@@ -123,8 +123,13 @@ function isSafeLinearRegex(pattern: string): boolean {
   if (/\(\?[=!<]/.test(pattern)) return false;
   let inClass = false;
   let escaped = false;
+  let unboundedQuantifiers = 0;
   const groupStack: Array<{ hasQuantifier: boolean; hasAlt: boolean }> = [];
   const isQuant = (ch: string | undefined) => ch === '*' || ch === '+' || ch === '{';
+  const isUnboundedBraceAt = (idx: number): boolean => {
+    const m = /^\{\d+,\}/.exec(pattern.slice(idx));
+    return Boolean(m);
+  };
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!;
     if (escaped) { escaped = false; continue; }
@@ -156,6 +161,10 @@ function isSafeLinearRegex(pattern: string): boolean {
       const top = groupStack[groupStack.length - 1];
       if (top) top.hasQuantifier = true;
       if (pattern[i + 1] === '*' || pattern[i + 1] === '+') return false;
+      if (ch === '*' || ch === '+' || (ch === '{' && isUnboundedBraceAt(i))) {
+        unboundedQuantifiers++;
+        if (unboundedQuantifiers >= 2) return false;
+      }
     }
   }
   return true;

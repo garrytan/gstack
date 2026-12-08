@@ -1662,12 +1662,19 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
     expect(classifyStepBucket('Install dependencies')).toBe('install');
     expect(classifyStepBucket('Prepare deps', { index: 0, stableId: 's0', run: 'npm ci' })).toBe('install');
 
-    // 3. ReDoS backtracking setup_step_patterns rejected by loadWorktreeConfig
+    // 3. ReDoS backtracking setup_step_patterns (nested quantifiers AND adjacent unbounded quantifiers) rejected
     const badCfgDir = makeDir('ci-speed-redos-cfg-');
     writeFiles(badCfgDir, {
       '.gstack/ci-audit.json': JSON.stringify({
         schema_version: 1,
         speed: { setup_step_patterns: ['(a+)+$'] },
+      }),
+    });
+    expect(() => loadWorktreeConfig(badCfgDir)).toThrow(/backtracking/i);
+    writeFiles(badCfgDir, {
+      '.gstack/ci-audit.json': JSON.stringify({
+        schema_version: 1,
+        speed: { setup_step_patterns: ['.*.*.*.*.*.*.*.*.*.*.*.*x'] },
       }),
     });
     expect(() => loadWorktreeConfig(badCfgDir)).toThrow(/backtracking/i);

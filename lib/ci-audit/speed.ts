@@ -23,7 +23,7 @@ import {
   type AnalyzedJobRecord,
   type AnalyzedRunRecord,
 } from './speed-checks';
-import { collectSpeedData } from './speed-collect';
+import { collectSpeedData, validateRepoSlug } from './speed-collect';
 import { buildDagPredecessors, identifyGatingYamlJobIds, solveDagCriticalPath, type DagJobNode } from './speed-dag';
 import { computeJobStepBreakdown, inferOsFamily, nearestRankPercentile } from './speed-steps';
 import {
@@ -633,6 +633,7 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
     ? { config: null, source: 'none' as const }
     : loadWorktreeConfig(opts.repoRoot, opts.configPath);
   const thresholds = resolveThresholds(config);
+  if (opts.repo !== undefined) validateRepoSlug(opts.repo);
   const deadlineMs = nowMsFn() + (opts.deadlineSeconds ?? 120) * 1000;
   const transport = opts.transport ?? new FetchGitHubTransport({ deadlineMs, nowMs: nowMsFn });
   const client = new GitHubActionsHistoryClient(transport);
