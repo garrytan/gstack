@@ -1694,7 +1694,7 @@ refresh to a maintainer.
   dispatch) records the Linux seed on `ubuntu-24.04` with
   `scripts/ubicloud/setup-free-suite.sh` and the Windows seed through
   `windows-free-tests.yml`'s `record_durations` path, at two workers
-  (`GSTACK_FREE_JOBS=2`, 60-minute job): at four, files that pass nightly failed
+  (`GSTACK_FREE_JOBS=2`, 120-minute job): at four, files that pass nightly failed
   under the load and the recording outran its old 30-minute job. The Linux
   recorder runs on the same `ubuntu-24.04` image as `FREE_SUITE_RUNNER` (with a
   75-minute timeout on 4 vCPUs). When either recording adds
