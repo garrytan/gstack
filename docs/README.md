@@ -15,6 +15,7 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Why gstack, and how it works](why-gstack.md) | explanation | The story behind gstack, measured results with caveats, and how the skills map onto engineering failure modes. |
 | [Skills we deleted because a plain prompt beat them](cut-skills.md) | reference | Skills removed on eval evidence (`/cso`, `/investigate`), what the tests found with caveats, and what to use instead. |
 | [On the LOC controversy](ON_THE_LOC_CONTROVERSY.md) | explanation | Essay unpacking the lines-of-code debate in AI-assisted engineering and what the numbers actually measure. |
+| [AI research and audits](research/README.md) | explanation | Public multi-agent engineering trace compendiums, factory audits, and empirical LLM harness surveys under `docs/research/`. |
 | [Install details](install.md) | reference | Setup requirements, timing, team mode, hooks registered by `./setup`, agent harness registration, and install help. |
 | [Claude Code plugin](claude-plugin.md) | how-to | Install gstack from the Claude Code plugin marketplace, keep state pinned to your normal root, and see why native plugin packaging stays deferred. |
 | [Running gstack on other agents](hosts.md) | how-to | Use gstack across Codex, Cursor, OpenCode, OpenClaw, Hermes, and other coding agents, with per-host notes and model tiers. |
@@ -120,7 +121,7 @@ Also at the repository root: [Architecture](../ARCHITECTURE.md) · [Contributing
 
 ### Subdirectories and archives
 
-Four subdirectories under `docs/` hold maintainer research, eval records, design documents, and historical archives (none of these are required by `test/docs-index.test.ts` to keep wave archives and future subdirectories low-friction):
+Five subdirectories under `docs/` hold public AI research ([`docs/research/`](research/README.md)), eval records, technical spikes, design documents, and historical archives (none of these are required by `test/docs-index.test.ts` to keep wave archives and future subdirectories low-friction):
 
 <details><summary><code>docs/evals/</code> — eval preregistrations, replay results, and detector records (15 pages)</summary>
 
