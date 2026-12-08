@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { runEdgesCmd } from './edges-cmd';
-import { registerCleanupHook } from './exec';
+import { assertRepoCommandsAllowed, assertSafeCandidateCiEvent, registerCleanupHook } from './exec';
 import { createPrivateWorktree, diffNumstatAndRaw, listTreeEntries, matchesAnyGlob } from './git';
 import { computeVerifyConfigSha, filterMigrationEntries, isCountedSourcePath, matchMemberForFile } from './plan';
 import { PortError, type CommandSpec, type PlanResult, type PlanVerifySummary } from './types';
@@ -136,8 +136,8 @@ function relaxContradictedOneWayEdges(run: EdgeRun, bad: readonly Atom[][], exac
     for (const u of g) {
       for (const v of g) {
         if (u === v || u.file === v.file) continue;
-        const forward = u.file.path + '->' + v.file.path;
-        const reverse = v.file.path + '->' + u.file.path;
+        const forward = u.id + '->' + v.id;
+        const reverse = v.id + '->' + u.id;
         if (!run.verifiedBreaks.has(forward) || run.verifiedBreaks.has(reverse)) continue;
         if (!exactPairs.has(v.id + ':' + u.id) || exactPairs.has(u.id + ':' + v.id)) continue;
         if (!run.ignoredOneWayEdges.has(reverse)) {
@@ -568,18 +568,27 @@ function applyPlanHintsToPool(run: EdgeRun): string[] {
   return notes;
 }
 
+function throwIfOversizedScc(run: EdgeRun, graph: Graph, logVerify: boolean): void {
+  const stuck = graph.groups.filter((g) => linesOf(g) > run.cap).sort((x, y) => linesOf(y) - linesOf(x));
+  if (stuck.length === 0) return;
+  const largestFiles = new Set(stuck[0]!.map((a) => a.file.path)).size;
+  if (logVerify) {
+    run.opts.log?.(
+      'verify: ' + stuck.length + ' irreducible exact-edge SCC(s) exceed cap ' + run.cap + '; largest is ' + linesOf(stuck[0]!) + ' lines across ' + largestFiles + ' file(s): ' + stuck[0]!.slice(0, 6).map(keyOf).join(', '),
+    );
+  }
+  throw new PortError(
+    'PORT_SLICE_SCC_OVERSIZED',
+    stuck.length + ' dependency cycle(s) exceed cap ' + run.cap + ' source lines (largest ' + linesOf(stuck[0]!) + ' lines across ' + largestFiles + ' file(s))',
+    { gateResult: snapshot(run, stuck, graph.edges, graph.exactPairs) },
+  );
+}
+
 async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
   if (!run.verify) {
     while (run.pool.length > 0) {
       const graph = buildExactGraph(run);
-      const oversized = graph.groups.filter((g) => linesOf(g) > run.cap);
-      if (oversized.length > 0) {
-        throw new PortError(
-          'PORT_SLICE_SCC_OVERSIZED',
-          oversized.length + ' dependency cycle(s) exceed cap ' + run.cap + ' source lines (largest ' + linesOf(oversized[0]!) + ' lines across ' + new Set(oversized[0]!.map((a) => a.file.path)).size + ' file(s))',
-          { gateResult: snapshot(run, oversized, graph.edges, graph.exactPairs) },
-        );
-      }
+      throwIfOversizedScc(run, graph, false);
       const picked = packReady(run, graph);
       if (picked.groups.length === 0) break;
       landSlice(run, prepareSlice(run, picked.groups), picked.strict);
@@ -587,10 +596,12 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
     return;
   }
   while (run.pool.length > 0) {
+    throwIfOversizedScc(run, buildExactGraph(run), true);
     const prevTree = run.lastTree;
     const prevWaiting = run.pool.filter((a) => a.blockedUntil > sliceNo(run)).length;
     if (await settleVerifiedSlice(run)) {
       if (run.pool.length > 0) {
+        throwIfOversizedScc(run, buildExactGraph(run), true);
         const snap = snapshot(run);
         const latest = snap.slices[run.prior.length + run.done.length - 1];
         if (latest) replayVerified(run.wt, run.post.trunkSha, prevTree, [latest]);
@@ -601,19 +612,7 @@ async function executeDraftOrVerifyLoop(run: EdgeRun): Promise<void> {
     const waiting = run.pool.filter((a) => a.blockedUntil > sliceNo(run));
     if (waiting.length > prevWaiting && packReady(run, buildExactGraph(run)).groups.length > 0) continue;
     if (waiting.length === 0 || run.lastChanceTree === run.lastTree) {
-      const stuckGraph = buildExactGraph(run);
-      const stuck = stuckGraph.groups.filter((g) => linesOf(g) > run.cap).sort((x, y) => linesOf(y) - linesOf(x));
-      if (stuck.length > 0) {
-        const largestFiles = new Set(stuck[0]!.map((a) => a.file.path)).size;
-        run.opts.log?.(
-          'verify: ' + stuck.length + ' irreducible exact-edge SCC(s) exceed cap ' + run.cap + '; largest is ' + linesOf(stuck[0]!) + ' lines across ' + largestFiles + ' file(s): ' + stuck[0]!.slice(0, 6).map(keyOf).join(', '),
-        );
-        throw new PortError(
-          'PORT_SLICE_SCC_OVERSIZED',
-          stuck.length + ' dependency cycle(s) exceed cap ' + run.cap + ' source lines (largest ' + linesOf(stuck[0]!) + ' lines across ' + largestFiles + ' file(s))',
-          { gateResult: snapshot(run, stuck, stuckGraph.edges, stuckGraph.exactPairs) },
-        );
-      }
+      throwIfOversizedScc(run, buildExactGraph(run), true);
       return;
     }
     run.lastChanceTree = run.lastTree;
@@ -636,6 +635,12 @@ export async function planWithEdgesCmd(
   if (opts.verify && !commands?.verify_cmd) {
     throw new PortError('PORT_CONFIG_INVALID', 'plan --verify needs commands.verify_cmd in .gstack/port.json');
   }
+  const edgesProvenance = specFromCli || post.loaded.trust !== 'base' ? 'candidate' : 'base';
+  assertRepoCommandsAllowed('commands.edges_cmd', edgesSpec, opts.allowRepoCommands, edgesProvenance);
+  if (opts.verify && commands?.verify_cmd) {
+    assertRepoCommandsAllowed('commands.verify_cmd', commands.verify_cmd, opts.allowRepoCommands, post.loaded.trust === 'base' ? 'base' : 'candidate');
+  }
+  assertSafeCandidateCiEvent();
   const verifyWarnings = opts.verify ? checkVerifyCommandWarnings(commands) : [];
   for (const sw of verifyWarnings) {
     const line = formatStructuredWarning(sw);

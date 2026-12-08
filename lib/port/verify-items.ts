@@ -752,16 +752,17 @@ export function compilerErrorPaths(
 ): { resolved: Set<string>; hasUnresolved: boolean } {
   const resolved = new Set<string>();
   let hasUnresolved = false;
-  const text = output.split(worktreeDir + '/').join('');
+  const text = output.split(worktreeDir + '/').join('').split(worktreeDir + '\\').join('');
   const hasRustError = /^error(?:\[E\d+\])?:/m.test(text);
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.length > 2000 ? rawLine.slice(0, 2000) : rawLine;
     const m =
-      /^\s*([^\s:()]+)\(\d+,\d+\):\s*error\b/i.exec(line) ??
-      /^\s*([^\s:()]+):\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/i.exec(line) ??
-      (hasRustError ? /^\s*-->\s*([^\s:()]+):\d+(?::\d+)?/.exec(line) : null);
+      /^\s*(.+?)\(\d+,\d+\):\s*error\b/i.exec(line) ??
+      /^\s*([^:\r\n]+?):\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/i.exec(line) ??
+      (hasRustError ? /^\s*-->\s*([^:\r\n]+?):\d+(?::\d+)?/.exec(line) : null);
     if (!m) continue;
-    const clean = m[1]!.replace(/^\.\//, '');
+    const clean = m[1]!.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!clean) { hasUnresolved = true; continue; }
     if (clean.startsWith('node_modules/') || clean.includes('/node_modules/')) continue;
     if (clean.split('/').includes('..')) { hasUnresolved = true; continue; }
     const hit = resolve(clean);

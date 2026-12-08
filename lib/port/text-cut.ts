@@ -295,13 +295,20 @@ export function scrubNoise(text: string, spans?: Array<[number, number]>): strin
         i = j + 1;
         continue;
       }
-      if (ch === '"' && j < n && text[j] === '\n') {
+      if ((ch === '"' || ch === "'") && j < n && text[j] === '\n') {
         const prev = i > 0 ? text[i - 1]! : '';
-        if (prev !== '/' && prev !== "'" && prev !== '`') {
+        const allowOpen = ch === '"'
+          ? prev !== '/' && prev !== "'" && prev !== '`'
+          : !prev || /[\s=(\[,:;{!&|?+-]/.test(prev);
+        if (allowOpen) {
           let k = j + 1;
-          while (k < n && text[k] !== '"') k += text[k] === '\\' ? 2 : 1;
+          while (k < n && text[k] !== ch) {
+            if (ch === '"' && text[k] === '\\') k += 2;
+            else if (ch === "'" && text[k] === '\\' && text[k + 1] === "'") k += 2;
+            else k += 1;
+          }
           const after = k + 1 < n ? text[k + 1]! : '';
-          if (k < n && text[k] === '"' && (!after || /[\s;,\)\]}.:+?|&=!<>/]/.test(after))) {
+          if (k < n && text[k] === ch && (!after || /[\s;,\)\]}.:+?|&=!<>/]/.test(after))) {
             spans?.push([i, k]);
             out += ch + text.slice(i + 1, k).replace(/[^\n]/g, ' ') + ch;
             i = k + 1;

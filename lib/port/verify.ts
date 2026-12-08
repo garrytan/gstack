@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { assertOwnedPath } from '../safe-report-root';
 import { expandSpecEnv } from './cmd-vars';
-import { assertAdapterSucceeded, clipRedactedTail, registerCleanupHook, runAdapterCommand, type AdapterRunResult } from './exec';
+import { assertAdapterSucceeded, assertRepoCommandsAllowed, assertSafeCandidateCiEvent, clipRedactedTail, registerCleanupHook, runAdapterCommand, type AdapterRunResult } from './exec';
 import {
   countBlobLines,
   createPrivateWorktree,
@@ -185,7 +185,7 @@ export function referencedPaths(failingPath: string, lines: readonly string[], c
 }
 
 function git(ctx: Pick<Ctx, 'wt'>, args: string[], input?: string | Buffer): string {
-  const res = runGit(ctx.wt, args, { timeout: 300_000, input });
+  const res = runGit(ctx.wt, ['-c', 'core.hooksPath=' + path.join(path.dirname(ctx.wt), 'no-hooks'), ...args], { timeout: 300_000, input });
   if (!res.ok) throw new PortError('PORT_ADAPTER_FAILED', 'could not build the slice checkout (git ' + args.slice(0, 3).join(' ') + '): ' + res.stderr.trim().slice(0, 400));
   return res.stdout.trim();
 }
@@ -231,7 +231,7 @@ function materialize(ctx: Ctx, prevTree: string, items: readonly VerifyItem[]): 
   }
   const parts = items.filter((it) => it.kind === 'part').sort((a, b) => a.path.localeCompare(b.path) || a.part!.part_index - b.part!.part_index);
   for (const it of parts) {
-    const res = runGit(ctx.wt, ['apply', '--index', '--whitespace=nowarn', '-'], { timeout: 60_000, input: it.part!.patch });
+    const res = runGit(ctx.wt, ['-c', 'core.hooksPath=' + path.join(path.dirname(ctx.wt), 'no-hooks'), 'apply', '--index', '--whitespace=nowarn', '-'], { timeout: 60_000, input: it.part!.patch });
     if (!res.ok) throw new PortError('PORT_ADAPTER_FAILED', 'file part ' + it.key + ' does not apply in this order: ' + res.stderr.trim().slice(0, 300));
   }
   const byFile = new Map<HunkFile, Set<number>>();
@@ -744,6 +744,8 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
     markReadiness(slices);
     return { ...plan, slices, missing_parity_slices: missingParitySlices, ...(hintNotes.length > 0 ? { warnings: [...(plan.warnings ?? []), ...hintNotes] } : {}) };
   }
+  assertRepoCommandsAllowed('commands.verify_cmd', commands!.verify_cmd!, opts.allowRepoCommands, post.loaded.trust === 'base' ? 'base' : 'candidate');
+  assertSafeCandidateCiEvent();
   const verifyWarnings = checkVerifyCommandWarnings(commands);
   for (const sw of verifyWarnings) {
     const line = formatStructuredWarning(sw);

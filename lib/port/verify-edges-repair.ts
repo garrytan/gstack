@@ -488,7 +488,7 @@ export function learnFromFailure(
     if (from === to || from.needs.has(to)) return;
     from.needs.set(to, sym);
     if (from.file !== to.file) {
-      const pair = from.file.path + '->' + to.file.path;
+      const pair = from.id + '->' + to.id;
       if (run.ignoredOneWayEdges.delete(pair)) run.verifiedBreaks.add(pair);
     }
     changed = true;
@@ -543,7 +543,7 @@ export function learnFromFailure(
         for (const c of matched.atoms) {
           for (const target of pendingTargets) {
             tie(c, target, matched.sym);
-            if (c.file !== target.file) run.verifiedBreaks.add(c.file.path + '->' + target.file.path);
+            if (c.file !== target.file) run.verifiedBreaks.add(c.id + '->' + target.id);
           }
         }
       } else {
@@ -650,7 +650,7 @@ export async function bisectSlice(
       const targets = resolvePendingForDiag(f, d.line, d.names.slice(0, 12), cand, atomOf, byFile, layoutCache);
       for (const c of culprit) {
         for (const t of targets) {
-          if (c.file !== t.file) run.verifiedBreaks.add(c.file.path + '->' + t.file.path);
+          if (c.file !== t.file) run.verifiedBreaks.add(c.id + '->' + t.id);
         }
       }
       return targets;

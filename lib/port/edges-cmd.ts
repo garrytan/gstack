@@ -274,7 +274,7 @@ export async function runEdgesCmd(opts: RunEdgesCmdOpts): Promise<RunEdgesCmdRes
       baseDir = baseHandle.worktreeDir;
       const baseTree = runGit(baseDir, ['rev-parse', opts.mergeBase + '^{tree}'], { timeout: 60_000 }).stdout.trim();
       if (opts.fromTree && opts.fromTree !== baseTree) {
-        const reset = runGit(baseDir, ['read-tree', '--reset', '-u', opts.fromTree], { timeout: 300_000 });
+        const reset = runGit(baseDir, ['-c', 'core.hooksPath=' + path.join(path.dirname(baseDir), 'no-hooks'), 'read-tree', '--reset', '-u', opts.fromTree], { timeout: 300_000 });
         if (!reset.ok) throw new PortError('PORT_ADAPTER_FAILED', 'could not prepare base worktree for edges_cmd: ' + reset.stderr.trim().slice(0, 300));
       }
       await runSetupIfConfigured(opts.loaded.config.commands?.setup_cmd, baseDir, 'edges-base', tmp, opts);

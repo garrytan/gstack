@@ -8,7 +8,7 @@ import { cutChunks, indentUnit, lineStates, scrubNoise, statementChunks } from '
 import { splitIntoHunks } from '../lib/port/verify-hunks';
 import { failsInVerifyScope } from '../lib/port/verify-items';
 import { blameCulprit } from '../lib/port/verify-read';
-import type { Atom, AtomFile } from '../lib/port/verify-atoms';
+import { projectExactEdges, type Atom, type AtomFile } from '../lib/port/verify-atoms';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -2159,6 +2159,286 @@ test('preserves exact co_land edge anchored to an unchanged declaration line aft
     const hint2 = rRefined.json().result!.oversized_sccs[0]!.cycle_break;
     const fileOf = (k: string) => k.replace(/#chunk-.*$/, '');
     expect(realEdgeSet.has(fileOf(hint2.from) + '->' + fileOf(hint2.to))).toBe(true);
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'edges_cmd plan blocks unsafe CI events before worktree checkout and suppresses post-checkout hooks across all scratch git ops',
+    () => {
+      const { repo, state, tools } = newRepo();
+      const sentinel = path.join(makeTempDir('gstack-port-hook-sentinel-'), 'hook-ran');
+      const hooksDir = makeTempDir('gstack-port-hooks-');
+      fs.writeFileSync(
+        path.join(hooksDir, 'post-checkout'),
+        `#!/bin/sh\necho ran > "${sentinel.replace(/\\/g, '/')}"\n`,
+        { mode: 0o755 },
+      );
+      write(tools, 'empty-edges.mjs', "process.stdout.write('');\n");
+      write(tools, 'pass.mjs', 'process.exit(0);\n');
+      write(repo, 'src/a.toy', 'a0\n');
+      write(repo, 'docs/notes.txt', 'note0\n');
+      writeConfig(repo, {
+        paths: { port_paths: ['src/**'] },
+        limits: { cap_source_lines: 10 },
+        commands: {
+          edges_cmd: { argv: [BUN, path.join(tools, 'empty-edges.mjs')] },
+          verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+        },
+      });
+      commitAll(repo, 'base');
+      git(repo, ['checkout', '-q', '-b', 'trunk']);
+      write(repo, 'src/a.toy', 'a1\n');
+      write(repo, 'docs/notes.txt', 'note1\n');
+      commitAll(repo, 'trunk');
+      git(repo, ['checkout', '-q', 'main']);
+      git(repo, ['config', 'core.hooksPath', hooksDir]);
+
+      // Unsafe CI event must fail before creating worktrees or checking out candidate paths.
+      const unsafeRes = runPort(
+        repo,
+        state,
+        ['plan', '--trust', 'worktree', '--allow-repo-commands', '--json'],
+        { GITHUB_EVENT_NAME: 'pull_request_target' },
+      );
+      expect(unsafeRes.status).not.toBe(0);
+      expect(unsafeRes.json().error?.code).toBe('PORT_UNSAFE_CI_EVENT');
+      expect(fs.existsSync(sentinel)).toBe(false);
+
+      // Normal draft and verified runs exercise buildScopedTargetTree + materializeAtoms + replayVerified without firing hooks.
+      const draftRes = runPort(repo, state, ['plan', '--trust', 'worktree', '--allow-repo-commands', '--json']);
+      expect(draftRes.status).toBe(0);
+      expect(fs.existsSync(sentinel)).toBe(false);
+
+      const verifyRes = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--json']);
+      expect(verifyRes.status).toBe(0);
+      expect(fs.existsSync(sentinel)).toBe(false);
+    },
+  );
+
+  test('failsInVerifyScope attributes compiler errors in paths with spaces instead of dropping them', () => {
+    const baseRes = {
+      argv: ['tsc', '--noEmit'],
+      exitCode: 2,
+      signalCode: null,
+      timedOut: false,
+      outputCapExceeded: false,
+      durationMs: 10,
+      stdoutRaw: Buffer.alloc(0),
+      stderrRaw: Buffer.alloc(0),
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      stdoutRedacted: '',
+      stderrRedacted: '',
+    };
+    const known = new Set(['src/my module.ts', 'src/my module.go', 'src/my module.rs', 'legacy/old.ts', 'legacy/my old.ts']);
+    const common = {
+      verifyScope: 'port_paths' as const,
+      verifyCmd: { argv: ['tsc', '--noEmit'] },
+      res: baseRes,
+      worktreeDir: '/tmp/wt',
+      resolve: (p: string) => (known.has(p) ? p : null),
+      diagnosticPaths: [] as string[],
+      isCounted: (p: string) => p.startsWith('src/'),
+    };
+    // In-scope path with spaces alongside out-of-scope error must fail closed.
+    expect(
+      failsInVerifyScope({
+        ...common,
+        output: "src/my module.ts(3,1): error TS2304: Cannot find name 'x'.\nlegacy/old.ts(1,1): error TS2304: Cannot find name 'y'.\n",
+      }),
+    ).toBe(true);
+    // Colon-formatted and Rust arrow-formatted error paths with spaces must also resolve.
+    expect(
+      failsInVerifyScope({
+        ...common,
+        output: 'src/my module.go:4:2: error: undefined symbol\nlegacy/old.ts(1,1): error TS2304: old\n',
+      }),
+    ).toBe(true);
+    expect(
+      failsInVerifyScope({
+        ...common,
+        output: 'error[E0425]: cannot find value\n  --> src/my module.rs:4:2\nlegacy/old.ts(1,1): error TS2304: old\n',
+      }),
+    ).toBe(true);
+    // Unresolvable path with spaces alongside out-of-scope error must fail closed.
+    expect(
+      failsInVerifyScope({
+        ...common,
+        output: "src/missing file.ts(1,1): error TS2304: missing\nlegacy/old.ts(1,1): error TS2304: old\n",
+      }),
+    ).toBe(true);
+    // Pure out-of-scope error in a path with spaces remains filtered out.
+    expect(
+      failsInVerifyScope({
+        ...common,
+        output: "legacy/my old.ts(1,1): error TS2304: out of scope\n",
+      }),
+    ).toBe(false);
+  });
+
+  test('projectExactEdges ignores relaxed one-way edges by exact atom pair, preserving unrelated member edges between the same files', () => {
+    const mkFile = (p: string): AtomFile => {
+      const h0 = { id: 0, oldText: 'alpha\n', newText: 'alpha1\n', lines: 1 };
+      const h1 = { id: 1, oldText: 'beta\n', newText: 'beta1\n', lines: 1 };
+      const hf: NonNullable<AtomFile['hf']> = {
+        path: p,
+        oldMode: '100644',
+        newMode: '100644',
+        oidLength: 40,
+        segs: [{ hunk: h0 }, { hunk: h1 }],
+        hunks: [h0, h1],
+        landed: new Set<number>(),
+      };
+      return {
+        path: p,
+        entry: { path: p, status: 'M', oldMode: '100644', newMode: '100644', oldOid: 'a', newOid: 'b', added: 2, deleted: 2, binary: false, symlink: false },
+        info: { counted: true, lines: 2, excluded: 0, strict: false, strictReasons: [] },
+        hf,
+        regionOf: [0, 1],
+        glued: [false, false],
+        scopeOf: ['alpha', 'beta'],
+        spans: [],
+        baseNames: new Set(['alpha', 'beta']),
+        headNames: new Set(['alpha1', 'beta1']),
+        words: new Set(['alpha1', 'beta1']),
+        key: p,
+        unit: 2,
+        rank: 0,
+        syms: [
+          { defs: new Set(['alpha']), locals: new Set(), oldDefs: new Set(), oldLocals: new Set(), signatures: new Set(), implMembers: new Set(), tokens: new Set(['alpha1']) },
+          { defs: new Set(['beta']), locals: new Set(), oldDefs: new Set(), oldLocals: new Set(), signatures: new Set(), implMembers: new Set(), tokens: new Set(['beta1']) },
+        ],
+      };
+    };
+    const mkAtom = (file: AtomFile, id: number, chunkId: number): Atom => ({
+      id,
+      file,
+      kind: 'chunks',
+      chunks: [chunkId],
+      level: 1,
+      lines: 1,
+      defs: new Set([chunkId === 0 ? 'alpha' : 'beta']),
+      locals: new Set(),
+      oldDefs: new Set(),
+      oldLocals: new Set(),
+      needs: new Map(),
+      blockedUntil: 0,
+      blocks: 0,
+    });
+    const fIface = mkFile('src/iface.toy');
+    const fImpl = mkFile('src/impl.toy');
+    const a1 = mkAtom(fIface, 1, 0);
+    const a2 = mkAtom(fIface, 2, 1);
+    const b1 = mkAtom(fImpl, 3, 0);
+    const b2 = mkAtom(fImpl, 4, 1);
+    const rawEdges = [
+      { from: { path: 'src/impl.toy', line: 1 }, to: { path: 'src/iface.toy', line: 1 }, kind: 'implements' as const },
+      { from: { path: 'src/impl.toy', line: 2 }, to: { path: 'src/iface.toy', line: 2 }, kind: 'type' as const },
+    ];
+    const ignored = new Set([b1.id + '->' + a1.id]);
+    const { edges } = projectExactEdges([a1, a2, b1, b2], rawEdges, ignored);
+    expect(edges.get(b1)?.has(a1) ?? false).toBe(false);
+    expect(edges.get(b2)?.has(a2) ?? false).toBe(true);
+  });
+
+  test('verified mode keeps existing --write destination untouched when an independent slice exists alongside an oversized SCC', () => {
+    const { repo, state, tools } = newRepo();
+    write(tools, 'cycle-edges.mjs', [
+      "console.log(JSON.stringify({ from: { path: 'src/x.toy' }, to: { path: 'src/y.toy' }, kind: 'co_land', bidirectional: true }));",
+    ].join('\n'));
+    write(tools, 'pass.mjs', 'process.exit(0);\n');
+    write(repo, 'src/indep.toy', 'i0\n');
+    write(repo, 'src/x.toy', 'x0\n');
+    write(repo, 'src/y.toy', 'y0\n');
+    writeConfig(repo, {
+      limits: { cap_source_lines: 4 },
+      commands: {
+        edges_cmd: { argv: [BUN, path.join(tools, 'cycle-edges.mjs')] },
+        verify_cmd: { argv: [BUN, path.join(tools, 'pass.mjs')] },
+      },
+    });
+    commitAll(repo, 'base');
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    write(repo, 'src/indep.toy', 'i1\n');
+    write(repo, 'src/x.toy', 'x1a\nx1b\nx1c\n');
+    write(repo, 'src/y.toy', 'y1a\ny1b\ny1c\n');
+    commitAll(repo, 'trunk');
+    git(repo, ['checkout', '-q', 'main']);
+
+    const sentinel = '{"keep":"prior-valid-plan"}\n';
+    const existingOut = path.join(state, 'existing-with-indep.json');
+    fs.writeFileSync(existingOut, sentinel);
+
+    const r = runPort(repo, state, ['plan', '--trust', 'worktree', '--verify', '--allow-repo-commands', '--write', existingOut, '--json']);
+    expect(r.status).not.toBe(0);
+    expect(r.json().error?.code).toBe('PORT_SLICE_SCC_OVERSIZED');
+    expect(fs.readFileSync(existingOut, 'utf8')).toBe(sentinel);
+  });
+
+  test('cutChunks keeps multiline single-quoted literals indivisible without gluing apostrophes', () => {
+    const shellScript = "MSG='line one\nline two\nline three'\n";
+    const cut = cutChunks('', shellScript, 'added');
+    expect(cut.hunks.length).toBe(1);
+    expect(statementChunks(shellScript)).toEqual([shellScript]);
+
+    const sqlQuery = "SELECT 'alpha\nbeta'\nFROM items;\n";
+    const sqlChunks = statementChunks(sqlQuery);
+    expect(sqlChunks[0]).toBe("SELECT 'alpha\nbeta'\n");
+    expect(cutChunks('', sqlQuery, 'added').hunks[0]!.newText).toBe("SELECT 'alpha\nbeta'\n");
+
+    const withCommentApostrophe = "// don't merge these two statements\nconst first = 1;\nconst second = 2;\n";
+    expect(statementChunks(withCommentApostrophe).length).toBeGreaterThanOrEqual(2);
+  });
+
+  test('blameCulprit keeps direct pending-file fixers past maxFiles=6 for wide interface changes and caps runaway failures past 30 files', () => {
+    const mkDirectAtom = (idx: number): Atom => {
+      const p = 'src/impl' + String(idx).padStart(2, '0') + '.toy';
+      const f: AtomFile = {
+        path: p,
+        entry: { path: p, status: 'M', oldMode: '100644', newMode: '100644', oldOid: 'a', newOid: 'b', added: 1, deleted: 0, binary: false, symlink: false },
+        info: { counted: true, lines: 1, excluded: 0, strict: false, strictReasons: [] },
+        hf: null,
+        regionOf: [],
+        glued: [],
+        scopeOf: [],
+        spans: [],
+        baseNames: new Set(),
+        headNames: new Set(),
+        words: new Set(),
+        key: p,
+        unit: 2,
+        rank: idx,
+        syms: [],
+      };
+      return {
+        id: idx + 1,
+        file: f,
+        kind: 'file',
+        chunks: [],
+        level: 0,
+        lines: 1,
+        defs: new Set(['impl_' + idx]),
+        locals: new Set(),
+        oldDefs: new Set(),
+        oldLocals: new Set(),
+        needs: new Map(),
+        blockedUntil: 0,
+        blocks: 0,
+      };
+    };
+
+    const runCase = (count: number) => {
+      const culprit = mkDirectAtom(0);
+      const pending = Array.from({ length: count }, (_, i) => mkDirectAtom(i + 1));
+      const byPath = new Map(pending.map((a) => [a.file.path, a]));
+      const found = pending.map((a) => ({ path: a.file.path, line: 1, names: ['ping'], text: 'missing ping' }));
+      const added = blameCulprit([culprit], new Set([culprit]), [culprit, ...pending], found, (d) => byPath.get(d.path) ?? null, 6);
+      return { added, needs: culprit.needs.size };
+    };
+
+    // 10 distinct implementing files (> maxFiles=6) must all be retained.
+    expect(runCase(10)).toEqual({ added: 10, needs: 10 });
+    // 35 distinct files (> widespread ceiling 30) must not over-constrain the culprit.
+    expect(runCase(35)).toEqual({ added: 0, needs: 0 });
   });
 
   test('PR 3 planner modules stay 100% language-, tool-, and repository-agnostic', () => {

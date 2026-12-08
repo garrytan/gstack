@@ -77,7 +77,11 @@ export function blameCulprit(
     for (const n of c.locals) culpritNames.add(n);
     for (const n of c.oldLocals) culpritNames.add(n);
   }
+  // Direct pending-file diagnostics can legitimately span many implementers of one changed interface
+  // (well above symbol-match maxFiles=6), so cap them separately at the widespread-breakage ceiling.
+  const maxDirectFiles = Math.max(maxFiles, 30);
   const directFixers = new Map<Atom, string>();
+  const directFiles = new Set<AtomFile>();
   const symbolFixers = new Map<Atom, string>();
   const symbolFiles = new Set<AtomFile>();
   const allCandidates: Array<{ diagIndex: number; name: string; list: Atom[]; files: AtomFile[] }> = [];
@@ -89,6 +93,7 @@ export function blameCulprit(
     for (const at of hits) {
       if (cand.has(at)) continue;
       const sym = d.names.find((n) => culpritNames.has(n) && (at.defs.has(n) || at.oldDefs.has(n))) ?? d.names.find((n) => culpritNames.has(n)) ?? '';
+      directFiles.add(at.file);
       if (!directFixers.has(at) || (directFixers.get(at) === '' && sym !== '')) directFixers.set(at, sym);
     }
     for (const name of d.names.slice(0, 16)) {
@@ -109,8 +114,10 @@ export function blameCulprit(
     for (const a of list) if (!symbolFixers.has(a)) symbolFixers.set(a, name);
   }
   const combined = new Map<Atom, string>(symbolFixers);
-  for (const [at, sym] of directFixers) {
-    if (!combined.has(at) || sym !== '') combined.set(at, sym);
+  if (directFiles.size <= maxDirectFiles) {
+    for (const [at, sym] of directFixers) {
+      if (!combined.has(at) || sym !== '') combined.set(at, sym);
+    }
   }
   for (const c of culprit) for (const [f, name] of combined) c.needs.set(f, name);
   return combined.size;

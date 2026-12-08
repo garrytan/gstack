@@ -692,7 +692,7 @@ export function projectExactEdges(
     for (const f of froms) {
       for (const t of tos) {
         if (f === t) continue;
-        if (!bi && ignoredOneWayEdges && ignoredOneWayEdges.size > 0 && f.file !== t.file && ignoredOneWayEdges.has(f.file.path + '->' + t.file.path)) {
+        if (!bi && ignoredOneWayEdges && ignoredOneWayEdges.size > 0 && f.file !== t.file && ignoredOneWayEdges.has(f.id + '->' + t.id)) {
           continue;
         }
         link(f, t, true);

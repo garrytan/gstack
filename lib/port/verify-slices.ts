@@ -49,8 +49,12 @@ export interface SpecContext {
   memberLabel?: string;
 }
 
+function noHooksFlags(wt: string): readonly string[] {
+  return ['-c', 'core.hooksPath=' + path.join(path.dirname(wt), 'no-hooks')];
+}
+
 export function gitIn(wt: string, args: string[], input?: string | Buffer): string {
-  const res = runGit(wt, args, { timeout: 300_000, input });
+  const res = runGit(wt, [...noHooksFlags(wt), ...args], { timeout: 300_000, input });
   if (!res.ok) {
     throw new PortError(
       'PORT_ADAPTER_FAILED',
@@ -323,7 +327,7 @@ export function replayVerified(
       gitIn(wt, ['--literal-pathspecs', 'checkout', trunkSha, '--pathspec-from-file=-', '--pathspec-file-nul'], encodeGitPathspecsZ(batch)),
     );
     for (const part of [...(spec.file_parts ?? [])].sort((a, b) => a.path.localeCompare(b.path) || a.part_index - b.part_index)) {
-      const res = runGit(wt, ['apply', '--index', '--whitespace=nowarn', '-'], { timeout: 60_000, input: part.patch });
+      const res = runGit(wt, [...noHooksFlags(wt), 'apply', '--index', '--whitespace=nowarn', '-'], { timeout: 60_000, input: part.patch });
       if (!res.ok) {
         throw new PortError(
           'PORT_ADAPTER_FAILED',
