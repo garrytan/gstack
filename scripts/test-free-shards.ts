@@ -1292,6 +1292,7 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
   let pending: Promise<void> | null = null;
   let observed = false;
   let alive = true;
+  let treeCaptured = false;
 
   const check = (capture: Capture) => {
     if (closed || capture.abort.signal.aborted || active !== capture || (!forced && performance.now() >= forceAt)) throw new CaptureStopped();
@@ -1438,12 +1439,14 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     if (previous && previous.start !== identity.start) throw new BrowserCleanupError('captured process identity was replaced');
     identities.set(identity.pid, identity);
   };
-  const descendants = async (capture: Capture, parent: Identity, visited: Set<number>): Promise<void> => {
+  const retryableStop = (error: unknown) =>
+    error instanceof CaptureStopped || (error instanceof BrowserCleanupError && error.message === 'browser identity probe did not complete');
+  const descendants = async (capture: Capture, parent: Identity, visited: Set<number>, parallel = false): Promise<void> => {
     check(capture);
     if (visited.has(parent.pid)) return;
     visited.add(parent.pid);
     if (visited.size > 256) throw new BrowserCleanupError('owned browser process limit exceeded');
-    if (!await live(capture, parent)) return;
+    if (!parallel && !await live(capture, parent)) return;
     let children: number[];
     if (process.platform === 'linux') {
       try {
@@ -1457,6 +1460,14 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       if (result.status !== 0 && result.status !== 1) throw new BrowserCleanupError('owned child identities unavailable');
       children = result.stdout.trim().split(/\s+/).filter(Boolean).map(Number);
     }
+    if (parallel) {
+      const direct = (await Promise.all(children.map(pid => inspect(capture, pid)))).filter((c): c is Inspected => !!c && c.parent === parent.pid);
+      if (!direct.length || !await live(capture, parent)) return;
+      const next = direct.map(child => ({ ...child, daemon: parent.daemon, root: false }));
+      for (const identity of next) remember(capture, identity);
+      await Promise.all(next.map(identity => descendants(capture, identity, visited, true)));
+      return;
+    }
     for (const pid of children) {
       const child = await inspect(capture, pid);
       if (!child || child.parent !== parent.pid || !await live(capture, parent)) continue;
@@ -1465,9 +1476,9 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       await descendants(capture, identity, visited);
     }
   };
-  const capture = async (operation: Capture) => {
+  const capture = async (operation: Capture, treeOnly = false) => {
     check(operation);
-    ready = true;
+    if (!treeOnly) ready = true;
     if (process.platform === 'win32') return;
     try {
       if (fs.realpathSync(stateDir) !== stateDir) throw new BrowserCleanupError('shard directory was replaced');
@@ -1475,13 +1486,14 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       if (fs.existsSync(directory) && (!fs.lstatSync(directory).isDirectory()
         || fs.lstatSync(directory).isSymbolicLink())) throw new BrowserCleanupError('browser directory was replaced');
       const state = record(stateFile);
-      if (state?.pid !== undefined) {
+      if (state?.pid !== undefined && !(treeOnly && identities.get(state.pid)?.root)) {
         const current = await inspect(operation, state.pid);
         if (current) {
           if (!await bound(operation, current.pid)) {
             const after = await inspect(operation, current.pid);
             const known = identities.get(current.pid);
             if (!after || (known?.root && known.start === current.start && after.start === current.start && after.exiting)) {
+              if (!after) treeCaptured = true;
               ready = false;
               return;
             }
@@ -1492,7 +1504,9 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
           throw new BrowserCleanupError('daemon exited before ownership was captured');
         }
       }
-      for (const identity of identities.values()) if (identity.root) await descendants(operation, identity, new Set());
+      for (const identity of identities.values()) if (identity.root) await descendants(operation, identity, new Set(), treeOnly);
+      treeCaptured = true;
+      if (treeOnly) return;
       const validateChild = async (pid: unknown, start: unknown, daemon: unknown) => {
         check(operation);
         if (!Number.isSafeInteger(pid) || (pid as number) <= 1) throw new BrowserCleanupError('invalid browser child identity');
@@ -1522,41 +1536,45 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       operation.records = [JSON.stringify(state), JSON.stringify(agent)];
     } catch (error) {
       check(operation);
+      if (!retryableStop(error)) treeCaptured = true;
       ready = false;
       failure(error);
     }
   };
-  const signalOwned = async (operation: Capture, force: boolean) => {
-    for (const identity of identities.values()) {
-      if (!force && (!identity.root || !ready || errors.size > 0)) continue;
-      const key = `${identity.pid}:${identity.start}`;
-      if (!force && interrupted.has(key)) continue;
-      try {
-        if (!await live(operation, identity)) continue;
-        if (identity.root) {
-          if (!await bound(operation, identity.pid)) {
-            const after = await inspect(operation, identity.pid);
-            check(operation);
-            if (!after) continue;
-            if (!after.start || after.start !== identity.start) { errors.add('captured process identity was replaced'); continue; }
-            if (after.exiting) continue;
-            throw new BrowserCleanupError('daemon environment changed before termination');
-          }
-          if (!await live(operation, identity)) continue;
+  const signalOne = async (operation: Capture, identity: Identity, force: boolean) => {
+    if (!force && (!identity.root || !ready || errors.size > 0)) return;
+    const key = `${identity.pid}:${identity.start}`;
+    if (!force && interrupted.has(key)) return;
+    try {
+      if (!identity.root && !await live(operation, identity)) return;
+      if (identity.root) {
+        if (!await bound(operation, identity.pid)) {
+          const after = await inspect(operation, identity.pid);
+          check(operation);
+          if (!after) return;
+          if (!after.start || after.start !== identity.start) { errors.add('captured process identity was replaced'); return; }
+          if (after.exiting) return;
+          throw new BrowserCleanupError('daemon environment changed before termination');
         }
-        check(operation);
-        if (!force && (!operation.records || JSON.stringify(record(stateFile)) !== operation.records[0]
-          || JSON.stringify(record(path.join(path.dirname(stateFile), 'terminal-agent-pid'))) !== operation.records[1])) {
-          ready = false;
-          continue;
-        }
-        process.kill(identity.pid, force ? 'SIGKILL' : 'SIGINT');
-        if (!force) interrupted.add(key);
-      } catch (error) {
-        check(operation);
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error);
+        if (!await live(operation, identity)) return;
       }
+      check(operation);
+      if (!force && (!operation.records || JSON.stringify(record(stateFile)) !== operation.records[0]
+        || JSON.stringify(record(path.join(path.dirname(stateFile), 'terminal-agent-pid'))) !== operation.records[1])) {
+        ready = false;
+        return;
+      }
+      process.kill(identity.pid, force ? 'SIGKILL' : 'SIGINT');
+      if (!force) interrupted.add(key);
+    } catch (error) {
+      check(operation);
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error);
     }
+  };
+  const signalOwned = async (operation: Capture, force: boolean) => {
+    const all = [...identities.values()];
+    if (force) await Promise.all(all.filter(id => !id.root).map(id => signalOne(operation, id, true)));
+    for (const identity of all) if (identity.root) await signalOne(operation, identity, force);
   };
   const forceLinux = () => {
     if (process.platform !== 'linux') return;
@@ -1584,13 +1602,12 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     active = operation;
     pending = (async () => {
       try {
-        if (!forced) await capture(operation);
+        if (!forced || !treeCaptured) await capture(operation, forced);
         if (stopping) {
           await signalOwned(operation, forced);
-          let stillAlive = false;
-          for (const identity of identities.values()) if (await live(operation, identity)) stillAlive = true;
+          const stillAlive = (await Promise.all([...identities.values()].map(identity => live(operation, identity)))).some(Boolean);
           check(operation);
-          alive = stillAlive;
+          alive = stillAlive || !treeCaptured;
           observed = true;
         }
       } catch (error) {
