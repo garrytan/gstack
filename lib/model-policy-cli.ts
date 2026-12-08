@@ -93,7 +93,7 @@ Roles:
                   GSTACK_PREFERENCES_FILE names (on Capy, preferences.yaml in
                   the gstack skill folder), then host (keep the agent's own
                   model). Values: host, a family (opus, fable, sonnet, haiku,
-                  astra, sol, luna, terra, neon, carbon) or <provider>/<model>.
+                  astra, sol, luna, terra, neon) or <provider>/<model>.
                   A cross-family outside voice and a model under test in an eval
                   ignore it.
   ux_design       (alias: design) Optional preference for UX, UI, and design

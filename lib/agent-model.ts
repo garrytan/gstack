@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { readConfigKeyWithRoot, type StateRootEnv } from './state-root';
+import { readConfigKeyWithRoot, resolveStateRoot, type StateRootEnv } from './state-root';
 import { MODEL_FAMILIES, newestModel } from './model-families';
 
 /**
@@ -123,7 +123,7 @@ function isAuditOnlyAgentValue(raw: string): boolean {
   const slash = lower.indexOf('/');
   const modelPart = slash >= 0 ? lower.slice(slash + 1) : '';
   return AUDIT_ONLY_FAMILIES.some(f => f.family === lower
-    || (modelPart !== '' && (modelPart === f.model || new RegExp(`^${f.model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[._:@+-])`).test(modelPart))));
+    || (modelPart !== '' && new RegExp(`(?:^|[.:_-])${f.model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[._:@+-])`).test(modelPart)));
 }
 
 /** host | a family name | <provider>/<model>. Syntax only; bin/gstack-config holds the same grammar. */
@@ -151,27 +151,36 @@ const KNOWN_LAB_FAMILIES = new Set([
   'anthropic', 'openai', 'google', 'xai', 'deepseek', 'qwen', 'zai', 'moonshot', 'meta', 'mistral', 'minimax',
 ]);
 
-const PROVIDER_FAMILY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
-  gemini: 'google',
-  'particle-ai': 'deepseek',
-  particle: 'deepseek',
-  moonshotai: 'moonshot',
-  'meta-llama': 'meta',
-  mistralai: 'mistral',
-  alibaba: 'qwen',
-});
+const PROVIDER_FAMILY_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['gemini', 'google'],
+  ['x-ai', 'xai'],
+  ['z-ai', 'zai'],
+  ['particle-ai', 'deepseek'],
+  ['particle', 'deepseek'],
+  ['moonshotai', 'moonshot'],
+  ['meta-llama', 'meta'],
+  ['mistralai', 'mistral'],
+  ['alibaba', 'qwen'],
+]);
+
+function modelNameFamily(m: string): 'anthropic' | 'openai' | 'google' | null {
+  if (!m) return null;
+  if (/(?:^|[.:_-])claude(?:$|[-._])/.test(m)) return 'anthropic';
+  if (/(?:^|[.:_-])(?:gemini|gemma)(?:$|[-._])/.test(m)) return 'google';
+  if (/(?:^|[.:_-])gpt-/.test(m) || /(?:^|[.:])(?:o[0-9](?:-|$)|codex|chatgpt)/.test(m)) return 'openai';
+  return null;
+}
 
 /** Normalize a model's provider family for cross-family review checks (returns null when unknown, opaque router, or host). */
 export function authorProviderFamily(provider: string | null, model: string | null = null): string | null {
   const p = (provider ?? '').trim().toLowerCase();
   const m = (model ?? '').trim().toLowerCase();
   if (!p && !m) return null;
-  if (p === 'anthropic' || p === 'openai' || p === 'google') return p;
-  if (p in PROVIDER_FAMILY_ALIASES) return PROVIDER_FAMILY_ALIASES[p];
+  const fromModel = modelNameFamily(m);
+  if (fromModel) return fromModel;
+  const alias = PROVIDER_FAMILY_ALIASES.get(p);
+  if (alias) return alias;
   if (KNOWN_LAB_FAMILIES.has(p)) return p;
-  if (/(?:^|[.:_-])claude(?:$|[-._])/.test(m)) return 'anthropic';
-  if (/(?:^|[.:_-])(?:gpt-|o[0-9](?:-|$)|codex|chatgpt)/.test(m)) return 'openai';
-  if (/(?:^|[.:_-])(?:gemini|gemma)(?:$|[-._])/.test(m)) return 'google';
   return null;
 }
 
@@ -245,59 +254,110 @@ function invalid(value: string, where: string, repair: string[], key: Preference
   );
 }
 
-/** Read a model preference key (default agent_model) from a preferences file: `key: value` lines, # comments, at most 4 KB. Known preference keys pass silently, unknown keys warn; duplicate lines for the requested key are an error. */
-export function readPreferencesFile(file: string, key: PreferenceModelKey = AGENT_MODEL_KEY): { value: string | null; warnings: string[] } {
+interface PreferencesSnapshot {
+  values: Record<PreferenceModelKey, string | null>;
+  duplicates: Set<PreferenceModelKey>;
+  warnings: string[];
+}
+
+function readPreferencesSnapshot(file: string): PreferencesSnapshot {
+  const empty: PreferencesSnapshot = {
+    values: { [AGENT_MODEL_KEY]: null, [UX_DESIGN_MODEL_KEY]: null },
+    duplicates: new Set(),
+    warnings: [],
+  };
   let text: string;
   try {
     const stat = fs.statSync(file);
-    if (!stat.isFile()) return { value: null, warnings: [`${file} is not a file; ignored`] };
+    if (!stat.isFile()) return { ...empty, warnings: [`${file} is not a file; ignored`] };
     const bytes = stat.size > PREFERENCES_FILE_MAX_BYTES ? null : fs.readFileSync(file);
-    if (!bytes || bytes.length > PREFERENCES_FILE_MAX_BYTES) return { value: null, warnings: [`${file} is over ${PREFERENCES_FILE_MAX_BYTES} bytes; ignored`] };
+    if (!bytes || bytes.length > PREFERENCES_FILE_MAX_BYTES) return { ...empty, warnings: [`${file} is over ${PREFERENCES_FILE_MAX_BYTES} bytes; ignored`] };
     text = bytes.toString('utf-8').replace(/^\uFEFF/, '');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return { value: null, warnings: code === 'ENOENT' ? [] : [`${file} is unreadable (${code ?? 'unknown error'}); ignored`] };
+    return { ...empty, warnings: code === 'ENOENT' ? [] : [`${file} is unreadable (${code ?? 'unknown error'}); ignored`] };
   }
-  const warnings: string[] = [];
-  let value: string | null = null;
+  const seen = new Set<PreferenceModelKey>();
   text.split(/\r?\n/).forEach((line, i) => {
     const trimmed = line.trim();
     if (trimmed === '' || trimmed.startsWith('#')) return;
     const m = /^([a-z][a-z0-9_]*):(.*)$/.exec(line);
-    if (!m) { warnings.push(`${file}:${i + 1} is not a 'key: value' line; ignored`); return; }
-    if (m[1] !== key) {
-      if (!KNOWN_PREFERENCE_KEYS.has(m[1])) {
-        warnings.push(`${file}:${i + 1} sets '${sanitize(m[1])}', which gstack does not read from preferences; ignored`);
-      }
+    if (!m) { empty.warnings.push(`${file}:${i + 1} is not a 'key: value' line; ignored`); return; }
+    const k = m[1];
+    if (k === AGENT_MODEL_KEY || k === UX_DESIGN_MODEL_KEY) {
+      if (seen.has(k)) { empty.duplicates.add(k); return; }
+      seen.add(k);
+      const parsed = m[2].replace(/\s#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2');
+      empty.values[k] = parsed === '' ? null : parsed;
       return;
     }
-    if (value !== null) throw new AgentModelError(`${file} sets ${key} twice`, `keep one ${key} line`, [`edit ${file}`], key);
-    value = m[2].replace(/\s#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2');
+    if (!KNOWN_PREFERENCE_KEYS.has(k)) {
+      empty.warnings.push(`${file}:${i + 1} sets '${sanitize(k)}', which gstack does not read from preferences; ignored`);
+    }
   });
-  return { value: value === '' ? null : value, warnings };
+  return empty;
 }
 
-export function resolveAgentModel(opts: { env?: StateRootEnv; platform?: NodeJS.Platform; request?: string } = {}): AgentModelSelection {
-  const env = opts.env ?? process.env;
-  const reading = readConfigKeyWithRoot('agent_model', env, opts.platform ?? process.platform);
-  const configPath = reading.root ? path.join(reading.root, 'config.yaml') : null;
-  const preferencesPath = env.GSTACK_PREFERENCES_FILE?.trim() || null;
+function extractPreferenceKey(snap: PreferencesSnapshot, file: string, key: PreferenceModelKey): { value: string | null; warnings: string[] } {
+  if (snap.duplicates.has(key)) throw new AgentModelError(`${file} sets ${key} twice`, `keep one ${key} line`, [`edit ${file}`], key);
+  return { value: snap.values[key], warnings: snap.warnings };
+}
+
+/** Read a model preference key (default agent_model) from a preferences file: `key: value` lines, # comments, at most 4 KB. Known preference keys pass silently, unknown keys warn; duplicate lines for the requested key are an error. */
+export function readPreferencesFile(file: string, key: PreferenceModelKey = AGENT_MODEL_KEY): { value: string | null; warnings: string[] } {
+  return extractPreferenceKey(readPreferencesSnapshot(file), file, key);
+}
+
+interface ConfigSnapshot {
+  configPath: string;
+  agent: string | null;
+  uxDesign: string | null;
+}
+
+/** Read both preference keys from one config.yaml snapshot so fallback never sees a torn read. */
+function readConfigSnapshot(env: StateRootEnv, platform: NodeJS.Platform): ConfigSnapshot {
+  const root = resolveStateRoot(env, platform);
+  const configPath = path.join(root, 'config.yaml');
+  let yaml: string;
+  try {
+    yaml = fs.readFileSync(configPath, 'utf-8');
+  } catch {
+    return { configPath, agent: null, uxDesign: null };
+  }
+  let agent: string | null = null;
+  let uxDesign: string | null = null;
+  for (const line of yaml.split('\n')) {
+    const a = /^agent_model:(.*)$/.exec(line);
+    if (a) agent = a[1].trim() || null;
+    const u = /^ux_design_model:(.*)$/.exec(line);
+    if (u) uxDesign = u[1].trim() || null;
+  }
+  return { configPath, agent, uxDesign };
+}
+
+function resolveAgentModelFromSources(
+  configValue: string | null,
+  configPath: string | null,
+  prefsSnap: PreferencesSnapshot | null,
+  preferencesPath: string | null,
+  request: string | undefined,
+): AgentModelSelection {
   let prefs: { value: string | null; warnings: string[] } = { value: null, warnings: [] };
   try {
-    if (preferencesPath) prefs = readPreferencesFile(preferencesPath);
+    if (preferencesPath && prefsSnap) prefs = extractPreferenceKey(prefsSnap, preferencesPath, AGENT_MODEL_KEY);
   } catch (error) {
-    if (!(error instanceof AgentModelError) || (opts.request === undefined && reading.value === null)) throw error;
+    if (!(error instanceof AgentModelError) || (request === undefined && configValue === null)) throw error;
     prefs = { value: null, warnings: [`${error.problem}; ignored because a higher-priority source is set`] };
   }
   const candidates: Array<{ kind: AgentModelSourceKind; value: string | null; path: string | null; repair: string[] }> = [
-    { kind: 'request', value: opts.request ?? null, path: null, repair: ['pass --request host, a family or <provider>/<model>'] },
-    { kind: 'config', value: reading.value, path: configPath, repair: ['gstack-config set agent_model <host|family|provider/model>', 'gstack-config unset agent_model'] },
+    { kind: 'request', value: request ?? null, path: null, repair: ['pass --request host, a family or <provider>/<model>'] },
+    { kind: 'config', value: configValue, path: configPath, repair: ['gstack-config set agent_model <host|family|provider/model>', 'gstack-config unset agent_model'] },
     { kind: 'preferences', value: prefs.value, path: preferencesPath, repair: [`edit agent_model in ${preferencesPath}`] },
   ];
   const winner = candidates.find(c => c.value !== null);
   const base = {
     role: 'agent' as const,
-    sources: { config: reading.value, configPath, preferences: prefs.value, preferencesPath },
+    sources: { config: configValue, configPath, preferences: prefs.value, preferencesPath },
     warnings: prefs.warnings,
     exemptions: AGENT_MODEL_EXEMPTIONS,
   };
@@ -309,6 +369,15 @@ export function resolveAgentModel(opts: { env?: StateRootEnv; platform?: NodeJS.
   const source = { kind: winner.kind, path: winner.path };
   if (parsed.kind === 'host') return { ...base, status: 'host', provider: null, model: null, id: null, family: null, value: 'host', source };
   return { ...base, status: 'selected', provider: parsed.provider, model: parsed.model, id: `${parsed.provider}/${parsed.model}`, family: parsed.family, value: winner.value!.trim(), source };
+}
+
+export function resolveAgentModel(opts: { env?: StateRootEnv; platform?: NodeJS.Platform; request?: string } = {}): AgentModelSelection {
+  const env = opts.env ?? process.env;
+  const reading = readConfigKeyWithRoot('agent_model', env, opts.platform ?? process.platform);
+  const configPath = reading.root ? path.join(reading.root, 'config.yaml') : null;
+  const preferencesPath = env.GSTACK_PREFERENCES_FILE?.trim() || null;
+  const prefsSnap = preferencesPath ? readPreferencesSnapshot(preferencesPath) : null;
+  return resolveAgentModelFromSources(reading.value, configPath, prefsSnap, preferencesPath, opts.request);
 }
 
 export function renderAgentModel(s: AgentModelSelection): string[] {
@@ -328,19 +397,20 @@ export function renderAgentModel(s: AgentModelSelection): string[] {
 export function resolveUxDesignModel(opts: { env?: StateRootEnv; platform?: NodeJS.Platform; request?: string } = {}): UxDesignModelSelection {
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
-  const reading = readConfigKeyWithRoot('ux_design_model', env, platform);
-  const configPath = reading.root ? path.join(reading.root, 'config.yaml') : null;
+  const configSnap = readConfigSnapshot(env, platform);
+  const configPath = configSnap.uxDesign !== null ? configSnap.configPath : null;
   const preferencesPath = env.GSTACK_PREFERENCES_FILE?.trim() || null;
+  const prefsSnap = preferencesPath ? readPreferencesSnapshot(preferencesPath) : null;
   let prefs: { value: string | null; warnings: string[] } = { value: null, warnings: [] };
   try {
-    if (preferencesPath) prefs = readPreferencesFile(preferencesPath, UX_DESIGN_MODEL_KEY);
+    if (preferencesPath && prefsSnap) prefs = extractPreferenceKey(prefsSnap, preferencesPath, UX_DESIGN_MODEL_KEY);
   } catch (error) {
-    if (!(error instanceof AgentModelError) || (opts.request === undefined && reading.value === null)) throw error;
+    if (!(error instanceof AgentModelError) || (opts.request === undefined && configSnap.uxDesign === null)) throw error;
     prefs = { value: null, warnings: [`${error.problem}; ignored because a higher-priority source is set`] };
   }
   const candidates: Array<{ kind: AgentModelSourceKind; value: string | null; path: string | null; repair: string[] }> = [
     { kind: 'request', value: opts.request ?? null, path: null, repair: ['pass --request host, a family or <provider>/<model>'] },
-    { kind: 'config', value: reading.value, path: configPath, repair: ['gstack-config set ux_design_model <host|family|provider/model>', 'gstack-config unset ux_design_model'] },
+    { kind: 'config', value: configSnap.uxDesign, path: configPath, repair: ['gstack-config set ux_design_model <host|family|provider/model>', 'gstack-config unset ux_design_model'] },
     { kind: 'preferences', value: prefs.value, path: preferencesPath, repair: [`edit ux_design_model in ${preferencesPath}`] },
   ];
   const winner = candidates.find(c => c.value !== null);
@@ -348,7 +418,7 @@ export function resolveUxDesignModel(opts: { env?: StateRootEnv; platform?: Node
     const parsed = parseAgentModel(winner.value!);
     if (!parsed) throw invalid(winner.value!, winner.kind === 'request' ? 'this request' : winner.path ?? winner.kind, winner.repair, UX_DESIGN_MODEL_KEY);
     const source = { kind: winner.kind, path: winner.path };
-    const sources = { config: reading.value, configPath, preferences: prefs.value, preferencesPath, agentFallback: null };
+    const sources = { config: configSnap.uxDesign, configPath, preferences: prefs.value, preferencesPath, agentFallback: null };
     if (parsed.kind === 'host') {
       return {
         role: 'ux_design',
@@ -382,7 +452,16 @@ export function resolveUxDesignModel(opts: { env?: StateRootEnv; platform?: Node
       exemptions: AGENT_MODEL_EXEMPTIONS,
     };
   }
-  const agent = resolveAgentModel({ env, platform });
+  const agentConfigPath = configSnap.agent !== null ? configSnap.configPath : null;
+  let agent: AgentModelSelection;
+  try {
+    agent = resolveAgentModelFromSources(configSnap.agent, agentConfigPath, prefsSnap, preferencesPath, undefined);
+  } catch (error) {
+    if (error instanceof AgentModelError) {
+      throw new AgentModelError(`${error.problem} (while falling back from unset ux_design_model to agent_model)`, error.cause, error.repair, error.key);
+    }
+    throw error;
+  }
   const warnings = [...new Set([...prefs.warnings, ...agent.warnings])];
   const isDefaultHost = agent.status === 'host' && agent.source.kind === 'default';
   return {
@@ -398,7 +477,7 @@ export function resolveUxDesignModel(opts: { env?: StateRootEnv; platform?: Node
       ? { kind: 'default', path: null, agentSource: 'default' }
       : { kind: 'agent_fallback', path: agent.source.path, agentSource: agent.source.kind },
     sources: {
-      config: reading.value,
+      config: configSnap.uxDesign,
       configPath,
       preferences: prefs.value,
       preferencesPath,

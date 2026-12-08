@@ -232,7 +232,7 @@ describe('Capy wiring', () => {
 describe('ux_design role (alias design) and ux_design_model preference', () => {
   test('bin/gstack-config validates ux_design_model with the same grammar as agent_model', () => {
     const e = env(tmp());
-    for (const value of ['host', 'fable', 'FABLE', 'opus', 'neon', 'astra', 'sol', 'carbon', 'google/gemini-4-carbon', 'anthropic/claude-fable-5-2', 'openai/gpt-6.2-astra', 'fabl', 'claude-fable-5-2', 'anthropic/']) {
+    for (const value of ['host', 'fable', 'FABLE', 'opus', 'neon', 'astra', 'sol', 'carbon', 'google/gemini-4-carbon', 'openrouter/google-gemini-4-carbon', 'anthropic/claude-fable-5-2', 'openai/gpt-6.2-astra', 'fabl', 'claude-fable-5-2', 'anthropic/']) {
       const r = config(e, ['set', 'ux_design_model', value]);
       expect(r.status === 0, value + r.stderr).toBe(parseAgentModel(value) !== null);
     }
@@ -435,6 +435,15 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     expect(isCrossFamilyReviewer('openai/gpt-6.2-astra', 'anthropic/claude-opus-5-5')).toBe(true);
     expect(isCrossFamilyReviewer('openai/gpt-6.2-astra', 'google/gemini-4-neon')).toBe(true);
 
+    // Cloud-hosted cross-lab ids (e.g. Claude on Google) resolve by model family, never recommending same-family review.
+    expect(authorProviderFamily('google', 'claude-fable-5-2')).toBe('anthropic');
+    expect(selectCrossFamilyReviewers('google', 'claude-fable-5-2')).toMatchObject({
+      excludedFamily: 'anthropic',
+      allowedFamilies: ['openai', 'google'],
+      primary: 'openai/gpt-6.2-astra',
+    });
+    expect(isCrossFamilyReviewer('google/claude-fable-5-2', 'anthropic/claude-opus-5-5')).toBe(false);
+
     // Proxy-routed Anthropic / Google / OpenAI ids (including hyphenated router slugs) resolve to their true family.
     expect(authorProviderFamily('bedrock', 'us.anthropic.claude-fable-5-2')).toBe('anthropic');
     expect(authorProviderFamily('openrouter', 'anthropic-claude')).toBe('anthropic');
@@ -443,19 +452,36 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     expect(selectCrossFamilyReviewers('bedrock', 'us.anthropic.claude-fable-5-2').allowedFamilies).toEqual(['openai', 'google']);
     expect(selectCrossFamilyReviewers('openrouter', 'anthropic-claude').allowedFamilies).toEqual(['openai', 'google']);
 
-    // Opaque router/unknown provider with unrecognized model fails closed (no recommendation that could collide).
+    // Routed audit-only carbon IDs are rejected by parseAgentModel too.
+    expect(parseAgentModel('openrouter/google-gemini-4-carbon')).toBeNull();
+    expect(parseAgentModel('openrouter/gemini-4-carbon-preview')).toBeNull();
+
+    // Opaque router, prototype keys (constructor), and hyphenated non-OpenAI o1/codex names stay unrecognized (fail closed).
     expect(authorProviderFamily('openrouter', 'custom-opaque-model')).toBeNull();
+    expect(authorProviderFamily('constructor', 'custom-model')).toBeNull();
+    expect(authorProviderFamily('groq', 'llama-4-o1')).toBeNull();
+    expect(authorProviderFamily('together', 'deepseek-v4-codex-lite')).toBeNull();
     expect(selectCrossFamilyReviewers('openrouter', 'custom-opaque-model')).toEqual({
       excludedFamily: null,
       allowedFamilies: ['anthropic', 'openai', 'google'],
       recommended: [],
       primary: null,
     });
+    expect(selectCrossFamilyReviewers('constructor', 'custom-model').excludedFamily).toBeNull();
     expect(isCrossFamilyReviewer('openrouter/custom-opaque-model', 'anthropic/claude-opus-5-5')).toBe(false);
+    const opaqueSelection = resolveUxDesignModel({ env: env(tmp()), request: 'openrouter/custom-opaque-model' });
+    expect(renderUxDesignModel(opaqueSelection).join('\n')).toContain('is unrecognized');
 
-    // Recognized third-party lab allows all three frontier families; host mode stays fail-closed.
+    // Recognized third-party labs (including OpenRouter hyphenated slugs) allow all three frontier families; host stays fail-closed.
+    expect(authorProviderFamily('x-ai', 'grok-4')).toBe('xai');
+    expect(authorProviderFamily('z-ai', 'glm-5')).toBe('zai');
     expect(selectCrossFamilyReviewers('xai', 'grok-4.7').allowedFamilies).toEqual(['anthropic', 'openai', 'google']);
     expect(isCrossFamilyReviewer(null, 'openai/gpt-6.2-astra')).toBe(false);
     expect(isCrossFamilyReviewer('host', 'openai/gpt-6.2-astra')).toBe(false);
+
+    // Fallback error from invalid agent_model names the fallback context clearly.
+    const badFallbackEnv = env(tmp());
+    setConfig(badFallbackEnv, 'agent_model: not-a-model\n');
+    expect(() => resolveUxDesignModel({ env: badFallbackEnv })).toThrow(/while falling back from unset ux_design_model to agent_model/);
   });
 });

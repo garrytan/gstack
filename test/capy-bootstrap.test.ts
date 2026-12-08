@@ -132,6 +132,7 @@ describe('capy/bootstrap.sh', () => {
     expect(agents).not.toContain('merge-on-green opted in');
     expect(agents).toContain('factory.md');
     expect(agents).toContain('install.sh --check');
+    expect(agents).toContain('keep all three frontier judge families on plan/spec/design/writing evals');
   });
 
   test('idempotent re-run preserves existing AGENTS.md user text and custom preferences.yaml', () => {
