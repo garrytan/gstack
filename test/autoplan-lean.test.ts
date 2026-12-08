@@ -608,8 +608,9 @@ describe('plain-prose thesis and subtraction check in unattended CEO prompts', (
     const subMatch = /^- \*\*(Subtract & justify moving parts:)\*\*([\s\S]*?)(?=\n- |\n\n)/m.exec(tmpl);
     expect(subMatch).not.toBeNull();
     expect(SUBTRACT_MOVING_PARTS).toBe(`${subMatch![1]}${subMatch![2]}`.replace(/\s+/g, ' ').trim());
+    expect(PLAIN_PROSE_THESIS_CHECK).toContain('## Implementation plan');
     expect(PLAIN_PROSE_THESIS_CHECK).toContain('3–5 sentence plain-English thesis');
-    expect(PLAIN_PROSE_THESIS_CHECK).toContain('missing or muddy thesis is a finding');
+    expect(PLAIN_PROSE_THESIS_CHECK).toContain('missing or muddy thesis inside `## Implementation plan` is a finding');
     expect(PLAIN_PROSE_THESIS_CHECK).toContain('after the required INPUT: line');
   });
 

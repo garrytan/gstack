@@ -135,7 +135,7 @@ export const ZERO_LLM_BASELINE =
   'Zero-LLM baseline: for any LLM step, answer "What does a deterministic (zero-LLM) baseline get, and what measured delta justifies LLM latency and tokens?" with evidence or a test plan (else note "no LLM step"); a missing answer is a finding.';
 
 export const PLAIN_PROSE_THESIS_CHECK =
-  'Plain-prose thesis check: Verify the plan states a 3–5 sentence plain-English thesis (problem, core mechanism in one concept, moving parts added, and what existing part can be deleted or absorbed) before locking into schemas or tables; a missing or muddy thesis is a finding (place review prose after the required INPUT: line).';
+  'Plain-prose thesis check: Verify the `## Implementation plan` opens with a 3–5 sentence plain-English thesis (problem, core mechanism in one concept, moving parts added, and what existing part can be deleted or absorbed) before locking into schemas or tables; a missing or muddy thesis inside `## Implementation plan` is a finding (place review prose after the required INPUT: line).';
 
 export const SUBTRACT_MOVING_PARTS =
   'Subtract & justify moving parts: Ask what can be deleted, merged, or left out first. For every new moving part (service, store, state machine, abstraction, or config flag), state in one line what simpler alternative was rejected and why; an unjustified moving part is a finding.';

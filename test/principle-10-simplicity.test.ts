@@ -88,10 +88,12 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
     ];
     for (const { label, text } of skillDocs) {
-      expect(text, `${label}: missing non-blocking simplification lens`).toContain('advisory simplification (scope creep, moving parts, CC>10)');
+      expect(text, `${label}: missing non-blocking simplification lens`).toContain('simplification (`advisory:true`, ASK-only/no AUTO-FIX: scope creep, moving parts, CC>10)');
       expect(text, `${label}: guesses must stay in never-CRITICAL INFORMATIONAL list`).toMatch(/INFORMATIONAL` \(never `CRITICAL`\):\*\*[^\n]*guesses/);
       expect(text, `${label}: missing (max severity) dedup rule`).toContain('**One root cause = one finding** (max severity).');
       expect(text, `${label}: missing bad flag/arg contract rule`).toContain('(bad flag/arg, exit `0` on err)');
+      expect(text, `${label}: missing trigger+trace blocker gate`).toContain('trigger+trace');
+      expect(text, `${label}: missing no commit/push/PR guard`).toContain('no commit/push/PR');
       expect(text, `${label}: missing CRITICAL blocking floor`).toContain('would fail a test, break production, or lose data or secrets');
     }
 
