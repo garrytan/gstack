@@ -207,6 +207,8 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       },
     );
     expect(reg.status, reg.stderr + '\n' + reg.stdout).toBe(0);
+    expect(reg.stdout, 'stdout:\n' + reg.stdout + '\nstderr:\n' + reg.stderr).not.toContain('not registered');
+    expect(reg.stdout, 'stdout:\n' + reg.stdout + '\nstderr:\n' + reg.stderr).toContain('registered Codex UserPromptSubmit hook');
 
     const entries = JSON.parse(fs.readFileSync(hooksFile, 'utf8')).hooks.UserPromptSubmit;
     expect(entries).toHaveLength(1);
@@ -331,6 +333,8 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       },
     );
     expect(reg.status, reg.stderr + '\n' + reg.stdout).toBe(0);
+    expect(reg.stdout, 'stdout:\n' + reg.stdout + '\nstderr:\n' + reg.stderr).not.toContain('not registered');
+    expect(reg.stdout, 'stdout:\n' + reg.stdout + '\nstderr:\n' + reg.stderr).toContain('registered Codex PreToolUse hook');
 
     const doc = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
     const guardCmd: string = doc.hooks.PreToolUse.find((g: any) => g.matcher === 'Bash').hooks[0].commandWindows;

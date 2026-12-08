@@ -5834,12 +5834,16 @@ CODEX_CONTRACT_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-contract
 # for standalone MSYS2/Cygwin bash without a wrapper, prepend shell_bin to PATH.
 _codex_windows_hook_command() {
   local bash_path="$1" hook_path="$2" shell_bin="${3:-}"
+  MSYS_NO_PATHCONV=1 \
+  MSYS2_ARG_CONV_EXCL='*' \
+  MSYS2_ENV_CONV_EXCL='GSTACK_CODEX_BASH;GSTACK_CODEX_HOOK;GSTACK_CODEX_SHELL_BIN' \
   GSTACK_CODEX_BASH="$bash_path" \
   GSTACK_CODEX_HOOK="$hook_path" \
   GSTACK_CODEX_SHELL_BIN="$shell_bin" \
     bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
       const fs = require("fs");
-      const norm = (p) => String(p || "").replace(/\\/g, "/");
+      const fail = (why) => { process.stderr.write(why + "\n"); process.exit(1); };
+      const norm = (p) => String(p || "").replace(/\r$/, "").replace(/\\/g, "/");
       const bad = /[\x00-\x1f\x7f"\u0085\u2028\u2029]/;
       const isDrive = (p) => /^[A-Za-z]:\/.+/.test(p) && !/\/$/.test(p) && !bad.test(p);
       const isWsl = (p) => /\/(?:windows\/(?:system32|sysnative)|microsoft\/windowsapps)\//i.test(p);
@@ -5849,9 +5853,11 @@ _codex_windows_hook_command() {
       let bash = norm(process.env.GSTACK_CODEX_BASH);
       const script = norm(process.env.GSTACK_CODEX_HOOK);
       const shellBin = norm(process.env.GSTACK_CODEX_SHELL_BIN).replace(/\/+$/, "");
-      if (!isDrive(bash) || !isDrive(script)) process.exit(1);
+      if (!isDrive(bash)) fail("invalid bash path: " + bash);
+      if (!isDrive(script)) fail("invalid hook path: " + script);
       if (!/\.exe$/i.test(bash) && isFile(bash + ".exe")) bash += ".exe";
-      if (isWsl(bash) || !isFile(bash)) process.exit(1);
+      if (isWsl(bash)) fail("refusing WSL launcher: " + bash);
+      if (!isFile(bash)) fail("bash executable missing: " + bash);
       let useWrapper = false;
       const usrMatch = /^([A-Za-z]:(?:\/.*)?)\/usr\/bin\/bash\.exe$/i.exec(bash);
       const binMatch = /^([A-Za-z]:(?:\/.*)?)\/bin\/bash\.exe$/i.exec(bash);
@@ -5863,11 +5869,11 @@ _codex_windows_hook_command() {
       }
       const call = "& " + psLit(bash) + " --noprofile --norc -- " + psLit(script);
       if (useWrapper) {
-        console.log(call);
+        process.stdout.write(call + "\n");
       } else {
         const binDir = isDrive(shellBin) ? shellBin : bash.slice(0, bash.lastIndexOf("/"));
-        if (!isDrive(binDir)) process.exit(1);
-        console.log("$env:PATH = " + psLit(binDir + ";") + " + $env:PATH; " + call);
+        if (!isDrive(binDir)) fail("invalid shell bin dir: " + binDir);
+        process.stdout.write("$env:PATH = " + psLit(binDir + ";") + " + $env:PATH; " + call + "\n");
       }
     '
 }
@@ -5901,21 +5907,28 @@ _codex_hook_gate() {
       log "  Codex $event hook not registered: setup could not resolve the Git Bash executable"
       return 0
     fi
-    windows_bash="$(cygpath -am -- "$BASH" 2>/dev/null)" || windows_bash=""
-    windows_hook="$(cygpath -am -- "$cmd" 2>/dev/null)" || windows_hook=""
+    local _cyg_bash="$BASH" _cyg_cmd="$cmd"
+    case "$_cyg_bash" in -*) _cyg_bash="./$_cyg_bash" ;; esac
+    case "$_cyg_cmd" in -*) _cyg_cmd="./$_cyg_cmd" ;; esac
+    windows_bash="$(cygpath -am "$_cyg_bash" 2>/dev/null)" || windows_bash=""
+    windows_hook="$(cygpath -am "$_cyg_cmd" 2>/dev/null)" || windows_hook=""
     windows_shell_bin="$(cygpath -am /usr/bin 2>/dev/null)" || windows_shell_bin=""
+    windows_bash="${windows_bash%$'\r'}"
+    windows_hook="${windows_hook%$'\r'}"
+    windows_shell_bin="${windows_shell_bin%$'\r'}"
     if [ -z "$windows_bash" ] || { [ ! -x "$windows_bash" ] && [ ! -x "${windows_bash}.exe" ]; }; then
-      log "  Codex $event hook not registered: setup could not resolve the Git Bash executable"
+      log "  Codex $event hook not registered: setup could not resolve the Git Bash executable ($BASH -> $windows_bash)"
       return 0
     fi
     if [ -z "$windows_hook" ]; then
       log "  Codex $event hook not registered: setup could not resolve the Windows hook path"
       return 0
     fi
-    if ! windows_command="$(_codex_windows_hook_command "$windows_bash" "$windows_hook" "$windows_shell_bin")"; then
-      log "  Codex $event hook not registered: setup could not build a Windows launcher"
+    if ! windows_command="$(_codex_windows_hook_command "$windows_bash" "$windows_hook" "$windows_shell_bin" 2>&1)"; then
+      log "  Codex $event hook not registered: setup could not build a Windows launcher ($(printf '%s\n' "$windows_command" | head -1))"
       return 0
     fi
+    windows_command="${windows_command%$'\r'}"
     windows_args=(--command-windows "$windows_command")
   fi
   if out=$(GSTACK_HOOKS_FORMAT=codex GSTACK_SETTINGS_FILE="$CODEX_HOOKS_FILE" "$CODEX_SETTINGS_HOOK" ensure-event --event "$event" \
