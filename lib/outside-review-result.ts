@@ -213,8 +213,8 @@ const PARENTHETICAL = /[（(]([^()（）]+)[)）]/g;
 const RECOMMENDATION_MARKER = /(?:^[\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?[*_]*|[.!?;][*_"'”’)\]]*[\t ]+[*_]*|[\u2014\u2013\u2015\u3002\uFF01\uFF1F\uFF1B][*_"'”’））」』】\]]*(?:[\t ]+[*_]*)?|\|[\t ]*[*_]*)Recommendation[*_]*[\t ]*[:\uFF1A][*_\t ]*/gi;
 const WHOLE_LINE_CODE_REC = /^([\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?[*]*)`([^`\r\n]+)`([*_\t ]*)$/;
 const INLINE_ABBREV = /(?:^|[^\p{L}])(?:e\.g|i\.e|vs|etc|cf)$/iu;
-const TRAILING_FINDING_META = /(?:(?:[\t ]*[.;][\t ]+|[\t ]+)(?:(?:Severity|Priority)[\t ]*[:=][\t ]*(?:Critical|High|Medium|Low|P[0-3])|Blocks[\t ]*[:=][\t ]*(?:yes|no))[\t .]*)+$/i;
-const TRAILING_LINK_OR_REF = /(?:^|(?<=[.!?\u3002\uFF01\uFF1F])[\t ]*)(?:(?:\[[^\]\r\n]+\]\([^)\r\n]+\)|\[[^\]\r\n]*:\d+(?:[-\u2013]\d+)?\])[\t ,.;]*)+$|(?:^|[\t ]+)\([^)\s\r\n]*\.[A-Za-z0-9]+:\d+(?:[-\u2013]\d+)?\)[\t .]*$/u;
+const TRAILING_FINDING_META = /(?:[.;]? |^)(?:(?:Severity|Priority) ?[:=] ?(?:Critical|High|Medium|Low|P[0-3])|Blocks ?[:=] ?(?:yes|no))[ .]*$/i;
+const TRAILING_LINK_OR_REF = /(?:^|(?<=[.!?\u3002\uFF01\uFF1F]) ?)(?:(?:\[[^\]\r\n]+\]\([^)\r\n]+\)|\[[^\]\r\n]*:\d+(?:[-\u2013]\d+)?\])[ ,.;]*)+$|(?:^| )\([^)\s\r\n]*\.[A-Za-z0-9]+:\d+(?:[-\u2013]\d+)?\)[ .]*$/u;
 
 const stripEdgePunct = (s: string) => s.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '');
 const letterCount = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
@@ -278,9 +278,13 @@ function hasRecommendationRationale(raw: string): boolean {
 }
 
 function stripTrailingFindingMeta(raw: string): string {
-  let out = raw.trim();
-  for (let i = 0; i < 3; i++) {
-    const next = out.replace(TRAILING_FINDING_META, '').replace(TRAILING_LINK_OR_REF, '').trim();
+  // Collapse whitespace runs and scan only a bounded tail so unanchored $ regexes stay linear on adversarial bodies.
+  let out = raw.replace(/[\t ]+/g, ' ').trim();
+  for (let i = 0; i < 8; i++) {
+    const cut = Math.max(0, out.length - 512);
+    const tail = (cut > 0 ? '\u0000' : '') + out.slice(cut);
+    const stripped = tail.replace(TRAILING_FINDING_META, '').replace(TRAILING_LINK_OR_REF, '');
+    const next = (out.slice(0, cut) + (cut > 0 ? stripped.slice(1) : stripped)).trim();
     if (next === out) break;
     out = next;
   }

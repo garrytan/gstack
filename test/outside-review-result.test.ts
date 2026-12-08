@@ -1029,12 +1029,34 @@ describe('inline Recommendation: markers inside finding paragraphs (#5185)', () 
     }
   });
 
-  test('rejects pathological repeated inline boundary/emphasis input in linear time', () => {
-    const pathological = `1. **High — Bug.** ${'—'.repeat(100)}${'*'.repeat(4000)}Recommendation${' '.repeat(4000)}x`;
-    const started = performance.now();
-    const result = classifyOutsideReview({ text: `${pathological}\nVERDICT: FINDINGS`, gate: 'review' });
+  test('handles pathological repeated boundary, whitespace, and metadata inputs in linear time', () => {
+    const preColon = `1. **High — Bug.** ${'—'.repeat(100)}${'*'.repeat(4000)}Recommendation${' '.repeat(4000)}x`;
+    let started = performance.now();
+    const preResult = classifyOutsideReview({ text: `${preColon}\nVERDICT: FINDINGS`, gate: 'review' });
     expect(performance.now() - started).toBeLessThan(500);
-    expect(result.verdict).toBe('unavailable');
-    expect(result.reason).toBe('missing_markers');
+    expect(preResult.verdict).toBe('unavailable');
+    expect(preResult.reason).toBe('missing_markers');
+
+    const spacedBody = `1. **High — Bug.** X.\nRecommendation: fix it${' '.repeat(50000)}because it fails\nVERDICT: FINDINGS`;
+    started = performance.now();
+    const spacedResult = classifyOutsideReview({ text: spacedBody, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect([spacedResult.verdict, spacedResult.findings.highest]).toEqual(['findings', 'P1']);
+
+    const repeatedMeta = `1. **High — Bug.** X. Recommendation: fix it${' Severity: High'.repeat(5000)} x\nVERDICT: FINDINGS`;
+    started = performance.now();
+    const metaResult = classifyOutsideReview({ text: repeatedMeta, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(metaResult.verdict).toBe('findings');
+
+    const repeatedLinks = `1. **High — Bug.** X. Recommendation: fix it. ${'[a](b) '.repeat(5000)}x\nVERDICT: FINDINGS`;
+    started = performance.now();
+    classifyOutsideReview({ text: repeatedLinks, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+
+    // Long (>512-char) bare recommendation ending with a file link still fails closed.
+    const longBareWithLink = `1. **High — Bug.** X. Recommendation: ${'update '.repeat(90)}the wrapper. [example.test.sql:10](tests/example.test.sql#L10)\nVERDICT: FINDINGS`;
+    const longBareResult = classifyOutsideReview({ text: longBareWithLink, gate: 'review' });
+    expect([longBareResult.verdict, longBareResult.reason]).toEqual(['unavailable', 'missing_markers']);
   });
 });
