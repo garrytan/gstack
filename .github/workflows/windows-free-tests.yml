@@ -316,7 +316,7 @@ jobs:
   windows-record-durations:
     if: ${{ inputs.record_durations }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -346,7 +346,9 @@ jobs:
       # that pass in the nightly run failed under the recording load (assertion and
       # JSON-parse errors) and the whole recording outran its 30-minute job (runs
       # 43802987074 and 44830554276); at two it timed all 921 files cleanly in 38
-      # minutes (44830546810).
+      # minutes (44830546810). As the curated suite grew to ~970 files, runs took
+      # 56–57 minutes normally (46352150896, 47748018939) and hit the old 60-minute
+      # cap on slower runners (48077126058, 876/967 done), so the job allows 120m.
       - name: Time every Windows-safe file alone
         id: record
         shell: bash
