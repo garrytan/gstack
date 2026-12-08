@@ -391,7 +391,12 @@ Two stages with separate clocks, both printed:
   a `[label]: …` definition, or an HTML `href`/`src`, ignoring code spans and fences), resolved against
   its own directory (or the repository root for a leading `/`, stripping trailing `:line` ranges and
   rejecting paths that escape the repository): the tests that read that doc, such as a link checker,
-  run too, while bare mentions, external URLs, and linking docs no test reads neither run nor refuse (#3538). A removed
+  run too, while bare mentions, external URLs, and linking docs no test reads neither run nor refuse (#3538). It
+  also fails closed when a non-Markdown namer is a Makefile, a workflow, or a package.json whose
+  `scripts` name it (`still named by …, which still runs it`), whatever tests read
+  that file. Those tests check its format, not that the entry still runs, so the
+  stale `npm run` or `make` target would fail after merge (#3537). Declare the
+  removed test `[]` under `dependencies` once nothing runs it. A removed
   test that a remaining test already selects (through a `dependencies` entry, or a
   test that names its path) runs those files' tests too and fails closed the
   same way. A `dependencies` key in `.gstack/pregate.json`, or a listed test

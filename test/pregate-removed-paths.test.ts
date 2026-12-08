@@ -303,6 +303,39 @@ describe('removed paths in lanes (#3529)', () => {
       expect(explain.out + explain.err).toContain(`${removed}: removed, but still named by`);
     });
 
+    // Value: protects=a removed test a package.json script, Makefile target or workflow step still runs fails closed even when some test
+    //   reads that file, since that test checks the file's format, not that the entry still runs; fails_when=the runner file's own tests
+    //   count as covering the name again (#3537: the removal passed and `npm run smoke` then failed); why_new=only untested runner files
+    //   were covered; seam=none; no_claim=a runner entry the branch edits (still runs only that file's tests)
+    const VERSION_TEST = "const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('version', () => assert.ok(JSON.parse(fs.readFileSync('package.json', 'utf8')).version));\n";
+    const MAKE_TEST = "const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('tabs', () => assert.ok(fs.readFileSync('Makefile', 'utf8').includes('\\t')));\n";
+    const SMOKE_WORKFLOW = 'name: Smoke\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node --test test/util.test.js\n';
+    const WORKFLOW_TEST = "const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('pinned', () => assert.ok(fs.readFileSync('.github/workflows/smoke.yml', 'utf8').includes('ubuntu-24.04')));\n";
+    test.each([
+      ['a package.json script', 'package.json', { 'package.json': '{ "name": "fixture", "version": "1.0.0", "scripts": { "smoke": "node --test test/util.test.js" } }\n', 'test/version.test.js': VERSION_TEST }],
+      ['a Makefile target', 'Makefile', { 'Makefile': 'smoke:\n\tnode --test test/util.test.js\n', 'test/make.test.js': MAKE_TEST }],
+      ['a workflow step', '.github/workflows/smoke.yml', { '.github/workflows/smoke.yml': SMOKE_WORKFLOW, 'test/workflow.test.js': WORKFLOW_TEST }],
+    ])('a removed test %s still runs fails closed though a test reads that file (#3537)', (_how, runner, files) => {
+      const repo = fixture({ baseFiles: files });
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.check.code).toBe('PREGATE_NO_LANE');
+      expect(r.removed).toEqual([]);
+      const explain = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests', '--explain']);
+      expect(explain.out + explain.err).toContain(`test/util.test.js: removed, but still named by ${runner}, which still runs it`);
+    });
+
+    test('a package.json that names a removed test outside its scripts still counts only its own tests; a [] declaration clears a runner (#3537)', () => {
+      const repo = fixture({ baseFiles: { 'package.json': '{ "name": "fixture", "version": "1.0.0", "files": ["test/util.test.js"] }\n', 'test/version.test.js': VERSION_TEST } });
+      commit(repo, { 'test/util.test.js': null });
+      const r = lanes(repo);
+      expect(r.check.code).not.toBe('PREGATE_NO_LANE');
+      expect(r.removed[0]).toContain('files naming it run: test/version.test.js');
+      const declared = fixture({ pregate: { ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'test/util.test.js': [] } }, baseFiles: { 'package.json': '{ "name": "fixture", "version": "1.0.0", "scripts": { "smoke": "node --test test/util.test.js" } }\n', 'test/version.test.js': VERSION_TEST } });
+      commit(declared, { 'test/util.test.js': null });
+      expect(lanes(declared).check.code).not.toBe('PREGATE_NO_LANE');
+    });
+
     test('a removed test a file no test covers still names fails closed', () => {
       const repo = fixture({ baseFiles: { 'scripts/skip-list.txt': 'test/util.test.js\n' } });
       commit(repo, { 'test/util.test.js': null });

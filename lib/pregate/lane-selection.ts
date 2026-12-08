@@ -135,6 +135,8 @@ function readWorkingTree(repoRoot: string, rel: string): { text: string | null; 
 /** Tracked files matching a registry entry's output globs. */
 function outputsOf(all: readonly string[], globs: readonly string[]): string[] { return all.filter(f => matchesAny(globs, f)); }
 
+const stemOf = (file: string) => { const base = path.posix.basename(file); return base.includes('.') ? base.slice(0, base.lastIndexOf('.')) : base; };
+
 /**
  * Tracked files outside Markdown that mention `file`'s name without its final extension anywhere, where the import graph cannot
  * see: a curation list, a durations manifest, a script, a workflow, an extensionless path (`node test/alpha.test`), a dotted
@@ -143,8 +145,7 @@ function outputsOf(all: readonly string[], globs: readonly string[]): string[] {
  * listed tests beside another test that still exists, or another directory's listed test.
  */
 function namedBy(ctx: PregateContext, file: string): string[] {
-  const base = path.posix.basename(file);
-  const stem = base.includes('.') ? base.slice(0, base.lastIndexOf('.')) : base;
+  const stem = stemOf(file);
   const r = spawnSync('git', ['grep', '--untracked', '-l', '-F', '-e', stem, '--', '.', ...MARKDOWN_EXCLUDE_PATHSPECS], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
   if (r.status === 1) return [];
   if (r.status !== 0) return ['(git grep failed)'];
@@ -361,17 +362,31 @@ function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkC
   });
 }
 
+const RUNNER_CONFIG = /(?:^|\/)(?:GNUmakefile|[Mm]akefile|[^/]+\.mk)$|^\.github\/workflows\/[^/]+\.ya?ml$/;
+
+/** A Makefile, a workflow, or a package.json whose `scripts` name the test: an entry there runs it, and a test that reads the file checks its format, never that the entry still runs. */
+function runsIt(ctx: PregateContext, namer: string, stem: string): boolean {
+  if (path.posix.basename(namer) !== 'package.json') return RUNNER_CONFIG.test(namer);
+  try {
+    const scripts = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, namer), 'utf8')).scripts;
+    return !!scripts && typeof scripts === 'object' && Object.values(scripts).some(v => typeof v === 'string' && v.includes(stem));
+  } catch { return true; }
+}
+
 /**
  * The tests of the remaining files that name a removed test, and why it is refused when one of them has no test. A non-Markdown
- * namer (a curation list, a durations manifest) needs a test. A Markdown file that links to it adds the tests that read that doc
- * (such as a link checker) and needs none, since an unchecked doc only leaves a dead link.
+ * namer (a curation list, a durations manifest) needs a test. One that runs it (a Makefile, a workflow, a package.json script)
+ * refuses whatever tests read it, since those check its format, never that the entry still runs. A Markdown file that links to
+ * it adds the tests that read that doc (such as a link checker) and needs none, since an unchecked doc only leaves a dead link.
  */
 function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache): { suite: string[]; refused?: string } {
   const suite = new Set<string>();
-  const uncovered = namedBy(ctx, file).filter(f => !gone.has(f)).filter(n => {
+  const namers = namedBy(ctx, file).filter(f => !gone.has(f));
+  const runners = namers.filter(n => n !== '(git grep failed)' && runsIt(ctx, n, stemOf(file)));
+  const uncovered = namers.filter(n => {
     const m = testsFor(graph, n, ctx.config.dependencies);
     for (const t of m.tests) suite.add(t);
-    return !m.tests.length && !m.declaredNone;
+    return !runners.includes(n) && !m.tests.length && !m.declaredNone;
   });
   for (const doc of markdownLinkers(ctx, file, mdCache).filter(f => !gone.has(f))) {
     if (doc === '(git grep failed)') {
@@ -380,7 +395,9 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
     }
     for (const t of testsFor(graph, doc, ctx.config.dependencies).tests) suite.add(t);
   }
-  return { suite: [...suite].sort(), ...(uncovered.length ? { refused: `removed, but still named by ${shown(uncovered)}, which no test covers` } : {}) };
+  const refused = runners.length ? `removed, but still named by ${shown(runners)}, which still ${runners.length === 1 ? 'runs' : 'run'} it`
+    : uncovered.length ? `removed, but still named by ${shown(uncovered)}, which no test covers` : undefined;
+  return { suite: [...suite].sort(), ...(refused ? { refused } : {}) };
 }
 
 /**
