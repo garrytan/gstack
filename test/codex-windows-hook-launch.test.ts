@@ -7,11 +7,11 @@
  * PowerShell + Git Bash on native Windows.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { runBashSync } from '../lib/script-invocation';
+import { runScriptSync } from '../lib/script-invocation';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const SETUP_SRC = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8').replace(/\r\n/g, '\n');
@@ -36,24 +36,32 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+function runBashFile(lines: string[], opts: SpawnSyncOptionsWithStringEncoding) {
+  const scriptPath = path.join(dir, 'run-' + Math.random().toString(36).slice(2) + '.sh');
+  fs.writeFileSync(scriptPath, ['#!/usr/bin/env bash', ...lines, ''].join('\n'), { mode: 0o700 });
+  return runScriptSync(scriptPath, [], opts);
+}
+
 function runLauncher(bashPath: string, hookPath: string, shellBin = '', cwd = dir) {
-  const script = [
-    'set -euo pipefail',
-    BUN_CONFIG_LINE,
-    LAUNCHER_FN,
-    '_codex_windows_hook_command "$TEST_BASH_PATH" "$TEST_HOOK_PATH" "$TEST_SHELL_BIN"',
-  ].join('\n');
-  return runBashSync(script, {
-    cwd,
-    env: {
-      ...process.env,
-      TEST_BASH_PATH: bashPath,
-      TEST_HOOK_PATH: hookPath,
-      TEST_SHELL_BIN: shellBin,
+  return runBashFile(
+    [
+      'set -euo pipefail',
+      BUN_CONFIG_LINE,
+      LAUNCHER_FN,
+      '_codex_windows_hook_command "$TEST_BASH_PATH" "$TEST_HOOK_PATH" "$TEST_SHELL_BIN"',
+    ],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        TEST_BASH_PATH: bashPath,
+        TEST_HOOK_PATH: hookPath,
+        TEST_SHELL_BIN: shellBin,
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
     },
-    encoding: 'utf8',
-    timeout: 30_000,
-  });
+  );
 }
 
 describe('Codex native Windows commandWindows launcher (readable PowerShell)', () => {
@@ -180,7 +188,7 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       }),
     );
 
-    const reg = runBashSync(
+    const reg = runBashFile(
       [
         'set -euo pipefail',
         BUN_CONFIG_LINE,
@@ -192,7 +200,7 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
         'CODEX_SETTINGS_HOOK="$GSTACK_TEST_SETTINGS"',
         'CODEX_HOOKS_FILE="$GSTACK_TEST_HOOKS_FILE"',
         '_codex_hook_gate skill_routing on test',
-      ].join('\n'),
+      ],
       {
         env: {
           ...process.env,
@@ -301,7 +309,7 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
     const routeHook = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-skill-route-hook').replaceAll('\\', '/');
     const contractHook = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-skill-contract-stop-hook').replaceAll('\\', '/');
 
-    const reg = runBashSync(
+    const reg = runBashFile(
       [
         'set -euo pipefail',
         BUN_CONFIG_LINE,
@@ -315,7 +323,7 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
         '_codex_hook_gate destructive_guard on test',
         '_codex_hook_gate freeze on test',
         '_codex_hook_gate skill_contracts on test',
-      ].join('\n'),
+      ],
       {
         env: {
           ...process.env,

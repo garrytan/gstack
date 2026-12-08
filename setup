@@ -5843,7 +5843,7 @@ _codex_windows_hook_command() {
     bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
       const fs = require("fs");
       const fail = (why) => { process.stderr.write(why + "\n"); process.exit(1); };
-      const norm = (p) => String(p || "").replace(/\r$/, "").replace(/\\/g, "/");
+      const norm = (p) => String(p || "").replace(/\r$/, "").split(String.fromCharCode(92)).join("/");
       const bad = /[\x00-\x1f\x7f"\u0085\u2028\u2029]/;
       const isDrive = (p) => /^[A-Za-z]:\/.+/.test(p) && !/\/$/.test(p) && !bad.test(p);
       const isWsl = (p) => /\/(?:windows\/(?:system32|sysnative)|microsoft\/windowsapps)\//i.test(p);

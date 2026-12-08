@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { runBashSync } from '../lib/script-invocation';
+import { runBashSync, runScriptSync } from '../lib/script-invocation';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const version = (() => {
@@ -208,7 +208,9 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
     fs.writeFileSync(sh, '#!/usr/bin/env bash\ncat > "$0.payload"\n');
     const fallback = sh.replaceAll('\\', '/');
     fs.writeFileSync(file, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: fallback }] }] } }));
-    const result = runBashSync([
+    const regScript = path.join(dir, 'register-win-codex-hook.sh');
+    fs.writeFileSync(regScript, [
+      '#!/usr/bin/env bash',
       'set -euo pipefail',
       'GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac',
       'log() { echo "$*"; }',
@@ -217,7 +219,9 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
       'IS_WINDOWS=1; CODEX_HOOKS_READY=1; NO_TEAM_MODE=0; _CODEX_HOOKS_CHANGED=0',
       'CODEX_ROUTE_HOOK="$GSTACK_TEST_HOOK"; CODEX_SETTINGS_HOOK="$GSTACK_TEST_SETTINGS"; CODEX_HOOKS_FILE="$GSTACK_TEST_HOOKS_FILE"',
       '_codex_hook_gate skill_routing on test',
-    ].join('\n'), {
+      '',
+    ].join('\n'), { mode: 0o700 });
+    const result = runScriptSync(regScript, [], {
       env: {
         ...process.env,
         CODEX_HOME: home(),
