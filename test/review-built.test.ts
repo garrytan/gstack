@@ -11,9 +11,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { EXIT } from '../lib/headless-artifacts';
-import { BUILT_CACHE_SCHEMA, builtCacheRoot, builtErrors, builtPolicy, builtSelection, DEFAULT_LOCK_WAIT_MS, resolveBuilt } from '../lib/review-built';
+import { BUILT_CACHE_SCHEMA, builtCacheRoot, builtErrors, builtHiddenInput, builtPolicy, builtSelection, DEFAULT_LOCK_WAIT_MS, resolveBuilt } from '../lib/review-built';
 import { readLinuxProcIdentity } from '../lib/review-built-cache';
 import { finish, REVIEW_BUILT_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
+import { cmpVersion, parseVersion } from '../lib/version-source';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
 setDefaultTimeout(120_000);
@@ -1146,5 +1147,40 @@ describe('gstack-built-verify', () => {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe("gstack's own .gstack/ship-policy.json review_built", () => {
+  test('parses cleanly, sets the floor, and covers lib/diagram-render/dist/diagram-render.html without hiding inputs or manifest', () => {
+    const repoRoot = path.resolve(import.meta.dir, '..');
+    const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, '.gstack', 'ship-policy.json'), 'utf8'));
+    expect(validatePolicy(raw)).toEqual([]);
+    expect(cmpVersion(parseVersion(raw.min_gstack_version)!, parseVersion(REVIEW_BUILT_KEY_VERSION)!)).toBeGreaterThanOrEqual(0);
+
+    const artifact = 'lib/diagram-render/dist/diagram-render.html';
+    expect(raw.review_exclude_paths).toContain(artifact);
+    const policy = builtPolicy(raw);
+    expect(policy).not.toBeNull();
+    const target = policy!.targets.find(t => t.artifact === artifact);
+    expect(target).toEqual({
+      artifact,
+      cwd: 'lib/diagram-render',
+      command: 'bun --no-env-file install --frozen-lockfile --ignore-scripts && bun --no-env-file run scripts/build.ts',
+      inputs: [
+        'lib/diagram-render/bun.lock',
+        'lib/diagram-render/package.json',
+        'lib/diagram-render/scripts',
+        'lib/diagram-render/src',
+      ],
+      manifest: 'lib/diagram-render/dist/BUILD_INFO.json',
+      timeout_s: 180,
+    });
+
+    for (const rel of [target!.artifact, target!.cwd, target!.manifest!, ...target!.inputs]) {
+      const full = path.join(repoRoot, ...rel.split('/'));
+      expect(fs.existsSync(full)).toBe(true);
+      expect(fs.lstatSync(full).isSymbolicLink()).toBe(false);
+    }
+    expect(builtHiddenInput(repoRoot, ['HEAD'], raw.review_exclude_paths, policy!, new Set([artifact]))).toBeNull();
   });
 });

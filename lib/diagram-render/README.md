@@ -44,6 +44,12 @@ bun run build
 # 3. commit package.json + bun.lock + dist/ together
 ```
 
+gstack's `.gstack/ship-policy.json` declares `dist/diagram-render.html` under
+`review_built` and `review_exclude_paths`, so `/gstack-ship` can rebuild it from
+`package.json`, `bun.lock`, `scripts/` and `src/` in isolated staging and, when the
+bytes match, leave it out of the review diff. Those inputs and `dist/BUILD_INFO.json`
+stay in full review ([docs/ship-policy.md](../../docs/ship-policy.md#review_built-deterministic-build-artifacts)).
+
 `scripts/build.ts` empties the one `VITE_APP_FIREBASE_CONFIG` literal in
 `@excalidraw/excalidraw`'s npm bundle (a public Firebase client key the offline page
 never uses), because a key-shaped literal fails the pre-gate secret scan. The build
