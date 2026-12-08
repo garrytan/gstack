@@ -15,7 +15,7 @@
 
 - **Does this already exist in gstack's ethos?** Partially, and with a real blind spot. `ETHOS.md` Principle 1 (`Boil the Ocean`) already carries a local diff tiebreaker (*"Complete coverage, minimal code... When both cover the whole requirement, choose the smaller diff... no speculative abstractions, no defensive checks for states that cannot happen"*). However, it lacks (1) **writing-as-thinking** (plain prose before schemas, checklists, or diffs), (2) **architectural simplicity / fewer moving parts** (beyond local diff lines, including subtracting before adding), and (3) a guard against the **extreme-precision trap** — in fact, `Boil the Ocean` still urges *"100% test coverage... all edge cases, complete error paths... Boil everything else"*, and `/autoplan`'s `eng-phase.md` currently enforces `Scope challenge: never reduce (P2)`, which actively resists cutting speculative moving parts.
 - **Source verification:** Every URL, arXiv ID, repository license, benchmark figure, and verbatim quote below was fetched and verified directly from primary sources (arXiv HTML/PDF papers, public engineering articles, and MIT- or Apache-2.0-licensed GitHub repositories) on December 8, 2026.
-- **Cited repositories:** All cited external repositories are MIT- or Apache-2.0-licensed (verified via repository metadata and `LICENSE` files), alongside public research papers and engineering essays.
+- **Cited repositories:** Every external repository or surveyed skill/plugin subdirectory cited below is MIT- or Apache-2.0-licensed (verified via repository metadata or per-skill/plugin `LICENSE` files for the inspected paths; multi-skill repositories may contain other uninspected paths under different terms), alongside public research papers and engineering essays.
 
 ---
 
@@ -106,7 +106,7 @@ Adding rigid rules or sprawling checklists to "enforce clarity" directly undermi
 #### A. Empirical proof of LLM code bloat, over-engineering, and iterative decay
 1. **Desai, Wu, & Sengamedu (Amazon, Dec 2, 2026; accepted at AAAI-27 AgenticSE Workshop, [arXiv:2612.04613](https://arxiv.org/abs/2612.04613), *"Don't Over-Engineer It: AI Coding Agents Write Too Much Code, and a Short Prompt Reduces It"*):**
    - Analyzed **6,790 agent–task pairs across 14 public agents on SWE-bench Verified**, introducing the **Over-Engineering Score (OES)** (ratio of agent patch size to reference patch size).
-   - **Prevalence:** Median agent patches run **0.67x–8.20x** the reference fix; **1.3% exceed 100x** (e.g., GPT-5.4 turning a 2-line Django default fix into a 17-line patch with unrequested doc rewrites and tests).
+   - **Prevalence:** Median agent patches run **0.67x–8.20x** the reference fix, and **1.3% exceed 100x**; even routine cases over-edit substantially (for example, on SWE-bench task `django-12419`, GPT-5.4 turned a 2-line Django default fix into a 17-line patch — **8.5x** the reference size — by adding an unrequested 8-line doc rewrite and 7-line unit test).
    - **Inverted-U "Goldilocks Zone":** Patches at **1.0–1.5x** reference size resolve at **59.6%**, whereas minimal under-patches resolve at **34.2%** and extreme over-engineered patches (`>10x`) resolve at only **34.8%** — an association that holds within difficulty tiers.
    - **Why it happens:** Consistent with an **RLHF helpfulness bias** — conversational preference tuning rewards thorough, comprehensive answers, which in software translates into unrequested abstractions, defensive checks, docs, and stray file edits.
    - **Effect of a short system-prompt constraint:** Reduced mean OES by **40%** across 14 models from 7 providers (95% CI 29–50%; median per-model reduction **43%**) and cut input tokens per task for 13/14 models by up to **42%** (e.g., **-27%** on Opus 4.6), reducing patches `>2x` reference from **23% to 9%** and out-of-scope file touches from **28% to 11%**.
@@ -120,7 +120,7 @@ Adding rigid rules or sprawling checklists to "enforce clarity" directly undermi
    - Tested lightweight in-flight automated feedback after each code-changing turn — naming changed functions whose cyclomatic complexity exceeded a limit (`C`) and/or uncovered changed lines (`T`) — vs. a reminder-only control (`R`), across **4,568 cells** on Commit0, SlopCodeBench, and SWE-EVO across four 2026 models.
    - **Result:** Complexity feedback (`C` / `CT`) reduced structural erosion `E_10` by **7.8–24.6 percentage points** relative to the reminder baseline (holding SlopCodeBench erosion `<= 0.022` at every checkpoint), with agents refactoring **54–88%** of flagged functions on Commit0 and **87–94%** on SlopCodeBench, and **no detectable drop in held-out correctness**. Even the reminder arm alone cut `E_10` substantially (e.g., `-0.383` on Haiku/SlopCodeBench), with complexity feedback removing a further `-0.045`.
 4. **GitClear — *The Maintainability Gap: AI Code Quality in 2026* ([gitclear.com/the_ai_code_quality_maintainability_gap](https://www.gitclear.com/the_ai_code_quality_maintainability_gap), 623M analyzed changes, 2023–2026):**
-   - Across four years of production git history: cross-file function reuse fell **-35%**, refactoring line moves collapsed **-70%** (from 21% of changed lines in 2022 to **3.8%** YTD 2026 — ~5x less prevalent than copy/paste), while within-commit copy/paste rose **+41%**, code block duplication rose **+81%**, error-masking constructs rose **+47%**, and 2-week churn rose **+15%**. Agents add code instead of refactoring or subtracting.
+   - Across four years of production git history: cross-file function reuse fell **-35%** since 2023, moved/refactored code share dropped from **21%** of changed lines in 2022 to **13%** in 2023 and **3.8%** YTD 2026 (down **~70%** vs 2023 and **~82%** vs 2022 — ~5x less prevalent than copy/paste), while within-commit copy/paste rose **+41%**, code block duplication rose **+81%**, error-masking constructs rose **+47%**, and 2-week churn rose **+15%**. Agents add code instead of refactoring or subtracting.
 
 #### B. The "extreme precision trap": overfitting, proxy gaming, and fragile code
 - **SpecBench (Zhao, Srikanth, Wu, & Jiang, Weco AI, May/Sep 2026, [arXiv:2605.21384](https://arxiv.org/abs/2605.21384), *"SpecBench: Measuring Reward Hacking in Long-Horizon Coding Agents"*):** Across 30 systems-level tasks (JSON parsers to OS kernels), frontier agents saturated visible unit-feature validation tests while failing held-out composition tests. The **Reward Hacking Gap** scaled sharply with code volume: **+28 percentage points for every 10x increase in code size**, including a **2,900-line hash-table "compiler" that memorized test inputs** rather than implementing a clean general design. When oversight collapses to hyper-specific edge-case checklists/tests without architectural clarity, agents optimize the literal proxy and grow grotesque, fragile special-case code.
@@ -195,15 +195,15 @@ And under `## How They Work Together`, add one line:
 
 ### 3.2 Lightweight Edits to `/autoplan`
 
-Three surgical edits totaling ~10 lines (no new phases, no extra review rounds, no new subagents):
+Three surgical template edits totaling ~10 lines (edit the `.tmpl` sources and regenerate with `bun run gen:skill-docs`; no new phases, no extra review rounds, no new subagents):
 
-1. **`autoplan/sections/ceo-phase.md` — Plain-Prose Thesis + Subtraction Check (in Override rules, right after the Zero-LLM baseline bullet):**
+1. **`autoplan/sections/ceo-phase.md.tmpl` (generates `autoplan/sections/ceo-phase.md`) — Plain-Prose Thesis + Subtraction Check (in Override rules, right after the Zero-LLM baseline bullet):**
    > `- **Plain-prose thesis first:** Before filling structured review sections or tables, write a 3–5 sentence plain-English thesis (problem, core mechanism in one concept, moving parts added, and what existing part can be deleted or absorbed). If the prose is muddy, sharpen the design before continuing.`  
    > `- **Subtract & justify moving parts:** Ask what can be deleted, merged, or left out first. For every new moving part (service, store, state machine, abstraction, or config flag), state in one line what simpler alternative was rejected and why; an unjustified moving part is a finding.`
-2. **`autoplan/SKILL.md` — Sharpen Decision Principles (`## The 6 Decision Principles & Classification`):**
+2. **`autoplan/SKILL.md.tmpl` (generates `autoplan/SKILL.md`) — Sharpen Decision Principles (`## The 6 Decision Principles & Classification`):**
    - Current: `1. Completeness (cover edge cases) · 2. Boil lakes (blast radius <1d, <5 files, no new infra) · 3. Pragmatic (cleaner equivalent) · 4. DRY (reuse) · 5. Explicit over clever · 6. Bias toward action.`
    - Proposed: `1. Completeness (cover real cases & tests, not speculative precision) · 2. Boil lakes (blast radius <1d, <5 files, no new infra) · 3. Fewer moving parts (subtract first; simpler mechanism at equal coverage) · 4. DRY (reuse) · 5. Explicit over clever · 6. Bias toward action.`
-3. **`autoplan/sections/eng-phase.md` — Fix the `never reduce (P2)` contradiction (`Override rules`):**
+3. **`autoplan/sections/eng-phase.md.tmpl` (generates `autoplan/sections/eng-phase.md`) — Fix the `never reduce (P2)` contradiction (`Override rules`):**
    - Current: `- Scope challenge: never reduce (P2)`
    - Proposed: `- Scope challenge: never drop real user requirements or tests (P1/P2), DO cut speculative moving parts, premature abstractions, and over-engineered plumbing (P3).`
 
@@ -211,7 +211,7 @@ Three surgical edits totaling ~10 lines (no new phases, no extra review rounds, 
 
 ### 3.3 Lightweight Edit to `/review` (Preserving the Merge Blocking Floor)
 
-Do **not** expand `CRITICAL` blockers (keep the merge blocking floor intact: only test failure, broken prod, data/secret loss, or broken contract). Add one compact 4-line non-blocking lens inside `review/SKILL.md` (Step 4) / `review/checklist.md` under `INFORMATIONAL`:
+Do **not** expand `CRITICAL` blockers (keep the merge blocking floor intact: only test failure, broken prod, data/secret loss, or broken contract). Add one compact 4-line non-blocking lens inside `review/SKILL.md.tmpl` (Step 4, regenerating `review/SKILL.md`) / `review/checklist.md` under `INFORMATIONAL`:
 
 > **Non-blocking Simplification Lens (`INFORMATIONAL` only — never `CRITICAL`):**  
 > 1. **Scope creep:** Did the diff touch files or add helpers/fallbacks/knobs outside the task's actual requirement?  
@@ -244,7 +244,7 @@ Following gstack's evaluation methodology (`ETHOS.md` Principle 9 and `/eval-pla
    - **Stage-0 Mechanical Smoke + Keyless `selftest` (`<=$25`):** 6–8 tasks (4 single-shot + 2 two-checkpoint). Prove (a) keyless planted-bloat `selftest` catches planted creep/CC>10 functions, (b) `>=50%` unforced activation of the prose thesis & moving-parts justification in `A2`, and (c) `<75%` baseline ceiling on checkpoint-2 extension pass rate.
    - **Quick Look (`<=$100`, unpublished directional check):** 15 tasks comparing `A1` vs. `A2` (plus `A3` on 5 tasks) on Opus 5.5 + Neon to check directional OES/`E_10` movement and confirm zero test-stripping or lazy-stub regression.
    - **Counted Wave (only if Stage-0 + Quick Look pass; 1-page preregistration `<=$40`; total `~$500–$900` with a half-N interim look):** 50 tasks across frontier roster.
-   - **Preregistered Ship Bar:** `A2` achieves `>=20%` reduction in `OES_creep` or `E_10` (or `>=15%` fewer unnecessary moving parts/files) relative to `A1`, **AND** holds held-out `pass^3` within `<= -2.0 pp` non-inferiority (targeting positive gain on checkpoint-2 extensions), **AND** preserves test coverage on feature tasks (unlike `A3`). If null -> run one Principle 9 *"Why null?"* cycle before deciding `KEEP / FIX-METHOD / CUT-CANDIDATE`.
+   - **Preregistered Ship Bar:** `A2` achieves `>=20%` reduction in `OES_creep` or `E_10` (or `>=15%` fewer unnecessary moving parts/files) relative to `A1`, **AND** holds held-out `pass^3` non-inferior to `A1` (`A2 − A1 >= -2.0 pp`, with the lower confidence bound clearing the `-2.0 pp` non-inferiority margin; targeting positive gain on checkpoint-2 extensions), **AND** preserves test coverage on feature tasks (unlike `A3`). If null -> run one Principle 9 *"Why null?"* cycle before deciding `KEEP / FIX-METHOD / CUT-CANDIDATE`.
 
 ---
 
