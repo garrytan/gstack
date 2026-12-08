@@ -101,18 +101,20 @@ describe('/review Step 1 base refresh', () => {
       fs.writeFileSync(path.join(repo, 'app.ts'), 'export const a = 2;\n');
       git(repo, 'commit', '-qam', 'change');
 
+      const origPath = process.env.PATH ?? '';
       const realGit = spawnSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim();
       expect(realGit.length).toBeGreaterThan(0);
+      const shQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
       const shimDir = path.join(root, 'shim-bin');
       const logFile = path.join(root, 'git-subcommands.log');
       fs.mkdirSync(shimDir);
       fs.writeFileSync(
         path.join(shimDir, 'git'),
-        `#!/usr/bin/env bash\necho "$1" >> "${logFile}"\nexec "${realGit}" "$@"\n`,
+        `#!/usr/bin/env bash\necho "$1" >> ${shQuote(logFile)}\nPATH=${shQuote(origPath)} exec ${shQuote(realGit)} "$@"\n`,
         { mode: 0o755 },
       );
 
-      const env = { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ''}` };
+      const env = { ...process.env, PATH: `${shimDir}:${origPath}` };
       const result = spawnSync('bash', ['-c', stepOneBlock('main')], { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
       expect(result.status).toBe(0);
       expect(result.stderr).toBe('');
@@ -122,8 +124,12 @@ describe('/review Step 1 base refresh', () => {
 
       const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n');
       expect(calls).toContain('remote');
+      expect(calls).toContain('rev-parse');
+      expect(calls).toContain('merge-base');
+      expect(calls).toContain('diff');
       expect(calls).not.toContain('fetch');
     },
+    25_000,
   );
 
   test('the review guards git fetch for offline/no-origin repos and reports stale coverage instead of stopping', () => {
