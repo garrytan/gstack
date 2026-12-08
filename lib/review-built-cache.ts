@@ -1,16 +1,19 @@
 /**
  * review-built-cache — verdict cache storage, per-cache exclusive locking,
- * quarantine recovery, and tamper detection for deterministic built-artifact
- * verification (docs/ship-policy.md#review-built).
+ * write-ahead quarantine recovery, PID-identity stale-lock reaping, and tamper
+ * detection for deterministic built-artifact verification
+ * (docs/ship-policy.md#review-built).
  *
- * Both writers and offline readers serialize through an O_EXCL lockfile
+ * Writers and offline readers serialize through an O_EXCL lockfile
  * (`.verify.lock`) outside `v1/` with race-free stale-lock reaping and
- * release (`.verify.lock.reap`), token+inode ownership verification, and
- * quarantine on lock ownership loss (`.quarantined`). Confirmed live local
- * lock owners are never age-reaped; cross-host stale locks reap after
- * LOCK_STALE_MS. If a build compromises lock ownership, the cache is
- * quarantined immediately so no reader accepts unverified records until a
- * subsequent exclusive verifier clears `v1/` and lifts the quarantine.
+ * release (`.verify.lock.reap`), token+inode+directory-identity verification,
+ * and write-ahead quarantine (`.quarantined`). Before a repo build starts, the
+ * verifier writes `.quarantined` and lifts it only after the build exits, its
+ * process group and stray children are dead, and lock+quarantine+cache integrity
+ * all hold. Reaping a stale write/corrupt lock also quarantines the cache before
+ * unlinking the lock. All quarantine and cleanup operations bind to the original
+ * cache root's non-symlink `(dev, ino)` identity so a symlink swap can never
+ * redirect permissions or deletion outside the cache.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -18,14 +21,26 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 export const BUILT_CACHE_SCHEMA = 'gstack-built-cache/v1';
+export const CACHE_LOCK_BUSY_MARKER = 'verdict cache is locked by an active verification';
 const MAX_CACHE_FILE_BYTES = 1024 * 1024;
 const LOCK_STALE_MS = 900_000;
+const LIVE_LOCAL_FALLBACK_STALE_MS = 3_600_000;
 const LOCK_WRITE_GRACE_MS = 5_000;
 const REAP_STALE_MS = 10_000;
 const REAP_ACQUIRE_MS = 250;
 const LOCK_POLL_MS = 25;
 const DIR_META_KEY = '\0dir';
 const QUARANTINE_FILE = '.quarantined';
+
+export interface DirIdentity { dev: number; ino: number }
+export interface BuildQuarantineGuard { ino: number; raw: string }
+
+export interface CacheLockHandle {
+  intact(): boolean;
+  quarantine(reason: string): string | null;
+  beginBuild(): { ok: true; guard: BuildQuarantineGuard } | { ok: false; error: string };
+  endBuild(guard: BuildQuarantineGuard, clean: boolean, reason?: string): { ok: boolean; error?: string };
+}
 
 export interface CacheRecord {
   schema: typeof BUILT_CACHE_SCHEMA;
@@ -54,6 +69,35 @@ function quarantinePath(cacheRoot: string): string {
   return path.join(cacheRoot, QUARANTINE_FILE);
 }
 
+/** Verify cacheRoot is a plain (non-symlink) directory matching expected (dev, ino) when bound. */
+function isSameRootDir(cacheRoot: string, expected?: DirIdentity): boolean {
+  try {
+    const st = fs.lstatSync(cacheRoot);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    if (expected && (st.dev !== expected.dev || st.ino !== expected.ino)) return false;
+    return true;
+  } catch { return false; }
+}
+
+/** Best-effort chmod 0700 bound to the original directory fd via O_NOFOLLOW + fstat + fchmod. */
+function ensureRootWritable(cacheRoot: string, expected?: DirIdentity): boolean {
+  if (!isSameRootDir(cacheRoot, expected)) return false;
+  const noFollow = fs.constants.O_NOFOLLOW;
+  if (typeof noFollow === 'number' && typeof fs.fchmodSync === 'function') {
+    let fd = -1;
+    try {
+      fd = fs.openSync(cacheRoot, fs.constants.O_RDONLY | noFollow);
+      const st = fs.fstatSync(fd);
+      if (!st.isDirectory() || (expected && (st.dev !== expected.dev || st.ino !== expected.ino))) return false;
+      try { fs.fchmodSync(fd, 0o700); } catch {}
+      return true;
+    } catch { return false; }
+    finally { if (fd >= 0) try { fs.closeSync(fd); } catch {} }
+  }
+  try { fs.chmodSync(cacheRoot, 0o700); } catch {}
+  return isSameRootDir(cacheRoot, expected);
+}
+
 /** True whenever the cache carries a quarantine marker (or its status cannot be proved absent). */
 export function isCacheQuarantined(cacheRoot: string): boolean {
   try {
@@ -65,30 +109,99 @@ export function isCacheQuarantined(cacheRoot: string): boolean {
 }
 
 /**
- * Mark a cache root quarantined after lock-ownership loss or unstopped stray processes.
- * All subsequent readers fail closed until a later exclusive lock holder wipes `v1/`.
+ * Mark a cache root quarantined. Bound to expectedRoot (dev, ino) so a symlink swap
+ * on cacheRoot can never redirect chmod, marker writes, or deletion outside the cache.
  */
-export function quarantineCache(cacheRoot: string, reason: string): string | null {
-  try { fs.chmodSync(cacheRoot, 0o700); } catch {}
+export function quarantineCache(cacheRoot: string, reason: string, expectedRoot?: DirIdentity): string | null {
+  if (!expectedRoot) {
+    try { fs.mkdirSync(cacheRoot, { recursive: true, mode: 0o700 }); } catch {}
+  }
+  if (!ensureRootWritable(cacheRoot, expectedRoot)) {
+    return 'verdict cache root changed or became a symlink; refused unsafe quarantine operation';
+  }
   const qPath = quarantinePath(cacheRoot);
-  const payload = JSON.stringify({ at: Date.now(), host: os.hostname(), pid: process.pid, reason }) + '\n';
+  const payload = JSON.stringify({ at: Date.now(), host: os.hostname(), pid: process.pid, nonce: randomBytes(8).toString('hex'), reason }) + '\n';
   let tmp = '';
   try {
-    fs.mkdirSync(cacheRoot, { recursive: true, mode: 0o700 });
+    if (!isSameRootDir(cacheRoot, expectedRoot)) {
+      return 'verdict cache root changed during quarantine';
+    }
     try {
       const existing = fs.lstatSync(qPath);
       if (existing.isDirectory() && !existing.isSymbolicLink()) fs.rmSync(qPath, { recursive: true, force: true });
     } catch {}
     tmp = path.join(cacheRoot, `.tmp.q.${process.pid}.${randomBytes(6).toString('hex')}`);
     fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+    if (!isSameRootDir(cacheRoot, expectedRoot)) {
+      try { fs.unlinkSync(tmp); } catch {}
+      return 'verdict cache root changed before quarantine commit';
+    }
     fs.renameSync(tmp, qPath);
     tmp = '';
     return null;
   } catch (err) {
     if (tmp) try { fs.unlinkSync(tmp); } catch {}
-    try { fs.rmSync(path.join(cacheRoot, 'v1'), { recursive: true, force: true }); } catch {}
     return err instanceof Error ? err.message.split('\n')[0] : String(err);
   }
+}
+
+function beginBuildQuarantine(cacheRoot: string, rootId: DirIdentity): { ok: true; guard: BuildQuarantineGuard } | { ok: false; error: string } {
+  if (!isSameRootDir(cacheRoot, rootId)) return { ok: false, error: 'verdict cache root changed before build' };
+  const qPath = quarantinePath(cacheRoot);
+  const raw = JSON.stringify({ at: Date.now(), host: os.hostname(), pid: process.pid, nonce: randomBytes(8).toString('hex'), reason: 'build-in-progress' }) + '\n';
+  let tmp = '';
+  try {
+    tmp = path.join(cacheRoot, `.tmp.q.${process.pid}.${randomBytes(6).toString('hex')}`);
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    let ino = 0;
+    try {
+      fs.writeSync(fd, raw);
+      ino = fs.fstatSync(fd).ino;
+    } finally {
+      try { fs.closeSync(fd); } catch {}
+    }
+    if (!isSameRootDir(cacheRoot, rootId)) {
+      try { fs.unlinkSync(tmp); } catch {}
+      return { ok: false, error: 'verdict cache root changed before quarantine marker commit' };
+    }
+    fs.renameSync(tmp, qPath);
+    tmp = '';
+    return { ok: true, guard: { ino, raw } };
+  } catch (err) {
+    if (tmp) try { fs.unlinkSync(tmp); } catch {}
+    return { ok: false, error: err instanceof Error ? err.message.split('\n')[0] : String(err) };
+  }
+}
+
+function isBuildQuarantineIntact(cacheRoot: string, rootId: DirIdentity, guard: BuildQuarantineGuard): boolean {
+  if (!isSameRootDir(cacheRoot, rootId)) return false;
+  try {
+    const qPath = quarantinePath(cacheRoot);
+    const st = fs.lstatSync(qPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 4096) return false;
+    if (guard.ino !== 0 && st.ino !== guard.ino) return false;
+    return fs.readFileSync(qPath, 'utf8') === guard.raw;
+  } catch { return false; }
+}
+
+function endBuildQuarantine(
+  cacheRoot: string,
+  rootId: DirIdentity,
+  guard: BuildQuarantineGuard,
+  clean: boolean,
+  reason?: string,
+): { ok: boolean; error?: string } {
+  const intact = isBuildQuarantineIntact(cacheRoot, rootId, guard);
+  if (clean && intact) {
+    try {
+      fs.unlinkSync(quarantinePath(cacheRoot));
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message.split('\n')[0] : String(err) };
+    }
+  }
+  const qErr = quarantineCache(cacheRoot, reason ?? (intact ? 'build tampered with verdict cache' : 'verdict cache quarantine marker modified during build'), rootId);
+  return { ok: false, error: qErr ?? (!intact ? 'build command modified the verdict cache quarantine marker' : undefined) };
 }
 
 function chmodTreeWritable(target: string): void {
@@ -105,15 +218,27 @@ function chmodTreeWritable(target: string): void {
   }
 }
 
-/** Called only while holding `.verify.lock` exclusively: wipes `v1/` and lifts `.quarantined`. */
-function clearQuarantinedCache(cacheRoot: string): string | null {
+/** Called only while holding `.verify.lock` exclusively: wipes `v1/` safely (never following symlinks) and lifts `.quarantined`. */
+function clearQuarantinedCache(cacheRoot: string, rootId: DirIdentity): string | null {
   if (!isCacheQuarantined(cacheRoot)) return null;
+  if (!isSameRootDir(cacheRoot, rootId)) return `verdict cache root ${cacheRoot} changed; refused quarantine recovery`;
   const v1Dir = path.join(cacheRoot, 'v1');
   try {
-    fs.rmSync(v1Dir, { recursive: true, force: true });
-  } catch {
-    chmodTreeWritable(v1Dir);
-    try { fs.rmSync(v1Dir, { recursive: true, force: true }); } catch {}
+    const v1St = fs.lstatSync(v1Dir);
+    if (v1St.isSymbolicLink() || !v1St.isDirectory()) {
+      fs.unlinkSync(v1Dir);
+    } else {
+      try { fs.rmSync(v1Dir, { recursive: true, force: true }); }
+      catch {
+        if (!isSameRootDir(cacheRoot, rootId)) return `verdict cache root ${cacheRoot} changed during recovery`;
+        chmodTreeWritable(v1Dir);
+        fs.rmSync(v1Dir, { recursive: true, force: true });
+      }
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      return `verdict cache at ${cacheRoot} is quarantined and v1/ could not be cleared`;
+    }
   }
   try {
     fs.lstatSync(v1Dir);
@@ -123,6 +248,7 @@ function clearQuarantinedCache(cacheRoot: string): string | null {
       return `verdict cache at ${cacheRoot} is quarantined and v1/ could not be verified clear`;
     }
   }
+  if (!isSameRootDir(cacheRoot, rootId)) return `verdict cache root ${cacheRoot} changed before lifting quarantine`;
   const qPath = quarantinePath(cacheRoot);
   try {
     const st = fs.lstatSync(qPath);
@@ -239,34 +365,58 @@ export function detectCacheTamper(cacheRoot: string, before: ReadonlyMap<string,
   return tampered;
 }
 
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; }
-  catch (err) { return (err as NodeJS.ErrnoException)?.code === 'EPERM'; }
+/** Read Linux (boot_id, /proc/<pid>/stat starttime) so recycled PIDs after crashes/reboots never look live. */
+export function readLinuxProcIdentity(pid: number): { bootId: string; startTime: string } | null {
+  if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const bootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const close = stat.lastIndexOf(')');
+    if (close < 0) return null;
+    const fields = stat.slice(close + 2).split(' ');
+    const state = fields[0];
+    const startTime = fields[19];
+    if (!bootId || !startTime || state === 'Z') return null;
+    return { bootId, startTime };
+  } catch { return null; }
 }
 
-function inspectStaleLock(lockPath: string, myToken: string): { stale: boolean; gone?: boolean; ino: number; raw: string } {
+/** Check whether pid is alive and owned by the current OS user (EPERM means another user reused the PID). */
+function isOwnPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch { return false; }
+}
+
+function inspectStaleLock(lockPath: string, myToken: string): { stale: boolean; gone?: boolean; ino: number; raw: string; quarantineOnReap: boolean } {
   let st: fs.Stats;
   try { st = fs.lstatSync(lockPath); } catch (err) {
-    return { stale: false, gone: (err as NodeJS.ErrnoException)?.code === 'ENOENT', ino: 0, raw: '' };
+    return { stale: false, gone: (err as NodeJS.ErrnoException)?.code === 'ENOENT', ino: 0, raw: '', quarantineOnReap: false };
   }
   const ageMs = Date.now() - st.mtimeMs;
-  if (st.isSymbolicLink() || !st.isFile()) return { stale: ageMs > LOCK_WRITE_GRACE_MS, ino: st.ino, raw: '' };
+  if (st.isSymbolicLink() || !st.isFile()) return { stale: ageMs > LOCK_WRITE_GRACE_MS, ino: st.ino, raw: '', quarantineOnReap: true };
   let raw = '';
   try { if (st.size <= 4096) raw = fs.readFileSync(lockPath, 'utf8'); } catch (err) {
-    return { stale: false, gone: (err as NodeJS.ErrnoException)?.code === 'ENOENT', ino: st.ino, raw: '' };
+    return { stale: false, gone: (err as NodeJS.ErrnoException)?.code === 'ENOENT', ino: st.ino, raw: '', quarantineOnReap: false };
   }
-  let parsed: { host?: unknown; pid?: unknown; nonce?: unknown } | null = null;
-  try { parsed = JSON.parse(raw) as { host?: unknown; pid?: unknown; nonce?: unknown }; } catch {}
+  type LockPayload = { host?: unknown; pid?: unknown; nonce?: unknown; mode?: unknown; boot_id?: unknown; start_time?: unknown };
+  let parsed: LockPayload | null = null;
+  try { parsed = JSON.parse(raw) as LockPayload; } catch {}
   if (parsed && typeof parsed.host === 'string' && typeof parsed.pid === 'number' && typeof parsed.nonce === 'string') {
+    const quarantineOnReap = parsed.mode !== 'read';
     if (parsed.host === os.hostname()) {
-      if (!isPidAlive(parsed.pid)) return { stale: true, ino: st.ino, raw };
-      if (parsed.pid === process.pid && raw.trim() !== myToken) return { stale: true, ino: st.ino, raw };
-      return { stale: false, ino: st.ino, raw };
+      if (!isOwnPidAlive(parsed.pid)) return { stale: true, ino: st.ino, raw, quarantineOnReap };
+      if (parsed.pid === process.pid && raw.trim() !== myToken) return { stale: true, ino: st.ino, raw, quarantineOnReap };
+      if (process.platform === 'linux' && typeof parsed.boot_id === 'string' && typeof parsed.start_time === 'string') {
+        const cur = readLinuxProcIdentity(parsed.pid);
+        const sameProc = !!cur && cur.bootId === parsed.boot_id && cur.startTime === parsed.start_time;
+        return { stale: !sameProc, ino: st.ino, raw, quarantineOnReap };
+      }
+      return { stale: ageMs > LIVE_LOCAL_FALLBACK_STALE_MS, ino: st.ino, raw, quarantineOnReap };
     }
-    return { stale: ageMs > LOCK_STALE_MS, ino: st.ino, raw };
+    return { stale: ageMs > LOCK_STALE_MS, ino: st.ino, raw, quarantineOnReap };
   }
-  return { stale: ageMs > LOCK_WRITE_GRACE_MS, ino: st.ino, raw };
+  return { stale: ageMs > LOCK_WRITE_GRACE_MS, ino: st.ino, raw, quarantineOnReap: true };
 }
 
 function withReapMutex(reapPath: string, maxWaitMs: number, fn: () => boolean): boolean {
@@ -288,24 +438,36 @@ function withReapMutex(reapPath: string, maxWaitMs: number, fn: () => boolean): 
   }
 }
 
-function tryReapStaleLock(lockPath: string, reapPath: string, observedIno: number, observedRaw: string): boolean {
+function tryReapStaleLock(
+  cacheRoot: string,
+  rootId: DirIdentity,
+  lockPath: string,
+  reapPath: string,
+  observedIno: number,
+  observedRaw: string,
+  quarantineOnReap: boolean,
+): boolean {
   return withReapMutex(reapPath, 0, () => {
     try {
+      if (!isSameRootDir(cacheRoot, rootId)) return false;
       const curSt = fs.lstatSync(lockPath);
       const curRaw = curSt.isFile() && !curSt.isSymbolicLink() && curSt.size <= 4096 ? fs.readFileSync(lockPath, 'utf8') : '';
-      if (curRaw === observedRaw && (observedIno === 0 || curSt.ino === observedIno)) {
-        if (curSt.isDirectory() && !curSt.isSymbolicLink()) fs.rmSync(lockPath, { recursive: true, force: true });
-        else fs.unlinkSync(lockPath);
-        return true;
+      if (curRaw !== observedRaw || (observedIno !== 0 && curSt.ino !== observedIno)) return false;
+      if (quarantineOnReap) {
+        const qErr = quarantineCache(cacheRoot, 'stale write lock reaped after interrupted verification', rootId);
+        if (qErr) return false;
       }
-      return false;
+      if (curSt.isDirectory() && !curSt.isSymbolicLink()) fs.rmSync(lockPath, { recursive: true, force: true });
+      else fs.unlinkSync(lockPath);
+      return true;
     } catch { return false; }
   });
 }
 
-function releaseOwnedLock(lockPath: string, reapPath: string, lockIno: number, token: string): void {
+function releaseOwnedLock(cacheRoot: string, rootId: DirIdentity, lockPath: string, reapPath: string, lockIno: number, token: string): void {
   withReapMutex(reapPath, REAP_ACQUIRE_MS, () => {
     try {
+      if (!isSameRootDir(cacheRoot, rootId)) return false;
       const curSt = fs.lstatSync(lockPath);
       if (curSt.isSymbolicLink() || !curSt.isFile() || curSt.size > 4096) return false;
       if (lockIno !== 0 && curSt.ino !== lockIno) return false;
@@ -319,26 +481,38 @@ function releaseOwnedLock(lockPath: string, reapPath: string, lockIno: number, t
 export function withCacheLock<T>(
   cacheRoot: string,
   waitMs: number,
-  fn: (lockIntact: () => boolean) => T,
-  opts?: { create?: boolean; recoverQuarantine?: boolean },
+  fn: (lock: CacheLockHandle) => T,
+  opts?: { create?: boolean; recoverQuarantine?: boolean; mode?: 'read' | 'write' },
 ): { ok: true; value: T } | { ok: false; error: string } {
+  let rootId: DirIdentity;
   try {
     if (opts?.create !== false) fs.mkdirSync(cacheRoot, { recursive: true, mode: 0o700 });
     const rootSt = fs.lstatSync(cacheRoot);
     if (!rootSt.isDirectory() || rootSt.isSymbolicLink()) {
       return { ok: false, error: `verdict cache root ${cacheRoot} is not a plain directory` };
     }
+    rootId = { dev: rootSt.dev, ino: rootSt.ino };
   } catch (err) {
     return { ok: false, error: `cannot prepare verdict cache ${cacheRoot}: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}` };
   }
   const lockPath = path.join(cacheRoot, '.verify.lock');
   const reapPath = path.join(cacheRoot, '.verify.lock.reap');
-  const token = JSON.stringify({ host: os.hostname(), pid: process.pid, nonce: randomBytes(8).toString('hex') });
+  const procId = readLinuxProcIdentity(process.pid);
+  const token = JSON.stringify({
+    host: os.hostname(),
+    pid: process.pid,
+    nonce: randomBytes(8).toString('hex'),
+    mode: opts?.mode ?? 'write',
+    ...(procId ? { boot_id: procId.bootId, start_time: procId.startTime } : {}),
+  });
   const start = Date.now();
   let lockIno = 0;
   for (;;) {
     let fd = -1;
     try {
+      if (!isSameRootDir(cacheRoot, rootId)) {
+        return { ok: false, error: `verdict cache root ${cacheRoot} changed while acquiring lock` };
+      }
       fd = fs.openSync(lockPath, 'wx', 0o600);
       fs.writeSync(fd, token + '\n');
       lockIno = fs.fstatSync(fd).ino;
@@ -355,54 +529,67 @@ export function withCacheLock<T>(
       }
       const info = inspectStaleLock(lockPath, token);
       if (info.gone) continue;
-      if (info.stale && tryReapStaleLock(lockPath, reapPath, info.ino, info.raw)) continue;
+      if (info.stale && tryReapStaleLock(cacheRoot, rootId, lockPath, reapPath, info.ino, info.raw, info.quarantineOnReap)) continue;
       if (Date.now() - start >= waitMs) {
-        return { ok: false, error: `verdict cache lock at ${lockPath} stayed held for over ${waitMs}ms` };
+        return { ok: false, error: `verdict cache lock at ${lockPath} stayed held for over ${waitMs}ms (if no gstack-built-verify process is running, remove ${lockPath} and rerun)` };
       }
       Bun.sleepSync(LOCK_POLL_MS);
     }
   }
-  const lockIntact = (): boolean => {
-    try {
-      const st = fs.lstatSync(lockPath);
-      if (st.isSymbolicLink() || !st.isFile() || st.size > 4096) return false;
-      if (lockIno !== 0 && st.ino !== lockIno) return false;
-      return fs.readFileSync(lockPath, 'utf8').trim() === token;
-    } catch { return false; }
+  const handle: CacheLockHandle = {
+    intact(): boolean {
+      if (!isSameRootDir(cacheRoot, rootId)) return false;
+      try {
+        const st = fs.lstatSync(lockPath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > 4096) return false;
+        if (lockIno !== 0 && st.ino !== lockIno) return false;
+        return fs.readFileSync(lockPath, 'utf8').trim() === token;
+      } catch { return false; }
+    },
+    quarantine(reason: string): string | null {
+      return quarantineCache(cacheRoot, reason, rootId);
+    },
+    beginBuild() {
+      return beginBuildQuarantine(cacheRoot, rootId);
+    },
+    endBuild(guard: BuildQuarantineGuard, clean: boolean, reason?: string) {
+      return endBuildQuarantine(cacheRoot, rootId, guard, clean, reason);
+    },
   };
   try {
     if (opts?.recoverQuarantine) {
-      const clearErr = clearQuarantinedCache(cacheRoot);
+      const clearErr = clearQuarantinedCache(cacheRoot, rootId);
       if (clearErr) return { ok: false, error: clearErr };
     }
-    return { ok: true, value: fn(lockIntact) };
+    return { ok: true, value: fn(handle) };
   } finally {
-    releaseOwnedLock(lockPath, reapPath, lockIno, token);
+    releaseOwnedLock(cacheRoot, rootId, lockPath, reapPath, lockIno, token);
   }
 }
 
 /**
  * Offline transactional cache read: serializes with `.verify.lock` so no reader
  * can consume an unverified or tampered record written during an in-flight build.
- * Cold/absent caches return null without creating directories or lockfiles.
+ * Contention returns `ok: false, busy: true` so callers refuse/retry instead of
+ * emitting a stale selection digest for a cache they never inspected.
  */
 export function readCacheLocked(
   cacheRoot: string,
   expect: Omit<CacheRecord, 'schema' | 'verdict' | 'rebuilt_sha256' | 'checked_at'>,
   waitMs: number,
-): { ok: true; record: CacheRecord | null; detail?: string } | { ok: false; detail: string } {
-  const quarantinedMsg = 'verdict cache is quarantined after lock loss; run gstack-built-verify --base <base> --allow-repo-commands to recover';
+): { ok: true; record: CacheRecord | null; detail?: string } | { ok: false; busy: true; detail: string } {
+  const quarantinedMsg = 'verdict cache is quarantined after lock loss or interrupted build; run gstack-built-verify --base <base> --allow-repo-commands to recover';
   if (isCacheQuarantined(cacheRoot)) return { ok: true, record: null, detail: quarantinedMsg };
   try {
     const dirSt = fs.lstatSync(path.join(cacheRoot, 'v1'));
     if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return { ok: true, record: null };
   } catch { return { ok: true, record: null }; }
-  const locked = withCacheLock(cacheRoot, waitMs, (lockIntact) => {
+  const locked = withCacheLock(cacheRoot, waitMs, (lock) => {
     if (isCacheQuarantined(cacheRoot)) return { record: null as CacheRecord | null, quarantined: true };
     const rec = readCache(cacheRoot, expect);
-    return { record: lockIntact() ? rec : null, quarantined: false };
-  }, { create: false, recoverQuarantine: false });
-  if (!locked.ok) return { ok: false, detail: `verdict cache is locked by an active verification (${locked.error}); retry once verification completes` };
+    return { record: lock.intact() ? rec : null, quarantined: false };
+  }, { create: false, recoverQuarantine: false, mode: 'read' });
+  if (!locked.ok) return { ok: false, busy: true, detail: `${CACHE_LOCK_BUSY_MARKER} (${locked.error}); retry once verification completes` };
   if (locked.value.quarantined) return { ok: true, record: null, detail: quarantinedMsg };
   return { ok: true, record: locked.value.record };
 }

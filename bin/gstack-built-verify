@@ -173,29 +173,32 @@ const runCheck = (exec: boolean): BuiltEntryResult[] | { error: string } => {
   ].sort((a, b) => (a.artifact < b.artifact ? -1 : a.artifact > b.artifact ? 1 : 0));
 };
 
-const probe = runCheck(false);
-if ('error' in probe) {
-  process.stderr.write(`${CTX}: ${probe.error}\n`);
-  process.exit(EXIT.refused);
-}
-
-const uncached = probe.filter(r => r.verdict === 'not-cached');
-if (uncached.length && !allowRepo && !offline) {
-  const targetMap = new Map(policy.targets.map(t => [t.artifact, t]));
-  const cmds = uncached.map(r => {
-    const t = targetMap.get(r.artifact)!;
-    return { artifact: t.artifact, cwd: t.cwd, command: t.command };
-  });
-  if (json) {
-    process.stdout.write(JSON.stringify({ state: 'refused', code: 'REPO_COMMANDS_NOT_ALLOWED', commands: cmds }) + '\n');
-  } else {
-    for (const c of cmds) process.stdout.write(`BUILT_COMMAND: ${c.artifact} cwd=${c.cwd} command=${JSON.stringify(c.command)}\n`);
-    process.stderr.write(resultLine(CTX, 'REPO_COMMANDS_NOT_ALLOWED', `${cmds.length} target(s) not in cache; pass --allow-repo-commands to run base-declared build commands in isolated staging`) + '\n');
+let finalRes: BuiltEntryResult[] | { error: string };
+if (allowRepo && !offline) {
+  finalRes = runCheck(true);
+} else {
+  const probe = runCheck(false);
+  if ('error' in probe) {
+    process.stderr.write(`${CTX}: ${probe.error}\n`);
+    process.exit(EXIT.refused);
   }
-  process.exit(EXIT.refused);
+  const uncached = probe.filter(r => r.verdict === 'not-cached');
+  if (uncached.length && !offline) {
+    const targetMap = new Map(policy.targets.map(t => [t.artifact, t]));
+    const cmds = uncached.map(r => {
+      const t = targetMap.get(r.artifact)!;
+      return { artifact: t.artifact, cwd: t.cwd, command: t.command };
+    });
+    if (json) {
+      process.stdout.write(JSON.stringify({ state: 'refused', code: 'REPO_COMMANDS_NOT_ALLOWED', commands: cmds }) + '\n');
+    } else {
+      for (const c of cmds) process.stdout.write(`BUILT_COMMAND: ${c.artifact} cwd=${c.cwd} command=${JSON.stringify(c.command)}\n`);
+      process.stderr.write(resultLine(CTX, 'REPO_COMMANDS_NOT_ALLOWED', `${cmds.length} target(s) not in cache; pass --allow-repo-commands to run base-declared build commands in isolated staging`) + '\n');
+    }
+    process.exit(EXIT.refused);
+  }
+  finalRes = probe;
 }
-
-const finalRes = uncached.length && allowRepo ? runCheck(true) : probe;
 if ('error' in finalRes) {
   process.stderr.write(`${CTX}: ${finalRes.error}\n`);
   process.exit(EXIT.refused);

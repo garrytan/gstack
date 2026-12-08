@@ -25,8 +25,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  BUILT_CACHE_SCHEMA, builtCacheRoot, detectCacheTamper, isCacheQuarantined, quarantineCache,
-  readCache, readCacheLocked, snapshotCacheDir, withCacheLock, writeCache,
+  BUILT_CACHE_SCHEMA, builtCacheRoot, CACHE_LOCK_BUSY_MARKER, detectCacheTamper, isCacheQuarantined,
+  readCache, readCacheLocked, snapshotCacheDir, withCacheLock, writeCache, type CacheLockHandle,
 } from './review-built-cache';
 
 export { BUILT_CACHE_SCHEMA, builtCacheRoot };
@@ -401,7 +401,7 @@ function runBuildInStage(
   inputEntries: readonly TreeEntry[],
   cacheRoot: string,
   expectedBytes: number,
-  lockIntact: () => boolean,
+  lock: CacheLockHandle,
   env?: NodeJS.ProcessEnv,
   reapStrays?: () => boolean,
 ):
@@ -425,6 +425,8 @@ function runBuildInStage(
     fs.mkdirSync(path.dirname(artifactFull), { recursive: true });
     if (fs.existsSync(artifactFull)) return { ok: false, verdict: 'mode', detail: `artifact ${target.artifact} already existed inside staged inputs` };
     const cacheBefore = snapshotCacheDir(cacheRoot);
+    const wal = lock.beginBuild();
+    if (!wal.ok) return { ok: false, verdict: 'build-failed', detail: `cannot arm build quarantine: ${wal.error}` };
     const group = process.platform !== 'win32';
     const logFile = path.join(tmp, 'build.log');
     const fd = fs.openSync(logFile, 'w', 0o600);
@@ -441,16 +443,21 @@ function runBuildInStage(
     }
     if (group && r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
     const straysOk = reapStrays ? reapStrays() : true;
-    if (!lockIntact()) {
-      const qErr = quarantineCache(cacheRoot, 'verdict cache lock ownership lost during build');
-      return { ok: false, verdict: 'build-failed', detail: `build command modified the verdict cache lock during execution; cache quarantined${qErr ? ` (quarantine error: ${qErr})` : ''}` };
+    const lockOk = lock.intact();
+    const tampered = lockOk ? detectCacheTamper(cacheRoot, cacheBefore) : true;
+    const failReason = !lockOk ? 'verdict cache lock ownership lost during build' : tampered ? 'verdict cache modified during build' : !straysOk ? 'stray build processes survived termination' : undefined;
+    const lifted = lock.endBuild(wal.guard, lockOk && !tampered && straysOk, failReason);
+    if (!lockOk) {
+      return { ok: false, verdict: 'build-failed', detail: `build command modified the verdict cache lock during execution; cache quarantined${lifted.error ? ` (${lifted.error})` : ''}` };
     }
-    if (detectCacheTamper(cacheRoot, cacheBefore)) {
-      return { ok: false, verdict: 'build-failed', detail: 'build command modified the verdict cache during execution' };
+    if (tampered) {
+      return { ok: false, verdict: 'build-failed', detail: 'build command modified the verdict cache during execution; cache quarantined' };
     }
     if (!straysOk) {
-      quarantineCache(cacheRoot, 'stray build processes survived termination');
       return { ok: false, verdict: 'build-failed', detail: 'build command left processes running that could not be stopped; cache quarantined' };
+    }
+    if (!lifted.ok) {
+      return { ok: false, verdict: 'build-failed', detail: `verdict cache quarantine could not be lifted safely; cache quarantined${lifted.error ? ` (${lifted.error})` : ''}` };
     }
     const log = readLogTail(logFile);
     if (r.error) {
@@ -541,7 +548,9 @@ export function resolveBuilt(i: {
     };
     if (!i.exec) {
       const r = readCacheLocked(i.cacheRoot, expect, i.lockWaitMs ?? DEFAULT_READ_LOCK_WAIT_MS);
-      if (r.ok && r.record) {
+      if (!r.ok) {
+        results.push({ ...base, verdict: 'build-failed', artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, detail: r.detail });
+      } else if (r.record) {
         results.push({ ...base, verdict: 'verified', artifact_sha256: artifactSha256, rebuilt_sha256: r.record.rebuilt_sha256, inputs_tree_sha: inputsTreeSha, cached: true });
       } else {
         results.push({ ...base, verdict: 'not-cached', artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, detail: r.detail ?? 'not verified in cache; run gstack-built-verify --base <base> --allow-repo-commands' });
@@ -549,12 +558,12 @@ export function resolveBuilt(i: {
       continue;
     }
     const waitMs = i.lockWaitMs ?? DEFAULT_LOCK_WAIT_MS;
-    const locked = withCacheLock(i.cacheRoot, waitMs, (lockIntact): BuiltEntryResult => {
+    const locked = withCacheLock(i.cacheRoot, waitMs, (lock): BuiltEntryResult => {
       const hitLocked = readCache(i.cacheRoot, expect);
       if (hitLocked) {
         return { ...base, verdict: 'verified', artifact_sha256: artifactSha256, rebuilt_sha256: hitLocked.rebuilt_sha256, inputs_tree_sha: inputsTreeSha, cached: true };
       }
-      const built = runBuildInStage(i.root, target, inputEntries, i.cacheRoot, artifactBuf.length, lockIntact, i.env, i.reapStrays);
+      const built = runBuildInStage(i.root, target, inputEntries, i.cacheRoot, artifactBuf.length, lock, i.env, i.reapStrays);
       const postErr = i.postBuildCheck?.() ?? null;
       if (postErr) {
         stopReason = postErr;
@@ -569,8 +578,8 @@ export function resolveBuilt(i: {
           detail: `committed sha256 ${artifactSha256.slice(0, 12)} != rebuilt sha256 ${built.rebuiltSha256.slice(0, 12)}`,
         };
       }
-      if (!lockIntact() || isCacheQuarantined(i.cacheRoot)) {
-        quarantineCache(i.cacheRoot, 'verdict cache lock lost or quarantined before write');
+      if (!lock.intact() || isCacheQuarantined(i.cacheRoot)) {
+        lock.quarantine('verdict cache lock lost or quarantined before write');
         return { ...base, verdict: 'build-failed', artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, detail: 'verdict cache lock lost or quarantined before cache write' };
       }
       const cacheErr = writeCache(i.cacheRoot, {
@@ -581,7 +590,7 @@ export function resolveBuilt(i: {
         inputs_tree_sha: inputsTreeSha, cached: false,
         ...(cacheErr ? { detail: `verified, but cache write failed at ${i.cacheRoot}: ${cacheErr}` } : {}),
       };
-    }, { create: true, recoverQuarantine: true });
+    }, { create: true, recoverQuarantine: true, mode: 'write' });
     if (!locked.ok) {
       results.push({ ...base, verdict: 'build-failed', artifact_sha256: artifactSha256, inputs_tree_sha: inputsTreeSha, detail: locked.error });
       continue;
@@ -673,7 +682,8 @@ export function builtSelection(i: {
   env?: NodeJS.ProcessEnv;
   postBuildCheck?: () => string | null;
   reapStrays?: () => boolean;
-}): BuiltSelection | { error: string } {
+  lockWaitMs?: number;
+}): BuiltSelection | { error: string; busy?: true } {
   const rev = i.head ?? 'HEAD';
   const hidden = builtHiddenInput(i.root, [rev, i.mergeBase], i.patterns, i.policy, i.changed);
   if (hidden) return { error: hidden };
@@ -706,7 +716,11 @@ export function builtSelection(i: {
       detail: `${t.artifact} was deleted at ${rev.slice(0, 12)}; deletions of review_built artifacts stay in review`,
     });
   }
-  const headResults = presentAtHead.length ? resolveBuilt({ root: i.root, rev, targets: presentAtHead, exec: i.exec, cacheRoot: i.cacheRoot, env: i.env, postBuildCheck: i.postBuildCheck, reapStrays: i.reapStrays }) : [];
+  const headResults = presentAtHead.length ? resolveBuilt({ root: i.root, rev, targets: presentAtHead, exec: i.exec, cacheRoot: i.cacheRoot, env: i.env, postBuildCheck: i.postBuildCheck, reapStrays: i.reapStrays, lockWaitMs: i.lockWaitMs }) : [];
+  if (!i.exec) {
+    const busy = headResults.find(r => r.verdict === 'build-failed' && r.detail?.includes(CACHE_LOCK_BUSY_MARKER));
+    if (busy) return { error: busy.detail!, busy: true };
+  }
   const combined = [...dirtyResults, ...deletedResults, ...headResults].sort((a, b) => (a.artifact < b.artifact ? -1 : a.artifact > b.artifact ? 1 : 0));
   const verified = combined.filter(r => r.verdict === 'verified').map(r => r.artifact);
   const failed = combined.filter(r => r.verdict !== 'verified');
@@ -743,7 +757,7 @@ export function builtVerifiedAfterReviewHint(b: BuiltSelection | { error: string
   if (!b || 'error' in b || !b.verified.length || b.failed.some(f => f.verdict === 'not-cached')) return '';
   const shown = b.verified.slice(0, 5).join(', ') + (b.verified.length > 5 ? ` (+${b.verified.length - 5} more)` : '');
   const ref = base.replace(/^(refs\/remotes\/)?origin\//, '');
-  return ` (note: ${b.verified.length} review_built artifact(s) are verified in this machine's cache [${shown}]; one possible cause is that if gstack-built-verify ran after the review so the receipt kept them in review, warm the cache before gstack-review-plan/dispatch with gstack-built-verify --base ${ref} --head ${head} --allow-repo-commands and rerun review; otherwise check whether review_exclude_paths changed on ${ref})`;
+  return ` (note: ${b.verified.length} review_built artifact(s) are verified in this machine's cache [${shown}]; if gstack-built-verify ran after the review so the receipt kept them in review, warm the cache before gstack-review-plan/dispatch with gstack-built-verify --base ${ref} --head ${head} --allow-repo-commands and rerun review; otherwise check whether review_exclude_paths changed on ${ref})`;
 }
 
 /** Paths that review_built forbids from leaving review (protected inputs/manifests and any unverified target). */

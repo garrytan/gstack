@@ -15,7 +15,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { builtCacheRoot, warmBuiltCacheForPin } from '../lib/review-built';
 import { disclosureLine, reviewExclude } from '../lib/review-exclude';
 import { collectCommit } from '../lib/review-collect';
-import { landDirect } from '../lib/ship-queue-land-direct';
+import { landDirect, warmTamperMarkerPath } from '../lib/ship-queue-land-direct';
 import { excludeMismatch, receiptReviewAtHead } from '../lib/ship-receipt-depth';
 import { REVIEW_BUILT_KEY_VERSION } from '../lib/ship-policy';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
@@ -605,9 +605,24 @@ describe('review_exclude_paths with review_built', () => {
     const cachedFiles = fs.existsSync(v1Dir) ? fs.readdirSync(v1Dir).filter(f => f.endsWith('.json')) : [];
     expect(cachedFiles).toEqual([]);
 
-    // Restore .git and verify an offline retry still sees BUILT_NOT_CACHED (never silently bypassed).
+    // Durable cross-process hold: a fresh landDirect process refuses immediately BEFORE any git or gh call while the hold marker exists.
+    const prevSt = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = coldRoot;
+    const holdMarker = warmTamperMarkerPath(repo.work);
+    if (prevSt === undefined) delete process.env.GSTACK_STATE_ROOT;
+    else process.env.GSTACK_STATE_ROOT = prevSt;
+    expect(fs.existsSync(holdMarker)).toBe(true);
+    expect(res.failure?.fix).toContain(holdMarker);
+    const heldRerun = runLandDirectChild({ repoRoot: repo.work, base: 'main', pr: '101', pin, body, stateRoot: coldRoot, allowRepoCommands: false });
+    expect(heldRerun.result.ok).toBe(false);
+    expect(heldRerun.result.failure?.code).toBe('QUEUE_LAND_MERGED_CHECKS');
+    expect(heldRerun.result.failure?.message).toContain('ran no git or gh command');
+    expect(heldRerun.mergeCalled).toBe(false);
+
+    // Restore .git AND remove the durable hold marker, then verify an offline retry sees BUILT_NOT_CACHED (never silently bypassed).
     fs.writeFileSync(cfgPath, origCfg);
     fs.rmSync(hookPath, { force: true });
+    fs.rmSync(holdMarker, { force: true });
     const offlineRetry = runLandDirectChild({ repoRoot: repo.work, base: 'main', pr: '101', pin, body, stateRoot: coldRoot, allowRepoCommands: false }).result;
     expect(offlineRetry.ok).toBe(false);
     expect(offlineRetry.failure?.code).toBe('RECEIPT_INVALID');

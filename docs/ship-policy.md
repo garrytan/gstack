@@ -1830,21 +1830,28 @@ reproduce it:
   --allow-repo-commands` warms the cache only on `BUILT_NOT_CACHED` under the
   same guard that protects `land.merged_checks` (Linux `PR_SET_DUMPABLE=0` and
   child-subreaper stray termination plus the git-directory, config/hosts, and
-  pinned `git`/`gh` snapshot guard), refusing without caching or merging if any
-  guarded path changes or stray processes survive.
+  pinned `git`/`gh` snapshot guard), refusing without caching or merging — and
+  recording a durable checkout hold under `$GSTACK_STATE_ROOT/ship-queue/warm-tamper/`
+  that blocks later `land` runs before any `git` or `gh` call until cleared — if
+  any guarded path changes or stray processes survive.
 - **Isolated staging, scrubbed environment, locked cache, and byte-for-byte
   proof.** Verification extracts only the declared `inputs` from git (never the
   live working tree; symlinks, submodules, and oversized blobs fail closed) into
   a temporary directory (`0700`). Concurrent verifiers and offline readers
   sharing a verdict cache serialize through an exclusive per-cache lock
   (`.verify.lock`) with race-free stale-lock recovery (live local lock owners
-  are never age-reaped, and wait budgets cover the maximum build timeout
-  independently of the waiter's own timeout) so readers never consume an
-  in-flight unverified record and parallel verifiers never delete each other's
-  cache entries. Any modification to `v1/` during a build fails closed, and
-  losing lock ownership quarantines the cache (`.quarantined`) so no reader
-  accepts unverified records until a later exclusive verifier wipes `v1/` and
-  lifts the quarantine. Under `--allow-repo-commands`, `command` runs as your OS
+  bind to Linux `boot_id` + `/proc/<pid>/stat` start time and own-UID liveness
+  so recycled PIDs reap cleanly while live builds are never reaped, and wait
+  budgets cover the maximum build timeout independently of the waiter's own
+  timeout) so readers never consume an in-flight unverified record and parallel
+  verifiers never delete each other's cache entries. Before running a build, the
+  verifier writes a write-ahead quarantine marker (`.quarantined`, lifted only
+  after lock, cache, and stray-process checks all pass; reaping a stale write
+  lock also quarantines the cache before unlinking the lock, and all quarantine
+  and recovery operations bind to the original non-symlink cache directory
+  `(dev, ino)`). Offline readers refuse to emit a selection digest if the cache
+  lock stays busy past their wait budget rather than misclassifying contention
+  as uncached. Under `--allow-repo-commands`, `command` runs as your OS
   user with no filesystem or network sandbox (the same trust boundary as
   `gstack-pregate` and `land.merged_checks`): host tokens are stripped from the
   environment, `HOME`/`TMPDIR`/XDG variables point inside staging, the child

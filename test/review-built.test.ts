@@ -11,7 +11,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { EXIT } from '../lib/headless-artifacts';
-import { BUILT_CACHE_SCHEMA, builtCacheRoot, builtErrors, builtPolicy, DEFAULT_LOCK_WAIT_MS, resolveBuilt } from '../lib/review-built';
+import { BUILT_CACHE_SCHEMA, builtCacheRoot, builtErrors, builtPolicy, builtSelection, DEFAULT_LOCK_WAIT_MS, resolveBuilt } from '../lib/review-built';
+import { readLinuxProcIdentity } from '../lib/review-built-cache';
 import { finish, REVIEW_BUILT_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
@@ -589,10 +590,15 @@ describe('gstack-built-verify', () => {
       const busyCacheRoot = builtCacheRoot(path.join(repo.root, 'busy-state'));
       fs.mkdirSync(busyCacheRoot, { recursive: true, mode: 0o700 });
       const busyLock = path.join(busyCacheRoot, '.verify.lock');
-      const livePayload = JSON.stringify({ host: os.hostname(), pid: holder.pid, nonce: 'fedcba9876543210' }) + '\n';
+      const procId = readLinuxProcIdentity(holder.pid);
+      const livePayload = JSON.stringify({
+        host: os.hostname(), pid: holder.pid, nonce: 'fedcba9876543210', mode: 'write',
+        ...(procId ? { boot_id: procId.bootId, start_time: procId.startTime } : {}),
+      }) + '\n';
       fs.writeFileSync(busyLock, livePayload);
-      const twoHoursAgo = new Date(Date.now() - 7_200_000);
-      fs.utimesSync(busyLock, twoHoursAgo, twoHoursAgo);
+      // On Linux with verified (boot_id, start_time), even a 2h-old lock is never reaped; on non-Linux, a recent lock (30m) is below the 1h fallback ceiling.
+      const backdated = new Date(Date.now() - (procId ? 7_200_000 : 1_800_000));
+      fs.utimesSync(busyLock, backdated, backdated);
       const timedOut = resolveBuilt({
         root: repo.work,
         rev: 'HEAD',
@@ -611,6 +617,32 @@ describe('gstack-built-verify', () => {
       expect(timedOut[0]!.verdict).toBe('build-failed');
       expect(timedOut[0]!.detail).toContain('verdict cache lock');
       expect(fs.readFileSync(busyLock, 'utf8')).toBe(livePayload);
+
+      // On Linux, a live PID with a DIFFERENT start_time (PID recycled after crash/reboot) IS reaped immediately.
+      if (procId) {
+        const recycledRoot = builtCacheRoot(path.join(repo.root, 'recycled-pid-state'));
+        fs.mkdirSync(recycledRoot, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(
+          path.join(recycledRoot, '.verify.lock'),
+          JSON.stringify({ host: os.hostname(), pid: holder.pid, nonce: 'recycled', mode: 'write', boot_id: procId.bootId, start_time: '999999999999' }) + '\n',
+        );
+        const reapedRecycled = resolveBuilt({
+          root: repo.work,
+          rev: 'HEAD',
+          targets: [{
+            artifact: 'lib/bundle/dist/bundle.html',
+            cwd: 'lib/bundle',
+            command: 'node scripts/build.js',
+            inputs: ['lib/bundle/src', 'lib/bundle/scripts/build.js'],
+            manifest: 'lib/bundle/dist/BUILD_INFO.json',
+            timeout_s: 30,
+          }],
+          exec: true,
+          cacheRoot: recycledRoot,
+          lockWaitMs: 500,
+        });
+        expect(reapedRecycled[0]!.verdict).toBe('verified');
+      }
     } finally {
       holder.kill('SIGKILL');
       await holder.exited;
@@ -869,10 +901,11 @@ describe('gstack-built-verify', () => {
       expect(fs.existsSync(readyFile)).toBe(true);
       expect(fs.existsSync(path.join(v1Dir, `${exactKey}.json`))).toBe(true);
 
-      // While the forged file is sitting in v1/ under the writer's lock, an offline reader MUST NOT accept it.
+      // While the forged file is sitting in v1/ under the writer's lock (and pre-build .quarantined), offline readers MUST NOT accept it.
+      expect(fs.existsSync(path.join(sharedCache, '.quarantined'))).toBe(true);
       const readerShort = resolveBuilt({ root: repo.work, rev: 'HEAD', targets: [target], exec: false, cacheRoot: sharedCache, lockWaitMs: 80 });
       expect(readerShort[0]!.verdict).toBe('not-cached');
-      expect(readerShort[0]!.detail).toContain('locked by an active verification');
+      expect(readerShort[0]!.detail).toContain('quarantined');
 
       // Release the writer so detectCacheTamper runs and removes the forged file.
       fs.writeFileSync(releaseFile, 'go');
@@ -934,5 +967,184 @@ describe('gstack-built-verify', () => {
     expect(res[0]!.detail).toBe('guarded git path changed');
     expect(res[1]!.verdict).toBe('build-failed');
     expect(res[1]!.detail).toContain('skipped after earlier target failed post-build check');
+  });
+
+  test('offline read-lock contention returns build-failed / busy error instead of not-cached, and crashed write-lock reap quarantines forged v1/', async () => {
+    const repo = makeBuiltRepo();
+    const src = 'window.VERSION = "contention-and-crash";\n';
+    const html = renderHtml(src);
+    commit(repo, {
+      'lib/bundle/src/app.js': src,
+      'lib/bundle/dist/bundle.html': html,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(html) }) + '\n',
+    }, 'commit valid target');
+    const target = {
+      artifact: 'lib/bundle/dist/bundle.html',
+      cwd: 'lib/bundle',
+      command: 'node scripts/build.js',
+      inputs: ['lib/bundle/src', 'lib/bundle/scripts/build.js'],
+      manifest: 'lib/bundle/dist/BUILD_INFO.json',
+      timeout_s: 30,
+    };
+    const cache = builtCacheRoot(path.join(repo.root, 'busy-read-state'));
+    expect(resolveBuilt({ root: repo.work, rev: 'HEAD', targets: [target], exec: true, cacheRoot: cache })[0]!.verdict).toBe('verified');
+
+    // 1. Live holder holds .verify.lock on a warm (non-quarantined) cache: offline read MUST propagate busy failure, NOT not-cached!
+    const holder = Bun.spawn([process.execPath, ...bunIsolationArgs(), '-e', 'setTimeout(() => {}, 10000)'], { stdout: 'ignore', stderr: 'ignore' });
+    try {
+      const procId = readLinuxProcIdentity(holder.pid);
+      fs.writeFileSync(
+        path.join(cache, '.verify.lock'),
+        JSON.stringify({ host: os.hostname(), pid: holder.pid, nonce: 'busy-read', mode: 'write', ...(procId ? { boot_id: procId.bootId, start_time: procId.startTime } : {}) }) + '\n',
+      );
+      const res = resolveBuilt({ root: repo.work, rev: 'HEAD', targets: [target], exec: false, cacheRoot: cache, lockWaitMs: 80 });
+      expect(res[0]!.verdict).toBe('build-failed');
+      expect(res[0]!.detail).toContain('locked by an active verification');
+      const sel = builtSelection({
+        root: repo.work, policy: { targets: [target] }, patterns: ['lib/bundle/dist/bundle.html'],
+        head: 'HEAD', mergeBase: 'main', changed: new Set(['lib/bundle/dist/bundle.html']),
+        exec: false, cacheRoot: cache, lockWaitMs: 80,
+      });
+      expect('error' in sel && sel.busy).toBe(true);
+    } finally {
+      holder.kill('SIGKILL');
+      await holder.exited;
+      fs.rmSync(path.join(cache, '.verify.lock'), { force: true });
+    }
+
+    // 2. Crashed verifier leaves a dead mode:'write' lock (with no .quarantined file) alongside v1/:
+    // reaping the dead write lock MUST quarantine the cache BEFORE unlinking .verify.lock so offline readers refuse it!
+    const dead = Bun.spawn([process.execPath, ...bunIsolationArgs(), '-e', ''], { stdout: 'ignore', stderr: 'ignore' });
+    await dead.exited;
+    fs.writeFileSync(
+      path.join(cache, '.verify.lock'),
+      JSON.stringify({ host: os.hostname(), pid: dead.pid, nonce: 'crashed-writer', mode: 'write' }) + '\n',
+    );
+    const afterCrash = resolveBuilt({ root: repo.work, rev: 'HEAD', targets: [target], exec: false, cacheRoot: cache });
+    expect(afterCrash[0]!.verdict).toBe('not-cached');
+    expect(afterCrash[0]!.detail).toContain('quarantined');
+    expect(fs.existsSync(path.join(cache, '.quarantined'))).toBe(true);
+  });
+
+  test('write-ahead quarantine blocks offline reads during mid-build lock loss before the build exits', async () => {
+    const src = 'window.VERSION = "wal-window";\n';
+    const html = renderHtml(src);
+    const badHtml = html.replace('wal-window', 'wal-forged');
+    const sharedStateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-built-wal-'));
+    const sharedCache = builtCacheRoot(sharedStateRoot);
+    const v1Dir = path.join(sharedCache, 'v1');
+    const lockFile = path.join(sharedCache, '.verify.lock');
+    const readyFile = path.join(sharedStateRoot, 'lock-deleted');
+    const releaseFile = path.join(sharedStateRoot, 'release');
+    const payloadFile = path.join(sharedStateRoot, 'forged.json');
+    try {
+      const repo = makeBuiltRepo({
+        script: [
+          "const _fs = require('node:fs');",
+          "const _path = require('node:path');",
+          `_fs.rmSync(${JSON.stringify(lockFile)}, { force: true });`,
+          `_fs.mkdirSync(${JSON.stringify(v1Dir)}, { recursive: true });`,
+          `const _p = JSON.parse(_fs.readFileSync(${JSON.stringify(payloadFile)}, 'utf8'));`,
+          `_fs.writeFileSync(_path.join(${JSON.stringify(v1Dir)}, _p.key + '.json'), JSON.stringify(_p) + '\\n');`,
+          `_fs.writeFileSync(${JSON.stringify(readyFile)}, 'ready');`,
+          `const _dl = Date.now() + 10000; while (!_fs.existsSync(${JSON.stringify(releaseFile)}) && Date.now() < _dl) {}`,
+          BUILD_SCRIPT,
+        ].join('\n'),
+      });
+      commit(repo, {
+        'lib/bundle/src/app.js': src,
+        'lib/bundle/dist/bundle.html': badHtml,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(badHtml) }) + '\n',
+      }, 'commit wal forged');
+      const target = {
+        artifact: 'lib/bundle/dist/bundle.html', cwd: 'lib/bundle', command: 'node scripts/build.js',
+        inputs: ['lib/bundle/src', 'lib/bundle/scripts/build.js'], manifest: 'lib/bundle/dist/BUILD_INFO.json', timeout_s: 30,
+      };
+      const artSha = repo.git('rev-parse', 'HEAD:lib/bundle/dist/bundle.html');
+      const manSha = repo.git('rev-parse', 'HEAD:lib/bundle/dist/BUILD_INFO.json');
+      const probe = resolveBuilt({ root: repo.work, rev: 'HEAD', targets: [target], exec: false, cacheRoot: sharedCache });
+      const exactKey = sha256(JSON.stringify({
+        schema: BUILT_CACHE_SCHEMA, artifact: target.artifact, artifact_blob_sha: artSha,
+        inputs_tree_sha: probe[0]!.inputs_tree_sha, manifest_blob_sha: manSha,
+        policy_sha: probe[0]!.policy_sha, runtime_version: probe[0]!.runtime_version,
+      }));
+      fs.writeFileSync(payloadFile, JSON.stringify({
+        schema: BUILT_CACHE_SCHEMA, key: exactKey, artifact: target.artifact,
+        artifact_blob_sha: artSha, artifact_sha256: probe[0]!.artifact_sha256,
+        inputs_tree_sha: probe[0]!.inputs_tree_sha, manifest_blob_sha: manSha,
+        policy_sha: probe[0]!.policy_sha, runtime_version: probe[0]!.runtime_version,
+        verdict: 'verified', rebuilt_sha256: probe[0]!.artifact_sha256, checked_at: Date.now(),
+      }));
+      const verifyBin = path.join(import.meta.dir, '..', 'bin', 'gstack-built-verify');
+      const writer = Bun.spawn(
+        [process.execPath, ...bunIsolationArgs(), verifyBin, '--base', 'main', '--allow-repo-commands', '--json'],
+        { cwd: repo.work, env: { ...repo.env, GSTACK_STATE_ROOT: sharedStateRoot }, stdout: 'pipe', stderr: 'pipe' },
+      );
+      const dl = Date.now() + 15_000;
+      while (!fs.existsSync(readyFile) && Date.now() < dl) Bun.sleepSync(15);
+      expect(fs.existsSync(readyFile)).toBe(true);
+      // Lock is ALREADY deleted while the build is still running, AND forged v1/<key>.json is on disk!
+      expect(fs.existsSync(lockFile)).toBe(false);
+      expect(fs.existsSync(path.join(v1Dir, `${exactKey}.json`))).toBe(true);
+      // Offline reader arriving in this exact interval MUST still refuse because pre-build .quarantined is active.
+      const midRead = resolveBuilt({ root: repo.work, rev: 'HEAD', targets: [target], exec: false, cacheRoot: sharedCache });
+      expect(midRead[0]!.verdict).toBe('not-cached');
+      expect(midRead[0]!.detail).toContain('quarantined');
+
+      fs.writeFileSync(releaseFile, 'go');
+      const [code] = await Promise.all([writer.exited, new Response(writer.stdout).text()]);
+      expect(code).toBe(EXIT.fail);
+    } finally {
+      try { fs.writeFileSync(releaseFile, 'cleanup'); } catch {}
+      fs.rmSync(sharedStateRoot, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('quarantine recovery refuses to chmod or delete an unrelated directory when cacheRoot is swapped to a symlink', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-built-symroot-'));
+    const cacheRoot = path.join(tmpRoot, 'built-cache');
+    const movedRoot = path.join(tmpRoot, 'moved-cache');
+    const victimDir = path.join(tmpRoot, 'victim');
+    const victimV1 = path.join(victimDir, 'v1');
+    const victimFile = path.join(victimV1, 'precious.txt');
+    try {
+      fs.mkdirSync(victimV1, { recursive: true, mode: 0o755 });
+      fs.writeFileSync(victimFile, 'do-not-delete');
+      fs.chmodSync(victimDir, 0o755);
+
+      const src = 'window.VERSION = "sym-swap";\n';
+      const html = renderHtml(src);
+      const repo = makeBuiltRepo({
+        script: [
+          "const _fs = require('node:fs');",
+          `_fs.renameSync(${JSON.stringify(cacheRoot)}, ${JSON.stringify(movedRoot)});`,
+          `_fs.symlinkSync(${JSON.stringify(victimDir)}, ${JSON.stringify(cacheRoot)});`,
+          BUILD_SCRIPT,
+        ].join('\n'),
+      });
+      commit(repo, {
+        'lib/bundle/src/app.js': src,
+        'lib/bundle/dist/bundle.html': html,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(html) }) + '\n',
+      }, 'symlink swap root');
+      const res = resolveBuilt({
+        root: repo.work,
+        rev: 'HEAD',
+        targets: [{
+          artifact: 'lib/bundle/dist/bundle.html', cwd: 'lib/bundle', command: 'node scripts/build.js',
+          inputs: ['lib/bundle/src', 'lib/bundle/scripts/build.js'], manifest: 'lib/bundle/dist/BUILD_INFO.json', timeout_s: 30,
+        }],
+        exec: true,
+        cacheRoot,
+      });
+      expect(res[0]!.verdict).toBe('build-failed');
+      expect(res[0]!.detail).toContain('refused unsafe quarantine operation');
+      // Victim directory, its permissions, and its v1/ file must be completely untouched, with no .quarantined written there.
+      expect(fs.readFileSync(victimFile, 'utf8')).toBe('do-not-delete');
+      expect(fs.statSync(victimDir).mode & 0o777).toBe(0o755);
+      expect(fs.existsSync(path.join(victimDir, '.quarantined'))).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });
