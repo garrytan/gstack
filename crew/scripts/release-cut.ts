@@ -24,8 +24,8 @@
  * is that file; a job's id is its check run's id) are set aside, running or
  * finished: a cut lands its own job on main's head, the commit it may cut.
  * Check runs from NEVER_GATING_WORKFLOWS (workflows whose own header says they
- * never block: the nightly Windows free suite, the weekly mutation report, the
- * Trunk flaky-test upload, the marathon evals and the eval sweep) are set aside
+ * never block: the nightly Windows free suite, the weekly mutation report,
+ * the marathon evals and the eval sweep) are set aside
  * the same way.
  * Matching by job, not check suite, keeps check runs other workflows create
  * through the API, which GitHub files under any github-actions suite on the
@@ -93,7 +93,6 @@ export const CUT_WORKFLOW = '.github/workflows/weekly-release.yml';
 export const NEVER_GATING_WORKFLOWS: readonly string[] = [
   '.github/workflows/windows-free-tests.yml', // nightly Windows suite; minimal support never blocks (docs/support-tiers.md)
   '.github/workflows/mutation-report.yml', // weekly report-only mutation trial; not a required check
-  '.github/workflows/trunk-flaky-tests.yml', // detection only: uploads Free Tests JUnit to Trunk, nothing reads its result
   '.github/workflows/evals-marathon.yml', // non-blocking marathon lane; a red run reports through its own issue
   '.github/workflows/eval-sweep.yml', // weekly diagnostic sweep: no verdict, no pass-rate history
 ];

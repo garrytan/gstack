@@ -445,7 +445,7 @@ describe('release-cut: the cut sets aside its own check runs (GST-2463)', () => 
   // why_new=the list had no wiring check and missed mutation-report.yml (GST-4095); seam=the workflow files themselves; no_claim=GitHub's required checks
   test('every never-gating workflow exists, has no pull_request or push trigger, and its header says it never blocks', () => {
     const root = path.resolve(import.meta.dir, '../..');
-    expect(NEVER_GATING_WORKFLOWS).toEqual(expect.arrayContaining(['.github/workflows/windows-free-tests.yml', '.github/workflows/mutation-report.yml', '.github/workflows/trunk-flaky-tests.yml']));
+    expect(NEVER_GATING_WORKFLOWS).toEqual(expect.arrayContaining(['.github/workflows/windows-free-tests.yml', '.github/workflows/mutation-report.yml']));
     for (const wf of NEVER_GATING_WORKFLOWS) {
       const text = fs.readFileSync(path.join(root, wf), 'utf-8');
       const on = /^on:\n((?:[ #].*\n|\n)*)/m.exec(text)?.[1] ?? '';

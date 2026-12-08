@@ -62,8 +62,7 @@ failed. Check runs from workflows whose own header says they never block are
 set aside the same way: the nightly Windows free suite
 (`.github/workflows/windows-free-tests.yml`, which
 [never blocks](../../docs/support-tiers.md#windows-ci)), the weekly mutation report
-(`mutation-report.yml`), the Trunk flaky-test upload
-(`trunk-flaky-tests.yml`), the marathon evals (`evals-marathon.yml`) and the
+(`mutation-report.yml`), the marathon evals (`evals-marathon.yml`) and the
 eval sweep (`eval-sweep.yml`), listed in `NEVER_GATING_WORKFLOWS`. A red
 `free-tests` or `main-backstop` check still keeps a commit out, and every
 other check run counts as above. The lookup needs the
