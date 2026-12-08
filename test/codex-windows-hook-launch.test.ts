@@ -171,6 +171,7 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       hookScript,
       [
         '#!/usr/bin/env bash',
+        'set -euo pipefail',
         'cat > "$(cygpath -m "$GSTACK_TEST_PAYLOAD_OUT")"',
         'exit "${GSTACK_TEST_EXIT_CODE:-0}"',
         '',
@@ -247,7 +248,8 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       encoding: 'utf8',
       timeout: 60_000,
     });
-    expect(run.status, run.stderr + '\n' + run.stdout).toBe(0);
+    expect(run.status, 'cmdWin=' + cmdWin + '\nstdout=' + run.stdout + '\nstderr=' + run.stderr).toBe(0);
+    expect(fs.existsSync(payloadOut), 'missing payloadOut; cmdWin=' + cmdWin + '\nstdout=' + run.stdout + '\nstderr=' + run.stderr).toBe(true);
     expect(JSON.parse(fs.readFileSync(payloadOut, 'utf8'))).toEqual(JSON.parse(samplePayload));
     expect(fs.existsSync(markerPwned)).toBe(false);
 
