@@ -91,6 +91,41 @@ describe('hot-path preamble gstack-skill-end telemetry parity', () => {
     }
   });
 
+  test('generateHotPathPreambleStub preserves literal AskUserQuestion contract tokens on every host', () => {
+    const requiredAuqTokens = [
+      'body:ELI10:',
+      'Recommendation: X because <why>',
+      '"Pros / cons:" (✅/❌)',
+      'Net:',
+      '"options differ in kind" if kind-based',
+      'option label:(recommended)',
+      'QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`',
+    ];
+    const conductorProseStopRule = ['CONDUCTOR_SESSION', 'true=prose+STOP'].join(': ');
+    for (const host of ALL_HOST_CONFIGS) {
+      const ctx: TemplateContext = {
+        skillName: 'plan-ceo-review',
+        tmplPath: 'plan-ceo-review/SKILL.md.tmpl',
+        host: host.name,
+        paths: HOST_PATHS[host.name],
+        preambleTier: 3,
+        explicitModel: false,
+      };
+      const stub = generateHotPathPreambleStub(ctx);
+      for (const token of requiredAuqTokens) {
+        expect(stub, `${host.name} missing literal AUQ contract token ${token}`).toContain(token);
+      }
+      expect(stub, `${host.name} missing Conductor prose+STOP rule`).toContain(conductorProseStopRule);
+    }
+    const ceoPreamble = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'sections', 'preamble.md'), 'utf8');
+    for (const token of requiredAuqTokens) {
+      expect(ceoPreamble, `plan-ceo-review/sections/preamble.md missing literal AUQ token ${token}`).toContain(token);
+    }
+    expect(ceoPreamble, 'plan-ceo-review/sections/preamble.md missing Conductor prose+STOP rule').toContain(
+      conductorProseStopRule,
+    );
+  });
+
   test('committed review/sections/preamble.md and tier-1 browse/SKILL.md keep all telemetry flags within byte budgets', () => {
     const reviewPreamble = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'preamble.md'), 'utf8');
     expect(Buffer.byteLength(reviewPreamble, 'utf8')).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
