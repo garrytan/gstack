@@ -16,7 +16,7 @@
   "overrides": {
     "chokidar": "4.0.3",
     "cross-spawn": "7.1.2",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
     "nanoid": "5.1.16",
     "source-map-js": "1.2.2",
     "lodash-es": "4.18.1"

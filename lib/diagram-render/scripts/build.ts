@@ -37,6 +37,8 @@ const result = await Bun.build({
   define: {
     __BUNDLE_INFO_DEPS__: JSON.stringify(deps),
     "process.env.NODE_ENV": '"production"',
+    __dirname: '""',
+    __filename: '""',
   },
 });
 if (!result.success) {
@@ -70,6 +72,8 @@ const verifyResult = await Bun.build({
   minify: true,
   define: {
     "process.env.NODE_ENV": '"production"',
+    __dirname: '""',
+    __filename: '""',
   },
 });
 if (!verifyResult.success) {

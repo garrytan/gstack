@@ -47,7 +47,7 @@ describe("dependency-wave smoke", () => {
     ["bun.lock", "zod", "4.6.6"],
     ["bun.lock", "body-parser", "2.4.0"],
     ["lib/diagram-render/bun.lock", "cross-spawn", "7.1.1"],
-    ["lib/diagram-render/bun.lock", "dompurify", "3.4.17"],
+    ["lib/diagram-render/bun.lock", "dompurify", "3.5.1"],
   ];
   const cmp = (a: string, b: string) => {
     const [x, y] = [a, b].map(v => v.split(".").map(Number));
