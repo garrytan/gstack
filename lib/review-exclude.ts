@@ -48,7 +48,6 @@ import { fixedIndex, select, type Matched } from './review-exclude-match';
 import { loadPolicyAt } from './ship-policy-at';
 import { resolveStateRoot } from './state-root';
 import { vendoredCacheRoot, vendoredPolicy, vendoredSelection, type VendoredSelection } from './review-vendored'; import { builtCacheRoot, builtDisclosure, builtExcludeLines, builtPolicy, builtProtectedPaths, builtSelection, type BuiltSelection } from './review-built';
-
 /** The most diff bytes one reader is handed (about 500K tokens); above it the pass stops instead of truncating. */
 export const REVIEW_DIFF_MAX_BYTES = 2_000_000;
 /** The most argument bytes one git command, or the kept-file command a reader runs, may carry (under Windows' 32,767-character command line). */
@@ -519,6 +518,7 @@ export function reviewExclude(i: ExcludeInput): Exclusion {
   const vsel = hiddenManifest ? { error: `${hiddenManifest} matches review_exclude_paths, so readers would not see its pins` } : vpol ? vendoredSelection({ root: i.root, policy: vpol, head: i.head, mergeBase: i.mergeBase, changed: new Set(sel.files.keys()), fetch: !!i.vendoredFetch, cacheRoot: vendoredCacheRoot(resolveStateRoot()) }) : undefined;
   const vendored = vsel && !('error' in vsel) ? new Set(vsel.verified) : undefined;
   const bpol = builtPolicy(load.policy), bsel = bpol ? builtSelection({ root: i.root, policy: bpol, patterns, head: i.head, mergeBase: i.mergeBase, changed: new Set(sel.files.keys()), exec: !!i.builtExec, cacheRoot: builtCacheRoot(resolveStateRoot()) }) : undefined;
+  if (bsel && 'busy' in bsel && bsel.busy) return { state: 'refused', code: 'REVIEW_DIFF_UNREADABLE', lines: [`${i.context}: ${bsel.error}; nothing was planned (REVIEW_DIFF_UNREADABLE)`] };
   const built = bsel && !('error' in bsel) ? new Set(bsel.verified) : undefined, builtProtected = bpol ? builtProtectedPaths(bpol, sel.files.keys(), built ?? new Set()) : undefined, fileName = (s: string) => s.slice(s.lastIndexOf('/') + 1);
   const x: Scope = { ...i, declared, vendored, built, builtProtected, named: new Set(patterns.flatMap(q => /[*?[\\]/.test(fileName(q)) ? [] : (sel.byPattern.get(q) ?? []).filter(f => fileName(f) === fileName(q)))) };
   const attr = attributeBinaryLines(i, claimed.filter(p => !binary.has(p) && !unread.has(p)), unread);

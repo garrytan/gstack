@@ -108,6 +108,36 @@ function changedGitPaths(before: Map<string, GitEntry>, after: Map<string, GitEn
   return [...new Set([...before.keys(), ...after.keys()])].filter(p => !same(before.get(p), after.get(p))).sort();
 }
 
+export interface LandGitGuard {
+  /** Re-snapshot the guarded paths, mark `changedCheckouts` when any changed, and return modified paths. */
+  changed(): string[];
+}
+
+/** Snapshot this checkout's guarded git/config/gh/tool paths and pin git and gh first on PATH before running repo commands during land. */
+export function guardLandGitDir(root: string): { ok: true; guard: LandGitGuard } | { ok: false; detail: string } {
+  const res = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir']);
+  const gitDirs = res.ok ? [...new Set(res.out.split('\n').filter(Boolean))] : [];
+  if (!gitDirs.length) return { ok: false, detail: 'cannot find the checkout\'s git directory' };
+  const tops = gitTops(root, gitDirs, landReadFiles(root));
+  const saved = gitState(root, tops);
+  process.env.PATH = pinnedFirst();
+  return {
+    ok: true,
+    guard: {
+      changed() {
+        const touched = changedGitPaths(saved, gitState(root, tops));
+        if (touched.length) changedCheckouts.add(root);
+        return touched;
+      },
+    },
+  };
+}
+
+export function formatChangedGitPaths(root: string, touched: readonly string[]): string {
+  return touched.slice(0, 20).map(p => (p.startsWith(root + path.sep) ? path.relative(root, p) : p)).join(', ')
+    + (touched.length > 20 ? ` and ${touched.length - 20} more` : '');
+}
+
 export const LAND_EXPLANATION = '{ merged_checks, docs_only_skip? } or null, read from the base revision only: under merge: direct, when the base moved past a pin\'s merge base, `land --pin` builds the pin merged onto the base tip in a fresh clone outside the checkout (its own .git, a copy of the checkout\'s node_modules) and runs each merged_checks command there (at most 16, 512 characters each, 15 minutes each); it lands only when every one exits 0, and refuses on a conflict (QUEUE_LAND_NOT_CLEAN) or a failure (QUEUE_LAND_MERGED_CHECKS). They are repo commands: land runs them only with --allow-repo-commands (else REPO_COMMANDS_NOT_ALLOWED), never under --dry-run, with PATH and locale as the only environment and a throwaway HOME. null lands a stale base unchecked with a STALE_BASE: warn line. docs_only_skip names merged_checks commands land skips for a pin lib/docs-only.ts calls human docs only (docs/pregate.md#docs-only) and needs min_gstack_version at its own introducing release. merge_commit_paths lists git glob pathspecs (at most 64, 256 characters each, no `..`): a PR that changes one lands as a merge commit instead of a squash, so an eval results PR keeps the commits its run receipts point to (docs/writing-prs.md#the-commit-on-main); it needs min_gstack_version at its own introducing release, and with it merged_checks may be left out. merged_ci { workflow, profile } runs CI on the tree that would land, after any merged_checks pass: land pushes the merged commit to the scratch branch gstack-land/<pr>, dispatches the workflow there, waits up to 45 minutes, and lands only when lib/run-evidence.ts accepts that run (an earlier land\'s workflow_dispatch run on gstack-land/<pr> whose head commit has the same merged tree is reused instead of a new dispatch: waited on while it runs, refused when red) under the named run profile of the base\'s .gstack/pregate.json with the merged tree as its tested tree (a red run refuses with QUEUE_LAND_MERGED_CHECKS; a run that cannot start, finish or be proved refuses with QUEUE_NOT_READY); it runs on CI, so it needs no --allow-repo-commands, never runs under --dry-run, and the branch is deleted whatever the outcome; with it merged_checks may be left out, and an older gstack ignores it with a warning. An unknown key under land is a warning, ignored.';
 
 /** The keys this gstack reads under land; any other is a warning (lib/ship-policy.ts policyWarnings), never an error. */
@@ -147,7 +177,7 @@ const openLibc = () => dlopen('libc.so.6', {
 }).symbols;
 let libc: ReturnType<typeof openLibc> | undefined;
 /** PR_SET_DUMPABLE 0 (confirmed with PR_GET_DUMPABLE) and PR_SET_CHILD_SUBREAPER 1; null when both hold, else why not. */
-function closeLandProc(): string | null {
+export function closeLandProc(): string | null {
   try {
     libc ??= openLibc();
     const set = libc.prctl(4, 0, 0, 0, 0), now = libc.prctl(3, 0, 0, 0, 0), reaper = libc.prctl(36, 1, 0, 0, 0);
@@ -155,7 +185,8 @@ function closeLandProc(): string | null {
   } catch (e) { return (e as Error).message; }
 }
 /** After a check, land (a subreaper) has no children of its own, so every child is something the check left behind: SIGKILL the live ones and reap the dead until none is live; false when some survive a second of passes. */
-function killStrays(): boolean {
+export function killStrays(): boolean {
+  libc ??= openLibc();
   for (let pass = 0; pass < 100; pass++) {
     const kids = fs.readdirSync('/proc').filter(d => /^\d+$/.test(d)).map(d => {
       const stat = read(`/proc/${d}/stat`) ?? '';
@@ -207,11 +238,8 @@ export function runMergedChecks(root: string, base: string, pin: string, checks:
     const linux = process.platform === 'linux';
     const open = linux ? closeLandProc() : null;
     if (open) return { ok: false, conflict: false, setup: true, tree, detail: `cannot close land's /proc environment to the checks (${open}), so they did not run` };
-    const gitDirs = [...new Set(git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir']).out.split('\n').filter(Boolean))];
-    if (!gitDirs.length) return { ok: false, conflict: false, setup: true, tree, detail: 'cannot find the checkout\'s git directory, so the checks did not run' };
-    const tops = gitTops(root, gitDirs, landReadFiles(root));
-    const saved = gitState(root, tops);
-    process.env.PATH = pinnedFirst();
+    const guarded = guardLandGitDir(root);
+    if (!guarded.ok) return { ok: false, conflict: false, setup: true, tree, detail: `${guarded.detail}, so the checks did not run` };
     let failed = '', setup = false;
     let touched: string[] = [];
     try {
@@ -235,11 +263,10 @@ export function runMergedChecks(root: string, base: string, pin: string, checks:
       else if (status?.out) failed = `the checks changed tracked files on the merged tree ${tree.slice(0, 12)}, so it was not the tree they passed: ${status.out.split('\n').slice(0, 6).join(', ')}`;
       if (linux && !killStrays()) failed ||= `git on the merged tree ${tree.slice(0, 12)} left processes running that land could not stop`;
     } finally {
-      touched = changedGitPaths(saved, gitState(root, tops));
-      if (touched.length) changedCheckouts.add(root);
+      touched = guarded.guard.changed();
     }
     if (touched.length) {
-      const named = touched.slice(0, 20).map(p => p.startsWith(root + path.sep) ? path.relative(root, p) : p).join(', ') + (touched.length > 20 ? ` and ${touched.length - 20} more` : '');
+      const named = formatChangedGitPaths(root, touched);
       return { ok: false, conflict: false, tampered: true, tree, detail: `the checks changed ${named}, which land's later git and gh calls read, on the merged tree ${tree.slice(0, 12)}, so land made no further git or gh call and left the land lock held; inspect each path and restore it from a trusted copy (delete a hook the checks added) before any git command in this checkout, then release the lock as the LOCK line says` };
     }
     if (failed) return { ok: false, conflict: false, setup, tree, detail: failed };

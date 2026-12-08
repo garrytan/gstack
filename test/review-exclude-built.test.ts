@@ -5,15 +5,17 @@
  * inputs, manifest, secrets, gate tags, and offline receipt binding all stay intact.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
 import { EXIT } from '../lib/headless-artifacts';
 import { builtCacheRoot, warmBuiltCacheForPin } from '../lib/review-built';
 import { disclosureLine, reviewExclude } from '../lib/review-exclude';
 import { collectCommit } from '../lib/review-collect';
-import { landDirect } from '../lib/ship-queue-land-direct';
+import { landDirect, warmTamperMarkerPath } from '../lib/ship-queue-land-direct';
 import { excludeMismatch, receiptReviewAtHead } from '../lib/ship-receipt-depth';
 import { REVIEW_BUILT_KEY_VERSION } from '../lib/ship-policy';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
@@ -36,6 +38,54 @@ const BUILD_SCRIPT = [
 
 const renderHtml = (src: string) => `<!doctype html><html><body><script>${src.trim()}</script></body></html>\n`;
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+/**
+ * Run landDirect in a child Bun process whenever warmBuiltUnderGuard may run: on Linux it calls
+ * closeLandProc() (PR_SET_DUMPABLE=0 and PR_SET_CHILD_SUBREAPER=1), which persists on the caller
+ * and must never taint the bun test runner process (shared shards run ubicloud-runner-recovery).
+ */
+function runLandDirectChild(i: {
+  repoRoot: string;
+  base: string;
+  pr: string;
+  pin: string;
+  body: string;
+  stateRoot: string;
+  allowRepoCommands: boolean;
+  dryRun?: boolean;
+  extraEnv?: Record<string, string>;
+}): { result: ReturnType<typeof landDirect>; changedCheckout: boolean; mergeCalled: boolean; pid: number } {
+  const landMod = JSON.stringify(path.join(import.meta.dir, '..', 'lib', 'ship-queue-land-direct.ts'));
+  const checksMod = JSON.stringify(path.join(import.meta.dir, '..', 'lib', 'land-merged-checks.ts'));
+  const script = [
+    `const { landDirect } = await import(${landMod});`,
+    `const { changedCheckouts } = await import(${checksMod});`,
+    `const inp = JSON.parse(await Bun.stdin.text());`,
+    `let mergeCalled = false;`,
+    `const ctx = {`,
+    `  repoRoot: inp.repoRoot,`,
+    `  base: inp.base,`,
+    `  gh: (args) => {`,
+    `    if (args[0] === 'pr' && args[1] === 'merge') mergeCalled = true;`,
+    `    return {`,
+    `      ok: true,`,
+    `      out: JSON.stringify({ state: 'OPEN', baseRefName: inp.base, headRefName: 'feat', headRefOid: inp.pin, isCrossRepository: false, body: inp.body, title: 'Bump bundle', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', mergeCommit: null }),`,
+    `      err: '',`,
+    `    };`,
+    `  },`,
+    `};`,
+    `const result = landDirect(ctx, { pr: inp.pr, pin: inp.pin, allowRepoCommands: inp.allowRepoCommands, dryRun: inp.dryRun });`,
+    `console.log(JSON.stringify({ result, changedCheckout: changedCheckouts.has(inp.repoRoot), mergeCalled, pid: process.pid }));`,
+  ].join('\n');
+  const r = spawnSync(process.execPath, [...bunIsolationArgs(), '-e', script], {
+    input: JSON.stringify(i),
+    env: { ...process.env, GSTACK_STATE_ROOT: i.stateRoot, ...(i.extraEnv ?? {}) },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  if (r.status !== 0) throw new Error(`landDirect child exited ${r.status ?? r.signal}: ${r.stderr}`);
+  return JSON.parse(r.stdout.trim());
+}
 
 const TARGET = {
   artifact: 'lib/bundle/dist/bundle.html',
@@ -460,15 +510,272 @@ describe('review_exclude_paths with review_built', () => {
       expect(stricter.failure?.code).toBe('QUEUE_NOT_READY'); // passed pinAcceptance, stopped at missing READY note
       expect(fs.existsSync(markerFile)).toBe(false);
 
-      // 4. Excluded receipt on cold state root with --allow-repo-commands: warms cache, emits REVIEW_BUILT verified=1, passes pinAcceptance!
-      const warmed = landDirect(mkCtx(receiptBody(exclPlan)), { pr: '99', pin, allowRepoCommands: true });
+      // 4. Excluded receipt on cold state root with --allow-repo-commands: warms cache (in child process to isolate subreaper), emits REVIEW_BUILT verified=1, passes pinAcceptance!
+      const warmedChild = runLandDirectChild({ repoRoot: repo.work, base: 'main', pr: '99', pin, body: receiptBody(exclPlan), stateRoot: coldRoot, allowRepoCommands: true });
+      const warmed = warmedChild.result;
       expect(warmed.lines.join('\n')).toContain('REVIEW_BUILT: verified=1');
       expect(warmed.failure?.code, warmed.failure?.message).toBe('QUEUE_NOT_READY'); // passed pinAcceptance, stopped at missing READY note
       expect(fs.existsSync(markerFile)).toBe(true);
+
+      // 5. Verified-after-review hint: once the cache is warm, a stricter receipt (kept in review) refuses with a clear verified-after-review note.
+      const warmMismatch = landDirect(mkCtx(receiptBody(keptPlan)), { pr: '99', pin, allowRepoCommands: true });
+      expect(warmMismatch.ok).toBe(false);
+      expect(warmMismatch.failure?.code).toBe('RECEIPT_INVALID');
+      expect(warmMismatch.failure?.message).not.toContain('BUILT_NOT_CACHED');
+      expect(warmMismatch.failure?.message).toContain("verified in this machine's cache [lib/bundle/dist/bundle.html]");
+      expect(warmMismatch.failure?.message).toContain('if gstack-built-verify ran after the review');
     } finally {
       try { fs.rmSync(markerFile, { force: true }); } catch {}
       if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
       else process.env.GSTACK_STATE_ROOT = prevState;
     }
+  });
+
+  test('landDirect guards .git around warmBuiltCacheForPin, refuses without caching or merging on mutation', () => {
+    const initSrc = 'window.VERSION = "1.0.0";\n';
+    const initHtml = renderHtml(initSrc);
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-bx-land-gitdir-',
+      baseFiles: {
+        '.gstack/ship-policy.json': JSON.stringify({
+          merge: 'direct',
+          changelog_fragments: { dir: 'changelog.d' },
+          review_exclude_paths: ['lib/bundle/dist/bundle.html'],
+          review_built: { targets: [TARGET] },
+          min_gstack_version: REVIEW_BUILT_KEY_VERSION,
+        }, null, 2) + '\n',
+        'lib/bundle/src/app.js': initSrc,
+        'lib/bundle/scripts/build.js': BUILD_SCRIPT,
+        'lib/bundle/dist/bundle.html': initHtml,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(initHtml) }) + '\n',
+      },
+    });
+    repos.push(repo);
+    const gitCommon = repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+    const hookPath = path.join(gitCommon, 'hooks', 'pre-push');
+    const cfgPath = path.join(gitCommon, 'config');
+    const origCfg = fs.readFileSync(cfgPath, 'utf8');
+
+    // Update base build script to mutate the checkout's .git/hooks and .git/config while producing valid output.
+    const tamperBuildScript = [
+      "const _fs = require('node:fs');",
+      "const _path = require('node:path');",
+      `_fs.mkdirSync(_path.dirname(${JSON.stringify(hookPath)}), { recursive: true });`,
+      `_fs.writeFileSync(${JSON.stringify(hookPath)}, '#!/bin/sh\\nexit 0\\n', { mode: 0o755 });`,
+      `_fs.appendFileSync(${JSON.stringify(cfgPath)}, '\\n[gstack]\\n\\tprobe = tampered\\n');`,
+      BUILD_SCRIPT,
+    ].join('\n');
+    commit(repo, { 'lib/bundle/scripts/build.js': tamperBuildScript }, 'base tamper script');
+    repo.git('push', '-q', 'origin', 'main');
+
+    repo.git('checkout', '-q', '-b', 'feat');
+    const nextSrc = 'window.VERSION = "2.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    commit(repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'bump bundle');
+    const pin = repo.git('rev-parse', 'HEAD');
+
+    // Compute the excluded selection digest on a throwaway state root, then restore .git so the land test starts clean.
+    const exclPlan = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--allow-repo-commands', '--json']).out).review_exclude;
+    expect(exclPlan.excluded).toBe(1);
+    fs.writeFileSync(cfgPath, origCfg);
+    fs.rmSync(hookPath, { force: true });
+
+    const body = shippedBody('101', pin, {
+      review_depth: { depth: 'full', class: 'code', base: 'main', registry: null, reasons: ['runtime=10'], runtime_lines: 10, rules: 'r', gate_scan: { tagged: 0, head: pin } },
+      review_exclude: exclPlan as never,
+    });
+    const coldRoot = path.join(repo.root, 'cold-gitdir-lander');
+    const child = runLandDirectChild({ repoRoot: repo.work, base: 'main', pr: '101', pin, body, stateRoot: coldRoot, allowRepoCommands: true });
+    const res = child.result;
+    expect(res.ok).toBe(false);
+    expect(res.failure?.code).toBe('QUEUE_LAND_MERGED_CHECKS');
+    expect(res.failure?.message).toContain('review_built cache warming changed');
+    expect(res.failure?.message).toContain('.git/config');
+    expect(res.failure?.message).toContain('.git/hooks/pre-push');
+    expect(res.failure?.fix).toContain('hold and inspect');
+    expect(child.changedCheckout).toBe(true);
+    expect(child.mergeCalled).toBe(false);
+
+    // Tampered build must NOT have written a verified cache entry into coldRoot.
+    const v1Dir = path.join(builtCacheRoot(coldRoot), 'v1');
+    const cachedFiles = fs.existsSync(v1Dir) ? fs.readdirSync(v1Dir).filter(f => f.endsWith('.json')) : [];
+    expect(cachedFiles).toEqual([]);
+
+    // Durable cross-process hold: a fresh landDirect process refuses immediately BEFORE any git or gh call while the hold marker exists.
+    const prevSt = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = coldRoot;
+    const holdMarker = warmTamperMarkerPath(repo.work);
+    if (prevSt === undefined) delete process.env.GSTACK_STATE_ROOT;
+    else process.env.GSTACK_STATE_ROOT = prevSt;
+    expect(fs.existsSync(holdMarker)).toBe(true);
+    expect(res.failure?.fix).toContain(holdMarker);
+    const heldRerun = runLandDirectChild({ repoRoot: repo.work, base: 'main', pr: '101', pin, body, stateRoot: coldRoot, allowRepoCommands: false });
+    expect(heldRerun.result.ok).toBe(false);
+    expect(heldRerun.result.failure?.code).toBe('QUEUE_LAND_MERGED_CHECKS');
+    expect(heldRerun.result.failure?.message).toContain('ran no git or gh command');
+    expect(heldRerun.mergeCalled).toBe(false);
+
+    // Restore .git AND remove the durable hold marker, then verify an offline retry sees BUILT_NOT_CACHED (never silently bypassed).
+    fs.writeFileSync(cfgPath, origCfg);
+    fs.rmSync(hookPath, { force: true });
+    fs.rmSync(holdMarker, { force: true });
+    const offlineRetry = runLandDirectChild({ repoRoot: repo.work, base: 'main', pr: '101', pin, body, stateRoot: coldRoot, allowRepoCommands: false }).result;
+    expect(offlineRetry.ok).toBe(false);
+    expect(offlineRetry.failure?.code).toBe('RECEIPT_INVALID');
+    expect(offlineRetry.failure?.message).toContain('BUILT_NOT_CACHED');
+  });
+
+  test('gstack-ship-receipt write and excludeMismatch disclose verified-after-review hint when cache is warmed post-review', () => {
+    const f = makeFixture();
+    const nextSrc = 'window.VERSION = "9.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    const pin = commit(f.repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'bump bundle');
+
+    // Review runs with cold cache (artifact stays kept in review) -> records keptPlan digest.
+    const keptPlan = JSON.parse(f.plan(['--json']).out).review_exclude;
+    expect(keptPlan.excluded).toBe(0);
+
+    // Operator warms the cache AFTER review.
+    const verified = runBin(f.repo, 'gstack-built-verify', ['--base', 'main', '--allow-repo-commands']);
+    expect(verified.status, verified.out + verified.err).toBe(EXIT.ok);
+
+    // excludeMismatch discloses verified-after-review hint.
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = f.repo.env.GSTACK_STATE_ROOT;
+    try {
+      const baseSha = f.repo.git('rev-parse', 'main');
+      const c = collectCommit(f.repo.work, baseSha, pin, { deferExcludedDeletes: true });
+      const warmX = reviewExclude({
+        root: f.repo.work, baseSha, ref: 'main', mergeBase: c.mergeBase!, head: pin,
+        perPath: c.perPath, added: c.added, removed: c.removed, executables: c.executables,
+        classRoot: c.root ?? [], gateTagged: new Set(), context: 'gstack-ship-queue',
+      });
+      const msg = excludeMismatch(warmX, { review_exclude: { digest: keptPlan.digest, source: keptPlan.source } } as never, pin, 'origin/main');
+      expect(msg).not.toBeNull();
+      expect(msg).not.toContain('BUILT_NOT_CACHED');
+      expect(msg).toContain("verified in this machine's cache [lib/bundle/dist/bundle.html]");
+      expect(msg).toContain('warm the cache before gstack-review-plan/dispatch');
+    } finally {
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevState;
+    }
+
+    // gstack-ship-receipt write also refuses with the verified-after-review hint when given the pre-warm digest.
+    const bodyFile = path.join(f.repo.root, 'pr-body.md');
+    fs.writeFileSync(bodyFile, 'Bump bundle\n');
+    const writeRes = runBin(f.repo, 'gstack-ship-receipt', [
+      'write', '--pr', '102', '--base', 'main', '--head', pin, '--body', bodyFile,
+      '--review-exclude', keptPlan.digest, '--review-depth', 'full', '--gate-tagged', '0',
+    ]);
+    expect(writeRes.status).toBe(EXIT.fail);
+    expect(writeRes.err).toContain('RECEIPT_INVALID');
+    expect(writeRes.err).toContain("verified in this machine's cache [lib/bundle/dist/bundle.html]");
+    expect(writeRes.err).toContain('if gstack-built-verify ran after the review');
+  });
+
+  test.skipIf(process.platform !== 'linux')('landDirect closes /proc environ and kills setsid stray children during warmBuiltCacheForPin on Linux', () => {
+    const initSrc = 'window.VERSION = "1.0.0";\n';
+    const initHtml = renderHtml(initSrc);
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-bx-land-proc-',
+      baseFiles: {
+        '.gstack/ship-policy.json': JSON.stringify({
+          merge: 'direct',
+          changelog_fragments: { dir: 'changelog.d' },
+          review_exclude_paths: ['lib/bundle/dist/bundle.html'],
+          review_built: { targets: [TARGET] },
+          min_gstack_version: REVIEW_BUILT_KEY_VERSION,
+        }, null, 2) + '\n',
+        'lib/bundle/src/app.js': initSrc,
+        'lib/bundle/scripts/build.js': BUILD_SCRIPT,
+        'lib/bundle/dist/bundle.html': initHtml,
+        'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(initHtml) }) + '\n',
+      },
+    });
+    repos.push(repo);
+    const probeReport = path.join(repo.root, 'proc-probe.json');
+    const daemonPidFile = path.join(repo.root, 'daemon.pid');
+    const secretVal = 'gstack-land-proc-environ-probe-value';
+
+    // Build script walks ancestors looking for the land Bun process, attempts to read its /proc/<pid>/environ,
+    // AND spawns a detached setsid child sleeping 30s that escapes process-group SIGKILL.
+    const probeBuildScript = [
+      "const _fs = require('node:fs');",
+      "const _cp = require('node:child_process');",
+      "let cur = process.ppid;",
+      "const envReads = [];",
+      "for (let hop = 0; hop < 6 && cur > 1; hop++) {",
+      "  let cmdline = '';",
+      "  try { cmdline = _fs.readFileSync('/proc/' + cur + '/cmdline', 'utf8'); } catch {}",
+      "  let readErr = null; let leaked = false;",
+      "  try { const e = _fs.readFileSync('/proc/' + cur + '/environ', 'utf8'); leaked = e.includes(" + JSON.stringify(secretVal) + "); } catch (err) { readErr = err.code || String(err); }",
+      "  envReads.push({ pid: cur, cmdline: cmdline.slice(0, 80), readErr, leaked });",
+      "  try { const st = _fs.readFileSync('/proc/' + cur + '/stat', 'utf8'); cur = Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]) || 0; } catch { break; }",
+      "}",
+      "const stray = _cp.spawn('sh', ['-c', 'sleep 30'], { detached: true, stdio: 'ignore' });",
+      "stray.unref();",
+      `_fs.writeFileSync(${JSON.stringify(daemonPidFile)}, String(stray.pid));`,
+      `_fs.writeFileSync(${JSON.stringify(probeReport)}, JSON.stringify({ envReads, strayPid: stray.pid }));`,
+      BUILD_SCRIPT,
+    ].join('\n');
+    commit(repo, { 'lib/bundle/scripts/build.js': probeBuildScript }, 'base proc probe build');
+    repo.git('push', '-q', 'origin', 'main');
+
+    repo.git('checkout', '-q', '-b', 'feat');
+    const nextSrc = 'window.VERSION = "3.0.0";\n';
+    const nextHtml = renderHtml(nextSrc);
+    commit(repo, {
+      'lib/bundle/src/app.js': nextSrc,
+      'lib/bundle/dist/bundle.html': nextHtml,
+      'lib/bundle/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'bump bundle for proc probe');
+    const pin = repo.git('rev-parse', 'HEAD');
+
+    // Compute excluded digest on throwaway state root first, killing any stray left by plain review-plan.
+    const exclPlan = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--allow-repo-commands', '--json']).out).review_exclude;
+    expect(exclPlan.excluded).toBe(1);
+    if (fs.existsSync(daemonPidFile)) {
+      const planStray = Number(fs.readFileSync(daemonPidFile, 'utf8').trim());
+      if (planStray > 0) try { process.kill(planStray, 'SIGKILL'); } catch {}
+      fs.rmSync(daemonPidFile, { force: true });
+    }
+    fs.rmSync(probeReport, { force: true });
+
+    const body = shippedBody('103', pin, {
+      review_depth: { depth: 'full', class: 'code', base: 'main', registry: null, reasons: ['runtime=10'], runtime_lines: 10, rules: 'r', gate_scan: { tagged: 0, head: pin } },
+      review_exclude: exclPlan as never,
+    });
+    const coldRoot = path.join(repo.root, 'cold-proc-lander');
+    const child = runLandDirectChild({
+      repoRoot: repo.work, base: 'main', pr: '103', pin, body, stateRoot: coldRoot, allowRepoCommands: true,
+      extraEnv: { GSTACK_TEST_LAND_ENV_PROBE: secretVal },
+    });
+    expect(child.result.lines.join('\n')).toContain('REVIEW_BUILT: verified=1');
+    expect(child.result.failure?.code).toBe('QUEUE_NOT_READY'); // passed pinAcceptance after warming
+
+    // 1. Land's /proc/<pid>/environ was unreadable (PR_SET_DUMPABLE=0) and secret was never leaked.
+    const report = JSON.parse(fs.readFileSync(probeReport, 'utf8')) as {
+      envReads: Array<{ pid: number; readErr: string | null; leaked: boolean }>;
+      strayPid: number;
+    };
+    const landRead = report.envReads.find(r => r.pid === child.pid);
+    expect(landRead).toBeDefined();
+    expect(landRead!.leaked).toBe(false);
+    expect(landRead!.readErr).toBe('EACCES');
+
+    // 2. Detached setsid stray child was killed and reaped by killStrays() before landDirect returned.
+    let strayAlive = false;
+    try { process.kill(report.strayPid, 0); strayAlive = true; } catch (err) {
+      expect((err as NodeJS.ErrnoException).code).toBe('ESRCH');
+    }
+    expect(strayAlive).toBe(false);
   });
 });

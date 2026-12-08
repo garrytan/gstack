@@ -297,7 +297,9 @@
     { "file": "lib/port/audit-catalog.ts", "movedFrom": "(new: declarative/command mutant catalog loader and resume journal validator)" },
     { "file": "lib/port/audit.ts", "movedFrom": "(new: crash-resumable, order-independent detached-worktree mutation audit runner and cleanup)" },
     { "file": "lib/port/report.ts", "movedFrom": "(new: deterministic PORT footer, JSON envelope, text renderers, public-safe sanitizer, and redacted crash logger)" },
-    { "file": "lib/port/cli.ts", "movedFrom": "(new: CLI entrypoint behind bin/gstack-port)" }
+    { "file": "lib/port/cli.ts", "movedFrom": "(new: CLI entrypoint behind bin/gstack-port)" },
+    { "file": "lib/review-built.ts", "movedFrom": "(new: deterministic built-artifact rebuild verification and ship-policy target schema)" },
+    { "file": "lib/review-built-cache.ts", "movedFrom": "lib/review-built.ts (verdict cache storage, exclusive per-cache lock with stale reaping, and tamper detection)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },

@@ -19,7 +19,7 @@
 import { MIN_POLL_MS, pollDelayMs } from './gh-poll';
 import { mergedChecksFor } from './land-docs-only';
 import { landMergedCi } from './land-merged-ci';
-import { changedCheckouts, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
+import { changedCheckouts, closeLandProc, formatChangedGitPaths, guardLandGitDir, killStrays, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
 import { landPlan } from './plan-record';
 import { classifyRelease, RELEASE_BRANCH } from './release-stamp';
 import { versionAtRef } from './restamp';
@@ -27,7 +27,10 @@ import type { ShipPolicy } from './ship-policy';
 import { ciAtHead, loadBasePolicy, type QueueContext, type StepOutput } from './ship-queue';
 import { git, queueHooksOff, type QueueFailure } from '../crew/lib/ship-queue-gate';
 import { acquireLandLock, DIRECT_LOCK_TTL_MS, lockLabel, ownsLock, readLock, type HeldLandLock, type LandLock } from '../crew/lib/ship-queue-land-lock';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { activeFreeze, loadReady, persist, rebuildFromNotes, repoIdentity, type FreezeRecord } from '../crew/lib/ship-queue-train-record';
 import { builtCacheRoot, builtExcludeLines, warmBuiltCacheForPin } from './review-built';
 import { resolveStateRoot } from './state-root';
@@ -160,12 +163,113 @@ function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, m
   return { ok: true, run, lines: [...lines, `MERGED: #${pr} as ${merge}`, `LANDED: origin/${ctx.base} tree ${tree} equals the pin merged onto ${parent}`, `NOTE: land #${pr}@${pin.slice(0, 12)} (${note.detail})`] };
 }
 
+/** Durable cross-process hold marker written when review_built cache warming mutates guarded checkout paths or leaves strays. */
+export function warmTamperMarkerPath(root: string): string {
+  let keyRoot = path.resolve(root);
+  try { keyRoot = fs.realpathSync(root); } catch {}
+  const hash = createHash('sha256').update(keyRoot).digest('hex').slice(0, 32);
+  return path.join(resolveStateRoot(), 'ship-queue', 'warm-tamper', `${hash}.json`);
+}
+
+function recordWarmTamper(root: string, reason: string): string {
+  const file = warmTamperMarkerPath(root);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify({ root, reason, at: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600 });
+  } catch {}
+  return file;
+}
+
+function warmTamperRefusal(root: string): QueueFailure | null {
+  const file = warmTamperMarkerPath(root);
+  let raw: string;
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.isSymbolicLink()) return { code: 'QUEUE_LAND_MERGED_CHECKS', message: `a prior review_built cache warm left a tamper hold at ${file}, so land ran no git or gh command`, fix: `inspect and restore the checkout's git config/hooks from a trusted copy, remove ${file}, then rerun land` };
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    return { code: 'QUEUE_LAND_MERGED_CHECKS', message: `cannot read warm-tamper hold ${file}, so land ran no git or gh command`, fix: `inspect the checkout and ${file}, then rerun land` };
+  }
+  let reason = 'a prior review_built cache warm tampered with this checkout';
+  try { const parsed = JSON.parse(raw) as { reason?: unknown }; if (typeof parsed.reason === 'string' && parsed.reason) reason = parsed.reason; } catch {}
+  return {
+    code: 'QUEUE_LAND_MERGED_CHECKS',
+    message: `a prior review_built cache warm left this checkout held (${reason}), so land ran no git or gh command`,
+    fix: `hold and inspect: restore every named path from a trusted copy (delete any hook the build added), remove ${file}, then rerun land`,
+  };
+}
+
+/** Warm the review_built cache under the full land.merged_checks guard (Linux non-dumpable/subreaper + stray kill, plus git-dir/config/tool-path snapshot). */
+function warmBuiltUnderGuard(ctx: QueueContext, root: string, policy: ShipPolicy, mergeBase: string, pin: string, lines: string[]): QueueFailure | null {
+  const linux = process.platform === 'linux';
+  const open = linux ? closeLandProc() : null;
+  if (open) {
+    return {
+      code: 'QUEUE_NOT_READY',
+      message: `cannot close land's /proc environment before warming review_built cache (${open}); nothing ran and nothing merged`,
+      fix: 'fix the runtime environment, then rerun land',
+    };
+  }
+  const guarded = guardLandGitDir(root);
+  if (!guarded.ok) {
+    return {
+      code: 'QUEUE_NOT_READY',
+      message: `cannot guard this checkout's git directory before warming review_built cache (${guarded.detail}); nothing ran and nothing merged`,
+      fix: 'fix the checkout, then rerun land',
+    };
+  }
+  let touched: string[] = [];
+  let straysLeft = false;
+  let warmed: ReturnType<typeof warmBuiltCacheForPin> = null;
+  const reap = () => {
+    const ok = killStrays();
+    if (!ok) straysLeft = true;
+    return ok;
+  };
+  try {
+    warmed = warmBuiltCacheForPin({
+      root, policy, mergeBase, head: pin, cacheRoot: builtCacheRoot(resolveStateRoot()),
+      reapStrays: linux ? reap : undefined,
+      postBuildCheck: () => {
+        if (linux && !reap()) return 'review_built cache warming left processes running that land could not stop';
+        touched = guarded.guard.changed();
+        return touched.length ? `review_built cache warming changed ${formatChangedGitPaths(root, touched)}` : null;
+      },
+    });
+  } finally {
+    if (linux && !reap()) straysLeft = true;
+    if (!touched.length) touched = guarded.guard.changed();
+  }
+  if (touched.length) {
+    const named = formatChangedGitPaths(root, touched);
+    const marker = recordWarmTamper(root, `changed ${named}`);
+    return {
+      code: 'QUEUE_LAND_MERGED_CHECKS',
+      message: `review_built cache warming changed ${named}, which land's later git and gh calls read, so land made no further git or gh call and merged nothing`,
+      fix: `hold and inspect: a person restores every path named from a trusted copy (delete any hook the build added), removes ${marker}, and only then reruns land`,
+    };
+  }
+  if (straysLeft) {
+    const marker = recordWarmTamper(root, 'stray build processes survived termination');
+    return {
+      code: 'QUEUE_LAND_MERGED_CHECKS',
+      message: 'review_built cache warming left processes running that land could not stop, so land made no further git or gh call and merged nothing',
+      fix: `inspect and stop any stray build processes, remove ${marker}, then rerun land`,
+    };
+  }
+  if (warmed) lines.push(...builtExcludeLines(warmed, ctx.base));
+  return null;
+}
+
 /** `gstack-ship-queue land --pr <n> --pin <sha>`: one pass; a refusal merges nothing. */
 export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   const root = ctx.repoRoot;
   const run = 'none';
   const now = o.now ?? (() => new Date());
   const fail = (lines: string[], failure: QueueFailure): StepOutput => ({ ok: false, lines, failure, run });
+  const tamperHold = warmTamperRefusal(root);
+  if (tamperHold) return fail([], tamperHold);
   queueHooksOff();
   if (!git(root, ['fetch', '-q', 'origin', ctx.base]).ok) return fail([], { code: 'QUEUE_NOT_READY', message: `cannot fetch origin/${ctx.base}; land reads the policy and the required checks from the current base`, fix: 'fix the fetch, then rerun land' });
   const loaded = loadBasePolicy(ctx);
@@ -215,8 +319,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   else {
     let accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
     if (accepted.failure?.code === 'RECEIPT_INVALID' && accepted.failure.message.includes('BUILT_NOT_CACHED') && !o.dryRun && o.allowRepoCommands && policy.review_built) {
-      const warmed = warmBuiltCacheForPin({ root, policy, mergeBase, head: o.pin, cacheRoot: builtCacheRoot(resolveStateRoot()) });
-      if (warmed) lines.push(...builtExcludeLines(warmed, ctx.base));
+      const warmErr = warmBuiltUnderGuard(ctx, root, policy, mergeBase, o.pin, lines);
+      if (warmErr) return fail(lines, warmErr);
       accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
     }
     lines.push(...accepted.lines);
