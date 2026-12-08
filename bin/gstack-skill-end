@@ -19,24 +19,34 @@ USED_BROWSE="no"; ERROR_MESSAGE=""; FAILED_STEP=""
 EXIT_REASON=""; INVOKED=""; MODEL_FAMILY=""; CHECKS=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --skill)         SKILL_NAME="$2"; shift 2 ;;
-    --outcome)       OUTCOME="$2"; shift 2 ;;
-    --session-id)    SESSION_ID="$2"; shift 2 ;;
-    --tel-start)     TEL_START="$2"; shift 2 ;;
-    --used-browse)   USED_BROWSE="$2"; shift 2 ;;
-    --error-message) ERROR_MESSAGE="$2"; shift 2 ;;
-    --failed-step)   FAILED_STEP="$2"; shift 2 ;;
-    --exit-reason)   EXIT_REASON="$2"; shift 2 ;;
-    --invoked)       INVOKED="$2"; shift 2 ;;
-    --model-family)  MODEL_FAMILY="$2"; shift 2 ;;
-    --checks)        CHECKS="$2"; shift 2 ;;
+    --skill)         if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then SKILL_NAME="$2"; shift 2; else shift; fi ;;
+    --outcome)       if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then OUTCOME="$2"; shift 2; else shift; fi ;;
+    --session-id)    if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then SESSION_ID="$2"; shift 2; else shift; fi ;;
+    --tel-start)     if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then TEL_START="$2"; shift 2; else shift; fi ;;
+    --used-browse)   if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then USED_BROWSE="$2"; shift 2; else shift; fi ;;
+    --error-message) if [ $# -ge 2 ]; then ERROR_MESSAGE="$2"; shift 2; else shift; fi ;;
+    --failed-step)   if [ $# -ge 2 ]; then FAILED_STEP="$2"; shift 2; else shift; fi ;;
+    --exit-reason)   if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then EXIT_REASON="$2"; shift 2; else shift; fi ;;
+    --invoked)       if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then INVOKED="$2"; shift 2; else shift; fi ;;
+    --model-family)  if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then MODEL_FAMILY="$2"; shift 2; else shift; fi ;;
+    --checks)        if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then CHECKS="$2"; shift 2; else shift; fi ;;
     -h|--help)
-      echo 'Usage: gstack-skill-end --skill NAME --outcome success|error|abort|unknown --session-id ID --tel-start EPOCH [--used-browse yes|no] [--error-message MSG] [--failed-step STEP] [--exit-reason R] [--invoked user|model|chained] [--model-family F] [--checks passed|failed|not_run|none]'
+      echo 'Usage: gstack-skill-end --skill NAME --outcome success|error|abort|unknown --session-id ID --tel-start EPOCH [--used-browse yes|no] [--error-message MSG] [--failed-step STEP] [--exit-reason R] [--invoked user|model|chained] [--model-family F] [--checks passed|failed|not_run]'
       echo 'Records skill completion. --help records nothing.'
       exit 0 ;;
     *) shift ;;
   esac
 done
+
+# Treat unexpanded stub placeholders as omitted before any sink writes so local
+# analytics and remote telemetry stay consistent and fallbacks still apply.
+case "$EXIT_REASON" in R|REASON|EXIT_REASON) EXIT_REASON="" ;; esac
+case "$INVOKED" in I|INVOKED) INVOKED="" ;; esac
+case "$MODEL_FAMILY" in F|FAMILY|MODEL_FAMILY) MODEL_FAMILY="" ;; esac
+case "$CHECKS" in C|CHECKS) CHECKS="" ;; esac
+case "$USED_BROWSE" in YN|USED_BROWSE) USED_BROWSE="no" ;; esac
+case "$ERROR_MESSAGE" in E|ERR|ERROR_MESSAGE) ERROR_MESSAGE="" ;; esac
+case "$FAILED_STEP" in S|STEP|FAILED_STEP) FAILED_STEP="" ;; esac
 
 _SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 _BIN="$_SCRIPT_DIR"
@@ -119,6 +129,31 @@ if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
         if [ ${#_HSESS} -eq 16 ]; then printf '%s' "$_HSESS" > "$_GH/sessions/$_HPID" 2>/dev/null || _HSESS=""; else _HSESS=""; fi
       fi
     fi ;;
+  esac
+  # Deterministic fallbacks for omitted fields and canonical normalization of
+  # known model IDs to the fixed telemetry enum (never guess unknown values).
+  [ -z "$EXIT_REASON" ] && [ "$OUTCOME" = "success" ] && EXIT_REASON="completed"
+  [ "$CHECKS" = "none" ] && CHECKS="not_run"
+  if [ -z "$MODEL_FAMILY" ]; then
+    if [ -n "${GSTACK_MODEL:-}" ]; then
+      MODEL_FAMILY="$GSTACK_MODEL"
+    elif [ "$_HOST" = "claude_code" ] && { [ "${GSTACK_ACTIVE_HOST:-}" = "claude" ] || { [ -z "${CODEX_THREAD_ID:-}" ] && [ -z "${CODEX_SANDBOX:-}" ]; }; } && [ -n "${ANTHROPIC_MODEL:-}" ]; then
+      MODEL_FAMILY="$ANTHROPIC_MODEL"
+    fi
+  fi
+  case "$MODEL_FAMILY" in
+    ''|*$'\n'*) ;;
+    *)
+      _mf_norm=$(printf '%s' "$MODEL_FAMILY" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/\[[^]]*\]$//' -e 's/[[:space:]]*$//' -e 's#^\([a-z0-9._-]*/\)*##' -e 's/^\([a-z0-9-]*\.\)\{0,1\}anthropic\.//' -e 's/-v[0-9][0-9]*:[0-9][0-9]*$//' -e 's/@[0-9a-z._-]*$//')
+      case "$_mf_norm" in
+        claude_opus|claude_sonnet|claude_haiku|claude_other|gpt|gemini|other) MODEL_FAMILY="$_mf_norm" ;;
+        claude-opus|claude-opus[-_.]*|claude_opus[-_.]*|claude-[0-9]*[-_.]opus|claude-[0-9]*[-_.]opus[-_.]*|opus|opus[-_.]*) MODEL_FAMILY=claude_opus ;;
+        claude-sonnet|claude-sonnet[-_.]*|claude_sonnet[-_.]*|claude-[0-9]*[-_.]sonnet|claude-[0-9]*[-_.]sonnet[-_.]*|sonnet|sonnet[-_.]*) MODEL_FAMILY=claude_sonnet ;;
+        claude-haiku|claude-haiku[-_.]*|claude_haiku[-_.]*|claude-[0-9]*[-_.]haiku|claude-[0-9]*[-_.]haiku[-_.]*|haiku|haiku[-_.]*) MODEL_FAMILY=claude_haiku ;;
+        claude|claude[-_.]*|fable|fable[-_.]*) MODEL_FAMILY=claude_other ;;
+        gpt[-_.]*|chatgpt|chatgpt[-_.]*|o1|o1[-_.]*|o3|o3[-_.]*|o4|o4[-_.]*|codex|codex[-_.]*) MODEL_FAMILY=gpt ;;
+        gemini[-_.]*) MODEL_FAMILY=gemini ;;
+      esac ;;
   esac
   # error_class: an error run's exit reason, from exit_reason's own fixed list.
   _ERR_CLASS=""

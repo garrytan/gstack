@@ -238,27 +238,48 @@ ERR_FIELD="null"
 # and hostnames. Every finding span becomes <REDACTED-{id}>; the rest of the
 # message survives for crash triage. The bun snippet emits a JSON-encoded
 # string (quotes included) ready to drop into the printf below. FAIL CLOSED:
-# if bun / the engine is unavailable, the scan errors, or the output doesn't
-# look like a JSON string, the whole message becomes null — never raw.
+# if bun / the engine is unavailable, the scan errors, or the output does not
+# look like a JSON string, both fields become null — never raw.
 ERR_MSG_FIELD="null"
-if [ -n "$ERROR_MESSAGE" ]; then
-  ERR_MSG_FIELD="$(printf '%s' "$ERROR_MESSAGE" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
-const { redactFindingSpans } = await import(process.env.GSTACK_LIB_DIR + '/redact-engine.ts');
-const input = await Bun.stdin.text();
-const out = redactFindingSpans(input, { repoVisibility: 'private' });
-if (out === null) process.exit(1);
-console.log(JSON.stringify(out.slice(0, 200)));
-" 2>/dev/null)" || ERR_MSG_FIELD="null"
-  case "$ERR_MSG_FIELD" in
-    *"
-"*) ERR_MSG_FIELD="null" ;; # embedded newline would corrupt the JSONL record
-    \"*\") ;; # single-line JSON string — safe to embed
-    *) ERR_MSG_FIELD="null" ;;
-  esac
-fi
-
 STEP_FIELD="null"
-[ -n "$FAILED_STEP" ] && STEP_FIELD="\"$(json_safe "$FAILED_STEP")\""
+if [ -n "$ERROR_MESSAGE" ] || [ -n "$FAILED_STEP" ]; then
+  _REDACT_OUT="$(printf '%s\0%s' "$ERROR_MESSAGE" "$FAILED_STEP" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+const { redactFindingSpans } = await import(process.env.GSTACK_LIB_DIR + "/redact-engine.ts");
+const raw = await Bun.stdin.text();
+const nul = raw.indexOf("\0");
+const errIn = nul === -1 ? raw : raw.slice(0, nul);
+const stepIn = nul === -1 ? "" : raw.slice(nul + 1);
+const PATH_RE = /(?:[A-Za-z]:\\(?:[^\s"\x27<>|]+\\)*[^\s"\x27<>|]*|(?:~\/|\/)[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)/g;
+let errOut = "null";
+if (errIn) {
+  const r = redactFindingSpans(errIn, { repoVisibility: "private" });
+  if (r === null) process.exit(1);
+  errOut = JSON.stringify(r.slice(0, 200));
+}
+let stepOut = "null";
+if (stepIn) {
+  const r = redactFindingSpans(stepIn, { repoVisibility: "private" });
+  if (r === null) process.exit(1);
+  stepOut = JSON.stringify(r.replace(PATH_RE, "<REDACTED-path>").slice(0, 200));
+}
+console.log(errOut);
+console.log(stepOut);
+' 2>/dev/null)" || _REDACT_OUT=""
+  if [ -n "$_REDACT_OUT" ]; then
+    _r_err=$(printf '%s\n' "$_REDACT_OUT" | sed -n '1p')
+    _r_step=$(printf '%s\n' "$_REDACT_OUT" | sed -n '2p')
+    case "$_r_err" in
+      *"
+"*) ;;
+      \"*) ERR_MSG_FIELD="$_r_err" ;;
+    esac
+    case "$_r_step" in
+      *"
+"*) ;;
+      \"*) STEP_FIELD="$_r_step" ;;
+    esac
+  fi
+fi
 
 # Integrity first: a non-numeric duration would splice raw text into the
 # JSON line ("duration_s":%s) and corrupt the whole JSONL stream — the range

@@ -9,8 +9,10 @@ no, and `gstack-config set telemetry off` turns it off at any time.
 - **What's sent, per skill run:** skill name, event type, outcome
   (success/error/abort), duration, gstack version, OS and CPU architecture,
   whether the browser was used, whether the run was live or a test, a session
-  id, the count of live session markers (below), the error class, the failed step, and an error message passed through gstack's
-  secret redaction (cut to 200 characters). `community` adds a stable device
+  id, the count of live session markers (below), the error class, the failed
+  step (passed through gstack's secret and file-path redaction, cut to 200
+  characters), and an error message passed through gstack's secret redaction
+  (cut to 200 characters). `community` adds a stable device
   ID; `anonymous` sends no device ID. Prompt-injection detections add the attacking
   page's domain, a payload hash, a confidence score, the detection layer and
   the verdict.
@@ -19,7 +21,9 @@ no, and `gstack-config set telemetry off` turns it off at any time.
   - `host`: which coding agent ran it (`claude_code`, `codex`, `cursor`,
     `openclaw`, `hermes` or `other`), read from the agent's environment.
   - `model_family`: `claude_opus`, `claude_sonnet`, `claude_haiku`,
-    `claude_other`, `gpt`, `gemini` or `other`, as the model reports it about itself.
+    `claude_other`, `gpt`, `gemini` or `other`, as the model reports it
+    about itself (or mapped to that list from `GSTACK_MODEL`, or
+    `ANTHROPIC_MODEL` on unambiguous Claude Code hosts, when omitted).
   - `invoked`: started by you, by the model, or chained from another skill.
   - `exit_reason`: completed, stopped by you, blocked, a tool error, a test
     failure, the context limit, or gave up.

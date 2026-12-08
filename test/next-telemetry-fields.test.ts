@@ -18,7 +18,7 @@ function env(extra: Record<string, string> = {}): Record<string, string> {
     GSTACK_DIR: ROOT, GSTACK_SUPABASE_URL: 'https://telemetry.fixture.invalid', GSTACK_SUPABASE_ANON_KEY: 'fixture',
     GSTACK_TEST_BLOCK_LIVE_TELEMETRY: '1', GSTACK_SESSION_KIND: 'interactive',
     CI: '', GSTACK_TELEMETRY_SOURCE: '', EVALS_RUN_ID: '', GSTACK_EVAL_DIR: '',
-    GSTACK_ACTIVE_HOST: '', CLAUDECODE: '', CODEX_THREAD_ID: '',
+    GSTACK_ACTIVE_HOST: '', CLAUDECODE: '', CODEX_THREAD_ID: '', CODEX_SANDBOX: '', GSTACK_MODEL: '', ANTHROPIC_MODEL: '',
     PATH: `${path.join(tmp, 'bin')}:${process.env.PATH}`,
     ...extra,
   };
@@ -134,6 +134,67 @@ describe.skipIf(process.platform === 'win32')('gstack-skill-end next fields', ()
     expect(out).toContain('duration_s=unknown');
     const [e] = await eventually(1);
     expect(e.duration_s).toBeNull();
+  });
+
+  test('omitted --exit-reason defaults to completed only for outcome=success and never guesses on error or abort', async () => {
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-1']);
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'error', '--session-id', '99-2']);
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'abort', '--session-id', '99-3']);
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-4', '--exit-reason', 'user_stopped']);
+    const byId = new Map((await eventually(4)).map(e => [e.session_id, e]));
+    expect(['99-1', '99-2', '99-3', '99-4'].map(id => byId.get(id)?.exit_reason)).toEqual(['completed', null, null, 'user_stopped']);
+  });
+
+  test('model_family falls back to GSTACK_MODEL/ANTHROPIC_MODEL when omitted and normalizes model ids without accepting arbitrary text', async () => {
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-10']);
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-11'], { GSTACK_MODEL: 'anthropic/claude-opus-5-5' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-12'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-sonnet-5-5[1m]' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-13', '--model-family', 'google/gemini-4-neon']);
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-14', '--model-family', 'openai/gpt-6.2-astra']);
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-15', '--model-family', 'claude-fable-5-2']);
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-16', '--model-family', 'rm -rf /claude-opus']);
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-17', '--checks', 'none']);
+    const byId = new Map((await eventually(8)).map(e => [e.session_id, e]));
+    expect(['99-10', '99-11', '99-12', '99-13', '99-14', '99-15', '99-16'].map(id => byId.get(id)?.model_family))
+      .toEqual([null, 'claude_opus', 'claude_sonnet', 'gemini', 'gpt', 'claude_other', 'unknown']);
+    expect(byId.get('99-17')?.checks).toBe('not_run');
+  });
+
+  test('Bedrock and version-first Claude IDs normalize accurately, ANTHROPIC_MODEL only applies on Claude host, and unexpanded placeholders normalize across both sinks', async () => {
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-20'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-21'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'anthropic.claude-opus-5-5-v1:0' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-22'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-5-sonnet-20241022' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-23'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-opus-20240229' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-24'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-5-haiku-20241022' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-25', '--error-message', 'E', '--failed-step', 'S', '--exit-reason', 'R', '--invoked', 'I', '--model-family', 'F', '--checks', 'C', '--used-browse', 'YN'], { GSTACK_MODEL: 'openrouter/anthropic/claude-opus-5-5' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-26'], { CODEX_THREAD_ID: 't1', ANTHROPIC_MODEL: 'claude-opus-5-5' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-27'], { CLAUDECODE: '1', CODEX_THREAD_ID: 't1', ANTHROPIC_MODEL: 'claude-opus-5-5' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-28', '--error-message', 'ERROR_MESSAGE', '--failed-step', 'FAILED_STEP'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-5-sonnet@20240620' });
+    const byId = new Map((await eventually(9)).map(e => [e.session_id, e]));
+    expect(['99-20', '99-21', '99-22', '99-23', '99-24', '99-28'].map(id => byId.get(id)?.model_family))
+      .toEqual(['claude_sonnet', 'claude_opus', 'claude_sonnet', 'claude_opus', 'claude_haiku', 'claude_sonnet']);
+    expect(byId.get('99-25')).toMatchObject({ error_message: null, failed_step: null, exit_reason: 'completed', invoked: null, model_family: 'claude_opus', checks: null, used_browse: false });
+    expect(byId.get('99-26')?.model_family).toBeNull();
+    expect(byId.get('99-27')?.model_family).toBeNull();
+    expect(byId.get('99-28')).toMatchObject({ error_message: null, failed_step: null });
+    const rawLines = fs.readFileSync(path.join(tmp, 'analytics', 'skill-usage.jsonl'), 'utf-8').trim().split('\n').map(l => JSON.parse(l));
+    const local25 = rawLines.find(l => !l.v && l.session === '99-25');
+    expect(local25?.browse).toBe('no');
+  });
+
+  test('missing flag values at end-of-command or before another flag neither hang nor swallow the next flag', async () => {
+    const recentStart = String(Math.floor(Date.now() / 1000) - 42);
+    const out1 = run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-30', '--tel-start', recentStart, '--used-browse', 'no', '--checks']);
+    expect(out1).toContain('SKILL_END: recorded outcome=success');
+    const out2 = run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '--tel-start', recentStart]);
+    expect(out2).toContain('SKILL_END: recorded outcome=success');
+    expect(out2).not.toContain('duration_s=unknown');
+    const rows = await eventually(2);
+    const r30 = rows.find(e => e.session_id === '99-30');
+    const rBlank = rows.find(e => e.session_id === '');
+    expect(r30?.checks).toBeNull();
+    expect(rBlank?.duration_s).toBeGreaterThanOrEqual(40);
+    expect(rBlank?.duration_s).toBeLessThan(120);
   });
 });
 
