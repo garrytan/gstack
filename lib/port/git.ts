@@ -469,7 +469,7 @@ export function createPrivateWorktree(
   repoRoot: string,
   parentBaseDir: string,
   commitOid: string,
-  kind: 'check-slice' | 'sync' | 'audit' | 'plan-deps' | 'gaps' | 'verify' | 'parity',
+  kind: 'check-slice' | 'sync' | 'audit' | 'plan-deps' | 'plan-edges' | 'gaps' | 'verify' | 'parity',
   runId = crypto.randomBytes(6).toString('hex'),
 ): PrivateWorktreeHandle {
   const gitCommonDir = getGitCommonDir(repoRoot);

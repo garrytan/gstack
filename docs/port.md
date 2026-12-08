@@ -45,7 +45,7 @@ Optional sections are validated lazily per subcommand:
 - `arms`: `{ "reference_arm": "ts", "port_arms": ["rust"] }`.
 - `ci_parity`: `{ "globs": ["tests/parity/**/*.test.ts"], "require_per_slice": true }`.
 - `member_map` or `member_map_file` (mutually exclusive): maps capability IDs to path globs, static `depends_on`, `parity_files`, and `strict` flags. External `member_map_file` files allow up to `4 MiB` (while `.gstack/port.json` stays capped at `256 KiB`).
-- `commands`: argv-tuple specs (`shell: false`) for `setup_cmd`, `build_cmd`, `deps_cmd`, `parity_test_cmd`, `gap_cmd`, `mutants_cmd`, `verify_cmd`, `smoke_cmd`, plus `verify_scope`, `verify_skips_tests`, `env_passthrough`, `max_output_bytes` (default `16 MiB`, max `128 MiB`), `timeout_ms`, and `build_cache_env`.
+- `commands`: argv-tuple specs (`shell: false`) for `setup_cmd`, `build_cmd`, `deps_cmd`, `edges_cmd`, `verify_cmd`, `smoke_cmd`, `parity_test_cmd`, `gap_cmd`, `mutants_cmd`, plus `verify_scope`, `verify_skips_tests`, `env_passthrough`, `max_output_bytes` (default `16 MiB`, max `128 MiB`), `timeout_ms`, and `build_cache_env`.
 - `audit`: `mutants_file`, `timeout_ms`, `build_cache_env`, `arm_env_var`.
 
 Inspect the exact JSON Schema for any config or output kind:
@@ -69,6 +69,30 @@ For languages outside the built-in TS/JS and Rust extractors (for example Go, Py
   "deps_cmd": { "argv": ["python3", "scripts/port-deps.py", "{base}", "{trunk}"] }
 }
 ```
+
+### Exact dependency edges (`commands.edges_cmd` / `--edges-cmd`)
+
+Static name matching and top-down deferral cannot solve large hub interfaces, keyed exhaustiveness tables, or multi-implementation cycles where a type declaration, its implementations, and its callers must land in an exact order. Configure an optional `commands.edges_cmd` hook in `.gstack/port.json` (or pass `--edges-cmd` locally on the CLI; refused under `--ci`) to feed exact dependency edges from your own compiler, type checker, or build-graph tool (TypeScript Compiler API, `go/packages`, `rust-analyzer`, Python AST/mypy, Bazel, etc.) while keeping `gstack-port` completely language-agnostic:
+
+```json
+"commands": {
+  "edges_cmd": {
+    "argv": ["node", "scripts/port-edges.mjs"],
+    "timeout_ms": 300000
+  }
+}
+```
+
+- **Inputs:** `gstack-port` checks out clean isolated base and trunk worktrees, runs `setup_cmd` when configured, and passes `{base_worktree}`, `{trunk_worktree}`, `{worktree}`, `{base}`, `{merge_base}`, `{from_tree}`, `{trunk}`, `{changed_files}`, `{changed_files_json}`, and `{tmp}` as both argv placeholders and `GSTACK_PORT_*` environment variables. On `--verify-resume`, `{base}` / `GSTACK_PORT_BASE` reflects the resumed base tree matching `base_worktree`, while `GSTACK_PORT_MERGE_BASE` preserves the original merge-base commit.
+- **Output (JSONL on stdout, one object per line):**
+  ```json
+  {"from":{"path":"src/api.ts","line":42},"to":{"path":"src/impl.ts","line":108},"kind":"implements"}
+  {"from":{"path":"src/lib.go","line":18,"side":"base"},"to":{"path":"src/app.go","line":7,"side":"base"},"kind":"removes"}
+  {"from":{"path":"src/schema.py","line":12},"to":{"path":"src/table.py","line":55},"kind":"co_land","bidirectional":true}
+  ```
+  Direction is `from` depends on `to` (`to` lands in the same slice or an earlier slice than `from`). Endpoints take repo-relative `path` plus optional 1-based `line`, `end_line`, `member`, and `side` (`"trunk"` default, or `"base"` for removed symbols/imports); a top-level `side` on the edge object sets the default side for both endpoints. `kind` is optional (default `"value"`) and must be one of `import`, `type`, `value`, `implements`, `removes`, `co_land`, or `order`. Set `bidirectional: true` (or `kind: "co_land"`) when two edits must land in the same slice.
+- **How `plan` uses it:** When `edges_cmd` is active (requires `--allow-repo-commands`), `gstack-port` builds the atom dependency graph directly from those exact edges, collapses strongly connected components (SCCs), splits only oversized cycles down to safe top-level statement boundaries (never splitting inside block comments, multi-line strings, or unbalanced brackets, ignoring block-comment leading-space lines when measuring indentation, and keeping newly added files whole unless a single added file exceeds the cap), and packs cumulative slices under the fixed `cap_source_lines` counted identically to `check-slice`. With `--verify`, each packed slice is verified cumulatively with `verify_cmd` and `smoke_cmd`, using targeted diagnostic repair and bisection only for edges the analyzer missed. Without `--allow-repo-commands`, `plan` warns and falls back to static analysis (`dep_order: "partial_no_exec"`).
+- **Fixed cap invariant:** Nothing raises `cap_source_lines`. An irreducible exact-edge cycle larger than the cap fails closed with `PORT_SLICE_SCC_OVERSIZED`.
 
 ### `check-slice`
 Gates a slice PR (`merge-base(base, head)..head`) on `cap_source_lines`, strict rules, and required parity files. With `--run-parity --allow-repo-commands`, checks out the exact submitted `<head>` commit into a clean detached run-owned worktree, runs `setup_cmd`, `build_cmd`, and `parity_test_cmd` across every required parity file and arm, verifies non-zero executed cases with zero skips/failures and unchanged tree OID, and writes a tree-bound `0o600` receipt under `$GSTACK_STATE_ROOT/projects/<slug>/port/slice-receipt-<tree_oid>.json`. Tracked receipts inside the candidate commit are refused (`PORT_UNTRUSTED_RECEIPT`).

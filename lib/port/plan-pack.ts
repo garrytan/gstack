@@ -40,9 +40,13 @@ export function packSccsIntoSlices(
         });
       }
       if (compLines > cap) {
-        const sortedByLines = [...comp].sort((a, b) => (units.get(a)?.source_lines ?? 0) - (units.get(b)?.source_lines ?? 0));
-        const from = sortedByLines[0]!;
-        const to = [...(edges.get(from) ?? [])].find((d) => compSet.has(d)) ?? sortedByLines[1]!;
+        const sortedByLines = [...comp].sort((a, b) => (units.get(a)?.source_lines ?? 0) - (units.get(b)?.source_lines ?? 0) || a.localeCompare(b));
+        let from = sortedByLines[0]!;
+        let to = sortedByLines[1]!;
+        for (const u of sortedByLines) {
+          const hit = [...(edges.get(u) ?? [])].filter((d) => d !== u && compSet.has(d)).sort()[0];
+          if (hit) { from = u; to = hit; break; }
+        }
         oversizedSccs.push({
           members: comp,
           source_lines: compLines,

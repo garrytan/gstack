@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { assertOwnedPath } from '../safe-report-root';
 import { expandSpecEnv } from './cmd-vars';
-import { assertAdapterSucceeded, clipRedactedTail, registerCleanupHook, runAdapterCommand, type AdapterRunResult } from './exec';
+import { assertAdapterSucceeded, assertRepoCommandsAllowed, assertSafeCandidateCiEvent, clipRedactedTail, registerCleanupHook, runAdapterCommand, type AdapterRunResult } from './exec';
 import {
   countBlobLines,
   createPrivateWorktree,
@@ -27,7 +27,8 @@ import {
   type SliceSpec,
   type TreeEntry,
 } from './types';
-import { checkVerifyCommandWarnings, formatStructuredWarning, verifyCmdRequiresFullExit } from './verify-cmd-check';
+import { checkVerifyCommandWarnings, formatStructuredWarning } from './verify-cmd-check';
+import { planWithEdgesCmd } from './verify-edges';
 import { codeIdentifiers, hunkAtLine, hunkTokens, loadHunkFile, renderHunkFile, synthFilePart, type HunkFile } from './verify-hunks';
 import {
   applyPlanHints,
@@ -36,7 +37,9 @@ import {
   canonicalizeSliceItemParts,
   computeMissingParitySlices,
   dragLaterParts,
+  failsInVerifyScope,
   hasEarlierUnpulledPart,
+  isExistingWorktreeFile,
   markReadiness,
   overCapSlicesWarning,
   packItemsBounded,
@@ -77,6 +80,7 @@ export interface VerifyPlanOpts {
   allowRepoCommands: boolean;
   maxOutputBytes: number;
   maxRuns?: number;
+  edgesCmd?: CommandSpec;
   onProgress?: (plan: PlanResult) => void;
   log?: (line: string) => void;
 }
@@ -141,17 +145,6 @@ export function pathLineInfo(post: PlanPostContext, lineMode: PlanResult['line_c
   return info;
 }
 
-function isExistingWorktreeFile(worktreeDir: string, rel: string): boolean {
-  if (!rel || path.isAbsolute(rel) || rel.startsWith('node_modules/') || rel.includes('/node_modules/') || rel.split('/').includes('..')) {
-    return false;
-  }
-  try {
-    return fs.statSync(path.join(worktreeDir, rel)).isFile();
-  } catch {
-    return false;
-  }
-}
-
 /** Finds repository paths named in tool output (`src/a.ts(3,1)`, `--> src/a.rs:3:1`, absolute stack frames). */
 export function parseDiagnosticPaths(output: string, worktreeDir: string, known: ReadonlySet<string>): Map<string, string[]> {
   const found = new Map<string, string[]>();
@@ -192,7 +185,7 @@ export function referencedPaths(failingPath: string, lines: readonly string[], c
 }
 
 function git(ctx: Pick<Ctx, 'wt'>, args: string[], input?: string | Buffer): string {
-  const res = runGit(ctx.wt, args, { timeout: 300_000, input });
+  const res = runGit(ctx.wt, ['-c', 'core.hooksPath=' + path.join(path.dirname(ctx.wt), 'no-hooks'), ...args], { timeout: 300_000, input });
   if (!res.ok) throw new PortError('PORT_ADAPTER_FAILED', 'could not build the slice checkout (git ' + args.slice(0, 3).join(' ') + '): ' + res.stderr.trim().slice(0, 400));
   return res.stdout.trim();
 }
@@ -238,7 +231,7 @@ function materialize(ctx: Ctx, prevTree: string, items: readonly VerifyItem[]): 
   }
   const parts = items.filter((it) => it.kind === 'part').sort((a, b) => a.path.localeCompare(b.path) || a.part!.part_index - b.part!.part_index);
   for (const it of parts) {
-    const res = runGit(ctx.wt, ['apply', '--index', '--whitespace=nowarn', '-'], { timeout: 60_000, input: it.part!.patch });
+    const res = runGit(ctx.wt, ['-c', 'core.hooksPath=' + path.join(path.dirname(ctx.wt), 'no-hooks'), 'apply', '--index', '--whitespace=nowarn', '-'], { timeout: 60_000, input: it.part!.patch });
     if (!res.ok) throw new PortError('PORT_ADAPTER_FAILED', 'file part ' + it.key + ' does not apply in this order: ' + res.stderr.trim().slice(0, 300));
   }
   const byFile = new Map<HunkFile, Set<number>>();
@@ -275,38 +268,24 @@ async function runStage(ctx: Ctx, name: string, spec: CommandSpec, label: string
   return res;
 }
 
-const RUNTIME_CRASH_RE =
-  /(?:^\s+at\s+(?:.*\()?[^()\n]+:\d+(?::\d+)?\)?\s*$|^Traceback \(most recent call last\):|^thread '[^']*' panicked at|^panic:|\bFATAL ERROR:|\bJavaScript heap out of memory\b|\b(?:SyntaxError|ReferenceError|TypeError|RangeError|URIError|UnhandledPromiseRejection):)/m;
-
-function compilerErrorPaths(output: string, worktreeDir: string, known: ReadonlySet<string>): Set<string> {
-  const out = new Set<string>();
-  const text = output.split(worktreeDir + '/').join('');
-  const hasRustError = /^error(?:\[E\d+\])?:/m.test(text);
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.length > 2000 ? rawLine.slice(0, 2000) : rawLine;
-    const m =
-      /^\s*([^\s:()]+)\(\d+,\d+\):\s*error\b/i.exec(line) ??
-      /^\s*([^\s:()]+):\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/i.exec(line) ??
-      (hasRustError ? /^\s*-->\s*([^\s:()]+):\d+(?::\d+)?/.exec(line) : null);
-    if (!m) continue;
-    const clean = m[1]!.replace(/^\.\//, '');
-    if (clean.startsWith('node_modules/') || clean.includes('/node_modules/') || clean.split('/').includes('..')) continue;
-    if (!known.has(clean) && !isExistingWorktreeFile(worktreeDir, clean)) continue;
-    out.add(clean);
-  }
-  return out;
-}
-
 function failsInScope(ctx: Ctx, res: AdapterRunResult, output: string): boolean {
   const cmds = ctx.post.loaded.config.commands;
-  if ((cmds?.verify_scope ?? 'all') === 'all' || (cmds?.verify_cmd && verifyCmdRequiresFullExit(cmds.verify_cmd))) return true;
-  if (res.signalCode !== null || res.exitCode === null || res.exitCode >= 128 || res.stdoutTruncated || res.stderrTruncated) return true;
-  if (RUNTIME_CRASH_RE.test(output)) return true;
-  const anyDiag = parseDiagnosticPaths(output, ctx.wt, ctx.known);
-  if ([...anyDiag.keys()].some((p) => isCountedSourcePath(p, ctx.post.loaded.config.paths))) return true;
-  const errPaths = compilerErrorPaths(output, ctx.wt, ctx.known);
-  if (errPaths.size === 0) return true;
-  return [...errPaths].some((p) => isCountedSourcePath(p, ctx.post.loaded.config.paths));
+  const cwd = cmds?.verify_cmd?.cwd?.replace(/^\.\//, '').replace(/\/+$/, '');
+  const resolve = (clean: string): string | null => {
+    const joined = cwd ? path.posix.join(cwd, clean) : null;
+    if (joined && (ctx.known.has(joined) || isExistingWorktreeFile(ctx.wt, joined))) return joined;
+    return ctx.known.has(clean) || isExistingWorktreeFile(ctx.wt, clean) ? clean : null;
+  };
+  return failsInVerifyScope({
+    verifyScope: cmds?.verify_scope,
+    verifyCmd: cmds?.verify_cmd,
+    res,
+    output,
+    worktreeDir: ctx.wt,
+    resolve,
+    diagnosticPaths: parseDiagnosticPaths(output, ctx.wt, ctx.known).keys(),
+    isCounted: (p) => isCountedSourcePath(p, ctx.post.loaded.config.paths),
+  });
 }
 
 async function check(ctx: Ctx, label: string, prevTree: string, items: readonly VerifyItem[]): Promise<CheckOutcome> {
@@ -501,6 +480,9 @@ function namedItems(ctx: Ctx, output: string, items: readonly VerifyItem[]): { d
 function splitIntoRegions(ctx: Ctx, index: number, filePath: string): number {
   const pending = ctx.work.slice(index).flatMap((s) => s.items.filter((it) => it.path === filePath));
   const li = ctx.info.get(filePath);
+  const diffEntry = ctx.post.diffEntries.find((e) => e.path === filePath);
+  // Whole-new-file rule: keep newly added files intact unless a single added file exceeds the cap.
+  if (diffEntry?.status === 'A' && (li?.lines ?? 0) <= ctx.cap) return 0;
   if (!li?.counted || li.renamedFrom !== undefined || pending.length === 0 || pending.some((it) => (it.kind !== 'file' && it.kind !== 'part') || it.strict || it.group !== undefined)) return 0;
   const hf = loadHunkFile(ctx.wt, filePath, ctx.lastTree, ctx.post.trunkSha, ctx.plan.line_count_mode);
   if (!hf) return 0;
@@ -743,6 +725,10 @@ async function runLoop(ctx: Ctx): Promise<void> {
 export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, opts: VerifyPlanOpts): Promise<PlanResult> {
   const commands = post.loaded.config.commands;
   if (opts.verify && !commands?.verify_cmd) throw new PortError('PORT_CONFIG_INVALID', 'plan --verify needs commands.verify_cmd in .gstack/port.json');
+  const effectiveEdgesCmd = opts.edgesCmd ?? commands?.edges_cmd;
+  if (effectiveEdgesCmd && (opts.verify || opts.allowRepoCommands)) {
+    return planWithEdgesCmd(plan, post, opts, effectiveEdgesCmd, Boolean(opts.edgesCmd));
+  }
   const hints = post.loaded.config.plan_hints;
   if (!opts.verify && !hints) return plan;
   const cap = plan.cap_source_lines;
@@ -758,6 +744,8 @@ export async function postProcessPlan(plan: PlanResult, post: PlanPostContext, o
     markReadiness(slices);
     return { ...plan, slices, missing_parity_slices: missingParitySlices, ...(hintNotes.length > 0 ? { warnings: [...(plan.warnings ?? []), ...hintNotes] } : {}) };
   }
+  assertRepoCommandsAllowed('commands.verify_cmd', commands!.verify_cmd!, opts.allowRepoCommands, post.loaded.trust === 'base' ? 'base' : 'candidate');
+  assertSafeCandidateCiEvent();
   const verifyWarnings = checkVerifyCommandWarnings(commands);
   for (const sw of verifyWarnings) {
     const line = formatStructuredWarning(sw);

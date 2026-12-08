@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSync } from '../fs-atomic';
+import { buildEdgesSeedPlan } from './edges-cmd';
 import { assertNoUserSymlinks } from '../safe-report-root';
 import { getPortStateDir, serializePlanForDisk } from './report';
 import { assertAdapterSucceeded, assertSafeCandidateCiEvent, registerCleanupHook, resolveMaxOutputBytes, runAdapterCommand } from './exec';
@@ -148,7 +149,7 @@ function directoryGroupId(filePath: string): string {
   return `dir:${segs[0]}/${segs[1]}`;
 }
 
-function matchMemberForFile(filePath: string, memberMap: readonly MemberMapEntry[]): MemberMapEntry | null {
+export function matchMemberForFile(filePath: string, memberMap: readonly MemberMapEntry[]): MemberMapEntry | null {
   for (const m of memberMap) {
     if (matchesAnyGlob(filePath, m.paths)) return m;
   }
@@ -331,6 +332,36 @@ function subdivideAutoBucket(
       if (key.startsWith('dir:')) autoUnitItems.set(key, bucket);
     }
   }
+}
+
+/** Filters a raw git diff down to the exact migration inventory shared by static and exact-edge planners. */
+export function filterMigrationEntries(
+  repoRoot: string,
+  diffEntries: readonly GitDiffEntry[],
+  loaded: LoadedPortConfig,
+  lineMode: LineCountMode,
+): GitDiffEntry[] {
+  const countLines = (oid: string) => countBlobLines(repoRoot, oid);
+  const ciParityGlobs = loaded.config.ci_parity?.globs ?? [];
+  const explicitMemberParity = new Set(loaded.memberMap.flatMap((m) => m.parity_files ?? []));
+  const out: GitDiffEntry[] = [];
+  for (const entry of diffEntries) {
+    const cls = classifyDiffEntry(entry, loaded.config.paths, lineMode, countLines);
+    const member =
+      matchMemberForFile(entry.path, loaded.memberMap) ??
+      (entry.oldPath && entry.status.startsWith('R') ? matchMemberForFile(entry.oldPath, loaded.memberMap) : null);
+    const isTest = matchesAnyGlob(entry.path, loaded.config.paths.test_globs);
+    const isParityOrDeclared = matchesAnyGlob(entry.path, ciParityGlobs) || explicitMemberParity.has(entry.path);
+    const carryExcluded =
+      cls.excluded &&
+      (Boolean(member) ||
+        matchesAnyGlob(entry.path, loaded.config.paths.port_paths) ||
+        matchesAnyGlob(entry.path, loaded.config.paths.port_named_globs));
+    if (cls.countedSource || cls.strict || isParityOrDeclared || isTest || carryExcluded) {
+      out.push(entry);
+    }
+  }
+  return out;
 }
 
 function collectSliceUnits(
@@ -543,6 +574,7 @@ export interface RunPlanOpts {
   lineCountModeOverride?: LineCountMode;
   allowRepoCommands?: boolean;
   maxOutputBytesOverride?: number;
+  edgesCmdOverride?: CommandSpec;
   writePath?: string;
   publicSafe?: boolean;
   resumePlanPath?: string;
@@ -573,12 +605,13 @@ function canonicalCommandSpec(spec: CommandSpec | undefined): Record<string, unk
   return { argv: spec.argv, cwd: spec.cwd ?? null, env, bun_config: spec.bun_config ?? null };
 }
 
-export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineCountMode): string {
+export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineCountMode, edgesCmdOverride?: CommandSpec): string {
   const cmds = loaded.config.commands;
   const envPassthrough = [...(cmds?.env_passthrough ?? [])].sort();
   const envPassthroughHashes = Object.fromEntries(
     envPassthrough.map((name) => [name, process.env[name] === undefined ? null : crypto.createHash('sha256').update(process.env[name]!).digest('hex')]),
   );
+  const effectiveEdges = edgesCmdOverride ?? cmds?.edges_cmd;
   const payload = {
     trust: loaded.trust,
     line_count_mode: lineMode,
@@ -586,6 +619,7 @@ export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineC
     env_passthrough: envPassthrough,
     env_passthrough_hashes: envPassthroughHashes,
     setup_cmd: canonicalCommandSpec(cmds?.setup_cmd),
+    ...(effectiveEdges ? { edges_cmd: canonicalCommandSpec(effectiveEdges) } : {}),
     verify_cmd: canonicalCommandSpec(cmds?.verify_cmd),
     smoke_cmd: canonicalCommandSpec(cmds?.smoke_cmd),
     paths: {
@@ -598,6 +632,18 @@ export function computeVerifyConfigSha(loaded: LoadedPortConfig, lineMode: LineC
       strict_globs: loaded.config.paths.strict_globs ?? [],
       binary_source_allow_globs: loaded.config.paths.binary_source_allow_globs ?? [],
     },
+    ...(loaded.config.plan_hints ? { plan_hints: loaded.config.plan_hints } : {}),
+    ...(loaded.memberMap.length > 0
+      ? {
+          member_map: loaded.memberMap.map((m) => ({
+            id: m.id,
+            paths: [...m.paths].sort(),
+            depends_on: [...(m.depends_on ?? [])].sort(),
+            strict: Boolean(m.strict),
+            parity_files: [...(m.parity_files ?? [])].sort(),
+          })),
+        }
+      : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
@@ -653,77 +699,8 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
   const { units, autoUnitItems, floatingTests, uncountableSources, totalSourceLines, totalExcludedLines } = collectSliceUnits(
     repoRoot, diffEntries, loaded, lineMode, changedParityFiles, cap,
   );
-  const depRes = await resolveAdapterDeps(loaded, repoRoot, trunkSha, diffEntries, trunkTree, units, {
-    allowRepoCommands: Boolean(opts.allowRepoCommands),
-    maxOutputBytes,
-  });
-  for (const w of depRes.warnings) loaded.warnings.push(w);
-
-  const folderOrdered = orderUnitsWithFolderSplitting({
-    units,
-    autoUnitItems,
-    memberMap: loaded.memberMap,
-    hardEdges: depRes.hardEdges,
-    softEdges: depRes.softEdges,
-    fileHardEdges: depRes.name?.fileHardEdges,
-    fileSoftEdges: depRes.name?.fileSoftEdges,
-    cap,
-  });
-  const { sccs, effectiveEdges } = splitOversizedSccFileHunks({
-    repoRoot,
-    units,
-    diffEntries,
-    trunkTree,
-    memberMap: loaded.memberMap,
-    hardEdges: folderOrdered.hardEdges,
-    softEdges: folderOrdered.softEdges,
-    name: depRes.name,
-    cap,
-    lineMode,
-    initialOrdered: folderOrdered,
-  });
-  const { slices, oversizedUnits, oversizedSccs, mixedStrictSccs } = packSccsIntoSlices(
-    sccs, units, effectiveEdges, cap, cutMode, mergeBase, trunkSha,
-  );
-  const floatingMeta = toFloatingMeta(floatingTests);
-  const buildCut = (present: string[], deleted: string[], parts?: readonly SliceFilePart[]) => buildCutRecipe(cutMode, mergeBase, trunkSha, present, deleted, parts);
-  attachTestsToPlannedSlices({
-    repoRoot, slices, memberMap: loaded.memberMap, testGlobs: loaded.config.paths.test_globs,
-    ciGlobs: ciParityGlobs, floatingTests: floatingMeta, trunkTree, allCiParityFiles,
-    changedParityFiles, cap, cutMode, buildCut,
-  });
-  enforceTestImportOrder({ repoRoot, slices, floatingTests: floatingMeta, diffEntries, trunkTree, removedNamesByFile: depRes.name?.removedNamesByFile, buildCut });
-
-  let missingParitySlices = computeMissingParitySlices(slices, loaded, isCountedSourcePath);
-
-  for (const s of slices) Object.assign(s, { verification: 'unverified', ready_to_cut: false });
-  let result: PlanResult = {
-    plan_status: 'draft',
-    merge_base: mergeBase,
-    trunk_sha: trunkSha,
-    base_is_ancestor_of_trunk: baseIsAnc,
-    line_count_mode: lineMode,
-    cap_source_lines: cap,
-    dep_order: depRes.mode,
-    total_source_lines: totalSourceLines,
-    total_excluded_lines: totalExcludedLines,
-    slices,
-    oversized_units: oversizedUnits,
-    oversized_sccs: oversizedSccs,
-    ...(mixedStrictSccs.length > 0 ? { mixed_strict_sccs: mixedStrictSccs } : {}),
-    missing_parity_slices: missingParitySlices,
-    uncountable_sources: uncountableSources.sort(),
-    ...(depRes.warnings.length > 0 ? { warnings: depRes.warnings } : {}),
-  };
-
-  if (uncountableSources.length > 0) throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', 'uncountable binary source file(s): ' + uncountableSources.join(', '), { gateResult: result });
-  if (mixedStrictSccs.length > 0) {
-    const desc = mixedStrictSccs.map((s) => '[' + s.members.join(', ') + '] (break ' + s.cycle_break.from + ' -> ' + s.cycle_break.to + ')').join('; ');
-    throw new PortError('PORT_SLICE_STRICT_MIXED', 'dependency cycle(s) cross the strict/non-strict boundary: ' + desc, { gateResult: result });
-  }
-  if (oversizedSccs.length > 0) throw new PortError('PORT_SLICE_SCC_OVERSIZED', oversizedSccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines', { gateResult: result });
-  if (oversizedUnits.length > 0) throw new PortError('PORT_SLICE_OVERSIZED', oversizedUnits.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap, { gateResult: result });
-
+  const effectiveEdgesCmd = opts.edgesCmdOverride ?? loaded.config.commands?.edges_cmd;
+  const runViaEdgesCmd = Boolean(effectiveEdgesCmd && opts.allowRepoCommands && opts.postProcess);
   const hasOverCapPlan = (p: PlanResult): boolean =>
     p.oversized_sccs.length > 0 || p.oversized_units.length > 0 || p.slices.some((s) => s.source_lines > p.cap_source_lines);
   const checkpoint = (p: PlanResult): void => {
@@ -731,16 +708,44 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
       p.written_path = writePlanFile(opts.writePath, p, { publicSafe: opts.publicSafe, repoRoot });
     }
   };
+  let result: PlanResult;
+  if (runViaEdgesCmd) {
+    const scopedEntries = filterMigrationEntries(repoRoot, diffEntries, loaded, lineMode);
+    result = buildEdgesSeedPlan(scopedEntries, { mergeBase, trunkSha, baseIsAnc, lineMode, cap, totalSourceLines, totalExcludedLines, uncountableSources, cutMode });
+  } else {
+    const depRes = await resolveAdapterDeps(loaded, repoRoot, trunkSha, diffEntries, trunkTree, units, { allowRepoCommands: Boolean(opts.allowRepoCommands), maxOutputBytes });
+    const planWarnings = [...depRes.warnings];
+    let depMode: PlanResult['dep_order'] = depRes.mode;
+    if (effectiveEdgesCmd && !opts.allowRepoCommands) {
+      planWarnings.push('commands.edges_cmd is configured but --allow-repo-commands was not passed; using static dependency edges only (dep_order=partial_no_exec)');
+      depMode = 'partial_no_exec';
+    }
+    for (const w of planWarnings) loaded.warnings.push(w);
+    const folderOrdered = orderUnitsWithFolderSplitting({ units, autoUnitItems, memberMap: loaded.memberMap, hardEdges: depRes.hardEdges, softEdges: depRes.softEdges, fileHardEdges: depRes.name?.fileHardEdges, fileSoftEdges: depRes.name?.fileSoftEdges, cap });
+    const { sccs, effectiveEdges } = splitOversizedSccFileHunks({ repoRoot, units, diffEntries, trunkTree, memberMap: loaded.memberMap, hardEdges: folderOrdered.hardEdges, softEdges: folderOrdered.softEdges, name: depRes.name, cap, lineMode, initialOrdered: folderOrdered });
+    const { slices, oversizedUnits, oversizedSccs, mixedStrictSccs } = packSccsIntoSlices(sccs, units, effectiveEdges, cap, cutMode, mergeBase, trunkSha);
+    const floatingMeta = toFloatingMeta(floatingTests);
+    const buildCut = (present: string[], deleted: string[], parts?: readonly SliceFilePart[]) => buildCutRecipe(cutMode, mergeBase, trunkSha, present, deleted, parts);
+    attachTestsToPlannedSlices({ repoRoot, slices, memberMap: loaded.memberMap, testGlobs: loaded.config.paths.test_globs, ciGlobs: ciParityGlobs, floatingTests: floatingMeta, trunkTree, allCiParityFiles, changedParityFiles, cap, cutMode, buildCut });
+    enforceTestImportOrder({ repoRoot, slices, floatingTests: floatingMeta, diffEntries, trunkTree, removedNamesByFile: depRes.name?.removedNamesByFile, buildCut });
+    for (const s of slices) Object.assign(s, { verification: 'unverified', ready_to_cut: false });
+    result = {
+      plan_status: 'draft', merge_base: mergeBase, trunk_sha: trunkSha, base_is_ancestor_of_trunk: baseIsAnc, line_count_mode: lineMode, cap_source_lines: cap, dep_order: depMode,
+      total_source_lines: totalSourceLines, total_excluded_lines: totalExcludedLines, slices, oversized_units: oversizedUnits, oversized_sccs: oversizedSccs,
+      ...(mixedStrictSccs.length > 0 ? { mixed_strict_sccs: mixedStrictSccs } : {}), missing_parity_slices: computeMissingParitySlices(slices, loaded, isCountedSourcePath),
+      uncountable_sources: uncountableSources.sort(), ...(planWarnings.length > 0 ? { warnings: planWarnings } : {}),
+    };
+  }
+  if (uncountableSources.length > 0) throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', 'uncountable binary source file(s): ' + uncountableSources.join(', '), { gateResult: result });
+  if ((result.mixed_strict_sccs?.length ?? 0) > 0) {
+    const desc = result.mixed_strict_sccs!.map((s) => '[' + s.members.join(', ') + '] (break ' + s.cycle_break.from + ' -> ' + s.cycle_break.to + ')').join('; ');
+    throw new PortError('PORT_SLICE_STRICT_MIXED', 'dependency cycle(s) cross the strict/non-strict boundary: ' + desc, { gateResult: result });
+  }
+  if (result.oversized_sccs.length > 0) throw new PortError('PORT_SLICE_SCC_OVERSIZED', result.oversized_sccs.length + ' dependency cycle(s) exceed ' + cap + ' source lines', { gateResult: result });
+  if (result.oversized_units.length > 0) throw new PortError('PORT_SLICE_OVERSIZED', result.oversized_units.map((u) => u.id + '=' + u.source_lines).join(', ') + ' exceed cap ' + cap, { gateResult: result });
+
   if (opts.resumePlanPath) {
-    result.slices = loadResumeSlices(opts.resumePlanPath, {
-      mergeBase,
-      trunkSha,
-      cap,
-      lineMode,
-      verifyConfigSha: computeVerifyConfigSha(loaded, lineMode),
-      expectedSlices: result.slices,
-      trunkTree,
-    });
+    result.slices = loadResumeSlices(opts.resumePlanPath, { mergeBase, trunkSha, cap, lineMode, verifyConfigSha: computeVerifyConfigSha(loaded, lineMode, effectiveEdgesCmd), expectedSlices: result.slices, trunkTree });
   }
   if (opts.postProcess) {
     try {
@@ -749,9 +754,9 @@ export async function runPlan(opts: RunPlanOpts): Promise<PlanResult> {
       if (err instanceof PortError && err.gateResult && opts.writePath) checkpoint(err.gateResult as PlanResult);
       throw err;
     }
-    missingParitySlices = computeMissingParitySlices(result.slices, loaded, isCountedSourcePath);
-    result.missing_parity_slices = missingParitySlices;
   }
+  const missingParitySlices = computeMissingParitySlices(result.slices, loaded, isCountedSourcePath);
+  result.missing_parity_slices = missingParitySlices;
   if (missingParitySlices.length > 0) throw new PortError('PORT_SLICE_MISSING_PARITY', 'slice(s) missing CI-run parity files: ' + missingParitySlices.join(', '), { gateResult: result });
   checkpoint(result);
   return result;
