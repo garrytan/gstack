@@ -1,0 +1,221 @@
+import { isDeployOrReleaseJob } from './checks/pr-scope';
+import type { ParsedWorkflow, WorkflowJob } from './yaml';
+
+export interface DagJobNode {
+  id: string;
+  workflowPath: string;
+  jobName: string;
+  yamlJobId: string | null;
+  logicalKey: string;
+  activeS: number;
+  waitingS: number;
+  setupS: number | null;
+  runningS: number | null;
+  startMs: number | null;
+  endMs: number | null;
+  needsYamlIds: string[];
+  isGating: boolean;
+  isPaidOnRepo: boolean;
+  ratePerMinUsd: number;
+}
+
+function isNonGatingJob(job: WorkflowJob): boolean {
+  if (job.continueOnError === true || job.continueOnError === 'true') return true;
+  if (isDeployOrReleaseJob(job)) return true;
+  return false;
+}
+
+/**
+ * Identify the set of gating YAML job IDs for a workflow using a cycle-safe
+ * visited-Set walk from terminal gate aggregator jobs (excluding learning-only
+ * continue-on-error jobs like trunk-dynamic-ci that are not in the gate's needs).
+ */
+export function identifyGatingYamlJobIds(wf: ParsedWorkflow): {
+  gatingIds: Set<string>;
+  hasTerminalAggregator: boolean;
+} {
+  const jobs = Object.values(wf.jobs);
+  const gatingCandidates = jobs.filter((j) => !isNonGatingJob(j));
+  if (gatingCandidates.length === 0) {
+    return { gatingIds: new Set<string>(), hasTerminalAggregator: false };
+  }
+
+  const dependedOn = new Set<string>();
+  for (const j of gatingCandidates) {
+    for (const n of j.needs) dependedOn.add(n);
+  }
+
+  // Terminal gate aggregators: jobs not depended on by anything else that explicitly aggregate >=2 needs.
+  const terminals = gatingCandidates.filter((j) => !dependedOn.has(j.id) && j.needs.length >= 2);
+  if (terminals.length === 0) {
+    return {
+      gatingIds: new Set(gatingCandidates.map((j) => j.id)),
+      hasTerminalAggregator: false,
+    };
+  }
+
+  // Walk all transitive needs ancestors with visited Set (unlimited depth, cycle-safe).
+  const gatingIds = new Set<string>();
+  const stack = terminals.map((t) => t.id);
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (gatingIds.has(id)) continue;
+    const job = wf.jobs[id];
+    if (!job || isNonGatingJob(job)) continue;
+    gatingIds.add(id);
+    for (const needId of job.needs) {
+      if (!gatingIds.has(needId)) stack.push(needId);
+    }
+  }
+  return { gatingIds, hasTerminalAggregator: true };
+}
+
+/** Build predecessor adjacency list resolving each YAML needs ID to all matching runtime shards. */
+export function buildDagPredecessors(nodes: DagJobNode[]): Map<string, string[]> {
+  const byYamlId = new Map<string, string[]>();
+  for (const n of nodes) {
+    if (!n.yamlJobId) continue;
+    const arr = byYamlId.get(n.yamlJobId) ?? [];
+    arr.push(n.id);
+    byYamlId.set(n.yamlJobId, arr);
+  }
+  const preds = new Map<string, string[]>();
+  for (const n of nodes) {
+    const resolved: string[] = [];
+    for (const needId of n.needsYamlIds) {
+      const matches = byYamlId.get(needId);
+      if (matches) {
+        for (const mId of matches) {
+          if (mId !== n.id) resolved.push(mId);
+        }
+      }
+    }
+    preds.set(n.id, resolved);
+  }
+  return preds;
+}
+
+export interface DagSolveResult {
+  spanS: number;
+  criticalNodeIds: Set<string>;
+  finishTimes: Map<string, number>;
+  hasCycle: boolean;
+}
+
+/**
+ * Cycle-safe longest-path DAG solver. Computes total gate completion time and
+ * the set of nodes lying on a critical path.
+ */
+export function solveDagCriticalPath(
+  gatingNodes: DagJobNode[],
+  preds: Map<string, string[]>,
+  activeOverrides?: Map<string, number>,
+): DagSolveResult {
+  const nodeMap = new Map<string, DagJobNode>(gatingNodes.map((n) => [n.id, n]));
+  const finishTimes = new Map<string, number>();
+  const criticalPred = new Map<string, string[]>();
+  const visiting = new Set<string>();
+  let hasCycle = false;
+
+  const effDur = (n: DagJobNode): number => {
+    const act = activeOverrides?.has(n.id) ? activeOverrides.get(n.id)! : n.activeS;
+    return Math.max(0, act) + Math.max(0, n.waitingS);
+  };
+
+  const dfs = (id: string): number => {
+    const cached = finishTimes.get(id);
+    if (cached !== undefined) return cached;
+    if (visiting.has(id)) {
+      hasCycle = true;
+      return 0; // Break cycles safely without infinite recursion.
+    }
+    const node = nodeMap.get(id);
+    if (!node) return 0;
+    visiting.add(id);
+
+    let maxPred = 0;
+    const bestPreds: string[] = [];
+    for (const pId of preds.get(id) ?? []) {
+      if (!nodeMap.has(pId)) continue;
+      if (visiting.has(pId)) {
+        hasCycle = true;
+        continue;
+      }
+      const pFin = dfs(pId);
+      if (pFin > maxPred + 1e-6) {
+        maxPred = pFin;
+        bestPreds.length = 0;
+        bestPreds.push(pId);
+      } else if (Math.abs(pFin - maxPred) <= 1e-6 && pFin > 0) {
+        bestPreds.push(pId);
+      }
+    }
+    visiting.delete(id);
+    const fin = maxPred + effDur(node);
+    finishTimes.set(id, fin);
+    criticalPred.set(id, bestPreds);
+    return fin;
+  };
+
+  let spanS = 0;
+  for (const n of gatingNodes) {
+    const fin = dfs(n.id);
+    if (fin > spanS) spanS = fin;
+  }
+
+  // Backtrack from every terminal node achieving spanS to mark all critical-path nodes.
+  const criticalNodeIds = new Set<string>();
+  const stack: string[] = [];
+  for (const n of gatingNodes) {
+    if (spanS > 0 && Math.abs((finishTimes.get(n.id) ?? 0) - spanS) <= 0.01) {
+      stack.push(n.id);
+    }
+  }
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (criticalNodeIds.has(cur)) continue;
+    criticalNodeIds.add(cur);
+    for (const p of criticalPred.get(cur) ?? []) {
+      if (!criticalNodeIds.has(p)) stack.push(p);
+    }
+  }
+
+  return { spanS, criticalNodeIds, finishTimes, hasCycle };
+}
+
+/**
+ * Evaluate exact per-run counterfactual critical-path savings when nodes matching
+ * targetLogicalKey have their active duration reduced by localReductionFn(node).
+ * Respects parallel branch ties (120s vs 119s -> 1s saved) and shared serial predecessors.
+ */
+export function evaluateRunCounterfactual(
+  gatingNodes: DagJobNode[],
+  preds: Map<string, string[]>,
+  targetLogicalKey: string,
+  localReductionFn: (node: DagJobNode) => number,
+): { criticalPathSavedS: number; jobLocalSavedS: number; onCriticalPath: boolean } {
+  if (gatingNodes.length === 0) {
+    return { criticalPathSavedS: 0, jobLocalSavedS: 0, onCriticalPath: false };
+  }
+  const base = solveDagCriticalPath(gatingNodes, preds);
+  const matching = gatingNodes.filter((n) => n.logicalKey === targetLogicalKey);
+  if (matching.length === 0) {
+    return { criticalPathSavedS: 0, jobLocalSavedS: 0, onCriticalPath: false };
+  }
+
+  const onCriticalPath = matching.some((n) => base.criticalNodeIds.has(n.id));
+  const overrides = new Map<string, number>();
+  let maxLocalSaved = 0;
+  for (const n of matching) {
+    const red = Math.max(0, Math.min(n.activeS, localReductionFn(n)));
+    if (red > maxLocalSaved) maxLocalSaved = red;
+    overrides.set(n.id, Math.max(0, n.activeS - red));
+  }
+  const after = solveDagCriticalPath(gatingNodes, preds, overrides);
+  const criticalPathSavedS = Math.max(0, base.spanS - after.spanS);
+  return {
+    criticalPathSavedS: Number(criticalPathSavedS.toFixed(2)),
+    jobLocalSavedS: Number(maxLocalSaved.toFixed(2)),
+    onCriticalPath,
+  };
+}

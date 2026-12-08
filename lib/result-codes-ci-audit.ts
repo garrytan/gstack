@@ -11,7 +11,7 @@ export const CI_AUDIT_RESULT_CODES = {
   CI_AUDIT_USAGE: {
     anchor: 'ci-audit-usage',
     summary: 'invalid CLI arguments or unknown flag for gstack-ci-audit',
-    fix: 'run gstack-ci-audit --help to see supported subcommands (static, diff, run, init-config, cache, schema) and options',
+    fix: 'run gstack-ci-audit --help to see supported subcommands (static, diff, run, speed, init-config, cache, schema) and options',
   },
   CI_AUDIT_CONFIG_INVALID: {
     anchor: 'ci-audit-config-invalid',
@@ -45,13 +45,13 @@ export const CI_AUDIT_RESULT_CODES = {
   },
   CI_AUDIT_GH_MISSING: {
     anchor: 'ci-audit-gh-missing',
-    summary: 'the GitHub CLI (`gh`) and GH_TOKEN are both unavailable for runtime API queries',
-    fix: 'install `gh` and authenticate with `gh auth login`, or export `GH_TOKEN` before running live queries',
+    summary: 'the GitHub CLI (`gh`), GH_TOKEN, and GITHUB_TOKEN are all unavailable for runtime API queries',
+    fix: 'install `gh` and run `gh auth login`, or export `GH_TOKEN` / `GITHUB_TOKEN` before running `run` or `speed`',
   },
   CI_AUDIT_GH_UNAUTHENTICATED: {
     anchor: 'ci-audit-gh-unauthenticated',
     summary: 'GitHub API authentication is missing or expired',
-    fix: 'run `gh auth login` or set `export GH_TOKEN=...` with read-only Actions and repository access',
+    fix: 'run `gh auth login` or export `GH_TOKEN` / `GITHUB_TOKEN` with read-only `actions: read` and `contents: read` access',
   },
   CI_AUDIT_REPO_NOT_FOUND: {
     anchor: 'ci-audit-repo-not-found',
@@ -61,7 +61,7 @@ export const CI_AUDIT_RESULT_CODES = {
   CI_AUDIT_RATE_LIMIT_LOW: {
     anchor: 'ci-audit-rate-limit-low',
     summary: 'remaining GitHub API rate-limit quota is lower than the planned query budget',
-    fix: 'wait for the rate-limit reset window, narrow the date window, or lower `--max-job-calls`',
+    fix: 'wait for the reset timestamp and retry once (cached job pages are reused), or narrow scope with `--days`, `--runs 50`, or `--workflow <path>`',
   },
   CI_AUDIT_GH_API_ERROR: {
     anchor: 'ci-audit-gh-api-error',

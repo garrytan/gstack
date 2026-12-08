@@ -1,5 +1,6 @@
 import type { HistoryRun } from '../../github-actions-history';
 import type { CollectedRepoRuntime, JobAttemptMetric } from '../github';
+import { jobNameMatchesYamlJob } from '../job-match';
 import { classifyRunnerLabel } from '../pricing';
 import type { CheckSummary, Finding, ResolvedThresholds } from '../types';
 import type { SavingsAttributor } from './attribution';
@@ -9,14 +10,7 @@ const MIN_CI07_RUNS = 5;
 const MIN_CI07_MINUTES = 30;
 
 function jobMatchesWorkflowJob(metric: JobAttemptMetric, jobId: string, jobName?: string): boolean {
-  const mName = metric.jobName.toLowerCase();
-  const idLow = jobId.toLowerCase();
-  if (mName === idLow || mName.startsWith(`${idLow} (`)) return true;
-  if (jobName) {
-    const nameLow = jobName.toLowerCase();
-    if (mName === nameLow || mName.startsWith(`${nameLow} (`)) return true;
-  }
-  return false;
+  return jobNameMatchesYamlJob(metric.jobName, jobId, jobName);
 }
 
 /** CI-04 (runtime): resolve runtime-dynamic runs-on via job.labels and quantify soak/poll cost on paid >=8 vCPU runners. */

@@ -14,6 +14,7 @@ import { compareAscii, discoverWorktreeSources } from './sources';
 import {
   CI_AUDIT_SCHEMA_VERSION,
   CiAuditError,
+  ORDERED_CHECK_IDS,
   SEVERITY_RANK,
   type AuditReport,
   type CheckId,
@@ -24,23 +25,22 @@ import {
   type Finding,
   type RepoRuntimeBreakdown,
   type RuntimeSection,
+  type SpeedSection,
   type UncoveredRangeSummary,
   type WorkflowParseFailure,
 } from './types';
 import { SavingsAttributor } from './checks/attribution';
 import { runCi00WeeklyDelta } from './checks/ci00-weekly-delta';
 import { runCi01BillingRate } from './checks/ci01-billing-rate';
-import { runCi01Static, type StaticCheckContext } from './checks/ci01-premium-labels';
+import type { StaticCheckContext } from './checks/ci01-premium-labels';
 import { runCi02RedundantPrRuns } from './checks/ci02-redundant-pr-runs';
 import { runCi03aReuseHitRate, runCi03bCacheChurn } from './checks/ci03-runtime-cache';
-import { runCi03cStatic } from './checks/ci03c-volatile-cache';
 import { runCi04Runtime, runCi05Runtime, runCi06Runtime, runCi07FailedWaste, type OwnerConcurrencyHeadroom } from './checks/ci04-07-runtime-jobs';
-import { runCi04Static } from './checks/ci04-soak-paid-runner';
-import { runCi06Static } from './checks/ci06-concurrency';
-import { runCi08Static } from './checks/ci08-cost-scripts';
-import { runCi09aStatic, runCi09cStatic } from './checks/ci09-ephemeral-vms';
 import { runCi09bLiveVms, type LiveVmRecord } from './checks/ci09b-live-vms';
+import { ci14StaticJobKey, extractCi14StaticJobRef } from './checks/ci14-cache-static';
 import { computeCounts, findingsTriggerFailOn } from './checks/registry';
+import { runStaticCheckSuite } from './checks/static-suite';
+import { analyzeRepoSpeed } from './speed';
 
 export interface RunAuditOptions {
   repoRoot: string;
@@ -68,6 +68,7 @@ export interface RunAuditOptions {
   publicSafe?: boolean;
   todayIsoDate?: string;
   forceRemote?: boolean;
+  noSpeed?: boolean;
   transport?: HistoryTransport;
   ubicloudLister?: () => { ok: boolean; vms?: LiveVmRecord[]; error?: string };
   nowMs?: () => number;
@@ -124,7 +125,7 @@ function resolveAuditWindow(
 }
 
 function mergeCheckSummaries(summaries: CheckSummary[]): CheckSummary[] {
-  const order: CheckId[] = ['CI-00', 'CI-01', 'CI-02', 'CI-03a', 'CI-03b', 'CI-03c', 'CI-04', 'CI-05', 'CI-06', 'CI-07', 'CI-08', 'CI-09a', 'CI-09b', 'CI-09c'];
+  const order: readonly CheckId[] = ORDERED_CHECK_IDS;
   const byId = new Map<CheckId, CheckSummary>();
   const rank = (s: CheckSummary['status']) =>
     s === 'findings' ? 5 : s === 'unavailable' ? 4 : s === 'unverified_dynamic' ? 3 : s === 'unverified' ? 2 : s === 'pass' ? 1 : 0;
@@ -161,14 +162,16 @@ function evaluateCollectedRepo(
   collected: CollectedRepoRuntime,
   config: CiAuditConfig | null,
   todayIsoDate: string,
+  startIso: string,
   endIso: string,
   attributor: SavingsAttributor,
-  ownerHeadroom?: OwnerConcurrencyHeadroom,
-): { checks: CheckSummary[]; findings: Finding[] } {
+  repoRoot: string,
+  opts: { ownerHeadroom?: OwnerConcurrencyHeadroom; scopeRepoInFp: boolean; noSpeed?: boolean },
+): { checks: CheckSummary[]; findings: Finding[]; speed?: SpeedSection } {
   const thresholds = resolveThresholds(config);
   const reuseJobs = config?.reuse_jobs ?? ['reuse'];
   const staticCtx: StaticCheckContext = {
-    repoRoot: '',
+    repoRoot: collected.localCheckout ? repoRoot : '',
     workflows: collected.sources.workflows,
     scriptFiles: collected.sources.scriptFiles,
     repoVisibility: collected.visibility !== 'unknown' ? collected.visibility : (config?.repo_visibility ?? 'unknown'),
@@ -178,62 +181,94 @@ function evaluateCollectedRepo(
     billingAlertVerifiedAt: config?.billing_alert?.verified_at,
   };
 
-  const c1Static = runCi01Static(staticCtx);
-  const c3c = runCi03cStatic(staticCtx);
-  const c4Static = runCi04Static(staticCtx);
-  const c6Static = runCi06Static(staticCtx);
+  const staticSuite = runStaticCheckSuite(staticCtx, {
+    includeCi05Static: false,
+    includeLocalScripts: collected.localCheckout,
+    repoScope: opts.scopeRepoInFp ? collected.repo : undefined,
+  });
 
   const c2 = runCi02RedundantPrRuns(collected.repo, collected.runs, collected.mergedPrs, collected.jobMetrics, thresholds, reuseJobs, attributor, collected.sources.workflows);
   const c3a = runCi03aReuseHitRate(collected.repo, collected.jobMetrics, reuseJobs, thresholds, collected.sources.workflows);
   const c3b = runCi03bCacheChurn(collected.repo, collected.caches, thresholds, endIso);
   const c4Runtime = runCi04Runtime(collected, thresholds, config?.rates, attributor);
-  const c5Runtime = runCi05Runtime(collected, thresholds, attributor, ownerHeadroom);
+  const c5Runtime = runCi05Runtime(collected, thresholds, attributor, opts.ownerHeadroom);
   const c6Runtime = runCi06Runtime(collected, attributor);
   const c7Runtime = runCi07FailedWaste(collected, thresholds, attributor);
 
-  // Remove static unverified_dynamic findings that runtime job.labels resolved cleanly
-  const filteredC4Static = c4Static.findings.filter((f) => !c4Runtime.resolvedDynamicFingerprints.has(f.fingerprint));
+  // Opportunistic PR speed stats at 0 extra API calls (unless --no-speed); never passed into SavingsAttributor.
+  let speed: SpeedSection | undefined;
+  let speedChecks: CheckSummary[] = [];
+  let speedFindings: Finding[] = [];
+  let suppressedCi14 = new Set<string>();
+  if (!opts.noSpeed) {
+    const prRuns = collected.runs.filter(
+      (r) => r.event === 'pull_request' || r.event === 'pull_request_target' || r.event === 'merge_group',
+    );
+    const sampledPrRuns = prRuns.filter((r) => collected.jobsByRunAttempt.has(`${r.id}:1`));
+    if (prRuns.length > 0) {
+      const ci03cJobs = new Set<string>();
+      for (const f of staticSuite.findings) {
+        if (f.id !== 'CI-03c') continue;
+        const m = f.fingerprint.match(/:jobs\.([^:]+):/);
+        if (m) ci03cJobs.add(`${f.file}::${m[1]}`.toLowerCase());
+      }
+      const sp = analyzeRepoSpeed({
+        repo: collected.repo,
+        repoRoot: collected.localCheckout ? repoRoot : null,
+        visibility: collected.visibility,
+        windowStart: startIso,
+        windowEnd: endIso,
+        samplingBasis: 'opportunistic_run_sample',
+        workflows: collected.sources.workflows,
+        phase1Runs: prRuns,
+        selectedRuns: sampledPrRuns,
+        jobsByRunAttempt: collected.jobsByRunAttempt,
+        config,
+        thresholds,
+        ci03cCoveredJobs: ci03cJobs,
+        scopeRepoInFp: opts.scopeRepoInFp,
+      });
+      speed = sp.speed;
+      speedChecks = sp.checks;
+      speedFindings = sp.findings;
+      suppressedCi14 = sp.suppressedStaticCi14Keys;
+    }
+  }
 
-  const c8 = collected.localCheckout
-    ? runCi08Static(staticCtx)
-    : { summary: { id: 'CI-08' as const, status: 'unavailable' as const, findings_count: 0, note: 'unavailable: no_local_checkout' }, findings: [] };
-  const c9a = collected.localCheckout
-    ? runCi09aStatic(staticCtx)
-    : { summary: { id: 'CI-09a' as const, status: 'unavailable' as const, findings_count: 0, note: 'unavailable: no_local_checkout' }, findings: [], hasVmScripts: false };
-  const c9c = runCi09cStatic(staticCtx, c9a.hasVmScripts);
+  const filteredStatic = staticSuite.findings.filter((f) => {
+    if (f.id === 'CI-04' && (c4Runtime.resolvedDynamicFingerprints.has(f.fingerprint) || c4Runtime.resolvedDynamicFingerprints.has(f.fingerprint.replace(`:${collected.repo}:`, ':')))) {
+      return false;
+    }
+    const ci14Ref = extractCi14StaticJobRef(f);
+    if (ci14Ref && suppressedCi14.has(ci14StaticJobKey(collected.repo, ci14Ref.file, ci14Ref.jobId))) {
+      return false;
+    }
+    return true;
+  });
 
   const checks: CheckSummary[] = [
-    c1Static.summary,
+    ...staticSuite.checks.filter((c) => c.id !== 'CI-04'),
     c2.summary,
     c3a.summary,
     c3b.summary,
-    c3c.summary,
     c4Runtime.summary,
     c5Runtime.summary,
-    c6Static.summary,
     c6Runtime.summary,
     c7Runtime.summary,
-    c8.summary,
-    c9a.summary,
-    c9c.summary,
+    ...speedChecks,
   ];
   const findings: Finding[] = [
-    ...c1Static.findings,
+    ...filteredStatic,
     ...c2.findings,
     ...c3a.findings,
     ...c3b.findings,
-    ...c3c.findings,
-    ...filteredC4Static,
     ...c4Runtime.findings,
     ...c5Runtime.findings,
-    ...c6Static.findings,
     ...c6Runtime.findings,
     ...c7Runtime.findings,
-    ...c8.findings,
-    ...c9a.findings,
-    ...c9c.findings,
+    ...speedFindings,
   ];
-  return { checks, findings };
+  return { checks, findings, speed };
 }
 
 interface CollectedTargetsBundle {
@@ -287,14 +322,9 @@ async function collectAuditTargets(
       todayIsoDate,
       billingAlertVerifiedAt: config?.billing_alert?.verified_at,
     };
-    const c1s = runCi01Static(staticCtx);
-    const c3c = runCi03cStatic(staticCtx);
-    const c6s = runCi06Static(staticCtx);
-    const c8 = runCi08Static(staticCtx);
-    const c9a = runCi09aStatic(staticCtx);
-    const c9c = runCi09cStatic(staticCtx, c9a.hasVmScripts);
-    offlineChecks.push(c1s.summary, c3c.summary, c6s.summary, c8.summary, c9a.summary, c9c.summary);
-    offlineFindings.push(...c1s.findings, ...c3c.findings, ...c6s.findings, ...c8.findings, ...c9a.findings, ...c9c.findings);
+    const offlineSuite = runStaticCheckSuite(staticCtx, { includeCi05Static: false, includeLocalScripts: true });
+    offlineChecks.push(...offlineSuite.checks);
+    offlineFindings.push(...offlineSuite.findings);
   } else {
     const deadlineMs = nowMsFn() + (opts.deadlineSeconds ?? 120) * 1000;
     const transport = opts.transport ?? new FetchGitHubTransport({ deadlineMs, nowMs: nowMsFn });
@@ -482,6 +512,40 @@ function buildOwnerHeadroomMap(collectedRepos: CollectedRepoRuntime[]): Map<stri
   return out;
 }
 
+function evaluateFleetCollectedRepos(
+  collectedRepos: CollectedRepoRuntime[],
+  config: CiAuditConfig | null,
+  todayIsoDate: string,
+  startIso: string,
+  endIso: string,
+  attributor: SavingsAttributor,
+  repoRoot: string,
+  noSpeed: boolean,
+): { checks: CheckSummary[]; findings: Finding[]; combinedSpeed?: SpeedSection } {
+  const headroomByOwner = buildOwnerHeadroomMap(collectedRepos);
+  const checks: CheckSummary[] = [];
+  const findings: Finding[] = [];
+  const repoSpeeds: SpeedSection[] = [];
+  const multiRepo = collectedRepos.length > 1;
+  for (const col of collectedRepos) {
+    const owner = (col.repo.split('/')[0] ?? col.repo).toLowerCase();
+    const ev = evaluateCollectedRepo(col, config, todayIsoDate, startIso, endIso, attributor, repoRoot, {
+      ownerHeadroom: headroomByOwner.get(owner),
+      scopeRepoInFp: multiRepo,
+      noSpeed,
+    });
+    checks.push(...ev.checks);
+    findings.push(...ev.findings);
+    if (ev.speed) repoSpeeds.push(ev.speed);
+  }
+  const combinedSpeed: SpeedSection | undefined = repoSpeeds.length === 1
+    ? repoSpeeds[0]
+    : repoSpeeds.length > 1
+      ? { ...repoSpeeds[0]!, per_repo: repoSpeeds }
+      : undefined;
+  return { checks, findings, combinedSpeed };
+}
+
 /** Full live/CSV runtime audit entrypoint for `gstack-ci-audit run` (supports fleet rollup via repeatable --repo). */
 export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResult> {
   const nowMsFn = opts.nowMs ?? (() => Date.now());
@@ -503,13 +567,10 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     : undefined;
   const attributor = new SavingsAttributor(allJobMetrics, billedTotalUsd);
 
-  const headroomByOwner = buildOwnerHeadroomMap(collectedRepos);
-  for (const col of collectedRepos) {
-    const owner = (col.repo.split('/')[0] ?? col.repo).toLowerCase();
-    const ev = evaluateCollectedRepo(col, config, todayIsoDate, endIso, attributor, headroomByOwner.get(owner));
-    allChecks.push(...ev.checks);
-    allFindings.push(...ev.findings);
-  }
+  const fleetEval = evaluateFleetCollectedRepos(collectedRepos, config, todayIsoDate, startIso, endIso, attributor, opts.repoRoot, Boolean(opts.noSpeed));
+  allChecks.push(...fleetEval.checks);
+  allFindings.push(...fleetEval.findings);
+  const combinedSpeed = fleetEval.combinedSpeed;
 
   // CI-01 billing CSV rate divergence check (works offline too!)
   const allParsedWorkflows = collectedRepos.length > 0 ? collectedRepos.flatMap((c) => c.sources.workflows) : bundle.offlineWorkflows;
@@ -542,6 +603,13 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     targetRepos,
   });
   const { totalRuns, totalMinutes, estimatedUsd, ci95HalfWidth, observedFailedMinutes, avoidableWasteMinutes, isTruncated, coverage, costBasis, snapshot } = agg;
+  if (combinedSpeed) {
+    if (combinedSpeed.wall_p50_s !== null) snapshot.pr_wall_p50_s = combinedSpeed.wall_p50_s;
+    if (combinedSpeed.wall_p95_s !== null) snapshot.pr_wall_p95_s = combinedSpeed.wall_p95_s;
+    if (combinedSpeed.long_pole_job !== null) snapshot.pr_long_pole_job = combinedSpeed.long_pole_job;
+    if (combinedSpeed.long_pole_p50_s !== null) snapshot.pr_long_pole_p50_s = combinedSpeed.long_pole_p50_s;
+    if (combinedSpeed.rerun_rate_pct !== null) snapshot.pr_rerun_rate_pct = combinedSpeed.rerun_rate_pct;
+  }
 
   const priorSnapshots = opts.priorSnapshotsPath ? readSnapshotHistoryFile(opts.priorSnapshotsPath) : [];
   const ci00 = runCi00WeeklyDelta(snapshot, priorSnapshots, thresholds);
@@ -605,6 +673,7 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     expired,
     counts,
     runtime,
+    speed: combinedSpeed,
     coverage,
     status,
     incomplete,
@@ -630,6 +699,7 @@ function finalizeRuntimeAuditResult(p: {
   expired: AuditReport['expired_waivers'];
   counts: AuditReport['counts'];
   runtime: RuntimeSection;
+  speed?: SpeedSection;
   coverage: AuditReport['coverage'];
   status: AuditReport['status'];
   incomplete: boolean;
@@ -658,6 +728,7 @@ function finalizeRuntimeAuditResult(p: {
     expired_waivers: p.expired,
     counts: p.counts,
     runtime: p.runtime,
+    ...(p.speed ? { speed: p.speed } : {}),
   };
 
   if (p.incomplete && !p.opts.allowPartial) {
