@@ -697,6 +697,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     file: 'test/failure-excerpt.test.ts',
     reason: 'bin/ hit is the copied zero-node_modules installed bin/gstack-checks fixture invoked through lib/script-invocation.ts (runScriptSync) with os.tmpdir state only',
   },
+  {
+    file: 'test/codex-windows-hook-launch.test.ts',
+    reason: 'runs bin/gstack-settings-hook and setup Codex hook launcher through lib/script-invocation.ts (runBashSync) and executes generated commandWindows in native Windows PowerShell',
+  },
 ];
 
 /**
