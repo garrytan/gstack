@@ -17,10 +17,12 @@ import { validateReceipt } from '../lib/ship-receipt';
 const ROOT = path.resolve(import.meta.dir, '..');
 const DISPATCH = path.join(ROOT, 'bin', 'gstack-review-dispatch');
 const RECEIPT = path.join(ROOT, 'bin', 'gstack-ship-receipt');
+const STATE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'outside-family-state-'));
+const STATE_ENV = { ...process.env, GSTACK_STATE_ROOT: STATE_ROOT, GSTACK_HOME: STATE_ROOT };
 const dirs: string[] = [];
 afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
 const tmp = (p: string) => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), p))); dirs.push(d); return d; };
-const dispatch = (args: string[]) => runScriptSync(DISPATCH, args, { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+const dispatch = (args: string[]) => runScriptSync(DISPATCH, args, { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
 const REPLY = 'No blocking issue in the retry path.\nRecommendation: ship because the fix holds\n';
 
 function pass() {
@@ -34,7 +36,10 @@ function pass() {
 }
 
 let worktree = '';
-afterAll(() => { if (worktree) spawnSync('git', ['-C', ROOT, 'worktree', 'remove', '--force', worktree], { encoding: 'utf8', timeout: 60_000 }); });
+afterAll(() => {
+  if (worktree) spawnSync('git', ['-C', ROOT, 'worktree', 'remove', '--force', worktree], { encoding: 'utf8', timeout: 60_000 });
+  fs.rmSync(STATE_ROOT, { recursive: true, force: true });
+});
 const gitIn = (cwd: string, args: string[]) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30_000 }).stdout.trim();
 /**
  * A clean ledger holding only the outside voice: its brief rendered in a clean checkout of HEAD and sent verbatim, a reply that
@@ -48,7 +53,7 @@ function cleanVoice(extra: string[], reply = REPLY, tree?: string) {
   }
   const out = tmp('outside-clean-');
   const ledger = path.join(out, 'review-ledger.jsonl'), merged = path.join(out, 'merged.jsonl'), output = path.join(out, 'outside.txt');
-  const inTree = (args: string[]) => runScriptSync(DISPATCH, args, { cwd: worktree, encoding: 'utf8', timeout: 60_000 });
+  const inTree = (args: string[]) => runScriptSync(DISPATCH, args, { cwd: worktree, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
   const file = /file=(\S+)/.exec(inTree(['render', '--role', 'outside-voice', '--out', out, '--diff-base', gitIn(worktree, ['rev-parse', 'HEAD'])]).stdout)?.[1] ?? '';
   expect(dispatch(['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', file]).status).toBe(0);
   fs.writeFileSync(output, `REVIEWED_TREE: ${tree ?? `${gitIn(worktree, ['rev-parse', 'HEAD^{tree}'])} ${worktree}`}\n` + reply);
