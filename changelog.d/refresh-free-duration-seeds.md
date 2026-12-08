@@ -1,0 +1,1 @@
+- Refreshed the Linux and Windows free-suite test duration seeds and long-test allowlist from a full timing pass (#5186).
