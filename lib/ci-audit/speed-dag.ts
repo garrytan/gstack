@@ -49,21 +49,18 @@ export function identifyGatingYamlJobIds(wf: ParsedWorkflow): {
   }
 
   // Keep every non-advisory terminal job so independent checks (e.g. integration alongside package) stay in scope.
+  // Once a terminal is selected, retain ALL transitive needs ancestors (even advisory/continue-on-error ones)
+  // because GitHub Actions still waits for explicit needs dependencies to finish before starting the terminal.
   const terminals = gatingCandidates.filter((j) => !dependedOn.has(j.id));
-  if (terminals.length === 0) {
-    return {
-      gatingIds: new Set(gatingCandidates.map((j) => j.id)),
-      hasTerminalAggregator: false,
-    };
-  }
-
+  const roots = terminals.length > 0 ? terminals : gatingCandidates;
   const gatingIds = new Set<string>();
-  const stack = terminals.map((t) => t.id);
+  const stack = roots.map((t) => t.id);
   while (stack.length > 0) {
     const id = stack.pop()!;
     if (gatingIds.has(id)) continue;
+    if (!Object.hasOwn(wf.jobs, id)) continue;
     const job = wf.jobs[id];
-    if (!job || isNonGatingJob(job)) continue;
+    if (!job) continue;
     gatingIds.add(id);
     for (const needId of job.needs) {
       if (!gatingIds.has(needId)) stack.push(needId);
@@ -247,4 +244,111 @@ export function evaluateRunCounterfactual(
     jobLocalSavedS: Number(maxLocalSaved.toFixed(2)),
     onCriticalPath,
   };
+}
+
+export interface HeadWaveRunLike {
+  runId: number;
+  workflowPath: string;
+  headSha: string;
+  wallS: number;
+  originMs: number | null;
+  endMs: number | null;
+}
+
+export interface AggregatedHeadWave<T extends HeadWaveRunLike> {
+  headKey: string;
+  wallS: number;
+  controllingRun: T;
+  runs: T[];
+}
+
+const WAVE_OVERLAP_TOLERANCE_MS = 60_000;
+
+/**
+ * Aggregate PR workflow runs into per-head completion waves so PR wall-clock percentiles
+ * measure what a PR actually waited across concurrent workflows (never pooling a 20s lint
+ * workflow beside a 200s test workflow as two separate PR observations).
+ */
+export function aggregateHeadWaves<T extends HeadWaveRunLike>(runs: T[]): Array<AggregatedHeadWave<T>> {
+  const byHead = new Map<string, T[]>();
+  for (const r of runs) {
+    const key = r.headSha ? r.headSha : `run:${r.runId}`;
+    const arr = byHead.get(key) ?? [];
+    arr.push(r);
+    byHead.set(key, arr);
+  }
+
+  const waves: Array<AggregatedHeadWave<T>> = [];
+  for (const [headKey, headRuns] of byHead.entries()) {
+    if (headRuns.length === 1) {
+      const only = headRuns[0]!;
+      waves.push({ headKey, wallS: only.wallS, controllingRun: only, runs: headRuns });
+      continue;
+    }
+
+    const withTimes = headRuns.filter((r) => r.originMs !== null && r.endMs !== null);
+    const withoutTimes = headRuns.filter((r) => r.originMs === null || r.endMs === null);
+    const clusters: T[][] = [];
+
+    if (withTimes.length > 0) {
+      const sorted = [...withTimes].sort((a, b) => a.originMs! - b.originMs! || a.runId - b.runId);
+      let cur: T[] = [sorted[0]!];
+      let curEnd = sorted[0]!.endMs!;
+      const curWfs = new Set<string>([sorted[0]!.workflowPath]);
+      for (let i = 1; i < sorted.length; i++) {
+        const r = sorted[i]!;
+        const overlaps = r.originMs! <= curEnd + WAVE_OVERLAP_TOLERANCE_MS;
+        if (overlaps || !curWfs.has(r.workflowPath)) {
+          cur.push(r);
+          curWfs.add(r.workflowPath);
+          if (r.endMs! > curEnd) curEnd = r.endMs!;
+        } else {
+          clusters.push(cur);
+          cur = [r];
+          curEnd = r.endMs!;
+          curWfs.clear();
+          curWfs.add(r.workflowPath);
+        }
+      }
+      clusters.push(cur);
+    }
+    if (withoutTimes.length > 0) {
+      if (clusters.length > 0) clusters[0]!.push(...withoutTimes);
+      else clusters.push(withoutTimes);
+    }
+
+    for (const cluster of clusters) {
+      const ctrl = cluster.reduce((best, cur) =>
+        cur.wallS > best.wallS
+          || (cur.wallS === best.wallS && (cur.workflowPath.localeCompare(best.workflowPath) < 0 || cur.runId < best.runId))
+          ? cur
+          : best,
+      );
+      let spanS = ctrl.wallS;
+      if (ctrl.originMs !== null && ctrl.endMs !== null) {
+        let waveStart = ctrl.originMs;
+        let waveEnd = ctrl.endMs;
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const r of cluster) {
+            if (r.originMs === null || r.endMs === null) continue;
+            if (r.originMs <= waveEnd + WAVE_OVERLAP_TOLERANCE_MS && r.endMs >= waveStart - WAVE_OVERLAP_TOLERANCE_MS) {
+              if (r.originMs < waveStart) { waveStart = r.originMs; changed = true; }
+              if (r.endMs > waveEnd) { waveEnd = r.endMs; changed = true; }
+            }
+          }
+        }
+        const observedSpanS = Math.max(0, (waveEnd - waveStart) / 1000);
+        if (observedSpanS > spanS) spanS = observedSpanS;
+      }
+      waves.push({
+        headKey,
+        wallS: Number(spanS.toFixed(2)),
+        controllingRun: ctrl,
+        runs: cluster,
+      });
+    }
+  }
+  return waves;
 }

@@ -48,6 +48,8 @@ export interface AnalyzedRunRecord {
   runId: number;
   workflowPath: string;
   headSha: string;
+  originMs: number | null;
+  endMs: number | null;
   wallS: number;
   waitingS: number | null;
   setupS: number | null;
@@ -174,7 +176,7 @@ function detectUnshardedLongPoleFindings(
 
   const findings: Finding[] = [];
   const unshardedHighS = Math.max(180, 2 * thresholds.long_pole_unsharded_p50_s);
-  for (const [, slot] of [...byLogical.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [logicalKey, slot] of [...byLogical.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     // Enforce sample minimum strictly on distinct green run IDs (never counting matrix members as separate runs).
     if (slot.byRun.size < thresholds.min_speed_samples) continue;
     const activeVals = [...slot.byRun.values()].map((v) => v.maxActive);
@@ -184,20 +186,33 @@ function detectUnshardedLongPoleFindings(
     const setupP50 = nearestRankPercentile(setupVals, 50) ?? 0;
     const runPart = Math.max(0, p50 - setupP50);
     const localSavedS = Number((runPart * 0.5).toFixed(1));
+    // Compute true per-run gate counterfactual wall-clock savings (parallel longer jobs cap realized wall reduction).
+    const cpSamples: number[] = [];
+    for (const run of runs) {
+      if (run.gatingNodes.length === 0) continue;
+      if (!run.jobs.some((j) => j.isGating && j.logicalKey === logicalKey)) continue;
+      const cf = evaluateRunCounterfactual(run.gatingNodes, run.preds, logicalKey, (node) => {
+        const runOnly = node.setupS !== null ? Math.max(0, node.activeS - node.setupS) : node.activeS;
+        return runOnly * 0.5;
+      });
+      cpSamples.push(cf.criticalPathSavedS);
+    }
+    const gateSavedS = Number((nearestRankPercentile(cpSamples, 50) ?? 0).toFixed(1));
     const deltaMin = Number((setupP50 / 60).toFixed(2));
     const deltaUsd = slot.paid ? (slot.rate !== null ? Number((deltaMin * slot.rate).toFixed(4)) : undefined) : 0;
+    const sev: Finding['severity'] = p50 >= unshardedHighS && gateSavedS > 0 ? 'high' : 'medium';
     findings.push({
       id: 'CI-13',
       fingerprint: `${fpPrefix}${slot.workflow}:unsharded:${slot.yamlJobId ?? slot.jobName}`,
-      severity: p50 >= unshardedHighS ? 'high' : 'medium',
+      severity: sev,
       status: 'open',
       category: 'unsharded-long-pole',
       title: `Unsharded PR job "${slot.jobName}" p50 ${p50}s exceeds ${thresholds.long_pole_unsharded_p50_s}s`,
       file: slot.workflow,
       key_path: slot.yamlJobId ? `jobs.${slot.yamlJobId}` : `workflow:${slot.workflow}`,
-      evidence: `PR-gating job "${slot.jobName}" ran unsharded across ${slot.byRun.size} green runs at p50 ${p50}s (setup ~${setupP50}s, running ~${runPart.toFixed(1)}s).`,
+      evidence: `PR-gating job "${slot.jobName}" ran unsharded across ${slot.byRun.size} green runs at p50 ${p50}s (setup ~${setupP50}s, running ~${runPart.toFixed(1)}s; counterfactual gate wall savings ~${gateSavedS}s, job-local ~${localSavedS}s).`,
       recommendation: `Split "${slot.jobName}" into 2-4 balanced shards (adding ~${deltaMin} extra setup runner-min per added shard) or optimize its slowest steps.`,
-      savings_wall_s: localSavedS,
+      ...(gateSavedS > 0 ? { savings_wall_s: gateSavedS } : {}),
       estimated_delta_runner_min: deltaMin,
       ...(deltaUsd !== undefined ? { estimated_delta_usd: deltaUsd } : {}),
     });
@@ -289,7 +304,8 @@ interface CacheStepTracker {
  */
 function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedSamples: number) {
   const suppressedStaticKeys = new Set<string>();
-  const installByYamlJob = new Map<string, { vals: number[]; observedInstallCount: number; completeCount: number; totalCount: number }>();
+  // Aggregate install observations per distinct runId (never counting matrix legs as independent runs).
+  const installByYamlJob = new Map<string, Map<number, { allComplete: boolean; sawInstall: boolean; maxInstallS: number }>>();
   const cacheTrackers = new Map<string, CacheStepTracker>();
 
   for (const run of runs) {
@@ -297,16 +313,16 @@ function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedS
       if (!j.isGating) continue;
       if (j.yamlUnique && j.yamlJob) {
         const key = ci14StaticJobKey(repo, j.workflowPath, j.yamlJob.id);
-        const slot = installByYamlJob.get(key) ?? { vals: [], observedInstallCount: 0, completeCount: 0, totalCount: 0 };
-        slot.totalCount++;
-        if (j.breakdown.stepBreakdownAvailable) {
-          slot.completeCount++;
-          if (j.breakdown.sawInstallStep) {
-            slot.observedInstallCount++;
-            slot.vals.push(j.breakdown.install_s);
-          }
+        const byRun = installByYamlJob.get(key) ?? new Map<number, { allComplete: boolean; sawInstall: boolean; maxInstallS: number }>();
+        const entry = byRun.get(run.runId) ?? { allComplete: true, sawInstall: false, maxInstallS: 0 };
+        if (!j.breakdown.stepBreakdownAvailable) {
+          entry.allComplete = false;
+        } else if (j.breakdown.sawInstallStep) {
+          entry.sawInstall = true;
+          if (j.breakdown.install_s > entry.maxInstallS) entry.maxInstallS = j.breakdown.install_s;
         }
-        installByYamlJob.set(key, slot);
+        byRun.set(run.runId, entry);
+        installByYamlJob.set(key, byRun);
       }
       if (!j.breakdown.stepBreakdownAvailable) continue;
 
@@ -350,9 +366,13 @@ function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedS
     }
   }
 
-  for (const [key, slot] of installByYamlJob.entries()) {
-    if (slot.completeCount >= minSpeedSamples && slot.completeCount === slot.totalCount && slot.observedInstallCount >= minSpeedSamples) {
-      if ((nearestRankPercentile(slot.vals, 50) ?? Number.POSITIVE_INFINITY) < 15) suppressedStaticKeys.add(key);
+  for (const [key, byRun] of installByYamlJob.entries()) {
+    if (byRun.size < minSpeedSamples) continue;
+    const entries = [...byRun.values()];
+    if (!entries.every((e) => e.allComplete)) continue;
+    const observedVals = entries.filter((e) => e.sawInstall).map((e) => e.maxInstallS);
+    if (observedVals.length >= minSpeedSamples && (nearestRankPercentile(observedVals, 50) ?? Number.POSITIVE_INFINITY) < 15) {
+      suppressedStaticKeys.add(key);
     }
   }
   return { suppressedStaticKeys, cacheTrackers };
@@ -487,6 +507,8 @@ export function evaluateQueueWait(
     note = policyWaitDetected
       ? `Elevated queue wait (p95 ${p95}s > ${thresholds.queue_wait_p95_max_s}s across ${elevatedHeads.size} distinct PR heads). Matrix max-parallel or workflow concurrency limits were observed in this cohort; separate policy queueing from runner capacity before scaling runners.`
       : `Elevated queue wait (p95 ${p95}s > ${thresholds.queue_wait_p95_max_s}s across ${elevatedHeads.size} distinct PR heads). Runner capacity or account concurrency limits cannot be separated from timestamps alone; inspect concurrent job peaks before changing runner capacity.`;
+  } else if (p95 !== null && p95 > thresholds.queue_wait_p95_max_s) {
+    note = `Queue wait p95 (${p95}s) exceeded ${thresholds.queue_wait_p95_max_s}s, but only ${elevatedHeads.size} distinct PR head(s) were affected (requires >=5 distinct heads to classify as elevated).`;
   } else {
     note = `PR-gating queue wait is within threshold (p50 ${p50}s, p95 ${p95}s <= ${thresholds.queue_wait_p95_max_s}s; ${elevatedHeads.size} head(s) above threshold).`;
   }

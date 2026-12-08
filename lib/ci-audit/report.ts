@@ -59,6 +59,11 @@ function collapseNewlines(text: string): string {
   return text.replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
 }
 
+/** Neutralize Markdown links/images ([label](url) / ![alt](url)) idempotently for public-safe output. */
+export function neutralizeMarkdownLinks(text: string): string {
+  return text.replace(/!?\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)');
+}
+
 /** Escape GitHub @mentions and raw HTML/Markdown injection vectors in public-safe text. */
 export function escapePublicMarkdown(text: string, repoRoot?: string): string {
   let out = stripLocalPaths(text, repoRoot);
@@ -69,20 +74,24 @@ export function escapePublicMarkdown(text: string, repoRoot?: string): string {
   return out;
 }
 
+function sanitizePublicField(text: string, repoRoot: string): string {
+  return neutralizeMarkdownLinks(escapePublicMarkdown(text, repoRoot));
+}
+
 function sanitizeFindingForPublic(f: Finding, repoRoot: string): Finding {
   return {
     ...f,
-    fingerprint: escapePublicMarkdown(f.fingerprint, repoRoot),
-    title: escapePublicMarkdown(f.title, repoRoot),
-    file: escapePublicMarkdown(f.file, repoRoot),
-    key_path: f.key_path ? escapePublicMarkdown(f.key_path, repoRoot) : undefined,
-    evidence: escapePublicMarkdown(f.evidence, repoRoot),
-    recommendation: escapePublicMarkdown(f.recommendation, repoRoot),
+    fingerprint: sanitizePublicField(f.fingerprint, repoRoot),
+    title: sanitizePublicField(f.title, repoRoot),
+    file: sanitizePublicField(f.file, repoRoot),
+    key_path: f.key_path ? sanitizePublicField(f.key_path, repoRoot) : undefined,
+    evidence: sanitizePublicField(f.evidence, repoRoot),
+    recommendation: sanitizePublicField(f.recommendation, repoRoot),
     waiver: f.waiver
       ? {
           ...f.waiver,
-          reason: escapePublicMarkdown(f.waiver.reason, repoRoot),
-          approved_by: f.waiver.approved_by ? escapePublicMarkdown(f.waiver.approved_by, repoRoot) : undefined,
+          reason: sanitizePublicField(f.waiver.reason, repoRoot),
+          approved_by: f.waiver.approved_by ? sanitizePublicField(f.waiver.approved_by, repoRoot) : undefined,
         }
       : undefined,
   };

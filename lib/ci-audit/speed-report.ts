@@ -1,9 +1,5 @@
-import { escapePublicMarkdown } from './report';
+import { escapePublicMarkdown, neutralizeMarkdownLinks } from './report';
 import type { SpeedBottleneck, SpeedCacheLead, SpeedSection, SpeedShardGroup, SpeedStepHotspot } from './types';
-
-function neutralizeMarkdownLinks(text: string): string {
-  return text.replace(/!?\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)');
-}
 
 /** Escape Markdown table cells (pipes, newlines, and Markdown links/mentions/HTML in public-safe mode). */
 export function escapeMarkdownTableCell(text: string, publicSafe: boolean, repoRoot?: string): string {

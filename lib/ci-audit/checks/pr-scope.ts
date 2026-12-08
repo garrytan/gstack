@@ -39,25 +39,95 @@ export function isDeployOrReleaseJob(job: WorkflowJob): boolean {
   return false;
 }
 
-/** True when a job's if: expression explicitly restricts execution away from PR events. */
-export function isJobExcludedByPrIf(jobIf: string | undefined): boolean {
-  if (!jobIf || !jobIf.trim()) return false;
-  const expr = jobIf.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').trim();
-  if (!expr) return false;
-  // If any OR branch explicitly allows pull_request / pull_request_target / merge_group, do not exclude.
-  if (/\|\|/.test(expr) && /github\.event_name\s*==\s*['"](?:pull_request|pull_request_target|merge_group)['"]/i.test(expr)) {
-    return false;
+function splitTopLevelLogical(expr: string, op: '||' | '&&'): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  let start = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i]!;
+    if (quote) {
+      if (ch === quote) {
+        if (quote === "'" && expr[i + 1] === "'") { i++; continue; }
+        if (quote === '"' && expr[i - 1] === '\\') continue;
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '(') { depth++; continue; }
+    if (ch === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (depth === 0 && expr.slice(i, i + 2) === op) {
+      parts.push(expr.slice(start, i).trim());
+      start = i + 2;
+      i++;
+    }
   }
-  if (/github\.event_name\s*!=\s*['"]pull_request['"]/i.test(expr) && !/pull_request_target|merge_group/i.test(expr)) {
+  parts.push(expr.slice(start).trim());
+  return parts.filter(Boolean);
+}
+
+function stripOuterParens(expr: string): string {
+  let s = expr.trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let quote: "'" | '"' | null = null;
+    let wrapsAll = true;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i]!;
+      if (quote) {
+        if (ch === quote) {
+          if (quote === "'" && s[i + 1] === "'") { i++; continue; }
+          if (quote === '"' && s[i - 1] === '\\') continue;
+          quote = null;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"') { quote = ch; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0 && i < s.length - 1) { wrapsAll = false; break; }
+      }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function clauseExcludesPr(rawClause: string, hasNonPrHeadEvent: boolean): boolean {
+  const clause = stripOuterParens(rawClause);
+  if (!clause || clause.startsWith('!')) return false;
+  if (splitTopLevelLogical(clause, '||').length > 1) return false;
+  if (!hasNonPrHeadEvent && /^github\.event_name\s*!=\s*['"]pull_request['"]$/i.test(clause)) {
     return true;
   }
-  if (/github\.event_name\s*==\s*['"](?:push|schedule|workflow_dispatch|release|workflow_run|repository_dispatch)['"]/i.test(expr)) {
+  if (/^github\.event_name\s*==\s*['"](?:push|schedule|workflow_dispatch|release|workflow_run|repository_dispatch)['"]$/i.test(clause)) {
     return true;
   }
-  if (/github\.ref\s*==\s*['"]refs\/heads\/(?:main|master|stable|production|prod|release)['"]/i.test(expr) && !/\|\|/.test(expr)) {
+  if (!hasNonPrHeadEvent && /^github\.ref\s*==\s*['"]refs\/heads\/(?:main|master|stable|production|prod|release)['"]$/i.test(clause)) {
     return true;
   }
   return false;
+}
+
+function branchExcludesPr(rawBranch: string, hasNonPrHeadEvent: boolean): boolean {
+  const branch = stripOuterParens(rawBranch);
+  if (!branch || branch.startsWith('!')) return false;
+  const orParts = splitTopLevelLogical(branch, '||');
+  if (orParts.length > 1) return orParts.every((p) => branchExcludesPr(p, hasNonPrHeadEvent));
+  const andParts = splitTopLevelLogical(branch, '&&');
+  return andParts.some((c) => clauseExcludesPr(c, hasNonPrHeadEvent));
+}
+
+/** True when a job's if: expression provably restricts execution away from PR events across every OR branch. */
+export function isJobExcludedByPrIf(jobIf: string | undefined, triggers?: Record<string, unknown>): boolean {
+  if (!jobIf || !jobIf.trim()) return false;
+  const expr = jobIf.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').trim();
+  if (!expr) return false;
+  const hasNonPrHeadEvent = Boolean(triggers && ('pull_request_target' in triggers || 'merge_group' in triggers));
+  return branchExcludesPr(expr, hasNonPrHeadEvent);
 }
 
 /** True when a job executes on pull requests and contributes to PR gating latency. */
@@ -65,7 +135,7 @@ export function isPrGatingJob(wf: ParsedWorkflow, job: WorkflowJob): boolean {
   if (!isPrTriggeredWorkflow(wf)) return false;
   if (job.uses && job.runsOn.kind === 'unknown') return false;
   if (isDeployOrReleaseJob(job)) return false;
-  if (isJobExcludedByPrIf(job.if)) return false;
+  if (isJobExcludedByPrIf(job.if, wf.triggers)) return false;
   if (job.continueOnError === true || job.continueOnError === 'true') return false;
   return true;
 }

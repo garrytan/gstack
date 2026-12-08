@@ -492,16 +492,29 @@ export function applyWaivers(
   for (const finding of findings) {
     let pool = remainingByFp.get(finding.fingerprint);
     let matchIdx = pool ? pool.findIndex((w) => !w.check || w.check === finding.id) : -1;
-    // Backward-compatible fallback for multi-repo fleet fingerprints (CI-XX:owner/repo:... -> CI-XX:...).
+    // Backward-compatible fallback strictly for fingerprints newly repo-scoped in multi-repo fleet mode
+    // (static-suite checks + CI-13/CI-14). Keep exact matching for runtime checks (CI-02/03a/03b/07 and runtime CI-04/05/06)
+    // that always carried owner/repo so an unscoped waiver never silently silences findings across fleet repos.
     if (matchIdx < 0) {
       const mScoped = finding.fingerprint.match(/^(CI-[0-9]+[a-z]?):[^/:]+\/[^/:]+:(.+)$/);
       if (mScoped) {
-        const unscoped = `${mScoped[1]}:${mScoped[2]}`;
-        const fallbackPool = remainingByFp.get(unscoped);
-        const fbIdx = fallbackPool ? fallbackPool.findIndex((w) => !w.check || w.check === finding.id) : -1;
-        if (fbIdx >= 0) {
-          pool = fallbackPool;
-          matchIdx = fbIdx;
+        const checkId = mScoped[1]!;
+        const rest = mScoped[2]!;
+        const newlyScopedStaticOrSpeed =
+          checkId === 'CI-01' || checkId === 'CI-03c' || checkId === 'CI-08'
+          || checkId === 'CI-09' || checkId === 'CI-09a' || checkId === 'CI-09b' || checkId === 'CI-09c'
+          || checkId === 'CI-10' || checkId === 'CI-11' || checkId === 'CI-12'
+          || checkId === 'CI-13' || checkId === 'CI-14'
+          || ((checkId === 'CI-04' || checkId === 'CI-05') && rest.includes(':jobs.'))
+          || (checkId === 'CI-06' && (rest.endsWith(':workflow') || rest.endsWith(':workflow:push')));
+        if (newlyScopedStaticOrSpeed) {
+          const unscoped = `${checkId}:${rest}`;
+          const fallbackPool = remainingByFp.get(unscoped);
+          const fbIdx = fallbackPool ? fallbackPool.findIndex((w) => !w.check || w.check === finding.id) : -1;
+          if (fbIdx >= 0) {
+            pool = fallbackPool;
+            matchIdx = fbIdx;
+          }
         }
       }
     }

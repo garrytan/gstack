@@ -4,7 +4,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ciAuditMain } from '../lib/ci-audit/cli';
-import { initConfigFile, loadWorktreeConfig } from '../lib/ci-audit/config';
+import { applyWaivers, initConfigFile, loadWorktreeConfig } from '../lib/ci-audit/config';
+import { runCi12Static } from '../lib/ci-audit/checks/ci12-serialized-dag';
+import { isJobExcludedByPrIf } from '../lib/ci-audit/checks/pr-scope';
 import { runDiffAudit, runStaticAudit } from '../lib/ci-audit/checks/registry';
 import { renderTextReport, sanitizeReportForPublic } from '../lib/ci-audit/report';
 import { analyzeRepoSpeed } from '../lib/ci-audit/speed';
@@ -2093,5 +2095,260 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
       }),
     ).toBe(4);
     expect(JSON.parse(incOut).coverage).toBe('lower_bound');
+  });
+
+  test('speed accuracy & hardening: per-head wall waves, pending heads, advisory needs, counterfactual savings, matrix CI-14, ignore_workflows, PR if-expr, --remote origin, queue-wait copy, waiver scope, proto needs, post-waiver summary, and public finding links', async () => {
+    const bMs = Date.parse('2026-11-10T12:00:00Z');
+
+    // 1. Per-head PR wall-clock wave aggregation: 6 heads running 20s lint + 200s tests in parallel -> wall_p50_s = 200 (NOT 20!)
+    const lintWf = parseWorkflowYaml('.github/workflows/lint.yml', 'name: Lint\non: pull_request\njobs:\n  lint: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo l }] }\n');
+    const testsWf = parseWorkflowYaml('.github/workflows/tests.yml', 'name: Tests\non: pull_request\njobs:\n  unit: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo t }] }\n');
+    const multiWfRuns: HistoryRun[] = [];
+    const multiWfJobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const rb = bMs - i * 3600_000;
+      const sha = `head-${i}`;
+      const rLint = makeRun({ id: 7000 + i * 2, workflowId: 1, workflowPath: lintWf.file, headSha: sha, baseMs: rb, elapsedS: 20 });
+      const rTests = makeRun({ id: 7001 + i * 2, workflowId: 2, workflowPath: testsWf.file, headSha: sha, baseMs: rb, elapsedS: 200 });
+      multiWfRuns.push(rLint, rTests);
+      multiWfJobs.set(`${rLint.id}:1`, [makeJob({ id: rLint.id * 10, runId: rLint.id, name: 'lint', baseMs: rb, startOffsetS: 0, endOffsetS: 20 })]);
+      multiWfJobs.set(`${rTests.id}:1`, [makeJob({ id: rTests.id * 10, runId: rTests.id, name: 'unit', baseMs: rb, startOffsetS: 0, endOffsetS: 200 })]);
+    }
+    const multiWfRes = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [lintWf, testsWf], phase1Runs: multiWfRuns, selectedRuns: multiWfRuns, jobsByRunAttempt: multiWfJobs, thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(multiWfRes.speed.wall_p50_s).toBe(200);
+    expect(multiWfRes.speed.wall_p95_s).toBe(200);
+    // 2 heads x 3 workflows = 6 runs is still insufficient_samples (<5 PR heads)
+    const twoHeadRuns = multiWfRuns.slice(0, 4);
+    const twoHeadRes = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [lintWf, testsWf], phase1Runs: twoHeadRuns, selectedRuns: twoHeadRuns, jobsByRunAttempt: multiWfJobs, thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(twoHeadRes.speed.status).toBe('insufficient_samples');
+
+    // 2. Pending/in-progress workflow on a rolling head disqualifies it from effective_commit_to_green_p95_s
+    const pendingPhase1: HistoryRun[] = [
+      makeRun({ id: 7100, workflowId: 1, workflowPath: lintWf.file, headSha: 'rolling-sha', baseMs: bMs - 60_000, elapsedS: 20, conclusion: 'success' }),
+      { ...makeRun({ id: 7101, workflowId: 2, workflowPath: testsWf.file, headSha: 'rolling-sha', baseMs: bMs - 60_000, elapsedS: 0, conclusion: null }), status: 'in_progress' },
+    ];
+    const pendingRes = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [lintWf, testsWf], phase1Runs: pendingPhase1, selectedRuns: [], jobsByRunAttempt: new Map(), thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(pendingRes.speed.effective_commit_to_green_p95_s).toBeNull();
+    // And completedOnlyList (run mode) marks commit-to-green unavailable (null) when pending runs were not listed
+    const compOnlyRes = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'opportunistic_run_sample', workflows: [lintWf], phase1Runs: [pendingPhase1[0]!], selectedRuns: [], jobsByRunAttempt: new Map(), thresholds: DEFAULT_THRESHOLDS, completedOnlyList: true,
+    });
+    expect(compOnlyRes.speed.effective_commit_to_green_p95_s).toBeNull();
+
+    // 3. Advisory / continue-on-error job explicitly listed in required terminal's needs stays in gatingIds (standalone advisory stays excluded)
+    const advNeedsWf = parseWorkflowYaml('.github/workflows/adv.yml', [
+      'name: Adv', 'on: pull_request', 'jobs:',
+      '  lint: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo l }] }',
+      '  advisory_scan: { runs-on: ubuntu-24.04, continue-on-error: true, timeout-minutes: 10, steps: [{ run: echo scan }] }',
+      '  telemetry: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo tel }] }',
+      '  gate: { runs-on: ubuntu-24.04, timeout-minutes: 5, needs: [lint, advisory_scan], steps: [{ run: echo g }] }',
+    ].join('\n'));
+    const advGate = identifyGatingYamlJobIds(advNeedsWf);
+    expect(advGate.gatingIds.has('advisory_scan')).toBe(true);
+    expect(advGate.gatingIds.has('lint')).toBe(true);
+    expect(advGate.gatingIds.has('gate')).toBe(true);
+    expect(advGate.gatingIds.has('telemetry')).toBe(false);
+
+    // 4. Unsharded long pole uses per-run gate counterfactual: parallel 300s job beside 600s job saves 0s wall time (no savings_wall_s, capped at medium)
+    const parYaml = [
+      'name: Par', 'on: pull_request', 'jobs:',
+      '  fast_300: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo a }] }',
+      '  slow_600: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo b }] }',
+    ].join('\n');
+    const parWf = parseWorkflowYaml('.github/workflows/par.yml', parYaml);
+    const parRuns = Array.from({ length: 6 }, (_, i) => makeRun({ id: 7200 + i, workflowPath: parWf.file, headSha: `par-${i}`, baseMs: bMs - i * 3600_000, elapsedS: 600 }));
+    const parJobs = new Map<string, HistoryJob[]>();
+    for (const r of parRuns) {
+      const rb = Date.parse(r.created_at);
+      parJobs.set(`${r.id}:1`, [
+        makeJob({ id: r.id * 10 + 1, runId: r.id, name: 'fast_300', baseMs: rb, startOffsetS: 0, endOffsetS: 300 }),
+        makeJob({ id: r.id * 10 + 2, runId: r.id, name: 'slow_600', baseMs: rb, startOffsetS: 0, endOffsetS: 600 }),
+      ]);
+    }
+    const parRes = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [parWf], phase1Runs: parRuns, selectedRuns: parRuns, jobsByRunAttempt: parJobs, thresholds: DEFAULT_THRESHOLDS,
+    });
+    const f300 = parRes.findings.find((f) => f.id === 'CI-13' && f.key_path === 'jobs.fast_300');
+    const f600 = parRes.findings.find((f) => f.id === 'CI-13' && f.key_path === 'jobs.slow_600');
+    expect(f300).toBeDefined();
+    expect(f300!.savings_wall_s).toBeUndefined();
+    expect(f300!.severity).toBe('medium');
+    expect(f600?.savings_wall_s).toBe(300);
+    expect(f600?.severity).toBe('high');
+
+    // 5. Static CI-14 suppression requires min_speed_samples distinct runIds (1 run with 10 fast matrix legs must NOT suppress)
+    const matCi14Wf = parseWorkflowYaml('.github/workflows/mat14.yml', [
+      'name: Mat14', 'on: pull_request', 'jobs:',
+      '  build: { runs-on: ubuntu-24.04, timeout-minutes: 10, strategy: { matrix: { leg: [1,2,3,4,5,6,7,8,9,10] } }, steps: [{ run: npm ci }] }',
+    ].join('\n'));
+    const oneMatRun = [makeRun({ id: 7300, workflowPath: matCi14Wf.file, headSha: 'm14-0', baseMs: bMs, elapsedS: 10 })];
+    const oneMatJobs = new Map<string, HistoryJob[]>([['7300:1', Array.from({ length: 10 }, (_, idx) => makeJob({
+      id: 73000 + idx, runId: 7300, name: `build (${idx + 1})`, baseMs: bMs, startOffsetS: 0, endOffsetS: 10,
+      steps: [{ number: 1, name: 'Run npm ci', startOffsetS: 0, endOffsetS: 5 }],
+    }))]]);
+    const matCi14Res = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [matCi14Wf], phase1Runs: oneMatRun, selectedRuns: oneMatRun, jobsByRunAttempt: oneMatJobs, thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(matCi14Res.suppressedStaticCi14Keys.size).toBe(0);
+
+    // 6. run mode opportunistic speed honors config.speed.ignore_workflows
+    const ignDir = makeDir('ci-run-ignore-wf-');
+    writeFiles(ignDir, {
+      '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, speed: { ignore_workflows: ['ignored.yml'] } }),
+      '.github/workflows/ignored.yml': 'name: Ignored\non: pull_request\njobs:\n  huge: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo x }] }\n',
+      '.github/workflows/main.yml': 'name: Main\non: pull_request\njobs:\n  ok: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo y }] }\n',
+    });
+    const ignTransport: HistoryTransport = {
+      async getJson(reqPath: string): Promise<TransportResponse> {
+        if (reqPath === 'repos/acme/ign') return { status: 200, headers: {}, data: { private: false, visibility: 'public', default_branch: 'main' } };
+        if (reqPath.startsWith('repos/acme/ign/actions/workflows') && !reqPath.includes('/runs')) {
+          return { status: 200, headers: {}, data: { workflows: [{ id: 1, name: 'Ignored', path: '.github/workflows/ignored.yml', state: 'active' }, { id: 2, name: 'Main', path: '.github/workflows/main.yml', state: 'active' }] } };
+        }
+        if (reqPath.startsWith('repos/acme/ign/actions/workflows/1/runs')) {
+          return { status: 200, headers: {}, data: { total_count: 6, workflow_runs: Array.from({ length: 6 }, (_, i) => ({ id: 8000 + i, workflow_id: 1, path: '.github/workflows/ignored.yml', name: 'Ignored', head_sha: `ig${i}`, head_branch: 'f', event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: isoAt(bMs - i * 3600_000, 0), run_started_at: isoAt(bMs - i * 3600_000, 0), updated_at: isoAt(bMs - i * 3600_000, 400), pull_requests: [] })) } };
+        }
+        if (reqPath.startsWith('repos/acme/ign/actions/workflows/2/runs')) {
+          return { status: 200, headers: {}, data: { total_count: 6, workflow_runs: Array.from({ length: 6 }, (_, i) => ({ id: 8100 + i, workflow_id: 2, path: '.github/workflows/main.yml', name: 'Main', head_sha: `ig${i}`, head_branch: 'f', event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: isoAt(bMs - i * 3600_000, 0), run_started_at: isoAt(bMs - i * 3600_000, 0), updated_at: isoAt(bMs - i * 3600_000, 30), pull_requests: [] })) } };
+        }
+        if (reqPath.includes('/jobs')) {
+          const m = reqPath.match(/runs\/(\d+)\//);
+          const rid = Number(m?.[1] ?? 0);
+          const isIgn = rid >= 8000 && rid < 8100;
+          return { status: 200, headers: {}, data: { jobs: [{ id: rid * 10, name: isIgn ? 'huge' : 'ok', status: 'completed', conclusion: 'success', created_at: isoAt(bMs, 0), started_at: isoAt(bMs, 0), completed_at: isoAt(bMs, isIgn ? 400 : 30), labels: ['ubuntu-24.04'], steps: [] }] } };
+        }
+        if (reqPath.includes('/pulls?')) return { status: 200, headers: {}, data: [] };
+        if (reqPath.includes('/actions/caches')) return { status: 200, headers: {}, data: { actions_caches: [] } };
+        if (reqPath.includes('/contents/')) return { status: 404, headers: {}, data: {} };
+        return { status: 200, headers: {}, data: { workflow_runs: [] } };
+      },
+    };
+    let ignRunOut = '';
+    expect(await ciAuditMain(['run', '--root', ignDir, '--repo', 'acme/ign', '--today', '2026-11-11', '--no-cache', '--json'], {
+      stdout: (s) => { ignRunOut += s; }, stderr: () => {}, cwd: () => ignDir, transport: ignTransport,
+    })).toBe(0);
+    const ignReport = JSON.parse(ignRunOut) as AuditReport;
+    expect(ignReport.speed?.workflows_profiled).toEqual(['.github/workflows/main.yml']);
+    expect(ignReport.speed?.wall_p50_s).toBe(30);
+    expect(ignReport.findings.filter((f) => f.id === 'CI-13')).toEqual([]);
+
+    // 7. isJobExcludedByPrIf handles OR expressions, negation, and pull_request_target triggers
+    expect(isJobExcludedByPrIf("github.event_name == 'push' || github.base_ref == 'main'")).toBe(false);
+    expect(isJobExcludedByPrIf("!(github.event_name == 'push')")).toBe(false);
+    expect(isJobExcludedByPrIf("github.event_name == 'push' || github.event_name == 'workflow_dispatch'")).toBe(true);
+    expect(isJobExcludedByPrIf("github.event_name != 'pull_request'", { pull_request_target: {} })).toBe(false);
+    expect(isJobExcludedByPrIf("github.event_name != 'pull_request'", { pull_request: {} })).toBe(true);
+
+    // 8. speed --remote infers owner/repo from git origin and uses Contents API (never exits 2)
+    const remDir = makeDir('ci-speed-remote-origin-');
+    expect(gitRun(remDir, ['init', '-b', 'main']).status).toBe(0);
+    expect(gitRun(remDir, ['remote', 'add', 'origin', 'https://github.com/acme/rem.git']).status).toBe(0);
+    const remYaml = 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n';
+    let sawRemoteStatusParam = false;
+    const remTransport: HistoryTransport = {
+      async getJson(reqPath: string): Promise<TransportResponse> {
+        if (reqPath.includes('status=completed')) sawRemoteStatusParam = true;
+        if (reqPath === 'repos/acme/rem') return { status: 200, headers: {}, data: { private: false, visibility: 'public', default_branch: 'main' } };
+        if (reqPath.startsWith('repos/acme/rem/contents/.github/workflows?')) return { status: 200, headers: {}, data: [{ type: 'file', name: 'ci.yml', path: '.github/workflows/ci.yml', size: remYaml.length }] };
+        if (reqPath.startsWith('repos/acme/rem/contents/.github/workflows/ci.yml?')) return { status: 200, headers: {}, data: { type: 'file', encoding: 'base64', content: Buffer.from(remYaml).toString('base64') } };
+        if (reqPath.startsWith('repos/acme/rem/actions/workflows?')) return { status: 200, headers: {}, data: { workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' }] } };
+        if (reqPath.startsWith('repos/acme/rem/actions/runs?')) {
+          return { status: 200, headers: {}, data: { workflow_runs: [{ id: 9001, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI', head_sha: 'rem1', head_branch: 'f', event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: isoAt(bMs - 1000, 0), run_started_at: isoAt(bMs - 1000, 0), updated_at: isoAt(bMs - 1000, 20), pull_requests: [] }] } };
+        }
+        if (reqPath.includes('/attempts/1/jobs')) return { status: 200, headers: {}, data: { jobs: [{ id: 90010, name: 'j', status: 'completed', conclusion: 'success', created_at: isoAt(bMs - 1000, 0), started_at: isoAt(bMs - 1000, 0), completed_at: isoAt(bMs - 1000, 20), labels: ['ubuntu-24.04'], steps: [] }] } };
+        return { status: 200, headers: {}, data: { workflow_runs: [] } };
+      },
+    };
+    let remOut = '';
+    expect(await ciAuditMain(['speed', '--root', remDir, '--remote', '--no-cache', '--json'], {
+      stdout: (s) => { remOut += s; }, stderr: () => {}, cwd: () => remDir, transport: remTransport, nowMs: () => bMs,
+    })).toBe(0);
+    const remRep = JSON.parse(remOut) as AuditReport;
+    expect(remRep.speed?.repo).toBe('acme/rem');
+    expect(remRep.speed?.api_calls?.remote_workflows).toBeGreaterThan(0);
+    expect(sawRemoteStatusParam).toBe(false);
+
+    // 9. Queue-wait copy when p95 > threshold with <5 heads does NOT print '<=' or 'within threshold'
+    const qwRuns = Array.from({ length: 4 }, (_, i) => makeRun({ id: 7400 + i, workflowPath: lintWf.file, headSha: `qw-${i}`, baseMs: bMs - i * 3600_000, elapsedS: 80 }));
+    const qwJobs = new Map<string, HistoryJob[]>();
+    for (const r of qwRuns) {
+      const rb = Date.parse(r.created_at);
+      qwJobs.set(`${r.id}:1`, [makeJob({ id: r.id * 10, runId: r.id, name: 'lint', baseMs: rb, createdOffsetS: 0, startOffsetS: 60, endOffsetS: 80 })]);
+    }
+    const qwRes = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [lintWf], phase1Runs: qwRuns, selectedRuns: qwRuns, jobsByRunAttempt: qwJobs, thresholds: { ...DEFAULT_THRESHOLDS, queue_wait_p95_max_s: 10 },
+    });
+    expect(qwRes.speed.queue_wait.elevated).toBe(false);
+    expect(qwRes.speed.queue_wait.note).not.toContain('<=');
+    expect(qwRes.speed.queue_wait.note).toContain('requires >=5 distinct heads');
+
+    // 10. Unscoped waiver fallback never waives already repo-scoped runtime checks (CI-07), while still matching newly scoped CI-13
+    const rtFinding = { id: 'CI-07', fingerprint: 'CI-07:a/b:.github/workflows/ci.yml:failed-cancel-waste', severity: 'high', status: 'open', category: 'failed-waste', title: 't', file: '.github/workflows/ci.yml', evidence: 'e', recommendation: 'r' } as Finding;
+    const spFinding = { id: 'CI-13', fingerprint: 'CI-13:a/b:.github/workflows/ci.yml:unsharded:unit', severity: 'medium', status: 'open', category: 'unsharded-long-pole', title: 't', file: '.github/workflows/ci.yml', evidence: 'e', recommendation: 'r' } as Finding;
+    const wRes = applyWaivers([rtFinding, spFinding], {
+      schema_version: 1,
+      waivers: [
+        { fingerprint: 'CI-07:.github/workflows/ci.yml:failed-cancel-waste', reason: 'x', expires: '2099-01-01', approved_by: 'm' },
+        { fingerprint: 'CI-13:.github/workflows/ci.yml:unsharded:unit', reason: 'y', expires: '2099-01-01', approved_by: 'm' },
+      ],
+    }, '2026-12-08');
+    expect(wRes.active.map((f) => f.id)).toEqual(['CI-07']);
+    expect(wRes.waived.map((f) => f.id)).toEqual(['CI-13']);
+
+    // 11. Prototype-property needs (toString / constructor) never crash CI-12 or identifyGatingYamlJobIds
+    const protoWf = parseWorkflowYaml('.github/workflows/proto.yml', [
+      'name: Proto', 'on: pull_request', 'jobs:',
+      '  lint: { runs-on: ubuntu-24.04, timeout-minutes: 10, needs: [toString, constructor], steps: [{ run: npm run lint }] }',
+    ].join('\n'));
+    expect(() => runCi12Static({ repoRoot: remDir, workflows: [protoWf], scriptFiles: [], repoVisibility: 'public', thresholds: DEFAULT_THRESHOLDS, todayIsoDate: '2026-12-08' })).not.toThrow();
+    expect(() => identifyGatingYamlJobIds(protoWf)).not.toThrow();
+
+    // 12. Post-waiver CI-14 check summary drops to pass / 0 when the only CI-14 finding is waived
+    const wCi14Dir = makeDir('ci-speed-waived-ci14-');
+    expect(gitRun(wCi14Dir, ['init', '-b', 'main']).status).toBe(0);
+    expect(gitRun(wCi14Dir, ['remote', 'add', 'origin', 'https://github.com/acme/rem.git']).status).toBe(0);
+    const ci14Yaml = 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: npm ci }] }\n';
+    writeFiles(wCi14Dir, { '.github/workflows/ci.yml': ci14Yaml });
+    const staticCi14Fp = runStaticAudit({ repoRoot: wCi14Dir, todayIsoDate: '2026-12-08' }).report.findings.find((f) => f.id === 'CI-14')!.fingerprint;
+    writeFiles(wCi14Dir, {
+      '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, waivers: [{ fingerprint: staticCi14Fp, reason: 'ok', expires: '2099-01-01', approved_by: 'm' }] }),
+    });
+    let wCi14Out = '';
+    expect(await ciAuditMain(['speed', '--root', wCi14Dir, '--repo', 'acme/rem', '--no-cache', '--json'], {
+      stdout: (s) => { wCi14Out += s; }, stderr: () => {}, cwd: () => wCi14Dir, transport: remTransport, nowMs: () => bMs,
+    })).toBe(0);
+    const wCi14Check = (JSON.parse(wCi14Out) as AuditReport).checks.find((c) => c.id === 'CI-14');
+    expect(wCi14Check?.status).toBe('pass');
+    expect(wCi14Check?.findings_count).toBe(0);
+
+    // 13. sanitizeReportForPublic neutralizes Markdown links/images inside finding title & evidence
+    const pubRep = sanitizeReportForPublic({
+      schema_version: 1, mode: 'speed', status: 'findings', coverage: 'exact', rates_as_of: '2026-11-01', generated_at: '2026-11-10T00:00:00Z',
+      repo_root: '/tmp/x', config_source: 'none', workflows_discovered: 1, workflows_parsed: 1, workflows_failed: [],
+      checks: [], waived_findings: [], expired_waivers: [], counts: { critical: 0, high: 0, medium: 1, low: 0, info: 0, waived: 0, expired_waivers: 0, unverified: 0 },
+      findings: [{ id: 'CI-13', fingerprint: 'CI-13:w:x', severity: 'medium', status: 'open', category: 'shard-skew', title: 'Job [click](https://evil.test) ![img](https://evil.test/a.png)', file: 'w', evidence: 'See [link](https://evil.test)', recommendation: 'Fix' }],
+    });
+    expect(pubRep.findings[0]!.title).not.toContain('[click](');
+    expect(pubRep.findings[0]!.title).not.toContain('![img](');
+    expect(pubRep.findings[0]!.evidence).not.toContain('[link](');
   });
 });

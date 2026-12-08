@@ -161,7 +161,7 @@ export async function collectRecentRunsBounded(
     const sliceEndIso = formatUtcSecond(sliceEndSec);
     const createdQ = encodeURIComponent(`${opts.startIso}..${sliceEndIso}`);
     const eventQ = opts.event ? `&event=${encodeURIComponent(opts.event)}` : '';
-    const queryBase = `${opts.endpointBase}?status=completed${eventQ}&per_page=${GITHUB_PAGE_SIZE}&created=${createdQ}`;
+    const queryBase = `${opts.endpointBase}?per_page=${GITHUB_PAGE_SIZE}${eventQ}&created=${createdQ}`;
 
     let oldestSeenSec = Number.POSITIVE_INFINITY;
     let reachedEndOfSlice = false;
@@ -256,30 +256,47 @@ function runElapsedSeconds(run: HistoryRun): number {
   return (e - s) / 1000;
 }
 
+/** True when a workflow path matches any entry in speed.ignore_workflows (exact path or basename, case-insensitive). */
+export function isWorkflowIgnored(workflowPath: string, ignoreWorkflows?: readonly string[]): boolean {
+  if (!ignoreWorkflows || ignoreWorkflows.length === 0) return false;
+  const full = workflowPath.toLowerCase();
+  const base = path.posix.basename(workflowPath).toLowerCase();
+  for (const raw of ignoreWorkflows) {
+    const norm = raw.trim().toLowerCase();
+    if (norm && (norm === full || norm === base)) return true;
+  }
+  return false;
+}
+
+function isCompletedRun(r: HistoryRun): boolean {
+  return !r.status || r.status === 'completed';
+}
+
 function selectTwoPhaseRuns(
   allPrRuns: HistoryRun[],
   targetRuns: number,
-  ignoredWorkflows: Set<string>,
+  ignoredWorkflows: readonly string[],
 ): { selectedRuns: HistoryRun[]; focusedWorkflows: string[]; commitPhaseRuns: HistoryRun[] } {
-  const filtered = allPrRuns.filter((r) => {
-    const base = path.posix.basename(r.workflow_path).toLowerCase();
-    return !ignoredWorkflows.has(r.workflow_path.toLowerCase()) && !ignoredWorkflows.has(base);
-  });
+  const filtered = allPrRuns.filter((r) => !isWorkflowIgnored(r.workflow_path, ignoredWorkflows));
   if (filtered.length === 0) {
     return { selectedRuns: [], focusedWorkflows: [], commitPhaseRuns: [] };
   }
+  const completed = filtered.filter(isCompletedRun);
+  if (completed.length === 0) {
+    return { selectedRuns: [], focusedWorkflows: [], commitPhaseRuns: filtered };
+  }
 
   const byWf = new Map<string, HistoryRun[]>();
-  for (const r of filtered) {
+  for (const r of completed) {
     const arr = byWf.get(r.workflow_path) ?? [];
     arr.push(r);
     byWf.set(r.workflow_path, arr);
   }
 
-  // If all matching runs already fit inside targetRuns, profile every PR workflow without dropping any.
-  if (filtered.length <= targetRuns) {
+  // If all matching completed runs already fit inside targetRuns, profile every PR workflow without dropping any.
+  if (completed.length <= targetRuns) {
     return {
-      selectedRuns: filtered,
+      selectedRuns: completed,
       focusedWorkflows: [...byWf.keys()].sort(),
       commitPhaseRuns: filtered,
     };
@@ -422,7 +439,8 @@ async function listPhase1Runs(p: {
     uncoveredRanges.push(...listRes.uncoveredRanges);
     for (const f of listRes.truncationFlags) truncationFlags.add(f);
     const phase1Runs = listRes.runs;
-    return { phase1Runs, selectedRuns: phase1Runs.slice(0, p.targetRuns), focusedWorkflows: [p.matchedWorkflow.path], totalListCalls, uncoveredRanges, truncationFlags };
+    const selectedRuns = phase1Runs.filter(isCompletedRun).slice(0, p.targetRuns);
+    return { phase1Runs, selectedRuns, focusedWorkflows: [p.matchedWorkflow.path], totalListCalls, uncoveredRanges, truncationFlags };
   }
 
   const eventsToFetch = new Set<string>(['pull_request']);
@@ -463,8 +481,7 @@ async function listPhase1Runs(p: {
     uncoveredRanges.push(...listRes.uncoveredRanges);
     for (const f of listRes.truncationFlags) truncationFlags.add(f);
   }
-  const ignored = new Set((p.ignoreWorkflows ?? []).map((s) => s.trim().toLowerCase()));
-  const phase2 = selectTwoPhaseRuns([...dedupPhase1.values()], p.targetRuns, ignored);
+  const phase2 = selectTwoPhaseRuns([...dedupPhase1.values()], p.targetRuns, p.ignoreWorkflows ?? []);
   return { phase1Runs: phase2.commitPhaseRuns, selectedRuns: phase2.selectedRuns, focusedWorkflows: phase2.focusedWorkflows, totalListCalls, uncoveredRanges, truncationFlags };
 }
 
@@ -508,7 +525,7 @@ function assertSpeedRateLimitPreflight(
 /** Two-phase head_sha PR collector for `gstack-ci-audit speed`. */
 export async function collectSpeedData(opts: CollectSpeedOptions): Promise<CollectedSpeedData> {
   const nowMsFn = opts.nowMs ?? (() => Date.now());
-  const localOrigin = opts.forceRemote ? null : inferLocalOriginRepo(opts.repoRoot);
+  const localOrigin = inferLocalOriginRepo(opts.repoRoot);
   const rawRepo = opts.repo?.trim() || localOrigin;
   if (!rawRepo) {
     throw new CiAuditError(
@@ -520,7 +537,7 @@ export async function collectSpeedData(opts: CollectSpeedOptions): Promise<Colle
     );
   }
   const repo = validateRepoSlug(rawRepo);
-  const localCheckout = Boolean(localOrigin && localOrigin.toLowerCase() === repo.toLowerCase());
+  const localCheckout = !opts.forceRemote && Boolean(localOrigin && localOrigin.toLowerCase() === repo.toLowerCase());
   const days = opts.days ?? DEFAULT_SPEED_DAYS;
   const targetRuns = opts.targetRuns ?? DEFAULT_SPEED_TARGET_RUNS;
   const maxListCalls = opts.maxListCalls ?? DEFAULT_SPEED_MAX_LIST_CALLS;

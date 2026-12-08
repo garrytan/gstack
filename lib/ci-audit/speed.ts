@@ -23,8 +23,9 @@ import {
   type AnalyzedJobRecord,
   type AnalyzedRunRecord,
 } from './speed-checks';
-import { collectSpeedData, validateRepoSlug } from './speed-collect';
-import { buildDagPredecessors, identifyGatingYamlJobIds, solveDagCriticalPath, type DagJobNode } from './speed-dag';
+import { collectSpeedData, isWorkflowIgnored, validateRepoSlug } from './speed-collect';
+import { aggregateHeadWaves, buildDagPredecessors, identifyGatingYamlJobIds, solveDagCriticalPath, type DagJobNode } from './speed-dag';
+export { isWorkflowIgnored };
 import { computeJobStepBreakdown, inferOsFamily, nearestRankPercentile } from './speed-steps';
 import {
   CI_AUDIT_SCHEMA_VERSION,
@@ -61,6 +62,7 @@ export interface AnalyzeRepoSpeedInput {
   apiCalls?: SpeedApiCalls;
   scopeRepoInFp?: boolean;
   workflowFilter?: string;
+  completedOnlyList?: boolean;
 }
 
 export interface AnalyzeRepoSpeedResult {
@@ -233,17 +235,15 @@ function analyzeSingleAttemptRun(p: {
 
   if (yamlVerified) subtractDagUpstreamWait(basisJobs, preds);
 
-  let wallS = 0;
-  if (yamlVerified) {
-    wallS = solveDagCriticalPath(gatingNodes, preds).spanS;
-  } else {
-    // Measure observed wall time from earliest job/attempt creation so initial runner queue wait is never dropped.
-    const originTimes = basisJobs
-      .map((j) => jobCreatedMsById.get(j.node.id) ?? j.node.startMs)
-      .filter((x): x is number => x !== null);
-    const ends = basisJobs.map((j) => j.node.endMs).filter((x): x is number => x !== null);
-    wallS = originTimes.length > 0 && ends.length > 0 ? Math.max(0, (Math.max(...ends) - Math.min(...originTimes)) / 1000) : 0;
-  }
+  const originTimes = basisJobs
+    .map((j) => jobCreatedMsById.get(j.node.id) ?? j.node.startMs)
+    .filter((x): x is number => x !== null);
+  const ends = basisJobs.map((j) => j.node.endMs).filter((x): x is number => x !== null);
+  const runOriginMs = originTimes.length > 0 ? Math.min(...originTimes) : null;
+  const runEndMs = ends.length > 0 ? Math.max(...ends) : null;
+  const wallS = yamlVerified
+    ? solveDagCriticalPath(gatingNodes, preds).spanS
+    : (runOriginMs !== null && runEndMs !== null ? Math.max(0, (runEndMs - runOriginMs) / 1000) : 0);
 
   // Attribute run-level setup/running/waiting from ONE realizable critical path (never summing parallel ties).
   const dagSolved = yamlVerified ? solveDagCriticalPath(gatingNodes, preds) : null;
@@ -264,6 +264,8 @@ function analyzeSingleAttemptRun(p: {
       runId: p.run.id,
       workflowPath: p.run.workflow_path,
       headSha: p.run.head_sha,
+      originMs: runOriginMs,
+      endMs: runEndMs,
       wallS: Number(wallS.toFixed(2)),
       waitingS: runWaitS,
       setupS: runSetupS,
@@ -285,53 +287,51 @@ function analyzeSingleAttemptRun(p: {
 
 function splitCohorts(runs: AnalyzedRunRecord[], minSamples: number): { primary: AnalyzedRunRecord[]; cohorts: SpeedCohort[] } {
   const maxJobsByWf = new Map<string, number>();
+  for (const r of runs) maxJobsByWf.set(r.workflowPath, Math.max(maxJobsByWf.get(r.workflowPath) ?? 0, r.jobs.length));
+  const fastHeads = new Set<string>();
   for (const r of runs) {
-    maxJobsByWf.set(r.workflowPath, Math.max(maxJobsByWf.get(r.workflowPath) ?? 0, r.jobs.length));
+    const maxJ = maxJobsByWf.get(r.workflowPath) ?? r.jobs.length;
+    if (maxJ >= 4 && r.jobs.length < maxJ * 0.3) fastHeads.add(r.headSha || `run:${r.runId}`);
   }
   const fullSuite: AnalyzedRunRecord[] = [];
   const fastPath: AnalyzedRunRecord[] = [];
   for (const r of runs) {
-    const maxJ = maxJobsByWf.get(r.workflowPath) ?? r.jobs.length;
-    if (maxJ >= 4 && r.jobs.length < maxJ * 0.3) fastPath.push(r);
+    if (fastHeads.has(r.headSha || `run:${r.runId}`)) fastPath.push(r);
     else fullSuite.push(r);
   }
   const cohorts: SpeedCohort[] = [];
   if (fullSuite.length > 0) {
-    cohorts.push({
-      name: 'full_suite',
-      runs: fullSuite.length,
-      wall_p50_s: nearestRankPercentile(fullSuite.map((r) => r.wallS), 50),
-      wall_p95_s: nearestRankPercentile(fullSuite.map((r) => r.wallS), 95),
-    });
+    const fullWaves = aggregateHeadWaves(fullSuite);
+    cohorts.push({ name: 'full_suite', runs: fullSuite.length, wall_p50_s: nearestRankPercentile(fullWaves.map((w) => w.wallS), 50), wall_p95_s: nearestRankPercentile(fullWaves.map((w) => w.wallS), 95) });
   }
   if (fastPath.length > 0) {
-    cohorts.push({
-      name: 'fast_path',
-      runs: fastPath.length,
-      wall_p50_s: nearestRankPercentile(fastPath.map((r) => r.wallS), 50),
-      wall_p95_s: nearestRankPercentile(fastPath.map((r) => r.wallS), 95),
-    });
+    const fastWaves = aggregateHeadWaves(fastPath);
+    cohorts.push({ name: 'fast_path', runs: fastPath.length, wall_p50_s: nearestRankPercentile(fastWaves.map((w) => w.wallS), 50), wall_p95_s: nearestRankPercentile(fastWaves.map((w) => w.wallS), 95) });
   }
-  const primary = fullSuite.length >= minSamples ? fullSuite : runs;
-  return { primary, cohorts };
+  const fullWaveCount = aggregateHeadWaves(fullSuite).length;
+  return { primary: fullWaveCount >= minSamples ? fullSuite : runs, cohorts };
 }
 
-function computeRerunMetrics(phase1Runs: HistoryRun[]): { rerunRatePct: number | null; commitToGreenP95S: number | null } {
+function computeRerunMetrics(phase1Runs: HistoryRun[], completedOnlyList = false): { rerunRatePct: number | null; commitToGreenP95S: number | null } {
   if (phase1Runs.length === 0) return { rerunRatePct: null, commitToGreenP95S: null };
   const rerunCount = phase1Runs.filter((r) => r.run_attempt > 1).length;
   const rerunRatePct = Number(((rerunCount / phase1Runs.length) * 100).toFixed(1));
+  // Without pending/in-progress runs in the list, a rolling head with an in-progress workflow cannot be proven green.
+  if (completedOnlyList) return { rerunRatePct, commitToGreenP95S: null };
 
   const byHead = new Map<string, {
     earliestCreatedMs: number;
-    latestByWf: Map<string, { runId: number; attempt: number; createdMs: number; updatedMs: number; conclusion: string | null }>;
+    hasPending: boolean;
+    latestByWf: Map<string, { runId: number; attempt: number; createdMs: number; updatedMs: number; status: string; conclusion: string | null }>;
   }>();
   for (const r of phase1Runs) {
     if (!r.head_sha) continue;
     const cMs = parseEpochMs(r.created_at);
-    const uMs = parseEpochMs(r.updated_at);
+    const uMs = parseEpochMs(r.updated_at) ?? cMs;
     if (cMs === null || uMs === null) continue;
-    const slot = byHead.get(r.head_sha) ?? { earliestCreatedMs: cMs, latestByWf: new Map() };
+    const slot = byHead.get(r.head_sha) ?? { earliestCreatedMs: cMs, hasPending: false, latestByWf: new Map() };
     if (cMs < slot.earliestCreatedMs) slot.earliestCreatedMs = cMs;
+    if (r.status && r.status !== 'completed') slot.hasPending = true;
     const wfKey = r.workflow_path || String(r.workflow_id);
     const prev = slot.latestByWf.get(wfKey);
     const isNewer = !prev
@@ -339,22 +339,20 @@ function computeRerunMetrics(phase1Runs: HistoryRun[]): { rerunRatePct: number |
         ? (r.run_attempt > prev.attempt || (r.run_attempt === prev.attempt && uMs >= prev.updatedMs))
         : (cMs > prev.createdMs || (cMs === prev.createdMs && (uMs > prev.updatedMs || (uMs === prev.updatedMs && r.id > prev.runId)))));
     if (isNewer) {
-      slot.latestByWf.set(wfKey, { runId: r.id, attempt: r.run_attempt, createdMs: cMs, updatedMs: uMs, conclusion: r.conclusion });
+      slot.latestByWf.set(wfKey, { runId: r.id, attempt: r.run_attempt, createdMs: cMs, updatedMs: uMs, status: r.status, conclusion: r.conclusion });
     }
     byHead.set(r.head_sha, slot);
   }
   const commitSpans: number[] = [];
   for (const slot of byHead.values()) {
+    if (slot.hasPending) continue;
     const outcomes = [...slot.latestByWf.values()];
-    // A commit is green only when EVERY workflow run on that SHA resolved green/neutral/skipped.
     if (outcomes.length === 0) continue;
-    if (outcomes.some((o) => o.conclusion !== 'success' && o.conclusion !== 'neutral' && o.conclusion !== 'skipped')) {
+    if (outcomes.some((o) => (o.status && o.status !== 'completed') || (o.conclusion !== 'success' && o.conclusion !== 'neutral' && o.conclusion !== 'skipped'))) {
       continue;
     }
     const latestGreenMs = Math.max(...outcomes.map((o) => o.updatedMs));
-    if (latestGreenMs >= slot.earliestCreatedMs) {
-      commitSpans.push((latestGreenMs - slot.earliestCreatedMs) / 1000);
-    }
+    if (latestGreenMs >= slot.earliestCreatedMs) commitSpans.push((latestGreenMs - slot.earliestCreatedMs) / 1000);
   }
   return { rerunRatePct, commitToGreenP95S: nearestRankPercentile(commitSpans, 95) };
 }
@@ -432,7 +430,9 @@ function collectAttempt1GreenRuns(input: AnalyzeRepoSpeedInput) {
   const distinctHeads = new Set<string>();
   const profiledWorkflows = new Set<string>();
 
+  const ignoredWfs = input.config?.speed?.ignore_workflows;
   for (const run of input.selectedRuns) {
+    if (isWorkflowIgnored(run.workflow_path, ignoredWfs)) continue;
     profiledWorkflows.add(run.workflow_path);
     if (run.head_sha) distinctHeads.add(run.head_sha);
     const priorJobIds = new Set<number>();
@@ -488,7 +488,8 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
     clockSkewClamped,
   } = collectAttempt1GreenRuns(input);
 
-  const { rerunRatePct, commitToGreenP95S } = computeRerunMetrics(input.phase1Runs);
+  const activePhase1Runs = input.phase1Runs.filter((r) => !isWorkflowIgnored(r.workflow_path, input.config?.speed?.ignore_workflows));
+  const { rerunRatePct, commitToGreenP95S } = computeRerunMetrics(activePhase1Runs, Boolean(input.completedOnlyList));
   const queueWait = evaluateQueueWait(greenAttempt1Runs, input.thresholds);
 
   if (greenAttempt1Runs.length === 0) {
@@ -507,10 +508,12 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
   }
 
   const { primary, cohorts } = splitCohorts(greenAttempt1Runs, input.thresholds.min_speed_samples);
-  const classifiedRuns = primary.filter((r) => r.stepBreakdownComplete);
-  const unclassifiedRuns = primary.filter((r) => !r.stepBreakdownComplete);
+  const primaryWaves = aggregateHeadWaves(primary);
+  const controllingRuns = primaryWaves.map((w) => w.controllingRun);
+  const classifiedRuns = controllingRuns.filter((r) => r.stepBreakdownComplete);
+  const unclassifiedRuns = controllingRuns.filter((r) => !r.stepBreakdownComplete);
   const stepBreakdown: SpeedSection['step_breakdown'] =
-    classifiedRuns.length === primary.length
+    classifiedRuns.length === controllingRuns.length
       ? 'available'
       : classifiedRuns.length > 0
         ? 'partial'
@@ -544,7 +547,7 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
 
   const longPole = bottlenecks[0] ?? null;
   const speedStatus: SpeedSection['status'] =
-    primary.length < input.thresholds.min_speed_samples ? 'insufficient_samples' : 'ok';
+    primaryWaves.length < input.thresholds.min_speed_samples ? 'insufficient_samples' : 'ok';
 
   const speed: SpeedSection = {
     status: speedStatus,
@@ -561,8 +564,8 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
     runs_excluded_failed: runsExcludedFailed,
     jobs_skipped: jobsSkipped,
     clock_skew_clamped: clockSkewClamped,
-    wall_p50_s: nearestRankPercentile(primary.map((r) => r.wallS), 50),
-    wall_p95_s: nearestRankPercentile(primary.map((r) => r.wallS), 95),
+    wall_p50_s: nearestRankPercentile(primaryWaves.map((w) => w.wallS), 50),
+    wall_p95_s: nearestRankPercentile(primaryWaves.map((w) => w.wallS), 95),
     waiting_p50_s: queueWait.waiting_p50_s,
     waiting_p95_s: queueWait.waiting_p95_s,
     setup_p50_s: classifiedRuns.length > 0 ? nearestRankPercentile(classifiedRuns.map((r) => r.setupS!), 50) : null,
@@ -724,11 +727,12 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
   const { active, waived, expired } = applyWaivers(allFindings, config, todayIsoDate, opts.noWaivers);
   const counts = computeCounts(active, waived, expired.length);
 
-  // Recompute CI-14 summary count after runtime suppression + runtime findings.
-  const ci14OpenCount = allFindings.filter((f) => f.id === 'CI-14' && f.status !== 'candidate').length;
+  // Recompute CI-13/CI-14 summary counts post-waiver from active (non-candidate) findings.
+  const ci14OpenCount = active.filter((f) => f.id === 'CI-14' && f.status !== 'candidate').length;
+  const ci13OpenCount = active.filter((f) => f.id === 'CI-13' && f.status !== 'candidate').length;
   const adjustedChecks: CheckSummary[] = [
     ...staticSuite.checks.map((c) => c.id === 'CI-14' ? { ...c, status: ci14OpenCount > 0 ? 'findings' as const : c.status === 'findings' ? 'pass' as const : c.status, findings_count: ci14OpenCount } : c),
-    ...speedEval.checks,
+    ...speedEval.checks.map((c) => c.id === 'CI-13' ? { ...c, status: ci13OpenCount > 0 ? 'findings' as const : c.status === 'findings' ? 'pass' as const : c.status, findings_count: ci13OpenCount } : c),
   ];
 
   const skippedScriptsCount = collected.sources.skippedScripts.length;

@@ -40,7 +40,7 @@ import { runCi09bLiveVms, type LiveVmRecord } from './checks/ci09b-live-vms';
 import { ci14StaticJobKey, extractCi14StaticJobRef } from './checks/ci14-cache-static';
 import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding } from './checks/registry';
 import { runStaticCheckSuite } from './checks/static-suite';
-import { analyzeRepoSpeed } from './speed';
+import { analyzeRepoSpeed, isWorkflowIgnored } from './speed';
 
 export interface RunAuditOptions {
   repoRoot: string;
@@ -195,14 +195,13 @@ function evaluateCollectedRepo(
   const c6Runtime = runCi06Runtime(collected, attributor);
   const c7Runtime = runCi07FailedWaste(collected, thresholds, attributor);
 
-  // Opportunistic PR speed stats at 0 extra API calls (unless --no-speed); never passed into SavingsAttributor.
   let speed: SpeedSection | undefined;
   let speedChecks: CheckSummary[] = [];
   let speedFindings: Finding[] = [];
   let suppressedCi14 = new Set<string>();
   if (!opts.noSpeed) {
     const prRuns = collected.runs.filter(
-      (r) => r.event === 'pull_request' || r.event === 'pull_request_target' || r.event === 'merge_group',
+      (r) => (r.event === 'pull_request' || r.event === 'pull_request_target' || r.event === 'merge_group') && !isWorkflowIgnored(r.workflow_path, config?.speed?.ignore_workflows),
     );
     const sampledPrRuns = prRuns.filter((r) => collected.jobsByRunAttempt.has(`${r.id}:1`));
     if (prRuns.length > 0) {
@@ -227,6 +226,7 @@ function evaluateCollectedRepo(
         thresholds,
         ci03cCoveredJobs: ci03cJobs,
         scopeRepoInFp: opts.scopeRepoInFp,
+        completedOnlyList: true,
       });
       speed = sp.speed;
       speedChecks = sp.checks;

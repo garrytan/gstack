@@ -84,6 +84,7 @@ export function runCi12Static(ctx: StaticCheckContext): { summary: CheckSummary;
       if (!isPureFastLintOrTypecheckJob(job)) continue;
 
       for (const needId of job.needs) {
+        if (!Object.hasOwn(wf.jobs, needId)) continue;
         const upstream = wf.jobs[needId];
         if (!upstream) continue;
         if (!isHeavyUpstreamJob(upstream)) continue;
