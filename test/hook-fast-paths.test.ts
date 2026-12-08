@@ -154,7 +154,7 @@ describe.skipIf(!POSIX)('hook JSON string encoder', () => {
   const ENCODE_DRIVER = '. "$1"; gstack_hook_json_string "$2"';
   const stubs = () => {
     const dir = fs.mkdtempSync(path.join(base, 'stubs-'));
-    for (const name of ['python3', 'node']) fs.writeFileSync(path.join(dir, name), `#!/bin/sh\necho started >> "${dir}/started"\nexit 1\n`, { mode: 0o755 });
+    for (const name of ['python3', 'node', 'bun']) fs.writeFileSync(path.join(dir, name), `#!/bin/sh\necho started >> "${dir}/started"\nexit 1\n`, { mode: 0o755 });
     return dir;
   };
   const encode = (text: string, pathDirs: string) => runSync(['bash', '-c', ENCODE_DRIVER, 'driver', EXTRACT, text], '', repo, env(state, { PATH: pathDirs })).out;
@@ -289,6 +289,11 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     expect(carefulFastAllow(payload, ROOT, { ...env(), GSTACK_STATE_ROOT: 'relative/root' })).toBe(false);
     expect(carefulFastAllow(payload, ROOT, { ...env(), CLAUDE_PLUGIN_ROOT: 'gstac\u212a' })).toBe(false);
     expect(carefulFastAllow(payload, ROOT, { ...env(), PATH: '/nonexistent' })).toBe(false);
+    const bunOnly = fs.mkdtempSync(path.join(base, 'bunonly-'));
+    for (const tool of ['cat', 'tr', 'awk', 'grep']) fs.symlinkSync(Bun.which(tool)!, path.join(bunOnly, tool));
+    expect(carefulFastAllow(payload, ROOT, { ...env(), PATH: bunOnly })).toBe(false);
+    fs.symlinkSync(process.execPath, path.join(bunOnly, 'bun'));
+    expect(carefulFastAllow(payload, ROOT, { ...env(), PATH: bunOnly })).toBe(true);
     const copy = fs.mkdtempSync(path.join(base, 'install-'));
     for (const rel of ['careful/bin/check-careful.sh', 'careful/bin/hook-extract.sh', 'bin/gstack-state-root.sh']) {
       fs.mkdirSync(path.dirname(path.join(copy, rel)), { recursive: true });

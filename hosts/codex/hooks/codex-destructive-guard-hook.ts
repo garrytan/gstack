@@ -39,6 +39,7 @@ export function codexDecision(careful: CarefulResult, kind: string): CodexOutput
 }
 
 async function main(): Promise<void> {
+  process.env.GSTACK_HOOK_HOST = 'codex';
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
   const bytes = Buffer.concat(chunks);

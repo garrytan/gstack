@@ -54,14 +54,14 @@ export const PREFILTER_RULES: PrefilterRules = {
  * changing that script, re-check the rules above against it, extend test/helpers/hook-fuzz.ts with the new rule's
  * words, and update this value; test/hook-fast-paths.test.ts fails until they agree.
  */
-export const CHECK_CAREFUL_SHA256 = '7c14795203a5405473713c759a4f2b30f8caaff384ab5af2d2a2b8aabcf91a98';
+export const CHECK_CAREFUL_SHA256 = '8b8513f3e3823ca3c82d8b56e523c59a9f7706a7f4c8902c1db8cf3118a68519';
 
 /**
  * sha256 of the careful/bin/hook-extract.sh that check-careful.sh sources. The script asks about every command when it
  * cannot load that helper, so a helper with any other content (or one that cannot be read) passes nothing here either.
  * After changing hook-extract.sh, update this value.
  */
-export const HOOK_EXTRACT_SHA256 = 'ec85a9cc0c55cb62991e01c31d4f771934b385a9f325e08d1d6d4bd93fc3575b';
+export const HOOK_EXTRACT_SHA256 = 'fb62fd99749c182581500620b4d6f837e33ac7ce0d368ee32a6ff7cc53ddf116';
 
 const MAX_COMMAND_LENGTH = 1024;
 const MAX_SCRIPT_BYTES = 1048576;
@@ -140,7 +140,7 @@ export function shellCheckCanRun(gstackRoot: string, env: NodeJS.ProcessEnv = pr
   };
   if (digestOf(gstackRoot, 'careful/bin/check-careful.sh') !== CHECK_CAREFUL_SHA256 || digestOf(gstackRoot, 'careful/bin/hook-extract.sh') !== HOOK_EXTRACT_SHA256 || !isFile('bin/gstack-state-root.sh')) return false;
   const onPath = (tool: string) => Bun.which(tool, { PATH: env.PATH ?? '' }) !== null;
-  return SHELL_TOOLS.every(onPath) && (onPath('python3') || onPath('node'));
+  return SHELL_TOOLS.every(onPath) && (onPath('python3') || onPath('node') || onPath('bun'));
 }
 
 /** True when check-careful.sh has nothing to say about this payload, so the hook may skip running it. */
