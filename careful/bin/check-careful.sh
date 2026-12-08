@@ -1678,18 +1678,71 @@ _careful_text_only() {
   esac
   return 1
 }
+_RX_PS_Q="^([^\"']*)([\"'])"
+_careful_quote_advance() {
+  local _c="$1" _seg _ch _bef _steps=0
+  [ "$_Q_UNSAFE" -eq 1 ] && { _Q=""; return 0; }
+  while [ -n "$_c" ]; do
+    _steps=$((_steps + 1))
+    [ "$_steps" -gt 128 ] && { _Q_UNSAFE=1; _Q=""; return 0; }
+    if [ -z "$_Q" ]; then
+      if [[ $_c =~ $_RX_PS_Q ]]; then
+        _seg="${BASH_REMATCH[1]}"
+        _ch="${BASH_REMATCH[2]}"
+        case "$_seg" in
+          *\\) _Q_UNSAFE=1; _Q=""; return 0 ;;
+        esac
+        _Q_STMT="${_Q_STMT}${_seg}"
+        _Q_STMT="${_Q_STMT##*[;&|$_NL]}"
+        _Q="$_ch"
+        _Q_BUF=""
+        _c="${_c:$(( ${#_seg} + 1 ))}"
+      else
+        _Q_STMT="${_Q_STMT}${_c}"
+        _Q_STMT="${_Q_STMT##*[;&|$_NL]}"
+        _c=""
+      fi
+    else
+      case "$_c" in
+        *"$_Q"*)
+          if [ "$_Q" = '"' ]; then
+            _bef="${_c%%"$_Q"*}"
+            case "$_bef" in
+              *\\) _Q_UNSAFE=1; _Q=""; return 0 ;;
+            esac
+          fi
+          _c="${_c#*"$_Q"}"
+          _Q=""
+          _Q_BUF=""
+          ;;
+        *)
+          _Q_BUF="${_Q_BUF}${_c}"
+          _c=""
+          ;;
+      esac
+    fi
+  done
+}
 _careful_ps_rule_matches() {
-  local _re="$1" _rest="$2" _has_bt="$3" _m
+  local _re="$1" _rest="$2" _has_bt="$3" _m _pre _Q="" _Q_STMT="" _Q_BUF="" _Q_UNSAFE=0
   while [[ $_rest =~ $_re ]]; do
+    [ "${#2}" -gt 8192 ] && return 0
     _m="${BASH_REMATCH[0]}"
-    case "$_m" in
-      ';'*|'&'*|'|'*|"$_NL"*) return 0 ;;
-    esac
-    _careful_stmt_at "$_m" "$_rest"
-    if [ "$_has_bt" -eq 0 ] && case "$_S$_m" in *'$('*) false ;; *) true ;; esac && _careful_text_only "$_S" "$_R"; then
-      [ "$_D" = "$_rest" ] && return 0
-      _rest="$_D"
-      continue
+    _pre="${_rest%%"$_m"*}"
+    _D="${_rest#*"$_m"}"
+    _careful_quote_advance "$_pre"
+    if [ "$_Q_UNSAFE" -eq 0 ] && [ -n "$_Q" ] && [ "$_has_bt" -eq 0 ]; then
+      _S="$_Q_STMT"
+      _TL="${_D%%[;&|$_NL]*}"
+      _R="${_D:${#_TL}:2}"
+      if [ "$_Q" = "'" ] || case "$_Q_BUF$_m" in *'$('*) false ;; *) true ;; esac; then
+        if _careful_text_only "$_S" "$_R"; then
+          [ "$_D" = "$_rest" ] && return 0
+          _careful_quote_advance "$_m"
+          _rest="$_D"
+          continue
+        fi
+      fi
     fi
     return 0
   done
@@ -1783,7 +1836,8 @@ if [ -z "$WARN" ] && [ "$TOOL_NAME" != "PowerShell" ]; then
   # Unquoted command position + commit-message masking avoids false positives on
   # quoted echo/rg/grep arguments and ordinary POSIX commands.
   _NL=$'\n'
-  _PS_CP="(^|[;&|({${_NL}])[[:space:]]*"
+  _PS_ASSIGN="([$]([a-z0-9_:]+|[{][^}]+[}])[[:space:]]*,[[:space:]]*)*[$]([a-z0-9_:]+|[{][^}]+[}])[[:space:]]*[+]?=[[:space:]]*"
+  _PS_CP="(^|[;&|({${_NL}])[[:space:]]*(${_PS_ASSIGN})?"
   _STMT="[^;|${_NL}]*"
   _CMD_STMT="[^;|&${_NL}]*"
   _PS_HAS_BT=0
@@ -1793,7 +1847,7 @@ if [ -z "$WARN" ] && [ "$TOOL_NAME" != "PowerShell" ]; then
     _PS_SCAN="${_PS_SCAN//\`/}"
     _PS_BASH_RULES=(
       ps_remove_item
-      "${_PS_CP}(remove-item|rm|ri|del|erase|rd|rmdir)[[:space:]](${_STMT}[[:space:]])?-(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)([[:space:]:]|$)"
+      "${_PS_CP}((remove-item|ri|del|erase|rd|rmdir)[[:space:]](${_STMT}[[:space:]])?-(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)|rm[[:space:]](${_STMT}[[:space:]])?-(re|rec|recu|recur|recurs|recurse|fo|for|forc|force))([[:space:]:]|$)"
       "Destructive: PowerShell Remove-Item (or rm/ri/del/erase/rd/rmdir) with -Recurse or -Force. This permanently removes files."
       cmd_rd_s
       "${_PS_CP}(rd|rmdir)[[:space:]](${_CMD_STMT}[[:space:]])?(/[a-z])*/s([[:space:]/]|$)"

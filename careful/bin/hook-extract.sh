@@ -8,14 +8,14 @@
 # freeze silently kept the broken one. Any future parsing fix lands here and
 # reaches both hooks by construction.
 
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+
 # gstack_hook_extract_field PAYLOAD FIELD
 #   Prints tool_input.FIELD when PAYLOAD is valid JSON and the field is a
 #   string ("" when absent or non-string). Returns 1 when no parser is
 #   available or the payload is not parseable JSON — the CALLER decides the
 #   polarity for that case (careful asks, freeze denies).
 #
-GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-
 #   python3 is tried first because it ships with macOS and most Linux distros
 #   and is reliably on PATH in a hook environment; node and bun are fallbacks
 #   (Windows Git Bash + Bun installs often lack both python3 and node).
