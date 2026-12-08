@@ -445,16 +445,28 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
     const contractCmd: string = doc.hooks.Stop[0].hooks[0].commandWindows;
     expect(guardCmd).toContain(isolatedBunDir.replaceAll('\\', '/'));
 
-    // Strip PATH down to System32 + WindowsPowerShell only so bun.exe is absent from Codex's PATH.
+    // Strip every PATH directory containing bun (and isolatedBunDir) while keeping system tools
+    // and node/python3 for check-careful.sh's JSON extractor so commandWindows must supply Bun.
     const sysRoot = process.env.SystemRoot ?? 'C:\\Windows';
-    const strippedPath = sysRoot + '\\System32;' + sysRoot + '\\System32\\WindowsPowerShell\\v1.0';
+    const rawPath = Object.entries(process.env).find(([k]) => /^path$/i.test(k))?.[1] ?? '';
+    const isoNorm = path.resolve(isolatedBunDir).toLowerCase();
+    const pathWithoutBun = rawPath
+      .split(';')
+      .filter((entry) => {
+        const trimmed = entry.trim();
+        if (!trimmed) return false;
+        if (path.resolve(trimmed).toLowerCase() === isoNorm) return false;
+        return !fs.existsSync(path.join(trimmed, 'bun.exe')) && !fs.existsSync(path.join(trimmed, 'bun'));
+      })
+      .join(';');
+    expect(Bun.which('bun', { PATH: pathWithoutBun })).toBeNull();
     const psExe = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const runHook = (commandWindows: string, payload: unknown) => {
       const env: NodeJS.ProcessEnv = {};
       for (const [k, v] of Object.entries(process.env)) {
         if (!/^path$/i.test(k) && v !== undefined) env[k] = v;
       }
-      env.PATH = strippedPath;
+      env.PATH = pathWithoutBun;
       env.CODEX_HOME = codexHome;
       env.GSTACK_INSTALLED_SKILLS_DIR = '';
       env.GSTACK_STATE_ROOT = stateRoot;
@@ -476,8 +488,11 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       tool_input: { command: 'rm -rf /' },
       cwd: workDir,
     });
-    expect(guardRes.status, guardRes.stderr).toBe(0);
-    expect(JSON.parse(guardRes.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(guardRes.status, 'stdout=' + guardRes.stdout + '\nstderr=' + guardRes.stderr).toBe(0);
+    expect(
+      JSON.parse(guardRes.stdout).hookSpecificOutput?.permissionDecision,
+      'stdout=' + guardRes.stdout + '\nstderr=' + guardRes.stderr,
+    ).toBe('deny');
 
     const freezeDeny = runHook(freezeCmd, {
       hook_event_name: 'PreToolUse',
