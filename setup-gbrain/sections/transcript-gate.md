@@ -45,11 +45,11 @@ Read `Total files in window`, `Total bytes` and the estimate from each.
 
 Yes means `recent` (then ask the scope question below); No stores `off`.
 
-**Otherwise**, AskUserQuestion with the counts. Name both session sources
+**Otherwise**, AskUserQuestion with the counts. Name all three session sources
 and the destination brain from Step 4: the user's Supabase brain (Paths 1,
 2a, 2b) or the local PGLite brain on this machine (Path 3).
 
-> "Found <N_recent> Claude Code and Codex sessions from the last 90 days
+> "Found <N_recent> Claude Code, Codex, and Gemini CLI sessions from the last 90 days
 > (<N_all> in all history, <bytes>) across the projects on this machine
 > that your repo policy allows. Ingest them into your <Supabase | local
 > PGLite> brain?
