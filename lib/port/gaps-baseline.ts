@@ -106,19 +106,29 @@ function baselineHeader(lines: readonly string[]): { header: string[]; skipFirst
   return null;
 }
 
-function parseBaselineStatus(raw: string | undefined, lineNo: number): GapRow['status'] {
+function parseBaselineStatus(
+  raw: string | undefined,
+  lineNo: number,
+  lenientStatus: boolean,
+): GapRow['status'] {
   const val = (raw ?? '').trim().toLowerCase();
   if (val === 'known-gap') return 'known-gap';
   if (val === 'refused') return 'refused';
   if (SAFE_STATUS_RE.test(val)) return 'safe';
+  if (lenientStatus) return 'safe';
   baselineInvalid(
     lineNo,
     'unknown status "' + (raw ?? '').trim() + '"; expected "safe", "safe-<category>", "known-gap", or "refused"',
   );
 }
 
-/** Baseline rows: status must explicitly be known-gap, refused, safe, or safe-<category>. */
-export function parseBaselineRows(text: string): GapRow[] {
+export interface ParseBaselineRowsOpts {
+  /** Only for reading a pre-upgrade base baseline so legacy safe kinds can migrate in-band. */
+  lenientStatus?: boolean;
+}
+
+/** Baseline rows: status must explicitly be known-gap, refused, safe, or safe-<category> (head is always strict). */
+export function parseBaselineRows(text: string, opts?: ParseBaselineRowsOpts): GapRow[] {
   const lines = text.split(/\r?\n/);
   const firstData = lines.find((l) => l.trim() && !l.trim().startsWith('#'))?.trim() ?? '';
   if (firstData.startsWith('{') || firstData.startsWith('[')) {
@@ -148,7 +158,7 @@ export function parseBaselineRows(text: string): GapRow[] {
     if (!by.path) baselineInvalid(idx + 1, 'missing path');
     const count = by.count ? Number(by.count) : 1;
     if (!Number.isInteger(count) || count < 1) baselineInvalid(idx + 1, 'count must be a positive integer');
-    const status = parseBaselineStatus(by.status, idx + 1);
+    const status = parseBaselineStatus(by.status, idx + 1, Boolean(opts?.lenientStatus));
     rows.push(canonGapRow({
       path: by.path!,
       symbol: by.symbol ?? '',

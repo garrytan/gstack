@@ -194,7 +194,9 @@ function deriveRequiredParityFiles(
   const required = assoc.targetParityFiles.get('slice') ?? [];
   const missingInHead = required.filter((f) => !headTree.has(f));
   const changedSourceSet = new Set(changedSourceFiles);
-  const uncoveredSources = (assoc.targetUncoveredSources.get('slice') ?? []).filter((f) => changedSourceSet.has(f));
+  const uncoveredSources = (assoc.targetUncoveredSources.get('slice') ?? []).filter(
+    (f) => changedSourceSet.has(f) && headTree.has(f),
+  );
   return { required, missingInHead, uncoveredSources };
 }
 

@@ -54,7 +54,7 @@ const RUNNER_SIGNAL_RE =
   /(?:^test result:\s+\S+\.\s+\d+\s+passed;|^[ \t]*---\s+(?:PASS|SKIP|FAIL):\s+\S+|^(?:PASS|FAIL)\s+\S+\.[a-z0-9]+|^(?:ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\[build failed\])|^\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|^Tests:?\s+\d+\s+(?:passed|failed|skipped|todo)|^=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)|^\((?:pass|fail|skip|todo)\)\s|\bran\s+\d+\s+tests?\b)/im;
 
 const STRICT_ZERO_TEST_RE =
-  /\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\bcollected\s+0\s+items?\b|\btests:\s+0\s+total\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b|\[no\s+test\s+files\]/i;
+  /\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\bcollected\s+0\s+items?\b|\btests:\s+0\s+total\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b/i;
 
 const ZERO_TEST_RE =
   /\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\btests:\s+0\s+total\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b|\[no\s+test\s+files\]/i;
@@ -542,7 +542,6 @@ export function parseParityTestSummary(
     return parseCargoOutput(stdoutText, stderrText, requestedFiles, allowSingleFileFallback) ?? emptySummary();
   }
   if (effectiveRunner === 'go') {
-    if (ZERO_TEST_RE.test(text)) return emptySummary();
     return parseGoVerboseOutput(text, exitCode, resolvedFiles) ?? parseGoPkgFailOutput(text, exitCode, resolvedFiles) ?? emptySummary();
   }
   if (effectiveRunner === 'unittest') {
@@ -577,7 +576,7 @@ export function parseParityTestSummary(
     return cargo;
   }
   if (goVerbose) {
-    if (ZERO_TEST_RE.test(text) || runnerSummary || unittest || hasBunCaseLines) {
+    if (/\brunning\s+0\s+tests?\b/i.test(text) || runnerSummary || unittest || hasBunCaseLines) {
       return runnerSummary && (runnerSummary.skippedCases > 0 || runnerSummary.failedCases > 0)
         ? runnerSummary
         : emptySummary();

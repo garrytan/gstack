@@ -23,12 +23,13 @@ import { compareJsonLexical, isValidIsoDate, validateTolerances, type ParityTole
 import { PortError, type CommandSpec, type LoadedPortConfig } from './types';
 
 const MAX_CASES_BYTES = 1024 * 1024;
-const ARM_CASE_BINDING_RE = /\{(?:case|args)\}/;
+const ARM_ARGV_CASE_BINDING_RE = /\{(?:case|args)\}/;
+const ARM_ENV_CASE_BINDING_RE = /\{case\}/;
 
 function armCmdBindsCase(spec: CommandSpec): boolean {
   return (
-    spec.argv.some((arg) => ARM_CASE_BINDING_RE.test(arg)) ||
-    Object.values(spec.env ?? {}).some((val) => ARM_CASE_BINDING_RE.test(val))
+    spec.argv.some((arg) => ARM_ARGV_CASE_BINDING_RE.test(arg)) ||
+    Object.values(spec.env ?? {}).some((val) => ARM_ENV_CASE_BINDING_RE.test(val))
   );
 }
 const MAX_ENVELOPE_BYTES = 64 * 1024;

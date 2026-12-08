@@ -418,7 +418,7 @@ async function evaluateSingleMutant(opts: {
         cwd: worktreeDir,
         allowRepoCommands,
         configProvenance: provenance,
-        vars: { worktree: worktreeDir, mutant_id: mutant.id },
+        vars: { worktree: worktreeDir },
         envPassthrough: envPass,
         extraEnv: cacheEnv,
         timeoutOverrideMs,

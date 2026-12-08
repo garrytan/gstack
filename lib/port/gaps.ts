@@ -135,7 +135,7 @@ function computeRangeGrants(
   if (!toBlob.found) return [];
   const fromBlob = readBaseBlob(repoRoot, fromSha, baselineFile, MAX_BASELINE_BYTES);
   const toMap = aggregateBaseline(parseBaselineRows(toBlob.content));
-  const fromMap = fromBlob.found ? aggregateBaseline(parseBaselineRows(fromBlob.content)) : new Map<string, BaselineGroup>();
+  const fromMap = fromBlob.found ? aggregateBaseline(parseBaselineRows(fromBlob.content, { lenientStatus: true })) : new Map<string, BaselineGroup>();
   const grants: RangeGrant[] = [];
   for (const [key, toGroup] of toMap) {
     const fromGroup = fromMap.get(key);
@@ -223,7 +223,9 @@ function buildScopedAllowances(
   }
   const readMap = (sha: string) => {
     const blob = readBaseBlob(repoRoot, sha, baselineFile, MAX_BASELINE_BYTES);
-    return blob.found ? aggregateBaseline(parseBaselineRows(blob.content)) : new Map<string, BaselineGroup>();
+    return blob.found
+      ? aggregateBaseline(parseBaselineRows(blob.content, { lenientStatus: sha !== headSha }))
+      : new Map<string, BaselineGroup>();
   };
   let prevMap = readMap(baseSha);
   for (const sha of chain) {
@@ -628,7 +630,7 @@ export async function runGaps(opts: RunGapsOpts): Promise<GapsResult> {
     compareBaselines({
       repoRoot, loaded, headSha, labels: opts.labels ?? [], scopedAllowances, detected,
       baseDetected: baseRows ? aggregateByIdentity(baseRows) : null, headBaseline,
-      baseBaseline: baseBlob.found ? parseBaselineRows(baseBlob.content) : null, result,
+      baseBaseline: baseBlob.found ? parseBaselineRows(baseBlob.content, { lenientStatus: true }) : null, result,
     });
   } else if (baseRows) {
     const diff = diffGapRows(baseRows.map(canon), headRows.map(canon));

@@ -964,4 +964,194 @@ describe('port verification gate hardening', () => {
     expect(planRes.status).toBe(1);
     expect(planRes.json().result.plan_status).not.toBe('verified');
   }, 60_000);
+
+  test('8: review edge cases — deleted source file, multi-package go test [no test files], legacy base baseline migration, build_cmd mutant_id isolation, env {args} rejection', () => {
+    // 8a: Multi-package go test -v ./... with one [no test files] package and passing packages preserves real executedCases
+    const goMixed = parseParityTestSummary(
+      Buffer.from(
+        [
+          '=== RUN   TestOne',
+          '--- PASS: TestOne (0.00s)',
+          '=== RUN   TestTwo',
+          '--- PASS: TestTwo (0.00s)',
+          'PASS',
+          'ok  	example.com/m/pkg/eng	0.003s',
+          '?   	example.com/m/cmd/app	[no test files]',
+        ].join('\n') + '\n',
+      ),
+      0,
+      ['pkg/eng'],
+      undefined,
+      { commandArgv: ['go', 'test', '-v', './...'] },
+    );
+    expect(goMixed.executedCases).toBe(2);
+    expect(goMixed.passedCases).toBe(2);
+
+    // Go run with ONLY [no test files] still yields 0 executedCases
+    const goOnlyEmpty = parseParityTestSummary(
+      Buffer.from('?   \texample.com/m/cmd/app\t[no test files]\n'),
+      0,
+      ['cmd/app'],
+      undefined,
+      { commandArgv: ['go', 'test', '-v', './...'] },
+    );
+    expect(goOnlyEmpty.executedCases).toBe(0);
+
+    // 8b: Deleting a dead source file in check-slice does not falsely fail uncovered-source coverage
+    const rDel = initRepo();
+    writeFileRel(rDel.repo, 'src/port/engine.ts', 'export const v = 1;\n');
+    writeFileRel(rDel.repo, 'src/port/legacy.ts', 'export const dead = 0;\n');
+    writeFileRel(
+      rDel.repo,
+      'tests/parity/engine.test.ts',
+      "import { expect, test } from 'bun:test';\nimport { v } from '../../src/port/engine';\ntest('v', () => expect(v).toBeGreaterThan(0));\n",
+    );
+    writeFileRel(
+      rDel.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        arms: { reference_arm: 'ref', port_arms: ['port'] },
+        paths: { port_paths: ['src/port/**'], test_globs: ['tests/**'] },
+        ci_parity: { globs: ['tests/parity/**/*.test.ts'], require_per_slice: true },
+        commands: {
+          parity_test_cmd: { argv: [BUN, ...bunIsolationArgs(), 'test', '{files}'] },
+        },
+      }),
+    );
+    commitAll(rDel.repo, 'base');
+    git(rDel.repo, ['checkout', '-q', '-b', 'slice-del']);
+    writeFileRel(rDel.repo, 'src/port/engine.ts', 'export const v = 2;\n');
+    fs.rmSync(path.join(rDel.repo, 'src/port/legacy.ts'));
+    commitAll(rDel.repo, 'edit engine and delete dead legacy file');
+    const delRes = runPort(
+      ['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--run-parity', '--allow-repo-commands', '--json'],
+      { cwd: rDel.repo, stateRoot: rDel.stateRoot },
+    );
+    expect(delRes.status).toBe(0);
+    expect(delRes.json().ok).toBe(true);
+    expect(delRes.json().result.missing_parity_files).toEqual([]);
+
+    // 8c: Legacy custom safe kind on base baseline can be migrated in-band to safe-<category> on head
+    const rMig = initRepo();
+    writeFileRel(rMig.repo, 'src/existing.ts', 'export const ok = true;\n');
+    writeFileRel(rMig.repo, 'tools/scan.mjs', "console.log('src/existing.ts:1\tfn\tlegacyCall');\n");
+    writeFileRel(
+      rMig.repo,
+      '.gstack/gaps.tsv',
+      'path\tsymbol\tmember\tcallee\tcount\tstatus\tcite\treason\n' +
+        'src/existing.ts\tfn\t\tlegacyCall\t1\treviewed\tsrc/existing.ts:1\treviewed safe call with existing legacy status\n',
+    );
+    writeFileRel(
+      rMig.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'main',
+        paths: { port_paths: ['src/**'] },
+        commands: { gap_cmd: { argv: [BUN, 'tools/scan.mjs', '{target}'] } },
+        gaps: { baseline_file: '.gstack/gaps.tsv', accept_new_rows: 'codeowners', accept_known_gap_rows: 'never' },
+      }),
+    );
+    commitAll(rMig.repo, 'base with legacy reviewed status');
+    git(rMig.repo, ['checkout', '-q', '-b', 'migrate-status']);
+    writeFileRel(
+      rMig.repo,
+      '.gstack/gaps.tsv',
+      'path\tsymbol\tmember\tcallee\tcount\tstatus\tcite\treason\n' +
+        'src/existing.ts\tfn\t\tlegacyCall\t1\tsafe-reviewed\tsrc/existing.ts:1\treviewed safe call with existing legacy status\n',
+    );
+    commitAll(rMig.repo, 'migrate legacy kind to safe-reviewed');
+    const migRes = runPort(['gaps', '--ci', '--base', 'main', '--head', 'HEAD', '--allow-repo-commands', '--json'], {
+      cwd: rMig.repo,
+      stateRoot: rMig.stateRoot,
+    });
+    expect(migRes.status).toBe(0);
+
+    // 8d: audit build_cmd.env never expands {mutant_id} on mutant runs (matches baseline preflight)
+    const rBuild = initRepo();
+    writeFileRel(rBuild.repo, 'src/calc.ts', 'export function add(a: number, b: number): number { return a + b; }\n');
+    writeFileRel(
+      rBuild.repo,
+      'tools/build.mjs',
+      "import * as fs from 'node:fs';\nconst m = process.env.BUILD_MUT || '';\nfs.writeFileSync('.build-tag', m);\n",
+    );
+    writeFileRel(
+      rBuild.repo,
+      'tests/parity/calc.test.ts',
+      [
+        "import * as fs from 'node:fs';",
+        "import { expect, test } from 'bun:test';",
+        "test('cheating via build tag', () => {",
+        "  const tag = fs.readFileSync('.build-tag', 'utf8');",
+        "  if (tag && tag !== '{mutant_id}') throw new Error('sniffed mutant from build_cmd');",
+        '  expect(1).toBe(1);',
+        '});',
+      ].join('\n') + '\n',
+    );
+    writeFileRel(
+      rBuild.repo,
+      '.gstack/mutants.json',
+      JSON.stringify({ mutants: [{ id: 'm1', file: 'src/calc.ts', find: 'a + b', replace: 'a - b' }] }),
+    );
+    writeFileRel(
+      rBuild.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'main',
+        arms: { reference_arm: 'ref', port_arms: ['port'] },
+        paths: { port_paths: ['src/**'], test_globs: ['tests/**'] },
+        ci_parity: { globs: ['tests/parity/**/*.test.ts'], require_per_slice: true },
+        commands: {
+          build_cmd: { argv: [BUN, 'tools/build.mjs'], env: { BUILD_MUT: '{mutant_id}' } },
+          parity_test_cmd: { argv: [BUN, ...bunIsolationArgs(), 'test', '{files}'] },
+        },
+        audit: { mutants_file: '.gstack/mutants.json' },
+      }),
+    );
+    commitAll(rBuild.repo, 'base');
+    const buildAud = runPort(['audit', '--base', 'main', '--head', 'HEAD', '--allow-repo-commands', '--json'], {
+      cwd: rBuild.repo,
+      stateRoot: rBuild.stateRoot,
+    });
+    expect(buildAud.status).toBe(1);
+    expect(buildAud.json().error.code).toBe('PORT_AUDIT_SURVIVORS');
+    expect(buildAud.json().result.survived).toBe(1);
+
+    // 8e: parity rejects {args} placed only in arm_cmd.env (unexpanded array placeholder)
+    const rEnvArgs = initRepo();
+    writeFileRel(rEnvArgs.repo, 'tools/arm.mjs', "console.log('same');\n");
+    writeFileRel(
+      rEnvArgs.repo,
+      'parity-cases.json',
+      JSON.stringify({ schema_version: 1, cases: [{ id: 'c1', args: ['a'] }, { id: 'c2', args: ['b'] }] }),
+    );
+    writeFileRel(
+      rEnvArgs.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'main',
+        paths: { port_paths: ['src/**'] },
+        arms: { reference_arm: 'ref', port_arms: ['port'] },
+        parity: {
+          arm_cmd: { argv: [BUN, 'tools/arm.mjs', '{arm}'], env: { CASE_ARGS: '{args}' } },
+          cases_file: 'parity-cases.json',
+        },
+      }),
+    );
+    commitAll(rEnvArgs.repo, 'base');
+    const envArgsRes = runPort(['parity', '--ci', '--base', 'main', '--head', 'HEAD', '--allow-repo-commands', '--json'], {
+      cwd: rEnvArgs.repo,
+      stateRoot: rEnvArgs.stateRoot,
+    });
+    expect(envArgsRes.status).toBe(2);
+    expect(envArgsRes.json().error.code).toBe('PORT_CONFIG_INVALID');
+  }, 60_000);
 });
