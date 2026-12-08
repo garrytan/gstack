@@ -536,7 +536,7 @@ function parseConcurrency(raw: unknown): { group?: string; cancelInProgress?: bo
   return undefined;
 }
 
-const EXPLICIT_SHARD_AXIS_RE = /^(?:shard|shards|shard[_-]?(?:id|index|num|number)|slice|chunk|partition|bucket|split)$/i;
+export const EXPLICIT_SHARD_AXIS_RE = /^(?:shard|shards|shard[_-]?(?:id|index|num|number)|slice|chunk|partition|bucket|split)$/i;
 const EXPLICIT_SHARD_JOB_NAME_MATRIX_RE = /\$\{\{[^}]*\bmatrix\.(?:shard|shards|shard[_-]?(?:id|index|num|number)|slice|chunk|partition|bucket|split)\b[^}]*\}\}/i;
 
 function parseNeeds(raw: unknown): string[] {

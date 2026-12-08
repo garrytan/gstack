@@ -536,7 +536,8 @@ async function executeSubcommand(args: ParsedArgs, io: CliIo): Promise<number> {
   }
 
   const finalReport = args.publicSafe ? sanitizeReportForPublic(runRes.report) : runRes.report;
-  const mdOutput = renderTextReport(finalReport, args.publicSafe);
+  // renderTextReport sanitizes for --public-safe itself; pass the raw report so text is scrubbed once.
+  const mdOutput = renderTextReport(runRes.report, args.publicSafe);
   const output = args.json ? JSON.stringify(finalReport, null, 2) + '\n' : mdOutput;
 
   writeReportFiles(args, output, mdOutput);

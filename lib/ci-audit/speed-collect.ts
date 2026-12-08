@@ -27,18 +27,30 @@ const DEFAULT_SPEED_TARGET_RUNS = 100;
 const DEFAULT_SPEED_DAYS = 14;
 const TOP_CRITICAL_WORKFLOWS = 3;
 
+function invalidRepo(): never {
+  throw new CiAuditError(
+    'CI_AUDIT_USAGE',
+    2,
+    'Invalid --repo value (expected GitHub owner/name matching [A-Za-z0-9-]+/[A-Za-z0-9._-]+, with no "." or ".." segment).',
+    '--repo',
+    { side_effect: 'none', cache_reuse: false, retry_advice: 'Pass --repo owner/name with a valid GitHub repository slug.' },
+  );
+}
+
+/**
+ * Reject "." and ".." path segments before a repo name reaches a REST URL or cache key:
+ * owner/.. would address /repos instead of a repository.
+ */
+export function rejectRepoDotSegments(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.split('/').some((seg) => seg === '.' || seg === '..')) invalidRepo();
+  return trimmed;
+}
+
 /** Strictly validate owner/repo before any REST URL interpolation or cache lookup. */
 export function validateRepoSlug(raw: string): string {
-  const trimmed = raw.trim();
-  if (!REPO_SLUG_RE.test(trimmed)) {
-    throw new CiAuditError(
-      'CI_AUDIT_USAGE',
-      2,
-      'Invalid --repo value (expected GitHub owner/name matching [A-Za-z0-9-]+/[A-Za-z0-9._-]+).',
-      '--repo',
-      { side_effect: 'none', cache_reuse: false, retry_advice: 'Pass --repo owner/name with a valid GitHub repository slug.' },
-    );
-  }
+  const trimmed = rejectRepoDotSegments(raw);
+  if (!REPO_SLUG_RE.test(trimmed)) invalidRepo();
   return trimmed;
 }
 
@@ -143,10 +155,13 @@ export async function collectRecentRunsBounded(
     maxListCalls: number;
     deadlineMs: number;
     runFilter?: (run: HistoryRun) => boolean;
+    /** Which kept runs count toward targetRuns (default: all). Uncounted runs are still returned. */
+    countsTowardTarget?: (run: HistoryRun) => boolean;
     nowMs: () => number;
   },
 ): Promise<BoundedListResult> {
   const deduped = new Map<number, HistoryRun>();
+  const counted = new Set<number>();
   const truncationFlags = new Set<string>();
   const uncoveredRanges: UncoveredRangeSummary[] = [];
   let listCallsUsed = 0;
@@ -157,7 +172,7 @@ export async function collectRecentRunsBounded(
     return { runs: [], listCallsUsed: 0, truncated: false, truncationFlags: [], uncoveredRanges: [] };
   }
 
-  while (sliceEndSec >= startSec && deduped.size < opts.targetRuns) {
+  while (sliceEndSec >= startSec && counted.size < opts.targetRuns) {
     const sliceEndIso = formatUtcSecond(sliceEndSec);
     const createdQ = encodeURIComponent(`${opts.startIso}..${sliceEndIso}`);
     const eventQ = opts.event ? `&event=${encodeURIComponent(opts.event)}` : '';
@@ -168,7 +183,7 @@ export async function collectRecentRunsBounded(
     let aborted = false;
 
     for (let page = 1; page <= GITHUB_MAX_PAGES_PER_QUERY; page++) {
-      if (deduped.size >= opts.targetRuns) break;
+      if (counted.size >= opts.targetRuns) break;
       if (opts.nowMs() >= opts.deadlineMs) {
         truncationFlags.add('--deadline-s');
         uncoveredRanges.push({ repo: opts.repo, workflow: opts.workflowPathHint, start_iso: opts.startIso, end_iso: sliceEndIso, reason: 'deadline' });
@@ -214,6 +229,7 @@ export async function collectRecentRunsBounded(
         }
         if (opts.runFilter && !opts.runFilter(norm)) continue;
         deduped.set(norm.id, norm);
+        if (!opts.countsTowardTarget || opts.countsTowardTarget(norm)) counted.add(norm.id);
       }
       if (rawRuns.length < GITHUB_PAGE_SIZE) {
         reachedEndOfSlice = true;
@@ -221,7 +237,7 @@ export async function collectRecentRunsBounded(
       }
     }
 
-    if (aborted || reachedEndOfSlice || deduped.size >= opts.targetRuns) break;
+    if (aborted || reachedEndOfSlice || counted.size >= opts.targetRuns) break;
     if (!Number.isFinite(oldestSeenSec) || oldestSeenSec <= startSec) break;
     // Overlap the oldest seen second (deduped by run.id) so runs tied at the 1,000-run boundary are never dropped.
     // If an entire 10-page slice collapsed into one second, record an honest uncovered range rather than silently skipping.
@@ -433,6 +449,7 @@ async function listPhase1Runs(p: {
       maxListCalls: p.maxListCalls,
       deadlineMs: p.deadlineMs,
       runFilter: hasPrTrigger ? isPrEvent : undefined,
+      countsTowardTarget: isCompletedRun,
       nowMs: p.nowMs,
     });
     totalListCalls += listRes.listCallsUsed;
@@ -473,6 +490,7 @@ async function listPhase1Runs(p: {
       targetRuns: evTarget,
       maxListCalls: remList,
       deadlineMs: p.deadlineMs,
+      countsTowardTarget: isCompletedRun,
       nowMs: p.nowMs,
     });
     totalListCalls += listRes.listCallsUsed;
@@ -501,7 +519,8 @@ function assertSpeedRateLimitPreflight(
   }
   const plannedCalls = Math.min(uncachedAttemptEstimate, maxJobCalls) + 4;
   const snap = transport.getRateLimitSnapshot?.();
-  if (snap && snap.remaining !== null && snap.remaining < plannedCalls) {
+  // A fully cached profile makes no job calls, so a low remaining budget cannot block it.
+  if (uncachedAttemptEstimate > 0 && snap && snap.remaining !== null && snap.remaining < plannedCalls) {
     const resetIso = snap.resetAtMs ? new Date(snap.resetAtMs).toISOString() : null;
     const resetNote = resetIso ? ` (resets at ${resetIso})` : '';
     throw new CiAuditError(
@@ -548,9 +567,40 @@ export async function collectSpeedData(opts: CollectSpeedOptions): Promise<Colle
   const windowStart = new Date(endMs - days * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
   opts.onProgress?.(`[speed] Discovering workflows for ${repo}...`);
-  const meta = await opts.client.getRepoMetadata(repo);
-  const { sources, remoteWorkflowCalls } = await discoverSpeedSources(opts.client, repo, opts.repoRoot, meta.defaultBranch, localCheckout);
-  const workflows = (await opts.client.listWorkflows(repo)).filter((w) => w.state !== 'deleted');
+  let meta: Awaited<ReturnType<GitHubActionsHistoryClient['getRepoMetadata']>>;
+  let sources: DiscoveredSources;
+  let remoteWorkflowCalls: number;
+  let workflows: HistoryWorkflow[];
+  try {
+    meta = await opts.client.getRepoMetadata(repo);
+    ({ sources, remoteWorkflowCalls } = await discoverSpeedSources(opts.client, repo, opts.repoRoot, meta.defaultBranch, localCheckout));
+    workflows = (await opts.client.listWorkflows(repo)).filter((w) => w.state !== 'deleted');
+  } catch (err) {
+    if (!isDeadlineTruncated(err)) throw err;
+    // The deadline expired before any run was listed: report the whole window as uncovered so
+    // --allow-partial yields an honest incomplete report, exactly as later phases do.
+    return {
+      repo,
+      visibility: 'unknown',
+      localCheckout,
+      sources: localCheckout
+        ? discoverWorktreeSources(opts.repoRoot)
+        : { workflows: [], workflowsDiscovered: 0, workflowsFailed: [], scriptFiles: [], skippedScripts: [] },
+      workflows: [],
+      windowStart,
+      windowEnd,
+      phase1Runs: [],
+      selectedRuns: [],
+      focusedWorkflows: [],
+      jobsByRunAttempt: new Map(),
+      fetchedRunIds: new Set(),
+      apiCalls: { list: 0, jobs: 0, remote_workflows: 0, cache_hits: 0 },
+      coverage: 'lower_bound',
+      truncated: true,
+      uncoveredRanges: [{ repo, workflow: '*', start_iso: windowStart, end_iso: windowEnd, reason: 'deadline' }],
+      truncationFlags: ['--deadline-s'],
+    };
+  }
   const matchedWorkflow = opts.workflowFilter ? resolveWorkflowFilter(opts.workflowFilter, sources.workflows, workflows) : undefined;
 
   const p1 = await listPhase1Runs({

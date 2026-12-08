@@ -262,6 +262,7 @@
     { "file": "lib/ci-audit/speed-checks.ts", "movedFrom": "(new: runtime CI-13 shard skew / unsharded long pole, CI-14 cache overhead / cold-evidence gate, neutral queue-wait, and bottleneck ranker)" },
     { "file": "lib/ci-audit/speed.ts", "movedFrom": "(new: deterministic PR critical-path profiling engine and gstack-ci-audit speed orchestrator)" },
     { "file": "lib/ci-audit/speed-report.ts", "movedFrom": "(new: GFM-safe speed Markdown renderer, CI_AUDIT_SPEED: trailer, and deep public-safe sanitizer)" },
+    { "file": "lib/ci-audit/check-summary.ts", "movedFrom": "lib/ci-audit/runtime.ts and lib/ci-audit/speed.ts (one check-summary merge shared by run and speed, recounting CI-13/CI-14 from final active findings)" },
     { "file": "lib/result-codes-port.ts", "movedFrom": "lib/result-codes.ts (the /port migration CLI result code table)" },
     { "file": "lib/port/types.ts", "movedFrom": "(new: /port CLI schema, config, result, and error types)" },
     { "file": "lib/port/schema.ts", "movedFrom": "(new: JSON Schema definitions for /port config, mutants, member-map, and envelopes)" },

@@ -574,7 +574,7 @@ export const CI_AUDIT_SCHEMAS = {
         additionalProperties: false,
         properties: {
           ignore_workflows: { type: 'array', items: { type: 'string', minLength: 1 } },
-          setup_step_patterns: { type: 'array', items: { type: 'string', minLength: 1 } },
+          setup_step_patterns: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 128 } },
           shard_groups: {
             type: 'object',
             additionalProperties: { type: 'array', items: { type: 'string', minLength: 1 } },

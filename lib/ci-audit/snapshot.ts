@@ -138,6 +138,10 @@ export function writeSnapshotHistoryFile(
 /** Format a compact HTML comment marker carrying rolling weekly snapshots for tracking-issue persistence. */
 export function formatSnapshotMarker(snapshots: CiAuditWeeklySnapshot[], opts: { publicSafe?: boolean; repoRoot?: string } = {}): string {
   const clean = snapshots.slice(-MAX_RETAINED_WEEKS).map((s) => serializeSnapshotAllowlist(s, opts));
-  const payload = JSON.stringify({ schema_version: 1, snapshots: clean });
+  // The payload sits inside an HTML comment, so no field may spell a comment delimiter
+  // (<!--, -->, --!>). JSON reads \u003c and \u003e back as < and >, so the round trip is exact.
+  const payload = JSON.stringify({ schema_version: 1, snapshots: clean })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e');
   return `${SNAPSHOT_MARKER_PREFIX}${payload}${SNAPSHOT_MARKER_SUFFIX}`;
 }

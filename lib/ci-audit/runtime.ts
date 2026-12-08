@@ -6,6 +6,7 @@ import {
   type HistoryTransport,
 } from '../github-actions-history';
 import { assertCsvPeriodOverlap, loadBillingCsvFiles, type ParsedBillingCsv } from './billing-csv';
+import { summarizeChecks } from './check-summary';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
 import { collectRepoRuntimeData, computeSweepPeak, inferLocalOriginRepo, type CollectedRepoRuntime } from './github';
 import { RATES_AS_OF } from './pricing';
@@ -14,10 +15,8 @@ import { compareAscii, discoverWorktreeSources } from './sources';
 import {
   CI_AUDIT_SCHEMA_VERSION,
   CiAuditError,
-  ORDERED_CHECK_IDS,
   SEVERITY_RANK,
   type AuditReport,
-  type CheckId,
   type CheckSummary,
   type CiAuditConfig,
   type CiAuditWeeklySnapshot,
@@ -41,6 +40,7 @@ import { ci14StaticJobKey, extractCi14StaticJobRef } from './checks/ci14-cache-s
 import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding } from './checks/registry';
 import { runStaticCheckSuite } from './checks/static-suite';
 import { analyzeRepoSpeed, isWorkflowIgnored } from './speed';
+import { rejectRepoDotSegments } from './speed-collect';
 
 export interface RunAuditOptions {
   repoRoot: string;
@@ -122,29 +122,6 @@ function resolveAuditWindow(
     : new Date(Date.parse(endIso) - days * 86_400_000 + 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
   const windowDays = Math.max(1, Math.round((Date.parse(endIso) - Date.parse(startIso)) / 86_400_000));
   return { startIso, endIso, windowDays };
-}
-
-function mergeCheckSummaries(summaries: CheckSummary[]): CheckSummary[] {
-  const order: readonly CheckId[] = ORDERED_CHECK_IDS;
-  const byId = new Map<CheckId, CheckSummary>();
-  const rank = (s: CheckSummary['status']) =>
-    s === 'findings' ? 5 : s === 'unavailable' ? 4 : s === 'unverified_dynamic' ? 3 : s === 'unverified' ? 2 : s === 'pass' ? 1 : 0;
-  for (const s of summaries) {
-    const prev = byId.get(s.id);
-    if (!prev) {
-      byId.set(s.id, { ...s });
-      continue;
-    }
-    const nextStatus = rank(s.status) > rank(prev.status) ? s.status : prev.status;
-    const notes = [prev.note, s.note].filter((n): n is string => Boolean(n));
-    byId.set(s.id, {
-      id: s.id,
-      status: nextStatus,
-      findings_count: prev.findings_count + s.findings_count,
-      note: notes.length > 0 ? [...new Set(notes)].join(' | ') : undefined,
-    });
-  }
-  return order.filter((id) => byId.has(id)).map((id) => byId.get(id)!);
 }
 
 function formatTruncationMessage(flags: string[], ranges: UncoveredRangeSummary[]): string {
@@ -469,7 +446,7 @@ function resolveBillingAndTargets(
   config: CiAuditConfig | null,
   todayIsoDate: string,
 ): { billing: ParsedBillingCsv | null; startIso: string; endIso: string; windowDays: number; targetRepos: string[]; isOfflineCsvOnly: boolean } {
-  const requestedRepos = (opts.repos ?? []).map((r) => r.trim()).filter(Boolean);
+  const requestedRepos = (opts.repos ?? []).map((r) => r.trim()).filter(Boolean).map(rejectRepoDotSegments);
   const hasExplicitBounds = Boolean(opts.since || opts.until);
   const rawBilling = opts.billingCsvPaths && opts.billingCsvPaths.length > 0
     ? loadBillingCsvFiles(opts.billingCsvPaths, { targetRepos: requestedRepos, customRates: config?.rates })
@@ -487,7 +464,7 @@ function resolveBillingAndTargets(
   let targetRepos = requestedRepos;
   if (targetRepos.length === 0) {
     const inferred = inferLocalOriginRepo(opts.repoRoot);
-    if (inferred) targetRepos = [inferred];
+    if (inferred) targetRepos = [rejectRepoDotSegments(inferred)];
     else if (isOfflineCsvOnly && billing) targetRepos = Object.keys(billing.ledger.by_repo_usd);
     else if (!isOfflineCsvOnly) {
       throw new CiAuditError('CI_AUDIT_USAGE', 2, 'Could not infer GitHub owner/repo from git remote origin; pass --repo owner/name (or --offline with --billing-csv).');
@@ -771,7 +748,7 @@ function finalizeRuntimeAuditResult(p: {
     workflows_discovered: p.workflowsDiscovered,
     workflows_parsed: p.workflowsParsed,
     workflows_failed: p.allWorkflowsFailed,
-    checks: mergeCheckSummaries(p.allChecks),
+    checks: summarizeChecks(p.allChecks, p.active),
     findings: p.active,
     waived_findings: p.waived,
     expired_waivers: p.expired,

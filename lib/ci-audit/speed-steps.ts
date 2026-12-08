@@ -1,6 +1,6 @@
 import { parseEpochMs, type HistoryJobStep, type NormalizedJob as HistoryJob } from '../github-actions-normalize';
 import type { SpeedStepBucket, SpeedStepHotspot } from './types';
-import type { WorkflowJob, WorkflowStep } from './yaml';
+import { EXPLICIT_SHARD_AXIS_RE, type WorkflowJob, type WorkflowStep } from './yaml';
 
 export interface StepDurationSample {
   name: string;
@@ -32,8 +32,7 @@ export interface ParsedShardIdentity {
 }
 
 const EXPLICIT_RUNNING_RE = /\b(?:test|tests|spec|specs|jest|vitest|pytest|playwright\s+test|cypress|e2e|unit\s+test|integration\s+test|build|compile|bundle|typecheck|type-check|tsc|lint|eslint|oxlint|biome|ruff|flake8|mypy|pyright|clippy|check|verify|audit|bench|benchmark|read\s+.*version|compute\s+.*key|hash\s+.*key|cache\s+key|browser\s+cache\s+key)\b/i;
-const POST_CACHE_SAVE_RE = /^post\s+(?:run\s+)?(?:actions\/cache|cache\b)/i;
-const POST_CHECKOUT_RE = /^post\s+(?:run\s+)?(?:actions\/checkout|checkout\b)/i;
+const POST_STEP_PREFIX_RE = /^post\s+/i;
 const RUNNER_BOOKKEEPING_RE = /^(?:set up job|complete job|set up runner)$/i;
 const CHECKOUT_NAME_RE = /(?:^|\b)(?:run\s+)?(?:actions\/checkout|checkout\b|check\s+out\b)/i;
 const CACHE_SAVE_NAME_RE = /(?:actions\/cache\/save|save\s+.*cache|upload\s+.*cache)/i;
@@ -74,30 +73,82 @@ function classifyByYamlAction(uses: string | undefined): SpeedStepBucket | null 
   return null;
 }
 
+/** Case-insensitive step-name matcher compiled from one `speed.setup_step_patterns` entry. */
+export interface StepNameMatcher {
+  test(name: string): boolean;
+}
+
+export const SETUP_STEP_PATTERN_MAX_LENGTH = 128;
+
+/**
+ * Compile one setup-step pattern, or return null when it is outside the supported grammar.
+ * A pattern is literal text with an optional leading `^`, an optional trailing `$`, and `*`
+ * wildcards; it is never handed to the regex engine, so matching is linear in the step name
+ * and cannot backtrack.
+ */
+export function compileSetupStepPattern(raw: string): StepNameMatcher | null {
+  let body = raw.trim().toLowerCase();
+  if (!body || body.length > SETUP_STEP_PATTERN_MAX_LENGTH) return null;
+  const anchoredStart = body.startsWith('^');
+  if (anchoredStart) body = body.slice(1);
+  const anchoredEnd = body.endsWith('$');
+  if (anchoredEnd) body = body.slice(0, -1);
+  if (/[\\()[\]{}+?|^$]/.test(body) || body.includes('.*')) return null;
+  const segs = body.split('*');
+  if (segs.every((seg) => seg === '')) return null;
+  if (!anchoredStart) segs.unshift('');
+  if (!anchoredEnd) segs.push('');
+  const head = segs[0]!;
+  const tail = segs[segs.length - 1]!;
+  const middle = segs.slice(1, -1).filter((seg) => seg !== '');
+  return {
+    test(name: string): boolean {
+      const n = name.trim().toLowerCase();
+      if (segs.length === 1) return n === head;
+      if (n.length < head.length + tail.length || !n.startsWith(head) || !n.endsWith(tail)) return false;
+      let pos = head.length;
+      const limit = n.length - tail.length;
+      for (const seg of middle) {
+        const idx = n.indexOf(seg, pos);
+        if (idx < 0 || idx + seg.length > limit) return false;
+        pos = idx + seg.length;
+      }
+      return true;
+    },
+  };
+}
+
 /**
  * Classify a runtime step into setup/running buckets.
- * Uses unambiguous YAML WorkflowStep.uses first, and matches explicit test/build/lint/metadata
- * patterns BEFORE generic install/cache regexes so steps like "Read the Playwright version for
- * the browser cache key" or "Test install.sh" are never misclassified as cache/install.
+ * A "Post <step>" teardown takes its bucket from the step it belongs to (a cache step's
+ * teardown is the cache save). Otherwise an unambiguous YAML WorkflowStep.uses wins, then the
+ * user's setup patterns, then explicit test/build/lint/metadata names BEFORE generic
+ * install/cache regexes so steps like "Read the Playwright version for the browser cache key"
+ * or "Test install.sh" are never misclassified as cache/install.
  */
 export function classifyStepBucket(
   stepName: string,
   yamlStep?: WorkflowStep,
-  extraSetupPatterns?: RegExp[],
+  extraSetupPatterns?: StepNameMatcher[],
 ): SpeedStepBucket {
   const name = stepName.trim();
-  if (POST_CACHE_SAVE_RE.test(name)) return 'cache_save';
-  if (POST_CHECKOUT_RE.test(name)) return 'checkout';
+  const post = POST_STEP_PREFIX_RE.exec(name);
+  // A workflow step the author named "Post ..." is an ordinary step, not a teardown.
+  if (post && yamlStep?.name?.trim().toLowerCase() !== name.toLowerCase()) {
+    const owner = classifyStepBucket(name.slice(post[0].length), yamlStep, extraSetupPatterns);
+    if (owner === 'cache_restore' || (owner === 'running' && /\bcache\b/i.test(name))) return 'cache_save';
+    return owner;
+  }
   if (RUNNER_BOOKKEEPING_RE.test(name)) return 'setup';
 
   const fromYaml = classifyByYamlAction(yamlStep?.uses);
   if (fromYaml) return fromYaml;
 
-  if (EXPLICIT_RUNNING_RE.test(name)) return 'running';
-
-  if (extraSetupPatterns && extraSetupPatterns.some((re) => re.test(name))) {
+  if (extraSetupPatterns && extraSetupPatterns.some((m) => m.test(name))) {
     return 'setup';
   }
+  if (EXPLICIT_RUNNING_RE.test(name)) return 'running';
+
   if (CHECKOUT_NAME_RE.test(name)) return 'checkout';
   if (CACHE_SAVE_NAME_RE.test(name)) return 'cache_save';
   if (CACHE_RESTORE_NAME_RE.test(name)) return 'cache_restore';
@@ -146,7 +197,7 @@ function rawStepSpan(step: HistoryJobStep): { startMs: number; endMs: number; du
 export function computeJobStepBreakdown(
   job: HistoryJob,
   matchedYamlJob?: WorkflowJob,
-  extraSetupPatterns?: RegExp[],
+  extraSetupPatterns?: StepNameMatcher[],
 ): JobStepBreakdown {
   let clockSkewClamped = 0;
   const createdMs = parseEpochMs(job.created_at);
@@ -211,7 +262,8 @@ export function computeJobStepBreakdown(
     if (firstValidStepStartMs === null || span.startMs < firstValidStepStartMs) {
       firstValidStepStartMs = span.startMs;
     }
-    const yamlMatch = yamlSteps.get(st.name.trim().toLowerCase());
+    const stepKey = st.name.trim().toLowerCase();
+    const yamlMatch = yamlSteps.get(stepKey) ?? yamlSteps.get(stepKey.replace(POST_STEP_PREFIX_RE, ''));
     const bucket = classifyStepBucket(st.name, yamlMatch, extraSetupPatterns);
     buckets[bucket] += span.durS;
     rawSteps.push({ name: st.name, bucket, duration_s: span.durS });
@@ -360,16 +412,24 @@ export function parseShardIdentityLinear(
   const bracket = extractTrailingBracketSuffixLinear(trimmed);
   if (bracket) {
     const parts = bracket.inner.split(',').map((p) => p.trim()).filter(Boolean);
-    const hasExplicitPart = parts.some(isExplicitPartitionToken);
-    const hasYamlShardAxis = Boolean(yamlJob?.matrix?.hasExplicitShardAxis);
-    if (hasExplicitPart || hasYamlShardAxis) {
-      return {
-        group: bracket.prefix,
-        shardLabel: bracket.inner,
-        classification: 'explicit_axis',
-      };
+    let shardIdx = parts.flatMap((part, i) => (isExplicitPartitionToken(part) ? [i] : []));
+    const matrix = yamlJob?.matrix;
+    if (shardIdx.length === 0 && matrix?.hasExplicitShardAxis) {
+      // Default job names list matrix values in key order; a custom name: may reorder them.
+      if (parts.length === 1) shardIdx = [0];
+      else if (matrix.keys.length === parts.length && !yamlJob?.name?.includes('${{')) {
+        shardIdx = matrix.keys.flatMap((key, i) => (EXPLICIT_SHARD_AXIS_RE.test(key) ? [i] : []));
+      }
     }
-    return null;
+    if (shardIdx.length === 0) return null;
+    // Non-shard matrix values (Node 20 vs 22, ubuntu vs macos) stay in the group identity:
+    // only legs that differ in the shard value alone are interchangeable.
+    const dims = parts.filter((_, i) => !shardIdx.includes(i));
+    return {
+      group: dims.length > 0 ? `${bracket.prefix} (${dims.join(', ')})` : bracket.prefix,
+      shardLabel: shardIdx.map((i) => parts[i]!).join(', '),
+      classification: 'explicit_axis',
+    };
   }
 
   // Linear scan for trailing " - shard 1" / " shard-2" / " 1/4" without backtracking.

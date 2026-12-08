@@ -9,6 +9,7 @@ import {
   readRegularFileBounded,
 } from '../safe-report-root';
 import { spawnSync } from '../spawn-sync';
+import { SETUP_STEP_PATTERN_MAX_LENGTH, compileSetupStepPattern } from './speed-steps';
 import {
   CI_AUDIT_SCHEMA_VERSION,
   CiAuditError,
@@ -117,76 +118,6 @@ function validateThresholds(raw: unknown): CiAuditThresholds {
   return out;
 }
 
-/** Reject backtracking regex constructs (nested/excessive/unbounded quantifiers, quantified alternations, lookarounds, backreferences). */
-function isSafeLinearRegex(pattern: string): boolean {
-  if (/\\[1-9]/.test(pattern)) return false;
-  if (/\(\?[=!<]/.test(pattern)) return false;
-  let inClass = false;
-  let escaped = false;
-  let totalQuantifiers = 0;
-  let unboundedQuantifiers = 0;
-  const groupStack: Array<{ hasQuantifier: boolean; hasAlt: boolean }> = [];
-  const isQuant = (ch: string | undefined) => ch === '*' || ch === '+' || ch === '?' || ch === '{';
-  const parseBraceQuant = (idx: number): { len: number; unbounded: boolean; max: number } | null => {
-    const m = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(idx));
-    if (!m) return null;
-    const min = Number(m[1]);
-    const hasComma = m[2] !== undefined;
-    if (hasComma && m[2] === '') return { len: m[0].length, unbounded: true, max: Number.POSITIVE_INFINITY };
-    const max = hasComma ? Number(m[2]) : min;
-    return { len: m[0].length, unbounded: false, max };
-  };
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i]!;
-    if (escaped) { escaped = false; continue; }
-    if (ch === '\\') { escaped = true; continue; }
-    if (inClass) { if (ch === ']') inClass = false; continue; }
-    if (ch === '[') { inClass = true; continue; }
-    if (ch === '(') {
-      groupStack.push({ hasQuantifier: false, hasAlt: false });
-      if (pattern[i + 1] === '?' && pattern[i + 2] === ':') i += 2;
-      continue;
-    }
-    if (ch === '|') {
-      const top = groupStack[groupStack.length - 1];
-      if (top) top.hasAlt = true;
-      continue;
-    }
-    if (ch === ')') {
-      const closed = groupStack.pop();
-      const next = pattern[i + 1];
-      if (closed && isQuant(next)) {
-        if (closed.hasQuantifier || closed.hasAlt) return false;
-      }
-      const parent = groupStack[groupStack.length - 1];
-      if (parent && closed && (closed.hasQuantifier || isQuant(next))) {
-        parent.hasQuantifier = true;
-      }
-      continue;
-    }
-    if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
-      const brace = ch === '{' ? parseBraceQuant(i) : null;
-      if (ch === '{' && !brace) continue;
-      const top = groupStack[groupStack.length - 1];
-      if (top) top.hasQuantifier = true;
-      totalQuantifiers++;
-      if (totalQuantifiers > 2) return false;
-      const isUnbounded = ch === '*' || ch === '+' || Boolean(brace?.unbounded);
-      if (isUnbounded) {
-        unboundedQuantifiers++;
-        if (unboundedQuantifiers >= 2) return false;
-      } else if (brace && brace.max > 32) {
-        return false;
-      }
-      if (brace) i += brace.len - 1;
-      const after = pattern[i + 1];
-      if (after === '*' || after === '+') return false;
-      if (after === '?') i++;
-    }
-  }
-  return true;
-}
-
 function validateSpeedConfig(raw: unknown): CiAuditSpeedConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     invalid('speed must be an object');
@@ -206,14 +137,14 @@ function validateSpeedConfig(raw: unknown): CiAuditSpeedConfig {
     if (!Array.isArray(obj.setup_step_patterns) || obj.setup_step_patterns.some((x) => typeof x !== 'string' || !x.trim())) {
       invalid('speed.setup_step_patterns must be an array of non-empty strings');
     }
-    for (const pat of obj.setup_step_patterns as string[]) {
-      if (pat.length > 128) invalid('speed.setup_step_patterns entries must be <= 128 chars');
-      if (!isSafeLinearRegex(pat)) {
-        invalid(`speed.setup_step_patterns rejects potentially backtracking regex (nested/excessive/unbounded quantifiers, lookarounds, or backreferences): ${pat}`);
+    const patterns = (obj.setup_step_patterns as string[]).map((s) => s.trim());
+    for (const pat of patterns) {
+      if (pat.length > SETUP_STEP_PATTERN_MAX_LENGTH) invalid(`speed.setup_step_patterns entries must be <= ${SETUP_STEP_PATTERN_MAX_LENGTH} chars`);
+      if (!compileSetupStepPattern(pat)) {
+        invalid(`speed.setup_step_patterns entries are literal step names with optional ^ and $ anchors and * wildcards, not regular expressions (remove \\ ( ) [ ] { } + ? | and write * instead of .*): ${pat}`);
       }
-      try { new RegExp(pat, 'i'); } catch { invalid(`speed.setup_step_patterns contains invalid regex: ${pat}`); }
     }
-    out.setup_step_patterns = (obj.setup_step_patterns as string[]).map((s) => s.trim());
+    out.setup_step_patterns = patterns;
   }
   if (obj.shard_groups !== undefined) {
     if (!obj.shard_groups || typeof obj.shard_groups !== 'object' || Array.isArray(obj.shard_groups)) {
@@ -505,7 +436,7 @@ export function applyWaivers(
           || checkId === 'CI-09' || checkId === 'CI-09a' || checkId === 'CI-09b' || checkId === 'CI-09c'
           || checkId === 'CI-10' || checkId === 'CI-11' || checkId === 'CI-12'
           || checkId === 'CI-13' || checkId === 'CI-14'
-          || ((checkId === 'CI-04' || checkId === 'CI-05') && rest.includes(':jobs.'))
+          || ((checkId === 'CI-04' || checkId === 'CI-05') && rest.includes(':jobs.') && !rest.endsWith(':runtime'))
           || (checkId === 'CI-06' && (rest.endsWith(':workflow') || rest.endsWith(':workflow:push')));
         if (newlyScopedStaticOrSpeed) {
           const unscoped = `${checkId}:${rest}`;

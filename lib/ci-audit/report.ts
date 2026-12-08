@@ -59,9 +59,13 @@ function collapseNewlines(text: string): string {
   return text.replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
 }
 
-/** Neutralize Markdown links/images ([label](url) / ![alt](url)) idempotently for public-safe output. */
+/**
+ * Neutralize Markdown links/images ([label](url) / ![alt](url)) idempotently for public-safe output.
+ * The first pass rewrites simple links readably; the second separates every remaining "](", which
+ * an inline link or image needs adjacent, so nested and empty-label forms cannot survive.
+ */
 export function neutralizeMarkdownLinks(text: string): string {
-  return text.replace(/!?\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)');
+  return text.replace(/!?\[([^\]]*)\]\(([^)]*)\)/g, '$1 ($2)').replace(/\]\(/g, '] (');
 }
 
 /** Escape GitHub @mentions and raw HTML/Markdown injection vectors in public-safe text. */
@@ -102,34 +106,34 @@ function sanitizeRuntimeForPublic(rt: NonNullable<AuditReport['runtime']>, root:
   if (rt.ledger) {
     const cleanByRepo: Record<string, number> = {};
     for (const [k, v] of Object.entries(rt.ledger.by_repo_usd)) {
-      const ck = escapePublicMarkdown(k, root);
+      const ck = sanitizePublicField(k, root);
       cleanByRepo[ck] = Number(((cleanByRepo[ck] ?? 0) + v).toFixed(2));
     }
     sanitizedLedger = { ...rt.ledger, by_repo_usd: cleanByRepo };
   }
   return {
     ...rt,
-    repos: rt.repos.map((r) => escapePublicMarkdown(r, root)),
+    repos: rt.repos.map((r) => sanitizePublicField(r, root)),
     uncovered_ranges: rt.uncovered_ranges.map((u) => ({
       ...u,
-      repo: u.repo ? escapePublicMarkdown(u.repo, root) : undefined,
-      workflow: escapePublicMarkdown(u.workflow, root),
+      repo: u.repo ? sanitizePublicField(u.repo, root) : undefined,
+      workflow: sanitizePublicField(u.workflow, root),
     })),
     ...(sanitizedLedger ? { ledger: sanitizedLedger } : {}),
     ...(rt.snapshot
       ? {
           snapshot: {
             ...rt.snapshot,
-            repos: rt.snapshot.repos.map((r) => escapePublicMarkdown(r, root)),
+            repos: rt.snapshot.repos.map((r) => sanitizePublicField(r, root)),
             ...(rt.snapshot.pr_long_pole_job
-              ? { pr_long_pole_job: escapePublicMarkdown(rt.snapshot.pr_long_pole_job, root) }
+              ? { pr_long_pole_job: sanitizePublicField(rt.snapshot.pr_long_pole_job, root) }
               : {}),
           },
         }
       : {}),
     per_repo: rt.per_repo.map((p) => ({
       ...p,
-      repo: escapePublicMarkdown(p.repo, root),
+      repo: sanitizePublicField(p.repo, root),
     })),
   };
 }
@@ -140,30 +144,30 @@ export function sanitizeReportForPublic(report: AuditReport): AuditReport {
   return {
     ...report,
     repo_root: '<redacted>',
-    base_ref: report.base_ref ? escapePublicMarkdown(report.base_ref, root) : undefined,
+    base_ref: report.base_ref ? sanitizePublicField(report.base_ref, root) : undefined,
     workflows_failed: report.workflows_failed.map((w) => ({
-      file: escapePublicMarkdown(w.file, root),
-      error: escapePublicMarkdown(w.error, root),
+      file: sanitizePublicField(w.file, root),
+      error: sanitizePublicField(w.error, root),
     })),
     checks: report.checks.map((c) => ({
       ...c,
-      note: c.note ? escapePublicMarkdown(c.note, root) : undefined,
+      note: c.note ? sanitizePublicField(c.note, root) : undefined,
     })),
     findings: report.findings.map((f) => sanitizeFindingForPublic(f, root)),
     waived_findings: report.waived_findings.map((f) => sanitizeFindingForPublic(f, root)),
     expired_waivers: report.expired_waivers.map((e) => ({
       ...e,
-      fingerprint: escapePublicMarkdown(e.fingerprint, root),
-      reason: escapePublicMarkdown(e.reason, root),
+      fingerprint: sanitizePublicField(e.fingerprint, root),
+      reason: sanitizePublicField(e.reason, root),
     })),
     diff: report.diff
       ? {
           ...report.diff,
-          base_ref: escapePublicMarkdown(report.diff.base_ref, root),
+          base_ref: sanitizePublicField(report.diff.base_ref, root),
           new_findings: report.diff.new_findings.map((f) => sanitizeFindingForPublic(f, root)),
-          resolved_fingerprints: report.diff.resolved_fingerprints.map((fp) => escapePublicMarkdown(fp, root)),
+          resolved_fingerprints: report.diff.resolved_fingerprints.map((fp) => sanitizePublicField(fp, root)),
           escape_hatch: report.diff.escape_hatch
-            ? escapePublicMarkdown(report.diff.escape_hatch, root)
+            ? sanitizePublicField(report.diff.escape_hatch, root)
             : undefined,
         }
       : undefined,

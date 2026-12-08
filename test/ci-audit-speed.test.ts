@@ -4,16 +4,19 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ciAuditMain } from '../lib/ci-audit/cli';
+import { summarizeChecks } from '../lib/ci-audit/check-summary';
 import { applyWaivers, initConfigFile, loadWorktreeConfig } from '../lib/ci-audit/config';
 import { runCi12Static } from '../lib/ci-audit/checks/ci12-serialized-dag';
 import { isJobExcludedByPrIf } from '../lib/ci-audit/checks/pr-scope';
 import { runDiffAudit, runStaticAudit } from '../lib/ci-audit/checks/registry';
-import { renderTextReport, sanitizeReportForPublic } from '../lib/ci-audit/report';
+import { neutralizeMarkdownLinks, renderTextReport, sanitizeReportForPublic } from '../lib/ci-audit/report';
+import { extractSnapshotsFromText, formatSnapshotMarker } from '../lib/ci-audit/snapshot';
 import { analyzeRepoSpeed } from '../lib/ci-audit/speed';
+import { collectRecentRunsBounded, validateRepoSlug } from '../lib/ci-audit/speed-collect';
 import { identifyGatingYamlJobIds, solveDagCriticalPath } from '../lib/ci-audit/speed-dag';
 import { escapeMarkdownTableCell, formatSpeedSummaryLine, renderSpeedMarkdownSection } from '../lib/ci-audit/speed-report';
-import { classifyStepBucket, parseShardIdentityLinear } from '../lib/ci-audit/speed-steps';
-import { DEFAULT_THRESHOLDS, type AuditReport, type Finding } from '../lib/ci-audit/types';
+import { classifyStepBucket, compileSetupStepPattern, parseShardIdentityLinear } from '../lib/ci-audit/speed-steps';
+import { CiAuditError, DEFAULT_THRESHOLDS, type AuditReport, type CheckSummary, type Finding } from '../lib/ci-audit/types';
 import { parseWorkflowYaml } from '../lib/ci-audit/yaml';
 import {
   FetchGitHubTransport,
@@ -1664,7 +1667,7 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
     expect(classifyStepBucket('Install dependencies')).toBe('install');
     expect(classifyStepBucket('Prepare deps', { index: 0, stableId: 's0', run: 'npm ci' })).toBe('install');
 
-    // 3. ReDoS backtracking setup_step_patterns (nested quantifiers AND adjacent unbounded quantifiers) rejected
+    // 3. Regex-shaped setup_step_patterns (nested quantifiers AND adjacent unbounded quantifiers) are rejected: patterns are literals, never regexes
     const badCfgDir = makeDir('ci-speed-redos-cfg-');
     writeFiles(badCfgDir, {
       '.gstack/ci-audit.json': JSON.stringify({
@@ -1672,14 +1675,14 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
         speed: { setup_step_patterns: ['(a+)+$'] },
       }),
     });
-    expect(() => loadWorktreeConfig(badCfgDir)).toThrow(/backtracking/i);
+    expect(() => loadWorktreeConfig(badCfgDir)).toThrow(/not regular expressions/i);
     writeFiles(badCfgDir, {
       '.gstack/ci-audit.json': JSON.stringify({
         schema_version: 1,
         speed: { setup_step_patterns: ['.*.*.*.*.*.*.*.*.*.*.*.*x'] },
       }),
     });
-    expect(() => loadWorktreeConfig(badCfgDir)).toThrow(/backtracking/i);
+    expect(() => loadWorktreeConfig(badCfgDir)).toThrow(/not regular expressions/i);
 
     // 4. CI-10 leaves history-walking secret scanners (gitleaks, git log --all) alone (does NOT recommend fetch-depth: 1!)
     const histScanDir = makeDir('ci-speed-gitleaks-');
@@ -1903,14 +1906,14 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
       }),
     ).toBe(2);
 
-    // 3. Linear regex validator bounds optional ?, finite {n,m} > 32, and >2 total quantifiers while accepting valid patterns
-    for (const okPat of ['^Install.*$', 'a{1,3}b{2,4}', 'x\\+y\\*']) {
+    // 3. setup_step_patterns accepts literal names with ^ / $ anchors and * wildcards, and rejects every regex construct
+    for (const okPat of ['^Install*$', 'Hydrate custom toolchain', '^Set up *cache*', 'Install v1.2 tools$']) {
       writeFiles(dir, { '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, speed: { setup_step_patterns: [okPat] } }) });
       expect(() => loadWorktreeConfig(dir)).not.toThrow();
     }
-    for (const badPat of ['a?a?a?a', 'a{1,40}b', 'a{2,}b*']) {
+    for (const badPat of ['a?a?a?a', 'a{1,40}b', 'a{2,}b*', '^Install.*$', 'a{1,3}b{2,4}', 'x\\+y\\*']) {
       writeFiles(dir, { '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, speed: { setup_step_patterns: [badPat] } }) });
-      expect(() => loadWorktreeConfig(dir)).toThrow(/backtracking/i);
+      expect(() => loadWorktreeConfig(dir)).toThrow(/not regular expressions/i);
     }
     fs.rmSync(path.join(dir, '.gstack/ci-audit.json'), { force: true });
 
@@ -2163,14 +2166,15 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
     expect(advGate.gatingIds.has('gate')).toBe(true);
     expect(advGate.gatingIds.has('telemetry')).toBe(false);
 
-    // 4. Unsharded long pole uses per-run gate counterfactual: parallel 300s job beside 600s job saves 0s wall time (no savings_wall_s, capped at medium)
+    // 4. Unsharded long pole uses per-run gate counterfactual on a verified workflow: parallel 300s job beside 600s job saves 0s wall time (no savings_wall_s, capped at medium)
     const parYaml = [
       'name: Par', 'on: pull_request', 'jobs:',
       '  fast_300: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo a }] }',
       '  slow_600: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo b }] }',
     ].join('\n');
     const parWf = parseWorkflowYaml('.github/workflows/par.yml', parYaml);
-    const parRuns = Array.from({ length: 6 }, (_, i) => makeRun({ id: 7200 + i, workflowPath: parWf.file, headSha: `par-${i}`, baseMs: bMs - i * 3600_000, elapsedS: 600 }));
+    const { repoRoot: parRoot, headSha: parSha } = commitWorkflowRepo('.github/workflows/par.yml', parYaml);
+    const parRuns = Array.from({ length: 6 }, (_, i) => makeRun({ id: 7200 + i, workflowPath: parWf.file, headSha: parSha, baseMs: bMs - i * 3600_000, elapsedS: 600 }));
     const parJobs = new Map<string, HistoryJob[]>();
     for (const r of parRuns) {
       const rb = Date.parse(r.created_at);
@@ -2179,11 +2183,12 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
         makeJob({ id: r.id * 10 + 2, runId: r.id, name: 'slow_600', baseMs: rb, startOffsetS: 0, endOffsetS: 600 }),
       ]);
     }
-    const parRes = analyzeRepoSpeed({
-      repo: 'acme/app', repoRoot: null, visibility: 'public',
+    const parInput = {
+      repo: 'acme/app', visibility: 'public' as const,
       windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
-      samplingBasis: 'focused_pr', workflows: [parWf], phase1Runs: parRuns, selectedRuns: parRuns, jobsByRunAttempt: parJobs, thresholds: DEFAULT_THRESHOLDS,
-    });
+      samplingBasis: 'focused_pr' as const, workflows: [parWf], phase1Runs: parRuns, selectedRuns: parRuns, jobsByRunAttempt: parJobs, thresholds: DEFAULT_THRESHOLDS,
+    };
+    const parRes = analyzeRepoSpeed({ ...parInput, repoRoot: parRoot });
     const f300 = parRes.findings.find((f) => f.id === 'CI-13' && f.key_path === 'jobs.fast_300');
     const f600 = parRes.findings.find((f) => f.id === 'CI-13' && f.key_path === 'jobs.slow_600');
     expect(f300).toBeDefined();
@@ -2191,6 +2196,14 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
     expect(f300!.severity).toBe('medium');
     expect(f600?.savings_wall_s).toBe(300);
     expect(f600?.severity).toBe('high');
+    // Without a workflow file verified at the run revision the DAG is unknown: the finding stays, with no wall-savings claim.
+    const parUnverified = analyzeRepoSpeed({ ...parInput, repoRoot: null });
+    const u600 = parUnverified.findings.find((f) => f.id === 'CI-13' && f.key_path === 'jobs.slow_600');
+    expect(u600).toBeDefined();
+    expect(u600!.savings_wall_s).toBeUndefined();
+    expect(u600!.severity).toBe('medium');
+    expect(u600!.evidence).toContain('PR wall savings unverified');
+    expect(parUnverified.speed.bottlenecks.find((b) => b.job === 'slow_600')?.critical_path_saved_p50_s).toBeNull();
 
     // 5. Static CI-14 suppression requires min_speed_samples distinct runIds (1 run with 10 fast matrix legs must NOT suppress)
     const matCi14Wf = parseWorkflowYaml('.github/workflows/mat14.yml', [
@@ -2352,3 +2365,502 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
     expect(pubRep.findings[0]!.evidence).not.toContain('[link](');
   });
 });
+
+describe('Suite E: root-cause hardening regressions', () => {
+  const eMs = Date.parse('2026-12-08T10:00:00Z');
+
+  function commitWorkflows(files: Record<string, string>): { repoRoot: string; headSha: string } {
+    const repoRoot = makeDir('ci-speed-e-wf-');
+    expect(gitRun(repoRoot, ['init', '-b', 'main']).status).toBe(0);
+    expect(gitRun(repoRoot, ['config', 'user.email', 'test@example.com']).status).toBe(0);
+    expect(gitRun(repoRoot, ['config', 'user.name', 'Test']).status).toBe(0);
+    writeFiles(repoRoot, files);
+    expect(gitRun(repoRoot, ['add', '.']).status).toBe(0);
+    expect(gitRun(repoRoot, ['commit', '-m', 'seed workflows']).status).toBe(0);
+    return { repoRoot, headSha: gitRun(repoRoot, ['rev-parse', 'HEAD']).stdout.trim() };
+  }
+
+  function analyze(workflows: ReturnType<typeof parseWorkflowYaml>[], runs: HistoryRun[], jobs: Map<string, HistoryJob[]>, repoRoot: string | null) {
+    return analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot, visibility: 'public',
+      windowStart: isoAt(eMs - 7 * 86_400_000, 0), windowEnd: isoAt(eMs, 0),
+      samplingBasis: 'focused_pr', workflows, phase1Runs: runs, selectedRuns: runs, jobsByRunAttempt: jobs, thresholds: DEFAULT_THRESHOLDS,
+    });
+  }
+
+  test('setup_step_patterns are literal matchers: every regex family is rejected and matching never backtracks', () => {
+    const dir = makeDir('ci-speed-e-pat-');
+    const started = performance.now();
+    for (const bad of ['((a|a))+$', '(a|a)+$', '(a|b|ab)*c', '(?:a+)+', '  (a+)+$  ', '(.*a){12}', '^(([a-z])+.)+[A-Z]$', 'a.*b', '*', '^*$']) {
+      writeFiles(dir, { '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, speed: { setup_step_patterns: [bad] } }) });
+      expect(() => loadWorktreeConfig(dir)).toThrow(/not regular expressions/i);
+      expect(compileSetupStepPattern(bad)).toBeNull();
+    }
+    // Trimmed before validation, and stored trimmed.
+    writeFiles(dir, { '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, speed: { setup_step_patterns: ['  ^Hydrate * toolchain$  '] } }) });
+    expect(loadWorktreeConfig(dir).config?.speed?.setup_step_patterns).toEqual(['^Hydrate * toolchain$']);
+
+    const anchored = compileSetupStepPattern('^Hydrate * toolchain$')!;
+    expect(anchored.test('hydrate CUSTOM toolchain')).toBe(true);
+    expect(anchored.test('Hydrate custom toolchain now')).toBe(false);
+    expect(anchored.test('Re-Hydrate custom toolchain')).toBe(false);
+    expect(compileSetupStepPattern('toolchain')!.test('Hydrate custom toolchain now')).toBe(true);
+    expect(compileSetupStepPattern('^Install v1.2$')!.test('Install v1x2')).toBe(false);
+    expect(compileSetupStepPattern('^Install v1.2$')!.test('install V1.2')).toBe(true);
+    expect(compileSetupStepPattern('^a*b*a$')!.test('aba')).toBe(true);
+    expect(compileSetupStepPattern('^a*a$')!.test('a')).toBe(false);
+    // The classic catastrophic input for a backtracking engine is one linear scan here.
+    expect(compileSetupStepPattern('a*a*a*a*a*a*a*a*b')!.test('a'.repeat(200_000))).toBe(false);
+    expect(performance.now() - started).toBeLessThan(2000);
+
+    // A user pattern outranks the built-in "build/test means running" rule.
+    const mine = [compileSetupStepPattern('^Build custom toolchain$')!];
+    expect(classifyStepBucket('Build custom toolchain')).toBe('running');
+    expect(classifyStepBucket('Build custom toolchain', undefined, mine)).toBe('setup');
+  });
+
+  test('snapshot marker survives HTML comment delimiters in a job name without losing the rolling history', () => {
+    const snaps = ['2026-11-29', '2026-12-06'].map((week_end) => ({
+      schema_version: 1 as const, week_end, window_days: 7, repos: ['org/demo'], total_minutes: 120, estimated_usd: 1,
+      cost_basis: 'estimated_minutes_only' as const, ci95_half_width_minutes: 0, coverage: 'exact' as const, runs_count: 10,
+      pr_long_pole_job: 'build --> <!-- evil --!> end',
+    }));
+    for (const publicSafe of [false, true]) {
+      const marker = formatSnapshotMarker(snaps, { publicSafe });
+      expect(marker.slice('<!--'.length, -'-->'.length)).not.toMatch(/[<>]/);
+      const back = extractSnapshotsFromText(`<!-- gstack-ci-audit:weekly -->\n# Report\n${marker}\ntrailing text\n`);
+      expect(back.map((b) => b.week_end)).toEqual(['2026-11-29', '2026-12-06']);
+      if (!publicSafe) expect(back[0]!.pr_long_pole_job).toBe('build --> <!-- evil --!> end');
+    }
+  });
+
+  test('runtime CI-14 compares whole-job time on hits vs misses of the same cache, per distinct run', () => {
+    const wf = parseWorkflowYaml('.github/workflows/ci.yml', [
+      'name: CI', 'on: pull_request', 'jobs:',
+      '  e2e: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo e2e }] }',
+      '  mat:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 20',
+      '    strategy: { matrix: { v: [a, b, c] } }',
+      '    steps: [{ run: echo mat }]',
+    ].join('\n'));
+    const runs: HistoryRun[] = [];
+    const jobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 7; i++) {
+      const b = eMs - i * 3600_000;
+      const id = 8100 + i;
+      runs.push(makeRun({ id, workflowPath: wf.file, headSha: `e3-${i}`, baseMs: b, elapsedS: 300 }));
+      const browserMiss = i < 3;
+      const matMiss = i === 0;
+      jobs.set(`${id}:1`, [
+        // A healthy browser cache: a 15s restore replaces a 170s download that sits in a "running" step, so install_s is 0 either way.
+        makeJob({
+          id: id * 100, runId: id, name: 'e2e', baseMs: b, startOffsetS: 0, endOffsetS: browserMiss ? 291 : 115,
+          steps: browserMiss
+            ? [
+                { number: 1, name: 'Cache Playwright browsers', startOffsetS: 0, endOffsetS: 1 },
+                { number: 2, name: 'Download Playwright browsers', startOffsetS: 1, endOffsetS: 171 },
+                { number: 3, name: 'Run e2e tests', startOffsetS: 171, endOffsetS: 271 },
+                { number: 4, name: 'Post Cache Playwright browsers', startOffsetS: 271, endOffsetS: 291 },
+              ]
+            : [
+                { number: 1, name: 'Cache Playwright browsers', startOffsetS: 0, endOffsetS: 15 },
+                { number: 2, name: 'Run e2e tests', startOffsetS: 15, endOffsetS: 115 },
+              ],
+        }),
+        // One miss run with three matrix legs is one cold sample, not three.
+        ...['a', 'b', 'c'].map((v, k) => makeJob({
+          id: id * 100 + 1 + k, runId: id, name: `mat (${v})`, baseMs: b, startOffsetS: 0, endOffsetS: matMiss ? 71 : 100,
+          steps: matMiss
+            ? [
+                { number: 1, name: 'Cache deps', startOffsetS: 0, endOffsetS: 1 },
+                { number: 2, name: 'npm ci', startOffsetS: 1, endOffsetS: 11 },
+                { number: 3, name: 'Run tests', startOffsetS: 11, endOffsetS: 51 },
+                { number: 4, name: 'Post Cache deps', startOffsetS: 51, endOffsetS: 71 },
+              ]
+            : [
+                { number: 1, name: 'Cache deps', startOffsetS: 0, endOffsetS: 60 },
+                { number: 2, name: 'Run tests', startOffsetS: 60, endOffsetS: 100 },
+              ],
+        })),
+      ]);
+    }
+    const res = analyze([wf], runs, jobs, null);
+    const ci14 = res.findings.filter((f) => f.id === 'CI-14');
+    expect(ci14.filter((f) => f.category === 'cache-net-negative')).toEqual([]);
+    // The browser cache was measured against real misses and wins: an informational lead, no finding at all.
+    expect(ci14.some((f) => (f.key_path ?? '') === 'jobs.e2e')).toBe(false);
+    const browserLead = res.speed.cache_leads.find((l) => l.job === 'e2e');
+    expect(browserLead?.cold_evidence).toBe(true);
+    expect(browserLead?.note).toContain('keep the cache');
+    // One cold run cannot prove anything about "mat": it stays an advisory candidate.
+    const matFinding = ci14.find((f) => (f.key_path ?? '') === 'jobs.mat');
+    expect(matFinding?.status).toBe('candidate');
+    expect(matFinding?.evidence).toContain('1 cold runs');
+  });
+
+  test('"Post <cache step>" teardowns are cache saves under any step name, and feed the save-tax check', () => {
+    expect(classifyStepBucket('Post Restore npm cache')).toBe('cache_save');
+    expect(classifyStepBucket('Post Build cache')).toBe('cache_save');
+    expect(classifyStepBucket('Post Cache cargo')).toBe('cache_save');
+    expect(classifyStepBucket('Post Run actions/cache@v4')).toBe('cache_save');
+    expect(classifyStepBucket('Post Warm compiler output', { index: 0, stableId: 's0', name: 'Warm compiler output', uses: 'actions/cache@v4' })).toBe('cache_save');
+    expect(classifyStepBucket('Post Run actions/checkout@v4')).toBe('checkout');
+    expect(classifyStepBucket('Post Set up Node', { index: 0, stableId: 's0', name: 'Set up Node', uses: 'actions/setup-node@v4' })).toBe('setup');
+    // A step the author named "Post ..." is a normal step, and a cache restore is still a restore.
+    expect(classifyStepBucket('Post build cache stats', { index: 0, stableId: 's0', name: 'Post build cache stats', run: 'curl -d @m.json https://metrics.test' })).toBe('running');
+    expect(classifyStepBucket('Restore npm cache')).toBe('cache_restore');
+
+    const wf = parseWorkflowYaml('.github/workflows/ci.yml', [
+      'name: CI', 'on: pull_request', 'jobs:',
+      '  unit:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 20',
+      '    steps:',
+      '      - name: Build cache',
+      '        uses: actions/cache@v4',
+      '        with: { path: .build, key: build }',
+      '      - run: echo unit',
+    ].join('\n'));
+    const runs: HistoryRun[] = [];
+    const jobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = eMs - i * 3600_000;
+      const id = 8200 + i;
+      runs.push(makeRun({ id, workflowPath: wf.file, headSha: `e4-${i}`, baseMs: b, elapsedS: 60 }));
+      jobs.set(`${id}:1`, [makeJob({
+        id: id * 10, runId: id, name: 'unit', baseMs: b, startOffsetS: 0, endOffsetS: 60,
+        steps: [
+          { number: 1, name: 'Build cache', startOffsetS: 0, endOffsetS: 3 },
+          { number: 2, name: 'Run echo unit', startOffsetS: 3, endOffsetS: 40 },
+          { number: 3, name: 'Post Build cache', startOffsetS: 40, endOffsetS: 60 },
+        ],
+      })]);
+    }
+    const tax = analyze([wf], runs, jobs, null).findings.find((f) => f.category === 'cache-save-tax');
+    expect(tax?.status).toBe('open');
+    expect(tax?.savings_wall_s).toBe(20);
+  });
+
+  test('check summaries for CI-13 and CI-14 are recounted from the final active findings', () => {
+    const finding = (id: 'CI-13' | 'CI-14', status: Finding['status']): Finding => ({
+      id, fingerprint: `${id}:x:${status}`, severity: 'medium', status, category: 'c', title: 't', file: 'w', evidence: 'e', recommendation: 'r',
+    });
+    const before: CheckSummary[] = [
+      { id: 'CI-14', status: 'not_applicable', findings_count: 0, note: 'No PR-gating non-fast dependency install steps found.' },
+      { id: 'CI-13', status: 'findings', findings_count: 2 },
+      { id: 'CI-11', status: 'findings', findings_count: 3 },
+    ];
+    const after = summarizeChecks(before, [finding('CI-14', 'open'), finding('CI-14', 'candidate')]);
+    expect(after.map((c) => c.id)).toEqual(['CI-11', 'CI-13', 'CI-14']);
+    expect(after.find((c) => c.id === 'CI-14')).toMatchObject({ status: 'findings', findings_count: 1 });
+    // Every CI-13 finding was suppressed or waived: the row may not keep claiming findings.
+    expect(after.find((c) => c.id === 'CI-13')).toMatchObject({ status: 'pass', findings_count: 0 });
+    expect(after.find((c) => c.id === 'CI-11')).toMatchObject({ status: 'findings', findings_count: 3 });
+    // A runtime-only finding with no summary row still gets one; an unverified row stays unverified at zero.
+    expect(summarizeChecks([], [finding('CI-13', 'open')])).toEqual([{ id: 'CI-13', status: 'findings', findings_count: 1 }]);
+    expect(summarizeChecks([{ id: 'CI-13', status: 'unverified', findings_count: 0, note: 'n' }], [])[0]).toMatchObject({ status: 'unverified', findings_count: 0, note: 'n' });
+  });
+
+  test('shard counterfactuals follow the exact participating jobs, and PR savings are measured across the whole head wave', () => {
+    // (a) YAML job id "e2e" differs from the displayed "E2E Tests (n)"; a longer parallel job means rebalancing saves no wall time.
+    const skewYaml = [
+      'name: CI', 'on: pull_request', 'jobs:',
+      '  e2e:',
+      '    name: E2E Tests (${{ matrix.shard }})',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 20',
+      '    strategy: { matrix: { shard: [1, 2] } }',
+      '    steps: [{ run: echo e2e }]',
+      '  build: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo build }] }',
+    ].join('\n');
+    const skewWf = parseWorkflowYaml('.github/workflows/ci.yml', skewYaml);
+    const skewRepo = commitWorkflows({ '.github/workflows/ci.yml': skewYaml });
+    const mkSkew = (buildS: number, idBase: number) => {
+      const runs: HistoryRun[] = [];
+      const jobs = new Map<string, HistoryJob[]>();
+      for (let i = 0; i < 6; i++) {
+        const b = eMs - i * 3600_000;
+        const id = idBase + i;
+        runs.push(makeRun({ id, workflowPath: skewWf.file, headSha: skewRepo.headSha, baseMs: b, elapsedS: Math.max(buildS, 120) }));
+        jobs.set(`${id}:1`, [
+          makeJob({ id: id * 10 + 1, runId: id, name: 'E2E Tests (1)', baseMs: b, startOffsetS: 0, endOffsetS: 120 }),
+          makeJob({ id: id * 10 + 2, runId: id, name: 'E2E Tests (2)', baseMs: b, startOffsetS: 0, endOffsetS: 60 }),
+          makeJob({ id: id * 10 + 3, runId: id, name: 'build', baseMs: b, startOffsetS: 0, endOffsetS: buildS }),
+        ]);
+      }
+      return analyze([skewWf], runs, jobs, skewRepo.repoRoot);
+    };
+    const hidden = mkSkew(300, 8300);
+    const hiddenSkew = hidden.findings.find((f) => f.category === 'shard-skew');
+    expect(hiddenSkew).toBeDefined();
+    expect(hiddenSkew!.savings_wall_s).toBeUndefined();
+    const critical = mkSkew(30, 8400);
+    expect(critical.findings.find((f) => f.category === 'shard-skew')?.savings_wall_s).toBe(30);
+    const e2eRow = critical.speed.bottlenecks.find((b) => b.job === 'e2e');
+    expect(e2eRow?.lever).toContain('rebalance 2 shards');
+    expect(e2eRow?.check_id).toBe('CI-13');
+    expect(e2eRow?.critical_path_saved_p50_s).toBe(30);
+
+    // (b) Two workflows run on every PR head: halving the 300s one saves nothing while the 600s one still runs.
+    const unitYaml = 'name: Unit\non: pull_request\njobs:\n  unit: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo unit }] }\n';
+    const integYaml = 'name: Integ\non: pull_request\njobs:\n  integ: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo integ }] }\n';
+    const waveRepo = commitWorkflows({ '.github/workflows/unit.yml': unitYaml, '.github/workflows/integ.yml': integYaml });
+    const unitWf = parseWorkflowYaml('.github/workflows/unit.yml', unitYaml);
+    const integWf = parseWorkflowYaml('.github/workflows/integ.yml', integYaml);
+    const wRuns: HistoryRun[] = [];
+    const wJobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = eMs - i * 3600_000;
+      const u = 8500 + i * 2;
+      const g = u + 1;
+      wRuns.push(makeRun({ id: u, workflowId: 1, workflowPath: unitWf.file, name: 'Unit', headSha: waveRepo.headSha, baseMs: b, elapsedS: 300 }));
+      wRuns.push(makeRun({ id: g, workflowId: 2, workflowPath: integWf.file, name: 'Integ', headSha: waveRepo.headSha, baseMs: b, elapsedS: 600 }));
+      wJobs.set(`${u}:1`, [makeJob({ id: u * 10, runId: u, name: 'unit', baseMs: b, startOffsetS: 0, endOffsetS: 300 })]);
+      wJobs.set(`${g}:1`, [makeJob({ id: g * 10, runId: g, name: 'integ', baseMs: b, startOffsetS: 0, endOffsetS: 600 })]);
+    }
+    const wave = analyze([unitWf, integWf], wRuns, wJobs, waveRepo.repoRoot);
+    const unitFinding = wave.findings.find((f) => f.id === 'CI-13' && f.key_path === 'jobs.unit');
+    const integFinding = wave.findings.find((f) => f.id === 'CI-13' && f.key_path === 'jobs.integ');
+    expect(unitFinding).toBeDefined();
+    expect(unitFinding!.savings_wall_s).toBeUndefined();
+    expect(unitFinding!.severity).toBe('medium');
+    expect(integFinding?.savings_wall_s).toBe(300);
+    expect(integFinding?.severity).toBe('high');
+    const unitRow = wave.speed.bottlenecks.find((b) => b.job === 'unit');
+    const integRow = wave.speed.bottlenecks.find((b) => b.job === 'integ');
+    expect(unitRow?.critical_path_saved_p50_s).toBe(0);
+    expect(unitRow?.critical_path_share_pct).toBe(0);
+    expect(integRow?.critical_path_saved_p50_s).toBe(300);
+    expect(integRow?.critical_path_share_pct).toBe(100);
+    expect(wave.speed.long_pole_job).toBe('integ');
+
+    // (c) Three heads across two workflows are three samples, not six: CI-13 stays unverified below min_speed_samples heads.
+    const few = analyze([unitWf, integWf], wRuns.slice(0, 6), wJobs, waveRepo.repoRoot);
+    expect(few.checks.find((c) => c.id === 'CI-13')?.status).toBe('unverified');
+    expect(few.findings.filter((f) => f.id === 'CI-13')).toEqual([]);
+  });
+
+  test('non-shard matrix dimensions stay in the shard group identity', () => {
+    expect(parseShardIdentityLinear('test (20, shard 1)')).toMatchObject({ group: 'test (20)', shardLabel: 'shard 1' });
+    expect(parseShardIdentityLinear('test (ubuntu-24.04, 22, 2/4)')).toMatchObject({ group: 'test (ubuntu-24.04, 22)', shardLabel: '2/4' });
+    expect(parseShardIdentityLinear('test (shard 1)')).toMatchObject({ group: 'test', shardLabel: 'shard 1' });
+
+    const wf = parseWorkflowYaml('.github/workflows/ci.yml', [
+      'name: CI', 'on: pull_request', 'jobs:',
+      '  test:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 20',
+      '    strategy: { matrix: { node: [20, 22], shard: [1, 2] } }',
+      '    steps: [{ run: echo test }]',
+    ].join('\n'));
+    expect(parseShardIdentityLinear('test (20, 1)', wf.jobs.test)).toMatchObject({ group: 'test (20)', shardLabel: '1' });
+    const runs: HistoryRun[] = [];
+    const jobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = eMs - i * 3600_000;
+      const id = 8600 + i;
+      runs.push(makeRun({ id, workflowPath: wf.file, headSha: `e7-${i}`, baseMs: b, elapsedS: 100 }));
+      jobs.set(`${id}:1`, [
+        makeJob({ id: id * 10 + 1, runId: id, name: 'test (20, 1)', baseMs: b, startOffsetS: 0, endOffsetS: 20 }),
+        makeJob({ id: id * 10 + 2, runId: id, name: 'test (20, 2)', baseMs: b, startOffsetS: 0, endOffsetS: 20 }),
+        makeJob({ id: id * 10 + 3, runId: id, name: 'test (22, 1)', baseMs: b, startOffsetS: 0, endOffsetS: 100 }),
+        makeJob({ id: id * 10 + 4, runId: id, name: 'test (22, 2)', baseMs: b, startOffsetS: 0, endOffsetS: 100 }),
+      ]);
+    }
+    const res = analyze([wf], runs, jobs, null);
+    expect(res.findings.filter((f) => f.category === 'shard-skew')).toEqual([]);
+    expect(res.speed.shard_groups.map((g) => [g.group, g.shard_count, g.skew_ratio_p50]).sort()).toEqual([['test (20)', 2, 1], ['test (22)', 2, 1]]);
+  });
+
+  test('static CI-14 only accepts a cache that holds the installer\'s own dependencies', () => {
+    const dir = makeDir('ci-speed-e-static14-');
+    const job = (id: string, cacheStep: string) => [
+      `  ${id}:`,
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with: { fetch-depth: 1 }',
+      cacheStep,
+      '      - run: npm ci',
+    ].join('\n');
+    writeFiles(dir, {
+      '.github/workflows/pr.yml': [
+        'name: PR', 'on: pull_request', 'jobs:',
+        job('browsers-only', '      - uses: actions/cache@v4\n        with: { path: ~/.cache/ms-playwright, key: "pw-${{ hashFiles(\'package-lock.json\') }}" }'),
+        job('rust-only', '      - uses: Swatinem/rust-cache@v2'),
+        job('yarn-flag', '      - uses: actions/setup-node@v4\n        with: { node-version: 22, cache: yarn }'),
+        job('npm-dir', '      - uses: actions/cache@v4\n        with: { path: ~/.npm, key: "npm-${{ hashFiles(\'package-lock.json\') }}" }'),
+        job('npm-flag', '      - uses: actions/setup-node@v4\n        with: { node-version: 22, cache: npm }'),
+        job('expr-path', '      - uses: actions/cache@v4\n        with: { path: "${{ steps.dir.outputs.dir }}", key: deps }'),
+      ].join('\n'),
+    });
+    const flagged = runStaticAudit({ repoRoot: dir, noConfig: true, todayIsoDate: '2026-12-08' }).report.findings
+      .filter((f) => f.id === 'CI-14' && f.category === 'cache-missing')
+      .map((f) => f.key_path?.split('.')[1])
+      .sort();
+    expect(flagged).toEqual(['browsers-only', 'rust-only', 'yarn-flag']);
+  });
+
+  test('repo slugs with dot segments never reach a REST URL in speed or run mode', async () => {
+    for (const bad of ['acme/..', 'acme/.', ' acme/.. ']) expect(() => validateRepoSlug(bad)).toThrow(CiAuditError);
+    expect(validateRepoSlug('acme/.github')).toBe('acme/.github');
+    expect(validateRepoSlug('acme/a..b')).toBe('acme/a..b');
+    const dir = makeDir('ci-speed-e-slug-');
+    for (const mode of ['speed', 'run']) {
+      let calls = 0;
+      const transport: HistoryTransport = { async getJson(): Promise<TransportResponse> { calls++; return { status: 404, headers: {}, data: {} }; } };
+      const code = await ciAuditMain([mode, '--root', dir, '--repo', 'acme/..', '--no-cache', '--json'], {
+        stdout: () => {}, stderr: () => {}, cwd: () => dir, transport, nowMs: () => eMs,
+      });
+      expect([mode, code, calls]).toEqual([mode, 2, 0]);
+    }
+  });
+
+  test('public-safe output breaks every inline link form and scrubs check notes the same way as findings', () => {
+    for (const raw of ['![](https://evil.test/x.png)', '[[a](https://b.test)](https://c.test)', '[x]()', '[a](b) [c](d)', '![alt](u)![](v)']) {
+      const once = neutralizeMarkdownLinks(raw);
+      expect(once).not.toContain('](');
+      expect(neutralizeMarkdownLinks(once)).toBe(once);
+    }
+    expect(neutralizeMarkdownLinks('see [docs](https://ok.test)')).toBe('see docs (https://ok.test)');
+    const rep = sanitizeReportForPublic({
+      schema_version: 1, mode: 'static', status: 'pass', coverage: 'static', rates_as_of: '2026-11-01', generated_at: '2026-12-08T00:00:00Z',
+      repo_root: '/tmp/x', config_source: 'none', workflows_discovered: 1, workflows_parsed: 0,
+      workflows_failed: [{ file: 'w.yml', error: 'bad [click](https://evil.test)' }],
+      checks: [{ id: 'CI-13', status: 'unverified', findings_count: 0, note: 'see ![](https://evil.test/p.png)' }],
+      findings: [], waived_findings: [], expired_waivers: [{ fingerprint: 'CI-13:[f](https://evil.test)', reason: '[r](https://evil.test)', expires: '2026-01-01', original_severity: 'medium' }],
+      counts: { critical: 0, high: 0, medium: 0, low: 0, info: 0, waived: 0, expired_waivers: 1, unverified: 1 },
+    });
+    expect(JSON.stringify(rep)).not.toContain('](');
+  });
+
+  test('unknown queue time stays unknown when upstream wait is subtracted', () => {
+    const yaml = [
+      'name: CI', 'on: pull_request', 'jobs:',
+      '  a: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo a }] }',
+      '  b: { runs-on: ubuntu-24.04, timeout-minutes: 10, needs: [a], steps: [{ run: echo b }] }',
+    ].join('\n');
+    const wf = parseWorkflowYaml('.github/workflows/ci.yml', yaml);
+    const repo = commitWorkflows({ '.github/workflows/ci.yml': yaml });
+    const runs: HistoryRun[] = [];
+    const jobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = eMs - i * 3600_000;
+      const id = 8700 + i;
+      runs.push(makeRun({ id, workflowPath: wf.file, headSha: repo.headSha, baseMs: b, elapsedS: 60 }));
+      jobs.set(`${id}:1`, [
+        makeJob({ id: id * 10 + 1, runId: id, name: 'a', baseMs: b, createdOffsetS: 0, startOffsetS: 2, endOffsetS: 30 }),
+        { ...makeJob({ id: id * 10 + 2, runId: id, name: 'b', baseMs: b, startOffsetS: 31, endOffsetS: 60 }), created_at: null },
+      ]);
+    }
+    const res = analyze([wf], runs, jobs, repo.repoRoot);
+    // Only job "a" has a measured queue time; "b" must not be counted as a 0s wait.
+    expect(res.speed.queue_wait.gating_jobs_sampled).toBe(6);
+    expect(res.speed.queue_wait.waiting_p50_s).toBe(2);
+  });
+
+  test('unscoped waivers never fall back onto repo-scoped runtime CI-04/CI-05 findings', () => {
+    const mk = (id: 'CI-04' | 'CI-10', fingerprint: string): Finding => ({
+      id, fingerprint, severity: 'medium', status: 'open', category: 'c', title: 't', file: '.github/workflows/ci.yml', evidence: 'e', recommendation: 'r',
+    });
+    const res = applyWaivers(
+      [mk('CI-04', 'CI-04:a/b:.github/workflows/ci.yml:jobs.build:runtime'), mk('CI-10', 'CI-10:a/b:.github/workflows/ci.yml:jobs.build:s0')],
+      {
+        schema_version: 1,
+        waivers: [
+          { fingerprint: 'CI-04:.github/workflows/ci.yml:jobs.build:runtime', reason: 'other repo', expires: '2099-01-01', approved_by: 'm' },
+          { fingerprint: 'CI-10:.github/workflows/ci.yml:jobs.build:s0', reason: 'ok', expires: '2099-01-01', approved_by: 'm' },
+        ],
+      },
+      '2026-12-08',
+    );
+    expect(res.active.map((f) => f.id)).toEqual(['CI-04']);
+    expect(res.waived.map((f) => f.id)).toEqual(['CI-10']);
+  });
+
+  test('run listing counts completed runs toward the target and keeps pending ones', async () => {
+    let calls = 0;
+    const mk = (id: number, status: string) => ({
+      id, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI', head_sha: `s${id}`, head_branch: 'f', event: 'pull_request',
+      status, conclusion: status === 'completed' ? 'success' : null, run_attempt: 1,
+      created_at: isoAt(eMs - id * 60_000, 0), run_started_at: isoAt(eMs - id * 60_000, 0), updated_at: isoAt(eMs - id * 60_000, 30),
+    });
+    const transport: HistoryTransport = {
+      async getJson(reqPath: string): Promise<TransportResponse> {
+        calls++;
+        const page = Number(new URL(`https://x.test/${reqPath}`).searchParams.get('page'));
+        const runs = page === 1
+          ? Array.from({ length: 100 }, (_, i) => mk(i + 1, i < 60 ? 'in_progress' : 'completed'))
+          : page === 2 ? Array.from({ length: 50 }, (_, i) => mk(101 + i, 'completed')) : [];
+        return { status: 200, headers: {}, data: { total_count: 150, workflow_runs: runs } };
+      },
+    };
+    const res = await collectRecentRunsBounded(transport, {
+      repo: 'acme/app', endpointBase: 'repos/acme/app/actions/workflows/1/runs', workflowPathHint: '.github/workflows/ci.yml',
+      startIso: isoAt(eMs - 86_400_000, 0), endIso: isoAt(eMs, 0), targetRuns: 50, maxListCalls: 5, deadlineMs: eMs + 60_000,
+      countsTowardTarget: (r) => r.status === 'completed', nowMs: () => eMs,
+    });
+    expect(calls).toBe(2);
+    expect(res.runs.filter((r) => r.status === 'completed').length).toBe(90);
+    expect(res.runs.filter((r) => r.status !== 'completed').length).toBe(60);
+    expect(res.truncated).toBe(false);
+  });
+
+  test('a fully cached speed profile ignores a low rate limit, and a setup-phase deadline honors --allow-partial', async () => {
+    const dir = makeDir('ci-speed-e-cli-');
+    expect(gitRun(dir, ['init', '-b', 'main']).status).toBe(0);
+    expect(gitRun(dir, ['remote', 'add', 'origin', 'https://github.com/acme/app.git']).status).toBe(0);
+    writeFiles(dir, { '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n' });
+    let remaining = 4900;
+    let jobCalls = 0;
+    const transport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining, resetAtMs: eMs + 1800_000 }),
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/app') return { status: 200, headers: {}, data: { private: false, visibility: 'public', default_branch: 'main' } };
+        if (apiPath.startsWith('repos/acme/app/actions/workflows?')) return { status: 200, headers: {}, data: { total_count: 1, workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' }] } };
+        if (apiPath.startsWith('repos/acme/app/actions/workflows/1/runs?')) {
+          const runs = Array.from({ length: 6 }, (_, i) => ({
+            id: 8800 + i, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI', head_sha: `c${i}`, head_branch: 'f', event: 'pull_request',
+            status: 'completed', conclusion: 'success', run_attempt: 1,
+            created_at: isoAt(eMs - (i + 1) * 3600_000, 0), run_started_at: isoAt(eMs - (i + 1) * 3600_000, 0), updated_at: isoAt(eMs - (i + 1) * 3600_000, 30),
+          }));
+          return { status: 200, headers: {}, data: { total_count: 6, workflow_runs: runs } };
+        }
+        const m = apiPath.match(/actions\/runs\/(\d+)\/attempts\/1\/jobs/);
+        if (m) {
+          jobCalls++;
+          const b = eMs - (Number(m[1]) - 8800 + 1) * 3600_000;
+          return { status: 200, headers: {}, data: { total_count: 1, jobs: [{ id: Number(m[1]) * 10, run_id: Number(m[1]), name: 'j', status: 'completed', conclusion: 'success', created_at: isoAt(b, 0), started_at: isoAt(b, 1), completed_at: isoAt(b, 30), labels: ['ubuntu-24.04'], steps: [] }] } };
+        }
+        return { status: 500, headers: {}, data: {} };
+      },
+    };
+    const argv = ['speed', '--root', dir, '--workflow', 'ci.yml', '--json'];
+    const io = { stdout: () => {}, stderr: () => {}, cwd: () => dir, transport, nowMs: () => eMs };
+    expect(await ciAuditMain(argv, io)).toBe(0);
+    expect(jobCalls).toBe(6);
+    // Everything is cached now: zero job calls are planned, so 0 remaining must not block the profile.
+    remaining = 0;
+    expect(await ciAuditMain(argv, io)).toBe(0);
+    expect(jobCalls).toBe(6);
+    // An uncached profile with the same budget is still refused.
+    expect(await ciAuditMain([...argv, '--no-cache'], io)).toBe(3);
+
+    // The deadline expires on the very first request, before any run is listed.
+    const expired: HistoryTransport = {
+      async getJson(): Promise<TransportResponse> {
+        throw new CiAuditError('CI_AUDIT_TRUNCATED', 4, 'GitHub API collection reached --deadline-s before finishing; raise --deadline-s or pass --allow-partial.', '--deadline-s');
+      },
+    };
+    let partialOut = '';
+    expect(await ciAuditMain(['speed', '--root', dir, '--no-cache', '--allow-partial', '--json'], { ...io, transport: expired, stdout: (s: string) => { partialOut += s; } })).toBe(0);
+    const partial = JSON.parse(partialOut) as AuditReport;
+    expect(partial.status).toBe('incomplete');
+    expect(partial.coverage).toBe('lower_bound');
+    expect(partial.speed?.status).toBe('no_eligible_runs');
+    expect(await ciAuditMain(['speed', '--root', dir, '--no-cache', '--json'], { ...io, transport: expired })).toBe(4);
+  });
+});
+

@@ -11,6 +11,7 @@ import { parseEpochMs } from '../github-actions-normalize';
 import { extractCi14StaticJobRef, ci14StaticJobKey } from './checks/ci14-cache-static';
 import { computeCounts, findingsTriggerFailOn, isNonBlockingAdvisoryFinding } from './checks/registry';
 import { runStaticCheckSuite } from './checks/static-suite';
+import { summarizeChecks } from './check-summary';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
 import { WorkflowRevisionVerifier, matchRuntimeJobToYaml } from './job-match';
 import { RATES_AS_OF, classifyRunnerLabel } from './pricing';
@@ -26,13 +27,11 @@ import {
 import { collectSpeedData, isWorkflowIgnored, validateRepoSlug } from './speed-collect';
 import { aggregateHeadWaves, buildDagPredecessors, identifyGatingYamlJobIds, solveDagCriticalPath, type DagJobNode } from './speed-dag';
 export { isWorkflowIgnored };
-import { computeJobStepBreakdown, inferOsFamily, nearestRankPercentile } from './speed-steps';
+import { compileSetupStepPattern, computeJobStepBreakdown, inferOsFamily, nearestRankPercentile, type StepNameMatcher } from './speed-steps';
 import {
   CI_AUDIT_SCHEMA_VERSION,
-  ORDERED_CHECK_IDS,
   SEVERITY_RANK,
   type AuditReport,
-  type CheckId,
   type CheckSummary,
   type CiAuditConfig,
   type FailOnLevel,
@@ -70,15 +69,6 @@ export interface AnalyzeRepoSpeedResult {
   checks: CheckSummary[];
   findings: Finding[];
   suppressedStaticCi14Keys: Set<string>;
-}
-
-function compileSetupPatterns(patterns?: string[]): RegExp[] {
-  if (!patterns?.length) return [];
-  const out: RegExp[] = [];
-  for (const p of patterns) {
-    try { out.push(new RegExp(p, 'i')); } catch {}
-  }
-  return out;
 }
 
 function resolveRunnerRate(labels: string[], visibility: RepoVisibility, customRates?: Record<string, number>): { paid: boolean; rate: number | null } {
@@ -135,8 +125,9 @@ function subtractDagUpstreamWait(basisJobs: AnalyzedJobRecord[], preds: Map<stri
       const pEnd = nodeById.get(pId)?.node.endMs;
       if (pEnd !== null && pEnd !== undefined && pEnd > maxPredEnd) maxPredEnd = pEnd;
     }
-    if (!Number.isFinite(maxPredEnd)) continue;
-    const rawWait = j.breakdown.waiting_s ?? 0;
+    // Unknown queue time stays unknown: a missing created_at must not become a measured 0s wait.
+    if (!Number.isFinite(maxPredEnd) || j.breakdown.waiting_s === null) continue;
+    const rawWait = j.breakdown.waiting_s;
     const postPredWait = Math.max(0, (j.node.startMs - maxPredEnd) / 1000);
     const trueQueueWait = Number(Math.min(rawWait, postPredWait).toFixed(2));
     j.node.waitingS = trueQueueWait;
@@ -151,7 +142,7 @@ function analyzeSingleAttemptRun(p: {
   verifier: WorkflowRevisionVerifier;
   visibility: RepoVisibility;
   customRates?: Record<string, number>;
-  extraSetupPatterns: RegExp[];
+  extraSetupPatterns: StepNameMatcher[];
 }): { analyzed: AnalyzedRunRecord; jobsSkipped: number; clockSkewClamped: number } | null {
   const revStatus = p.wf ? p.verifier.verify(p.wf.file, p.wf.rawText, p.run.head_sha) : 'unavailable';
   const yamlRevisionMatched = Boolean(p.wf && revStatus === 'verified');
@@ -420,7 +411,9 @@ function buildEmptySpeedResult(p: {
 function collectAttempt1GreenRuns(input: AnalyzeRepoSpeedInput) {
   const wfByPath = new Map<string, ParsedWorkflow>(input.workflows.map((w) => [w.file, w]));
   const verifier = new WorkflowRevisionVerifier(input.repoRoot);
-  const extraSetupPatterns = compileSetupPatterns(input.config?.speed?.setup_step_patterns);
+  const extraSetupPatterns = (input.config?.speed?.setup_step_patterns ?? [])
+    .map(compileSetupStepPattern)
+    .filter((m): m is StepNameMatcher => m !== null);
 
   let runsExcludedCancelled = 0;
   let runsExcludedFailed = 0;
@@ -542,6 +535,7 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
     runs: primary,
     shardedLogicalKeys: ci13.shardedLogicalKeys,
     shardGroups: ci13.shardGroups,
+    shardMembers: ci13.shardMembers,
     thresholds: input.thresholds,
   });
 
@@ -629,20 +623,6 @@ export interface SpeedAuditResult {
   incompleteDetail?: string;
 }
 
-function mergeOrderedSummaries(summaries: CheckSummary[]): CheckSummary[] {
-  const byId = new Map<CheckId, CheckSummary>();
-  const rank = (s: CheckSummary['status']) =>
-    s === 'findings' ? 5 : s === 'unavailable' ? 4 : s === 'unverified_dynamic' ? 3 : s === 'unverified' ? 2 : s === 'pass' ? 1 : 0;
-  for (const s of summaries) {
-    const prev = byId.get(s.id);
-    if (!prev) { byId.set(s.id, { ...s }); continue; }
-    const nextStatus = rank(s.status) > rank(prev.status) ? s.status : prev.status;
-    const notes = [prev.note, s.note].filter((n): n is string => Boolean(n));
-    byId.set(s.id, { id: s.id, status: nextStatus, findings_count: prev.findings_count + s.findings_count, note: notes.length > 0 ? [...new Set(notes)].join(' | ') : undefined });
-  }
-  return ORDERED_CHECK_IDS.filter((id) => byId.has(id)).map((id) => byId.get(id)!);
-}
-
 /** Full live PR critical-path profiling entrypoint behind `gstack-ci-audit speed`. */
 export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAuditResult> {
   const nowMsFn = opts.nowMs ?? (() => Date.now());
@@ -727,14 +707,6 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
   const { active, waived, expired } = applyWaivers(allFindings, config, todayIsoDate, opts.noWaivers);
   const counts = computeCounts(active, waived, expired.length);
 
-  // Recompute CI-13/CI-14 summary counts post-waiver from active (non-candidate) findings.
-  const ci14OpenCount = active.filter((f) => f.id === 'CI-14' && f.status !== 'candidate').length;
-  const ci13OpenCount = active.filter((f) => f.id === 'CI-13' && f.status !== 'candidate').length;
-  const adjustedChecks: CheckSummary[] = [
-    ...staticSuite.checks.map((c) => c.id === 'CI-14' ? { ...c, status: ci14OpenCount > 0 ? 'findings' as const : c.status === 'findings' ? 'pass' as const : c.status, findings_count: ci14OpenCount } : c),
-    ...speedEval.checks.map((c) => c.id === 'CI-13' ? { ...c, status: ci13OpenCount > 0 ? 'findings' as const : c.status === 'findings' ? 'pass' as const : c.status, findings_count: ci13OpenCount } : c),
-  ];
-
   const skippedScriptsCount = collected.sources.skippedScripts.length;
   const incomplete = collected.truncated || collected.sources.workflowsFailed.length > 0 || skippedScriptsCount > 0;
   const failOn = opts.failOn ?? 'none';
@@ -757,7 +729,7 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
     workflows_discovered: collected.sources.workflowsDiscovered,
     workflows_parsed: collected.sources.workflows.length,
     workflows_failed: collected.sources.workflowsFailed,
-    checks: mergeOrderedSummaries(adjustedChecks),
+    checks: summarizeChecks([...staticSuite.checks, ...speedEval.checks], active),
     findings: active,
     waived_findings: waived,
     expired_waivers: expired,

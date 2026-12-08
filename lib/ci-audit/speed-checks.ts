@@ -1,7 +1,8 @@
 import { ci14StaticJobKey } from './checks/ci14-cache-static';
 import {
-  buildDagPredecessors,
+  aggregateHeadWaves,
   evaluateRunCounterfactual,
+  siblingWaveWallByRun,
   solveDagCriticalPath,
   type DagJobNode,
 } from './speed-dag';
@@ -72,12 +73,25 @@ interface ShardGroupStats {
   classification: 'explicit_axis' | 'config_group';
   byShard: Map<string, number[]>;
   sampleRuns: Set<number>;
+  nodeIds: Set<string>;
+  logicalKeys: Set<string>;
+}
+
+/** Exact participants of one shard group: the runtime job nodes and YAML jobs whose legs it grouped. */
+export interface ShardGroupMembers {
+  nodeIds: Set<string>;
+  logicalKeys: Set<string>;
+  rebalanceSavedS: number;
+}
+
+export function shardGroupKey(workflow: string, group: string, osFamily: string): string {
+  return `${workflow}::${group}::${osFamily}`;
 }
 
 function collectExplicitShardGroups(
   runs: AnalyzedRunRecord[],
   configShardGroups?: Record<string, string[]>,
-): { shardGroups: SpeedShardGroup[]; shardedLogicalKeys: Set<string>; rebalanceSavedByKey: Map<string, number> } {
+): { shardGroups: SpeedShardGroup[]; shardedLogicalKeys: Set<string>; shardMembers: Map<string, ShardGroupMembers> } {
   const shardedLogicalKeys = new Set<string>();
   const groups = new Map<string, ShardGroupStats>();
 
@@ -85,9 +99,10 @@ function collectExplicitShardGroups(
     for (const j of run.jobs) {
       if (!j.isGating || j.breakdown.active_s === null) continue;
       const parsed = parseShardIdentityLinear(j.jobName, j.yamlUnique ? j.yamlJob : undefined, configShardGroups);
+      // A job with a shard axis is sharded even when its leg names cannot be split into groups.
+      if (parsed || (j.yamlUnique && j.yamlJob?.matrix?.hasExplicitShardAxis)) shardedLogicalKeys.add(j.logicalKey);
       if (!parsed) continue;
-      shardedLogicalKeys.add(j.logicalKey);
-      const gk = `${j.workflowPath}::${parsed.group}::${j.osFamily}`;
+      const gk = shardGroupKey(j.workflowPath, parsed.group, j.osFamily);
       const slot = groups.get(gk) ?? {
         workflow: j.workflowPath,
         group: parsed.group,
@@ -95,17 +110,21 @@ function collectExplicitShardGroups(
         classification: parsed.classification,
         byShard: new Map<string, number[]>(),
         sampleRuns: new Set<number>(),
+        nodeIds: new Set<string>(),
+        logicalKeys: new Set<string>(),
       };
       const arr = slot.byShard.get(parsed.shardLabel) ?? [];
       arr.push(j.breakdown.active_s);
       slot.byShard.set(parsed.shardLabel, arr);
       slot.sampleRuns.add(run.runId);
+      slot.nodeIds.add(j.node.id);
+      slot.logicalKeys.add(j.logicalKey);
       groups.set(gk, slot);
     }
   }
 
   const shardGroups: SpeedShardGroup[] = [];
-  const rebalanceSavedByKey = new Map<string, number>();
+  const shardMembers = new Map<string, ShardGroupMembers>();
   for (const slot of groups.values()) {
     if (slot.byShard.size < 2) continue;
     const shardP50s: Array<{ label: string; p50: number }> = [];
@@ -120,8 +139,11 @@ function collectExplicitShardGroups(
     const meanP50 = shardP50s.reduce((s, x) => s + x.p50, 0) / shardP50s.length;
     const skewRatio = medianP50 > 0 ? Number((maxP50 / medianP50).toFixed(2)) : 1;
     const wastedTail = Number(Math.max(0, maxP50 - medianP50).toFixed(2));
-    const workConservingSaved = Number(Math.max(0, maxP50 - meanP50).toFixed(2));
-    rebalanceSavedByKey.set(`${slot.workflow}::${slot.group}::${slot.osFamily}`, workConservingSaved);
+    shardMembers.set(shardGroupKey(slot.workflow, slot.group, slot.osFamily), {
+      nodeIds: slot.nodeIds,
+      logicalKeys: slot.logicalKeys,
+      rebalanceSavedS: Number(Math.max(0, maxP50 - meanP50).toFixed(2)),
+    });
     shardGroups.push({
       workflow: slot.workflow,
       group: slot.group,
@@ -137,7 +159,39 @@ function collectExplicitShardGroups(
     });
   }
   shardGroups.sort((a, b) => b.wasted_tail_p50_s - a.wasted_tail_p50_s || b.skew_ratio_p50 - a.skew_ratio_p50 || a.group.localeCompare(b.group));
-  return { shardGroups, shardedLogicalKeys, rebalanceSavedByKey };
+  return { shardGroups, shardedLogicalKeys, shardMembers };
+}
+
+/**
+ * p50 PR wall-clock savings from changing the jobs isTarget selects, measured across the full
+ * PR head wave: each run's own critical-path saving is capped by the slowest sibling workflow
+ * run on the same head. Only runs whose workflow YAML matched the run revision are sampled;
+ * cpSavedP50 is null when none did, so an unverified DAG never reports a wall saving.
+ */
+function waveCounterfactual(
+  runs: AnalyzedRunRecord[],
+  siblingWallS: Map<number, number>,
+  isTarget: (node: DagJobNode) => boolean,
+  reductionFn: (node: DagJobNode) => number,
+  opts?: { rebalanceShards?: boolean },
+): { cpSavedP50: number | null; localSavedP50: number | null; onCriticalPath: boolean } {
+  const cpSaved: number[] = [];
+  const localSaved: number[] = [];
+  let onCriticalPath = false;
+  for (const run of runs) {
+    if (!run.yamlVerified || run.gatingNodes.length === 0) continue;
+    if (!run.jobs.some((j) => isTarget(j.node))) continue;
+    const cf = evaluateRunCounterfactual(run.gatingNodes, run.preds, isTarget, reductionFn, opts);
+    const headroomS = run.wallS - (siblingWallS.get(run.runId) ?? 0);
+    cpSaved.push(Number(Math.max(0, Math.min(cf.criticalPathSavedS, headroomS)).toFixed(2)));
+    localSaved.push(cf.jobLocalSavedS);
+    if (cf.onCriticalPath && headroomS >= 0) onCriticalPath = true;
+  }
+  return {
+    cpSavedP50: nearestRankPercentile(cpSaved, 50),
+    localSavedP50: nearestRankPercentile(localSaved, 50),
+    onCriticalPath,
+  };
 }
 
 function detectUnshardedLongPoleFindings(
@@ -145,6 +199,7 @@ function detectUnshardedLongPoleFindings(
   shardedLogicalKeys: Set<string>,
   thresholds: ResolvedThresholds,
   fpPrefix: string,
+  siblingWallS: Map<number, number>,
 ): Finding[] {
   const byLogical = new Map<string, {
     workflow: string;
@@ -186,21 +241,16 @@ function detectUnshardedLongPoleFindings(
     const setupP50 = nearestRankPercentile(setupVals, 50) ?? 0;
     const runPart = Math.max(0, p50 - setupP50);
     const localSavedS = Number((runPart * 0.5).toFixed(1));
-    // Compute true per-run gate counterfactual wall-clock savings (parallel longer jobs cap realized wall reduction).
-    const cpSamples: number[] = [];
-    for (const run of runs) {
-      if (run.gatingNodes.length === 0) continue;
-      if (!run.jobs.some((j) => j.isGating && j.logicalKey === logicalKey)) continue;
-      const cf = evaluateRunCounterfactual(run.gatingNodes, run.preds, logicalKey, (node) => {
-        const runOnly = node.setupS !== null ? Math.max(0, node.activeS - node.setupS) : node.activeS;
-        return runOnly * 0.5;
-      });
-      cpSamples.push(cf.criticalPathSavedS);
-    }
-    const gateSavedS = Number((nearestRankPercentile(cpSamples, 50) ?? 0).toFixed(1));
+    const gateSavedS = waveCounterfactual(runs, siblingWallS, (node) => node.logicalKey === logicalKey, (node) => {
+      const runOnly = node.setupS !== null ? Math.max(0, node.activeS - node.setupS) : node.activeS;
+      return runOnly * 0.5;
+    }).cpSavedP50;
+    const gateNote = gateSavedS !== null
+      ? `counterfactual PR wall savings ~${Number(gateSavedS.toFixed(1))}s`
+      : 'PR wall savings unverified because the workflow file did not match the run revision';
     const deltaMin = Number((setupP50 / 60).toFixed(2));
     const deltaUsd = slot.paid ? (slot.rate !== null ? Number((deltaMin * slot.rate).toFixed(4)) : undefined) : 0;
-    const sev: Finding['severity'] = p50 >= unshardedHighS && gateSavedS > 0 ? 'high' : 'medium';
+    const sev: Finding['severity'] = p50 >= unshardedHighS && (gateSavedS ?? 0) > 0 ? 'high' : 'medium';
     findings.push({
       id: 'CI-13',
       fingerprint: `${fpPrefix}${slot.workflow}:unsharded:${slot.yamlJobId ?? slot.jobName}`,
@@ -210,9 +260,9 @@ function detectUnshardedLongPoleFindings(
       title: `Unsharded PR job "${slot.jobName}" p50 ${p50}s exceeds ${thresholds.long_pole_unsharded_p50_s}s`,
       file: slot.workflow,
       key_path: slot.yamlJobId ? `jobs.${slot.yamlJobId}` : `workflow:${slot.workflow}`,
-      evidence: `PR-gating job "${slot.jobName}" ran unsharded across ${slot.byRun.size} green runs at p50 ${p50}s (setup ~${setupP50}s, running ~${runPart.toFixed(1)}s; counterfactual gate wall savings ~${gateSavedS}s, job-local ~${localSavedS}s).`,
+      evidence: `PR-gating job "${slot.jobName}" ran unsharded across ${slot.byRun.size} green runs at p50 ${p50}s (setup ~${setupP50}s, running ~${runPart.toFixed(1)}s; ${gateNote}, job-local ~${localSavedS}s).`,
       recommendation: `Split "${slot.jobName}" into 2-4 balanced shards (adding ~${deltaMin} extra setup runner-min per added shard) or optimize its slowest steps.`,
-      ...(gateSavedS > 0 ? { savings_wall_s: gateSavedS } : {}),
+      ...(gateSavedS !== null && gateSavedS > 0 ? { savings_wall_s: Number(gateSavedS.toFixed(1)) } : {}),
       estimated_delta_runner_min: deltaMin,
       ...(deltaUsd !== undefined ? { estimated_delta_usd: deltaUsd } : {}),
     });
@@ -233,32 +283,30 @@ export function evaluateShardGroupsAndCi13(p: {
   findings: Finding[];
   summary: CheckSummary;
   shardedLogicalKeys: Set<string>;
+  shardMembers: Map<string, ShardGroupMembers>;
 } {
-  const { shardGroups, shardedLogicalKeys, rebalanceSavedByKey } = collectExplicitShardGroups(p.runs, p.configShardGroups);
-  if (p.runs.length < p.thresholds.min_speed_samples) {
+  const { shardGroups, shardedLogicalKeys, shardMembers } = collectExplicitShardGroups(p.runs, p.configShardGroups);
+  // A PR head is one sample however many workflows ran on it.
+  const headCount = aggregateHeadWaves(p.runs).length;
+  if (headCount < p.thresholds.min_speed_samples) {
     const basisNote = p.samplingBasis === 'opportunistic_run_sample'
-      ? `Opportunistic run sample had ${p.runs.length}/${p.thresholds.min_speed_samples} green attempt-1 PR run(s); run \`gstack-ci-audit speed\` for focused p50/p95 profiling.`
-      : `Only ${p.runs.length}/${p.thresholds.min_speed_samples} green attempt-1 PR run(s) in window; widen --days or --runs.`;
-    return { shardGroups, findings: [], summary: { id: 'CI-13', status: 'unverified', findings_count: 0, note: basisNote }, shardedLogicalKeys };
+      ? `Opportunistic run sample had ${headCount}/${p.thresholds.min_speed_samples} green attempt-1 PR head(s); run \`gstack-ci-audit speed\` for focused p50/p95 profiling.`
+      : `Only ${headCount}/${p.thresholds.min_speed_samples} green attempt-1 PR head(s) in window; widen --days or --runs.`;
+    return { shardGroups, findings: [], summary: { id: 'CI-13', status: 'unverified', findings_count: 0, note: basisNote }, shardedLogicalKeys, shardMembers };
   }
 
   const findings: Finding[] = [];
   const fpPrefix = p.scopeRepoInFp ? `CI-13:${p.repo}:` : 'CI-13:';
   const skewHighRatio = Math.max(2.0, p.thresholds.shard_skew_max + 0.5);
+  const siblingWallS = siblingWaveWallByRun(p.runs);
 
   for (const sg of shardGroups) {
     if (sg.sample_count < p.thresholds.min_speed_samples) continue;
     if (sg.skew_ratio_p50 <= p.thresholds.shard_skew_max || sg.wasted_tail_p50_s < p.thresholds.shard_skew_min_tail_s) continue;
-    const workConservingSaved = rebalanceSavedByKey.get(`${sg.workflow}::${sg.group}::${sg.os_family}`) ?? 0;
-    const cpSamples: number[] = [];
-    const groupKey = `${sg.workflow}::${sg.group.toLowerCase()}`;
-    for (const run of p.runs) {
-      if (!run.yamlVerified || run.gatingNodes.length === 0) continue;
-      if (!run.jobs.some((j) => j.logicalKey === groupKey)) continue;
-      cpSamples.push(evaluateRunCounterfactual(run.gatingNodes, run.preds, groupKey, () => 0, { rebalanceShards: true }).criticalPathSavedS);
-    }
-    const cpSaved = nearestRankPercentile(cpSamples, 50);
-    const estWallSaved = cpSaved !== null ? Math.min(cpSaved, workConservingSaved) : workConservingSaved;
+    const members = shardMembers.get(shardGroupKey(sg.workflow, sg.group, sg.os_family));
+    if (!members) continue;
+    const cpSaved = waveCounterfactual(p.runs, siblingWallS, (node) => members.nodeIds.has(node.id), () => 0, { rebalanceShards: true }).cpSavedP50;
+    const estWallSaved = cpSaved !== null ? Math.min(cpSaved, members.rebalanceSavedS) : 0;
     findings.push({
       id: 'CI-13',
       fingerprint: `${fpPrefix}${sg.workflow}:shard-skew:${sg.group}:${sg.os_family}`,
@@ -273,14 +321,24 @@ export function evaluateShardGroupsAndCi13(p: {
       ...(estWallSaved > 0 ? { savings_wall_s: estWallSaved } : {}),
     });
   }
-  findings.push(...detectUnshardedLongPoleFindings(p.runs, shardedLogicalKeys, p.thresholds, fpPrefix));
+  findings.push(...detectUnshardedLongPoleFindings(p.runs, shardedLogicalKeys, p.thresholds, fpPrefix, siblingWallS));
 
   return {
     shardGroups,
     findings,
     summary: { id: 'CI-13', status: findings.length > 0 ? 'findings' : 'pass', findings_count: findings.length },
     shardedLogicalKeys,
+    shardMembers,
   };
+}
+
+/** Seconds a Post-cache step must run to count as a real upload instead of a no-op cleanup. */
+const CACHE_UPLOAD_MIN_S = 2;
+
+interface CacheRunObservation {
+  activeS: number;
+  restoreS: number;
+  saveS: number;
 }
 
 interface CacheStepTracker {
@@ -288,19 +346,13 @@ interface CacheStepTracker {
   jobLabel: string;
   yamlJobId?: string;
   stepName: string;
-  saveDurs: number[];
-  restoreDurs: number[];
-  totalRunIds: Set<number>;
-  saveRunIds: Set<number>;
-  warmRunInstallS: number[];
-  warmRunCacheS: number[];
-  coldRunInstallS: number[];
-  coldRunCacheS: number[];
+  /** One observation per distinct run (its slowest leg), so matrix legs never count as separate runs. */
+  byRun: Map<number, CacheRunObservation>;
 }
 
 /**
- * Evaluate runtime CI-14 (PR-blocking cache-save tax + cold-evidence-gated net-negative cache)
- * and compute matched (repo, workflowPath, jobId) suppression keys for static CI-14.
+ * Collect per-run cache-step observations for runtime CI-14 and compute matched
+ * (repo, workflowPath, jobId) suppression keys for static CI-14.
  */
 function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedSamples: number) {
   const suppressedStaticKeys = new Set<string>();
@@ -326,6 +378,7 @@ function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedS
       }
       if (!j.breakdown.stepBreakdownAvailable) continue;
 
+      const stripPost = (name: string) => name.replace(/^Post\s+/i, '').toLowerCase();
       const cacheSaveSteps = j.breakdown.steps.filter((s) => s.bucket === 'cache_save');
       const cacheRestoreSteps = j.breakdown.steps.filter((s) => s.bucket === 'cache_restore');
       const jobLabel = j.yamlUnique && j.yamlJob ? j.yamlJob.id : j.jobName;
@@ -335,32 +388,24 @@ function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedS
       ]);
 
       for (const stName of stepNames) {
-        const tk = `${j.workflowPath}::${jobLabel}::${stName.toLowerCase()}`;
+        const lower = stName.toLowerCase();
+        const tk = `${j.workflowPath}::${jobLabel}::${lower}`;
         const tr = cacheTrackers.get(tk) ?? {
           workflow: j.workflowPath,
           jobLabel,
           yamlJobId: j.yamlUnique && j.yamlJob ? j.yamlJob.id : undefined,
           stepName: stName,
-          saveDurs: [],
-          restoreDurs: [],
-          totalRunIds: new Set<number>(),
-          saveRunIds: new Set<number>(),
-          warmRunInstallS: [],
-          warmRunCacheS: [],
-          coldRunInstallS: [],
-          coldRunCacheS: [],
+          byRun: new Map<number, CacheRunObservation>(),
         };
-        tr.totalRunIds.add(run.runId);
-        const restoreS = cacheRestoreSteps.filter((s) => s.name.toLowerCase() === stName.toLowerCase()).reduce((a, b) => a + b.duration_s, 0);
-        const saveS = cacheSaveSteps.filter((s) => s.name.replace(/^Post\s+/i, '').toLowerCase() === stName.toLowerCase()).reduce((a, b) => a + b.duration_s, 0);
-        if (restoreS > 0) tr.restoreDurs.push(restoreS);
-        // Require >=2s upload duration consistently for both save detection and cold-run classification
-        // so 1s Post-cache no-op cleanup steps never register as cache misses/saves.
-        // Cold evidence must belong to THIS specific cache step (saveS >= 2), never an unrelated cache in the same job.
-        const isThisCacheCold = saveS >= 2;
-        if (isThisCacheCold) { tr.saveDurs.push(saveS); tr.saveRunIds.add(run.runId); }
-        if (isThisCacheCold) { tr.coldRunInstallS.push(j.breakdown.install_s); tr.coldRunCacheS.push(restoreS + saveS); }
-        else { tr.warmRunInstallS.push(j.breakdown.install_s); tr.warmRunCacheS.push(restoreS + saveS); }
+        const activeS = j.breakdown.active_s ?? 0;
+        const prev = tr.byRun.get(run.runId);
+        if (!prev || activeS > prev.activeS) {
+          tr.byRun.set(run.runId, {
+            activeS,
+            restoreS: cacheRestoreSteps.filter((s) => s.name.toLowerCase() === lower).reduce((a, b) => a + b.duration_s, 0),
+            saveS: cacheSaveSteps.filter((s) => stripPost(s.name) === lower).reduce((a, b) => a + b.duration_s, 0),
+          });
+        }
         cacheTrackers.set(tk, tr);
       }
     }
@@ -376,6 +421,39 @@ function collectCacheTrackers(repo: string, runs: AnalyzedRunRecord[], minSpeedS
     }
   }
   return { suppressedStaticKeys, cacheTrackers };
+}
+
+/**
+ * Compare whole-job time on cache-hit runs against cache-miss runs of the same cache step.
+ * A miss downloads nothing and then uploads, so it is an upload whose restore took at most a
+ * quarter of a hit's; an upload after a full-length restore is a partial restore-keys hit and
+ * proves nothing. The job time on a miss, minus the cache's own restore and upload, is what the
+ * job costs with no cache at all, whichever step the cache speeds up (install, browser download,
+ * compiler output). The cache is net-negative only when every hit run is slower than every such
+ * miss run by more than the threshold, so run-to-run variation alone can never prove it.
+ */
+function compareCacheHitsToMisses(obs: CacheRunObservation[], overheadMinS: number) {
+  const hits = obs.filter((o) => o.saveS < CACHE_UPLOAD_MIN_S);
+  const hitRestoreP50 = nearestRankPercentile(hits.map((o) => o.restoreS), 50) ?? 0;
+  const misses = obs.filter((o) => o.saveS >= CACHE_UPLOAD_MIN_S && o.restoreS <= Math.max(CACHE_UPLOAD_MIN_S, hitRestoreP50 / 4));
+  const hitActive = hits.map((o) => o.activeS);
+  const noCache = misses.map((o) => Math.max(0, o.activeS - o.restoreS - o.saveS));
+  const comparable = hits.length >= 2 && misses.length >= 2;
+  const hitActiveP50 = nearestRankPercentile(hitActive, 50) ?? 0;
+  const noCacheP50 = nearestRankPercentile(noCache, 50) ?? 0;
+  const netNegative = comparable
+    && hitRestoreP50 >= overheadMinS
+    && Math.min(...hitActive) > Math.max(...noCache) + overheadMinS;
+  return {
+    hits: hits.length,
+    misses: misses.length,
+    comparable,
+    netNegative,
+    hitRestoreP50,
+    hitActiveP50,
+    noCacheP50,
+    overheadS: Number(Math.min(hitActiveP50 - noCacheP50, hitRestoreP50).toFixed(1)),
+  };
 }
 
 export function evaluateRuntimeCi14(p: {
@@ -396,12 +474,14 @@ export function evaluateRuntimeCi14(p: {
   const fpPrefix = p.scopeRepoInFp ? `CI-14:${p.repo}:` : 'CI-14:';
 
   for (const tr of [...cacheTrackers.values()].sort((a, b) => a.workflow.localeCompare(b.workflow) || a.jobLabel.localeCompare(b.jobLabel) || a.stepName.localeCompare(b.stepName))) {
-    const totalRuns = tr.totalRunIds.size;
+    const obs = [...tr.byRun.values()];
+    const totalRuns = obs.length;
     if (totalRuns < p.thresholds.min_speed_samples) continue;
-    const saveShare = tr.saveRunIds.size / totalRuns;
-    const saveP50 = nearestRankPercentile(tr.saveDurs, 50) ?? 0;
-    const restoreP50 = nearestRankPercentile(tr.restoreDurs, 50) ?? 0;
-    const hitRatePct = Number((((totalRuns - tr.saveRunIds.size) / totalRuns) * 100).toFixed(1));
+    const uploads = obs.filter((o) => o.saveS >= CACHE_UPLOAD_MIN_S);
+    const saveShare = uploads.length / totalRuns;
+    const saveP50 = nearestRankPercentile(uploads.map((o) => o.saveS), 50) ?? 0;
+    const restoreP50 = nearestRankPercentile(obs.filter((o) => o.restoreS > 0).map((o) => o.restoreS), 50) ?? 0;
+    const hitRatePct = Number((((totalRuns - uploads.length) / totalRuns) * 100).toFixed(1));
     const stepSlug = tr.stepName.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
     const ci03cDupKey = `${tr.workflow}::${tr.yamlJobId ?? tr.jobLabel}`.toLowerCase();
 
@@ -416,47 +496,38 @@ export function evaluateRuntimeCi14(p: {
         title: `PR-blocking cache save "${tr.stepName}" adds ${saveP50}s on ${Math.round(saveShare * 100)}% of PR runs`,
         file: tr.workflow,
         key_path: `jobs.${tr.jobLabel}`,
-        evidence: `Step "${tr.stepName}" in "${tr.jobLabel}" uploaded cache on ${tr.saveRunIds.size}/${totalRuns} PR runs at p50 ${saveP50}s (>= ${p.thresholds.cache_save_pr_max_s}s).`,
+        evidence: `Step "${tr.stepName}" in "${tr.jobLabel}" uploaded cache on ${uploads.length}/${totalRuns} PR runs at p50 ${saveP50}s (>= ${p.thresholds.cache_save_pr_max_s}s).`,
         recommendation: 'Use actions/cache/restore on PR runs and populate the cache only on main/default-branch runs so PRs never pay cache-upload latency.',
         savings_wall_s: saveP50,
       });
     }
 
-    // (b) Net-negative cache: NEVER emit open removal from warm-hit runs alone!
-    const hasComparableColdWarm = tr.coldRunInstallS.length >= 2 && tr.warmRunInstallS.length >= 2;
-    const warmCacheP50 = nearestRankPercentile(tr.warmRunCacheS, 50) ?? restoreP50;
-    const warmInstallP50 = nearestRankPercentile(tr.warmRunInstallS, 50) ?? 0;
-    const coldInstallP50 = nearestRankPercentile(tr.coldRunInstallS, 50) ?? 0;
-    const provenNetNegative = hasComparableColdWarm
-      && (warmCacheP50 + warmInstallP50) > coldInstallP50 + p.thresholds.cache_overhead_min_s;
-
-    if (provenNetNegative) {
-      const overheadS = Number(((warmCacheP50 + warmInstallP50) - coldInstallP50).toFixed(1));
+    // (b) Net-negative cache: open only on a measured hit-vs-miss comparison of this cache step.
+    const cmp = compareCacheHitsToMisses(obs, p.thresholds.cache_overhead_min_s);
+    const lead = { workflow: tr.workflow, job: tr.jobLabel, step: tr.stepName, cache_p50_s: restoreP50, save_p50_s: uploads.length > 0 ? saveP50 : null, hit_rate_pct: hitRatePct };
+    if (cmp.netNegative) {
       findings.push({
         id: 'CI-14',
         fingerprint: `${fpPrefix}${tr.workflow}:jobs.${tr.jobLabel}:${stepSlug}:net-negative-cache`,
         severity: 'medium',
         status: 'open',
         category: 'cache-net-negative',
-        title: `Cache step "${tr.stepName}" in "${tr.jobLabel}" is net-negative (+${overheadS}s overhead)`,
+        title: `Cache step "${tr.stepName}" in "${tr.jobLabel}" is net-negative (+${cmp.overheadS}s overhead)`,
         file: tr.workflow,
         key_path: `jobs.${tr.jobLabel}`,
-        evidence: `Warm runs (${tr.warmRunInstallS.length}) spent ${warmCacheP50}s cache + ${warmInstallP50}s install vs cold runs (${tr.coldRunInstallS.length}) at ${coldInstallP50}s install (+${overheadS}s net overhead).`,
+        evidence: `Job "${tr.jobLabel}" took p50 ${cmp.hitActiveP50}s on ${cmp.hits} cache-hit runs (restore p50 ${cmp.hitRestoreP50}s) vs p50 ${cmp.noCacheP50}s on ${cmp.misses} cache-miss runs after subtracting the cache's own restore and upload; every hit run was more than ${p.thresholds.cache_overhead_min_s}s slower than every miss run (+${cmp.overheadS}s net overhead).`,
         recommendation: 'Tighten the cache key or shrink cached directories (or remove the cache if fresh installs are measurably faster).',
-        savings_wall_s: overheadS,
+        savings_wall_s: cmp.overheadS,
+      });
+    } else if (cmp.comparable && restoreP50 >= p.thresholds.cache_overhead_min_s) {
+      cacheLeads.push({
+        ...lead,
+        cold_evidence: true,
+        note: `Measured against ${cmp.misses} cache-miss runs: job p50 ${cmp.hitActiveP50}s on ${cmp.hits} hit runs vs ${cmp.noCacheP50}s without the cache; hit runs are not consistently slower, so keep the cache.`,
       });
     } else if (restoreP50 >= p.thresholds.cache_overhead_min_s) {
-      const note = `Warm-only cache observation (${tr.warmRunInstallS.length} warm, ${tr.coldRunInstallS.length} cold runs): restore p50 ${restoreP50}s without cold-miss comparison; do not delete without benchmarking a cold run.`;
-      cacheLeads.push({
-        workflow: tr.workflow,
-        job: tr.jobLabel,
-        step: tr.stepName,
-        cache_p50_s: restoreP50,
-        save_p50_s: tr.saveDurs.length > 0 ? saveP50 : null,
-        hit_rate_pct: hitRatePct,
-        cold_evidence: false,
-        note,
-      });
+      const note = `Warm-only cache observation (${cmp.hits} warm, ${cmp.misses} cold runs): restore p50 ${restoreP50}s without cold-miss comparison; do not delete without benchmarking a cold run.`;
+      cacheLeads.push({ ...lead, cold_evidence: false, note });
       // Non-blocking candidate lead (excluded from findingsTriggerFailOn so --fail-on medium stays green).
       findings.push({
         id: 'CI-14',
@@ -524,7 +595,7 @@ export function evaluateQueueWait(
   };
 }
 
-function collectBottleneckSlots(runs: AnalyzedRunRecord[]) {
+function collectBottleneckSlots(runs: AnalyzedRunRecord[], siblingWallS: Map<number, number>) {
   const byLogical = new Map<string, {
     workflow: string;
     job: string;
@@ -541,7 +612,8 @@ function collectBottleneckSlots(runs: AnalyzedRunRecord[]) {
   }>();
 
   for (const run of runs) {
-    const dagSolved = run.yamlVerified && run.gatingNodes.length > 0
+    // A job is on the PR critical path only inside the workflow run the PR actually waited for.
+    const dagSolved = run.yamlVerified && run.gatingNodes.length > 0 && run.wallS >= (siblingWallS.get(run.runId) ?? 0)
       ? solveDagCriticalPath(run.gatingNodes, run.preds)
       : null;
     const seenInRun = new Set<string>();
@@ -587,14 +659,12 @@ export function buildRankedBottlenecks(p: {
   runs: AnalyzedRunRecord[];
   shardedLogicalKeys: Set<string>;
   shardGroups: SpeedShardGroup[];
+  shardMembers: Map<string, ShardGroupMembers>;
   thresholds: ResolvedThresholds;
 }): { bottlenecks: SpeedBottleneck[]; topSteps: SpeedStepHotspot[] } {
-  const byLogical = collectBottleneckSlots(p.runs);
-
-  const skewByJobKey = new Map<string, SpeedShardGroup>();
-  for (const sg of p.shardGroups) {
-    skewByJobKey.set(`${sg.workflow}::${sg.group.toLowerCase()}`, sg);
-  }
+  const siblingWallS = siblingWaveWallByRun(p.runs);
+  const byLogical = collectBottleneckSlots(p.runs, siblingWallS);
+  const membersOf = (sg: SpeedShardGroup) => p.shardMembers.get(shardGroupKey(sg.workflow, sg.group, sg.os_family));
 
   const bottlenecks: SpeedBottleneck[] = [];
   for (const [logicalKey, slot] of byLogical.entries()) {
@@ -603,7 +673,9 @@ export function buildRankedBottlenecks(p: {
     const setupP50 = nearestRankPercentile(slot.setupVals, 50);
     const runningP50 = nearestRankPercentile(slot.runningVals, 50);
     const isSharded = p.shardedLogicalKeys.has(logicalKey);
-    const skewHit = skewByJobKey.get(`${slot.workflow}::${slot.job.toLowerCase()}`);
+    // shardGroups is sorted worst tail first, so a job spanning several groups takes its worst one.
+    const skewHit = p.shardGroups.find((sg) => membersOf(sg)?.logicalKeys.has(logicalKey));
+    const skewNodeIds = skewHit ? membersOf(skewHit)!.nodeIds : null;
 
     let lever = 'optimize slowest steps';
     let checkId: CheckId | undefined;
@@ -632,21 +704,13 @@ export function buildRankedBottlenecks(p: {
       deltaRunnerMin = Number((-(activeP50 * 0.3) / 60).toFixed(2));
     }
 
-    const cpSavedSamples: number[] = [];
-    const localSavedSamples: number[] = [];
-    let anyOnCritical = false;
-
-    for (const run of p.runs) {
-      if (!run.yamlVerified || run.gatingNodes.length === 0) continue;
-      if (!run.jobs.some((j) => j.logicalKey === logicalKey)) continue;
-      const cf = evaluateRunCounterfactual(run.gatingNodes, run.preds, logicalKey, reductionFn, { rebalanceShards });
-      cpSavedSamples.push(cf.criticalPathSavedS);
-      localSavedSamples.push(cf.jobLocalSavedS);
-      if (cf.onCriticalPath) anyOnCritical = true;
-    }
-
-    const cpSavedP50 = nearestRankPercentile(cpSavedSamples, 50);
-    const localSavedP50 = nearestRankPercentile(localSavedSamples, 50);
+    const isTarget = rebalanceShards && skewNodeIds
+      ? (n: DagJobNode) => skewNodeIds.has(n.id)
+      : (n: DagJobNode) => n.logicalKey === logicalKey;
+    const cf = waveCounterfactual(p.runs, siblingWallS, isTarget, reductionFn, { rebalanceShards });
+    const cpSavedP50 = cf.cpSavedP50;
+    const localSavedP50 = cf.localSavedP50;
+    const anyOnCritical = cf.onCriticalPath;
     const critShare = slot.runCount > 0 ? Number(((slot.criticalCount / slot.runCount) * 100).toFixed(1)) : 0;
     const deltaUsd = deltaRunnerMin !== null
       ? (slot.paid ? (slot.rate !== null ? Number((deltaRunnerMin * slot.rate).toFixed(4)) : null) : 0)

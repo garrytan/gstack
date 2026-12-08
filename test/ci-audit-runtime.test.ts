@@ -72,6 +72,7 @@ interface ReplayFixtures {
       started_at: string | null;
       completed_at: string | null;
       labels: string[];
+      steps?: Array<{ number: number; name: string; conclusion: string; started_at: string; completed_at: string }>;
     }>;
   }>;
   mergedPrs: Array<{
@@ -2438,3 +2439,62 @@ describe('ci-audit sampling, keep-file normalization, billing CSV join, and CI-0
     expect(offlineCalls).toBe(0);
   });
 });
+
+describe('run mode keeps checks[] and findings[] consistent for runtime speed findings', () => {
+  test('an open runtime CI-14 finding turns the CI-14 check row to findings, and waiving it turns the row back to pass', async () => {
+    const dir = makeDir('ci-audit-run-ci14-summary-');
+    const at = (base: number, offsetS: number) => new Date(base + offsetS * 1000).toISOString();
+    const transport = makeReplayTransport({
+      'acme/app': {
+        visibility: 'public',
+        // No dependency install step: static CI-14 alone reports not_applicable.
+        workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: 'name: CI\non: pull_request\njobs:\n  unit: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo hi }] }\n' }],
+        runs: Array.from({ length: 6 }, (_, i) => {
+          const base = Date.parse('2026-11-05T12:00:00Z') + i * 3600_000;
+          return {
+            id: 100 + i, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI',
+            head_sha: `sha${i}`, head_branch: 'feat', event: 'pull_request', conclusion: 'success',
+            created_at: at(base, 0), run_started_at: at(base, 0), updated_at: at(base, 60),
+            pull_requests: [{ number: 1 }],
+            jobs: [{
+              id: 1000 + i, name: 'unit', conclusion: 'success', started_at: at(base, 0), completed_at: at(base, 60), labels: ['ubuntu-24.04'],
+              steps: [
+                { number: 1, name: 'Cache cargo', conclusion: 'success', started_at: at(base, 0), completed_at: at(base, 5) },
+                { number: 2, name: 'Run tests', conclusion: 'success', started_at: at(base, 5), completed_at: at(base, 40) },
+                { number: 3, name: 'Post Cache cargo', conclusion: 'success', started_at: at(base, 40), completed_at: at(base, 60) },
+              ],
+            }],
+          };
+        }),
+        mergedPrs: [],
+        caches: [],
+      },
+    });
+    const run = async (extra: string[]) => {
+      let out = '';
+      const code = await ciAuditMain(
+        ['run', '--root', dir, '--repo', 'acme/app', '--today', '2026-11-09', '--no-cache', '--json', ...extra],
+        { stdout: (s) => { out += s; }, stderr: () => {}, cwd: () => dir, transport },
+      );
+      expect(code).toBe(0);
+      return JSON.parse(out) as AuditReport;
+    };
+
+    const open = await run([]);
+    const openCi14 = open.findings.filter((f) => f.id === 'CI-14' && f.status !== 'candidate');
+    expect(openCi14.map((f) => f.category)).toEqual(['cache-save-tax']);
+    expect(open.checks.find((c) => c.id === 'CI-14')).toMatchObject({ status: 'findings', findings_count: 1 });
+
+    fs.mkdirSync(path.join(dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.gstack', 'ci-audit.json'), JSON.stringify({
+      schema_version: 1,
+      waivers: [{ fingerprint: openCi14[0]!.fingerprint, reason: 'cache is populated on main', expires: '2099-01-01', approved_by: 'maintainer' }],
+    }));
+    const waived = await run([]);
+    expect(waived.findings.filter((f) => f.id === 'CI-14' && f.status !== 'candidate')).toEqual([]);
+    expect(waived.waived_findings.map((f) => f.id)).toContain('CI-14');
+    expect(waived.checks.find((c) => c.id === 'CI-14')?.findings_count).toBe(0);
+    expect(waived.checks.find((c) => c.id === 'CI-14')?.status).not.toBe('findings');
+  });
+});
+

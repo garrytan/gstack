@@ -3,24 +3,38 @@ import type { WorkflowJob, WorkflowStep } from '../yaml';
 import type { StaticCheckContext } from './ci01-premium-labels';
 import { isPrGatingJob } from './pr-scope';
 
-const DEDICATED_CACHE_ACTIONS = new Set([
-  'actions/cache',
-  'actions/cache/restore',
-  'swatinem/rust-cache',
-  'taiki-e/cache-cargo-install-action',
-  'mozilla-actions/sccache-action',
+/** Cache actions that cover every installer in a job (Nix store caches hold whatever the job builds). */
+const GENERIC_CACHE_ACTIONS = new Set([
   'determinatesystems/magic-nix-cache-action',
   'cachix/install-nix-action',
 ]);
 
-const SETUP_ACTIONS_WITH_CACHE_OPT = new Set([
-  'actions/setup-node',
-  'actions/setup-python',
-  'actions/setup-java',
-  'actions/setup-dotnet',
-  'oven-sh/setup-bun',
-  'pnpm/action-setup',
-]);
+/** Dedicated cache actions and the one installer each serves. */
+const INSTALLER_CACHE_ACTIONS: Record<string, string> = {
+  'swatinem/rust-cache': 'cargo',
+  'taiki-e/cache-cargo-install-action': 'cargo',
+  'mozilla-actions/sccache-action': 'cargo',
+};
+
+/** Setup actions with a built-in dependency cache option and the installers that option serves. */
+const SETUP_ACTION_INSTALLERS: Record<string, readonly string[]> = {
+  'actions/setup-node': ['npm', 'pnpm', 'yarn'],
+  'pnpm/action-setup': ['pnpm'],
+  'actions/setup-python': ['pip', 'poetry'],
+};
+
+/** What an actions/cache `path:` must mention to hold the given installer's downloads. */
+const CACHE_PATH_HINTS: Record<string, RegExp> = {
+  npm: /npm|node_modules/i,
+  pnpm: /pnpm|node_modules/i,
+  yarn: /yarn|node_modules/i,
+  pip: /pip|venv|site-packages|pypoetry/i,
+  poetry: /poetry|venv|pip/i,
+  bundler: /bundle|gems?\b/i,
+  cargo: /cargo|target|rustup/i,
+  go: /go-build|go\/pkg|gopath|gocache|gomodcache|\/go\b/i,
+  composer: /composer|vendor/i,
+};
 
 const RUNNER_TEMP_BOOTSTRAP_RE = /(?:\$\{?RUNNER_TEMP\}?|\$\{\{\s*runner\.temp\s*\}\})/i;
 
@@ -41,29 +55,38 @@ const NON_FAST_INSTALLER_PATTERNS: Array<{ re: RegExp; installer: string; lockfi
   { re: /(?:^|[;&|\n])\s*composer\s+install(?=\s|$|[;&|])/m, installer: 'composer', lockfileHint: 'actions/cache keyed on hashFiles("composer.lock")' },
 ];
 
-function jobHasDependencyCache(job: WorkflowJob): boolean {
-  for (const step of job.steps) {
-    if (!step.uses) continue;
-    const action = step.uses.trim().split('@')[0]!.toLowerCase();
-    if (DEDICATED_CACHE_ACTIONS.has(action)) return true;
-    if (action.startsWith('gradle/actions/setup-gradle')) return true;
-    if (action === 'ruby/setup-ruby') {
-      const bc = step.with?.['bundler-cache'];
-      if (bc === true || String(bc ?? '').toLowerCase() === 'true') return true;
-    }
-    if (action === 'actions/setup-go') {
-      const c = step.with?.cache;
-      // actions/setup-go v4+ enables Go module/build caching by default unless cache: false.
-      if (c === undefined || c === true || String(c).toLowerCase() !== 'false') return true;
-    }
-    if (SETUP_ACTIONS_WITH_CACHE_OPT.has(action)) {
-      const c = step.with?.cache ?? step.with?.['cache-dependency-path'] ?? step.with?.['enable-cache'];
-      if (c !== undefined && c !== false && String(c).trim() !== '' && String(c).trim().toLowerCase() !== 'false') {
-        return true;
-      }
-    }
+function isEnabled(value: unknown): boolean {
+  return value !== undefined && value !== false && String(value).trim() !== '' && String(value).trim().toLowerCase() !== 'false';
+}
+
+/**
+ * Does this step cache the given installer's dependencies? A cache for something else
+ * (Playwright browsers, build output, another language) must not hide an uncached install.
+ * An actions/cache step whose path is missing or a pure expression is given the benefit of the doubt.
+ */
+function stepCachesInstaller(step: WorkflowStep, installer: string): boolean {
+  if (!step.uses) return false;
+  const action = step.uses.trim().split('@')[0]!.toLowerCase();
+  if (GENERIC_CACHE_ACTIONS.has(action)) return true;
+  if (INSTALLER_CACHE_ACTIONS[action] !== undefined) return INSTALLER_CACHE_ACTIONS[action] === installer;
+  if (action === 'actions/cache' || action === 'actions/cache/restore') {
+    const cachePath = typeof step.with?.path === 'string' ? step.with.path.trim() : '';
+    if (!cachePath || /^\$\{\{[^}]*\}\}$/.test(cachePath)) return true;
+    return CACHE_PATH_HINTS[installer]?.test(cachePath) ?? false;
   }
-  return false;
+  if (action === 'ruby/setup-ruby') return installer === 'bundler' && isEnabled(step.with?.['bundler-cache']);
+  if (action === 'actions/setup-go') {
+    // actions/setup-go v4+ enables Go module/build caching by default unless cache: false.
+    return installer === 'go' && String(step.with?.cache ?? true).toLowerCase() !== 'false';
+  }
+  const served = SETUP_ACTION_INSTALLERS[action];
+  if (!served || !served.includes(installer)) return false;
+  const cacheOpt = step.with?.cache;
+  // A literal cache: npm|pnpm|yarn|pip|poetry names one installer; any other enabled value is taken as covering.
+  if (typeof cacheOpt === 'string' && served.includes(cacheOpt.trim().toLowerCase())) {
+    return cacheOpt.trim().toLowerCase() === installer;
+  }
+  return isEnabled(cacheOpt ?? step.with?.['cache-dependency-path'] ?? step.with?.['enable-cache']);
 }
 
 function stripShellCommentLines(script: string): string {
@@ -110,13 +133,11 @@ export function runCi14Static(ctx: StaticCheckContext): { summary: CheckSummary;
   for (const wf of ctx.workflows) {
     for (const job of Object.values(wf.jobs)) {
       if (!isPrGatingJob(wf, job)) continue;
-      const hasCache = jobHasDependencyCache(job);
-
       for (const step of job.steps) {
         const hit = detectNonFastInstallStep(step);
         if (!hit) continue;
         sawInstallJob = true;
-        if (hasCache) break;
+        if (job.steps.some((s) => stepCachesInstaller(s, hit.installer))) continue;
 
         findings.push({
           id: 'CI-14',
@@ -128,7 +149,7 @@ export function runCi14Static(ctx: StaticCheckContext): { summary: CheckSummary;
           file: wf.file,
           key_path: `jobs.${job.id}.steps[${step.index}].run`,
           line: step.line ?? job.line,
-          evidence: `PR-gating job "${job.id}" runs ${hit.installer} install without actions/cache or setup-action built-in cache.`,
+          evidence: `PR-gating job "${job.id}" runs ${hit.installer} install without an actions/cache or setup-action built-in cache for ${hit.installer}.`,
           recommendation: `Add lockfile-keyed dependency caching (${hit.lockfileHint}) and verify install latency drops under gstack-ci-audit speed.`,
         });
         break;

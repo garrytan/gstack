@@ -59,6 +59,7 @@ Profiles why PR checks take time using a **two-phase `head_sha` PR collector**:
 - **Phase 2 (focused job budget):** Concentrates `--max-job-calls` on the top critical-path workflows so long-pole bottlenecks get deep p50/p95 coverage instead of diluting calls across trivial workflows. Passing `--workflow <name|path>` routes directly to the per-workflow runs endpoint.
 - **Rolling window ending now:** `--days N` (default `14`) ends at current time so recent CI fixes appear immediately.
 - **Compressed v2 disk cache:** Job attempts cache under `jobs:v2:<runId>:<attempt>` as gzipped JSON (16 MB gunzip cap), making repeat runs **0 job API calls** warm.
+- **Savings are PR-wide:** A PR waits for its slowest workflow, so every wall-clock saving is measured across all workflow runs on the same commit. Speeding up a 300s workflow that runs beside a 600s one reports `0s` saved. A saving is only reported when the workflow file matches the run's commit; otherwise the job order is unknown and the report says so.
 
 #### API Call Budget Reference (Typical vs Hard Cap)
 
@@ -148,8 +149,8 @@ CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unv
 | **CI-10** | Static + Diff + Speed + Run | PR-gating `actions/checkout` using `fetch-depth: 0` without partial-clone filter | Detects offline full-blob readers (`gstack-ci-audit diff`, `gitleaks`, `GIT_NO_LAZY_FETCH=1`) and recommends shallow single-ref fetch instead of `filter: blob:none` |
 | **CI-11** | Static + Diff + Speed + Run | Non-reusable job missing `timeout-minutes` or setting `""` / `<= 0` | `high` on paid/non-standard runners, `medium` on standard free runners; accepts `${{ ... }}` expressions |
 | **CI-12** | Static + Diff + Speed + Run | PR-gating pure lint/format/typecheck job serialized behind heavy build/test via `needs:` | Scans `needs.*.outputs`, `needs.*.result`, `toJSON(needs)`, and `download-artifact`; notes GitHub's implicit `if: success()` skip/failure gating |
-| **CI-13** | Speed + Run | Unsharded PR long-pole job (`p50 > 90s`) or explicit-axis shard skew (`>1.5x` & `>=15s` tail) | Requires `>=5` green attempt-1 runs; abstains on Node/Python version matrices unless explicit shard axis or `speed.shard_groups`; never enters `SavingsAttributor` |
-| **CI-14** | Static + Diff + Speed + Run | Uncached non-fast PR installs, PR-blocking cache-save tax (`>=15s`), or proven net-negative caches | Statically exempts `bun`/`uv`/`RUNNER_TEMP`; never recommends deleting a warm cache without cold-miss comparison (warm-only leads stay non-blocking `candidate`) |
+| **CI-13** | Speed + Run | Unsharded PR long-pole job (`p50 > 90s`) or explicit-axis shard skew (`>1.5x` & `>=15s` tail) | Requires `>=5` green attempt-1 PR commits (one commit is one sample however many workflows ran on it); abstains on Node/Python version matrices unless explicit shard axis or `speed.shard_groups`, and only compares shards that share every other matrix value (Node 20 shards are never compared with Node 22 shards); never enters `SavingsAttributor` |
+| **CI-14** | Static + Diff + Speed + Run | Uncached non-fast PR installs, PR-blocking cache-save tax (`>=15s`), or proven net-negative caches | Statically exempts `bun`/`uv`/`RUNNER_TEMP`, and only counts a cache that holds that installer's own files (a browser cache does not cover `npm ci`); never recommends deleting a warm cache without cold-miss comparison (warm-only leads stay non-blocking `candidate`). A cache is net-negative only when the whole job is slower on every cache-hit run than on every cache-miss run, across at least 2 distinct runs of each |
 
 Every cost savings estimate uses single-cause per-`job_attempt_id` precedence so `deduplicated_savings <= observed_total`.
 
@@ -245,6 +246,8 @@ Optional speed thresholds and overrides:
   }
 }
 ```
+
+`setup_step_patterns` entries are step names, not regular expressions: plain text, matched case-insensitively, with an optional `^` at the start, an optional `$` at the end, and `*` for "any text". `Hydrate` matches any step containing that word, `^Hydrate*toolchain$` matches the whole name, and anything using `\ ( ) [ ] { } + ? |` or `.*` is rejected when the config loads. A matching step counts as setup time even if its name looks like a build or test step.
 
 ## Weekly Automation & Downstream Repo Templates
 

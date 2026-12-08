@@ -199,14 +199,14 @@ export function solveDagCriticalPath(
 }
 
 /**
- * Evaluate exact per-run counterfactual critical-path savings for targetLogicalKey.
+ * Evaluate exact per-run counterfactual critical-path savings for the nodes isTarget selects.
  * Supports either per-node local reductions or work-conserving shard rebalancing (averaging
  * total work across shards in the run so savings never exceed max_shard - mean_shard).
  */
 export function evaluateRunCounterfactual(
   gatingNodes: DagJobNode[],
   preds: Map<string, string[]>,
-  targetLogicalKey: string,
+  isTarget: (node: DagJobNode) => boolean,
   localReductionFn: (node: DagJobNode) => number,
   opts?: { rebalanceShards?: boolean },
 ): { criticalPathSavedS: number; jobLocalSavedS: number; onCriticalPath: boolean } {
@@ -214,7 +214,7 @@ export function evaluateRunCounterfactual(
     return { criticalPathSavedS: 0, jobLocalSavedS: 0, onCriticalPath: false };
   }
   const base = solveDagCriticalPath(gatingNodes, preds);
-  const matching = gatingNodes.filter((n) => n.logicalKey === targetLogicalKey);
+  const matching = gatingNodes.filter(isTarget);
   if (matching.length === 0) {
     return { criticalPathSavedS: 0, jobLocalSavedS: 0, onCriticalPath: false };
   }
@@ -351,4 +351,23 @@ export function aggregateHeadWaves<T extends HeadWaveRunLike>(runs: T[]): Array<
     }
   }
   return waves;
+}
+
+/**
+ * Longest wall time among the other workflow runs in each run's PR head wave (0 when the run
+ * is alone). A PR waits for its slowest workflow, so shortening a run only shortens the PR
+ * down to this floor.
+ */
+export function siblingWaveWallByRun<T extends HeadWaveRunLike>(runs: T[]): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const wave of aggregateHeadWaves(runs)) {
+    for (const run of wave.runs) {
+      let sibling = 0;
+      for (const other of wave.runs) {
+        if (other !== run && other.wallS > sibling) sibling = other.wallS;
+      }
+      out.set(run.runId, sibling);
+    }
+  }
+  return out;
 }
