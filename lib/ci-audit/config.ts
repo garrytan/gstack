@@ -13,10 +13,12 @@ import {
   CI_AUDIT_SCHEMA_VERSION,
   CiAuditError,
   DEFAULT_THRESHOLDS,
+  STARTER_DEFAULT_THRESHOLDS,
   VALID_CHECK_IDS,
   type BillingAlertAttestation,
   type CheckId,
   type CiAuditConfig,
+  type CiAuditSpeedConfig,
   type CiAuditThresholds,
   type ExpiredWaiverNote,
   type Finding,
@@ -34,6 +36,7 @@ const ALLOWED_TOP_KEYS = new Set([
   'rates',
   'reuse_jobs',
   'thresholds',
+  'speed',
   'billing_alert',
   'waivers',
 ]);
@@ -54,9 +57,17 @@ const ALLOWED_THRESHOLD_KEYS = new Set([
   'failed_waste_max_pct',
   'github_standard_concurrency_limit',
   'vm_age_max_hours',
+  'long_pole_unsharded_p50_s',
+  'shard_skew_max',
+  'shard_skew_min_tail_s',
+  'min_speed_samples',
+  'cache_overhead_min_s',
+  'cache_save_pr_max_s',
+  'queue_wait_p95_max_s',
 ]);
 
-const FLOAT_THRESHOLD_KEYS = new Set(['rate_multiplier_max', 'redundant_pr_dispatch_max']);
+const FLOAT_THRESHOLD_KEYS = new Set(['rate_multiplier_max', 'redundant_pr_dispatch_max', 'shard_skew_max']);
+const ALLOWED_SPEED_KEYS = new Set(['ignore_workflows', 'setup_step_patterns', 'shard_groups']);
 const PCT_THRESHOLD_KEYS = new Set([
   'reuse_hit_rate_min_pct',
   'cache_quota_max_pct',
@@ -102,6 +113,48 @@ function validateThresholds(raw: unknown): CiAuditThresholds {
       }
     }
     out[k as keyof CiAuditThresholds] = v;
+  }
+  return out;
+}
+
+function validateSpeedConfig(raw: unknown): CiAuditSpeedConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    invalid('speed must be an object');
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const k of Object.keys(obj)) {
+    if (!ALLOWED_SPEED_KEYS.has(k)) invalid(`unknown speed key: ${k}`);
+  }
+  const out: CiAuditSpeedConfig = {};
+  if (obj.ignore_workflows !== undefined) {
+    if (!Array.isArray(obj.ignore_workflows) || obj.ignore_workflows.some((x) => typeof x !== 'string' || !x.trim())) {
+      invalid('speed.ignore_workflows must be an array of non-empty strings');
+    }
+    out.ignore_workflows = (obj.ignore_workflows as string[]).map((s) => s.trim());
+  }
+  if (obj.setup_step_patterns !== undefined) {
+    if (!Array.isArray(obj.setup_step_patterns) || obj.setup_step_patterns.some((x) => typeof x !== 'string' || !x.trim())) {
+      invalid('speed.setup_step_patterns must be an array of non-empty strings');
+    }
+    for (const pat of obj.setup_step_patterns as string[]) {
+      if (pat.length > 200) invalid('speed.setup_step_patterns entries must be <= 200 chars');
+      try { new RegExp(pat, 'i'); } catch { invalid(`speed.setup_step_patterns contains invalid regex: ${pat}`); }
+    }
+    out.setup_step_patterns = (obj.setup_step_patterns as string[]).map((s) => s.trim());
+  }
+  if (obj.shard_groups !== undefined) {
+    if (!obj.shard_groups || typeof obj.shard_groups !== 'object' || Array.isArray(obj.shard_groups)) {
+      invalid('speed.shard_groups must be an object mapping group names to string arrays');
+    }
+    const groups: Record<string, string[]> = {};
+    for (const [gName, gMembers] of Object.entries(obj.shard_groups as Record<string, unknown>)) {
+      if (!gName.trim()) invalid('speed.shard_groups keys must be non-empty');
+      if (!Array.isArray(gMembers) || gMembers.length === 0 || gMembers.some((m) => typeof m !== 'string' || !m.trim())) {
+        invalid(`speed.shard_groups["${gName}"] must be a non-empty array of strings`);
+      }
+      groups[gName.trim()] = (gMembers as string[]).map((m) => m.trim());
+    }
+    out.shard_groups = groups;
   }
   return out;
 }
@@ -214,6 +267,7 @@ export function parseCiAuditConfigJson(rawText: string, sourceLabel: string): Ci
     config.reuse_jobs = (obj.reuse_jobs as string[]).map((s) => s.trim());
   }
   if (obj.thresholds !== undefined) config.thresholds = validateThresholds(obj.thresholds);
+  if (obj.speed !== undefined) config.speed = validateSpeedConfig(obj.speed);
   if (obj.billing_alert !== undefined) config.billing_alert = validateBillingAlert(obj.billing_alert);
   if (obj.waivers !== undefined) config.waivers = validateWaivers(obj.waivers);
   return config;
@@ -433,11 +487,12 @@ export function initConfigFile(repoRoot: string, opts: { force?: boolean } = {})
       `.gstack/ci-audit.json already exists (pass --force to overwrite)`,
     );
   }
+  // Keep starter init-config forward-compatible with CI templates pinned to older GSTACK_REF tags.
   const starter: CiAuditConfig = {
     schema_version: 1,
     repo_visibility: 'unknown',
     reuse_jobs: ['reuse'],
-    thresholds: { ...DEFAULT_THRESHOLDS },
+    thresholds: { ...STARTER_DEFAULT_THRESHOLDS },
     billing_alert: {
       provider: 'github-actions',
       threshold_usd: 500,

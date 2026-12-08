@@ -4,6 +4,7 @@ import {
   collectJobsForRuns,
   collectWorkflowRunsBisected,
   isDeadlineTruncated,
+  jobAttemptCacheKey,
   type HistoryCacheEntry,
   type HistoryDiskCache,
   type HistoryJob,
@@ -260,7 +261,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     if (now >= opts.deadlineMs) return attempts;
     let misses = 0;
     for (let attempt = 1; attempt <= attempts; attempt++) {
-      if (!opts.cache.has(opts.repo, `jobs:${run.id}:${attempt}`, now)) misses++;
+      if (!opts.cache.has(opts.repo, jobAttemptCacheKey(run.id, attempt), now)) misses++;
     }
     return misses;
   };

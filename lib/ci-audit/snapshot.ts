@@ -99,6 +99,13 @@ export function serializeSnapshotAllowlist(
     ...(s.sample_insufficient ? { sample_insufficient: true } : {}),
     coverage: s.coverage,
     runs_count: s.runs_count,
+    ...(typeof s.pr_wall_p50_s === 'number' && Number.isFinite(s.pr_wall_p50_s) ? { pr_wall_p50_s: s.pr_wall_p50_s } : {}),
+    ...(typeof s.pr_wall_p95_s === 'number' && Number.isFinite(s.pr_wall_p95_s) ? { pr_wall_p95_s: s.pr_wall_p95_s } : {}),
+    ...(typeof s.pr_long_pole_job === 'string' && s.pr_long_pole_job.trim()
+      ? { pr_long_pole_job: opts.publicSafe ? escapePublicMarkdown(s.pr_long_pole_job, opts.repoRoot) : s.pr_long_pole_job }
+      : {}),
+    ...(typeof s.pr_long_pole_p50_s === 'number' && Number.isFinite(s.pr_long_pole_p50_s) ? { pr_long_pole_p50_s: s.pr_long_pole_p50_s } : {}),
+    ...(typeof s.pr_rerun_rate_pct === 'number' && Number.isFinite(s.pr_rerun_rate_pct) ? { pr_rerun_rate_pct: s.pr_rerun_rate_pct } : {}),
   };
 }
 
