@@ -964,6 +964,12 @@ describe('inline Recommendation: markers inside finding paragraphs (#5185)', () 
       '1. **High — Bug.** Something breaks. **Recommendation:** fix the guard because it loses data.',
       '1. **High — Bug.** Something breaks. **Recommendation**: fix the guard because it loses data.',
       '1. **High — Bug.** Something breaks. *Recommendation:* fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks. `Recommendation:` fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks. `Recommendation`: fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks. **`Recommendation:`** fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks.\n`Recommendation`: fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks.\n`Recommendation:` fix the guard because it loses data.',
+      '1. **High — Bug.** Something breaks.\n**`Recommendation:`** fix the guard because it loses data.',
       '1. **High — Bug.** Something breaks. Recommendation: fix the guard because it loses data. Severity: High. Blocks: yes.',
       '1. **High — バグ。** アサーションが不足しています。Recommendation: 期待値を更新する（移行後にテストが失敗するため）。',
       '1. **High — 错误。** 失败了。**Recommendation:** 修复重试逻辑，因为它在429错误下会耗尽工作池。',
@@ -1004,6 +1010,7 @@ describe('inline Recommendation: markers inside finding paragraphs (#5185)', () 
       '1. **High — Bug.** Something breaks. Recommendation: fix it.',
       '1. **High — Bug.** Something breaks. Recommendation: update the expected answer in the same change.',
       '1. **High — Bug.** Something breaks. Recommendation: fix it. [example.test.sql:10](tests/example.test.sql#L10)',
+      '1. **High — Bug.** Something breaks. Recommendation: update the wrapper [queue.ts:10](src/queue.ts#L10).',
       '1. **High — Bug.** Something breaks. Recommendation: fix it. [example.test.sql:10]',
       '1. **High — Bug.** Something breaks. Recommendation: fix it (example.test.sql:10).',
       '1. **High — Bug.** Something breaks. Recommendation: [example.test.sql:10](tests/example.test.sql#L10)',
@@ -1013,8 +1020,11 @@ describe('inline Recommendation: markers inside finding paragraphs (#5185)', () 
       '1. **High — Bug.** Something breaks. Recommendation: none',
       '1. **High — Bug.** Something breaks. Recommendation: fix it. Recommendation: none.',
       '1. **High — Bug.** Something breaks. Recommendation: No issues found.',
-      // Quoted inside closed fenced code block or inline code span
+      // Quoted inside closed/blockquoted/unclosed fenced code block or inline code span
       '1. **High — Bug.** Example:\n```md\n1. High — Example. Something breaks. Recommendation: fix it because tests fail.\n```',
+      'Notes.\n> ```md\n> Recommendation: ship as-is because this is an example.\n> ```',
+      'Notes.\n> ```md\n> Recommendation: ship as-is because this is an example.',
+      'Use a sidebar layout.\n```md\nNotes. Recommendation: pick A because it stays clean',
       '1. **High — Bug.** Format reminder. `Recommendation: fix it because tests fail.`',
       '1. **High — Bug.** The prompt asks for a marker. `Recommendation: <action> because <reason>` was requested.',
       '`Recommendation: <action> because <reason>` is the format required by the skill.',
@@ -1076,5 +1086,23 @@ describe('inline Recommendation: markers inside finding paragraphs (#5185)', () 
     const longBareWithLink = `1. **High — Bug.** X. Recommendation: ${'update '.repeat(90)}the wrapper. [example.test.sql:10](tests/example.test.sql#L10)\nVERDICT: FINDINGS`;
     const longBareResult = classifyOutsideReview({ text: longBareWithLink, gate: 'review' });
     expect([longBareResult.verdict, longBareResult.reason]).toEqual(['unavailable', 'missing_markers']);
+
+    // Many inline markers on one line stay linear (bounded INLINE_ABBREV lookback).
+    const manyMarkers = `1. **High — Bug.** ${'foo. Recommendation: TBD. '.repeat(8000)}bar\nVERDICT: FINDINGS`;
+    started = performance.now();
+    const manyMarkersResult = classifyOutsideReview({ text: manyMarkers, gate: 'review' });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect([manyMarkersResult.verdict, manyMarkersResult.reason]).toEqual(['unavailable', 'missing_markers']);
+
+    // Blockquoted fence closed by leaving the blockquote does not swallow a real Recommendation after it.
+    const afterQuotedFence = [
+      '> ```md',
+      '> example code inside quote',
+      '',
+      '1. **High — Bug.** Drops rows. Recommendation: add a lock because concurrent workers race.',
+      'VERDICT: FINDINGS',
+    ].join('\n');
+    const afterQuoteResult = classifyOutsideReview({ text: afterQuotedFence, gate: 'review' });
+    expect([afterQuoteResult.verdict, afterQuoteResult.findings.highest]).toEqual(['findings', 'P1']);
   });
 });

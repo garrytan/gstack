@@ -212,9 +212,11 @@ const PARENTHETICAL = /[（(]([^()（）]+)[)）]/g;
 // inline after a sentence/markdown boundary, never mid-phrase prose ("my recommendation:").
 const RECOMMENDATION_MARKER = /(?:^[\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?[*_]*|[.!?;][*_"'”’)\]]*[\t ]+[*_]*|[\u2014\u2013\u2015\u3002\uFF01\uFF1F\uFF1B][*_"'”’））」』】\]]*(?:[\t ]+[*_]*)?|\|[\t ]*[*_]*)Recommendation[*_]*[\t ]*[:\uFF1A][*_\t ]*/gi;
 const WHOLE_LINE_CODE_REC = /^([\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?[*]*)`([^`\r\n]+)`([*_\t ]*)$/;
+const CODE_LABEL_ONLY = /`([*_]*Recommendation[*_]*(?:[\t ]*[:\uFF1A][*_]*)?)`/gi;
 const INLINE_ABBREV = /(?:^|[^\p{L}])(?:e\.g|i\.e|vs|etc|cf)$/iu;
 const TRAILING_FINDING_META = /(?:[.;]? |^)(?:(?:Severity|Priority) ?[:=] ?(?:Critical|High|Medium|Low|P[0-3])|Blocks ?[:=] ?(?:yes|no))[ .]*$/i;
 const TRAILING_PAREN_REF = /(?:^| )\([^)\s\r\n]*\.[A-Za-z0-9]+:\d+(?:[-\u2013]\d+)?\)[ .]*$/;
+const MARKDOWN_LINK = /\[([^\[\]\r\n]+)\]\([^()\r\n]+\)/g;
 const FILE_LINE_REF = /:\d+(?:[-\u2013]\d+)?$/;
 
 const stripEdgePunct = (s: string) => s.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '');
@@ -319,21 +321,23 @@ function stripTrailingFindingMeta(raw: string): string {
     if (next === out) break;
     out = next;
   }
-  return out;
+  // Drop link URL destinations so inline [file:line](path) citations never supply parenthetical rationale.
+  return out.replace(MARKDOWN_LINK, '$1').trim();
 }
 
-function hasRecommendation(text: string): boolean {
-  for (const line of withoutFences(text, true)) {
+function hasRecommendation(text: string, readUnclosed = false): boolean {
+  for (const line of withoutFences(text, readUnclosed)) {
     const wholeCode = WHOLE_LINE_CODE_REC.exec(line);
-    const origLine = wholeCode && /^[*_]*Recommendation[*_]*[\t ]*[:\uFF1A]/i.test(wholeCode[2]!.trim())
+    const unwrapped = wholeCode && /^[*_]*Recommendation[*_]*[\t ]*[:\uFF1A]/i.test(wholeCode[2]!.trim())
       ? `${wholeCode[1]}${wholeCode[2]}${wholeCode[3]}`
       : line;
+    const origLine = unwrapped.replace(CODE_LABEL_ONLY, '$1');
     const searchLine = origLine.replace(/`[^`\r\n]+`/g, span => '\u0000'.repeat(span.length));
     const matches = [...searchLine.matchAll(RECOMMENDATION_MARKER)];
     for (let i = 0; i < matches.length; i++) {
       const m = matches[i]!;
       const start = m.index!;
-      if (start > 0 && m[0].startsWith('.') && INLINE_ABBREV.test(searchLine.slice(0, start))) continue;
+      if (start > 0 && m[0].startsWith('.') && INLINE_ABBREV.test(searchLine.slice(Math.max(0, start - 8), start))) continue;
       const bodyStart = start + m[0].length;
       let bodyEnd = i + 1 < matches.length ? matches[i + 1]!.index! : origLine.length;
       if (m[0].trimStart().startsWith('|')) {
@@ -371,25 +375,39 @@ function recommendationHeading(text: string): string {
 const CODE_LABEL_BEFORE = /^[\t ]*(?:>[\t ]*)?(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?(?:\*\*|__)?$|\b(?:severity|priority)[\t ]*[:=][\t ]*(?:\*\*|__)?$|\|[\t ]*(?:\*\*)?$/i;
 function withoutFences(text: string, readUnclosed = false): string[] {
   const lines = text.split(/\r?\n/);
-  const markers = lines.map(line => /^[\t ]*(`{3,}|~{3,})/.exec(line)?.[1]);
+  const depths = lines.map(line => (/^[\t ]*(?:>[\t ]*)*/.exec(line)![0].match(/>/g) ?? []).length);
+  const markers = lines.map(line => /^[\t ]*(?:>[\t ]*)*(`{3,}|~{3,})/.exec(line)?.[1]);
   const closes = markers.map(() => true);
   if (readUnclosed) {
-    const longestLater: Record<string, number> = { '`': 0, '~': 0 };
+    let minDepthAfter = Infinity;
+    const longestAtDepth = new Map<number, { '`': number; '~': number }>();
     for (let i = lines.length - 1; i >= 0; i--) {
+      const d = depths[i]!;
       const m = markers[i];
-      if (!m) continue;
-      closes[i] = longestLater[m[0]!]! >= m.length;
-      longestLater[m[0]!] = Math.max(longestLater[m[0]!]!, m.length);
+      if (m) {
+        const ch = m[0] as '`' | '~';
+        const sameDepthLen = longestAtDepth.get(d)?.[ch] ?? 0;
+        closes[i] = minDepthAfter < d || sameDepthLen >= m.length;
+        const cur = longestAtDepth.get(d) ?? { '`': 0, '~': 0 };
+        cur[ch] = Math.max(cur[ch], m.length);
+        longestAtDepth.set(d, cur);
+      }
+      if (d < minDepthAfter) minDepthAfter = d;
     }
   }
-  let fence: string | undefined;
+  let fence: { marker: string; depth: number } | undefined;
   return lines.map((line, i) => {
+    const d = depths[i]!;
     const marker = markers[i];
     if (fence) {
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
-      return '';
+      if (d < fence.depth) {
+        fence = undefined;
+      } else {
+        if (d === fence.depth && marker && marker[0] === fence.marker[0] && marker.length >= fence.marker.length) fence = undefined;
+        return '';
+      }
     }
-    if (marker) { if (closes[i]) fence = marker; return ''; }
+    if (marker) { if (closes[i]) fence = { marker, depth: d }; return ''; }
     return line;
   });
 }
@@ -465,13 +483,13 @@ export function classifyOutsideReview(input: OutsideReviewInput): OutsideReviewC
     const score = Number(scores[0]![1]);
     return { ...result(score >= 7 ? 'clean' : 'findings'), score };
   }
-  if ((input.gate === 'review' || input.gate === 'proposal') && ![body, marked].some(hasRecommendation)) {
+  // A last explicit not-ready blocks even when the only parsed severities are advisory.
+  const notReady = reviewed && verdicts.some(v => v !== undefined && /^not[\t ]+ready\b/i.test(v));
+  if ((input.gate === 'review' || input.gate === 'proposal') && !hasRecommendation(body, reviewed && (blocking || notReady)) && !hasRecommendation(marked, false)) {
     return result('unavailable', 'missing_markers', 'missing review completion recommendation');
   }
   if (!reviewed) return result(blocking ? 'findings' : 'clean');
   const unparsed = firstUnparsed(read);
-  // A last explicit not-ready blocks even when the only parsed severities are advisory.
-  const notReady = verdicts.some(v => v !== undefined && /^not[\t ]+ready\b/i.test(v));
   if (blocking || notReady) return { ...result('findings'), ...(unparsed ? { unparsed } : {}) };
   if (unparsed) return { ...result('unverified', 'unparsed_severity', unparsed), unparsed };
   const unready = verdicts.find(v => v !== undefined && !/^NO_?FINDINGS$/.test(v) && (!READY_VERDICT.test(v) || v.includes('?') || UNVERIFIED_CLAIM.test(v)));
