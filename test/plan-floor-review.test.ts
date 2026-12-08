@@ -196,6 +196,7 @@ test('captured preamble-first Step 0C TTHW target questions are seeded findings 
   ['historical prefix',(q:any)=>{q.question='Previously asked: '+q.question;}],
   ['archived already-decided preamble',(q:any)=>{q.question='The target was already decided. The following is the archived question, not a new decision.\n\n'+q.question;}],
   ['trailing archived disclaimer',(q:any)=>{q.question=q.question+'\n\nThis was previously decided, for reference only.';}],
+  ['first-line question with archived disclaimer below',(q:any)=>{q.question='Which target should this review measure against?\n\n'+q.question.replace('Which target should this review measure against?','The target was already decided and is shown for reference only.');}],
   ['non-TTHW header',(q:any)=>{q.header='Notes';}],
   ['quoted historical question',(q:any)=>{q.question=q.question.replace('Which target should this review measure against?','The old prompt asked: "Which target should this review measure against?"');}],
   ['past tense target question',(q:any)=>{q.question=q.question.replace('Which target should this review measure against?','Which target did we choose yesterday?');}],

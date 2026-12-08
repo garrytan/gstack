@@ -196,8 +196,9 @@ function deterministicPlanFloorFinding(input: PlanFloorReview): PlanFloorAssessm
   const targetQuestionRe = /^(?:Which|What) (?:(?:time[- ]to[- ]first[- ](?:(?:SDK|API)[- ])?call|TTHW|time[- ]to[- ]hello[- ]world) target|yardstick|target(?= fits this (?:journey|quickstart|onboarding(?: flow)?)\?$| should (?:this (?:review|quickstart|plan)|we) (?:measure|score|hold|aim)\b[^?]*\?$)) (?:should|fits)\b[^?]*\?$/i;
   const brief = firstLine.replace(/^D\d+(?:\s*\(re-ask\))?\s*[—–:-]\s*/i, '');
   const currentQuestion = /^D\d+\s*\(re-ask\)/i.test(firstLine) ? brief.split(/\.\s+/).at(-1)! : brief;
-  let questionQuote = currentQuestion.match(targetQuestionRe)?.[0];
   const nonCurrentFraming = /\b(?:previously|earlier|already)\s+(?:asked|decided|chosen|settled|answered|resolved)\b|\b(?:archived|historical)\s+question\b|\bnot\s+a\s+new\s+(?:decision|question)\b|\bfor\s+(?:reference|context)\s+only\b/i;
+  let questionQuote = currentQuestion.match(targetQuestionRe)?.[0];
+  if (questionQuote && nonCurrentFraming.test(q.question.replace(questionQuote, ''))) return null;
   if (!questionQuote && /\b(?:tthw|time[- ]to[- ]first[- ]call|time[- ]to[- ]hello[- ]world)\b/i.test(q.header) && (q.question.replace(/\[\?\]/g, '').match(/\?/g)?.length ?? 0) === 1) {
     const soleLine = q.question.split(/\r?\n/).find(line => line.replace(/\[\?\]/g, '').includes('?'))?.trim() ?? '';
     const soleSentence = soleLine.split(/[.!]\s+/).find(part => part.replace(/\[\?\]/g, '').includes('?'))?.trim() ?? '';

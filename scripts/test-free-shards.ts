@@ -1278,7 +1278,7 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
   type Capture = { abort: AbortController; deadline: number; probes: Set<Promise<unknown>>; killed: Set<string>; records?: [string, string] };
   const identities = new Map<number, Identity>(), nativeStarts = new Map<string, string>(), interrupted = new Set<string>(), errors = new Set<string>();
   const stateFile = env.BROWSE_STATE_FILE!;
-  let stopping = false, ready = true, closed = false, forced = false, cancellation = false, observed = false, alive = true, treeCaptured = false, fatal = false, capOverflow = false;
+  let stopping = false, ready = true, closed = false, forced = false, cancellation = false, observed = false, alive = true, treeCaptured = false, fatal = false, incompleteTree = false;
   let deadline = Infinity, forceAt = Infinity, active: Capture | null = null, pending: Promise<void> | null = null, probeSlots = 0;
   const probeWait: Array<() => void> = [];
   const check = (capture: Capture) => {
@@ -1430,15 +1430,18 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
     }
     if (parallel) {
       const unseen = [...new Set(children)].filter(pid => !visited.has(pid));
-      const cap = Math.max(0, 257 - visited.size);
-      const overflow = unseen.length > cap;
-      if (overflow) capOverflow = true;
-      const batch = overflow ? unseen.slice(0, cap) : unseen;
-      const next = (await Promise.all(batch.map(pid => inspect(capture, pid)))).filter((c): c is Inspected => !!c && c.parent === parent.pid).map(c => ({ ...c, daemon: parent.daemon, root: false }));
+      const cap = Math.max(0, 257 - visited.size), overflow = unseen.length > cap;
+      if (overflow) incompleteTree = true;
+      const inspected = await Promise.allSettled((overflow ? unseen.slice(0, cap) : unseen).map(pid => inspect(capture, pid)));
+      check(capture);
+      let firstErr = inspected.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason; if (firstErr) incompleteTree = true;
+      const next = inspected.flatMap(r => r.status === 'fulfilled' && r.value && r.value.parent === parent.pid ? [{ ...r.value, daemon: parent.daemon, root: false }] : []);
       if (next.length && await live(capture, parent)) {
         for (const identity of next) remember(capture, identity);
-        await Promise.all(next.map(identity => descendants(capture, identity, visited, true)));
+        const rec = await Promise.allSettled(next.map(identity => descendants(capture, identity, visited, true)));
+        firstErr ??= rec.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
       }
+      if (firstErr) { incompleteTree = true; throw firstErr; }
       if (overflow) throw new BrowserCleanupError('owned browser process limit exceeded');
       if (!parent.root) await signalOne(capture, parent, true);
       return;
@@ -1453,7 +1456,7 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
   };
   const capture = async (operation: Capture, treeOnly = false) => {
     const inStopping = stopping; check(operation);
-    if (inStopping) capOverflow = false;
+    if (inStopping) incompleteTree = false;
     if (!treeOnly) ready = true;
     if (process.platform === 'win32') return;
     try {
@@ -1480,7 +1483,20 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
           throw new BrowserCleanupError('daemon exited before ownership was captured');
         }
       }
-      for (const identity of identities.values()) if (identity.root) await descendants(operation, identity, new Set(), treeOnly);
+      for (const identity of identities.values()) {
+        if (!identity.root) continue;
+        if (treeOnly) {
+          const [isLive, isBound] = await Promise.all([live(operation, identity), bound(operation, identity.pid)]);
+          if (!isLive) continue;
+          if (!isBound) {
+            const after = await inspect(operation, identity.pid); check(operation);
+            if (!after || after.exiting) continue;
+            if (!after.start || after.start !== identity.start) { errors.add('captured process identity was replaced'); continue; }
+            throw new BrowserCleanupError('daemon environment changed before termination');
+          }
+        }
+        await descendants(operation, identity, new Set(), treeOnly);
+      }
       if (inStopping) treeCaptured = true;
       if (treeOnly) return;
       const validateChild = async (pid: unknown, start: unknown, daemon: unknown) => {
@@ -1565,36 +1581,40 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failure(error); }
     const walk = (parent: Identity, visited: Set<number>) => {
-      if (visited.has(parent.pid) || visited.size >= 256) return;
+      if (visited.has(parent.pid)) return;
       visited.add(parent.pid);
+      if (visited.size > 256) { incompleteTree = true; fatal = true; errors.add('owned browser process limit exceeded'); return; }
       let kids: number[] = [];
       try { kids = fs.readFileSync(`/proc/${parent.pid}/task/${parent.pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).map(Number); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failure(error); }
       for (const pid of kids) {
+        if (visited.has(pid)) continue; if (visited.size >= 256) { incompleteTree = true; fatal = true; errors.add('owned browser process limit exceeded'); return; }
         const child = inspectLinux(pid);
         if (!child || child.parent !== parent.pid || inspectLinux(parent.pid)?.start !== parent.start) continue;
         const id = { ...child, daemon: parent.daemon, root: false };
-        if (!identities.has(pid) && identities.size < 256) identities.set(pid, id);
+        if (!identities.has(pid)) identities.set(pid, id);
         walk(id, visited);
       }
     };
-    for (const id of [...identities.values()]) if (id.root) walk(id, new Set());
+    for (const id of [...identities.values()]) {
+      if (!id.root) continue;
+      try { const cur = inspectLinux(id.pid); if (cur && cur.start === id.start && boundLinux(id.pid)) walk(id, new Set()); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error); }
+    }
     for (const identity of [...identities.values()].sort((a, b) => Number(a.root) - Number(b.root))) {
+      if (identity.root && incompleteTree) continue;
       try {
         const current = inspectLinux(identity.pid);
         if (!current) continue;
         if (current.start !== identity.start) throw new BrowserCleanupError('captured process identity was replaced');
         if (identity.root && !boundLinux(identity.pid)) {
           const after = inspectLinux(identity.pid);
-          if (!after) continue;
+          if (!after || after.exiting) continue;
           if (after.start !== identity.start) throw new BrowserCleanupError('captured process identity was replaced');
-          if (after.exiting) continue;
           throw new BrowserCleanupError('daemon environment changed before termination');
         }
         if (inspectLinux(identity.pid)?.start === identity.start) process.kill(identity.pid, 'SIGKILL');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error);
-      }
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure(error); }
     }
   };
   const enqueue = () => {
@@ -1605,38 +1625,27 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       try {
         if (!forced || !treeCaptured) await capture(operation, forced);
         if (stopping) {
-          if (!forced || treeCaptured || fatal) await signalOwned(operation, forced, !forced || treeCaptured || !capOverflow);
+          if (!forced || treeCaptured || fatal) await signalOwned(operation, forced, !forced || treeCaptured || !incompleteTree);
           else if (performance.now() >= deadline - 1000) await signalOwned(operation, true, false);
           const stillAlive = (await Promise.all([...identities.values()].map(identity => live(operation, identity)))).some(Boolean);
           check(operation);
           alive = stillAlive || (!treeCaptured && !fatal);
           observed = true;
         }
-      } catch (error) {
-        if (!closed && !operation.abort.signal.aborted) failure(error);
-      } finally {
-        operation.abort.abort();
-        await Promise.allSettled([...operation.probes]);
-        if (active === operation) active = null;
-      }
+      } catch (error) { if (!closed && !operation.abort.signal.aborted) failure(error); }
+      finally { operation.abort.abort(); await Promise.allSettled([...operation.probes]); if (active === operation) active = null; }
     })().finally(() => { pending = null; });
   };
   const signal = (force: boolean) => {
     if (closed) return;
     if (!cancellation) {
-      cancellation = true;
-      stopping = true;
+      cancellation = true; stopping = true;
       deadline = Math.min(deadline, performance.now() + 5800);
       forceAt = Math.min(forceAt, performance.now() + 5000);
       active?.abort.abort();
     }
-    if (force) {
-      forced = true;
-      active?.abort.abort();
-      forceLinux();
-    }
-    if (pending) void pending.then(enqueue);
-    else enqueue();
+    if (force) { if (!forced) { forced = true; treeCaptured = false; } active?.abort.abort(); forceLinux(); }
+    if (pending) void pending.then(enqueue); else enqueue();
   };
   const timer = setInterval(enqueue, process.platform === 'darwin' ? 1000 : 250);
   timer.unref();
@@ -1651,15 +1660,8 @@ function trackShardBrowser(stateDir: string, env: NodeJS.ProcessEnv) {
       active?.abort.abort();
       try {
         while (true) {
-          if (performance.now() >= deadline) {
-            errors.add('owned browser settlement deadline exceeded');
-            break;
-          }
-          if (!forced && performance.now() >= forceAt) {
-            forced = true;
-            active?.abort.abort();
-            forceLinux();
-          }
+          if (performance.now() >= deadline) { errors.add('owned browser settlement deadline exceeded'); break; }
+          if (!forced && performance.now() >= forceAt) { forced = true; treeCaptured = false; active?.abort.abort(); forceLinux(); }
           if (pending) await pending;
           enqueue();
           if (pending) await pending;
