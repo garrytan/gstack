@@ -211,6 +211,105 @@ describe('setup: Codex hook registration', () => {
     expect(withCodex('0.169.9')).toContain('Codex 0.169.9 is older than 0.170.0');
     for (const v of ['0.170.0', '0.171.2', '0.1700.0', '1.0.0']) expect(withCodex(v)).toContain('READY=1 FILE=' + path.join(dir, 'codex', 'hooks.json'));
   });
+
+  test('IS_WINDOWS=1 registers readable PowerShell commandWindows in place and skips cleanly if Git Bash cannot be resolved', () => {
+    const fakeWinRoot = path.join(dir, 'win');
+    const gitBin = path.join(fakeWinRoot, 'C:', 'Program Files', 'Git', 'bin');
+    const gitUsrBin = path.join(fakeWinRoot, 'C:', 'Program Files', 'Git', 'usr', 'bin');
+    fs.mkdirSync(gitBin, { recursive: true });
+    fs.mkdirSync(gitUsrBin, { recursive: true });
+    fs.writeFileSync(path.join(gitBin, 'bash.exe'), '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(gitUsrBin, 'bash.exe'), '#!/bin/sh\n', { mode: 0o755 });
+
+    const mockBin = path.join(dir, 'mock-bin');
+    fs.mkdirSync(mockBin, { recursive: true });
+    const mockBunDir = path.join(dir, 'mock-bun-bin');
+    fs.mkdirSync(mockBunDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(mockBunDir, 'bun'),
+      '#!/usr/bin/env bash\nexec "' + process.execPath + '" "$@"\n',
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(mockBin, 'cygpath'),
+      [
+        '#!/usr/bin/env bash',
+        'for a in "$@"; do last="$a"; done',
+        'case "$last" in',
+        '  /usr/bin) printf "%s\n" "C:/Program Files/Git/usr/bin" ;;',
+        '  *mock-bun-bin) printf "%s\n" "C:/Users/Jane Doe/.local/bin" ;;',
+        '  *bash*) printf "%s\n" "C:/Program Files/Git/usr/bin/bash.exe" ;;',
+        '  *) printf "C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/%s\n" "$(basename "$last")" ;;',
+        'esac',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+
+    const runtimeRoot = path.join(dir, 'codex', 'skills', 'gstack');
+    fs.mkdirSync(path.dirname(hooksFile()), { recursive: true });
+    const bareRoute = runtimeRoot + '/hosts/codex/hooks/codex-skill-route-hook';
+    fs.writeFileSync(hooksFile(), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: bareRoute, timeout: 5 }] }] } }));
+
+    const script = [
+      'set -euo pipefail',
+      'cd "' + fakeWinRoot + '"',
+      'log() { printf "%s\n" "$*"; }',
+      'IS_WINDOWS=1; NO_TEAM_MODE=0; CODEX_HOOKS_READY=1; _CODEX_HOOKS_CHANGED=0',
+      'CODEX_HOOKS_FILE="' + hooksFile() + '"',
+      'CODEX_SETTINGS_HOOK="' + ROOT + '/bin/gstack-settings-hook"',
+      'CODEX_GSTACK="' + runtimeRoot + '"',
+      'CODEX_ROUTE_HOOK="' + bareRoute + '"',
+      'CODEX_GUARD_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-destructive-guard-hook"',
+      'CODEX_FREEZE_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-freeze-hook"',
+      'CODEX_CONTRACT_HOOK="' + runtimeRoot + '/hosts/codex/hooks/codex-skill-contract-stop-hook"',
+      fnBody('_codex_windows_hook_command'),
+      fnBody('_codex_hook_gate'),
+      '_codex_hook_gate skill_routing on flag',
+      '_codex_hook_gate freeze on "/freeze"',
+    ].join('\n');
+
+    const r = run(script, { PATH: mockBin + ':' + mockBunDir + ':' + (process.env.PATH ?? '') });
+    expect(r.code, r.out).toBe(0);
+    expect(hooks().UserPromptSubmit).toEqual([{
+      hooks: [{
+        type: 'command',
+        command: bareRoute,
+        commandWindows: "$env:PATH = 'C:/Users/Jane Doe/.local/bin;' + $env:PATH; & 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-skill-route-hook'",
+        timeout: 5,
+      }],
+    }]);
+    expect(hooks().PreToolUse).toEqual([{
+      matcher: 'apply_patch',
+      hooks: [{
+        type: 'command',
+        command: runtimeRoot + '/hosts/codex/hooks/codex-freeze-hook',
+        commandWindows: "$env:PATH = 'C:/Users/Jane Doe/.local/bin;' + $env:PATH; & 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-freeze-hook'",
+        timeout: 10,
+      }],
+    }]);
+    expect(JSON.stringify(hooks())).not.toContain('-EncodedCommand');
+
+    // Without cygpath on PATH (or resolvable bash), IS_WINDOWS=1 skips registering a broken hook.
+    const emptyHooks = path.join(dir, 'codex-missing', 'hooks.json');
+    fs.mkdirSync(path.dirname(emptyHooks), { recursive: true });
+    const missingScript = [
+      'set -euo pipefail',
+      'log() { printf "%s\n" "$*"; }',
+      'IS_WINDOWS=1; NO_TEAM_MODE=0; CODEX_HOOKS_READY=1; _CODEX_HOOKS_CHANGED=0',
+      'CODEX_HOOKS_FILE="' + emptyHooks + '"',
+      'CODEX_SETTINGS_HOOK="' + ROOT + '/bin/gstack-settings-hook"',
+      'CODEX_GSTACK="' + runtimeRoot + '"',
+      'CODEX_ROUTE_HOOK="' + bareRoute + '"',
+      fnBody('_codex_windows_hook_command'),
+      fnBody('_codex_hook_gate'),
+      'BASH=""',
+      '_codex_hook_gate skill_routing on flag',
+    ].join('\n');
+    const missing = run(missingScript);
+    expect(missing.code, missing.out).toBe(0);
+    expect(missing.out).toContain('setup could not resolve the Git Bash executable');
+    expect(fs.existsSync(emptyHooks)).toBe(false);
+  });
 });
 
 describe('gstack-uninstall and gstack-doctor with Codex hooks', () => {

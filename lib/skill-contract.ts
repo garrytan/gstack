@@ -23,7 +23,7 @@ import { isCodexRollout, parseCodexRollout } from './codex-rollout';
 import { atomicWriteSync } from './fs-atomic';
 import { envOutsideVoiceDisabled, readStoredCodexReviews } from './outside-consent';
 import { detectHighRiskTriggers, isTestPath, SINGLE_PASS_LINE_LIMIT, SINGLE_PASS_TOTAL_LINE_LIMIT } from './review-precision';
-import { installedSkillsDir, readFrontmatter, scanInstalledSkills } from './skill-route';
+import { installedSkillsDir, readFrontmatter, resolveGstackSourceRoot, scanInstalledSkills } from './skill-route';
 import { resolveStateRoot } from './state-root';
 
 export const TRANSCRIPT_MAX_BYTES = 32 * 1024 * 1024;
@@ -2981,7 +2981,7 @@ const GSTACK_ROOT = path.resolve(import.meta.dir, '..');
  */
 export function transcriptContract(t: Transcript, skill: string, env: NodeJS.ProcessEnv = process.env): ContractLookup {
   if (t.format !== 'codex') return lookupContract(skill, installedSkillsDir(env));
-  const dir = env.GSTACK_INSTALLED_SKILLS_DIR || GSTACK_ROOT;
+  const dir = env.GSTACK_INSTALLED_SKILLS_DIR || resolveGstackSourceRoot(GSTACK_ROOT);
   const name = canonicalSkill(skill);
   const names = /^[a-z0-9][a-z0-9_-]*$/.test(name) ? [name.replace(/^gstack-/, ''), name] : [];
   const file = names.map(n => path.join(dir, n, 'SKILL.md')).find(f => fs.existsSync(f));

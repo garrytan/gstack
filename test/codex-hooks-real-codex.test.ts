@@ -10,6 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { runBashSync, runScriptSync } from '../lib/script-invocation';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const version = (() => {
@@ -94,13 +95,14 @@ async function codexAgainstStub(prompt: string): Promise<string[]> {
       '-c', `model_providers.gstack_stub={name="stub",base_url="http://127.0.0.1:${server.port}/v1",wire_api="responses"}`, prompt], {
       cwd: work, stdio: ['ignore', 'ignore', 'ignore'],
       env: {
-        PATH: process.env.PATH ?? '', HOME: dir, CODEX_HOME: home(), OPENAI_API_KEY: 'sk-not-a-real-key', SHELL: '/bin/bash',
+        ...(process.platform === 'win32' ? process.env : { SHELL: '/bin/bash' }),
+        PATH: process.env.PATH ?? '', HOME: dir, CODEX_HOME: home(), OPENAI_API_KEY: 'sk-not-a-real-key',
         GSTACK_STATE_ROOT: path.join(dir, 'state'), GSTACK_INSTALLED_SKILLS_DIR: path.join(home(), 'skills'),
         GSTACK_SKILL_ROUTING: 'on',
       },
     });
     const killer = setTimeout(() => child.kill('SIGKILL'), 60_000);
-    await new Promise(resolve => child.on('exit', resolve));
+    await new Promise(resolve => child.on('close', resolve));
     clearTimeout(killer);
   } finally {
     server.stop(true);
@@ -159,7 +161,89 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
     expect((await codexAgainstStub('$gstack-review look at this')).join('\n')).not.toContain('REAL_CODEX_SKILL_BODY');
   }, 200_000);
 
-test("removing gstack's group before yours leaves an empty group, and Codex still trusts your hook at the same key", async () => {
+  test('Codex accepts readable commandWindows alongside command with zero schema warnings or errors', async () => {
+    install();
+    const shims = path.join(ROOT, 'hosts', 'codex', 'hooks');
+    const winCmd = "& 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-skill-route-hook'";
+    const r = runBashSync(
+      'exec "$HOOK" ensure-event --event UserPromptSubmit --command "$CMD" --source gstack-skill-route --timeout 5 --command-windows "$WIN_CMD"',
+      {
+        env: {
+          ...process.env,
+          HOME: dir,
+          GSTACK_HOOKS_FORMAT: 'codex',
+          CODEX_HOME: home(),
+          HOOK: path.join(ROOT, 'bin', 'gstack-settings-hook'),
+          CMD: path.join(shims, 'codex-skill-route-hook'),
+          WIN_CMD: winCmd,
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    );
+    expect(r.status, r.stderr).toBe(0);
+    const listed = await listHooks();
+    expect(listed.warnings).toEqual([]);
+    expect(listed.errors).toEqual([]);
+    expect(listed.hooks.length).toBeGreaterThanOrEqual(4);
+    if (process.platform !== 'win32') {
+      const out = await codexExec(['--dangerously-bypass-hook-trust']);
+      expect(fs.existsSync(marker())).toBe(true);
+      expect(fs.readFileSync(routeLog(), 'utf8')).toMatch(/event=routed skill=review .*host=codex/);
+      expect(out).not.toContain('failed to parse hooks config');
+    }
+  }, 120_000);
+
+  test.skipIf(process.platform !== 'win32' || !usable)('native Codex runs the readable Windows Bash launcher and passes the hook payload on stdin', async () => {
+    const setup = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8').replace(/\r\n/g, '\n');
+    const launcher = /^_codex_windows_hook_command\(\) \{\n[\s\S]*?^\}/m.exec(setup)?.[0];
+    const gate = /^_codex_hook_gate\(\) \{\n[\s\S]*?^\}/m.exec(setup)?.[0];
+    expect(launcher).toBeDefined();
+    expect(gate).toBeDefined();
+    fs.mkdirSync(home(), { recursive: true });
+    const file = path.join(home(), 'hooks.json');
+    const sh = path.join(dir, "hook %PATH% & O'Brien", 'hosts', 'codex', 'hooks', 'codex-skill-route-hook');
+    const payload = sh + '.payload';
+    fs.mkdirSync(path.dirname(sh), { recursive: true });
+    fs.writeFileSync(sh, '#!/usr/bin/env bash\ncat > "$0.payload"\n');
+    const fallback = sh.replaceAll('\\', '/');
+    fs.writeFileSync(file, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: fallback }] }] } }));
+    const regScript = path.join(dir, 'register-win-codex-hook.sh');
+    fs.writeFileSync(regScript, [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      'GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac',
+      'log() { echo "$*"; }',
+      launcher!,
+      gate!,
+      'IS_WINDOWS=1; CODEX_HOOKS_READY=1; NO_TEAM_MODE=0; _CODEX_HOOKS_CHANGED=0',
+      'CODEX_ROUTE_HOOK="$GSTACK_TEST_HOOK"; CODEX_SETTINGS_HOOK="$GSTACK_TEST_SETTINGS"; CODEX_HOOKS_FILE="$GSTACK_TEST_HOOKS_FILE"',
+      '_codex_hook_gate skill_routing on test',
+      '',
+    ].join('\n'), { mode: 0o700 });
+    const result = runScriptSync(regScript, [], {
+      env: {
+        ...process.env,
+        CODEX_HOME: home(),
+        GSTACK_HOOKS_FORMAT: 'codex',
+        GSTACK_TEST_HOOK: fallback,
+        GSTACK_TEST_SETTINGS: path.join(ROOT, 'bin/gstack-settings-hook').replaceAll('\\', '/'),
+        GSTACK_TEST_HOOKS_FILE: file.replaceAll('\\', '/'),
+      },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const entries = JSON.parse(fs.readFileSync(file, 'utf8')).hooks.UserPromptSubmit;
+    expect(entries).toHaveLength(1);
+    const cmdWin: string = entries[0].hooks[0].commandWindows;
+    expect(cmdWin).toContain('--noprofile --norc --');
+    expect(cmdWin).not.toMatch(/-EncodedCommand|-enc\b/i);
+    expect((await codexAgainstStub('Windows hook fixture')).length).toBeGreaterThan(0);
+    expect(JSON.parse(fs.readFileSync(payload, 'utf8'))).toMatchObject({ hook_event_name: 'UserPromptSubmit', prompt: 'Windows hook fixture' });
+  }, 120_000);
+
+  test("removing gstack's group before yours leaves an empty group, and Codex still trusts your hook at the same key", async () => {
     fs.mkdirSync(home(), { recursive: true });
     const file = path.join(home(), 'hooks.json');
     const gstackGuard = path.join(home(), 'skills', 'gstack', 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook');
@@ -252,7 +336,7 @@ test("removing gstack's group before yours leaves an empty group, and Codex stil
         });
         child.stderr.on('data', d => { stderr += d; });
         const killer = setTimeout(() => child.kill('SIGKILL'), 60_000);
-        await new Promise(resolve => child.on('exit', resolve));
+        await new Promise(resolve => child.on('close', resolve));
         clearTimeout(killer);
       } finally {
         server.stop(true);

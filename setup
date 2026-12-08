@@ -5823,11 +5823,79 @@ CODEX_ROUTE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-route-hook 
 CODEX_GUARD_HOOK="$(_hook_command_path hosts/codex/hooks/codex-destructive-guard-hook "$CODEX_GSTACK" || true)"
 CODEX_FREEZE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-freeze-hook "$CODEX_GSTACK" || true)"
 CODEX_CONTRACT_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-contract-stop-hook "$CODEX_GSTACK" || true)"
+# Native Windows Codex (0.170+) runs hooks.json commandWindows through the
+# session PowerShell (pwsh.exe or powershell.exe -NoProfile -Command). Build a
+# plain, human-readable call using PowerShell single-quoted literals (no base64
+# -EncodedCommand): single quotes disable variable/env/backtick expansion and
+# doubling all five PowerShell single-quote delimiters (ASCII ' plus Unicode
+# U+2018..U+201B) prevents injection on paths with spaces or metacharacters.
+# Prefer Git for Windows' wrapper (<root>/bin/bash.exe) over raw usr/bin/bash.exe
+# so Git sets MSYSTEM, HOME, and prepends its Unix tools to PATH automatically;
+# for standalone MSYS2/Cygwin bash without a wrapper, prepend shell_bin to PATH.
+_codex_windows_hook_command() {
+  local bash_path="$1" hook_path="$2" shell_bin="${3:-}" bun_bin="${4:-}"
+  MSYS_NO_PATHCONV=1 \
+  MSYS2_ARG_CONV_EXCL='*' \
+  MSYS2_ENV_CONV_EXCL='GSTACK_CODEX_BASH;GSTACK_CODEX_HOOK;GSTACK_CODEX_SHELL_BIN;GSTACK_CODEX_BUN_BIN' \
+  GSTACK_CODEX_BASH="$bash_path" \
+  GSTACK_CODEX_HOOK="$hook_path" \
+  GSTACK_CODEX_SHELL_BIN="$shell_bin" \
+  GSTACK_CODEX_BUN_BIN="$bun_bin" \
+    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+      const fs = require("fs");
+      const fail = (why) => { process.stderr.write(why + "\n"); process.exit(1); };
+      const norm = (p) => String(p || "").replace(/\r$/, "").split(String.fromCharCode(92)).join("/");
+      const bad = /[\x00-\x1f\x7f"\u0085\u2028\u2029]/;
+      const isDrive = (p) => /^[A-Za-z]:\/.+/.test(p) && !/\/$/.test(p) && !bad.test(p);
+      const isPathDir = (p) => isDrive(p) && !p.includes(";");
+      const isWsl = (p) => /\/(?:windows\/(?:system32|sysnative)|microsoft\/windowsapps)\//i.test(p);
+      const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+      const q = String.fromCharCode(39);
+      const psLit = (v) => q + v.replace(/[\x27\u2018\u2019\u201a\u201b]/g, (c) => c + c) + q;
+      let bash = norm(process.env.GSTACK_CODEX_BASH);
+      const script = norm(process.env.GSTACK_CODEX_HOOK);
+      const shellBin = norm(process.env.GSTACK_CODEX_SHELL_BIN).replace(/\/+$/, "");
+      const bunBin = norm(process.env.GSTACK_CODEX_BUN_BIN).replace(/\/+$/, "");
+      if (!isDrive(bash)) fail("invalid bash path: " + bash);
+      if (!isDrive(script)) fail("invalid hook path: " + script);
+      if (!/\.exe$/i.test(bash) && isFile(bash + ".exe")) bash += ".exe";
+      if (isWsl(bash)) fail("refusing WSL launcher: " + bash);
+      if (!isFile(bash)) fail("bash executable missing: " + bash);
+      if (bunBin && !isPathDir(bunBin)) fail("invalid bun bin dir: " + bunBin);
+      let useWrapper = false;
+      const usrMatch = /^([A-Za-z]:(?:\/.*)?)\/usr\/bin\/bash\.exe$/i.exec(bash);
+      const binMatch = /^([A-Za-z]:(?:\/.*)?)\/bin\/bash\.exe$/i.exec(bash);
+      if (usrMatch) {
+        const wrapper = usrMatch[1] + "/bin/bash.exe";
+        if (!isWsl(wrapper) && isFile(wrapper)) { bash = wrapper; useWrapper = true; }
+      } else if (binMatch && isFile(binMatch[1] + "/usr/bin/bash.exe")) {
+        useWrapper = true;
+      }
+      const pathEntries = [];
+      const addPath = (dir) => {
+        if (!pathEntries.some((e) => e.toLowerCase() === dir.toLowerCase())) pathEntries.push(dir);
+      };
+      if (!useWrapper) {
+        const binDir = shellBin ? shellBin : bash.slice(0, bash.lastIndexOf("/"));
+        if (!isPathDir(binDir)) fail("invalid shell bin dir: " + binDir);
+        addPath(binDir);
+      }
+      if (bunBin) addPath(bunBin);
+      const call = "& " + psLit(bash) + " --noprofile --norc -- " + psLit(script);
+      if (pathEntries.length > 0) {
+        process.stdout.write("$env:PATH = " + psLit(pathEntries.join(";") + ";") + " + $env:PATH; " + call + "\n");
+      } else {
+        process.stdout.write(call + "\n");
+      }
+    '
+}
 # _codex_hook_gate KEY DECISION SOURCE_OF_DECISION — called from _skill_hook_gate
 # with the decision it resolved, so both hosts follow one switch (D1), and for
 # freeze (PreToolUse on apply_patch, active only while /freeze is set).
 _codex_hook_gate() {
   local key="$1" decision="$2" src="$3" event cmd source timeout matcher out
+  local windows_bash windows_hook windows_shell_bin windows_bun_dir windows_command
+  local windows_args=()
   case "$key" in
     skill_routing) event=UserPromptSubmit; cmd="$CODEX_ROUTE_HOOK"; source=gstack-skill-route; timeout=5; matcher="" ;;
     destructive_guard) event=PreToolUse; cmd="$CODEX_GUARD_HOOK"; source=gstack-destructive-guard; timeout=10; matcher=Bash ;;
@@ -5846,8 +5914,47 @@ _codex_hook_gate() {
     log "  Codex $event hook not registered: $CODEX_GSTACK/hosts/codex/hooks is missing or does not parse"
     return 0
   fi
+  if [ "${IS_WINDOWS:-0}" -eq 1 ]; then
+    if [ -z "${BASH:-}" ] || ! command -v cygpath >/dev/null 2>&1; then
+      log "  Codex $event hook not registered: setup could not resolve the Git Bash executable"
+      return 0
+    fi
+    local _cyg_bash="$BASH" _cyg_cmd="$cmd"
+    case "$_cyg_bash" in -*) _cyg_bash="./$_cyg_bash" ;; esac
+    case "$_cyg_cmd" in -*) _cyg_cmd="./$_cyg_cmd" ;; esac
+    windows_bash="$(cygpath -am "$_cyg_bash" 2>/dev/null)" || windows_bash=""
+    windows_hook="$(cygpath -am "$_cyg_cmd" 2>/dev/null)" || windows_hook=""
+    windows_shell_bin="$(cygpath -am /usr/bin 2>/dev/null)" || windows_shell_bin=""
+    windows_bash="${windows_bash%$'\r'}"
+    windows_hook="${windows_hook%$'\r'}"
+    windows_shell_bin="${windows_shell_bin%$'\r'}"
+    if [ -z "$windows_bash" ] || { [ ! -x "$windows_bash" ] && [ ! -x "${windows_bash}.exe" ]; }; then
+      log "  Codex $event hook not registered: setup could not resolve the Git Bash executable ($BASH -> $windows_bash)"
+      return 0
+    fi
+    if [ -z "$windows_hook" ]; then
+      log "  Codex $event hook not registered: setup could not resolve the Windows hook path"
+      return 0
+    fi
+    local _bun_exe _cyg_bun_dir _win_err=""
+    windows_bun_dir=""
+    _bun_exe="$(command -v bun 2>/dev/null || true)"
+    if [ -n "$_bun_exe" ]; then
+      _cyg_bun_dir="$(dirname "$_bun_exe")"
+      case "$_cyg_bun_dir" in -*) _cyg_bun_dir="./$_cyg_bun_dir" ;; esac
+      windows_bun_dir="$(cygpath -am "$_cyg_bun_dir" 2>/dev/null)" || windows_bun_dir=""
+      windows_bun_dir="${windows_bun_dir%$'\r'}"
+    fi
+    if ! windows_command="$(_codex_windows_hook_command "$windows_bash" "$windows_hook" "$windows_shell_bin" "$windows_bun_dir" 2>/dev/null)"; then
+      _win_err="$(_codex_windows_hook_command "$windows_bash" "$windows_hook" "$windows_shell_bin" "$windows_bun_dir" 2>&1 >/dev/null || true)"
+      log "  Codex $event hook not registered: setup could not build a Windows launcher ($(printf '%s\n' "$_win_err" | head -1))"
+      return 0
+    fi
+    windows_command="${windows_command%$'\r'}"
+    windows_args=(--command-windows "$windows_command")
+  fi
   if out=$(GSTACK_HOOKS_FORMAT=codex GSTACK_SETTINGS_FILE="$CODEX_HOOKS_FILE" "$CODEX_SETTINGS_HOOK" ensure-event --event "$event" \
-        --command "$cmd" --source "$source" --timeout "$timeout" ${matcher:+--matcher "$matcher"} 2>&1); then
+        --command "$cmd" --source "$source" --timeout "$timeout" ${matcher:+--matcher "$matcher"} ${windows_args[@]+"${windows_args[@]}"} 2>&1); then
     case "$out" in
       *unchanged*) : ;;
       *) _CODEX_HOOKS_CHANGED=1

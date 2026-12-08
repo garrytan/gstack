@@ -260,6 +260,85 @@ describe('gstack-settings-hook: Codex hooks.json format', () => {
       },
     }, null, 2) + '\n');
   });
+
+  test('--command-windows upgrades Codex entries in place without moving user hooks, stays idempotent, and rejects misuse', () => {
+    const userAfter = { hooks: [{ type: 'command', command: '/usr/local/bin/my-after-hook', timeout: 5 }] };
+    const bareRoute = { hooks: [{ type: 'command', command: ROUTE_CMD(), timeout: 5 }] };
+    writeUser({ hooks: { UserPromptSubmit: [bareRoute, userAfter] } });
+
+    const winCmd = "& 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-skill-route-hook'";
+    const upgraded = settingsHook([
+      'ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(),
+      '--source', 'gstack-skill-route', '--timeout', '5', '--command-windows', winCmd,
+    ]);
+    expect(upgraded.code, upgraded.out).toBe(0);
+    expect(upgraded.out).toContain('re-pointed');
+    const doc = read();
+    expect(doc.hooks.UserPromptSubmit).toEqual([
+      { hooks: [{ type: 'command', command: ROUTE_CMD(), commandWindows: winCmd, timeout: 5 }] },
+      userAfter,
+    ]);
+    codexKeysOnly(doc);
+
+    // Re-run with identical commandWindows is a silent no-op (no new backup).
+    const beforeBytes = fs.readFileSync(hooksFile(), 'utf8');
+    const baksBefore = backups().length;
+    const again = settingsHook([
+      'ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(),
+      '--source', 'gstack-skill-route', '--timeout', '5', '--command-windows', winCmd,
+    ]);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain('unchanged');
+    expect(fs.readFileSync(hooksFile(), 'utf8')).toBe(beforeBytes);
+    expect(backups().length).toBe(baksBefore);
+
+    // Missing value, control characters, and non-Codex format are refused without mutating.
+    expect(settingsHook(['ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(), '--source', 'gstack-skill-route', '--command-windows']).code).toBe(1);
+    const badCtrl = settingsHook([
+      'ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(),
+      '--source', 'gstack-skill-route', '--timeout', '5', '--command-windows', winCmd + '\necho injected',
+    ]);
+    expect(badCtrl.code).toBe(4);
+    expect(fs.readFileSync(hooksFile(), 'utf8')).toBe(beforeBytes);
+
+    const claudeSettings = path.join(dir, 'claude-settings.json');
+    const claudeRefuse = settingsHook(
+      ['ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(), '--source', 'gstack-skill-route', '--command-windows', winCmd],
+      { GSTACK_HOOKS_FORMAT: '', GSTACK_SETTINGS_FILE: claudeSettings },
+    );
+    expect(claudeRefuse.code).toBe(1);
+    expect(claudeRefuse.out).toContain('GSTACK_HOOKS_FORMAT=codex');
+    expect(fs.existsSync(claudeSettings)).toBe(false);
+
+    // prune-stale --repoint refuses to drop commandWindows on a LIVE Codex hook (leaves working registration untouched).
+    const liveRoot = path.join(dir, 'live-root');
+    const liveHook = ROUTE_CMD(liveRoot);
+    fs.mkdirSync(path.dirname(liveHook), { recursive: true });
+    fs.writeFileSync(liveHook, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    const nextRoot = path.join(dir, 'next-root');
+    const nextHook = ROUTE_CMD(nextRoot);
+    fs.mkdirSync(path.dirname(nextHook), { recursive: true });
+    fs.writeFileSync(nextHook, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+
+    const seedLive = settingsHook([
+      'ensure-event', '--event', 'UserPromptSubmit', '--command', liveHook,
+      '--source', 'gstack-skill-route', '--timeout', '5', '--command-windows', winCmd,
+    ]);
+    expect(seedLive.code, seedLive.out).toBe(0);
+    const liveBytes = fs.readFileSync(hooksFile(), 'utf8');
+    const refuseLive = settingsHook(['prune-stale', '--repoint', nextRoot]);
+    expect(refuseLive.code, refuseLive.out).toBe(3);
+    expect(refuseLive.out).toContain('cannot repoint live Codex hook carrying commandWindows');
+    expect(fs.readFileSync(hooksFile(), 'utf8')).toBe(liveBytes);
+
+    // Once the old root is gone (dead hook), prune-stale --repoint moves command to nextRoot and clears stale commandWindows.
+    fs.rmSync(liveRoot, { recursive: true, force: true });
+    const repointDead = settingsHook(['prune-stale', '--repoint', nextRoot]);
+    expect(repointDead.code, repointDead.out).toBe(0);
+    const afterRepoint = read();
+    expect(afterRepoint.hooks.UserPromptSubmit[0].hooks[0].command).toBe(nextHook);
+    expect(afterRepoint.hooks.UserPromptSubmit[0].hooks[0].commandWindows).toBeUndefined();
+  });
 });
 
 describe('gstack-settings-hook: hardening after #4512 and #4522 (GST-3197)', () => {
