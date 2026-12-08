@@ -63,7 +63,10 @@ set aside the same way: the nightly Windows free suite
 (`.github/workflows/windows-free-tests.yml`, which
 [never blocks](../../docs/support-tiers.md#windows-ci)), the weekly mutation report
 (`mutation-report.yml`), the marathon evals (`evals-marathon.yml`) and the
-eval sweep (`eval-sweep.yml`), listed in `NEVER_GATING_WORKFLOWS`. A red
+eval sweep (`eval-sweep.yml`), listed in `NEVER_GATING_WORKFLOWS`, along with
+retired non-blocking workflows (`RETIRED_NEVER_GATING_WORKFLOWS`, currently
+`trunk-flaky-tests.yml`) so historical check runs on recent commits never hold
+back a release cut or hotfix. A red
 `free-tests` or `main-backstop` check still keeps a commit out, and every
 other check run counts as above. The lookup needs the
 workflow's `actions: read` permission; when it cannot read those runs, nothing

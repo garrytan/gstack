@@ -14,7 +14,7 @@ import { bunIsolationArgs } from '../../lib/bun-isolation';
 import { PR303, PR303_RERUN_PASSED, ciRest, ciShimCases, type CiAtCommit } from '../../test/helpers/ci-attempts-fixture';
 import { gitFixtureTemplate, rebindGitDir } from '../../test/helpers/git-fixture-template';
 import {
-  BACKSTOP_CHECK, CUT_WORKFLOW, FLOOR_HOURS, NEVER_GATING_WORKFLOWS, NOTES_CAP, NOTES_REF, REQUIRED_CHECK, SCHEDULED_GRACE_HOURS, changelogEntries, compareVersions, cutRelease, describePlan, floorStatus,
+  BACKSTOP_CHECK, CUT_WORKFLOW, FLOOR_HOURS, NEVER_GATING_WORKFLOWS, NOTES_CAP, NOTES_REF, REQUIRED_CHECK, RETIRED_NEVER_GATING_WORKFLOWS, SCHEDULED_GRACE_HOURS, changelogEntries, compareVersions, cutRelease, describePlan, floorStatus,
   gateVerdict, gitIn, planRelease, readTrainNotes, releaseName, releaseNotes, sanitizeReason, stableMovedAt, verifyRegression, verifySecurity, type Gh, type Git, type TrainEvidence,
 } from '../scripts/release-cut';
 import { changeLine, changeSources, changesIn, type NotesSources } from '../scripts/release-notes';
@@ -454,6 +454,26 @@ describe('release-cut: the cut sets aside its own check runs (GST-2463)', () => 
       const header = text.slice(0, text.search(/^on:/m)).split('\n').filter(l => l.startsWith('#')).join(' ');
       expect(header).toMatch(/never blocks|not a PR gate|report-only|DETECTION ONLY|NON-BLOCKING|no verdict/);
     }
+    expect(RETIRED_NEVER_GATING_WORKFLOWS).toContain('.github/workflows/trunk-flaky-tests.yml');
+    for (const wf of RETIRED_NEVER_GATING_WORKFLOWS) {
+      expect(NEVER_GATING_WORKFLOWS).not.toContain(wf);
+      expect(fs.existsSync(path.join(root, wf))).toBe(false);
+    }
+  });
+
+  // Value: protects=historical check runs from retired non-blocking workflows (such as a cancelled trunk-flaky-tests.yml run on an older commit in the 7-day scan window or a hotfix pin) stay set aside after the workflow file is deleted; fails_when=gateVerdict rejects a green commit because a historical retired-workflow check run was cancelled or failed; seam=crew/scripts/release-cut.ts gateVerdict; no_claim=live GitHub API retention
+  test('gateVerdict: historical check runs from retired non-blocking workflows stay set aside', () => {
+    const evidence = gatedBy(sha, '46088945889');
+    const retired = { id: 9300, path: '.github/workflows/trunk-flaky-tests.yml', jobs: [73001] };
+    expect(RETIRED_NEVER_GATING_WORKFLOWS).toContain(retired.path);
+    const api = workflowRuns(sha, [ownWorkflow, retired, { id: 555, path: '.github/workflows/evals.yml', jobs: [70555] }]);
+    const runOf = (status: string, conclusion: string | null, id = 73001) => ({ id, name: 'Trunk Flaky Tests (detection only)', status, conclusion }) as CheckRun;
+    for (const run of [runOf('completed', 'cancelled'), runOf('completed', 'failure'), runOf('in_progress', null)]) {
+      expect(gateVerdict(ghFor([...unbacked, run], api), 'o/r', sha, { evidence })).toEqual({ green: true, via: 'release gate run 46088945889' });
+      expect(gateVerdict(ghFor([...GREEN, run], api), 'o/r', sha)).toEqual({ green: true, via: BACKSTOP_CHECK });
+    }
+    expect(gateVerdict(ghFor([...unbacked, runOf('completed', 'cancelled', 70555)], api), 'o/r', sha, { evidence }))
+      .toEqual({ green: false, why: 'red check runs: Trunk Flaky Tests (detection only)', pending: false });
   });
 
   const note = (f: ReturnType<typeof fixture>, record: unknown, on: string) => {
