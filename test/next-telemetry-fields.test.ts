@@ -148,7 +148,7 @@ describe.skipIf(process.platform === 'win32')('gstack-skill-end next fields', ()
   test('model_family falls back to GSTACK_MODEL/ANTHROPIC_MODEL when omitted and normalizes model ids without accepting arbitrary text', async () => {
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-10']);
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-11'], { GSTACK_MODEL: 'anthropic/claude-opus-5-5' });
-    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-12'], { ANTHROPIC_MODEL: 'claude-sonnet-5-5[1m]' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-12'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-sonnet-5-5[1m]' });
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-13', '--model-family', 'google/gemini-4-neon']);
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-14', '--model-family', 'openai/gpt-6.2-astra']);
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-15', '--model-family', 'claude-fable-5-2']);
@@ -160,17 +160,37 @@ describe.skipIf(process.platform === 'win32')('gstack-skill-end next fields', ()
     expect(byId.get('99-17')?.checks).toBe('not_run');
   });
 
-  test('Bedrock and version-first Claude IDs normalize accurately and unexpanded stub placeholders fall back like omitted flags', async () => {
-    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-20'], { ANTHROPIC_MODEL: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0' });
-    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-21'], { ANTHROPIC_MODEL: 'anthropic.claude-opus-5-5-v1:0' });
-    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-22'], { ANTHROPIC_MODEL: 'claude-3-5-sonnet-20241022' });
-    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-23'], { ANTHROPIC_MODEL: 'claude-3-opus-20240229' });
-    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-24'], { ANTHROPIC_MODEL: 'claude-3-5-haiku-20241022' });
+  test('Bedrock and version-first Claude IDs normalize accurately, ANTHROPIC_MODEL only applies on Claude host, and unexpanded placeholders normalize across both sinks', async () => {
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-20'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-21'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'anthropic.claude-opus-5-5-v1:0' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-22'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-5-sonnet-20241022' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-23'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-opus-20240229' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-24'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-5-haiku-20241022' });
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-25', '--exit-reason', 'R', '--invoked', 'I', '--model-family', 'F', '--checks', 'C', '--used-browse', 'YN'], { GSTACK_MODEL: 'anthropic/claude-opus-5-5' });
-    const byId = new Map((await eventually(6)).map(e => [e.session_id, e]));
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-26'], { CODEX_THREAD_ID: 't1', ANTHROPIC_MODEL: 'claude-opus-5-5' });
+    const byId = new Map((await eventually(7)).map(e => [e.session_id, e]));
     expect(['99-20', '99-21', '99-22', '99-23', '99-24'].map(id => byId.get(id)?.model_family))
       .toEqual(['claude_sonnet', 'claude_opus', 'claude_sonnet', 'claude_opus', 'claude_haiku']);
     expect(byId.get('99-25')).toMatchObject({ exit_reason: 'completed', invoked: null, model_family: 'claude_opus', checks: null, used_browse: false });
+    expect(byId.get('99-26')?.model_family).toBeNull();
+    const rawLines = fs.readFileSync(path.join(tmp, 'analytics', 'skill-usage.jsonl'), 'utf-8').trim().split('\n').map(l => JSON.parse(l));
+    const local25 = rawLines.find(l => !l.v && l.session === '99-25');
+    expect(local25?.browse).toBe('no');
+  });
+
+  test('missing flag values at end-of-command or before another flag neither hang nor swallow the next flag', async () => {
+    const recentStart = String(Math.floor(Date.now() / 1000) - 42);
+    const out1 = run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-30', '--tel-start', recentStart, '--used-browse', 'no', '--checks']);
+    expect(out1).toContain('SKILL_END: recorded outcome=success');
+    const out2 = run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '--tel-start', recentStart]);
+    expect(out2).toContain('SKILL_END: recorded outcome=success');
+    expect(out2).not.toContain('duration_s=unknown');
+    const rows = await eventually(2);
+    const r30 = rows.find(e => e.session_id === '99-30');
+    const rBlank = rows.find(e => e.session_id === '');
+    expect(r30?.checks).toBeNull();
+    expect(rBlank?.duration_s).toBeGreaterThanOrEqual(40);
+    expect(rBlank?.duration_s).toBeLessThan(120);
   });
 });
 
