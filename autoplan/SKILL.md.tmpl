@@ -45,7 +45,7 @@ Interactive sessions only (`SESSION_KIND: interactive`); skip when `SESSION_KIND
 
 ## The 6 Decision Principles & Classification
 
-1. **Completeness** (cover edge cases) · 2. **Boil lakes** (blast radius <1d, <5 files, no new infra) · 3. **Pragmatic** (cleaner equivalent) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2, **Eng** P5+P3, **Design** P5+P1.
+1. **Completeness** (cover real cases & tests, not speculative precision) · 2. **Boil lakes** (blast radius <1d, <5 files, no new infra) · 3. **Fewer moving parts** (subtract first; simpler mechanism at equal coverage) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.
 
 - **Mechanical:** one clearly right answer; auto-decide silently.
 - **Taste:** close approaches, borderline scope (3–5 files), or {{OUTSIDE_LABEL}} disagreements; auto-decide and surface as `d<n>` at Phase 4.

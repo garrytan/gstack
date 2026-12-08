@@ -718,7 +718,8 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     // 7,200 for the zero-LLM baseline clause (point 1), cross-family review default (point 13),
     // bounded new-app vertical slice (point 18), and plain notes/ + 10-line Owner Card starter (point 21).
     // 7,375 for point 13's optional ux_design/design role and ux_design_model preference with cross-family review guidance.
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(7375);
+    // 7,625 for point 22's clear writing, fewer moving parts, and deterministic code checks rule (ETHOS.md Principle 10).
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(7625);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
   });
