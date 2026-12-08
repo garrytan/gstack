@@ -19,7 +19,7 @@
 import { MIN_POLL_MS, pollDelayMs } from './gh-poll';
 import { mergedChecksFor } from './land-docs-only';
 import { landMergedCi } from './land-merged-ci';
-import { changedCheckouts, formatChangedGitPaths, guardLandGitDir, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
+import { changedCheckouts, closeLandProc, formatChangedGitPaths, guardLandGitDir, killStrays, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
 import { landPlan } from './plan-record';
 import { classifyRelease, RELEASE_BRANCH } from './release-stamp';
 import { versionAtRef } from './restamp';
@@ -160,8 +160,17 @@ function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, m
   return { ok: true, run, lines: [...lines, `MERGED: #${pr} as ${merge}`, `LANDED: origin/${ctx.base} tree ${tree} equals the pin merged onto ${parent}`, `NOTE: land #${pr}@${pin.slice(0, 12)} (${note.detail})`] };
 }
 
-/** Warm the review_built cache under the same git-dir/config/tool-path snapshot guard as land.merged_checks. */
+/** Warm the review_built cache under the full land.merged_checks guard (Linux non-dumpable/subreaper + stray kill, plus git-dir/config/tool-path snapshot). */
 function warmBuiltUnderGuard(ctx: QueueContext, root: string, policy: ShipPolicy, mergeBase: string, pin: string, lines: string[]): QueueFailure | null {
+  const linux = process.platform === 'linux';
+  const open = linux ? closeLandProc() : null;
+  if (open) {
+    return {
+      code: 'QUEUE_NOT_READY',
+      message: `cannot close land's /proc environment before warming review_built cache (${open}); nothing ran and nothing merged`,
+      fix: 'fix the runtime environment, then rerun land',
+    };
+  }
   const guarded = guardLandGitDir(root);
   if (!guarded.ok) {
     return {
@@ -171,16 +180,25 @@ function warmBuiltUnderGuard(ctx: QueueContext, root: string, policy: ShipPolicy
     };
   }
   let touched: string[] = [];
+  let straysLeft = false;
   let warmed: ReturnType<typeof warmBuiltCacheForPin> = null;
+  const reap = () => {
+    const ok = killStrays();
+    if (!ok) straysLeft = true;
+    return ok;
+  };
   try {
     warmed = warmBuiltCacheForPin({
       root, policy, mergeBase, head: pin, cacheRoot: builtCacheRoot(resolveStateRoot()),
+      reapStrays: linux ? reap : undefined,
       postBuildCheck: () => {
+        if (linux && !reap()) return 'review_built cache warming left processes running that land could not stop';
         touched = guarded.guard.changed();
         return touched.length ? `review_built cache warming changed ${formatChangedGitPaths(root, touched)}` : null;
       },
     });
   } finally {
+    if (linux && !reap()) straysLeft = true;
     if (!touched.length) touched = guarded.guard.changed();
   }
   if (touched.length) {
@@ -189,6 +207,13 @@ function warmBuiltUnderGuard(ctx: QueueContext, root: string, policy: ShipPolicy
       code: 'QUEUE_LAND_MERGED_CHECKS',
       message: `review_built cache warming changed ${named}, which land's later git and gh calls read, so land made no further git or gh call and merged nothing`,
       fix: 'hold and inspect: a person restores every path named from a trusted copy (delete any hook the build added) before any git command in this checkout',
+    };
+  }
+  if (straysLeft) {
+    return {
+      code: 'QUEUE_LAND_MERGED_CHECKS',
+      message: 'review_built cache warming left processes running that land could not stop, so land made no further git or gh call and merged nothing',
+      fix: 'inspect and stop any stray build processes, then rerun land',
     };
   }
   if (warmed) lines.push(...builtExcludeLines(warmed, ctx.base));

@@ -32,7 +32,8 @@ import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
 import { runScriptSync } from './script-invocation';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
-import { branchSides } from './stamp-only'; import { builtVerifiedAfterReviewHint } from './review-built';
+import { branchSides } from './stamp-only';
+import { builtVerifiedAfterReviewHint } from './review-built';
 import { classifyFiles } from './tree-receipt';
 import { comparePath } from './ship-patch';
 import { mergeChangelogs } from './changelog-check';
@@ -40,7 +41,6 @@ import { bindReceipt, type ReceiptBindingCode } from './ship-receipt';
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
 import { readRuledNotes, ruledEdits, type RuledNote } from './ruled-notes';
-
 export type ReceiptDepth = NonNullable<ShipReceipt['review_depth']>;
 const RANK: Record<Depth | 'platform', number> = { platform: -1, light: 0, standard: 1, full: 2 };
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(v);

@@ -1828,17 +1828,23 @@ reproduce it:
   `gstack-ship-queue land` refuse with a verified-after-review hint. On a
   cross-machine land with a cold cache, `gstack-ship-queue land
   --allow-repo-commands` warms the cache only on `BUILT_NOT_CACHED` under the
-  same git-directory, config/hosts, and pinned `git`/`gh` snapshot guard that
-  protects `land.merged_checks`, refusing without caching or merging if any
-  guarded path changes.
+  same guard that protects `land.merged_checks` (Linux `PR_SET_DUMPABLE=0` and
+  child-subreaper stray termination plus the git-directory, config/hosts, and
+  pinned `git`/`gh` snapshot guard), refusing without caching or merging if any
+  guarded path changes or stray processes survive.
 - **Isolated staging, scrubbed environment, locked cache, and byte-for-byte
   proof.** Verification extracts only the declared `inputs` from git (never the
   live working tree; symlinks, submodules, and oversized blobs fail closed) into
-  a temporary directory (`0700`). Concurrent verifiers sharing a verdict cache
-  serialize through an exclusive per-cache lock (`.verify.lock`) with race-free
-  stale-lock recovery so concurrent runs never delete each other's cache
-  entries while any modification to `v1/` or `.verify.lock` during a build
-  still fails closed. Under `--allow-repo-commands`, `command` runs as your OS
+  a temporary directory (`0700`). Concurrent verifiers and offline readers
+  sharing a verdict cache serialize through an exclusive per-cache lock
+  (`.verify.lock`) with race-free stale-lock recovery (live local lock owners
+  are never age-reaped, and wait budgets cover the maximum build timeout
+  independently of the waiter's own timeout) so readers never consume an
+  in-flight unverified record and parallel verifiers never delete each other's
+  cache entries. Any modification to `v1/` during a build fails closed, and
+  losing lock ownership quarantines the cache (`.quarantined`) so no reader
+  accepts unverified records until a later exclusive verifier wipes `v1/` and
+  lifts the quarantine. Under `--allow-repo-commands`, `command` runs as your OS
   user with no filesystem or network sandbox (the same trust boundary as
   `gstack-pregate` and `land.merged_checks`): host tokens are stripped from the
   environment, `HOME`/`TMPDIR`/XDG variables point inside staging, the child

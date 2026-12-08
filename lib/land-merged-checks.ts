@@ -177,7 +177,7 @@ const openLibc = () => dlopen('libc.so.6', {
 }).symbols;
 let libc: ReturnType<typeof openLibc> | undefined;
 /** PR_SET_DUMPABLE 0 (confirmed with PR_GET_DUMPABLE) and PR_SET_CHILD_SUBREAPER 1; null when both hold, else why not. */
-function closeLandProc(): string | null {
+export function closeLandProc(): string | null {
   try {
     libc ??= openLibc();
     const set = libc.prctl(4, 0, 0, 0, 0), now = libc.prctl(3, 0, 0, 0, 0), reaper = libc.prctl(36, 1, 0, 0, 0);
@@ -185,7 +185,8 @@ function closeLandProc(): string | null {
   } catch (e) { return (e as Error).message; }
 }
 /** After a check, land (a subreaper) has no children of its own, so every child is something the check left behind: SIGKILL the live ones and reap the dead until none is live; false when some survive a second of passes. */
-function killStrays(): boolean {
+export function killStrays(): boolean {
+  libc ??= openLibc();
   for (let pass = 0; pass < 100; pass++) {
     const kids = fs.readdirSync('/proc').filter(d => /^\d+$/.test(d)).map(d => {
       const stat = read(`/proc/${d}/stat`) ?? '';
