@@ -1,4 +1,4 @@
----
 important: regression
----
-- Restored the six omitted `gstack-skill-end` telemetry flags (`--error-message`, `--failed-step`, `--exit-reason`, `--invoked`, `--model-family`, `--checks`) and best-effort `2>/dev/null || true` redirection in the lean hot-path preamble stub while staying within the 1,400-byte Claude cap and 1,800-byte env-var-host cap, added deterministic `bin/gstack-skill-end` fallbacks and model-ID normalization for older stubs, regenerated all skill docs, and added regression tests pinning parity with `generate-completion-status.ts`.
+
+- Restored the six omitted `gstack-skill-end` telemetry flags (`--error-message`, `--failed-step`, `--exit-reason`, `--invoked`, `--model-family`, `--checks`) and best-effort `2>/dev/null || true` redirection in the lean hot-path preamble stub while staying within every host byte and token budget.
+- Hardened `gstack-skill-end` and `gstack-telemetry-log`: added fail-closed secret and path redaction for `--failed-step`, prevented hangs and flag swallowing when a flag value is omitted, normalized unexpanded stub placeholders before all telemetry sinks, and added deterministic `exit_reason` / `checks` / `model_family` fallbacks (including Bedrock, Vertex, and multi-segment model IDs, scoped to unambiguous Claude hosts for `ANTHROPIC_MODEL`).

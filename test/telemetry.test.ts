@@ -243,6 +243,32 @@ describe('gstack-telemetry-log', () => {
     expect(event).not.toHaveProperty('hacked');
   });
 
+  test('redacts secrets and private paths in failed_step and fails closed without bun', () => {
+    setConfig('telemetry', 'anonymous');
+    const sample = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_');
+    run(`${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --failed-step 'build /private/customer/repo auth ${sample}' --session-id step-red-1`);
+    const lines = readJsonl();
+    expect(lines).toHaveLength(1);
+    const event = JSON.parse(lines[0]);
+    expect(event.failed_step).toContain('<REDACTED-path>');
+    expect(event.failed_step).toContain('<REDACTED-github.pat>');
+    expect(event.failed_step).not.toContain('/private/customer/repo');
+    expect(event.failed_step).not.toContain(sample);
+
+    const stubBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-step-nobun-'));
+    try {
+      fs.writeFileSync(path.join(stubBin, 'bun'), '#!/bin/sh\nexit 127\n');
+      fs.chmodSync(path.join(stubBin, 'bun'), 0o755);
+      run(`PATH="${stubBin}:$PATH" ${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --failed-step 'build /private/customer/repo' --session-id step-red-2`);
+    } finally {
+      fs.rmSync(stubBin, { recursive: true, force: true });
+    }
+    const allLines = readJsonl();
+    expect(allLines).toHaveLength(2);
+    expect(JSON.parse(allLines[1]).failed_step).toBeNull();
+    expect(allLines[1]).not.toContain('/private/customer/repo');
+  });
+
   test('escapes error_message quotes and preserves content', () => {
     setConfig('telemetry', 'anonymous');
     run(`${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'Error: file "test.txt" not found' --session-id inj-5`);

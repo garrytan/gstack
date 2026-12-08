@@ -77,8 +77,11 @@ describe('hot-path preamble gstack-skill-end telemetry parity', () => {
       expect(fence, host.name).not.toBe('');
       expect(extractSkillEndFlags(fence), host.name).toEqual(canonicalFlags);
       expect(fence, host.name).toContain('2>/dev/null || true');
+      expect(fence, `${host.name} must not hardcode empty error flags`).toContain('--error-message "E" --failed-step "S"');
       const beforeFence = stub.slice(0, stub.indexOf('```bash')).trimEnd().split('\n').at(-1) ?? '';
       expect(beforeFence, `${host.name} must keep run-last cue before gstack-skill-end fence`).toMatch(/\blast\b/i);
+      expect(beforeFence, `${host.name} must document error/enum legend pointer`).toContain('E/S:on err;RIFC:Full');
+      expect(stub, `${host.name} must separate Ban: from OK: commands`).toContain(';OK:git config --get');
       expect(stub, `${host.name} must preserve Full: preamble reference marker`).toMatch(/Full:[^\s\n]+references\/preamble-full\.md/);
       expect(Buffer.byteLength(stub, 'utf8'), host.name).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
       expect(Buffer.byteLength(generateSharedPreambleFile(ctx), 'utf8'), host.name).toBeLessThanOrEqual(

@@ -45,6 +45,8 @@ case "$INVOKED" in I|INVOKED) INVOKED="" ;; esac
 case "$MODEL_FAMILY" in F|FAMILY|MODEL_FAMILY) MODEL_FAMILY="" ;; esac
 case "$CHECKS" in C|CHECKS) CHECKS="" ;; esac
 case "$USED_BROWSE" in YN|USED_BROWSE) USED_BROWSE="no" ;; esac
+case "$ERROR_MESSAGE" in E|ERR|ERROR_MESSAGE) ERROR_MESSAGE="" ;; esac
+case "$FAILED_STEP" in S|STEP|FAILED_STEP) FAILED_STEP="" ;; esac
 
 _SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 _BIN="$_SCRIPT_DIR"
@@ -135,14 +137,14 @@ if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
   if [ -z "$MODEL_FAMILY" ]; then
     if [ -n "${GSTACK_MODEL:-}" ]; then
       MODEL_FAMILY="$GSTACK_MODEL"
-    elif [ "$_HOST" = "claude_code" ] && [ -n "${ANTHROPIC_MODEL:-}" ]; then
+    elif [ "$_HOST" = "claude_code" ] && { [ "${GSTACK_ACTIVE_HOST:-}" = "claude" ] || { [ -z "${CODEX_THREAD_ID:-}" ] && [ -z "${CODEX_SANDBOX:-}" ]; }; } && [ -n "${ANTHROPIC_MODEL:-}" ]; then
       MODEL_FAMILY="$ANTHROPIC_MODEL"
     fi
   fi
   case "$MODEL_FAMILY" in
     ''|*$'\n'*) ;;
     *)
-      _mf_norm=$(printf '%s' "$MODEL_FAMILY" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/\[[^]]*\]$//' -e 's/[[:space:]]*$//' -e 's#^[a-z0-9._-]*/##' -e 's/^\([a-z0-9-]*\.\)\{0,1\}anthropic\.//' -e 's/-v[0-9][0-9]*:[0-9][0-9]*$//')
+      _mf_norm=$(printf '%s' "$MODEL_FAMILY" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/\[[^]]*\]$//' -e 's/[[:space:]]*$//' -e 's#^\([a-z0-9._-]*/\)*##' -e 's/^\([a-z0-9-]*\.\)\{0,1\}anthropic\.//' -e 's/-v[0-9][0-9]*:[0-9][0-9]*$//' -e 's/@[0-9a-z._-]*$//')
       case "$_mf_norm" in
         claude_opus|claude_sonnet|claude_haiku|claude_other|gpt|gemini|other) MODEL_FAMILY="$_mf_norm" ;;
         claude-opus|claude-opus[-_.]*|claude_opus[-_.]*|claude-[0-9]*[-_.]opus|claude-[0-9]*[-_.]opus[-_.]*|opus|opus[-_.]*) MODEL_FAMILY=claude_opus ;;

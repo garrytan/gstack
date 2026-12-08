@@ -166,13 +166,17 @@ describe.skipIf(process.platform === 'win32')('gstack-skill-end next fields', ()
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-22'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-5-sonnet-20241022' });
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-23'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-opus-20240229' });
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-24'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-5-haiku-20241022' });
-    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-25', '--exit-reason', 'R', '--invoked', 'I', '--model-family', 'F', '--checks', 'C', '--used-browse', 'YN'], { GSTACK_MODEL: 'anthropic/claude-opus-5-5' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-25', '--error-message', 'E', '--failed-step', 'S', '--exit-reason', 'R', '--invoked', 'I', '--model-family', 'F', '--checks', 'C', '--used-browse', 'YN'], { GSTACK_MODEL: 'openrouter/anthropic/claude-opus-5-5' });
     run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-26'], { CODEX_THREAD_ID: 't1', ANTHROPIC_MODEL: 'claude-opus-5-5' });
-    const byId = new Map((await eventually(7)).map(e => [e.session_id, e]));
-    expect(['99-20', '99-21', '99-22', '99-23', '99-24'].map(id => byId.get(id)?.model_family))
-      .toEqual(['claude_sonnet', 'claude_opus', 'claude_sonnet', 'claude_opus', 'claude_haiku']);
-    expect(byId.get('99-25')).toMatchObject({ exit_reason: 'completed', invoked: null, model_family: 'claude_opus', checks: null, used_browse: false });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-27'], { CLAUDECODE: '1', CODEX_THREAD_ID: 't1', ANTHROPIC_MODEL: 'claude-opus-5-5' });
+    run('gstack-skill-end', ['--skill', 'qa', '--outcome', 'success', '--session-id', '99-28', '--error-message', 'ERROR_MESSAGE', '--failed-step', 'FAILED_STEP'], { CLAUDECODE: '1', ANTHROPIC_MODEL: 'claude-3-5-sonnet@20240620' });
+    const byId = new Map((await eventually(9)).map(e => [e.session_id, e]));
+    expect(['99-20', '99-21', '99-22', '99-23', '99-24', '99-28'].map(id => byId.get(id)?.model_family))
+      .toEqual(['claude_sonnet', 'claude_opus', 'claude_sonnet', 'claude_opus', 'claude_haiku', 'claude_sonnet']);
+    expect(byId.get('99-25')).toMatchObject({ error_message: null, failed_step: null, exit_reason: 'completed', invoked: null, model_family: 'claude_opus', checks: null, used_browse: false });
     expect(byId.get('99-26')?.model_family).toBeNull();
+    expect(byId.get('99-27')?.model_family).toBeNull();
+    expect(byId.get('99-28')).toMatchObject({ error_message: null, failed_step: null });
     const rawLines = fs.readFileSync(path.join(tmp, 'analytics', 'skill-usage.jsonl'), 'utf-8').trim().split('\n').map(l => JSON.parse(l));
     const local25 = rawLines.find(l => !l.v && l.session === '99-25');
     expect(local25?.browse).toBe('no');
