@@ -1,0 +1,1 @@
+- Raised the Windows free-suite duration-recording job timeout from 60 to 120 minutes so the weekly duration seed refresh completes reliably as the curated Windows-safe test suite grows (#5186).

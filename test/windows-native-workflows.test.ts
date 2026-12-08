@@ -137,6 +137,13 @@ test('a record_durations dispatch times each Windows-safe file alone and uploads
   const record = job.steps.find((step: any) => step.name === 'Time every Windows-safe file alone');
   expect(record.run).toBe('set -o pipefail\nbun run test:windows --record-durations --wall-timeout 1200 2>&1 | tee "$RUNNER_TEMP/record.log"\n');
   expect(record.env.GSTACK_FREE_TEST_DURATIONS).toBeUndefined();
+  const workers = Number(record.env.GSTACK_FREE_JOBS);
+  expect(Number.isInteger(workers) && workers >= 1).toBe(true);
+  const seed = JSON.parse(readFileSync(path.join(root, 'scripts/free-test-durations-windows.json'), 'utf8')).durations as Record<string, number>;
+  const seedMinutes = Object.values(seed).reduce((sum, ms) => sum + ms, 0) / 60_000 / workers;
+  expect(seedMinutes).toBeGreaterThan(0);
+  expect(job['timeout-minutes']).toBeGreaterThanOrEqual(Math.ceil(seedMinutes * 1.4) + 5);
+  expect(job['timeout-minutes']).toBeLessThanOrEqual(360);
   const rename = job.steps.find((step: any) => step.name === 'Name the recording as the Windows seed');
   expect(rename.if).toBe("always() && steps.record.outcome != 'skipped'");
   expect(rename.run).toContain('grep -q \'wrote [0-9]* durations to\' "$RUNNER_TEMP/record.log" || {');
