@@ -117,7 +117,7 @@ function runBun(script: string, args: string[], env: Record<string, string>): { 
   const r = spawnSync("bun", [script, ...args], {
     encoding: "utf-8",
     timeout: 60000,
-    env: { ...process.env, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", ...env },
+    env: { ...process.env, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", GEMINI_CLI_HOME: "", GEMINI_CONFIG_DIR: "", ...env },
   });
   return { stdout: r.stdout || "", stderr: r.stderr || "", exitCode: r.status ?? 1 };
 }
