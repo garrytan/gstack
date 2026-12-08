@@ -132,6 +132,19 @@ const SKILL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_:-]{0,63}$/;
 export const MAX_ROUTES = 2;
 const GSTACK_ROOT = path.resolve(import.meta.dir, '..');
 
+/** Source checkout behind an install root: follows a copied runtime root's .source-path (setup _link_runtime_dists) so Windows Codex installs find source SKILL.md triggers and contracts. */
+export function resolveGstackSourceRoot(root: string = GSTACK_ROOT): string {
+  const marker = path.join(root, '.source-path');
+  try {
+    const st = fs.lstatSync(marker);
+    if (st.isFile() && !st.isSymbolicLink()) {
+      const line = fs.readFileSync(marker, 'utf8').split(/\r?\n/, 1)[0]?.trim();
+      if (line && path.isAbsolute(line) && fs.statSync(line).isDirectory()) return line;
+    }
+  } catch { /* no .source-path or unreadable: stay on root */ }
+  return root;
+}
+
 /** gstack is true when the skill's directory holds .gstack-owned or its SKILL.md resolves into gstack's checkout. */
 export interface InstalledSkill { name: string; file: string; frontmatter: string; triggers: string[]; gstack?: boolean }
 
@@ -145,9 +158,10 @@ let templateNames: Set<string> | null = null;
 function gstackSkillNames(): Set<string> {
   if (templateNames) return templateNames;
   templateNames = new Set(GSTACK_ALIASES);
+  const srcRoot = resolveGstackSourceRoot();
   try {
-    for (const d of fs.readdirSync(GSTACK_ROOT)) if (fs.existsSync(path.join(GSTACK_ROOT, d, 'SKILL.md.tmpl'))) templateNames.add(d);
-    if (fs.existsSync(path.join(GSTACK_ROOT, 'SKILL.md.tmpl'))) templateNames.add('gstack');
+    for (const d of fs.readdirSync(srcRoot)) if (fs.existsSync(path.join(srcRoot, d, 'SKILL.md.tmpl'))) templateNames.add(d);
+    if (fs.existsSync(path.join(srcRoot, 'SKILL.md.tmpl'))) templateNames.add('gstack');
   } catch { /* no checkout beside this file */ }
   return templateNames;
 }
@@ -158,8 +172,12 @@ export const isGstackSkill = (s: InstalledSkill) => s.gstack === true || gstackS
 function ownedByGstack(dir: string, file: string): boolean {
   if (fs.existsSync(path.join(dir, '.gstack-owned'))) return true;
   try {
-    const rel = path.relative(fs.realpathSync(GSTACK_ROOT), fs.realpathSync(file));
-    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    const realFile = fs.realpathSync(file);
+    for (const candidate of [GSTACK_ROOT, resolveGstackSourceRoot()]) {
+      const rel = path.relative(fs.realpathSync(candidate), realFile);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -216,6 +234,7 @@ export function scanInstalledSkills(dir: string): { skills: InstalledSkill[]; pr
  */
 export function scanCodexSkills(dir: string): { skills: InstalledSkill[]; problems: string[] } {
   const { skills, problems } = scanInstalledSkills(dir);
+  const srcRoot = resolveGstackSourceRoot();
   return {
     problems,
     skills: skills.map(s => {
@@ -224,7 +243,7 @@ export function scanCodexSkills(dir: string): { skills: InstalledSkill[]; proble
       let triggers = s.triggers;
       if (!triggers.length) {
         try {
-          const fm = readFrontmatter(path.join(GSTACK_ROOT, entry.slice('gstack-'.length), 'SKILL.md'));
+          const fm = readFrontmatter(path.join(srcRoot, entry.slice('gstack-'.length), 'SKILL.md'));
           if (fm && /^triggers:/m.test(fm)) triggers = frontmatterList(`---\n${fm}\n---`, 'triggers');
         } catch { /* no Claude render beside this file: the skill routes on nothing */ }
       }

@@ -1101,8 +1101,14 @@ case "$ACTION" in
                 if (gsIsAlive(target)) {
                   const newCmd = gsQuoteCmd(target, gsHadBashPrefix(cmdRaw));
                   if (h.command !== newCmd) {
+                    if (GS_CODEX && (h.commandWindows !== undefined || h.command_windows !== undefined)) {
+                      if (gsIsAlive(cmdRaw)) {
+                        throw Object.assign(new Error("prune-stale: cannot repoint live Codex hook carrying commandWindows (" + event + " " + row.source + ") without regenerating its Windows launcher; re-run ./setup"), { gstackUnreadableSettings: true });
+                      }
+                      delete h.commandWindows;
+                      delete h.command_windows;
+                    }
                     h.command = newCmd;
-                    if (GS_CODEX) { delete h.commandWindows; delete h.command_windows; }
                     repointed++;
                   }
                   // Within-entry twin collapse: two dead copies of the same

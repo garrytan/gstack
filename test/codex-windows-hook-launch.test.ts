@@ -42,13 +42,13 @@ function runBashFile(lines: string[], opts: SpawnSyncOptionsWithStringEncoding) 
   return runScriptSync(scriptPath, [], opts);
 }
 
-function runLauncher(bashPath: string, hookPath: string, shellBin = '', cwd = dir) {
+function runLauncher(bashPath: string, hookPath: string, shellBin = '', cwd = dir, bunBin = '') {
   return runBashFile(
     [
       'set -euo pipefail',
       BUN_CONFIG_LINE,
       LAUNCHER_FN,
-      '_codex_windows_hook_command "$TEST_BASH_PATH" "$TEST_HOOK_PATH" "$TEST_SHELL_BIN"',
+      '_codex_windows_hook_command "$TEST_BASH_PATH" "$TEST_HOOK_PATH" "$TEST_SHELL_BIN" "$TEST_BUN_BIN"',
     ],
     {
       cwd,
@@ -57,12 +57,39 @@ function runLauncher(bashPath: string, hookPath: string, shellBin = '', cwd = di
         TEST_BASH_PATH: bashPath,
         TEST_HOOK_PATH: hookPath,
         TEST_SHELL_BIN: shellBin,
+        TEST_BUN_BIN: bunBin,
       },
       encoding: 'utf8',
       timeout: 30_000,
     },
   );
 }
+
+/** Build a copied Codex runtime root (like Windows setup) with .source-path and NO review/SKILL.md inside the runtime root. */
+function makeCopiedCodexRuntime(codexHome: string): string {
+  const runtimeRoot = path.join(codexHome, 'skills', 'gstack');
+  for (const rel of ['lib', path.join('hosts', 'codex', 'hooks'), path.join('hosts', 'claude', 'hooks'), path.join('careful', 'bin'), path.join('freeze', 'bin')]) {
+    fs.cpSync(path.join(ROOT, rel), path.join(runtimeRoot, rel), { recursive: true });
+  }
+  fs.mkdirSync(path.join(runtimeRoot, 'bin'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-session-kind'), path.join(runtimeRoot, 'bin', 'gstack-session-kind'));
+  fs.writeFileSync(path.join(runtimeRoot, '.source-path'), ROOT.replaceAll('\\', '/') + '\n');
+  const reviewSkillDir = path.join(codexHome, 'skills', 'gstack-review');
+  fs.mkdirSync(reviewSkillDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(reviewSkillDir, 'SKILL.md'),
+    '---\nname: review\ndescription: Pre-landing PR review\n---\n# Review\n',
+  );
+  fs.writeFileSync(path.join(reviewSkillDir, '.gstack-owned'), '');
+  return runtimeRoot;
+}
+
+const BLOCKED_ROLLOUT_LINES = fs
+  .readFileSync(path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'codex', 'exec-read-blocked.jsonl'), 'utf8')
+  .trimEnd()
+  .split('\n');
+const AT_FIRST_STOP_ROLLOUT =
+  BLOCKED_ROLLOUT_LINES.slice(0, BLOCKED_ROLLOUT_LINES.findIndex((l) => l.includes('<hook_prompt'))).join('\n') + '\n';
 
 describe('Codex native Windows commandWindows launcher (readable PowerShell)', () => {
   test.skipIf(process.platform === 'win32')('promotes Git for Windows usr/bin/bash.exe to bin/bash.exe wrapper with plain readable PowerShell', () => {
@@ -155,6 +182,72 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       const r = runLauncher(b, h, '', dir);
       expect(r.status, 'expected rejection for bash=' + JSON.stringify(b) + ' hook=' + JSON.stringify(h)).not.toBe(0);
     }
+
+    // bunBin prepend + deduplication + rejection of invalid/semicolon/relative bunBin paths.
+    const withBun = runLauncher(goodBash, goodHook, 'C:/Program Files/Git/usr/bin', dir, "C:/Users/O'Brien/.local/bin");
+    expect(withBun.status, withBun.stderr).toBe(0);
+    expect(withBun.stdout.trim()).toBe(
+      "$env:PATH = 'C:/Users/O''Brien/.local/bin;' + $env:PATH; & 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/dev/.codex/skills/gstack/hosts/codex/hooks/codex-skill-route-hook'",
+    );
+
+    const msysUsr = path.join(dir, 'C:', 'msys64', 'usr', 'bin');
+    fs.mkdirSync(msysUsr, { recursive: true });
+    fs.writeFileSync(path.join(msysUsr, 'bash.exe'), '');
+    const msysAndBun = runLauncher('C:/msys64/usr/bin/bash.exe', goodHook, 'C:/msys64/usr/bin', dir, 'C:/Users/dev/.local/bin');
+    expect(msysAndBun.status, msysAndBun.stderr).toBe(0);
+    expect(msysAndBun.stdout.trim()).toBe(
+      "$env:PATH = 'C:/msys64/usr/bin;C:/Users/dev/.local/bin;' + $env:PATH; & 'C:/msys64/usr/bin/bash.exe' --noprofile --norc -- 'C:/Users/dev/.codex/skills/gstack/hosts/codex/hooks/codex-skill-route-hook'",
+    );
+    const msysDup = runLauncher('C:/msys64/usr/bin/bash.exe', goodHook, 'C:/msys64/usr/bin', dir, 'c:/msys64/usr/bin');
+    expect(msysDup.status, msysDup.stderr).toBe(0);
+    expect(msysDup.stdout.trim()).toBe(
+      "$env:PATH = 'C:/msys64/usr/bin;' + $env:PATH; & 'C:/msys64/usr/bin/bash.exe' --noprofile --norc -- 'C:/Users/dev/.codex/skills/gstack/hosts/codex/hooks/codex-skill-route-hook'",
+    );
+
+    for (const badBin of ['/usr/local/bin', 'C:/Users/bad;path/bin', 'C:/Users/bad"q/bin', 'C:/Users/bad\nline/bin']) {
+      expect(runLauncher(goodBash, goodHook, '', dir, badBin).status, 'expected bunBin rejection: ' + badBin).not.toBe(0);
+    }
+    expect(runLauncher('C:/msys64/usr/bin/bash.exe', goodHook, 'C:/msys64/bad;bin', dir).status).not.toBe(0);
+  });
+
+  test('copied Codex runtime root follows .source-path so routing hints and Stop contract blocks work without SKILL.md copies', () => {
+    const codexHome = path.join(dir, 'codex-copied');
+    const stateRoot = path.join(dir, 'state-copied');
+    fs.mkdirSync(stateRoot, { recursive: true });
+    const runtimeRoot = makeCopiedCodexRuntime(codexHome);
+    expect(fs.existsSync(path.join(runtimeRoot, 'review', 'SKILL.md'))).toBe(false);
+
+    const routeTs = path.join(runtimeRoot, 'hosts', 'codex', 'hooks', 'codex-skill-route-hook.ts');
+    const routeRes = spawnSync(process.execPath, ['--no-env-file', '--config=' + (process.platform === 'win32' ? 'NUL' : '/dev/null'), routeTs], {
+      input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'please review my changes before merging', cwd: dir }),
+      env: { ...process.env, CODEX_HOME: codexHome, GSTACK_INSTALLED_SKILLS_DIR: '', GSTACK_STATE_ROOT: stateRoot, GSTACK_SKILL_ROUTING: 'on' },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(routeRes.status, routeRes.stderr).toBe(0);
+    const routeOut = JSON.parse(routeRes.stdout);
+    expect(String(routeOut.hookSpecificOutput?.additionalContext ?? '')).toContain('review');
+
+    const rolloutPath = path.join(dir, 'rollout-blocked.jsonl');
+    fs.writeFileSync(rolloutPath, AT_FIRST_STOP_ROLLOUT);
+    const stopTs = path.join(runtimeRoot, 'hosts', 'codex', 'hooks', 'codex-skill-contract-stop-hook.ts');
+    const stopRes = spawnSync(process.execPath, ['--no-env-file', '--config=' + (process.platform === 'win32' ? 'NUL' : '/dev/null'), stopTs], {
+      input: JSON.stringify({
+        hook_event_name: 'Stop',
+        session_id: 'copied-rt-session',
+        transcript_path: rolloutPath,
+        stop_hook_active: false,
+        last_assistant_message: 'Review looks good.',
+        cwd: dir,
+      }),
+      env: { ...process.env, CODEX_HOME: codexHome, GSTACK_INSTALLED_SKILLS_DIR: '', GSTACK_STATE_ROOT: stateRoot, GSTACK_SKILL_CONTRACTS: 'on' },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(stopRes.status, stopRes.stderr).toBe(0);
+    const stopOut = JSON.parse(stopRes.stdout);
+    expect(stopOut.decision).toBe('block');
+    expect(String(stopOut.reason ?? '')).toContain('review');
   });
 
   test.skipIf(process.platform !== 'win32')('real Windows PowerShell executes generated commandWindows with spaces, metacharacters, Unicode apostrophe, stripped PATH, and preserved exit code', () => {
@@ -283,21 +376,42 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
     }
   }, 120_000);
 
-  test.skipIf(process.platform !== 'win32')('real Windows PowerShell runs gstack Codex destructive-guard and /freeze hooks end-to-end with awaited TS entrypoints', () => {
+  test.skipIf(process.platform !== 'win32')('real Windows PowerShell runs all four hooks from a copied runtime root with isolated Bun absent from Codex PATH', () => {
     const codexHome = path.join(dir, 'codex');
     const stateRoot = path.join(dir, 'state');
     const workDir = path.join(dir, 'work');
     const allowedDir = path.join(workDir, 'allowed');
+    const isolatedBunDir = path.join(dir, 'isolated-bun-bin');
     fs.mkdirSync(codexHome, { recursive: true });
     fs.mkdirSync(stateRoot, { recursive: true });
     fs.mkdirSync(allowedDir, { recursive: true });
+    fs.mkdirSync(isolatedBunDir, { recursive: true });
+    fs.copyFileSync(process.execPath, path.join(isolatedBunDir, 'bun.exe'));
     fs.writeFileSync(path.join(stateRoot, 'freeze-dir.txt'), allowedDir + '\n');
 
+    const runtimeRoot = makeCopiedCodexRuntime(codexHome);
+    expect(fs.existsSync(path.join(runtimeRoot, 'review', 'SKILL.md'))).toBe(false);
+
     const hooksFile = path.join(codexHome, 'hooks.json');
-    const guardHook = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook').replaceAll('\\', '/');
-    const freezeHook = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-freeze-hook').replaceAll('\\', '/');
-    const routeHook = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-skill-route-hook').replaceAll('\\', '/');
-    const contractHook = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-skill-contract-stop-hook').replaceAll('\\', '/');
+    const guardHook = path.join(runtimeRoot, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook').replaceAll('\\', '/');
+    const freezeHook = path.join(runtimeRoot, 'hosts', 'codex', 'hooks', 'codex-freeze-hook').replaceAll('\\', '/');
+    const routeHook = path.join(runtimeRoot, 'hosts', 'codex', 'hooks', 'codex-skill-route-hook').replaceAll('\\', '/');
+    const contractHook = path.join(runtimeRoot, 'hosts', 'codex', 'hooks', 'codex-skill-contract-stop-hook').replaceAll('\\', '/');
+
+    // During setup registration, put isolatedBunDir ahead of PATH so commandWindows pins it.
+    const setupEnv: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (!/^path$/i.test(k) && v !== undefined) setupEnv[k] = v;
+    }
+    setupEnv.PATH = isolatedBunDir + ';' + (process.env.PATH ?? '');
+    setupEnv.CODEX_HOME = codexHome;
+    setupEnv.GSTACK_HOOKS_FORMAT = 'codex';
+    setupEnv.TEST_ROUTE = routeHook;
+    setupEnv.TEST_GUARD = guardHook;
+    setupEnv.TEST_FREEZE = freezeHook;
+    setupEnv.TEST_CONTRACT = contractHook;
+    setupEnv.TEST_SETTINGS = path.join(ROOT, 'bin', 'gstack-settings-hook').replaceAll('\\', '/');
+    setupEnv.TEST_HOOKS_FILE = hooksFile.replaceAll('\\', '/');
 
     const reg = runBashFile(
       [
@@ -315,17 +429,7 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
         '_codex_hook_gate skill_contracts on test',
       ],
       {
-        env: {
-          ...process.env,
-          CODEX_HOME: codexHome,
-          GSTACK_HOOKS_FORMAT: 'codex',
-          TEST_ROUTE: routeHook,
-          TEST_GUARD: guardHook,
-          TEST_FREEZE: freezeHook,
-          TEST_CONTRACT: contractHook,
-          TEST_SETTINGS: path.join(ROOT, 'bin', 'gstack-settings-hook').replaceAll('\\', '/'),
-          TEST_HOOKS_FILE: hooksFile.replaceAll('\\', '/'),
-        },
+        env: setupEnv,
         encoding: 'utf8',
         timeout: 60_000,
       },
@@ -339,19 +443,28 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
     const freezeCmd: string = doc.hooks.PreToolUse.find((g: any) => g.matcher === 'apply_patch').hooks[0].commandWindows;
     const routeCmd: string = doc.hooks.UserPromptSubmit[0].hooks[0].commandWindows;
     const contractCmd: string = doc.hooks.Stop[0].hooks[0].commandWindows;
+    expect(guardCmd).toContain(isolatedBunDir.replaceAll('\\', '/'));
 
+    // Strip PATH down to System32 + WindowsPowerShell only so bun.exe is absent from Codex's PATH.
     const sysRoot = process.env.SystemRoot ?? 'C:\\Windows';
+    const strippedPath = sysRoot + '\\System32;' + sysRoot + '\\System32\\WindowsPowerShell\\v1.0';
     const psExe = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const runHook = (commandWindows: string, payload: unknown) => {
+      const env: NodeJS.ProcessEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (!/^path$/i.test(k) && v !== undefined) env[k] = v;
+      }
+      env.PATH = strippedPath;
+      env.CODEX_HOME = codexHome;
+      env.GSTACK_INSTALLED_SKILLS_DIR = '';
+      env.GSTACK_STATE_ROOT = stateRoot;
+      env.GSTACK_DESTRUCTIVE_GUARD = 'on';
+      env.GSTACK_SKILL_ROUTING = 'on';
+      env.GSTACK_SKILL_CONTRACTS = 'on';
       const wrapped = commandWindows + '\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1';
       return spawnSync(psExe, ['-NoProfile', '-Command', wrapped], {
         input: JSON.stringify(payload),
-        env: {
-          ...process.env,
-          CODEX_HOME: codexHome,
-          GSTACK_STATE_ROOT: stateRoot,
-          GSTACK_DESTRUCTIVE_GUARD: 'on',
-        },
+        env,
         encoding: 'utf8',
         timeout: 60_000,
       });
@@ -384,10 +497,25 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
     expect(freezeAllow.status, freezeAllow.stderr).toBe(0);
     expect(freezeAllow.stdout.trim()).toBe('');
 
-    const routeRes = runHook(routeCmd, { hook_event_name: 'UserPromptSubmit', prompt: 'hello world', cwd: workDir });
+    const routeRes = runHook(routeCmd, {
+      hook_event_name: 'UserPromptSubmit',
+      prompt: 'please review my changes before merging',
+      cwd: workDir,
+    });
     expect(routeRes.status, routeRes.stderr).toBe(0);
+    expect(String(JSON.parse(routeRes.stdout).hookSpecificOutput?.additionalContext ?? '')).toContain('review');
 
-    const stopRes = runHook(contractCmd, { hook_event_name: 'Stop', stop_hook_active: false, cwd: workDir });
+    const rolloutPath = path.join(dir, 'rollout-win-blocked.jsonl');
+    fs.writeFileSync(rolloutPath, AT_FIRST_STOP_ROLLOUT);
+    const stopRes = runHook(contractCmd, {
+      hook_event_name: 'Stop',
+      session_id: 'win-copied-rt-session',
+      transcript_path: rolloutPath,
+      stop_hook_active: false,
+      last_assistant_message: 'Review looks good.',
+      cwd: workDir,
+    });
     expect(stopRes.status, stopRes.stderr).toBe(0);
+    expect(JSON.parse(stopRes.stdout).decision).toBe('block');
   }, 120_000);
 });

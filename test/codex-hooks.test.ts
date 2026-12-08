@@ -310,13 +310,31 @@ describe('gstack-settings-hook: Codex hooks.json format', () => {
     expect(claudeRefuse.out).toContain('GSTACK_HOOKS_FORMAT=codex');
     expect(fs.existsSync(claudeSettings)).toBe(false);
 
-    // prune-stale --repoint clears stale commandWindows when h.command moves to a new root.
+    // prune-stale --repoint refuses to drop commandWindows on a LIVE Codex hook (leaves working registration untouched).
+    const liveRoot = path.join(dir, 'live-root');
+    const liveHook = ROUTE_CMD(liveRoot);
+    fs.mkdirSync(path.dirname(liveHook), { recursive: true });
+    fs.writeFileSync(liveHook, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
     const nextRoot = path.join(dir, 'next-root');
     const nextHook = ROUTE_CMD(nextRoot);
     fs.mkdirSync(path.dirname(nextHook), { recursive: true });
     fs.writeFileSync(nextHook, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
-    const repoint = settingsHook(['prune-stale', '--repoint', nextRoot]);
-    expect(repoint.code, repoint.out).toBe(0);
+
+    const seedLive = settingsHook([
+      'ensure-event', '--event', 'UserPromptSubmit', '--command', liveHook,
+      '--source', 'gstack-skill-route', '--timeout', '5', '--command-windows', winCmd,
+    ]);
+    expect(seedLive.code, seedLive.out).toBe(0);
+    const liveBytes = fs.readFileSync(hooksFile(), 'utf8');
+    const refuseLive = settingsHook(['prune-stale', '--repoint', nextRoot]);
+    expect(refuseLive.code, refuseLive.out).toBe(3);
+    expect(refuseLive.out).toContain('cannot repoint live Codex hook carrying commandWindows');
+    expect(fs.readFileSync(hooksFile(), 'utf8')).toBe(liveBytes);
+
+    // Once the old root is gone (dead hook), prune-stale --repoint moves command to nextRoot and clears stale commandWindows.
+    fs.rmSync(liveRoot, { recursive: true, force: true });
+    const repointDead = settingsHook(['prune-stale', '--repoint', nextRoot]);
+    expect(repointDead.code, repointDead.out).toBe(0);
     const afterRepoint = read();
     expect(afterRepoint.hooks.UserPromptSubmit[0].hooks[0].command).toBe(nextHook);
     expect(afterRepoint.hooks.UserPromptSubmit[0].hooks[0].commandWindows).toBeUndefined();

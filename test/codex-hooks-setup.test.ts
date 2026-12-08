@@ -223,6 +223,13 @@ describe('setup: Codex hook registration', () => {
 
     const mockBin = path.join(dir, 'mock-bin');
     fs.mkdirSync(mockBin, { recursive: true });
+    const mockBunDir = path.join(dir, 'mock-bun-bin');
+    fs.mkdirSync(mockBunDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(mockBunDir, 'bun'),
+      '#!/usr/bin/env bash\nexec "' + process.execPath + '" "$@"\n',
+      { mode: 0o755 },
+    );
     fs.writeFileSync(
       path.join(mockBin, 'cygpath'),
       [
@@ -230,6 +237,7 @@ describe('setup: Codex hook registration', () => {
         'for a in "$@"; do last="$a"; done',
         'case "$last" in',
         '  /usr/bin) printf "%s\n" "C:/Program Files/Git/usr/bin" ;;',
+        '  *mock-bun-bin) printf "%s\n" "C:/Users/Jane Doe/.local/bin" ;;',
         '  *bash*) printf "%s\n" "C:/Program Files/Git/usr/bin/bash.exe" ;;',
         '  *) printf "C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/%s\n" "$(basename "$last")" ;;',
         'esac',
@@ -260,13 +268,13 @@ describe('setup: Codex hook registration', () => {
       '_codex_hook_gate freeze on "/freeze"',
     ].join('\n');
 
-    const r = run(script, { PATH: mockBin + ':' + (process.env.PATH ?? '') });
+    const r = run(script, { PATH: mockBin + ':' + mockBunDir + ':' + (process.env.PATH ?? '') });
     expect(r.code, r.out).toBe(0);
     expect(hooks().UserPromptSubmit).toEqual([{
       hooks: [{
         type: 'command',
         command: bareRoute,
-        commandWindows: "& 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-skill-route-hook'",
+        commandWindows: "$env:PATH = 'C:/Users/Jane Doe/.local/bin;' + $env:PATH; & 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-skill-route-hook'",
         timeout: 5,
       }],
     }]);
@@ -275,7 +283,7 @@ describe('setup: Codex hook registration', () => {
       hooks: [{
         type: 'command',
         command: runtimeRoot + '/hosts/codex/hooks/codex-freeze-hook',
-        commandWindows: "& 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-freeze-hook'",
+        commandWindows: "$env:PATH = 'C:/Users/Jane Doe/.local/bin;' + $env:PATH; & 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-freeze-hook'",
         timeout: 10,
       }],
     }]);
