@@ -211,8 +211,10 @@ async function main(): Promise<void> {
 // Only run the stdin→stdout pipeline when executed as a hook, not when imported
 // by the unit test (which exercises the exported pure functions).
 if (import.meta.main) {
-  main().catch((e) => {
+  try {
+    await main();
+  } catch (e) {
     logHookError(`main crash: ${(e as Error).message}`);
     defer();
-  });
+  }
 }

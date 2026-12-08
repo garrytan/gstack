@@ -90,10 +90,16 @@ async function main(host: HookHost): Promise<void> {
 }
 
 /** Runs the hook for one host and exits 0; the Codex wrapper (hosts/codex/hooks/codex-skill-route-hook.ts) passes codex. */
-export function runSkillRouteHook(host: HookHost = hookHost()): void {
-  main(host)
-    .catch(e => trace({ event: 'error', why: e instanceof Error ? e.message : String(e) }, true))
-    .finally(() => process.exit(0));
+export async function runSkillRouteHook(host: HookHost = hookHost()): Promise<void> {
+  try {
+    await main(host);
+  } catch (e) {
+    trace({ event: 'error', why: e instanceof Error ? e.message : String(e) }, true);
+  } finally {
+    process.exit(0);
+  }
 }
 
-if (import.meta.main) runSkillRouteHook();
+if (import.meta.main) {
+  await runSkillRouteHook();
+}

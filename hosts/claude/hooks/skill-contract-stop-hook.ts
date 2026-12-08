@@ -171,6 +171,18 @@ async function main(): Promise<void> {
   }
 }
 
-main()
-  .catch(e => (e instanceof StateError ? failOpen(e.file, e.why) : failOpen('<hook>', `unexpected error: ${e instanceof Error ? e.message : String(e)}`)))
-  .finally(() => process.exit(0));
+/** Runs the Stop hook and exits 0; the Codex wrapper (hosts/codex/hooks/codex-skill-contract-stop-hook.ts) calls this directly. */
+export async function runSkillContractStopHook(): Promise<void> {
+  try {
+    await main();
+  } catch (e) {
+    if (e instanceof StateError) failOpen(e.file, e.why);
+    else failOpen('<hook>', `unexpected error: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    process.exit(0);
+  }
+}
+
+if (import.meta.main) {
+  await runSkillContractStopHook();
+}

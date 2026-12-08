@@ -346,6 +346,12 @@ function repairTimeline(slug: string, deadline: number): void {
   }
 }
 
-main()
-  .catch((err) => logHookError(`unexpected: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`))
-  .finally(() => process.exit(0));
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (err) {
+    logHookError(`unexpected: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+  } finally {
+    process.exit(0);
+  }
+}

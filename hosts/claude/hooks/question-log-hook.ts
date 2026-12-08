@@ -336,8 +336,10 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) {
-  main().catch((e) => {
+  try {
+    await main();
+  } catch (e) {
     logHookError(`main crash: ${(e as Error).message}`);
     process.exit(0);
-  });
+  }
 }

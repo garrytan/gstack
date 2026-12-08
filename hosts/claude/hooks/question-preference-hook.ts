@@ -572,7 +572,11 @@ async function main(): Promise<void> {
   passThrough(memoryContext);
 }
 
-main().catch((e) => {
-  logHookError(`main crash: ${(e as Error).message}`);
-  passThrough();
-});
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (e) {
+    logHookError(`main crash: ${(e as Error).message}`);
+    passThrough();
+  }
+}

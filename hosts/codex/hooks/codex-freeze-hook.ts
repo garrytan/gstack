@@ -523,10 +523,14 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) {
-  main().catch(async (err) => {
+  try {
+    await main();
+  } catch (err) {
     if (isFreezeActive()) {
       const msg = err instanceof Error ? err.message : 'unexpected error';
       await writeStdoutFlushed(JSON.stringify(deny(`[freeze] Codex freeze hook hit an unexpected error (${msg}; fail closed). Run /unfreeze to remove the boundary.`)) + '\n');
     }
-  }).finally(() => process.exit(0));
+  } finally {
+    process.exit(0);
+  }
 }

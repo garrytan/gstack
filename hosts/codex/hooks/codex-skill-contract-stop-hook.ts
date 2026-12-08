@@ -6,4 +6,8 @@
  * which it tells from a Claude Code transcript by content. Same switch (skill_contracts), deadline, records and log.
  * Docs: docs/skill-routing-and-contracts.md#codex.
  */
-import '../../claude/hooks/skill-contract-stop-hook.ts';
+import { runSkillContractStopHook } from '../../claude/hooks/skill-contract-stop-hook.ts';
+
+if (import.meta.main) {
+  await runSkillContractStopHook();
+}
