@@ -125,8 +125,8 @@ Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-st
 - **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets (`path:line`, trigger, trace). **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`.**
 - **Broken CLI/API contract = `CRITICAL`** (bad flag/exit `0` on err).
-- **`INFORMATIONAL` (never `CRITICAL`):** nits/docs/dups; simplification lens (scope creep, moving parts, CC>10). `NO FINDINGS` ok.
-- **One root cause = one finding** (max).
+- **`INFORMATIONAL` (never `CRITICAL`):** nits/docs/guesses/dups; simplification lens (scope creep, moving parts, CC>10). `NO FINDINGS` ok.
+- **One root cause = one finding**.
 
 **Evidence-Backed Blocker Gate:** `path:line`, quote, trigger+trace, callers.
 **Read-Only Sandbox Calibration:** traced bugs stay `CRITICAL`.
@@ -140,12 +140,12 @@ inline: no army
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** check `path:line`. **REQUIRED if `CRITICAL >= 1`:** `gstack-review-precision gate --repo . [--read-only] --format text`.
+**Pre-Report Self-Verify & Dedup:** `path:line`. **REQUIRED if `CRITICAL >= 1`:** `gstack-review-precision gate --repo . [--read-only] --format text`.
 `9–10` proven, `7–8` verified, `5–6` med, `1–4` drop.
 Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (N/10) path:line — bug. Fix: ...`; `Gate edits: <summary|none: why>`.
 
 ## Step 5: Fix-First Review
-Read-only: report/stop. Interactive: Steps 4.7–4.8 (inline: keep 4.7 smoke).
+Read-only: report/stop. Interactive: Step 4.7–Step 4.8 (inline: keep 4.7 smoke).
 > **STOP.** Before Step 5.0 skip reuse, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
@@ -153,4 +153,4 @@ Read-only: report/stop. Interactive: Steps 4.7–4.8 (inline: keep 4.7 smoke).
 `full-workflow.md` (inline: `gstack-review-log`).
 
 ## Important Rules
-- Verify `path:line`; `NO FINDINGS` beats false blockers. No commit/push/PR (`/gstack-ship`).
+- Verify `path:line`; `NO FINDINGS` > false blockers. No commit/push/PR (`/gstack-ship`).

@@ -35,9 +35,10 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
 
   test('ETHOS.md harmonizes Principle 1 and defines Principle 10 with summary and Credits alignment', () => {
     const ethos = read('ETHOS.md');
-    expect(ethos).toContain("full test coverage for\nthe module's behavior, full feature implementation, all reachable edge cases,\nand real error paths.");
-    expect(ethos).toContain('Boil the requirement,\nnot the mechanism');
-    expect(ethos).not.toContain('100% test coverage for a\nmodule, full feature implementation, all edge cases, complete error paths.');
+    const ethosFlat = ethos.replace(/\s+/g, ' ');
+    expect(ethosFlat).toContain("full test coverage for the module's behavior, full feature implementation, all reachable edge cases, and real error paths.");
+    expect(ethosFlat).toContain('Boil the requirement, not the mechanism:');
+    expect(ethosFlat).not.toContain('100% test coverage for a module, full feature implementation, all edge cases, complete error paths.');
 
     expect(ethos).toContain('## 10. Clear Thinking, Fewer Moving Parts');
     expect(ethos).toContain('Write the plain-prose thesis first; let structure and code follow.');
@@ -88,6 +89,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     ];
     for (const { label, text } of skillDocs) {
       expect(text, `${label}: missing non-blocking simplification lens`).toContain('simplification lens (scope creep, moving parts, CC>10)');
+      expect(text, `${label}: guesses must stay in never-CRITICAL INFORMATIONAL list`).toMatch(/INFORMATIONAL` \(never `CRITICAL`\):\*\*[^\n]*guesses/);
       expect(text, `${label}: missing CRITICAL blocking floor`).toContain('would fail a test, break production, or lose data or secrets');
     }
 
