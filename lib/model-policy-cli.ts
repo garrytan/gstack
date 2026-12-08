@@ -86,24 +86,30 @@ Roles:
                   Google arm stays on gemini-4-neon unless model_<tier>_openai
                   is explicitly pinned or --provider openai is passed.
                   Pricing per arm comes from lib/pricing.ts via gstack-eval-plan arms.
-  agent           The model you want gstack's working agents (lanes, subagents,
-                  reviewers) to run on: your preference, not a gstack policy.
-                  Precedence: --request (one job, never saved), then agent_model
-                  in config.yaml (this machine), then agent_model in the file
-                  GSTACK_PREFERENCES_FILE names (on Capy, preferences.yaml in
-                  the gstack skill folder), then host (keep the agent's own
-                  model). Values: host, a family (opus, fable, sonnet, haiku,
-                  astra, sol, luna, terra, neon) or <provider>/<model>.
-                  A cross-family outside voice and a model under test in an eval
-                  ignore it.
-  ux_design       (alias: design) Optional preference for UX, UI, and design
-                  work (specs, mockups, UI builds, design polish). Precedence:
-                  --request (one job, never saved), then ux_design_model in
-                  config.yaml (this machine), then ux_design_model in
-                  GSTACK_PREFERENCES_FILE (preferences.yaml), then falls back
-                  to agent_model (or host when both are unset). Reports
-                  cross-family reviewer families/models that exclude the
-                  authoring model's provider family (never same-family review).
+  agent           Default builder model for working agents (lanes, subagents,
+                  backend, infrastructure, OAuth, stream proxies, VPNs, computer
+                  vision/data pipelines, push notifications, tests, and plumbing):
+                  your preference, not a gstack policy (e.g. google/gemini-4-neon
+                  xhigh). Precedence: --request (one job, never saved), then
+                  agent_model in config.yaml (this machine), then agent_model in
+                  GSTACK_PREFERENCES_FILE (on Capy, preferences.yaml in the
+                  gstack skill folder), then host (keep the agent's own model).
+                  Values: host, a family (opus, fable, sonnet, haiku, astra, sol,
+                  luna, terra, neon) or <provider>/<model>. A cross-family
+                  outside voice and a model under test in an eval ignore it.
+  ux_design       (alias: design) Optional preference strictly for UX, UI, and
+                  design views/components (specs, mockups, UI builds, design
+                  polish, plus bounded hard/security escalation legs; e.g.
+                  anthropic/claude-fable-5-2). Backend, infrastructure, OAuth,
+                  stream proxies, VPNs, computer vision/data pipelines, push
+                  notifications, tests, and plumbing MUST stay on agent_model
+                  (e.g. google/gemini-4-neon xhigh). Precedence: --request (one
+                  job, never saved), then ux_design_model in config.yaml (this
+                  machine), then ux_design_model in GSTACK_PREFERENCES_FILE
+                  (preferences.yaml), then falls back to agent_model (or host
+                  when both are unset). Reports cross-family reviewer
+                  families/models that exclude the authoring model's provider
+                  family (never same-family review).
   escalation      Deterministic model routing for hard, broken or mission-critical
                   work. Respects auto_escalate (default off) and provider fallback;
                   keeps gemini-4-carbon strictly in read-only audits.
