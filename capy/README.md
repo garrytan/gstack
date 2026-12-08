@@ -24,6 +24,14 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/
 
 ## The numbers
 
+### Four-week factory audit (Nov 7–Dec 5, 2026)
+
+Across 10 to 14 active repositories over four weeks, our org merged **4,552 PRs** with **5 genuine production reverts (0.11%)** after hand-reading all 8 revert commits.
+**3,703 PRs (81.3%)** were Capy-linked agent PRs (2,629 with a recorded `/gstack-ship` run), accounting for **1 real revert (0.03%)**, a **1.71h** 4-week median open-to-merge time (**1.42h** in the latest week), and **$30.68 median / $39.92 mean** list cost per PR (**$147,832** total attributed spend).
+See [docs/research/2026-12-four-week-factory-audit.md](../docs/research/2026-12-four-week-factory-audit.md) for the weekly breakdown, hand-read revert audit, model escalation cohorts, and clean-room `capy/bootstrap.sh` install timings.
+
+### Initial 14-day baseline (Oct 15–29, 2026)
+
 The 14 days from the 2026-10-15 fix waves (the Captain took over
 the next day) against the 14 days before, measured from git and GitHub[^1]:
 
