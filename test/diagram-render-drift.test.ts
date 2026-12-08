@@ -55,6 +55,13 @@ describe("diagram-render bundle drift", () => {
     expect(html).toContain("VITE_APP_FIREBASE_CONFIG:'{}'");
   });
 
+  test("the bundle embeds no host build path (path-deterministic across staging dirs)", async () => {
+    const html = await Bun.file(DIST_HTML).text();
+    expect(html).not.toMatch(/__dirname\s*=\s*["'](?:\/|[A-Za-z]:\\\\)/);
+    expect(html).not.toMatch(/__filename\s*=\s*["'](?:\/|[A-Za-z]:\\\\)/);
+    expect(html).not.toMatch(/["']\/(?:workspace|Users|home|tmp|var|github|root)\/[^"']*diagram-render/);
+  });
+
   test("BUILD_INFO srcSha256 matches src on disk (edited-src-forgot-rebuild guard)", async () => {
     // The deep rebuild check below needs node_modules, which CI doesn't
     // install for this nested package — this tier-1.5 fingerprint catches a
