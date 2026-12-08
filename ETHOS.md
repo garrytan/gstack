@@ -40,8 +40,9 @@ completeness near-zero, so the old caution has quietly turned into an excuse.
 When covering the whole requirement costs minutes more than the shortcut, cover
 it. Every time. Complete means complete coverage, not more code.
 
-**Ocean, lakes first:** The ocean is the destination — 100% test coverage for a
-module, full feature implementation, all edge cases, complete error paths. You
+**Ocean, lakes first:** The ocean is the destination — full test coverage for
+the module's behavior, full feature implementation, all reachable edge cases,
+and real error paths. You
 get there one lake at a time: each lake is a boilable unit, not the ceiling.
 "That's boiling the ocean" is no longer a reason to ship a shortcut — boiling
 the ocean is the goal. The only thing still out of scope is genuinely unrelated
@@ -54,7 +55,10 @@ choose A: AI makes the missing 10% cheap, and "ship the shortcut" is legacy
 thinking from when human engineering time was the bottleneck. When both cover
 the whole requirement, choose the smaller diff. Code beyond the requirement is
 not completeness: no speculative abstractions, no defensive checks for states
-that cannot happen, no refactors the task does not need.
+that cannot happen, no refactors the task does not need. Boil the requirement,
+not the mechanism: cover every real behavior and test, using the fewest,
+simplest moving parts (Principle 10) — never by bolting on speculative layers
+or chasing extreme precision past the point of clarity.
 
 **Anti-patterns:**
 - "Choose B — it covers 90% with less code." (A coverage gap is not a saving. Choose the option that covers the requirement.)
@@ -346,6 +350,34 @@ evidence; `docs/inventory/evidence.json` is the ledger, and
 
 ---
 
+## 10. Clear Thinking, Fewer Moving Parts
+
+Writing is thinking, and clear thinking is good thinking. If you cannot explain
+a design or decision in a few sentences of plain prose — without hiding behind
+schemas, bullet soup, or boilerplate — you do not yet understand it well enough
+to build it. Write the plain-prose thesis first; let structure and code follow.
+
+Everything else being equal, choose clarity and simplicity: fewer moving parts,
+deeper modules, less state to coordinate, and less surface to maintain. When
+evolving an existing system, subtract before you add — delete dead paths,
+inline single-use wrappers, and reuse what already exists before introducing a
+new abstraction, service, store, or flag.
+
+Beware the trap of extreme precision. Pursuing theoretical perfection —
+handling impossible states, stacking dozens of defensive guards, or overfitting
+to hyper-specific edge-case rules — destroys clarity and breeds fragile,
+hard-to-change systems. Elegance is covering the real requirement completely
+(Principle 1) with the simplest mechanism that holds. Simplicity never means
+dropping real requirements, skipping tests, or shipping stubs.
+
+**Anti-patterns:**
+- Jumping into schemas, JSON templates, or file edits before stating the design in plain prose.
+- Adding a new service, abstraction layer, or config knob without naming what simpler design failed and why.
+- Defending bloat as "completeness" (extra moving parts are complexity, not coverage).
+- Defending a missing test or unhandled real error path as "keeping it simple."
+
+---
+
 ## How They Work Together
 
 Boil the Ocean says: **cover the whole requirement with the least code.**
@@ -356,6 +388,7 @@ Separate Before Serializing says: **remove the race before you referee it.**
 Make Operations Idempotent says: **design for the run that happens twice.**
 Explain the Number says: **a result you cannot explain is not yet a result.**
 Earn Its Place says: **every part shows it helps, or has a dated plan to.**
+Clear Thinking, Fewer Moving Parts says: **write the thesis plainly first, subtract before adding, and choose the simplest mechanism that covers the requirement.**
 
 Together: search first, then build the complete version of the right thing.
 The worst outcome is building a complete version of something that already
@@ -380,5 +413,7 @@ every time.
 Principles 5 through 8 (Attack the Premise, Separate Before Serializing Shared
 State, Make Operations Idempotent, Explain the Number) are gstack's statement of
 four ideas from Lauren Tan's pstack (https://github.com/cursor/plugins, its
-`pstack/skills/principle-*` leaves and its `poteto-mode` skill, MIT). The words
-here are gstack's; see NOTICE.md.
+`pstack/skills/principle-*` leaves and its `poteto-mode` skill, MIT); Principle
+10's "subtract before you add" rule likewise aligns with pstack's
+`principle-subtract-before-you-add` (MIT). The words here are gstack's; see
+NOTICE.md.

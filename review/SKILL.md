@@ -80,7 +80,7 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 # Pre-Landing PR Review
 
-Prefix `gstack-*`: `~/.claude/skills/gstack/bin/` (stripped bundles skip missing).
+`gstack-*`: `~/.claude/skills/gstack/bin/` (stripped bundles skip).
 
 ## Step 0: Detect platform and base branch
 Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, `main`/`master`.
@@ -114,7 +114,7 @@ inline: skip
 Read `~/.claude/skills/gstack/review/checklist.md` (else INCOMPLETE, `Checklist: unavailable`). Refs: `references/blocker-gate.md`, `references/secondary-flows.md`.
 
 ## Step 2.5: Check for review bot comments
-PR bots: `~/.claude/skills/gstack/review/greptile-triage.md`.
+Bots: `~/.claude/skills/gstack/review/greptile-triage.md`.
 
 ## Step 3: Get the diff
 Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-standard`, callers/guards (inline: skip `full-workflow.md`).
@@ -122,15 +122,14 @@ Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-st
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Step 4: Critical pass (core review)
-- **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets (`path:line`, trigger, trace). **Never downgrade a verified bug to `INFORMATIONAL`.**
+- **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets. **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`.**
 - **Broken CLI/API contract = `CRITICAL`** (bad flag/arg, exit `0` on err).
-- **`INFORMATIONAL`:** nits/docs/guesses. `NO FINDINGS` ok.
+- **`INFORMATIONAL` (never `CRITICAL`):** nits/docs/guesses/dups; simplification (`advisory:true`, ASK-only/no AUTO-FIX: scope creep, moving parts, CC>10). `NO FINDINGS` ok.
 - **One root cause = one finding** (max severity).
 
 **Evidence-Backed Blocker Gate:** `path:line`, quote, trigger+trace, callers.
-**Never `CRITICAL`:** nits/guesses/dups.
-**Read-Only Sandbox Calibration:** code-traced bugs stay `CRITICAL`.
+**Read-Only Sandbox Calibration:** traced bugs stay `CRITICAL`.
 **Focused Specialists:** `review-army.md` (`<=300L`: risk-matched; `>200L` cross-cutting).
 
 ## Step 4.5: Review Army & Edge-Case Audit
@@ -141,8 +140,8 @@ inline: no army
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** check `path:line`. **REQUIRED if `CRITICAL >= 1`:** `gstack-review-precision gate --repo . [--read-only] --format text`.
-`9–10` proven, `7–8` verified, `5–6` med, `1–4` drop.
+**Pre-Report Self-Verify & Dedup:** `path:line`. **REQUIRED if `CRITICAL >= 1`:** `gstack-review-precision gate --repo . [--read-only] --format text`.
+`9-10` proven, `7-8` verified, `5-6` med, `1-4` drop.
 Format: `Pre-Landing Review: N issues (X critical, Y informational)` / `No issues found.`; `[CRITICAL|INFORMATIONAL] (N/10) path:line — bug. Fix: ...`; `Gate edits: <summary|none: why>`.
 
 ## Step 5: Fix-First Review
@@ -154,4 +153,4 @@ Read-only: report/stop. Interactive: Step 4.7–Step 4.8 (inline: keep 4.7 smoke
 `full-workflow.md` (inline: `gstack-review-log`).
 
 ## Important Rules
-- Verify `path:line`; `NO FINDINGS` beats false blockers. No commit/push/PR (`/gstack-ship`).
+Verify `path:line`; `NO FINDINGS` > false blockers; no commit/push/PR (`/gstack-ship`).

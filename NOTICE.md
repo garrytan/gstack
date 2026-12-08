@@ -146,7 +146,7 @@ design red flags in Section 1 of `plan-eng-review/sections/review-sections.md.tm
 `SKILL.md` / `sections/*.md` files. Each section names its source in a first-line comment.
 Written in gstack's words; no sentence is copied, so no license text is carried.
 
-Also ideas, not text, from `pstack/skills/principle-*`, `poteto-mode` and its eval playbook: ETHOS.md principles 5 to 8, the observable-questions rule in `plan-tune/SKILL.md.tmpl` and `docs/proactive.md`, the blinding rules in `eval-plan/SKILL.md.tmpl` and `docs/TESTING_INTERNALS.md`, and the limiter sentence in AGENTS.md step 4 (GSTA-124).
+Also ideas, not text, from `pstack/skills/principle-*`, `poteto-mode` and its eval playbook: ETHOS.md principles 5 to 8 (and principle 10's "subtract before you add" alignment with `principle-subtract-before-you-add`), the observable-questions rule in `plan-tune/SKILL.md.tmpl` and `docs/proactive.md`, the blinding rules in `eval-plan/SKILL.md.tmpl` and `docs/TESTING_INTERNALS.md`, and the limiter sentence in AGENTS.md step 4 (GSTA-124).
 
 ## pstack, ported scripts — Copyright (c) 2026 Lauren Tan — MIT License
 

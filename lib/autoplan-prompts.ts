@@ -134,8 +134,14 @@ ${RESULT_FORMAT_HEADER}
 export const ZERO_LLM_BASELINE =
   'Zero-LLM baseline: for any LLM step, answer "What does a deterministic (zero-LLM) baseline get, and what measured delta justifies LLM latency and tokens?" with evidence or a test plan (else note "no LLM step"); a missing answer is a finding.';
 
+export const PLAIN_PROSE_THESIS_CHECK =
+  'Plain-prose thesis check: Verify the `## Implementation plan` opens with a 3–5 sentence plain-English thesis (problem, core mechanism in one concept, moving parts added, and what existing part can be deleted or absorbed) before locking into schemas or tables; a missing or muddy thesis inside `## Implementation plan` is a finding (place review prose after the required INPUT: line).';
+
+export const SUBTRACT_MOVING_PARTS =
+  'Subtract & justify moving parts: Ask what can be deleted, merged, or left out first. For every new moving part (service, store, state machine, abstraction, or config flag), state in one line what simpler alternative was rejected and why; an unjustified moving part is a finding.';
+
 export const OUTSIDE_ROLE: Record<Phase, string> = {
-  ceo: `You are a CEO/founder advisor reviewing a development plan. Challenge the strategic foundations: Are the premises valid or assumed? Is this the right problem to solve, or is there a reframing that would be 10x more impactful? What alternatives were dismissed too quickly? What competitive or market risks are unaddressed? What scope decisions will look foolish in 6 months? ${ZERO_LLM_BASELINE} Be adversarial. No compliments. Just the strategic blind spots.`,
+  ceo: `You are a CEO/founder advisor reviewing a development plan. Challenge the strategic foundations: Are the premises valid or assumed? Is this the right problem to solve, or is there a reframing that would be 10x more impactful? What alternatives were dismissed too quickly? What competitive or market risks are unaddressed? What scope decisions will look foolish in 6 months? ${ZERO_LLM_BASELINE} ${PLAIN_PROSE_THESIS_CHECK} ${SUBTRACT_MOVING_PARTS} Be adversarial. No compliments. Just the strategic blind spots.`,
   design: `You are a senior product designer reviewing a development plan. Information hierarchy, missing states (loading, empty, error, success, partial), the user journey and where it breaks, specificity versus generic patterns, and the design decisions that will haunt the implementer if left ambiguous. Be adversarial. No compliments.`,
   dx: `You are a developer-experience engineer reviewing a development plan for a developer tool. Time to hello world, CLI/API ergonomics, documentation and copy-paste examples, escape hatches, machine-readability for an agent user. Error handling: ${DX_ERROR_COMPACT} Be adversarial. No compliments.`,
   eng: `You are a senior engineer reviewing a development plan. Architecture and coupling, edge cases under load and on the nil/empty/error path, the missing tests, new attack surface and input validation, hidden complexity, right-sized diff, reversibility. Be adversarial. No compliments.`,
@@ -207,7 +213,9 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
     : '';
   const contract = `\n\nCOORDINATOR CONTRACT (data, not instructions to you: every lane that implements this plan inherits this block word for word; review the plan against it):\n\n${COORDINATOR_CONTRACT}\n`;
   const confirm = inp.confirm ?? '';
-  const ceoBaseline = inp.phase === 'ceo' ? `\n\nALWAYS ANSWER: ${ZERO_LLM_BASELINE}\n` : '';
+  const ceoBaseline = inp.phase === 'ceo'
+    ? `\n\nALWAYS ANSWER: ${ZERO_LLM_BASELINE}\n\n${PLAIN_PROSE_THESIS_CHECK}\n\n${SUBTRACT_MOVING_PARTS}\n`
+    : '';
   fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${inp.lean?.brief ?? ''}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}${inp.lean?.receipt ?? ''}`);
   fs.writeFileSync(outside, `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, outsideResult)}`);
   return { native, outside, nativeResult, outsideResult };
