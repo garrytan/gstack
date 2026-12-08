@@ -29,7 +29,7 @@ import {
 import { CODEX_SUBAGENT_DISPATCH } from '../hosts/codex';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 import { RESOLVERS } from '../scripts/resolvers';
-import { expectTokens } from './helpers/prompt-structure';
+import { expectAbsent, expectTokens } from './helpers/prompt-structure';
 import { runGeneration } from '../scripts/gen-skill-docs';
 import { readSkillStartup } from './helpers/skill-startup';
 
@@ -913,7 +913,8 @@ describe('Antigravity CLI host render', () => {
     expect(glossary).toBeGreaterThan(-1);
     expect(glossary).toBeLessThan(md.indexOf('Read the echoed `KEY: value` STATUS lines'));
     const line = md.slice(glossary, md.indexOf('\n', glossary));
-    expectTokens(line, ['`ask_question`', '`run_command`', '`view_file`', '`write_to_file`', '`replace_file_content`', '`grep_search`', '`find_by_name`', '`invoke_subagent`']);
+    expectTokens(line, ['`ask_question`', '`run_command`', '`read_file`', '`write_file`', '`edit_file`', '`Edits`', '`invoke_subagent`', '800 lines', '45 KiB']);
+    expectAbsent(line, ['`view_file`', '`write_to_file`', '`replace_file_content`', '`multi_replace_file_content`', '`grep_search`', '`find_by_name`']);
   });
 
   test('frontmatter keeps only name and description, and every name equals its directory', () => {
@@ -958,7 +959,9 @@ describe('Gemini CLI host render', () => {
     expect(glossary).toBeLessThan(md.indexOf('Read the echoed `KEY: value` STATUS lines'));
     const line = md.slice(glossary, md.indexOf('\n', glossary));
     expectTokens(line, ['`ask_user`', '`run_shell_command`', '`read_file`', '`write_file`', '`replace`', '`grep_search`', '`glob`', '`invoke_agent`', '`exit_plan_mode`', '`activate_skill`']);
-    expectTokens(line, ['Antigravity', '`run_command`', '`view_file`', '`ask_question`']);
+    const agyNote = line.slice(line.indexOf('In Antigravity CLI'));
+    expectTokens(agyNote, ['Antigravity', '`run_command`', '`read_file`', '`ask_question`']);
+    expectAbsent(line, ['`view_file`']);
   });
 
   test('frontmatter keeps only name and description, and every name equals its directory', () => {
