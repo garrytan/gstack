@@ -1,0 +1,1 @@
+- Memory ingest now discovers and parses Gemini CLI session transcripts under `~/.gemini/tmp` (streaming JSONL, legacy JSON, and subagent chats), honoring `GEMINI_CONFIG_DIR`/`GEMINI_CLI_HOME`/`HOME`, canonical symlink containment, `new@` cutoff timestamps, and `--scan-secrets` rendered-page scanning.

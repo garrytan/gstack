@@ -17,6 +17,7 @@
  * Sources walked:
  *   ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<encoded-cwd>/<uuid>.jsonl — Claude Code sessions
  *   ${CODEX_HOME:-~/.codex}/sessions/YYYY/MM/DD/rollout-*.jsonl         — Codex CLI sessions
+ *   ${GEMINI_CONFIG_DIR:-${GEMINI_CLI_HOME:-~}/.gemini}/tmp/<proj>/chats/session-*.{jsonl,json} — Gemini CLI sessions
  *   ~/Library/Application Support/Cursor/User/*.vscdb — Cursor (V1.0.1 follow-up)
  *   ~/.gstack/projects/<slug>/learnings.jsonl       — typed: learning
  *   ~/.gstack/projects/<slug>/timeline.jsonl        — typed: timeline
@@ -108,6 +109,15 @@ import {
   type TranscriptConsent,
   type TranscriptPolicy,
 } from "../lib/transcript-consent";
+import {
+  geminiConfigRoot,
+  geminiJsonlPrefixFromLines,
+  geminiTranscriptPrefix,
+  isGeminiChatPath,
+  isGeminiMetadataRecord,
+  parseGeminiTranscript,
+  walkGeminiSessionFiles,
+} from "../lib/memory-ingest-gemini";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -149,7 +159,7 @@ interface PageRecord {
   slug: string;
   title: string;
   type: MemoryType;
-  agent?: "claude-code" | "codex" | "cursor";
+  agent?: "claude-code" | "codex" | "gemini-cli" | "cursor";
   body: string;
   tags: string[];
   source_path: string;
@@ -516,6 +526,8 @@ export function codexHomeRoot(env: NodeJS.ProcessEnv = process.env): string {
   return env.CODEX_HOME?.trim() || join(HOME, ".codex");
 }
 
+export { geminiConfigRoot };
+
 function* walkClaudeCodeProjects(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
   const root = join(claudeConfigRoot(), "projects");
   if (!existsSync(root)) return;
@@ -678,10 +690,18 @@ function* walkGstackArtifacts(ctx: WalkContext): Generator<{ path: string; type:
   }
 }
 
+function* walkGeminiSessions(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
+  for (const path of walkGeminiSessionFiles(ctx.windowStartMs)) {
+    if (!sessionPassesCutoff(ctx, path)) continue;
+    yield { path, type: "transcript" };
+  }
+}
+
 function* walkAllSources(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
   if (ctx.args.sources.has("transcript")) {
     yield* walkClaudeCodeProjects(ctx);
     yield* walkCodexSessions(ctx);
+    yield* walkGeminiSessions(ctx);
   }
   yield* walkGstackArtifacts(ctx);
 }
@@ -689,7 +709,7 @@ function* walkAllSources(ctx: WalkContext): Generator<{ path: string; type: Memo
 // ── Renderers ──────────────────────────────────────────────────────────────
 
 interface ParsedSession {
-  agent: "claude-code" | "codex";
+  agent: "claude-code" | "codex" | "gemini-cli";
   session_id: string;
   cwd: string;
   start_time?: string;
@@ -706,6 +726,9 @@ export function parseTranscriptJsonl(path: string, raw?: string): ParsedSession 
     raw ??= readFileSync(path, "utf-8");
   } catch {
     return null;
+  }
+  if (path.endsWith(".json") || isGeminiChatPath(path)) {
+    return parseGeminiTranscript(path, raw);
   }
   const lines = raw.split("\n").filter((l) => l.trim().length > 0);
   if (lines.length === 0) return null;
@@ -724,9 +747,12 @@ export function parseTranscriptJsonl(path: string, raw?: string): ParsedSession 
   }
   if (parsedLines.length === 0) return null;
 
-  // Detect format: Codex `session_meta` or Claude Code `type: user|assistant|tool`
+  // Detect format: Codex `session_meta`, Gemini CLI metadata/records, or Claude Code `type: user|assistant|tool`
   const first = parsedLines[0];
   const isCodex = first?.type === "session_meta" || first?.payload?.id != null;
+  if (!isCodex && isGeminiMetadataRecord(first)) {
+    return parseGeminiTranscript(path, raw);
+  }
   const agent: "claude-code" | "codex" = isCodex ? "codex" : "claude-code";
 
   let session_id = "";
@@ -1302,6 +1328,9 @@ const TRANSCRIPT_PROBE_MAX_BYTES = 256 * 1024;
  * preparePages only applies to transcripts (#2394).
  */
 export function transcriptPrefix(path: string): { cwd: string; startedAt: string } {
+  if (path.endsWith(".json") || isGeminiChatPath(path)) {
+    return geminiTranscriptPrefix(path);
+  }
   // Chunked read until the prefix contains at least one COMPLETE record
   // (newline), up to the hard cap — a first record larger than one chunk
   // (giant pasted prompt) must not truncate mid-JSON and mis-classify a
@@ -1349,6 +1378,9 @@ export function transcriptPrefix(path: string): { cwd: string; startedAt: string
         cwd = rec.payload?.cwd || rec.cwd || "";
         startedAt = rec.timestamp || rec.payload?.timestamp || "";
         break;
+      }
+      if (isGeminiMetadataRecord(rec)) {
+        return geminiJsonlPrefixFromLines(path, lines);
       }
     }
     // Claude Code: the first record with a cwd and the first with a timestamp.
