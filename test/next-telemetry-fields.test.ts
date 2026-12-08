@@ -18,7 +18,7 @@ function env(extra: Record<string, string> = {}): Record<string, string> {
     GSTACK_DIR: ROOT, GSTACK_SUPABASE_URL: 'https://telemetry.fixture.invalid', GSTACK_SUPABASE_ANON_KEY: 'fixture',
     GSTACK_TEST_BLOCK_LIVE_TELEMETRY: '1', GSTACK_SESSION_KIND: 'interactive',
     CI: '', GSTACK_TELEMETRY_SOURCE: '', EVALS_RUN_ID: '', GSTACK_EVAL_DIR: '',
-    GSTACK_ACTIVE_HOST: '', CLAUDECODE: '', CODEX_THREAD_ID: '', GSTACK_MODEL: '', ANTHROPIC_MODEL: '',
+    GSTACK_ACTIVE_HOST: '', CLAUDECODE: '', CODEX_THREAD_ID: '', CODEX_SANDBOX: '', GSTACK_MODEL: '', ANTHROPIC_MODEL: '',
     PATH: `${path.join(tmp, 'bin')}:${process.env.PATH}`,
     ...extra,
   };
