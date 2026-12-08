@@ -17,10 +17,10 @@ function git(cwd: string, ...args: string[]) {
 /** Step 1 item 2's commands from the /review template, run in order, with `<base>` bound. */
 function stepOneBlock(base: string): string {
   const body = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8');
-  const start = body.indexOf('2. Offline/no `origin`:');
+  const start = body.indexOf('2. `[ "${GSTACK_OFFLINE:-0}" = 0 ]');
   if (start < 0) throw new Error('Step 1 item 2 offline guard moved');
   const item = body.slice(start, body.indexOf('## Step 1.5:'));
-  const commands = [...item.matchAll(/`(git remote get-url origin [^`]+|DIFF_BASE=[^`]+)`/g)].map(m => m[1]!);
+  const commands = [...item.matchAll(/`(\[ "\$\{GSTACK_OFFLINE:-0\}" = 0 \] [^`]+|DIFF_BASE=[^`]+)`/g)].map(m => m[1]!);
   if (commands.length !== 2) throw new Error('Step 1 item 2 commands moved');
   return commands.join('\n').replaceAll('<base>', base);
 }
@@ -132,6 +132,41 @@ describe('/review Step 1 base refresh', () => {
     25_000,
   );
 
+  test.skipIf(process.platform === 'win32')(
+    'offline run with origin configured (GSTACK_OFFLINE=1) skips git fetch and still reports stale coverage',
+    () => {
+      const { root, repo } = clone();
+      const origPath = process.env.PATH ?? '';
+      const realGit = spawnSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+      expect(realGit.length).toBeGreaterThan(0);
+      const shQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+      const shimDir = path.join(root, 'shim-bin');
+      const logFile = path.join(root, 'git-subcommands.log');
+      fs.mkdirSync(shimDir);
+      fs.writeFileSync(
+        path.join(shimDir, 'git'),
+        `#!/usr/bin/env bash\necho "$1" >> ${shQuote(logFile)}\nPATH=${shQuote(origPath)} exec ${shQuote(realGit)} "$@"\n`,
+        { mode: 0o755 },
+      );
+
+      const env = { ...process.env, PATH: `${shimDir}:${origPath}`, GSTACK_OFFLINE: '1' };
+      const result = spawnSync('bash', ['-c', stepOneBlock('main')], { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      const rev = git(repo, 'rev-parse', '--short', 'origin/main');
+      expect(result.stdout).toContain(`BASE_REFRESH: stale ${rev}`);
+      expect(result.stdout).toMatch(/app\.ts \| 2 \+-/);
+
+      const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n');
+      expect(calls).toContain('rev-parse');
+      expect(calls).toContain('merge-base');
+      expect(calls).toContain('diff');
+      expect(calls).not.toContain('fetch');
+      expect(calls).not.toContain('remote');
+    },
+    25_000,
+  );
+
   test('the review guards git fetch for offline/no-origin repos and reports stale coverage instead of stopping', () => {
     const tmpl = fs.readFileSync(path.join(ROOT, 'review/SKILL.md.tmpl'), 'utf8');
     const claude = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
@@ -139,9 +174,11 @@ describe('/review Step 1 base refresh', () => {
 
     for (const [label, raw] of [['template', tmpl], ['claude', claude]] as const) {
       const body = raw.replace(/\s+/g, ' ');
-      expect(body, label).toContain('Offline/no `origin`: skip fetch');
-      expect(body, label).toContain('git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base>');
+      expect(body, label).toContain('[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base>');
+      expect(body, label).toContain('(offline: `GSTACK_OFFLINE=1`)');
       expect(body, label).toContain('`stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.');
+      expect(body, label).toContain('--finish <tok>');
+      expect(body, label).not.toContain('--finish edge-case-audit');
       expect(body, label).not.toContain('Run `git fetch origin <base>');
       expect(body, label).not.toContain('git fetch origin <base> --quiet && DIFF_BASE=');
     }
