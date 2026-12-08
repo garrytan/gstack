@@ -29,7 +29,7 @@ import { AppUsageError, parseStateFile, parseViewport, parseWaiverFile, type App
 import { ruleMeta } from './design-lint/rules/ids';
 import { MODEL_FAMILIES } from './model-families';
 import { checkVisualGate, type VisualGateReceipt } from './first-use-visual-gate';
-export { checkVisualGate, detectImageFormat, isUiPlatform, parseVisualGateCli, recommendedVisualJudges, recordVisualGate, uiBuilderOf, UI_PLATFORMS, type BenchmarkSource, type UiPlatform, type VisualBenchmark, type VisualDefect, type VisualDefectCategory, type VisualDefectSeverity, type VisualDefectStatus, type VisualGateCheckResult, type VisualGateInput, type VisualGateReceipt, type VisualImageFormat, type VisualJudge, type VisualJudgeInput, type VisualJudgeVerdict, type VisualScreenshotEvidence, type VisualScreenshotInput } from './first-use-visual-gate';
+export { checkVisualGate, detectImageFormat, inspectImage, isUiPlatform, KNOWN_VISUAL_JUDGE_FAMILIES, knownVisualJudgeFamily, MIN_SCREENSHOT_DIMENSION, parseVisualGateCli, recommendedVisualJudges, recordVisualGate, uiBuilderOf, UI_PLATFORMS, type BenchmarkSource, type ImageInfo, type ParsedVisualGateCli, type UiPlatform, type VisualBenchmark, type VisualDefect, type VisualDefectCategory, type VisualDefectSeverity, type VisualDefectStatus, type VisualGateCheckResult, type VisualGateInput, type VisualGateReceipt, type VisualImageFormat, type VisualJudge, type VisualJudgeInput, type VisualJudgeVerdict, type VisualScreenshotEvidence, type VisualScreenshotInput } from './first-use-visual-gate';
 
 export const FIRST_USE_ACTIONS = 5;
 export const LINK_FRESH_MS = 15 * 60 * 1000;

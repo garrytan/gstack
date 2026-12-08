@@ -168,10 +168,13 @@ export function renderPlayMessage(d: Decision, now: Date = new Date()): string {
   const limits = d.layout && m.full_house ? [`**Checked at the limits:** the builder declared them as ${m.full_house.limits}; gstack measured those screens at ${d.layout.viewports.join(' and ')} and found no cut-off or overlapping text${d.layout.waived ? ` beyond the ${d.layout.waived} left on purpose above` : ''}.`, ''] : [];
   const visualGate = d.visual_gate ? (() => {
     const vg = d.visual_gate;
-    const forms = [...new Set(vg.screenshots.map(s => s.form_factor))].join(', ');
-    const apps = [...new Set(vg.benchmarks.map(b => `${b.app} (${b.source})`))].join(', ');
-    const judges = vg.judges.map(j => j.model).join(' + ');
-    return [`**Visual & taste gate:** ${vg.screenshots.length} target-form-factor screenshot${vg.screenshots.length === 1 ? '' : 's'} (${forms}), benchmarked against ${apps}, graded by ${judges} with zero open P0/P1 visual, layout, truncation, or taste defects.`, ''];
+    const shots = Array.isArray(vg.screenshots) ? vg.screenshots : [];
+    const benches = Array.isArray(vg.benchmarks) ? vg.benchmarks : [];
+    const judgesList = Array.isArray(vg.judges) ? vg.judges : [];
+    const forms = [...new Set(shots.map(s => s.form_factor))].join(', ');
+    const apps = [...new Set(benches.map(b => `${b.app} (${b.source})`))].join(', ');
+    const judges = judgesList.map(j => j.model).join(' + ');
+    return [`**Visual & taste gate:** ${shots.length} target-form-factor screenshot${shots.length === 1 ? '' : 's'} (${forms}), benchmarked against ${apps}, graded by ${judges} with zero open P0/P1 visual, layout, truncation, or taste defects.`, ''];
   })() : [];
   const held = /^none$/i.test(m.holding.build) ? 'none yet: this is your first build of it.'
     : `${m.holding.build}. Known defects in it: ${m.holding.defects}.`;

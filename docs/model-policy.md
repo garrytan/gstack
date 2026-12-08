@@ -217,9 +217,11 @@ this cross-family constraint and the UI-only vs backend `scope` alongside its
 `crossFamilyReview` JSON block (`excludedFamily`, `allowedFamilies`,
 `primary`, and `recommended`). For pre-handoff UI visual checks
 (`gstack-first-use visual-gate`), Anthropic-authored UI requires at least two
-distinct non-Anthropic visual judge families — specifically
-`google/gemini-4-carbon` + `openai/gpt-6.2-astra` — and fails closed if any
-judge shares the UI builder's provider family.
+distinct recognized non-Anthropic visual judge families — recommended
+`google/gemini-4-carbon` + `openai/gpt-6.2-astra` — with every judge bound to
+`build_fingerprint` and captured `screenshot_sha256s`, failing closed if any
+judge shares the UI builder's provider family or uses an unrecognized model
+family.
 
 **On Capy.** Each cloud machine starts fresh, so config.yaml does not carry
 over. Keep your preferences in `preferences.yaml` next to the gstack skill's

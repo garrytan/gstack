@@ -9,6 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -38,20 +39,39 @@ const CHECKER = 'openai/gpt-6.2-sol';
 const TARGET = PLAY.target.name;
 let n = 0;
 const fresh = (name: string) => { const d = path.join(TMP, `${name}-${++n}`); fs.mkdirSync(d, { recursive: true }); return d; };
-const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+const makePng = (width = 393, height = 852, tag = 'screen'): Buffer => {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    return Buffer.concat([len, Buffer.from(type, 'ascii'), data, Buffer.alloc(4)]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', Buffer.from(`idat:${tag}`)), chunk('IEND', Buffer.alloc(0))]);
+};
+const sha256File = (file: string) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const shot = (dir: string, name = 'shot.png', body = 'png bytes') => { const f = path.join(dir, name); fs.writeFileSync(f, body); return f; };
-const realPng = (dir: string, name = 'screen.png', tag = 'screen') => { const f = path.join(dir, name); fs.writeFileSync(f, Buffer.concat([PNG_HEADER, Buffer.from(tag)])); return f; };
+const realPng = (dir: string, name = 'screen.png', tag = 'screen') => { const f = path.join(dir, name); fs.writeFileSync(f, makePng(393, 852, tag)); return f; };
 const passVisualGate = (r: { dir: string; work: string }, at: Date = T0) => {
+  const read = readManifest(r.dir);
+  if ('error' in read) throw new Error(read.error.detail);
+  const imgFile = realPng(r.work, `vg-${++n}.png`, `vg-${n}`);
+  const digest = sha256File(imgFile);
   const vg = recordVisualGate({
     dir: r.dir,
     baseDir: r.work,
     now: at,
     input: {
-      screenshots: [{ path: path.basename(realPng(r.work, `vg-${++n}.png`, `vg-${n}`)), form_factor: 'iPhone 17 Pro (393x852)', screen: 'Today list' }],
+      build_fingerprint: read.manifest.build.fingerprint,
+      screenshots: [{ path: path.basename(imgFile), form_factor: 'iPhone 17 Pro (393x852)', screen: 'Today list' }],
       benchmarks: [{ source: 'appllama', app: 'Things 3', reference: 'appllama:things-3/today', notes: 'Matched typographic hierarchy and 44pt targets' }],
       judges: [
-        { model: 'google/gemini-4-carbon', verdict: 'pass', summary: 'Clean visual hierarchy and native spacing' },
-        { model: 'openai/gpt-6.2-astra', verdict: 'pass', summary: 'Zero layout, truncation, or taste defects' },
+        { model: 'google/gemini-4-carbon', verdict: 'pass', summary: 'Clean visual hierarchy and native spacing', screenshot_sha256s: [digest] },
+        { model: 'openai/gpt-6.2-astra', verdict: 'pass', summary: 'Zero layout, truncation, or taste defects', screenshot_sha256s: [digest] },
       ],
       findings: [],
     },
@@ -1128,13 +1148,16 @@ describe('gstack-first-use (CLI, temporary HOME and drive)', () => {
 
     expect((await cli('check', '--run', dir, ...build)).code).toBe(3);
     const vgPng = realPng(work, 'cli-vg.png', 'cli-screen');
+    const vgSha = sha256File(vgPng);
+    const vgFp = /build_fingerprint=([^;]+)/.exec(begun.stdout)![1]!;
     const vg = await cli(
       'visual-gate', '--run', dir,
+      '--build-fingerprint', vgFp,
       '--form-factor', 'iPhone 17 Pro (393x852)',
       '--screenshot', vgPng,
       '--benchmark', 'appllama|Things 3|appllama:things-3/today|Matched typographic hierarchy and tap targets',
-      '--judge', 'google/gemini-4-carbon|pass|Strong hierarchy and native spacing',
-      '--judge', 'openai/gpt-6.2-astra|pass|Zero layout, truncation, or taste defects',
+      '--judge', `google/gemini-4-carbon|pass|Strong hierarchy and native spacing|${vgSha}`,
+      '--judge', `openai/gpt-6.2-astra|pass|Zero layout, truncation, or taste defects|${vgSha}`,
     );
     expect(vg.code).toBe(0);
     expect(vg.stdout).toMatch(/^FIRST_USE_VISUAL_GATE: pass screenshots=1 benchmarks=1 judges=google\/gemini-4-carbon,openai\/gpt-6\.2-astra open_p0=0 open_p1=0 receipt=/m);

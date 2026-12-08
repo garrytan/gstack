@@ -11,7 +11,7 @@
  *   gstack-first-use predict     --run <dir> --score <1-10> --why <text> --by <model> [--json]
  *   gstack-first-use links       --run <dir> --account <owner-equivalent account> --device-class ios|android|web|macos|server [--json]
  *   gstack-first-use layout      --run <dir> [--json]
- *   gstack-first-use visual-gate --run <dir> (--spec <visual-gate.json> | --screenshot … --form-factor … --benchmark … --judge … [--defect …]) [--json]
+ *   gstack-first-use visual-gate --run <dir> (--spec <visual-gate.json> | --build-fingerprint <fp> --screenshot … --form-factor … --benchmark … --judge … [--defect …]) [--json]
  *   gstack-first-use check       --run <dir> --platform … --commit … (--testflight … | --deploy …) [--json]
  *   gstack-first-use message --run <dir> --platform … --commit … (--testflight … | --deploy …)
  *   gstack-first-use score   --run <dir> --score <1-10> --words "<owner's exact words>" --by <who relayed them> [--json]
@@ -52,9 +52,10 @@ const HELP = `gstack-first-use — a cold first-use check: the owner's exact try
   layout      --run <dir>                 measure the play spec's crowded screens (full_house) with no model:
               exit 0 clean, 1 cut-off or overlapping text, 4 a state was not measured, 3 nothing to measure
   visual-gate --run <dir> --spec <visual-gate.json> [--json]
-              or inline: --screenshot <file[|form_factor[|screen]]> [--form-factor <label>]
+              or inline: --build-fingerprint <fp> --screenshot <file[|form_factor[|screen]]> [--form-factor <label>]
               --benchmark <appllama|live-reference|app|ref|notes> (or --benchmark-source/--benchmark-app/--benchmark-ref/--benchmark-notes)
-              --judge <model|pass|fail|summary> (repeat for >=2 non-builder families) [--defect <id|P0..P3|visual|layout|truncation|taste|open|resolved|summary[|resolution]>]
+              --judge <model|pass|fail|summary|sha256[,sha256...]> (repeat for >=2 recognized non-builder families)
+              [--defect <id|P0..P3|visual|layout|truncation|taste|open|resolved|summary[|resolution]>]
               Required on ios, android, web, and macos (exempt on server unless opted in): exit 0 pass, 1 open P0/P1 defects or invalid input, 3 refused
   check       --run <dir> --platform … --commit … (--testflight … | --deploy …)    FIRST_USE: pass, or refused
   message --run <dir> --platform … --commit … (--testflight … | --deploy …)    the try-it message, only after a pass
@@ -98,7 +99,7 @@ function cmdStart(a: string[], json: boolean): number {
   if (m.full_house) say(`NEXT: gstack-first-use layout --run "${r.dir}"  (measures the crowded screens: ${m.full_house.limits})`);
   if (isUiPlatform(m.build.platform) || m.play.visual_gate === true) {
     const uiBuilder = uiBuilderOf(m);
-    say(`NEXT: gstack-first-use visual-gate --run "${r.dir}" --spec <visual-gate.json>  (screenshots, reference benchmark, >=2 non-${uiBuilder.family} visual judges [${recommendedVisualJudges(uiBuilder.family).join(' + ')}], zero open P0/P1 defects)`);
+    say(`NEXT: gstack-first-use visual-gate --run "${r.dir}" --spec <visual-gate.json>  (build_fingerprint=${m.build.fingerprint}; screenshots >=64x64, reference benchmark, >=2 recognized non-${uiBuilder.family} visual judges [${recommendedVisualJudges(uiBuilder.family).join(' + ')}], zero open P0/P1 defects)`);
   }
   say(`NEXT: gstack-first-use brief --run "${r.dir}"  (give it to one fresh agent on ${m.checker.model}, never a ${m.builder.family} model)`);
   return EXIT.ok;
@@ -109,7 +110,14 @@ function cmdShow(dir: string, json: boolean): number {
   if ('error' in read) return refuse('show', read.error);
   const m = read.manifest;
   const d = decide(dir, m.build);
-  const vg = d.visual_gate ? { verdict: d.visual_gate.verdict, screenshots: d.visual_gate.screenshots.length, benchmarks: d.visual_gate.benchmarks.length, judges: d.visual_gate.judges.map(j => j.model), open_p0: d.visual_gate.open_p0, open_p1: d.visual_gate.open_p1 } : null;
+  const vg = d.visual_gate ? {
+    verdict: typeof d.visual_gate.verdict === 'string' ? d.visual_gate.verdict : 'invalid',
+    screenshots: Array.isArray(d.visual_gate.screenshots) ? d.visual_gate.screenshots.length : 0,
+    benchmarks: Array.isArray(d.visual_gate.benchmarks) ? d.visual_gate.benchmarks.length : 0,
+    judges: Array.isArray(d.visual_gate.judges) ? d.visual_gate.judges.map(j => (j && typeof j === 'object' && typeof j.model === 'string' ? j.model : 'invalid')) : [],
+    open_p0: typeof d.visual_gate.open_p0 === 'number' ? d.visual_gate.open_p0 : 0,
+    open_p1: typeof d.visual_gate.open_p1 === 'number' ? d.visual_gate.open_p1 : 0,
+  } : null;
   const summary = { app: m.app, build: buildLabel(m.build), checker: m.checker.model, steps: m.steps.length, passed: d.passed, verdicts: d.verdicts, visual_gate: vg, reasons: d.reasons,
     predicted: d.prediction?.score ?? null, owner: d.owner ? { score: d.owner.score, words: d.owner.words, at: d.owner.at } : null,
     gap: d.prediction && d.owner ? d.owner.score - d.prediction.score : null };
