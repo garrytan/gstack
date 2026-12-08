@@ -632,15 +632,17 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
     baseTree,
     headTree,
   );
-  const removedRequiredParity = findRemovedCoveringParity({
-    repoRoot,
-    loaded,
-    deletedCiParityFiles,
-    changedSourceCount: changedSourceFiles.length,
-    baseTree,
-    headTree,
-    requireParity,
-  });
+  const removedRequiredParity = requireParity
+    ? findRemovedCoveringParity({
+        repoRoot,
+        loaded,
+        deletedCiParityFiles,
+        changedSourceCount: changedSourceFiles.length,
+        baseTree,
+        headTree,
+        requireParity,
+      })
+    : [];
   const requiredArms = loaded.config.arms
     ? [loaded.config.arms.reference_arm, ...loaded.config.arms.port_arms]
     : ['default'];

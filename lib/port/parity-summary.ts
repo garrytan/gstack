@@ -24,7 +24,6 @@ export interface ParityTestSummary {
 export interface ParseParityTestSummaryOpts {
   commandSelectsFiles?: boolean;
   commandArgv?: readonly string[];
-  allowStructuredMarker?: boolean;
 }
 
 export function parityCmdSelectsFiles(spec: { argv: readonly string[] }): boolean {
@@ -152,7 +151,6 @@ function extractStructuredReport(
   stdoutText: string,
   stderrText: string,
   allowStructured: boolean,
-  allowStructuredMarker: boolean,
 ): Record<string, unknown> | null {
   if (!allowStructured) return null;
   // Never let pure JSON stdout mask contradictory test-runner banners, signals, or zero-test output on stderr.
@@ -167,25 +165,6 @@ function extractStructuredReport(
       }
     } catch {
       // Not pure JSON.
-    }
-  }
-  if (!allowStructuredMarker) return null;
-  const combined = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
-  if (RUNNER_SIGNAL_RE.test(combined) || ZERO_TEST_RE.test(combined) || RUNNER_BANNER_RE.test(combined)) return null;
-  for (const text of [stdoutText, stderrText]) {
-    if (!text) continue;
-    const lines = text.split(/\r?\n/);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i]!.trim();
-      if (!line.startsWith('PORT_PARITY_REPORT:')) continue;
-      try {
-        const parsed = JSON.parse(line.slice('PORT_PARITY_REPORT:'.length).trim());
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return parsed as Record<string, unknown>;
-        }
-      } catch {
-        // Ignore malformed marker.
-      }
     }
   }
   return null;
@@ -272,17 +251,21 @@ function parseCargoOutput(
   const allResults = [...outScan.results, ...errScan.results];
   if (allResults.length === 0) {
     const combined = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
-    const nx = /^Summary\s+\[[^\]]+\]\s+(\d+)\s+tests?\s+run:\s+(\d+)\s+passed(?:,\s+(\d+)\s+failed)?(?:,\s+(\d+)\s+skipped)?/im.exec(combined);
+    const nx = /^\s*Summary\s+\[[^\]]+\]\s+(\d+)\s+tests?\s+run:\s+(.+)$/im.exec(combined);
     if (!nx) return null;
-    const passed = Number.parseInt(nx[2]!, 10);
-    const failed = nx[3] ? Number.parseInt(nx[3], 10) : 0;
-    const skipped = nx[4] ? Number.parseInt(nx[4], 10) : 0;
-    const executed = Math.max(Number.parseInt(nx[1]!, 10), passed + failed + skipped);
+    const runCount = Number.parseInt(nx[1]!, 10);
+    const detail = nx[2]!.replace(/\([^)]*\)/g, '');
+    const passed = [...detail.matchAll(/\b(\d+)\s+passed\b/gi)].reduce((a, m) => a + Number.parseInt(m[1]!, 10), 0);
+    const failed = [...detail.matchAll(/\b(\d+)\s+(?:failed|timed\s+out|exec\s+failed|leaked)\b/gi)].reduce(
+      (a, m) => a + Number.parseInt(m[1]!, 10),
+      0,
+    );
+    const executed = Math.max(runCount, passed + failed);
     return {
       filesExecuted: allowSingleFileFallback && requestedFiles.length <= 1 ? [...requestedFiles] : [],
       executedCases: executed,
       passedCases: passed,
-      skippedCases: skipped,
+      skippedCases: 0,
       failedCases: failed,
       structured: false,
     };
@@ -386,7 +369,10 @@ function summaryLineMatchesRunner(line: string, runner: ParityRunnerKind): boole
     return /^\d+\s+(?:pass|fail|skip|todo)\b/i.test(line);
   }
   if (runner === 'pytest') {
-    return /^=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b/i.test(line);
+    return (
+      /^=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b/i.test(line) ||
+      /^\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b.*\bin\s+[\d.]+s\b/i.test(line)
+    );
   }
   if (runner === 'jest' || runner === 'vitest') {
     return /^(?:tests?:\s+|tests\s+(?:\d+\s+(?:passed|failed|skipped|todo)\s*\|?\s*)+\(\d+\))/i.test(line);
@@ -560,12 +546,7 @@ export function parseParityTestSummary(
   const observedRunner = expectedRunner === 'unknown' ? detectObservedRunnerBanner(stdoutText, stderrText) : null;
   const effectiveRunner: ParityRunnerKind = expectedRunner !== 'unknown' ? expectedRunner : (observedRunner ?? 'unknown');
 
-  const jsonObj = extractStructuredReport(
-    stdoutText,
-    stderrText,
-    effectiveRunner === 'unknown',
-    Boolean(opts?.allowStructuredMarker),
-  );
+  const jsonObj = extractStructuredReport(stdoutText, stderrText, effectiveRunner === 'unknown');
   if (jsonObj) return parseStructuredSummary(jsonObj, requestedFiles, allowSingleFileFallback);
 
   const text = stderrText ? stdoutText + '\n' + stderrText : stdoutText;

@@ -1190,13 +1190,43 @@ describe('port verification gate hardening', () => {
     );
     expect(goMixedWarn.passedCases).toBe(1);
     const nextest = parseParityTestSummary(
-      Buffer.from('Summary [   0.042s] 3 tests run: 3 passed, 0 skipped\n'),
+      Buffer.from(''),
       0,
       ['tests/parity.rs'],
-      Buffer.from(''),
+      Buffer.from(
+        '    Starting 2 tests across 1 binary\n' +
+          '        PASS [   0.003s] crate tests::a\n' +
+          '        PASS [   0.003s] crate tests::b\n' +
+          '------------\n' +
+          '     Summary [   0.004s] 2 tests run: 2 passed (1 slow), 3 skipped\n',
+      ),
       { commandArgv: ['cargo', 'nextest', 'run', '{files}'] },
     );
-    expect(nextest.passedCases).toBe(3);
+    expect(nextest.executedCases).toBe(2);
+    expect(nextest.passedCases).toBe(2);
+    expect(nextest.skippedCases).toBe(0);
+    expect(nextest.failedCases).toBe(0);
+
+    const pytestQuietPass = parseParityTestSummary(
+      Buffer.from('.....  [100%]\n5 passed in 0.02s\n'),
+      0,
+      ['tests/parity/test_a.py'],
+      Buffer.from(''),
+      { commandArgv: ['pytest', '-q', '{file}'] },
+    );
+    expect(pytestQuietPass.executedCases).toBe(5);
+    expect(pytestQuietPass.passedCases).toBe(5);
+
+    const pytestQuietFail = parseParityTestSummary(
+      Buffer.from('F....  [100%]\n1 failed, 4 passed in 0.05s\n'),
+      1,
+      ['tests/parity/test_a.py'],
+      Buffer.from(''),
+      { commandArgv: ['python3', '-m', 'pytest', '-q', '{file}'] },
+    );
+    expect(pytestQuietFail.executedCases).toBe(5);
+    expect(pytestQuietFail.passedCases).toBe(4);
+    expect(pytestQuietFail.failedCases).toBe(1);
 
     // 9c: check-slice --ci allows retiring a dead source + its parity test together AND allows retiring an already-orphaned parity test
     const rRetire = initRepo();
@@ -1227,6 +1257,36 @@ describe('port verification gate hardening', () => {
       stateRoot: rRetire.stateRoot,
     });
     expect(retireRes.status).toBe(0);
+
+    // require_per_slice: false aligns --run-parity with static check-slice when deleting a stale test
+    const rOptOut = initRepo();
+    writeFileRel(rOptOut.repo, 'src/port/a.ts', 'export const a = 1;\n');
+    writeFileRel(rOptOut.repo, 'src/port/b.ts', 'export const b = 1;\n');
+    writeFileRel(rOptOut.repo, 'tests/parity/a.test.ts', "import { expect, test } from 'bun:test';\nimport { a } from '../../src/port/a';\ntest('a', () => expect(a).toBe(1));\n");
+    writeFileRel(rOptOut.repo, 'tests/parity/b.test.ts', "import { expect, test } from 'bun:test';\nimport { b } from '../../src/port/b';\ntest('b', () => expect(b).toBeGreaterThan(0));\n");
+    writeFileRel(
+      rOptOut.repo,
+      '.gstack/port.json',
+      JSON.stringify({
+        schema_version: 1,
+        base_branch: 'main',
+        trunk_branch: 'port/main',
+        arms: { reference_arm: 'ref', port_arms: ['port'] },
+        paths: { port_paths: ['src/port/**'], test_globs: ['tests/**'] },
+        ci_parity: { globs: ['tests/parity/**/*.test.ts'], require_per_slice: false },
+        commands: { parity_test_cmd: { argv: [BUN, ...bunIsolationArgs(), 'test', '{files}'] } },
+      }),
+    );
+    commitAll(rOptOut.repo, 'base');
+    git(rOptOut.repo, ['checkout', '-q', '-b', 'opt-out-del']);
+    fs.rmSync(path.join(rOptOut.repo, 'tests/parity/a.test.ts'));
+    writeFileRel(rOptOut.repo, 'src/port/b.ts', 'export const b = 2;\n');
+    commitAll(rOptOut.repo, 'delete stale test and edit b under require_per_slice:false');
+    const optOutRun = runPort(
+      ['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--run-parity', '--allow-repo-commands', '--json'],
+      { cwd: rOptOut.repo, stateRoot: rOptOut.stateRoot },
+    );
+    expect(optOutRun.status).toBe(0);
 
     // 9d: gaps rejects directory citation (src:1), honors label policy on unchanged safe row edit, warns on missing CODEOWNERS during adoption
     const rDirCite = initRepo();
