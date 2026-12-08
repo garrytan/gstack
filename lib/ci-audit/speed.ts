@@ -79,13 +79,18 @@ function compileSetupPatterns(patterns?: string[]): RegExp[] {
   return out;
 }
 
-function resolveRunnerRate(labels: string[], visibility: RepoVisibility, customRates?: Record<string, number>): { paid: boolean; rate: number } {
-  const label = labels[0] ?? 'ubuntu-latest';
-  const cls = classifyRunnerLabel(label, customRates);
-  const free = cls.isFreeOnPublic && visibility === 'public';
-  const paid = !free && (cls.ratePerMinUsd === null ? true : cls.ratePerMinUsd > 0);
-  const rate = free ? 0 : (cls.ratePerMinUsd ?? 0.006);
-  return { paid, rate };
+function resolveRunnerRate(labels: string[], visibility: RepoVisibility, customRates?: Record<string, number>): { paid: boolean; rate: number | null } {
+  const effectiveLabels = labels.length > 0 ? labels : ['ubuntu-latest'];
+  const classified = effectiveLabels.map((label) => ({ label, cls: classifyRunnerLabel(label, customRates) }));
+  const known = classified.filter((c) => c.cls.ratePerMinUsd !== null);
+  if (known.length > 0) {
+    known.sort((a, b) => Number(a.cls.isFreeOnPublic) - Number(b.cls.isFreeOnPublic) || (b.cls.ratePerMinUsd ?? 0) - (a.cls.ratePerMinUsd ?? 0) || a.label.localeCompare(b.label));
+    const best = known[0]!.cls;
+    const free = best.isFreeOnPublic && visibility === 'public';
+    const paid = !free && (best.ratePerMinUsd ?? 0) > 0;
+    return { paid, rate: free ? 0 : best.ratePerMinUsd };
+  }
+  return { paid: true, rate: null };
 }
 
 function isolateAttemptJobs(
@@ -153,6 +158,7 @@ function analyzeSingleAttemptRun(p: {
   const gateInfo = yamlRevisionMatched && p.wf ? identifyGatingYamlJobIds(p.wf) : null;
 
   const analyzedJobs: AnalyzedJobRecord[] = [];
+  const jobCreatedMsById = new Map<string, number>();
   let jobsSkipped = 0;
   let clockSkewClamped = 0;
   let allJobsUniqueYaml = yamlRevisionMatched;
@@ -178,6 +184,8 @@ function analyzeSingleAttemptRun(p: {
     const isGating = gateInfo && yamlJob ? gateInfo.gatingIds.has(yamlJob.id) : true;
     const { paid, rate } = resolveRunnerRate(j.labels, p.visibility, p.customRates);
     const logicalKey = yamlJob ? `${p.run.workflow_path}::${yamlJob.id}` : `${p.run.workflow_path}::${j.name.toLowerCase()}`;
+    const createdMs = parseEpochMs(j.created_at);
+    if (createdMs !== null) jobCreatedMsById.set(String(j.id), createdMs);
     const node: DagJobNode = {
       id: String(j.id),
       workflowPath: p.run.workflow_path,
@@ -229,9 +237,12 @@ function analyzeSingleAttemptRun(p: {
   if (yamlVerified) {
     wallS = solveDagCriticalPath(gatingNodes, preds).spanS;
   } else {
-    const starts = basisJobs.map((j) => parseEpochMs(j.node.startMs !== null ? new Date(j.node.startMs).toISOString() : null)).filter((x): x is number => x !== null);
+    // Measure observed wall time from earliest job/attempt creation so initial runner queue wait is never dropped.
+    const originTimes = basisJobs
+      .map((j) => jobCreatedMsById.get(j.node.id) ?? j.node.startMs)
+      .filter((x): x is number => x !== null);
     const ends = basisJobs.map((j) => j.node.endMs).filter((x): x is number => x !== null);
-    wallS = starts.length > 0 && ends.length > 0 ? Math.max(0, (Math.max(...ends) - Math.min(...starts)) / 1000) : 0;
+    wallS = originTimes.length > 0 && ends.length > 0 ? Math.max(0, (Math.max(...ends) - Math.min(...originTimes)) / 1000) : 0;
   }
 
   // Attribute run-level setup/running/waiting from ONE realizable critical path (never summing parallel ties).
@@ -312,7 +323,7 @@ function computeRerunMetrics(phase1Runs: HistoryRun[]): { rerunRatePct: number |
 
   const byHead = new Map<string, {
     earliestCreatedMs: number;
-    latestByWf: Map<string, { attempt: number; updatedMs: number; conclusion: string | null }>;
+    latestByWf: Map<string, { runId: number; attempt: number; createdMs: number; updatedMs: number; conclusion: string | null }>;
   }>();
   for (const r of phase1Runs) {
     if (!r.head_sha) continue;
@@ -323,8 +334,12 @@ function computeRerunMetrics(phase1Runs: HistoryRun[]): { rerunRatePct: number |
     if (cMs < slot.earliestCreatedMs) slot.earliestCreatedMs = cMs;
     const wfKey = r.workflow_path || String(r.workflow_id);
     const prev = slot.latestByWf.get(wfKey);
-    if (!prev || r.run_attempt > prev.attempt || (r.run_attempt === prev.attempt && uMs >= prev.updatedMs)) {
-      slot.latestByWf.set(wfKey, { attempt: r.run_attempt, updatedMs: uMs, conclusion: r.conclusion });
+    const isNewer = !prev
+      || (r.id === prev.runId
+        ? (r.run_attempt > prev.attempt || (r.run_attempt === prev.attempt && uMs >= prev.updatedMs))
+        : (cMs > prev.createdMs || (cMs === prev.createdMs && (uMs > prev.updatedMs || (uMs === prev.updatedMs && r.id > prev.runId)))));
+    if (isNewer) {
+      slot.latestByWf.set(wfKey, { runId: r.id, attempt: r.run_attempt, createdMs: cMs, updatedMs: uMs, conclusion: r.conclusion });
     }
     byHead.set(r.head_sha, slot);
   }
@@ -716,7 +731,8 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
     ...speedEval.checks,
   ];
 
-  const incomplete = collected.truncated || collected.sources.workflowsFailed.length > 0;
+  const skippedScriptsCount = collected.sources.skippedScripts.length;
+  const incomplete = collected.truncated || collected.sources.workflowsFailed.length > 0 || skippedScriptsCount > 0;
   const failOn = opts.failOn ?? 'none';
   const hasBlocking = findingsTriggerFailOn(active, failOn);
   const status: AuditReport['status'] = incomplete
@@ -729,7 +745,7 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
     schema_version: CI_AUDIT_SCHEMA_VERSION,
     mode: 'speed',
     status,
-    coverage: collected.coverage,
+    coverage: incomplete ? 'lower_bound' : collected.coverage,
     rates_as_of: RATES_AS_OF,
     generated_at: new Date(nowMsFn()).toISOString(),
     repo_root: path.resolve(opts.repoRoot),
@@ -754,11 +770,14 @@ export async function runSpeedAudit(opts: SpeedAuditOptions): Promise<SpeedAudit
         incompleteDetail: `Speed collection truncated (${collected.uncoveredRanges.length} uncovered range(s); flags: ${collected.truncationFlags.join(', ')}). Pass --allow-partial or narrow with --runs 50 --workflow <path>.`,
       };
     }
+    const reasons: string[] = [];
+    if (collected.sources.workflowsFailed.length > 0) reasons.push(`${collected.sources.workflowsFailed.length} workflow(s) failed to parse`);
+    if (skippedScriptsCount > 0) reasons.push(`${skippedScriptsCount} script(s) skipped (unreadable or oversized)`);
     return {
       report,
       exitCode: 4,
       incompleteCode: 'CI_AUDIT_INCOMPLETE',
-      incompleteDetail: `${collected.sources.workflowsFailed.length} workflow(s) failed to parse`,
+      incompleteDetail: reasons.join('; '),
     };
   }
   if (hasBlocking) return { report, exitCode: 1 };

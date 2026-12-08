@@ -8,7 +8,7 @@ import { initConfigFile, loadWorktreeConfig } from '../lib/ci-audit/config';
 import { runDiffAudit, runStaticAudit } from '../lib/ci-audit/checks/registry';
 import { renderTextReport, sanitizeReportForPublic } from '../lib/ci-audit/report';
 import { analyzeRepoSpeed } from '../lib/ci-audit/speed';
-import { solveDagCriticalPath } from '../lib/ci-audit/speed-dag';
+import { identifyGatingYamlJobIds, solveDagCriticalPath } from '../lib/ci-audit/speed-dag';
 import { escapeMarkdownTableCell, formatSpeedSummaryLine, renderSpeedMarkdownSection } from '../lib/ci-audit/speed-report';
 import { classifyStepBucket, parseShardIdentityLinear } from '../lib/ci-audit/speed-steps';
 import { DEFAULT_THRESHOLDS, type AuditReport, type Finding } from '../lib/ci-audit/types';
@@ -1867,5 +1867,231 @@ describe('Suite D: DX, CLI contracts & security hardening', () => {
       stdout: () => {}, stderr: () => {}, cwd: () => ci05Dir,
     });
     expect(ci05Code).toBe(1);
+  });
+
+  test('Pass 2 outside-voice & adversarial-native hardening: all 14 fixes', async () => {
+    const bMs = Date.parse('2026-12-08T12:00:00Z');
+    const dir = makeDir('ci-speed-r2-fixes-');
+    expect(gitRun(dir, ['init', '-b', 'main']).status).toBe(0);
+    expect(gitRun(dir, ['remote', 'add', 'origin', 'https://github.com/acme/app.git']).status).toBe(0);
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n',
+    });
+
+    // 1. JSON stderr scrubs credential-shaped --repo from context.repo even on auth error
+    const auth401Transport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4900, resetAtMs: bMs + 3600_000 }),
+      async getJson() { return { status: 401, headers: {}, data: { message: 'Bad credentials' } }; },
+    };
+    let credErr = '';
+    const credRepo = `org/${['ghp', '1234567890abcdef1234567890abcdef1234'].join('_')}`;
+    expect(
+      await ciAuditMain(['speed', '--root', dir, '--repo', credRepo, '--json', '--public-safe', '--no-cache'], {
+        stdout: () => {}, stderr: (s) => { credErr += s; }, cwd: () => dir, transport: auth401Transport, nowMs: () => bMs,
+      }),
+    ).toBe(3);
+    expect(credErr).not.toContain('1234567890abcdef');
+    expect(JSON.parse(credErr).context.repo).toBeNull();
+
+    // 2. --snapshot-out colliding with --out or --markdown-out is rejected with exit 2
+    const colPath = path.join(dir, 'same.json');
+    expect(
+      await ciAuditMain(['run', '--root', dir, '--offline', '--out', colPath, '--snapshot-out', colPath], {
+        stdout: () => {}, stderr: () => {}, cwd: () => dir,
+      }),
+    ).toBe(2);
+
+    // 3. Linear regex validator bounds optional ?, finite {n,m} > 32, and >2 total quantifiers while accepting valid patterns
+    for (const okPat of ['^Install.*$', 'a{1,3}b{2,4}', 'x\\+y\\*']) {
+      writeFiles(dir, { '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, speed: { setup_step_patterns: [okPat] } }) });
+      expect(() => loadWorktreeConfig(dir)).not.toThrow();
+    }
+    for (const badPat of ['a?a?a?a', 'a{1,40}b', 'a{2,}b*']) {
+      writeFiles(dir, { '.gstack/ci-audit.json': JSON.stringify({ schema_version: 1, speed: { setup_step_patterns: [badPat] } }) });
+      expect(() => loadWorktreeConfig(dir)).toThrow(/backtracking/i);
+    }
+    fs.rmSync(path.join(dir, '.gstack/ci-audit.json'), { force: true });
+
+    // 4 & 14. --workflow filters PRs while paging (100 pushes on p1, 1 PR on p2) AND only fetches attempt 1 (maxAttempts: 1)
+    let jobAttemptsFetched: number[] = [];
+    const pagedTransport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4900, resetAtMs: bMs + 3600_000 }),
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/app') return { status: 200, headers: {}, data: { private: false, visibility: 'public' } };
+        if (apiPath.startsWith('repos/acme/app/actions/workflows?')) {
+          return { status: 200, headers: {}, data: { total_count: 1, workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' }] } };
+        }
+        if (apiPath.startsWith('repos/acme/app/actions/workflows/1/runs?')) {
+          const isPage1 = apiPath.endsWith('&page=1');
+          if (isPage1) {
+            return {
+              status: 200, headers: {}, data: {
+                total_count: 101,
+                workflow_runs: Array.from({ length: 100 }, (_, i) => ({
+                  id: 1000 + i, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI', head_sha: 'p' + i,
+                  head_branch: 'main', event: 'push', status: 'completed', conclusion: 'success', run_attempt: 1,
+                  created_at: isoAt(bMs - (i + 1) * 60_000, 0), run_started_at: isoAt(bMs - (i + 1) * 60_000, 0), updated_at: isoAt(bMs - (i + 1) * 60_000, 30),
+                })),
+              },
+            };
+          }
+          return {
+            status: 200, headers: {}, data: {
+              total_count: 101,
+              workflow_runs: [{
+                id: 2001, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI', head_sha: 'pr-sha',
+                head_branch: 'feat', event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 5,
+                created_at: isoAt(bMs - 200 * 60_000, 0), run_started_at: isoAt(bMs - 200 * 60_000, 0), updated_at: isoAt(bMs - 200 * 60_000, 30),
+              }],
+            },
+          };
+        }
+        const mAtt = apiPath.match(/attempts\/(\d+)\/jobs/);
+        if (mAtt) jobAttemptsFetched.push(Number(mAtt[1]));
+        return {
+          status: 200, headers: {}, data: {
+            jobs: [{
+              id: 20011, name: 'j', status: 'completed', conclusion: 'success',
+              created_at: isoAt(bMs - 200 * 60_000, 0), started_at: isoAt(bMs - 200 * 60_000, 120), completed_at: isoAt(bMs - 200 * 60_000, 150),
+              labels: ['ubuntu-24.04'], steps: [],
+            }],
+          },
+        };
+      },
+    };
+    let pagedOut = '';
+    expect(
+      await ciAuditMain(['speed', '--root', dir, '--repo', 'acme/app', '--workflow', 'ci.yml', '--runs', '1', '--json', '--no-cache'], {
+        stdout: (s) => { pagedOut += s; }, stderr: () => {}, cwd: () => dir, transport: pagedTransport, nowMs: () => bMs,
+      }),
+    ).toBe(0);
+    const pagedRep = JSON.parse(pagedOut) as AuditReport;
+    expect(pagedRep.speed?.runs_analyzed).toBe(1);
+    expect(jobAttemptsFetched).toEqual([1]); // Never fetched attempts 2..5!
+    // 8. Unverified-YAML wall time includes initial queue wait (120s wait + 30s run = 150s, NOT 30s!)
+    expect(pagedRep.speed?.wall_p50_s).toBe(150);
+    expect(pagedRep.speed?.waiting_p50_s).toBe(120);
+
+    // 7. Independent terminal job (integration) alongside package(needs:[lint,unit]) stays gating
+    const multiSinkWf = parseWorkflowYaml('.github/workflows/multi.yml', [
+      'name: Multi',
+      'on: pull_request',
+      'jobs:',
+      '  lint: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo l }] }',
+      '  unit: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo u }] }',
+      '  package: { runs-on: ubuntu-24.04, timeout-minutes: 10, needs: [lint, unit], steps: [{ run: echo p }] }',
+      '  integration: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo i }] }',
+    ].join('\n'));
+    const multiGate = identifyGatingYamlJobIds(multiSinkWf);
+    expect(multiGate.gatingIds.has('integration')).toBe(true);
+    expect(multiGate.gatingIds.has('package')).toBe(true);
+    expect(multiGate.hasTerminalAggregator).toBe(false);
+
+    // 5. CI-13 unsharded-long-pole enforces min_speed_samples on distinct runIds (1 run w/ 5 matrix jobs != 5 runs)
+    const matWf = parseWorkflowYaml('.github/workflows/mat.yml', [
+      'name: Mat', 'on: pull_request',
+      'jobs:',
+      '  unit: { runs-on: ubuntu-24.04, timeout-minutes: 20, strategy: { matrix: { node: [18, 20, 21, 22, 24] } }, steps: [{ run: echo u }] }',
+      '  smoke: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo s }] }',
+    ].join('\n'));
+    const matRuns = Array.from({ length: 5 }, (_, i) => makeRun({ id: 3000 + i, workflowPath: matWf.file, headSha: 'm' + i, baseMs: bMs - i * 3600_000, elapsedS: 200 }));
+    const matJobs = new Map<string, HistoryJob[]>();
+    // Only run 3000 runs the 5-member unit matrix; runs 3001..3004 run only smoke
+    matJobs.set('3000:1', [18, 20, 21, 22, 24].map((v, idx) =>
+      makeJob({ id: 30000 + idx, runId: 3000, name: `unit (${v})`, baseMs: bMs, startOffsetS: 0, endOffsetS: 200 }),
+    ));
+    for (let i = 1; i < 5; i++) {
+      matJobs.set(`${3000 + i}:1`, [makeJob({ id: 31000 + i, runId: 3000 + i, name: 'smoke', baseMs: bMs - i * 3600_000, startOffsetS: 0, endOffsetS: 10 })]);
+    }
+    const matRes = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [matWf], phase1Runs: matRuns, selectedRuns: matRuns, jobsByRunAttempt: matJobs, thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(matRes.findings.filter((f) => f.id === 'CI-13' && f.category === 'unsharded-long-pole')).toEqual([]);
+
+    // 6. Unrelated cache save does NOT taint hitting dependency cache as cold
+    const twoCacheRuns = Array.from({ length: 6 }, (_, i) => makeRun({ id: 4000 + i, workflowPath: matWf.file, headSha: 'c' + i, baseMs: bMs - i * 3600_000, elapsedS: 60 }));
+    const twoCacheJobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const rb = bMs - i * 3600_000;
+      twoCacheJobs.set(`${4000 + i}:1`, [makeJob({
+        id: 40000 + i, runId: 4000 + i, name: 'smoke', baseMs: rb, startOffsetS: 0, endOffsetS: 60,
+        steps: [
+          { number: 1, name: 'Cache deps', startOffsetS: 0, endOffsetS: 30 },
+          { number: 2, name: 'Cache objects', startOffsetS: 30, endOffsetS: 35 },
+          { number: 3, name: 'Install deps', startOffsetS: 35, endOffsetS: 40 },
+          ...(i < 3 ? [{ number: 4, name: 'Post Cache objects', startOffsetS: 40, endOffsetS: 50 }] : []),
+        ],
+      })]);
+    }
+    const twoCacheRes = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [matWf], phase1Runs: twoCacheRuns, selectedRuns: twoCacheRuns, jobsByRunAttempt: twoCacheJobs, thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(twoCacheRes.findings.filter((f) => f.id === 'CI-14' && f.status === 'open' && f.title.includes('Cache deps'))).toEqual([]);
+
+    // 9. Newer failed run (attempt 1) supersedes older green run (attempt 2) on same SHA/workflow
+    const chronoPhase1: HistoryRun[] = [
+      makeRun({ id: 5001, workflowId: 1, workflowPath: '.github/workflows/ci.yml', headSha: 'same-sha', baseMs: bMs - 600_000, elapsedS: 60, conclusion: 'success', runAttempt: 2 }),
+      makeRun({ id: 5002, workflowId: 1, workflowPath: '.github/workflows/ci.yml', headSha: 'same-sha', baseMs: bMs - 300_000, elapsedS: 60, conclusion: 'failure', runAttempt: 1 }),
+    ];
+    const chronoRes = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: null, visibility: 'public',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [matWf], phase1Runs: chronoPhase1, selectedRuns: [], jobsByRunAttempt: new Map(), thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(chronoRes.speed.effective_commit_to_green_p95_s).toBeNull();
+
+    // 10, 11, 12. Work-conserving CI-13 savings_wall_s (100s/20s -> 40s, NOT 80s), second shard critical -> 100%, self-hosted unknown rate -> null USD
+    const sh2Yaml = [
+      'name: Sh2', 'on: pull_request',
+      'jobs:',
+      '  unit: { runs-on: self-hosted, timeout-minutes: 10, strategy: { matrix: { shard: [1, 2] } }, steps: [{ run: echo s }] }',
+      '  slow: { runs-on: self-hosted, timeout-minutes: 10, steps: [{ run: echo x }] }',
+      '  gate: { runs-on: self-hosted, timeout-minutes: 5, needs: [unit, slow], steps: [{ run: echo g }] }',
+    ].join('\n');
+    const { repoRoot: sh2Root, headSha: sh2Sha } = commitWorkflowRepo('.github/workflows/sh2.yml', sh2Yaml);
+    const sh2Wf = parseWorkflowYaml('.github/workflows/sh2.yml', sh2Yaml);
+    const sh2Runs = Array.from({ length: 5 }, (_, i) => makeRun({ id: 6000 + i, workflowPath: sh2Wf.file, headSha: sh2Sha, baseMs: bMs - i * 3600_000, elapsedS: 105 }));
+    const sh2Jobs = new Map<string, HistoryJob[]>();
+    for (const r of sh2Runs) {
+      const rb = Date.parse(r.created_at);
+      // Shard 1 is fast (20s), Shard 2 is slow & critical (100s) — listed SECOND!
+      sh2Jobs.set(`${r.id}:1`, [
+        makeJob({ id: r.id * 10 + 1, runId: r.id, name: 'unit (1)', baseMs: rb, startOffsetS: 0, endOffsetS: 20, labels: ['self-hosted', 'custom-arm'] }),
+        makeJob({ id: r.id * 10 + 2, runId: r.id, name: 'unit (2)', baseMs: rb, startOffsetS: 0, endOffsetS: 100, labels: ['self-hosted', 'custom-arm'] }),
+        makeJob({ id: r.id * 10 + 3, runId: r.id, name: 'slow', baseMs: rb, startOffsetS: 0, endOffsetS: 50, labels: ['self-hosted', 'custom-arm'] }),
+        makeJob({ id: r.id * 10 + 4, runId: r.id, name: 'gate', baseMs: rb, startOffsetS: 100, endOffsetS: 105, labels: ['self-hosted', 'custom-arm'] }),
+      ]);
+    }
+    const sh2Res = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: sh2Root, visibility: 'private',
+      windowStart: isoAt(bMs - 86_400_000, 0), windowEnd: isoAt(bMs, 0),
+      samplingBasis: 'focused_pr', workflows: [sh2Wf], phase1Runs: sh2Runs, selectedRuns: sh2Runs, jobsByRunAttempt: sh2Jobs, thresholds: DEFAULT_THRESHOLDS,
+    });
+    const skewFinding = sh2Res.findings.find((f) => f.id === 'CI-13' && f.category === 'shard-skew');
+    expect(skewFinding?.savings_wall_s).toBe(40); // Work-conserving max(100) - avg(60) = 40s, NOT 80s!
+    const unitBn = sh2Res.speed.bottlenecks.find((b) => b.job === 'unit');
+    expect(unitBn?.critical_path_share_pct).toBe(100); // Shard 2 listed second still counted!
+    const slowBn = sh2Res.speed.bottlenecks.find((b) => b.job === 'slow');
+    expect(slowBn?.estimated_delta_usd).toBeNull(); // Unknown self-hosted runner -> null USD, never $0.006/min!
+
+    // 13. Oversized local script causes speed to exit 4 (CI_AUDIT_INCOMPLETE)
+    const bigScriptDir = makeDir('ci-speed-big-script-');
+    expect(gitRun(bigScriptDir, ['init', '-b', 'main']).status).toBe(0);
+    expect(gitRun(bigScriptDir, ['remote', 'add', 'origin', 'https://github.com/acme/app.git']).status).toBe(0);
+    writeFiles(bigScriptDir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n',
+      'scripts/huge.sh': 'x'.repeat(2_200_000),
+    });
+    let incOut = '';
+    expect(
+      await ciAuditMain(['speed', '--root', bigScriptDir, '--repo', 'acme/app', '--workflow', 'ci.yml', '--runs', '1', '--json', '--no-cache'], {
+        stdout: (s) => { incOut += s; }, stderr: () => {}, cwd: () => bigScriptDir, transport: pagedTransport, nowMs: () => bMs,
+      }),
+    ).toBe(4);
+    expect(JSON.parse(incOut).coverage).toBe('lower_bound');
   });
 });

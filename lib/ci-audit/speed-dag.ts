@@ -16,19 +16,22 @@ export interface DagJobNode {
   needsYamlIds: string[];
   isGating: boolean;
   isPaidOnRepo: boolean;
-  ratePerMinUsd: number;
+  ratePerMinUsd: number | null;
 }
+
+const ADVISORY_JOB_RE = /\b(?:learning(?:[- ]only)?|advisory|telemetry|nightly|shadow|dry[- ]?run)\b/i;
 
 function isNonGatingJob(job: WorkflowJob): boolean {
   if (job.continueOnError === true || job.continueOnError === 'true') return true;
   if (isDeployOrReleaseJob(job)) return true;
+  if (ADVISORY_JOB_RE.test(job.id) || (job.name && ADVISORY_JOB_RE.test(job.name))) return true;
   return false;
 }
 
 /**
- * Identify the set of gating YAML job IDs for a workflow using a cycle-safe
- * visited-Set walk from terminal gate aggregator jobs (excluding learning-only
- * continue-on-error jobs like trunk-dynamic-ci that are not in the gate's needs).
+ * Identify gating YAML job IDs by retaining every non-advisory terminal job and
+ * its transitive needs ancestors (so independent required checks are never dropped).
+ * hasTerminalAggregator is true only when all gating jobs converge into a single gate aggregator.
  */
 export function identifyGatingYamlJobIds(wf: ParsedWorkflow): {
   gatingIds: Set<string>;
@@ -45,8 +48,8 @@ export function identifyGatingYamlJobIds(wf: ParsedWorkflow): {
     for (const n of j.needs) dependedOn.add(n);
   }
 
-  // Terminal gate aggregators: jobs not depended on by anything else that explicitly aggregate >=2 needs.
-  const terminals = gatingCandidates.filter((j) => !dependedOn.has(j.id) && j.needs.length >= 2);
+  // Keep every non-advisory terminal job so independent checks (e.g. integration alongside package) stay in scope.
+  const terminals = gatingCandidates.filter((j) => !dependedOn.has(j.id));
   if (terminals.length === 0) {
     return {
       gatingIds: new Set(gatingCandidates.map((j) => j.id)),
@@ -54,7 +57,6 @@ export function identifyGatingYamlJobIds(wf: ParsedWorkflow): {
     };
   }
 
-  // Walk all transitive needs ancestors with visited Set (unlimited depth, cycle-safe).
   const gatingIds = new Set<string>();
   const stack = terminals.map((t) => t.id);
   while (stack.length > 0) {
@@ -67,7 +69,8 @@ export function identifyGatingYamlJobIds(wf: ParsedWorkflow): {
       if (!gatingIds.has(needId)) stack.push(needId);
     }
   }
-  return { gatingIds, hasTerminalAggregator: true };
+  const hasTerminalAggregator = terminals.length === 1 && terminals[0]!.needs.length >= 2;
+  return { gatingIds, hasTerminalAggregator };
 }
 
 /** Build predecessor adjacency list resolving each YAML needs ID to all matching runtime shards. */

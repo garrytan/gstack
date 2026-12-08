@@ -88,6 +88,7 @@ export interface CollectJobsOptions {
   deadlineMs: number;
   concurrency?: number;
   cache?: HistoryDiskCache | null;
+  maxAttempts?: number;
   nowMs?: () => number;
 }
 
@@ -493,7 +494,8 @@ export async function collectJobsForRuns(
   await runWithConcurrency(opts.runs, opts.concurrency ?? DEFAULT_CONCURRENCY, async (run) => {
     if (stoppedReason) return;
     let runComplete = true;
-    for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
+    const maxAtt = opts.maxAttempts ? Math.min(run.run_attempt, opts.maxAttempts) : run.run_attempt;
+    for (let attempt = 1; attempt <= maxAtt; attempt++) {
       const attemptKey = `${run.id}:${attempt}`;
       const cacheKey = jobAttemptCacheKey(run.id, attempt);
       if (run.status === 'completed' && opts.cache) {

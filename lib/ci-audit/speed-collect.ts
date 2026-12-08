@@ -142,6 +142,7 @@ export async function collectRecentRunsBounded(
     targetRuns: number;
     maxListCalls: number;
     deadlineMs: number;
+    runFilter?: (run: HistoryRun) => boolean;
     nowMs: () => number;
   },
 ): Promise<BoundedListResult> {
@@ -206,12 +207,13 @@ export async function collectRecentRunsBounded(
       for (const r of rawRuns) {
         const norm = normalizeRun(r, opts.workflowPathHint);
         if (!Number.isFinite(norm.id)) continue;
-        deduped.set(norm.id, norm);
         const cMs = parseEpochMs(norm.created_at);
         if (cMs !== null) {
           const sec = Math.floor(cMs / 1000);
           if (sec < oldestSeenSec) oldestSeenSec = sec;
         }
+        if (opts.runFilter && !opts.runFilter(norm)) continue;
+        deduped.set(norm.id, norm);
       }
       if (rawRuns.length < GITHUB_PAGE_SIZE) {
         reachedEndOfSlice = true;
@@ -403,24 +405,23 @@ async function listPhase1Runs(p: {
     const hasPrTrigger = localWf
       ? ('pull_request' in localWf.triggers || 'pull_request_target' in localWf.triggers || 'merge_group' in localWf.triggers)
       : true;
+    const isPrEvent = (r: HistoryRun) => r.event === 'pull_request' || r.event === 'pull_request_target' || r.event === 'merge_group';
     const listRes = await collectRecentRunsBounded(p.transport, {
       repo: p.repo,
       endpointBase: `repos/${p.repo}/actions/workflows/${encodeURIComponent(String(wfIdOrFile))}/runs`,
       workflowPathHint: p.matchedWorkflow.path,
       startIso: p.windowStart,
       endIso: p.windowEnd,
-      targetRuns: Math.max(p.targetRuns * 2, p.targetRuns + 50),
+      targetRuns: p.targetRuns,
       maxListCalls: p.maxListCalls,
       deadlineMs: p.deadlineMs,
+      runFilter: hasPrTrigger ? isPrEvent : undefined,
       nowMs: p.nowMs,
     });
     totalListCalls += listRes.listCallsUsed;
     uncoveredRanges.push(...listRes.uncoveredRanges);
     for (const f of listRes.truncationFlags) truncationFlags.add(f);
-    // Never silently substitute push/schedule runs when profiling PR latency for a PR-triggered workflow.
-    const phase1Runs = hasPrTrigger
-      ? listRes.runs.filter((r) => r.event === 'pull_request' || r.event === 'pull_request_target' || r.event === 'merge_group')
-      : listRes.runs;
+    const phase1Runs = listRes.runs;
     return { phase1Runs, selectedRuns: phase1Runs.slice(0, p.targetRuns), focusedWorkflows: [p.matchedWorkflow.path], totalListCalls, uncoveredRanges, truncationFlags };
   }
 
@@ -477,11 +478,9 @@ function assertSpeedRateLimitPreflight(
 ): number {
   let uncachedAttemptEstimate = 0;
   for (const run of selectedRuns) {
-    const attempts = expectedAttemptCalls(run);
-    for (let att = 1; att <= attempts; att++) {
-      const cached = Boolean(cache && run.status === 'completed' && cache.has(repo, jobAttemptCacheKey(run.id, att), nowMs));
-      if (!cached) uncachedAttemptEstimate++;
-    }
+    // speed profiles attempt 1 only (matching maxAttempts: 1 below), never wasting API budget on unread reruns.
+    const cached = Boolean(cache && run.status === 'completed' && cache.has(repo, jobAttemptCacheKey(run.id, 1), nowMs));
+    if (!cached) uncachedAttemptEstimate++;
   }
   const plannedCalls = Math.min(uncachedAttemptEstimate, maxJobCalls) + 4;
   const snap = transport.getRateLimitSnapshot?.();
@@ -558,6 +557,7 @@ export async function collectSpeedData(opts: CollectSpeedOptions): Promise<Colle
     repo,
     runs: p1.selectedRuns,
     maxJobCalls,
+    maxAttempts: 1,
     deadlineMs: opts.deadlineMs,
     cache: opts.cache,
     nowMs: nowMsFn,

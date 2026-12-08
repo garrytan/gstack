@@ -339,14 +339,22 @@ function validateParsedCommand(args: ParsedArgs): void {
       { side_effect: 'none' },
     );
   }
-  if (args.out && args.markdownOut && canonicalTargetPath(args.out) === canonicalTargetPath(args.markdownOut)) {
-    throw new CiAuditError(
-      'CI_AUDIT_USAGE',
-      2,
-      '--out and --markdown-out resolve to the same file path; pass distinct paths so one output does not overwrite the other.',
-      '--markdown-out',
-      { side_effect: 'none' },
-    );
+  const outTargets: Array<{ flag: string; canonical: string }> = [];
+  if (args.out) outTargets.push({ flag: '--out', canonical: canonicalTargetPath(args.out) });
+  if (args.markdownOut) outTargets.push({ flag: '--markdown-out', canonical: canonicalTargetPath(args.markdownOut) });
+  if (args.snapshotOut) outTargets.push({ flag: '--snapshot-out', canonical: canonicalTargetPath(args.snapshotOut) });
+  for (let i = 0; i < outTargets.length; i++) {
+    for (let j = i + 1; j < outTargets.length; j++) {
+      if (outTargets[i]!.canonical === outTargets[j]!.canonical) {
+        throw new CiAuditError(
+          'CI_AUDIT_USAGE',
+          2,
+          `${outTargets[i]!.flag} and ${outTargets[j]!.flag} resolve to the same file path; pass distinct paths so one output does not overwrite the other.`,
+          outTargets[j]!.flag,
+          { side_effect: 'none' },
+        );
+      }
+    }
   }
 }
 
@@ -396,8 +404,12 @@ function emitDiagnosticStderr(p: {
   const docsUrl = resultCodeUrl(p.code);
   if (p.jsonMode) {
     const safeMode = p.command in ALLOWED_FLAGS_BY_COMMAND ? p.command : 'unknown';
-    const safeRepo = p.repo && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/.test(p.repo)
-      ? p.repo
+    const redactedRepo = p.repo ? redactStderrText(p.repo, redactOpts) : '';
+    const safeRepo = p.code !== 'CI_AUDIT_USAGE'
+      && redactedRepo
+      && !redactedRepo.includes('[REDACTED')
+      && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/.test(redactedRepo)
+      ? redactedRepo
       : null;
     const payload = {
       code: p.code,

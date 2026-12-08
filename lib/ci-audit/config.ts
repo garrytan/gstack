@@ -117,18 +117,24 @@ function validateThresholds(raw: unknown): CiAuditThresholds {
   return out;
 }
 
-/** Reject backtracking regex constructs (nested quantifiers, quantified alternations, lookarounds, backreferences). */
+/** Reject backtracking regex constructs (nested/excessive/unbounded quantifiers, quantified alternations, lookarounds, backreferences). */
 function isSafeLinearRegex(pattern: string): boolean {
   if (/\\[1-9]/.test(pattern)) return false;
   if (/\(\?[=!<]/.test(pattern)) return false;
   let inClass = false;
   let escaped = false;
+  let totalQuantifiers = 0;
   let unboundedQuantifiers = 0;
   const groupStack: Array<{ hasQuantifier: boolean; hasAlt: boolean }> = [];
-  const isQuant = (ch: string | undefined) => ch === '*' || ch === '+' || ch === '{';
-  const isUnboundedBraceAt = (idx: number): boolean => {
-    const m = /^\{\d+,\}/.exec(pattern.slice(idx));
-    return Boolean(m);
+  const isQuant = (ch: string | undefined) => ch === '*' || ch === '+' || ch === '?' || ch === '{';
+  const parseBraceQuant = (idx: number): { len: number; unbounded: boolean; max: number } | null => {
+    const m = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(idx));
+    if (!m) return null;
+    const min = Number(m[1]);
+    const hasComma = m[2] !== undefined;
+    if (hasComma && m[2] === '') return { len: m[0].length, unbounded: true, max: Number.POSITIVE_INFINITY };
+    const max = hasComma ? Number(m[2]) : min;
+    return { len: m[0].length, unbounded: false, max };
   };
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!;
@@ -138,6 +144,7 @@ function isSafeLinearRegex(pattern: string): boolean {
     if (ch === '[') { inClass = true; continue; }
     if (ch === '(') {
       groupStack.push({ hasQuantifier: false, hasAlt: false });
+      if (pattern[i + 1] === '?' && pattern[i + 2] === ':') i += 2;
       continue;
     }
     if (ch === '|') {
@@ -157,14 +164,24 @@ function isSafeLinearRegex(pattern: string): boolean {
       }
       continue;
     }
-    if (isQuant(ch)) {
+    if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
+      const brace = ch === '{' ? parseBraceQuant(i) : null;
+      if (ch === '{' && !brace) continue;
       const top = groupStack[groupStack.length - 1];
       if (top) top.hasQuantifier = true;
-      if (pattern[i + 1] === '*' || pattern[i + 1] === '+') return false;
-      if (ch === '*' || ch === '+' || (ch === '{' && isUnboundedBraceAt(i))) {
+      totalQuantifiers++;
+      if (totalQuantifiers > 2) return false;
+      const isUnbounded = ch === '*' || ch === '+' || Boolean(brace?.unbounded);
+      if (isUnbounded) {
         unboundedQuantifiers++;
         if (unboundedQuantifiers >= 2) return false;
+      } else if (brace && brace.max > 32) {
+        return false;
       }
+      if (brace) i += brace.len - 1;
+      const after = pattern[i + 1];
+      if (after === '*' || after === '+') return false;
+      if (after === '?') i++;
     }
   }
   return true;
@@ -192,7 +209,7 @@ function validateSpeedConfig(raw: unknown): CiAuditSpeedConfig {
     for (const pat of obj.setup_step_patterns as string[]) {
       if (pat.length > 128) invalid('speed.setup_step_patterns entries must be <= 128 chars');
       if (!isSafeLinearRegex(pat)) {
-        invalid(`speed.setup_step_patterns rejects potentially backtracking regex (nested quantifiers, lookarounds, or backreferences): ${pat}`);
+        invalid(`speed.setup_step_patterns rejects potentially backtracking regex (nested/excessive/unbounded quantifiers, lookarounds, or backreferences): ${pat}`);
       }
       try { new RegExp(pat, 'i'); } catch { invalid(`speed.setup_step_patterns contains invalid regex: ${pat}`); }
     }
