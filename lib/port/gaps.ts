@@ -13,11 +13,23 @@ import {
 } from './exec';
 import { expandSpecEnv } from './cmd-vars';
 import { aggregateGapRows, diffGapRows, parseGapRows } from './gap-rows';
+import {
+  MAX_BASELINE_BYTES,
+  UNREVIEWED_BASELINE_REASON,
+  aggregateBaseline,
+  aggregateByIdentity,
+  canonGapRow as canon,
+  citeResolves,
+  gapIdentity as identity,
+  parseBaselineRows,
+  validateReviewedEntryEvidence,
+  warnIfBaselineMissingCodeowners,
+  type BaselineGroup,
+} from './gaps-baseline';
 import { assertFullHistory, createPrivateWorktree, isAncestor, readBaseBlob, revParse, runGit } from './git';
 import { PortError, type CommandSpec, type GapRow, type LoadedPortConfig, type PortGapsConfig } from './types';
 
-const MAX_BASELINE_BYTES = 4 * 1024 * 1024;
-const MIN_REASON_CHARS = 30;
+export { parseBaselineRows };
 type AcceptPolicy = NonNullable<PortGapsConfig['accept_new_rows']>;
 
 export interface GapFinding {
@@ -70,16 +82,6 @@ export interface RunGapsOpts {
   maxOutputBytesOverride?: number;
 }
 
-/** Folds a lone member or callee into one slot so three-column and four-column emitters agree. */
-function canon(row: GapRow): GapRow {
-  if (row.member && !row.callee) return { ...row, member: '', callee: row.member };
-  return row;
-}
-
-function identity(row: Pick<GapRow, 'path' | 'symbol' | 'member' | 'callee' | 'site_id'>): string {
-  return JSON.stringify([row.path, row.symbol, row.member, row.callee, row.site_id ?? '']);
-}
-
 const GAP_TARGET_BINDING_RE = /\{(?:target|head|trunk)\}/;
 
 function gapCmdBindsTarget(spec: CommandSpec): boolean {
@@ -87,135 +89,6 @@ function gapCmdBindsTarget(spec: CommandSpec): boolean {
     spec.argv.some((arg) => GAP_TARGET_BINDING_RE.test(arg)) ||
     Object.values(spec.env ?? {}).some((val) => GAP_TARGET_BINDING_RE.test(val))
   );
-}
-
-interface BaselineGroup {
-  row: GapRow;
-  entries: GapRow[];
-}
-
-function assertNoConflictingBaselineIdentities(rows: readonly GapRow[]): void {
-  const seen = new Map<string, GapRow['status']>();
-  for (const raw of rows) {
-    const row = canon(raw);
-    const key = identity(row);
-    const prev = seen.get(key);
-    if (prev !== undefined && prev !== row.status) {
-      throw new PortError(
-        'PORT_CONFIG_INVALID',
-        `gaps.baseline_file has conflicting duplicate identity "${row.path}" (${row.symbol || '-'} ${row.callee || '-'}): statuses "${prev}" and "${row.status}"`,
-      );
-    }
-    seen.set(key, row.status);
-  }
-}
-
-function aggregateByIdentity(rows: readonly GapRow[]): Map<string, GapRow> {
-  const map = new Map<string, GapRow>();
-  for (const raw of rows) {
-    const row = canon(raw);
-    const key = identity(row);
-    const prev = map.get(key);
-    if (!prev) map.set(key, { ...row });
-    else {
-      prev.count += row.count;
-      if (!prev.cite && row.cite) prev.cite = row.cite;
-    }
-  }
-  return map;
-}
-
-function aggregateBaseline(rows: readonly GapRow[]): Map<string, BaselineGroup> {
-  assertNoConflictingBaselineIdentities(rows);
-  const map = new Map<string, BaselineGroup>();
-  for (const raw of rows) {
-    const row = canon(raw);
-    const key = identity(row);
-    const prev = map.get(key);
-    if (!prev) {
-      map.set(key, { row: { ...row }, entries: [row] });
-    } else {
-      prev.row.count += row.count;
-      if (!prev.row.cite && row.cite) prev.row.cite = row.cite;
-      prev.entries.push(row);
-    }
-  }
-  return map;
-}
-
-function baselineInvalid(lineNo: number, message: string): never {
-  throw new PortError('PORT_CONFIG_INVALID', 'gaps.baseline_file line ' + lineNo + ': ' + message);
-}
-
-const COLUMN_ALIASES: Record<string, string> = { function: 'symbol', fn: 'symbol', kind: 'status', file: 'path', location: 'cite' };
-
-function baselineHeader(lines: readonly string[]): { header: string[]; skipFirstData: boolean } | null {
-  for (const line of lines) {
-    const m = /^#\s*columns:\s*(.+)$/i.exec(line.trim());
-    if (!m) continue;
-    const header: string[] = [];
-    for (const piece of m[1]!.split(/<TAB>|\t|,\s*/i)) {
-      const name = /^[a-z0-9_]+/.exec(piece.trim().toLowerCase());
-      if (!name) break;
-      header.push(name[0]);
-      if (name[0].length !== piece.trim().length) break;
-    }
-    if (header.length >= 2) return { header, skipFirstData: false };
-  }
-  const first = lines.find((l) => l.trim() && !l.trim().startsWith('#'));
-  if (!first) return null;
-  const cols = first.split('\t').map((c) => c.trim().toLowerCase());
-  if (cols.some((c) => ['path', 'file', 'symbol', 'function', 'callee'].includes(c))) return { header: cols, skipFirstData: true };
-  return null;
-}
-
-/** Baseline rows: any status other than known-gap or refused is a reviewed, named safe category. */
-export function parseBaselineRows(text: string): GapRow[] {
-  const lines = text.split(/\r?\n/);
-  const firstData = lines.find((l) => l.trim() && !l.trim().startsWith('#'))?.trim() ?? '';
-  if (firstData.startsWith('{') || firstData.startsWith('[')) {
-    const jsonRows = parseGapRows(text).map(canon);
-    assertNoConflictingBaselineIdentities(jsonRows);
-    return jsonRows;
-  }
-  const hdr = baselineHeader(lines);
-  if (!hdr) {
-    if (!firstData) return [];
-    throw new PortError('PORT_CONFIG_INVALID', 'gaps.baseline_file needs a header row or a "# Columns:" comment naming its columns');
-  }
-  const header = hdr.header.map((h) => COLUMN_ALIASES[h] ?? h);
-  const rows: GapRow[] = [];
-  let skipped = !hdr.skipFirstData;
-  lines.forEach((line, idx) => {
-    if (!line.trim() || line.trim().startsWith('#')) return;
-    if (!skipped) {
-      skipped = true;
-      return;
-    }
-    const cols = line.split('\t');
-    const by: Record<string, string> = {};
-    header.forEach((name, c) => {
-      by[name] = (cols[c] ?? '').trim();
-    });
-    if (!by.path) baselineInvalid(idx + 1, 'missing path');
-    const count = by.count ? Number(by.count) : 1;
-    if (!Number.isInteger(count) || count < 1) baselineInvalid(idx + 1, 'count must be a positive integer');
-    const rawStatus = (by.status ?? '').toLowerCase();
-    const status: GapRow['status'] = rawStatus === 'known-gap' ? 'known-gap' : rawStatus === 'refused' ? 'refused' : 'safe';
-    rows.push(canon({
-      path: by.path!,
-      symbol: by.symbol ?? '',
-      member: by.member ?? '',
-      callee: by.callee ?? '',
-      site_id: by.site_id || undefined,
-      count,
-      status,
-      cite: by.cite || undefined,
-      reason: by.reason || undefined,
-    }));
-  });
-  assertNoConflictingBaselineIdentities(rows);
-  return rows;
 }
 
 function scrub(text: string): string {
@@ -238,62 +111,6 @@ function finding(kind: GapFinding['kind'], row: GapRow, before: number, after: n
   };
 }
 
-const UNREVIEWED_BASELINE_REASON = 'unreviewed: mark safe with a cited reason, or replace the call';
-const UNREVIEWED_REASON_RE = /^unreviewed\b/i;
-const QUOTED_CITE_RE = /`([^`\r\n]+?):(\d+)`|"([^"\r\n]+?):(\d+)"|'([^'\r\n]+?):(\d+)'/g;
-const UNQUOTED_CITE_RE = /(?:^|[\s([,])([A-Za-z0-9_@.\/-]+\.[A-Za-z0-9]+):(\d+)(?=$|[\s,.;:)\]}])/g;
-
-function countBlobLines(text: string): number {
-  if (text.length === 0) return 0;
-  const trimmed = text.endsWith('\n') ? text.slice(0, -1) : text;
-  if (trimmed.length === 0) return 1;
-  let lines = 1;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    if (trimmed.charCodeAt(i) === 10) lines += 1;
-  }
-  return lines;
-}
-
-function extractCitations(row: GapRow): Array<{ file: string; line: number }> {
-  const out: Array<{ file: string; line: number }> = [];
-  const citeRaw = (row.cite ?? '').trim();
-  if (citeRaw) {
-    const m = /^(.+):(\d+)$/.exec(citeRaw);
-    if (m && m[1]!.trim()) out.push({ file: m[1]!.trim(), line: Number(m[2]!) });
-  }
-  const reason = row.reason ?? '';
-  const stripped = reason.replace(QUOTED_CITE_RE, (full, b1, b2, d1, d2, s1, s2) => {
-    const file = (b1 ?? d1 ?? s1 ?? '').trim();
-    const line = Number(b2 ?? d2 ?? s2);
-    if (file && !file.includes('://') && (file.includes('/') || /\.[A-Za-z0-9]+$/.test(file) || b1 !== undefined)) {
-      out.push({ file, line });
-      return ' ';
-    }
-    return full;
-  });
-  for (const m of stripped.matchAll(UNQUOTED_CITE_RE)) {
-    out.push({ file: m[1]!, line: Number(m[2]!) });
-  }
-  return out;
-}
-
-function citeResolves(repoRoot: string, headSha: string, row: GapRow): boolean | null {
-  const citations = extractCitations(row);
-  if (citations.length === 0) return null;
-  const lineCounts = new Map<string, number | null>();
-  for (const { file, line } of citations) {
-    if (file.startsWith('/') || file.includes('\0')) return false;
-    let total = lineCounts.get(file);
-    if (total === undefined) {
-      const blob = runGit(repoRoot, ['show', headSha + ':' + file], { timeout: 15_000, maxBuffer: MAX_BASELINE_BYTES * 4 });
-      total = blob.ok ? countBlobLines(blob.stdout) : null;
-      lineCounts.set(file, total);
-    }
-    if (total === null || !Number.isInteger(line) || line < 1 || line > total) return false;
-  }
-  return true;
-}
-
 interface ScopedAllowance {
   countBudget: number;
   allowsStatus: boolean;
@@ -313,12 +130,13 @@ function computeRangeGrants(
   label: string,
   fromSha: string,
   toSha: string,
+  headSha: string,
 ): RangeGrant[] {
   const toBlob = readBaseBlob(repoRoot, toSha, baselineFile, MAX_BASELINE_BYTES);
   if (!toBlob.found) return [];
   const fromBlob = readBaseBlob(repoRoot, fromSha, baselineFile, MAX_BASELINE_BYTES);
-  const toMap = aggregateBaseline(parseBaselineRows(toBlob.content));
-  const fromMap = fromBlob.found ? aggregateBaseline(parseBaselineRows(fromBlob.content)) : new Map<string, BaselineGroup>();
+  const toMap = aggregateBaseline(parseBaselineRows(toBlob.content, { lenientStatus: toSha !== headSha }));
+  const fromMap = fromBlob.found ? aggregateBaseline(parseBaselineRows(fromBlob.content, { lenientStatus: true })) : new Map<string, BaselineGroup>();
   const grants: RangeGrant[] = [];
   for (const [key, toGroup] of toMap) {
     const fromGroup = fromMap.get(key);
@@ -385,14 +203,14 @@ function buildScopedAllowances(
     : null;
   const chain = revList?.ok ? revList.stdout.trim().split('\n').filter(Boolean) : [];
   if (chain.length === 0) {
-    for (const r of resolved) for (const g of computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha)) creditGrant(map, g);
+    for (const r of resolved) for (const g of computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, headSha)) creditGrant(map, g);
     return map;
   }
   const chainSet = new Set(chain);
   const byCommit = new Map<string, RangeGrant[]>();
   const pendingOffChain: RangeGrant[] = [];
   for (const r of resolved) {
-    const grants = computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha);
+    const grants = computeRangeGrants(repoRoot, baselineFile, r.label, r.fromSha, r.toSha, headSha);
     if (grants.length === 0) continue;
     const targetSha =
       (r.anchorSha && chainSet.has(r.anchorSha) ? r.anchorSha : undefined) ??
@@ -406,7 +224,9 @@ function buildScopedAllowances(
   }
   const readMap = (sha: string) => {
     const blob = readBaseBlob(repoRoot, sha, baselineFile, MAX_BASELINE_BYTES);
-    return blob.found ? aggregateBaseline(parseBaselineRows(blob.content)) : new Map<string, BaselineGroup>();
+    return blob.found
+      ? aggregateBaseline(parseBaselineRows(blob.content, { lenientStatus: sha !== headSha }))
+      : new Map<string, BaselineGroup>();
   };
   let prevMap = readMap(baseSha);
   for (const sha of chain) {
@@ -475,19 +295,15 @@ function judgeBaselineChange(cfg: {
     ? new Set((cfg.prevEntries ?? []).map((e) => (e.reason ?? '').trim().toLowerCase()).filter(Boolean))
     : null;
   for (const entry of cfg.entries) {
-    const reason = (entry.reason ?? '').trim();
-    if (reason.length < MIN_REASON_CHARS) {
-      return { refused: 'needs a reason of at least ' + MIN_REASON_CHARS + ' characters' };
-    }
-    if (UNREVIEWED_REASON_RE.test(reason)) {
-      return { refused: 'placeholder unreviewed reason is not accepted; write a reviewed reason' };
-    }
-    if (priorReasons?.has(reason.toLowerCase())) {
-      return { refused: 'reclassifying from ' + cfg.prevStatus + ' to ' + cfg.row.status + ' requires a new reason instead of reusing the prior reason' };
-    }
-    if (citeResolves(cfg.repoRoot, cfg.headSha, entry) === false) {
-      return { refused: 'its cited file:line does not exist at the head commit' };
-    }
+    const err = validateReviewedEntryEvidence({
+      entry,
+      repoRoot: cfg.repoRoot,
+      headSha: cfg.headSha,
+      priorReasons,
+      prevStatus: cfg.prevStatus,
+      newStatus: cfg.row.status,
+    });
+    if (err) return { refused: err };
   }
   return { accepted_by: 'codeowners' };
 }
@@ -623,6 +439,53 @@ function initBaseline(repoRoot: string, loaded: LoadedPortConfig, relPath: strin
   return relPath;
 }
 
+function checkEditedUnchangedEvidence(opts: {
+  repoRoot: string;
+  headSha: string;
+  headGroup: BaselineGroup;
+  prevGroup: BaselineGroup;
+  policy: AcceptPolicy;
+  label?: string;
+  labels: readonly string[];
+  result: GapsResult;
+}): void {
+  const { repoRoot, headSha, headGroup, prevGroup, policy, label, labels, result } = opts;
+  const evKey = (r: GapRow) => (r.reason ?? '').trim() + '\0' + (r.cite ?? '').trim();
+  const prevEvidence = new Set(prevGroup.entries.map(evKey));
+  const edited = headGroup.entries.filter((e) => !prevEvidence.has(evKey(e)));
+  if (edited.length === 0) return;
+  const row = headGroup.row;
+  const prevHadReason = prevGroup.entries.some((e) => Boolean((e.reason ?? '').trim()));
+  const hasLabel = Boolean(label && labels.includes(label));
+  for (const entry of edited) {
+    if (row.status === 'safe') {
+      if (policy === 'label') {
+        if (citeResolves(repoRoot, headSha, entry) === false) {
+          result.weakened.push(finding('weakened', row, prevGroup.row.count, row.count, 'unchanged safe row cite does not exist at the head commit'));
+          return;
+        }
+        if (hasLabel) continue;
+        result.weakened.push(finding('weakened', row, prevGroup.row.count, row.count, 'unchanged safe row edited without approval label "' + (label ?? '') + '"'));
+        return;
+      }
+      const err = validateReviewedEntryEvidence({ entry, repoRoot, headSha });
+      if (err) {
+        result.weakened.push(finding('weakened', row, prevGroup.row.count, row.count, 'unchanged safe row evidence degraded: ' + err));
+        return;
+      }
+    } else {
+      if (prevHadReason && !(entry.reason ?? '').trim()) {
+        result.weakened.push(finding('weakened', row, prevGroup.row.count, row.count, 'unchanged row reason was erased'));
+        return;
+      }
+      if (citeResolves(repoRoot, headSha, entry) === false) {
+        result.weakened.push(finding('weakened', row, prevGroup.row.count, row.count, 'unchanged row cite does not exist at the head commit'));
+        return;
+      }
+    }
+  }
+}
+
 function compareBaselines(ctx: {
   repoRoot: string;
   loaded: LoadedPortConfig;
@@ -630,6 +493,7 @@ function compareBaselines(ctx: {
   labels: readonly string[];
   scopedAllowances: ReadonlyMap<string, ScopedAllowance>;
   detected: ReadonlyMap<string, GapRow>;
+  baseDetected: ReadonlyMap<string, GapRow> | null;
   headBaseline: readonly GapRow[];
   baseBaseline: readonly GapRow[] | null;
   result: GapsResult;
@@ -649,7 +513,41 @@ function compareBaselines(ctx: {
   const gapsCfg = ctx.loaded.config.gaps ?? {};
   if (!ctx.baseBaseline) {
     result.baseline_state = 'adopted';
-    for (const { row } of head.values()) result.accepted.push({ path: scrub(row.path), symbol: scrub(row.symbol), callee: scrub(row.callee), status: row.status, accepted_by: 'baseline-adoption' });
+    for (const [key, headGroup] of head) {
+      const row = headGroup.row;
+      const baseCount = ctx.baseDetected ? (ctx.baseDetected.get(key)?.count ?? 0) : row.count;
+      if (!ctx.baseDetected || (row.count <= baseCount && row.status !== 'safe')) {
+        result.accepted.push({ path: scrub(row.path), symbol: scrub(row.symbol), callee: scrub(row.callee), status: row.status, accepted_by: 'baseline-adoption' });
+        continue;
+      }
+      const policy: AcceptPolicy = row.status === 'safe' ? gapsCfg.accept_new_rows ?? 'codeowners' : gapsCfg.accept_known_gap_rows ?? 'never';
+      const verdict = judgeBaselineChange({
+        key,
+        row,
+        entries: headGroup.entries,
+        requiredDelta: Math.max(0, row.count - baseCount),
+        needsStatusApproval: true,
+        policy,
+        label: gapsCfg.accept_label,
+        labels: ctx.labels,
+        scopedAllowances: ctx.scopedAllowances,
+        repoRoot: ctx.repoRoot,
+        headSha: ctx.headSha,
+      });
+      if ('accepted_by' in verdict) {
+        result.accepted.push({ path: scrub(row.path), symbol: scrub(row.symbol), callee: scrub(row.callee), status: row.status, accepted_by: verdict.accepted_by });
+      } else {
+        const what = baseCount === 0 ? 'new ' + row.status + ' row during adoption' : 'row raised or marked ' + row.status + ' during adoption';
+        result.weakened.push(finding('weakened', row, baseCount, row.count, what + ': ' + verdict.refused));
+      }
+    }
+    if (
+      gapsCfg.baseline_file &&
+      (gapsCfg.accept_new_rows ?? 'codeowners') === 'codeowners' &&
+      ctx.headBaseline.some((r) => r.status === 'safe')
+    ) {
+      warnIfBaselineMissingCodeowners(ctx.repoRoot, ctx.headSha, gapsCfg.baseline_file, result.warnings);
+    }
     return;
   }
   result.baseline_state = 'compared';
@@ -659,8 +557,20 @@ function compareBaselines(ctx: {
     const prevGroup = base.get(key);
     const prev = prevGroup?.row;
     const statusChanged = Boolean(prev && prev.status !== row.status);
-    if (prev && row.count <= prev.count && !statusChanged) continue;
     const policy: AcceptPolicy = row.status === 'safe' ? gapsCfg.accept_new_rows ?? 'codeowners' : gapsCfg.accept_known_gap_rows ?? 'never';
+    if (prev && row.count <= prev.count && !statusChanged) {
+      checkEditedUnchangedEvidence({
+        repoRoot: ctx.repoRoot,
+        headSha: ctx.headSha,
+        headGroup,
+        prevGroup: prevGroup!,
+        policy,
+        label: gapsCfg.accept_label,
+        labels: ctx.labels,
+        result,
+      });
+      continue;
+    }
     const verdict = judgeBaselineChange({
       key,
       row,
@@ -682,6 +592,9 @@ function compareBaselines(ctx: {
       const what = !prev ? 'new ' + row.status + ' row' : statusChanged ? 'row changed from ' + prev.status + ' to ' + row.status : 'count raised';
       result.weakened.push(finding('weakened', row, prev?.count ?? 0, row.count, what + ': ' + verdict.refused));
     }
+  }
+  if (gapsCfg.baseline_file && result.accepted.some((a) => a.accepted_by === 'codeowners')) {
+    warnIfBaselineMissingCodeowners(ctx.repoRoot, ctx.headSha, gapsCfg.baseline_file, result.warnings);
   }
 }
 
@@ -746,8 +659,9 @@ export async function runGaps(opts: RunGapsOpts): Promise<GapsResult> {
       ? buildScopedAllowances(repoRoot, baselineFile, opts.approvedLabels, loaded.baseSha, headSha)
       : new Map<string, ScopedAllowance>();
     compareBaselines({
-      repoRoot, loaded, headSha, labels: opts.labels ?? [], scopedAllowances, detected, headBaseline,
-      baseBaseline: baseBlob.found ? parseBaselineRows(baseBlob.content) : null, result,
+      repoRoot, loaded, headSha, labels: opts.labels ?? [], scopedAllowances, detected,
+      baseDetected: baseRows ? aggregateByIdentity(baseRows) : null, headBaseline,
+      baseBaseline: baseBlob.found ? parseBaselineRows(baseBlob.content, { lenientStatus: true }) : null, result,
     });
   } else if (baseRows) {
     const diff = diffGapRows(baseRows.map(canon), headRows.map(canon));

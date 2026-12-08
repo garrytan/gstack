@@ -1,4 +1,16 @@
 import * as path from 'node:path';
+import { classifyCommandTokens, extractCommandSegments } from './verify-cmd-check';
+
+export type ParityRunnerKind =
+  | 'bun'
+  | 'cargo'
+  | 'go'
+  | 'pytest'
+  | 'unittest'
+  | 'jest'
+  | 'vitest'
+  | 'mocha'
+  | 'unknown';
 
 export interface ParityTestSummary {
   filesExecuted: string[];
@@ -11,6 +23,7 @@ export interface ParityTestSummary {
 
 export interface ParseParityTestSummaryOpts {
   commandSelectsFiles?: boolean;
+  commandArgv?: readonly string[];
 }
 
 export function parityCmdSelectsFiles(spec: { argv: readonly string[] }): boolean {
@@ -39,8 +52,90 @@ export function relativizeBatchForCmdCwd(
 const RUNNER_SIGNAL_RE =
   /(?:^test result:\s+\S+\.\s+\d+\s+passed;|^[ \t]*---\s+(?:PASS|SKIP|FAIL):\s+\S+|^(?:PASS|FAIL)\s+\S+\.[a-z0-9]+|^(?:ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\[build failed\])|^\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|^Tests:?\s+\d+\s+(?:passed|failed|skipped|todo)|^=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)|^\((?:pass|fail|skip|todo)\)\s|\bran\s+\d+\s+tests?\b)/im;
 
+const STRICT_ZERO_TEST_RE =
+  /\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\bcollected\s+0\s+items?\b|\btests:\s+0\s+total\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b/i;
+
 const ZERO_TEST_RE =
   /\bran\s+0\s+tests?\b|\b0\s+tests?\s+ran\b|\brunning\s+0\s+tests?\b|\bcollected\s+0\s+items?\b|\btests:\s+0\s+total\b|\bno\s+tests?\s+(?:found|ran|collected|to\s+run)\b|\[no\s+test\s+files\]/i;
+
+const RUNNER_BANNER_RE =
+  /(?:^bun test v\d|^=+\s*test session starts\s*=+|^\s*Running\s+(?:(?:unittests|benches)\s+)?[^\s()]+\.rs\b|^[^\s:]+\.(?:test|spec)\.[a-z0-9]+:$)/im;
+
+function emptySummary(): ParityTestSummary {
+  return { filesExecuted: [], executedCases: 0, passedCases: 0, skippedCases: 0, failedCases: 0, structured: false };
+}
+
+function cmdBasename(raw: string): string {
+  const leaf = raw.replace(/\\/g, '/').split('/').pop() ?? raw;
+  return leaf.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
+}
+
+function skipCmdFlags(tokens: readonly string[], startIdx: number, valueFlags: ReadonlySet<string>): number {
+  let i = startIdx;
+  while (i < tokens.length) {
+    const a = tokens[i]!;
+    if (a === '--') return i + 1;
+    if (a.startsWith('-')) {
+      i += valueFlags.has(a) ? 2 : 1;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+export function inferParityRunner(argv: readonly string[] | undefined): ParityRunnerKind {
+  if (!argv || argv.length === 0) return 'unknown';
+  const active = extractCommandSegments({ argv: [...argv] }).filter((seg) => classifyCommandTokens(seg) !== 'plumbing');
+  if (active.length !== 1) return 'unknown';
+  const toks = active[0]!;
+  if (toks.length === 0) return 'unknown';
+  const base = cmdBasename(toks[0]!);
+  if (base === 'bun') {
+    const idx = skipCmdFlags(toks, 1, new Set(['--config', '-c', '--cwd', '--env-file', '--preload', '-r']));
+    return toks[idx] === 'test' ? 'bun' : 'unknown';
+  }
+  if (base === 'cargo') {
+    let idx = 1;
+    while (idx < toks.length && (toks[idx]!.startsWith('+') || toks[idx]!.startsWith('-'))) {
+      const a = toks[idx]!;
+      idx += a === '--manifest-path' || a === '--color' || a === '-Z' || a === '-C' ? 2 : 1;
+    }
+    const sub = toks[idx];
+    return sub === 'test' || sub === 't' || sub === 'nextest' ? 'cargo' : 'unknown';
+  }
+  if (base === 'go') {
+    const idx = skipCmdFlags(toks, 1, new Set(['-C']));
+    return toks[idx] === 'test' ? 'go' : 'unknown';
+  }
+  if (base === 'pytest' || base === 'py.test') return 'pytest';
+  if (base === 'jest') return 'jest';
+  if (base === 'vitest') return 'vitest';
+  if (base === 'mocha') return 'mocha';
+  if (base === 'python' || base === 'python3' || base === 'py') {
+    let i = 1;
+    while (i < toks.length && toks[i]!.startsWith('-')) {
+      const a = toks[i]!;
+      if (a === '-m' && i + 1 < toks.length) {
+        const mod = toks[i + 1]!.toLowerCase();
+        if (mod === 'pytest') return 'pytest';
+        if (mod === 'unittest') return 'unittest';
+        return 'unknown';
+      }
+      if (a === '-c') return 'unknown';
+      i += a === '-W' || a === '-X' ? 2 : 1;
+    }
+  }
+  return 'unknown';
+}
+
+function detectObservedRunnerBanner(stdoutText: string, stderrText: string): ParityRunnerKind | null {
+  const combined = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
+  if (/^bun test v\d/m.test(combined)) return 'bun';
+  if (/^=+\s*test session starts\s*=+/im.test(combined)) return 'pytest';
+  if (/^\s*Running\s+(?:(?:unittests|benches)\s+)?[^\s()]+\.rs\b/m.test(combined)) return 'cargo';
+  return null;
+}
 
 function normHeader(s: string): string {
   return s.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -52,9 +147,16 @@ function parseStrictNonNegInt(raw: unknown, fallback: number): number | null {
   return null;
 }
 
-function extractStructuredReport(stdoutText: string, stderrText: string): Record<string, unknown> | null {
-  // Never let pure JSON stdout mask contradictory test-runner or zero-test output on stderr.
-  if (stderrText && (RUNNER_SIGNAL_RE.test(stderrText) || ZERO_TEST_RE.test(stderrText))) return null;
+function extractStructuredReport(
+  stdoutText: string,
+  stderrText: string,
+  allowStructured: boolean,
+): Record<string, unknown> | null {
+  if (!allowStructured) return null;
+  // Never let pure JSON stdout mask contradictory test-runner banners, signals, or zero-test output on stderr.
+  if (stderrText && (RUNNER_SIGNAL_RE.test(stderrText) || ZERO_TEST_RE.test(stderrText) || RUNNER_BANNER_RE.test(stderrText))) {
+    return null;
+  }
   if (stdoutText.startsWith('{') && stdoutText.endsWith('}')) {
     try {
       const parsed = JSON.parse(stdoutText);
@@ -63,25 +165,6 @@ function extractStructuredReport(stdoutText: string, stderrText: string): Record
       }
     } catch {
       // Not pure JSON.
-    }
-  }
-  const combined = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
-  // Never allow an inline PORT_PARITY_REPORT marker to override real test runner output.
-  if (RUNNER_SIGNAL_RE.test(combined) || ZERO_TEST_RE.test(combined)) return null;
-  for (const text of [stdoutText, stderrText]) {
-    if (!text) continue;
-    const lines = text.split(/\r?\n/);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i]!.trim();
-      if (!line.startsWith('PORT_PARITY_REPORT:')) continue;
-      try {
-        const parsed = JSON.parse(line.slice('PORT_PARITY_REPORT:'.length).trim());
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return parsed as Record<string, unknown>;
-        }
-      } catch {
-        // Ignore malformed marker.
-      }
     }
   }
   return null;
@@ -166,7 +249,27 @@ function parseCargoOutput(
   const outScan = scanCargoStream(stdoutText);
   const errScan = stderrText ? scanCargoStream(stderrText) : { headers: [], results: [], interleavedFiles: [] };
   const allResults = [...outScan.results, ...errScan.results];
-  if (allResults.length === 0) return null;
+  if (allResults.length === 0) {
+    const combined = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
+    const nx = /^\s*Summary\s+\[[^\]]+\]\s+(\d+)\s+tests?\s+run:\s+(.+)$/im.exec(combined);
+    if (!nx) return null;
+    const runCount = Number.parseInt(nx[1]!, 10);
+    const detail = nx[2]!.replace(/\([^)]*\)/g, '');
+    const passed = [...detail.matchAll(/\b(\d+)\s+passed\b/gi)].reduce((a, m) => a + Number.parseInt(m[1]!, 10), 0);
+    const failed = [...detail.matchAll(/\b(\d+)\s+(?:failed|timed\s+out|exec\s+failed|leaked)\b/gi)].reduce(
+      (a, m) => a + Number.parseInt(m[1]!, 10),
+      0,
+    );
+    const executed = Math.max(runCount, passed + failed);
+    return {
+      filesExecuted: allowSingleFileFallback && requestedFiles.length <= 1 ? [...requestedFiles] : [],
+      executedCases: executed,
+      passedCases: passed,
+      skippedCases: 0,
+      failedCases: failed,
+      structured: false,
+    };
+  }
 
   let passed = 0;
   let failed = 0;
@@ -219,50 +322,80 @@ function parseCargoOutput(
   };
 }
 
-function collectExecutedFileHeaders(text: string): string[] {
+function collectExecutedFileHeaders(text: string, runner: ParityRunnerKind): string[] {
   const files = new Set<string>();
-  const allBunHeaders = new Set<string>();
-  const bunFilesWithCases = new Set<string>();
-  let sawAnyBunCase = false;
-  const bunHeaderRe = /^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):$/i;
-  const bunCaseRe = /^(?:\((?:pass|fail|skip|todo)\)\s|[✓✗×✔✘]\s)/i;
-  let activeBunFile: string | null = null;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    const bm = bunHeaderRe.exec(line);
-    if (bm) {
-      activeBunFile = normHeader(bm[1]!);
-      allBunHeaders.add(activeBunFile);
-      continue;
-    }
-    if (activeBunFile) {
-      if (bunCaseRe.test(line)) {
-        sawAnyBunCase = true;
-        bunFilesWithCases.add(activeBunFile);
-      } else if (/^\d+\s+(?:pass|fail|skip|todo)\b|^Ran\s+\d+\s+tests?\b/i.test(line)) {
-        activeBunFile = null;
+  if (runner === 'unknown' || runner === 'bun') {
+    const allBunHeaders = new Set<string>();
+    const bunFilesWithCases = new Set<string>();
+    let sawAnyBunCase = false;
+    const bunHeaderRe = /^([^\s:]+\.(?:test|spec)\.[a-z0-9]+):$/i;
+    const bunCaseRe = /^(?:\((?:pass|fail|skip|todo)\)\s|[✓✗×✔✘]\s)/i;
+    let activeBunFile: string | null = null;
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      const bm = bunHeaderRe.exec(line);
+      if (bm) {
+        activeBunFile = normHeader(bm[1]!);
+        allBunHeaders.add(activeBunFile);
+        continue;
+      }
+      if (activeBunFile) {
+        if (bunCaseRe.test(line)) {
+          sawAnyBunCase = true;
+          bunFilesWithCases.add(activeBunFile);
+        } else if (/^\d+\s+(?:pass|fail|skip|todo)\b|^Ran\s+\d+\s+tests?\b/i.test(line)) {
+          activeBunFile = null;
+        }
       }
     }
+    for (const f of sawAnyBunCase ? bunFilesWithCases : allBunHeaders) files.add(f);
   }
-  for (const f of sawAnyBunCase ? bunFilesWithCases : allBunHeaders) files.add(f);
-  for (const m of text.matchAll(/^(?:PASS|FAIL)\s+([^\s()]+\.[a-z0-9]+)(?:\s|$)/gm)) {
-    files.add(normHeader(m[1]!));
+  if (runner === 'unknown' || runner === 'jest' || runner === 'vitest') {
+    for (const m of text.matchAll(/^(?:PASS|FAIL)\s+([^\s()]+\.[a-z0-9]+)(?:\s|$)/gm)) {
+      files.add(normHeader(m[1]!));
+    }
   }
-  for (const m of text.matchAll(/^([^\s:]+\.py)::/gm)) {
-    files.add(normHeader(m[1]!));
+  if (runner === 'unknown' || runner === 'pytest') {
+    for (const m of text.matchAll(/^([^\s:]+\.py)::/gm)) {
+      files.add(normHeader(m[1]!));
+    }
   }
   return [...files];
 }
 
-function parseRunnerSummaryLines(text: string, resolvedFiles: string[]): ParityTestSummary | null {
-  const summaryLines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(
-      (l) =>
-        !/^(?:\((?:pass|fail|skip|todo)\)|[✓✗×✔✘]|ok\s+\d+|not\s+ok\s+\d+)/i.test(l) &&
-        (/^(?:\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|tests?:\s+|tests\s+(?:\d+\s+(?:passed|failed|skipped|todo)\s*\|?\s*)+\(\d+\)|=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b)/i.test(l)),
+function summaryLineMatchesRunner(line: string, runner: ParityRunnerKind): boolean {
+  if (/^(?:\((?:pass|fail|skip|todo)\)|[✓✗×✔✘]|ok\s+\d+|not\s+ok\s+\d+)/i.test(line)) return false;
+  if (runner === 'bun') {
+    return /^\d+\s+(?:pass|fail|skip|todo)\b/i.test(line);
+  }
+  if (runner === 'pytest') {
+    return (
+      /^=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b/i.test(line) ||
+      /^\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b.*\bin\s+[\d.]+s\b/i.test(line)
     );
+  }
+  if (runner === 'jest' || runner === 'vitest') {
+    return /^(?:tests?:\s+|tests\s+(?:\d+\s+(?:passed|failed|skipped|todo)\s*\|?\s*)+\(\d+\))/i.test(line);
+  }
+  if (runner === 'mocha') {
+    return /^\d+\s+(?:passing|failing|pending)\b/i.test(line);
+  }
+  return /^(?:\d+\s+(?:pass(?:ed|ing)?|skip(?:ped|ping)?|ignored|pending|todo|fail(?:ed|ing)?)\b|tests?:\s+|tests\s+(?:\d+\s+(?:passed|failed|skipped|todo)\s*\|?\s*)+\(\d+\)|=+\s+.*\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|errors?)\b)/i.test(line);
+}
+
+function parseRunnerSummaryLines(
+  text: string,
+  resolvedFiles: string[],
+  runner: ParityRunnerKind = 'unknown',
+): ParityTestSummary | null {
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  const summaryLines = lines.filter((l) => summaryLineMatchesRunner(l, runner));
+  if (runner === 'bun') {
+    const hasBunFooter = lines.some(
+      (l) => /^\d+\s+fail\b/i.test(l) || /^Ran\s+\d+\s+tests?\s+across\s+\d+\s+files?/i.test(l),
+    );
+    if (!hasBunFooter) return null;
+  }
   if (summaryLines.length === 0) return null;
   const scope = summaryLines.join('\n');
   const passMatches = [...scope.matchAll(/\b(\d+)\s+pass(?:ed|ing)?\b/gi)];
@@ -343,54 +476,31 @@ function parseUnittestOutput(
   };
 }
 
-export function parseParityTestSummary(
-  stdoutRaw: Buffer,
+function parseGoVerboseOutput(
+  text: string,
   exitCode: number | null,
-  requestedFiles: readonly string[],
-  stderrRaw?: Buffer,
-  opts?: ParseParityTestSummaryOpts,
-): ParityTestSummary {
-  const allowSingleFileFallback = opts?.commandSelectsFiles !== false;
-  const stdoutText = stdoutRaw.toString('utf8').trim();
-  const stderrText = stderrRaw ? stderrRaw.toString('utf8').trim() : '';
-  const jsonObj = extractStructuredReport(stdoutText, stderrText);
-  if (jsonObj) return parseStructuredSummary(jsonObj, requestedFiles, allowSingleFileFallback);
-
-  const text = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
-
-  // 1. Cargo multi-binary format (pairs Running <file>.rs with each test result line across streams).
-  const cargo = parseCargoOutput(stdoutText, stderrText, requestedFiles, allowSingleFileFallback);
-  if (cargo) return cargo;
-
-  const fileHeaders = collectExecutedFileHeaders(text);
-  const resolvedFiles =
-    fileHeaders.length > 0 ? fileHeaders : allowSingleFileFallback && requestedFiles.length <= 1 ? [...requestedFiles] : [];
-
-  // 2. Go verbose case-level events (checked before generic text to avoid log-line interference).
+  resolvedFiles: string[],
+): ParityTestSummary | null {
   const goVerbosePass = [...text.matchAll(/^[ \t]*---\s+PASS:\s+\S+/gm)].length;
   const goVerboseSkip = [...text.matchAll(/^[ \t]*---\s+SKIP:\s+\S+/gm)].length;
   const goVerboseFail = [...text.matchAll(/^[ \t]*---\s+FAIL:\s+\S+/gm)].length;
-  if (goVerbosePass + goVerboseSkip + goVerboseFail > 0) {
-    return {
-      filesExecuted: resolvedFiles,
-      executedCases: goVerbosePass + goVerboseSkip + goVerboseFail,
-      passedCases: goVerbosePass,
-      skippedCases: goVerboseSkip,
-      failedCases: goVerboseFail,
-      structured: false,
-    };
-  }
+  if (goVerbosePass + goVerboseSkip + goVerboseFail === 0) return null;
+  if (exitCode === 0 && !/^=== RUN\s+\S+/m.test(text)) return null;
+  return {
+    filesExecuted: resolvedFiles,
+    executedCases: goVerbosePass + goVerboseSkip + goVerboseFail,
+    passedCases: goVerbosePass,
+    skippedCases: goVerboseSkip,
+    failedCases: goVerboseFail,
+    structured: false,
+  };
+}
 
-  // 3. Explicit zero-test markers fail closed before trusting generic summary lines.
-  if (ZERO_TEST_RE.test(text)) {
-    return { filesExecuted: [], executedCases: 0, passedCases: 0, skippedCases: 0, failedCases: 0, structured: false };
-  }
-
-  // 4. Explicit runner summary lines (Bun, Vitest, Jest, Pytest, Mocha).
-  const counted = parseRunnerSummaryLines(text, resolvedFiles);
-  if (counted) return counted;
-
-  // 5. Nonverbose Go FAIL (nonverbose Go ok lacks case-level pass/skip evidence so fails closed).
+function parseGoPkgFailOutput(
+  text: string,
+  exitCode: number | null,
+  resolvedFiles: string[],
+): ParityTestSummary | null {
   const goPkgFail = [...text.matchAll(/^FAIL[\t ]+\S+[\t ]+\d+(?:\.\d+)?s(?:\s|$)/gm)].length;
   if (exitCode !== 0 && goPkgFail > 0 && !/\[build failed\]/.test(text)) {
     return {
@@ -402,23 +512,106 @@ export function parseParityTestSummary(
       structured: false,
     };
   }
+  return null;
+}
 
-  // 6. Python unittest ("Ran N tests" + OK/FAILED outcome counts).
-  const unittest = parseUnittestOutput(text, exitCode, resolvedFiles);
-  if (unittest) return unittest;
-
-  // 7. Jest single-line PASS fallback.
+function parseJestPassFallback(
+  text: string,
+  exitCode: number | null,
+  resolvedFiles: string[],
+): ParityTestSummary | null {
   const jestPass = exitCode === 0 ? [...text.matchAll(/^\s*PASS\s+\S+/gm)].length : 0;
-  if (jestPass > 0) {
-    return {
-      filesExecuted: resolvedFiles,
-      executedCases: jestPass,
-      passedCases: jestPass,
-      skippedCases: 0,
-      failedCases: 0,
-      structured: false,
-    };
+  if (jestPass === 0) return null;
+  return {
+    filesExecuted: resolvedFiles,
+    executedCases: jestPass,
+    passedCases: jestPass,
+    skippedCases: 0,
+    failedCases: 0,
+    structured: false,
+  };
+}
+
+export function parseParityTestSummary(
+  stdoutRaw: Buffer,
+  exitCode: number | null,
+  requestedFiles: readonly string[],
+  stderrRaw?: Buffer,
+  opts?: ParseParityTestSummaryOpts,
+): ParityTestSummary {
+  const allowSingleFileFallback = opts?.commandSelectsFiles !== false;
+  const stdoutText = stdoutRaw.toString('utf8').trim();
+  const stderrText = stderrRaw ? stderrRaw.toString('utf8').trim() : '';
+  const expectedRunner = inferParityRunner(opts?.commandArgv);
+  const observedRunner = expectedRunner === 'unknown' ? detectObservedRunnerBanner(stdoutText, stderrText) : null;
+  const effectiveRunner: ParityRunnerKind = expectedRunner !== 'unknown' ? expectedRunner : (observedRunner ?? 'unknown');
+
+  const jsonObj = extractStructuredReport(stdoutText, stderrText, effectiveRunner === 'unknown');
+  if (jsonObj) return parseStructuredSummary(jsonObj, requestedFiles, allowSingleFileFallback);
+
+  const text = stderrText ? stdoutText + '\n' + stderrText : stdoutText;
+  const fileHeaders = collectExecutedFileHeaders(text, effectiveRunner);
+  const resolvedFiles =
+    fileHeaders.length > 0 ? fileHeaders : allowSingleFileFallback && requestedFiles.length <= 1 ? [...requestedFiles] : [];
+
+  if (effectiveRunner === 'go') {
+    const goVerbose = parseGoVerboseOutput(text, exitCode, resolvedFiles);
+    if (goVerbose) return goVerbose;
+    if (STRICT_ZERO_TEST_RE.test(text)) return emptySummary();
+    return parseGoPkgFailOutput(text, exitCode, resolvedFiles) ?? emptySummary();
+  }
+  if (STRICT_ZERO_TEST_RE.test(text)) return emptySummary();
+
+  if (effectiveRunner === 'cargo') {
+    return parseCargoOutput(stdoutText, stderrText, requestedFiles, allowSingleFileFallback) ?? emptySummary();
+  }
+  if (effectiveRunner === 'unittest') {
+    if (ZERO_TEST_RE.test(text)) return emptySummary();
+    return parseUnittestOutput(text, exitCode, resolvedFiles) ?? emptySummary();
+  }
+  if (effectiveRunner === 'bun' || effectiveRunner === 'pytest' || effectiveRunner === 'vitest' || effectiveRunner === 'mocha') {
+    if (ZERO_TEST_RE.test(text)) return emptySummary();
+    return parseRunnerSummaryLines(text, resolvedFiles, effectiveRunner) ?? emptySummary();
+  }
+  if (effectiveRunner === 'jest') {
+    if (ZERO_TEST_RE.test(text)) return emptySummary();
+    return parseRunnerSummaryLines(text, resolvedFiles, 'jest') ?? parseJestPassFallback(text, exitCode, resolvedFiles) ?? emptySummary();
   }
 
-  return { filesExecuted: [], executedCases: 0, passedCases: 0, skippedCases: 0, failedCases: 0, structured: false };
+  // Unknown/custom wrapper: evaluate runner summaries together so spoofed Cargo/Go lines never override real runner skips/failures.
+  const cargo = parseCargoOutput(stdoutText, stderrText, requestedFiles, allowSingleFileFallback);
+  const goVerbose = parseGoVerboseOutput(text, exitCode, resolvedFiles);
+  const runnerSummary = parseRunnerSummaryLines(text, resolvedFiles);
+  const unittest = parseUnittestOutput(text, exitCode, resolvedFiles);
+  const hasBunCaseLines = /^\((?:pass|fail|skip|todo)\)\s/m.test(text);
+
+  if (cargo) {
+    const unpairedRunningZero =
+      /\brunning\s+0\s+tests?\b/i.test(text) &&
+      !/^test result:\s+\S+\.\s+0\s+passed;\s+0\s+failed;\s+0\s+ignored/im.test(text);
+    if (unpairedRunningZero || runnerSummary || unittest || goVerbose || hasBunCaseLines) {
+      return runnerSummary && (runnerSummary.skippedCases > 0 || runnerSummary.failedCases > 0)
+        ? runnerSummary
+        : emptySummary();
+    }
+    return cargo;
+  }
+  if (goVerbose) {
+    if (/\brunning\s+0\s+tests?\b/i.test(text) || runnerSummary || unittest || hasBunCaseLines) {
+      return runnerSummary && (runnerSummary.skippedCases > 0 || runnerSummary.failedCases > 0)
+        ? runnerSummary
+        : emptySummary();
+    }
+    return goVerbose;
+  }
+  if (ZERO_TEST_RE.test(text)) return emptySummary();
+  if (runnerSummary) return runnerSummary;
+  const goPkgFail = parseGoPkgFailOutput(text, exitCode, resolvedFiles);
+  if (goPkgFail) return goPkgFail;
+  if (unittest) return unittest;
+  if (!hasBunCaseLines) {
+    const jestPass = parseJestPassFallback(text, exitCode, resolvedFiles);
+    if (jestPass) return jestPass;
+  }
+  return emptySummary();
 }

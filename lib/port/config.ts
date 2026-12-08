@@ -13,6 +13,7 @@ import {
   isAncestor,
   hasPromisorRemote,
   isShallowRepo,
+  listMergeBases,
   readBaseBlob,
   revParse,
   revParseOptional,
@@ -580,14 +581,35 @@ function checkBootstrapMemberMap(opts: LoadPortConfigOpts, config: PortConfig, b
   loadMemberMapExternal(opts.repoRoot, config.member_map_file, fromHead ? 'base' : 'worktree', fromHead ? revParse(opts.repoRoot, opts.head!) : baseSha, bootSource);
 }
 
-/** A pull request that edits the config (or member_map_file) is judged by base; its own copy is still validated as data so a broken one cannot land. */
-function validateHeadConfigAsData(opts: LoadPortConfigOpts, baseConfig: PortConfig, baseText: string, baseSha: string, warnings: string[]): void {
-  if (!opts.head) return;
-  const headSha = revParseOptional(opts.repoRoot, opts.head);
+/** A pull request that edits or deletes the config (or member_map_file) is judged by base; its own copy is still validated as data so a broken or deleted one cannot land. */
+function validateHeadConfigAsData(
+  opts: LoadPortConfigOpts,
+  baseConfig: PortConfig,
+  baseText: string,
+  baseSha: string,
+  effectiveCi: boolean,
+  warnings: string[],
+): void {
+  const headRef = opts.head ?? (effectiveCi ? 'HEAD' : undefined);
+  if (!headRef) return;
+  const headSha = revParseOptional(opts.repoRoot, headRef);
   if (!headSha) return;
   const headSource = `head@${headSha.slice(0, 12)}`;
   const headBlob = readBaseBlob(opts.repoRoot, headSha, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES);
-  if (headBlob.found && headBlob.content !== baseText) {
+  if (!headBlob.found) {
+    const mergeBases = listMergeBases(opts.repoRoot, baseSha, headSha);
+    if (
+      mergeBases.length > 0 &&
+      readBaseBlob(opts.repoRoot, mergeBases[0]!, DEFAULT_CONFIG_REL_PATH, MAX_CONFIG_BYTES).found
+    ) {
+      throw new PortError(
+        'PORT_CONFIG_INVALID',
+        `candidate commit ${headSource} deletes ${DEFAULT_CONFIG_REL_PATH}; cannot drop base port configuration`,
+      );
+    }
+    return;
+  }
+  if (headBlob.content !== baseText) {
     const headConfig = parseAndValidateConfig(headBlob.content, headSource);
     if (headConfig.member_map_file) {
       loadMemberMapExternal(opts.repoRoot, headConfig.member_map_file, 'base', headSha, headSource);
@@ -719,7 +741,7 @@ export function loadPortConfig(opts: LoadPortConfigOpts): LoadedPortConfig {
   }
 
   const config = parseAndValidateConfig(rawText, configSource);
-  if (effectiveTrust === 'base') validateHeadConfigAsData(opts, config, rawText, baseSha, warnings);
+  if (effectiveTrust === 'base') validateHeadConfigAsData(opts, config, rawText, baseSha, effectiveCi, warnings);
   if (opts.base) verifyBaseConsistency(opts.repoRoot, opts.base, config.base_branch, Boolean(opts.overrideBase));
   let memberMap: MemberMapEntry[] = [];
   let memberMapRaw: string | null = null;

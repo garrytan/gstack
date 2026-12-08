@@ -294,7 +294,10 @@ function classifyScriptName(name: string): CommandKind {
     return hasNonTestSuiteWord ? 'runs_tests' : 'compile_only';
   }
   if (words.some((w) => TEST_SCRIPT_WORDS.has(w))) return 'runs_tests';
-  if (words.every((w) => BUILD_SCRIPT_WORDS.has(w) || w === 'all' || w === 'prod' || w === 'dev' || w === 'only' || w === 'strict' || w === 'ci')) {
+  if (
+    words.some((w) => BUILD_SCRIPT_WORDS.has(w)) &&
+    words.every((w) => BUILD_SCRIPT_WORDS.has(w) || w === 'all' || w === 'prod' || w === 'dev' || w === 'only' || w === 'strict' || w === 'ci')
+  ) {
     return 'compile_only';
   }
   return 'other';
@@ -520,14 +523,82 @@ export function commandRunsTests(spec: CommandSpec): boolean {
   return extractCommandSegments(spec).some((seg) => classifyCommandTokens(seg) === 'runs_tests');
 }
 
-export function verifyCmdRequiresFullExit(spec: CommandSpec): boolean {
-  let activeCount = 0;
-  for (const seg of extractCommandSegments(spec)) {
-    const kind = classifyCommandTokens(seg);
-    if (kind === 'runs_tests') return true;
-    if (kind !== 'plumbing') activeCount += 1;
+function classifyDirectCompileOnlyTokens(tokens: readonly string[]): 'plumbing' | 'compile_only' | 'other' {
+  const clean = unwrapPrefixTokens(tokens);
+  if (clean.length === 0) return 'plumbing';
+  const base = cmdBasename(clean[0]!);
+  if (PLUMBING_CMDS.has(base)) return 'plumbing';
+  if (COMPILE_ONLY_BINS.has(base)) return 'compile_only';
+  if (TEST_RUNNER_BINS.has(base)) {
+    return (base === 'pytest' || base === 'py.test') &&
+      beforeDashDash(clean.slice(1)).some((t) => t === '--collect-only' || t === '--co')
+      ? 'compile_only'
+      : 'other';
   }
-  return activeCount > 1;
+  if (base === 'bun') {
+    const idx = skipLeadingFlags(clean, 1, new Set(['--config', '-c', '--cwd', '--env-file', '--preload', '-r']));
+    const sub = clean[idx];
+    if (sub === 'build') return 'compile_only';
+    if (sub === 'x') return classifyDirectCompileOnlyTokens(unwrapPrefixTokens(['bunx', ...clean.slice(idx + 1)]));
+    return 'other';
+  }
+  if (base === 'npm' || base === 'pnpm' || base === 'yarn') {
+    const idx = skipLeadingFlags(clean, 1, new Set(['--prefix', '-C', '--dir', '--cwd', '--filter', '-F', '--workspace', '-w', '--loglevel']));
+    const sub = clean[idx];
+    if (sub === 'exec' || sub === 'dlx') {
+      const innerIdx = skipLeadingFlags(clean, idx + 1, new Set(['-p', '--package']));
+      return classifyDirectCompileOnlyTokens(unwrapPrefixTokens(clean.slice(innerIdx)));
+    }
+    return 'other';
+  }
+  if (base === 'deno') {
+    const sub = clean[1];
+    return sub && ['check', 'lint', 'fmt', 'compile', 'doc'].includes(sub) ? 'compile_only' : 'other';
+  }
+  if (base === 'node' || base === 'tsx' || base === 'ts-node') {
+    let i = 1;
+    while (i < clean.length && clean[i]!.startsWith('-')) {
+      const a = clean[i]!;
+      if (a === '-c' || a === '--check') return 'compile_only';
+      if (a === '--test' || a === '-e' || a === '--eval' || a === '-p' || a === '--print' || a === '--') return 'other';
+      i += a === '-r' || a === '--require' || a === '--import' || a === '--loader' ? 2 : 1;
+    }
+    return 'other';
+  }
+  if (base === 'python' || base === 'python3' || base === 'py') {
+    let i = 1;
+    while (i < clean.length && clean[i]!.startsWith('-')) {
+      const a = clean[i]!;
+      if (a === '-m' && i + 1 < clean.length) {
+        const mod = clean[i + 1]!.toLowerCase();
+        if (['mypy', 'pyright', 'basedpyright', 'flake8', 'ruff', 'pylint', 'py_compile', 'compileall', 'bandit', 'black', 'isort'].includes(mod)) {
+          return 'compile_only';
+        }
+        if (mod === 'pytest' && beforeDashDash(clean.slice(i + 2)).some((t) => t === '--collect-only' || t === '--co')) {
+          return 'compile_only';
+        }
+        return 'other';
+      }
+      if (a === '-c') return 'other';
+      i += a === '-W' || a === '-X' ? 2 : 1;
+    }
+    return 'other';
+  }
+  if (['cargo', 'go', 'dotnet', 'swift', 'mix', 'zig'].includes(base)) {
+    return classifyToolSubcommand(base, clean) === 'compile_only' ? 'compile_only' : 'other';
+  }
+  return 'other';
+}
+
+export function verifyCmdRequiresFullExit(spec: CommandSpec): boolean {
+  let compileCount = 0;
+  for (const seg of extractCommandSegments(spec)) {
+    const kind = classifyDirectCompileOnlyTokens(seg);
+    if (kind === 'plumbing') continue;
+    if (kind !== 'compile_only') return true;
+    compileCount += 1;
+  }
+  return compileCount !== 1;
 }
 
 export function formatStructuredWarning(warning: PortStructuredWarning): string {

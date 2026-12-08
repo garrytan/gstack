@@ -145,6 +145,7 @@ async function runBaselinePreflight(opts: {
       }
       const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, cmdBatch, pRes.stderrRaw, {
         commandSelectsFiles: parityCmdSelectsFiles(parityCmd),
+        commandArgv: parityCmd.argv,
       });
       if (
         pRes.timedOut ||
@@ -300,6 +301,7 @@ function classifyMutantParityResult(
   const parityCmd = loaded.config.commands?.parity_test_cmd;
   const summary = parseParityTestSummary(pRes.stdoutRaw, pRes.exitCode, parityFiles, pRes.stderrRaw, {
     commandSelectsFiles: parityCmd ? parityCmdSelectsFiles(parityCmd) : true,
+    commandArgv: parityCmd?.argv,
   });
   if (pRes.exitCode !== 0) {
     const combined = `${pRes.stderrRedacted}\n${pRes.stdoutRedacted}`;
@@ -416,7 +418,7 @@ async function evaluateSingleMutant(opts: {
         cwd: worktreeDir,
         allowRepoCommands,
         configProvenance: provenance,
-        vars: { worktree: worktreeDir, mutant_id: mutant.id },
+        vars: { worktree: worktreeDir },
         envPassthrough: envPass,
         extraEnv: cacheEnv,
         timeoutOverrideMs,
@@ -451,12 +453,11 @@ async function evaluateSingleMutant(opts: {
         cwd: worktreeDir,
         allowRepoCommands,
         configProvenance: provenance,
-        vars: { worktree: worktreeDir, arm, files: cmdBatch, file: cmdBatch[0] ?? '', mutant_id: mutant.id },
+        vars: { worktree: worktreeDir, arm, files: cmdBatch, file: cmdBatch[0] ?? '' },
         envPassthrough: envPass,
         extraEnv: {
           ...cacheEnv,
           GSTACK_PORT_ARM: arm,
-          GSTACK_PORT_MUTANT_ID: mutant.id,
           ...(armEnvVar ? { [armEnvVar]: arm } : {}),
         },
         timeoutOverrideMs,

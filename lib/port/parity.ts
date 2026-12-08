@@ -23,6 +23,36 @@ import { compareJsonLexical, isValidIsoDate, validateTolerances, type ParityTole
 import { PortError, type CommandSpec, type LoadedPortConfig } from './types';
 
 const MAX_CASES_BYTES = 1024 * 1024;
+const RESERVED_PARITY_ENV_KEYS = new Set(['GSTACK_PORT_ARM', 'GSTACK_PORT_CASE', 'GSTACK_PORT_ARTIFACT_DIR']);
+
+function armCmdBindsCaseId(spec: CommandSpec): boolean {
+  return (
+    spec.argv.some((arg) => /\{case\}/.test(arg)) ||
+    Object.entries(spec.env ?? {}).some(([k, val]) => !RESERVED_PARITY_ENV_KEYS.has(k) && /\{case\}/.test(val))
+  );
+}
+
+function armCmdBindsArgs(spec: CommandSpec): boolean {
+  return spec.argv.some((arg) => /\{args\}/.test(arg));
+}
+
+function validateArmCmdCaseBinding(spec: CommandSpec, cases: readonly ParityCaseSpec[]): void {
+  const needsBinding = cases.length > 1 || cases.some((c) => c.args.length > 0);
+  if (!needsBinding) return;
+  if (armCmdBindsCaseId(spec)) return;
+  if (armCmdBindsArgs(spec)) {
+    const distinctArgs = new Set(cases.map((c) => JSON.stringify(c.args))).size;
+    if (cases.length <= 1 || distinctArgs === cases.length) return;
+    throw new PortError(
+      'PORT_CONFIG_INVALID',
+      'parity.arm_cmd binds only {args}, which does not distinguish multiple cases with identical/empty args; bind {case} in argv or a non-reserved env variable',
+    );
+  }
+  throw new PortError(
+    'PORT_CONFIG_INVALID',
+    'parity.arm_cmd must reference {case} or {args} in argv, or {case} in a non-reserved env variable, when multiple cases or case args are configured',
+  );
+}
 const MAX_ENVELOPE_BYTES = 64 * 1024;
 const MAX_DETAIL_CHARS = 600;
 
@@ -223,6 +253,7 @@ async function captureArm(ctx: {
       extraEnv: {
         ...expandSpecEnv(ctx.spec, { arm: ctx.arm, case: ctx.parityCase.id, artifact_dir: artifactDir, worktree: ctx.workDir, ...(ctx.headSha ? { head: ctx.headSha } : {}) }),
         GSTACK_PORT_ARM: ctx.arm,
+        GSTACK_PORT_CASE: ctx.parityCase.id,
         GSTACK_PORT_ARTIFACT_DIR: artifactDir,
       },
       timeoutMs: ctx.loaded.config.commands?.timeout_ms,
@@ -365,16 +396,34 @@ function judgeCase(
     return harness('reference arm exited ' + ref.exitCode + ' on an expected-success case' + (port.exitCode !== 0 ? ' (port arm exited ' + port.exitCode + ' too: shared crash)' : ''));
   }
   if (cfg.refusal) {
-    const hit = (c: ArmCapture) => cfg.refusal!.test(c.stdout.toString('utf8')) || cfg.refusal!.test(c.stderr.toString('utf8'));
-    if (hit(port)) {
+    const hit = (c: ArmCapture): string | null => {
+      if (cfg.refusal!.test(c.stdout.toString('utf8'))) return 'stdout';
+      if (cfg.refusal!.test(c.stderr.toString('utf8'))) return 'stderr';
+      for (const name of parityCase.artifacts) {
+        const buf = c.artifacts.get(name);
+        if (!buf) continue;
+        if (cfg.refusal!.test(buf.toString('utf8'))) return 'artifact "' + name + '"';
+      }
+      return null;
+    };
+    const portHit = hit(port);
+    const refHit = hit(ref);
+    if (portHit) {
       return {
         ...base,
         status: 'refused',
-        detail: hit(ref)
-          ? 'both arms printed the refusal pattern; equal refusals are not parity'
+        detail: refHit
+          ? 'both arms printed the refusal pattern (' + portHit + '); equal refusals are not parity'
           : parityCase.expected_outcome === 'error'
-            ? 'port arm printed the refusal pattern on an expected-error case; a refusal is not error-path parity'
-            : 'port arm refused a call the reference arm served',
+            ? 'port arm printed the refusal pattern in ' + portHit + ' on an expected-error case; a refusal is not error-path parity'
+            : 'port arm refused a call the reference arm served (' + portHit + ')',
+      };
+    }
+    if (refHit) {
+      return {
+        ...base,
+        status: 'refused',
+        detail: 'reference arm printed the refusal pattern in ' + refHit + '; a refused reference call cannot certify parity',
       };
     }
   }
@@ -409,6 +458,7 @@ export async function runParity(opts: RunParityOpts): Promise<ParityResult> {
   const headSha = effectiveHeadRef ? revParse(repoRoot, effectiveHeadRef) : null;
   const casesText = readCasesText(repoRoot, loaded, parityCfg.cases_file, headSha);
   const cases = parseParityCases(casesText.text, casesText.source);
+  validateArmCmdCaseBinding(parityCfg.arm_cmd, cases);
   const caseIds = new Set(cases.map((c) => c.id));
   for (const tol of tolerances) {
     const unknown = tol.cases.find((c) => !caseIds.has(c));

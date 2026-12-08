@@ -1,0 +1,11 @@
+---
+important: security
+---
+- **Hardened `/port` (`bin/gstack-port`) verification gates against seven bypasses across `audit`, `check-slice`, `parity`, `gaps`, and `plan --verify`.**
+  - `audit`: stopped exposing `GSTACK_PORT_MUTANT_ID` (or `{mutant_id}`) to `parity_test_cmd` so mutant runs execute with the exact same environment as the baseline preflight.
+  - `check-slice`, `audit`, and `sync`: hardened parity-summary parsing so inline `PORT_PARITY_REPORT:` lines are no longer accepted, inferred the test runner from `parity_test_cmd` and observed banners, rejected bare JSON or cross-runner spoof lines when a standard runner ran, and checked zero-test patterns before every parser.
+  - `check-slice`: required parity coverage for every changed counted source file, prevented newly added PR tests from shadowing pre-existing base `ci_parity` tests in Tier-3 stem matching, and failed closed when a PR deletes or renames away declared or covering `ci_parity` tests.
+  - `check-slice`, `audit`, and `sync`: expanded `{arm}` and other command variable placeholders inside `commands.*.env` (including `parity_test_cmd.env`) instead of passing literal brace tokens.
+  - `parity`: required `parity.arm_cmd` to bind `{case}` or `{args}` when multiple cases or non-empty case args exist, exposed `GSTACK_PORT_CASE`, scanned declared artifacts against `refusal_pattern`, and checked reference-arm refusals unconditionally.
+  - `gaps` and config loading: failed closed when a candidate deletes `.gstack/port.json`, bounded first-time `gaps.baseline_file` adoption to pre-existing base non-`safe` counts, rejected unknown or blank TSV statuses, required at least one resolving `file:line` citation under `codeowners` policy (and warned when `CODEOWNERS` does not cover `baseline_file`), and re-validated edited `reason`/`cite` fields on unchanged rows.
+  - `plan --verify` (`verify_scope: "port_paths"`): made `verifyCmdRequiresFullExit` fail closed for wrappers, package scripts, targets, or chained commands unless a single direct compile-only checker is invoked, and treated linker, driver, fileless TypeScript, and unpaired Rust errors as unresolved failures.

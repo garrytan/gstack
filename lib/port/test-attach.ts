@@ -9,6 +9,7 @@ import {
   stripCodeComments,
   type RustCrateRoot,
 } from './name-deps';
+import { findBestStemTarget, markTargetStemCovered } from './test-attach-stems';
 import type { SliceFilePart, TreeEntry } from './types';
 
 const TS_JS_EXT_RE = /\.(?:[cm]?[tj]s|[tj]sx)$/i;
@@ -26,6 +27,7 @@ export interface TestAttachmentTarget {
 export interface TestAssociationResult {
   targetParityFiles: Map<string, string[]>;
   targetAttachedFiles: Map<string, string[]>;
+  targetUncoveredSources: Map<string, string[]>;
   unattachedFiles: string[];
   resolvedImportsByTest: Map<string, string[]>;
 }
@@ -148,123 +150,95 @@ export function extractResolvedImportsFromFile(
   return [...out].sort();
 }
 
-function normalizeTokenStem(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/[_.]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
-}
-
-function extractTestStem(testFile: string): string {
-  const base = path.posix.basename(testFile.replace(/\\/g, '/'));
-  let stripped = base
-    .replace(/\.(?:test|spec)\.[^.]+$/i, '')
-    .replace(/(?:[_-](?:test|spec))\.[^.]+$/i, '')
-    .replace(/\.[^.]+$/i, '');
-  stripped = stripped.replace(/^(?:test|spec)[_-]+/i, '');
-  return normalizeTokenStem(stripped);
-}
-
-const sourceStemCache = new Map<string, string[]>();
-
-function extractSourceStems(sourceFile: string): string[] {
-  let hit = sourceStemCache.get(sourceFile);
-  if (!hit) {
-    if (sourceStemCache.size > 50_000) sourceStemCache.clear();
-    hit = computeSourceStems(sourceFile);
-    sourceStemCache.set(sourceFile, hit);
+function applyTier2StaticImports(ctx: {
+  repoRoot: string;
+  treeEntries: ReadonlyMap<string, TreeEntry>;
+  targets: readonly TestAttachmentTarget[];
+  allCandidates: readonly string[];
+  sourceToTargetIndices: ReadonlyMap<string, number[]>;
+  floatingSet: ReadonlySet<string>;
+  existingBase: ReadonlySet<string>;
+  hasBaseInfo: boolean;
+  claimedFloating: Map<string, string>;
+  targetAttachedSets: Map<string, Set<string>>;
+  targetParitySets: Map<string, Set<string>>;
+  coveredSourcesByTarget: Map<string, Set<string>>;
+  tier3BaseCoveredByTarget: Map<string, Set<string>>;
+  isParityMatch: (p: string) => boolean;
+}): Map<string, string[]> {
+  const { repoRoot, treeEntries, targets, allCandidates, sourceToTargetIndices, floatingSet, existingBase, hasBaseInfo, claimedFloating } = ctx;
+  const oids: string[] = [];
+  for (const tf of allCandidates) {
+    const entry = treeEntries.get(tf);
+    if (entry && entry.type === 'blob') oids.push(entry.oid);
   }
-  return hit;
-}
+  const blobs = readTextBlobsBounded(repoRoot, oids);
+  const treePaths = new Set(treeEntries.keys());
+  const crateRoots = findRustCrateRoots(treePaths);
+  const resolvedImportsByTest = new Map<string, string[]>();
+  for (const tf of allCandidates) {
+    const entry = treeEntries.get(tf);
+    const body = entry ? blobs.get(entry.oid) : undefined;
+    if (body === undefined) continue;
+    const imported = extractResolvedImportsFromFile(tf, body, treePaths, crateRoots);
+    if (imported.length > 0) resolvedImportsByTest.set(tf, imported);
+    const matchedIndices = [...new Set(imported.flatMap((src) => sourceToTargetIndices.get(src) ?? []))].sort((a, b) => a - b);
+    if (matchedIndices.length === 0) continue;
 
-function computeSourceStems(sourceFile: string): string[] {
-  const norm = sourceFile.replace(/\\/g, '/');
-  const ext = path.posix.extname(norm);
-  const base = path.posix.basename(norm, ext).toLowerCase();
-  const dir = path.posix.dirname(norm);
-  const parentName = dir && dir !== '.' ? path.posix.basename(dir) : '';
-  const stems: string[] = [];
-  const genericNames = new Set(['index', 'mod', 'lib', 'main', '__init__']);
-  if (!genericNames.has(base)) {
-    const n = normalizeTokenStem(base);
-    if (n.length >= 2) stems.push(n);
-  }
-  if (parentName && !/^(?:src|lib|crates|packages|rust|app)$/i.test(parentName)) {
-    const p = normalizeTokenStem(parentName);
-    if (p.length >= 2 && !stems.includes(p)) stems.push(p);
-  }
-  return stems;
-}
-
-function singularizeStem(stem: string): string {
-  if (stem.length >= 4 && stem.endsWith('s') && !stem.endsWith('ss')) {
-    return stem.slice(0, -1);
-  }
-  return stem;
-}
-
-function scoreStemMatch(testStem: string, srcStem: string): number {
-  if (!testStem || !srcStem) return 0;
-  if (testStem === srcStem) return 100;
-  const singSrc = singularizeStem(srcStem);
-  if (singSrc.length >= 3 && testStem === singSrc) return 90;
-  if (srcStem.length >= 3 && testStem.startsWith(`${srcStem}-`)) return 70;
-  if (singSrc.length >= 4 && testStem.startsWith(`${singSrc}-`)) return 60;
-  if (srcStem.length >= 4 && (`-${testStem}-`.includes(`-${srcStem}-`) || testStem.endsWith(`-${srcStem}`))) {
-    return 45;
-  }
-  if (singSrc.length >= 5 && `-${testStem}-`.includes(`-${singSrc}-`)) {
-    return 35;
-  }
-  return 0;
-}
-
-function findBestStemTarget(
-  testFile: string,
-  targets: readonly TestAttachmentTarget[],
-): { index: number; score: number } | null {
-  const testStem = extractTestStem(testFile);
-  if (!testStem) return null;
-  let bestIdx = -1;
-  let bestScore = 0;
-  for (let i = 0; i < targets.length; i++) {
-    let targetBest = 0;
-    for (const sf of targets[i]!.sourceFiles) {
-      for (const srcStem of extractSourceStems(sf)) {
-        const s = scoreStemMatch(testStem, srcStem);
-        if (s > targetBest) targetBest = s;
+    const isExistingBaseTest = hasBaseInfo ? existingBase.has(tf) : !floatingSet.has(tf);
+    const markImportCovered = (targetIdx: number) => {
+      const target = targets[targetIdx]!;
+      const cov = ctx.coveredSourcesByTarget.get(target.id)!;
+      const baseCov = ctx.tier3BaseCoveredByTarget.get(target.id)!;
+      for (const src of imported) {
+        if (sourceToTargetIndices.get(src)?.includes(targetIdx)) {
+          cov.add(src);
+          if (isExistingBaseTest) baseCov.add(src);
+        }
+      }
+    };
+    if (floatingSet.has(tf)) {
+      if (!claimedFloating.has(tf)) {
+        const ownerIdx = matchedIndices[matchedIndices.length - 1]!;
+        const owner = targets[ownerIdx]!;
+        claimedFloating.set(tf, owner.id);
+        ctx.targetAttachedSets.get(owner.id)!.add(tf);
+        if (ctx.isParityMatch(tf)) {
+          ctx.targetParitySets.get(owner.id)!.add(tf);
+          markImportCovered(ownerIdx);
+        }
+      }
+      if (existingBase.has(tf) && ctx.isParityMatch(tf)) {
+        for (const idx of matchedIndices) {
+          ctx.targetParitySets.get(targets[idx]!.id)!.add(tf);
+          markImportCovered(idx);
+        }
+      }
+    } else if (ctx.isParityMatch(tf)) {
+      for (const idx of matchedIndices) {
+        ctx.targetParitySets.get(targets[idx]!.id)!.add(tf);
+        markImportCovered(idx);
       }
     }
-    if (targetBest > bestScore || (targetBest > 0 && targetBest === bestScore && i > bestIdx)) {
-      bestScore = targetBest;
-      bestIdx = i;
-    }
   }
-  return bestIdx >= 0 ? { index: bestIdx, score: bestScore } : null;
-}
-
-function markTargetStemCovered(t: TestAttachmentTarget, tf: string, cov: Set<string>): void {
-  const testStem = extractTestStem(tf);
-  if (!testStem) return;
-  for (const sf of t.sourceFiles) {
-    if (extractSourceStems(sf).some((srcStem) => scoreStemMatch(testStem, srcStem) >= 45)) cov.add(sf);
-  }
+  return resolvedImportsByTest;
 }
 
 function applyTier3StemFallback(ctx: {
   targets: readonly TestAttachmentTarget[];
   allCandidates: readonly string[];
   floatingSet: ReadonlySet<string>;
+  existingBase: ReadonlySet<string>;
+  hasBaseInfo: boolean;
   claimedFloating: Map<string, string>;
   ciParityGlobs: readonly string[];
   targetAttachedSets: Map<string, Set<string>>;
   targetParitySets: Map<string, Set<string>>;
-  coveredSourcesByTarget: Map<string, Set<string>>;
+  tier3BaseCoveredByTarget: Map<string, Set<string>>;
   isParityMatch: (p: string) => boolean;
   markStemCovered: (t: TestAttachmentTarget, tf: string) => void;
 }): string[] {
-  const { targets, allCandidates, floatingSet, claimedFloating, ciParityGlobs } = ctx;
+  const { targets, allCandidates, floatingSet, existingBase, hasBaseInfo, claimedFloating, ciParityGlobs } = ctx;
   const unclaimedFloating = [...floatingSet].filter((tf) => !claimedFloating.has(tf)).sort();
   const stillUnattached: string[] = [];
   for (const tf of unclaimedFloating) {
@@ -282,16 +256,24 @@ function applyTier3StemFallback(ctx: {
     }
   }
   if (ciParityGlobs.length > 0) {
-    const unchangedParity = allCandidates.filter((tf) => !floatingSet.has(tf) && matchesAnyGlob(tf, ciParityGlobs));
+    // Always evaluate pre-existing base parity tests so newly added dummy tests never shadow them.
+    const baseParity = allCandidates.filter(
+      (tf) =>
+        matchesAnyGlob(tf, ciParityGlobs) &&
+        (hasBaseInfo ? existingBase.has(tf) : !floatingSet.has(tf)),
+    );
     for (const t of targets) {
       if (t.sourceFiles.length === 0) continue;
-      const cov = ctx.coveredSourcesByTarget.get(t.id)!;
-      const uncovered = t.sourceFiles.filter((sf) => !cov.has(sf));
+      const baseCov = ctx.tier3BaseCoveredByTarget.get(t.id)!;
+      const uncovered = t.sourceFiles.filter((sf) => !baseCov.has(sf));
       if (uncovered.length === 0) continue;
       const uncoveredTarget: TestAttachmentTarget = { ...t, sourceFiles: uncovered };
-      for (const tf of unchangedParity) {
+      for (const tf of baseParity) {
         const best = findBestStemTarget(tf, [uncoveredTarget]);
-        if (best && best.score >= 45) ctx.targetParitySets.get(t.id)!.add(tf);
+        if (best && best.score >= 45) {
+          ctx.targetParitySets.get(t.id)!.add(tf);
+          ctx.markStemCovered(t, tf);
+        }
       }
     }
   }
@@ -309,6 +291,7 @@ export function associateTestsToTargets(opts: {
 }): TestAssociationResult {
   const { repoRoot, treeEntries, targets, ciParityGlobs } = opts;
   const floatingSet = opts.floatingChangedTestFiles ?? new Set<string>();
+  const hasBaseInfo = opts.existingInBaseFiles !== undefined;
   const existingBase = opts.existingInBaseFiles ?? new Set<string>();
 
   const targetParitySets = new Map<string, Set<string>>();
@@ -321,6 +304,7 @@ export function associateTestsToTargets(opts: {
   const isParityMatch = (p: string) => ciParityGlobs.length > 0 && matchesAnyGlob(p, ciParityGlobs);
   const claimedFloating = new Map<string, string>();
   const coveredSourcesByTarget = new Map<string, Set<string>>();
+  const tier3BaseCoveredByTarget = new Map<string, Set<string>>();
   for (const t of targets) {
     const cov = new Set<string>();
     if (t.explicitCoveredSources) {
@@ -329,13 +313,14 @@ export function associateTestsToTargets(opts: {
       for (const sf of t.sourceFiles) cov.add(sf);
     }
     coveredSourcesByTarget.set(t.id, cov);
+    tier3BaseCoveredByTarget.set(t.id, new Set(cov));
   }
 
   const markStemCovered = (t: TestAttachmentTarget, tf: string) =>
     markTargetStemCovered(t, tf, coveredSourcesByTarget.get(t.id)!);
 
   // Tier 1: explicit member.parity_files (claim new floating files on first requiring target)
-  // and already-included slice files.
+  // and already-included slice files. Newly added PR tests never suppress Tier-3 base parity tests.
   for (const t of targets) {
     const pSet = targetParitySets.get(t.id)!;
     for (const pf of t.explicitParityFiles) {
@@ -363,80 +348,51 @@ export function associateTestsToTargets(opts: {
   });
 
   const allCandidates = [...new Set([...opts.candidateTestFiles, ...floatingSet])].sort();
-  const oids: string[] = [];
-  for (const tf of allCandidates) {
-    const entry = treeEntries.get(tf);
-    if (entry && entry.type === 'blob') oids.push(entry.oid);
-  }
-  const blobs = readTextBlobsBounded(repoRoot, oids);
-  const treePaths = new Set(treeEntries.keys());
-  const crateRoots = findRustCrateRoots(treePaths);
-
-  // Tier 2: static import-based attachment across TS/JS, Rust, and Python.
-  const resolvedImportsByTest = new Map<string, string[]>();
-  for (const tf of allCandidates) {
-    const entry = treeEntries.get(tf);
-    const body = entry ? blobs.get(entry.oid) : undefined;
-    if (body === undefined) continue;
-    const imported = extractResolvedImportsFromFile(tf, body, treePaths, crateRoots);
-    if (imported.length > 0) resolvedImportsByTest.set(tf, imported);
-    const matchedIndices = [...new Set(imported.flatMap((src) => sourceToTargetIndices.get(src) ?? []))].sort((a, b) => a - b);
-    if (matchedIndices.length === 0) continue;
-
-    const markImportCovered = (targetIdx: number) => {
-      const target = targets[targetIdx]!;
-      const cov = coveredSourcesByTarget.get(target.id)!;
-      for (const src of imported) {
-        if (sourceToTargetIndices.get(src)?.includes(targetIdx)) cov.add(src);
-      }
-    };
-    if (floatingSet.has(tf)) {
-      if (!claimedFloating.has(tf)) {
-        const ownerIdx = matchedIndices[matchedIndices.length - 1]!;
-        const owner = targets[ownerIdx]!;
-        claimedFloating.set(tf, owner.id);
-        targetAttachedSets.get(owner.id)!.add(tf);
-        if (isParityMatch(tf)) {
-          targetParitySets.get(owner.id)!.add(tf);
-          markImportCovered(ownerIdx);
-        }
-      }
-      if (existingBase.has(tf) && isParityMatch(tf)) {
-        for (const idx of matchedIndices) {
-          targetParitySets.get(targets[idx]!.id)!.add(tf);
-          markImportCovered(idx);
-        }
-      }
-    } else if (isParityMatch(tf)) {
-      for (const idx of matchedIndices) {
-        targetParitySets.get(targets[idx]!.id)!.add(tf);
-        markImportCovered(idx);
-      }
-    }
-  }
+  const resolvedImportsByTest = applyTier2StaticImports({
+    repoRoot,
+    treeEntries,
+    targets,
+    allCandidates,
+    sourceToTargetIndices,
+    floatingSet,
+    existingBase,
+    hasBaseInfo,
+    claimedFloating,
+    targetAttachedSets,
+    targetParitySets,
+    coveredSourcesByTarget,
+    tier3BaseCoveredByTarget,
+    isParityMatch,
+  });
 
   const stillUnattached = applyTier3StemFallback({
     targets,
     allCandidates,
     floatingSet,
+    existingBase,
+    hasBaseInfo,
     claimedFloating,
     ciParityGlobs,
     targetAttachedSets,
     targetParitySets,
-    coveredSourcesByTarget,
+    tier3BaseCoveredByTarget,
     isParityMatch,
     markStemCovered,
   });
 
   const targetParityFiles = new Map<string, string[]>();
   const targetAttachedFiles = new Map<string, string[]>();
+  const targetUncoveredSources = new Map<string, string[]>();
   for (const t of targets) {
     targetParityFiles.set(t.id, [...targetParitySets.get(t.id)!].sort());
     targetAttachedFiles.set(t.id, [...targetAttachedSets.get(t.id)!].sort());
+    const cov = coveredSourcesByTarget.get(t.id)!;
+    targetUncoveredSources.set(t.id, t.sourceFiles.filter((sf) => !cov.has(sf)).sort());
   }
   return {
     targetParityFiles,
     targetAttachedFiles,
+    targetUncoveredSources,
     unattachedFiles: stillUnattached.sort(),
     resolvedImportsByTest,
   };
@@ -719,6 +675,9 @@ export function attachTestsToPlannedSlices(opts: {
       floatingPresent.add(p);
       if (meta.status !== 'A') existingInBaseFiles.add(p);
     }
+  }
+  for (const pf of allCiParityFiles) {
+    if (floatingTests.get(pf)?.status !== 'A') existingInBaseFiles.add(pf);
   }
 
   const assoc = associateTestsToTargets({

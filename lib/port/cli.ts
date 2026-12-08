@@ -673,7 +673,7 @@ export async function portMain(argv: readonly string[]): Promise<number> {
     loaded = loadPortConfig({
       repoRoot,
       base: args.base,
-      head: args.head,
+      head: args.head ?? (command === 'check-slice' || command === 'gaps' || command === 'audit' ? 'HEAD' : undefined),
       trunk: args.trunk,
       overrideBase: args.overrideBase,
       ci: args.ci,
