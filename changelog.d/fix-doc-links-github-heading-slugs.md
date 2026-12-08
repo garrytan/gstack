@@ -1,0 +1,1 @@
+- The docs link check (`scripts/check-doc-links.ts` and the link check `/ship` runs on a docs-only change) now computes heading anchors the way GitHub does when a heading holds a link or an Indic script such as Hindi or Bengali, so valid links like `#install-with-nuget` are no longer reported broken and no longer fail a docs-only `/ship`. Contributed by @Barack-zero-to-one
