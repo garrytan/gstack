@@ -12,7 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { EXIT } from '../lib/headless-artifacts';
-import { builtCacheRoot, warmBuiltCacheForPin } from '../lib/review-built';
+import { builtCacheRoot, builtExcludeLines, builtPolicy, resolveBuilt, warmBuiltCacheForPin } from '../lib/review-built';
 import { disclosureLine, reviewExclude } from '../lib/review-exclude';
 import { collectCommit } from '../lib/review-collect';
 import { landDirect, warmTamperMarkerPath } from '../lib/ship-queue-land-direct';
@@ -777,5 +777,111 @@ describe('review_exclude_paths with review_built', () => {
       expect((err as NodeJS.ErrnoException).code).toBe('ESRCH');
     }
     expect(strayAlive).toBe(false);
+  });
+
+  test("gstack's diagram-render review_built declaration excludes only when cached and fails closed when uncached or tampered", () => {
+    const livePolicy = JSON.parse(fs.readFileSync(path.join(import.meta.dir, '..', '.gstack', 'ship-policy.json'), 'utf8'));
+    const liveTarget = builtPolicy(livePolicy)!.targets.find(t => t.artifact === 'lib/diagram-render/dist/diagram-render.html')!;
+    expect(liveTarget).toBeDefined();
+
+    const offlineTarget = { ...liveTarget, command: 'node scripts/build.js' };
+    const offlineBuildScript = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const src = fs.readFileSync(path.join('src', 'entry.ts'), 'utf8');",
+      "const lock = fs.readFileSync('bun.lock', 'utf8');",
+      "const pkg = fs.readFileSync('package.json', 'utf8');",
+      "const html = '<!doctype html><html><body><script>' + src.trim() + lock.trim() + pkg.trim() + '</script></body></html>\\n';",
+      "fs.mkdirSync('dist', { recursive: true });",
+      "fs.writeFileSync(path.join('dist', 'diagram-render.html'), html);",
+    ].join('\n') + '\n';
+    const render = (src: string, lock: string, pkg: string) =>
+      `<!doctype html><html><body><script>${src.trim()}${lock.trim()}${pkg.trim()}</script></body></html>\n`;
+
+    const baseSrc = 'export const v = 1;\n';
+    const baseLock = 'lock-v1\n';
+    const basePkg = '{"name":"@gstack/diagram-render","overrides":{"dompurify":"3.4.17"}}\n';
+    const baseHtml = render(baseSrc, baseLock, basePkg);
+    const repo = makeFixtureRepo({
+      prefix: 'gstack-diagram-built-',
+      baseFiles: {
+        '.gstack/ship-policy.json': JSON.stringify({
+          review_exclude_paths: livePolicy.review_exclude_paths,
+          review_built: { targets: [offlineTarget] },
+          min_gstack_version: livePolicy.min_gstack_version,
+        }, null, 2) + '\n',
+        'lib/diagram-verify.ts': "export const BUNDLE = 'lib/diagram-render/dist/diagram-render.html';\n",
+        'lib/diagram-render/package.json': basePkg,
+        'lib/diagram-render/bun.lock': baseLock,
+        'lib/diagram-render/src/entry.ts': baseSrc,
+        'lib/diagram-render/scripts/build.js': offlineBuildScript,
+        'lib/diagram-render/dist/diagram-render.html': baseHtml,
+        'lib/diagram-render/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(baseHtml) }) + '\n',
+      },
+    });
+    repos.push(repo);
+    repo.git('checkout', '-q', '-b', 'feat');
+
+    const nextPkg = '{"name":"@gstack/diagram-render","overrides":{"dompurify":"3.5.1"}}\n';
+    const nextLock = 'lock-v2\n';
+    const nextHtml = render(baseSrc, nextLock, nextPkg);
+    commit(repo, {
+      'lib/diagram-render/package.json': nextPkg,
+      'lib/diagram-render/bun.lock': nextLock,
+      'lib/diagram-render/dist/diagram-render.html': nextHtml,
+      'lib/diagram-render/dist/BUILD_INFO.json': JSON.stringify({ sha256: sha256(nextHtml) }) + '\n',
+    }, 'bump dompurify');
+    const baseSha = repo.git('rev-parse', 'main');
+    const cleanHead = repo.git('rev-parse', 'HEAD');
+
+    const runExclude = (stateRoot: string, rev: string) => {
+      const prev = process.env.GSTACK_STATE_ROOT;
+      process.env.GSTACK_STATE_ROOT = stateRoot;
+      try {
+        const c = collectCommit(repo.work, baseSha, rev, { deferExcludedDeletes: true });
+        return reviewExclude({
+          root: repo.work, baseSha, ref: 'main', mergeBase: c.mergeBase!, head: rev,
+          perPath: c.perPath, added: c.added, removed: c.removed, executables: c.executables,
+          classRoot: repo.work, gateTagged: new Set(), context: 'gstack-review-plan',
+        });
+      } finally {
+        if (prev === undefined) delete process.env.GSTACK_STATE_ROOT;
+        else process.env.GSTACK_STATE_ROOT = prev;
+      }
+    };
+
+    const coldState = path.join(repo.root, 'state-cold');
+    const cold = runExclude(coldState, cleanHead);
+    expect(cold.state).toBe('active');
+    if (cold.state === 'active') {
+      expect([...cold.excluded]).toEqual([]);
+      expect(cold.kept).toEqual([{ path: liveTarget.artifact, reason: 'code' }]);
+      expect(builtExcludeLines(cold.built, 'main').join('\n')).toContain('REVIEW_BUILT_KEPT: not-cached lib/diagram-render/dist/diagram-render.html');
+    }
+
+    const warmState = path.join(repo.root, 'state-warm');
+    const built = resolveBuilt({ root: repo.work, rev: cleanHead, targets: [offlineTarget], exec: true, cacheRoot: builtCacheRoot(warmState) });
+    expect(built[0]!.verdict).toBe('verified');
+
+    const warm = runExclude(warmState, cleanHead);
+    expect(warm.state).toBe('active');
+    if (warm.state === 'active') {
+      expect([...warm.excluded]).toEqual([liveTarget.artifact]);
+      expect(warm.kept).toEqual([]);
+      expect(warm.content.built).toBe(1);
+      expect(warm.excluded.has(liveTarget.manifest!)).toBe(false);
+      expect(warm.excluded.has('lib/diagram-render/package.json')).toBe(false);
+    }
+
+    commit(repo, { 'lib/diagram-render/dist/diagram-render.html': nextHtml + ' ' }, 'tamper 1 byte');
+    const tamperedHead = repo.git('rev-parse', 'HEAD');
+    const bad = resolveBuilt({ root: repo.work, rev: tamperedHead, targets: [offlineTarget], exec: true, cacheRoot: builtCacheRoot(warmState) });
+    expect(bad[0]!.verdict).toBe('mismatched');
+    const tampered = runExclude(warmState, tamperedHead);
+    expect(tampered.state).toBe('active');
+    if (tampered.state === 'active') {
+      expect([...tampered.excluded]).toEqual([]);
+      expect(tampered.kept).toEqual([{ path: liveTarget.artifact, reason: 'code' }]);
+    }
   });
 });
