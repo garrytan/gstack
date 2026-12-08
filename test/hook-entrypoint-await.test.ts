@@ -276,22 +276,12 @@ function isImportMetaMainCondition(tokens: Token[], openParen: number, closePare
     && inner[4]!.kind === 'ident' && inner[4]!.value === 'main';
 }
 
-/**
- * Inspect statements inside an `if (import.meta.main)` block without descending
- * into nested function / arrow-function bodies (so an `await` inside a `.catch(async () => ...)`
- * callback does not satisfy the top-level await requirement).
- */
-function inspectMainGuardBody(tokens: Token[], start: number, end: number): { hasTopLevelAwait: boolean; violations: string[] } {
-  const violations: string[] = [];
-  let hasTopLevelAwait = false;
-
-  // First pass: strip nested function / arrow-function bodies into a flat token slice
-  // representing only synchronous module-evaluation code inside the guard.
+/** Strip nested function / arrow-function bodies from a token range so only module-eval code remains. */
+function stripNestedFunctionBodies(tokens: Token[], start: number, end: number): Token[] {
   const flat: Token[] = [];
   let i = start;
   while (i < end) {
     const t = tokens[i]!;
-    // Nested `function ... { ... }` or `async function ... { ... }`
     if (t.kind === 'ident' && t.value === 'function') {
       let j = i + 1;
       while (j < end && !(tokens[j]!.kind === 'punct' && tokens[j]!.value === '{')) j++;
@@ -300,7 +290,6 @@ function inspectMainGuardBody(tokens: Token[], start: number, end: number): { ha
         continue;
       }
     }
-    // Arrow function `=> { ... }` or `=> expr`
     if (t.kind === 'punct' && t.value === '=>') {
       flat.push(t);
       const next = tokens[i + 1];
@@ -308,7 +297,6 @@ function inspectMainGuardBody(tokens: Token[], start: number, end: number): { ha
         i = findMatching(tokens, i + 1, '{', '}') + 1;
         continue;
       }
-      // Single-expression arrow body: skip until matching delimiter at depth 0
       let j = i + 1;
       let p = 0;
       let b = 0;
@@ -332,6 +320,18 @@ function inspectMainGuardBody(tokens: Token[], start: number, end: number): { ha
     flat.push(t);
     i++;
   }
+  return flat;
+}
+
+/**
+ * Inspect statements inside an `if (import.meta.main)` block without descending
+ * into nested function / arrow-function bodies (so an `await` inside a `.catch(async () => ...)`
+ * callback does not satisfy the top-level await requirement).
+ */
+function inspectMainGuardBody(tokens: Token[], start: number, end: number): { hasTopLevelAwait: boolean; violations: string[] } {
+  const violations: string[] = [];
+  let hasTopLevelAwait = false;
+  const flat = stripNestedFunctionBodies(tokens, start, end);
 
   for (const t of flat) {
     if (t.kind === 'ident' && t.value === 'await') hasTopLevelAwait = true;
@@ -432,7 +432,35 @@ export function checkHookEntrypoint(source: string, _filename = 'hook.ts'): stri
 
     // Standard top-level declarations (const/let/var/function/async function/export/type/interface/class)
     if (t.kind === 'ident' && TOP_LEVEL_DECL_KEYWORDS.has(t.value)) {
-      i = skipStatement(tokens, i);
+      const declEnd = skipStatement(tokens, i);
+      // Reject top-level await or stdin/runner execution inside const/let/var initializers outside import.meta.main.
+      const declHead = t.value === 'export' ? tokens[i + 1] : t;
+      if (declHead?.kind === 'ident' && (declHead.value === 'const' || declHead.value === 'let' || declHead.value === 'var')) {
+        const flatInit = stripNestedFunctionBodies(tokens, i, declEnd);
+        for (let k = 0; k < flatInit.length; k++) {
+          const ft = flatInit[k]!;
+          if (ft.kind === 'ident' && ft.value === 'await') {
+            violations.push(`line ${ft.line}: top-level await in declaration initializer outside if (import.meta.main)`);
+            break;
+          }
+          if (
+            ft.kind === 'ident' && (ft.value === 'Bun' || ft.value === 'process')
+            && flatInit[k + 1]?.kind === 'punct' && flatInit[k + 1]!.value === '.'
+            && flatInit[k + 2]?.kind === 'ident' && flatInit[k + 2]!.value === 'stdin'
+          ) {
+            violations.push(`line ${ft.line}: top-level stdin access in declaration initializer outside if (import.meta.main)`);
+            break;
+          }
+          if (
+            ft.kind === 'ident' && ASYNC_RUNNER_NAMES.has(ft.value)
+            && flatInit[k + 1]?.kind === 'punct' && flatInit[k + 1]!.value === '('
+          ) {
+            violations.push(`line ${ft.line}: top-level async runner call in declaration initializer outside if (import.meta.main)`);
+            break;
+          }
+        }
+      }
+      i = declEnd;
       continue;
     }
 
@@ -579,6 +607,14 @@ describe('hook entrypoint top-level await contract (#5199)', () => {
       import '../../claude/hooks/skill-contract-stop-hook.ts';
     `)).not.toEqual([]);
 
+    // Top-level await / stdin read in a declaration initializer outside import.meta.main
+    expect(checkHookEntrypoint(`
+      const input = await Bun.stdin.bytes();
+      if (import.meta.main) {
+        await main(input);
+      }
+    `)).not.toEqual([]);
+
     // Valid forms pass
     expect(checkHookEntrypoint(`
       async function main() { await Bun.stdin.bytes(); }
@@ -596,24 +632,27 @@ describe('hook entrypoint top-level await contract (#5199)', () => {
     `)).toEqual([]);
   });
 
-  test('importing every hook entrypoint as an ESM module is side-effect-free (does not read stdin or exit)', () => {
-    // Run in a child Bun process so a regressing unguarded hook calling process.exit(0)
-    // on import fails the sentinel check instead of terminating the test runner with exit 0.
+  test('importing every hook entrypoint as an ESM module is side-effect-free (does not consume stdin or exit)', () => {
+    // Run in a child Bun process with a live stdin marker: a regressing hook that
+    // reads stdin on import or calls process.exit(0) either consumes the marker
+    // or terminates before printing the sentinel.
+    const marker = 'STDIN_UNTOUCHED_MARKER_5199';
     const script = [
       "import { pathToFileURL } from 'node:url';",
       'for (const file of process.argv.slice(1)) {',
       '  const mod = await import(pathToFileURL(file).href);',
       "  if (!mod) throw new Error('missing module: ' + file);",
       '}',
-      "console.log('IMPORTED_OK:' + (process.argv.length - 1));",
+      'const remaining = await Bun.stdin.text();',
+      "console.log('IMPORTED_OK:' + (process.argv.length - 1) + ':' + remaining);",
     ].join('\n');
     const r = spawnSync(process.execPath, [...bunIsolationArgs(), '-e', script, ...HOOK_ENTRYPOINTS], {
-      input: '',
+      input: marker,
       encoding: 'utf8',
       timeout: 30_000,
     });
     expect(r.status, r.stderr).toBe(0);
-    expect((r.stdout ?? '').trim()).toBe(`IMPORTED_OK:${HOOK_ENTRYPOINTS.length}`);
+    expect((r.stdout ?? '').trim()).toBe(`IMPORTED_OK:${HOOK_ENTRYPOINTS.length}:${marker}`);
   });
 });
 
@@ -677,5 +716,43 @@ describe('destructive-guard hook direct Bun execution reads piped stdin (#5199)'
     expect(rmRoot.status, rmRoot.stderr).toBe(0);
     expect(rmRoot.stdout, 'codex hook must not exit before reading stdin').not.toBe('');
     expect(JSON.parse(rmRoot.stdout).hookSpecificOutput?.permissionDecision).toBe('deny');
+  });
+
+  test('question-preference-hook.ts flushes a >200 KiB deny payload to piped stdout before exiting', () => {
+    const hookTs = path.join(CLAUDE_HOOKS_DIR, 'question-preference-hook.ts');
+    // Force a >200 KiB auto-decide deny reason (larger than the 64 KiB OS pipe buffer)
+    // so an un-flushed process.stdout.write() + process.exit(0) truncates stdout mid-JSON.
+    const projDir = path.join(stateDir, 'projects', 'flush-test-slug');
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.writeFileSync(path.join(projDir, 'question-preferences.json'), JSON.stringify({ 'flush-test-q': 'never-ask' }));
+    const hugeOption = `A) ${'X'.repeat(200_000)} (recommended)`;
+    const payload = JSON.stringify({
+      session_id: 'flush-test',
+      hook_event_name: 'PreToolUse',
+      tool_name: 'AskUserQuestion',
+      tool_use_id: 'tu-flush',
+      cwd: stateDir,
+      tool_input: {
+        questions: [{ question: '<gstack-qid:flush-test-q> Pick output format?', options: [hugeOption, 'B) Compact'] }],
+      },
+    });
+    const r = spawnSync(process.execPath, [...bunIsolationArgs(), hookTs], {
+      input: payload,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: stateDir,
+        GSTACK_STATE_ROOT: stateDir,
+        GSTACK_PROJECT_SLUG: 'flush-test-slug',
+        GSTACK_QUESTION_LOG_NO_DERIVE: '1',
+      },
+      timeout: 30_000,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const rawOut = (r.stdout ?? '').trim();
+    expect(rawOut.length).toBeGreaterThan(200_000);
+    const parsed = JSON.parse(rawOut);
+    expect(parsed.hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(parsed.hookSpecificOutput?.permissionDecisionReason).toContain('X'.repeat(1000));
   });
 });
