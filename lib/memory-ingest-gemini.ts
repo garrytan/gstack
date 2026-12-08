@@ -9,21 +9,12 @@
  * with full parsing.
  */
 import { createHash } from "crypto";
-import {
-  closeSync,
-  existsSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-  statSync,
-} from "fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, isAbsolute, join, relative } from "path";
 
 const PREFIX_CHUNK_BYTES = 256 * 1024;
-const PREFIX_HARD_CAP_BYTES = PREFIX_CHUNK_BYTES * 16; // 4MB ceiling
+const PREFIX_HARD_CAP_BYTES = PREFIX_CHUNK_BYTES * 16; // 4 MiB ceiling
 const PROJECT_ROOT_MAX_BYTES = 4096;
 const PROJECTS_JSON_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_BODY_CHARS = 200_000;
@@ -43,35 +34,10 @@ export interface ParsedGeminiSession {
   partial: boolean;
 }
 
-interface GeminiToolCall {
-  id?: string;
-  name?: string;
-}
-
-interface GeminiMessage {
-  id?: string;
-  timestamp?: string;
-  type?: string;
-  content?: unknown;
-  displayContent?: unknown;
-  toolCalls?: GeminiToolCall[];
-}
-
-interface GeminiMetadataState {
-  sessionId?: string;
-  startTime?: string;
-  lastUpdated?: string;
-  directories?: unknown[];
-  cwd?: string;
-}
-
-export interface GeminiChatAncestry {
-  geminiRoot: string;
-  tmpDir: string;
-  projectDir: string;
-  projectId: string;
-  chatsDir: string;
-}
+interface GeminiToolCall { id?: string; name?: string }
+interface GeminiMessage { id?: string; timestamp?: string; type?: string; content?: unknown; displayContent?: unknown; toolCalls?: GeminiToolCall[] }
+interface GeminiMetadataState { sessionId?: string; startTime?: string; lastUpdated?: string; directories?: string[]; cwd?: string }
+export interface GeminiChatAncestry { geminiRoot: string; tmpDir: string; projectDir: string; projectId: string; chatsDir: string }
 
 /**
  * Gemini CLI config root (`~/.gemini` by default).
@@ -95,24 +61,31 @@ function isWithinRoot(candidateReal: string, rootReal: string, allowEqual = fals
   return !rel.startsWith("..") && !isAbsolute(rel);
 }
 
-function safeRealpathWithin(targetPath: string, rootReal: string, allowEqual = false): string | null {
+/** Verify `targetPath` is not a symlink and resolves canonically inside `rootReal`. */
+function safeNonSymlinkWithin(targetPath: string, rootReal: string): string | null {
   try {
+    if (lstatSync(targetPath).isSymbolicLink()) return null;
     const real = realpathSync(targetPath);
-    return isWithinRoot(real, rootReal, allowEqual) ? real : null;
+    return isWithinRoot(real, rootReal, false) ? real : null;
   } catch {
     return null;
   }
 }
 
 function readBoundedRegularFile(filePath: string, rootReal: string, maxBytes: number): string | null {
-  const real = safeRealpathWithin(filePath, rootReal);
+  const real = safeNonSymlinkWithin(filePath, rootReal);
   if (!real) return null;
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd: number | undefined;
   try {
-    const st = statSync(real);
+    fd = openSync(real, flags);
+    const st = fstatSync(fd);
     if (!st.isFile() || st.size > maxBytes) return null;
-    return readFileSync(real, "utf-8");
+    return readFileSync(fd, "utf-8");
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -167,50 +140,87 @@ export function isGeminiChatPath(filePath: string): boolean {
   return resolveGeminiChatAncestry(filePath) !== null;
 }
 
+/** Verify canonical, non-symlink containment for a Gemini chat file path. */
+function verifyGeminiChatFilePath(filePath: string): {
+  canonicalFile: string;
+  canonicalGeminiRoot: string;
+  canonicalProjectDir: string;
+} | null {
+  const ancestry = resolveGeminiChatAncestry(filePath);
+  if (!ancestry) return null;
+  let canonicalGeminiRoot: string;
+  try {
+    canonicalGeminiRoot = realpathSync(ancestry.geminiRoot);
+  } catch {
+    return null;
+  }
+  const canonicalTmpDir = safeNonSymlinkWithin(ancestry.tmpDir, canonicalGeminiRoot);
+  const canonicalProjectDir = canonicalTmpDir ? safeNonSymlinkWithin(ancestry.projectDir, canonicalTmpDir) : null;
+  const canonicalChatsDir = canonicalProjectDir ? safeNonSymlinkWithin(ancestry.chatsDir, canonicalProjectDir) : null;
+  if (!canonicalProjectDir || !canonicalChatsDir) return null;
+  const parentDir = dirname(filePath);
+  if (parentDir !== ancestry.chatsDir && !safeNonSymlinkWithin(parentDir, canonicalChatsDir)) return null;
+  const canonicalFile = safeNonSymlinkWithin(filePath, canonicalChatsDir);
+  if (!canonicalFile) return null;
+  return { canonicalFile, canonicalGeminiRoot, canonicalProjectDir };
+}
+
+/**
+ * Open and read a Gemini chat file through a single `O_NOFOLLOW` descriptor
+ * bound to canonical containment, returning both exact bytes and `mtime_ns`.
+ */
+export function readContainedGeminiFile(
+  filePath: string,
+): { bytes: Buffer; mtime_ns: number; canonicalPath: string } | null {
+  const verified = verifyGeminiChatFilePath(filePath);
+  if (!verified) return null;
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd: number | undefined;
+  try {
+    fd = openSync(verified.canonicalFile, flags);
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    const bytes = readFileSync(fd);
+    return { bytes, mtime_ns: Math.floor(st.mtimeMs * 1e6), canonicalPath: verified.canonicalFile };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /**
  * Resolve the project working directory for a Gemini CLI chat transcript from
- * sibling `.project_root` or `<geminiRoot>/projects.json`, enforcing strict
- * canonical containment so symlinks cannot escape the Gemini directory tree.
+ * sibling `.project_root` or `<geminiRoot>/projects.json`, enforcing non-symlink
+ * canonical containment and matching `projects.json` by canonical project ID.
  */
 export function resolveGeminiProjectCwd(sessionFilePath: string): string {
   const ancestry = resolveGeminiChatAncestry(sessionFilePath);
   if (!ancestry) return "";
-
   let canonicalGeminiRoot: string;
   try {
     canonicalGeminiRoot = realpathSync(ancestry.geminiRoot);
   } catch {
     return "";
   }
-
-  const canonicalTmpDir = safeRealpathWithin(ancestry.tmpDir, canonicalGeminiRoot);
-  const canonicalProjectDir = canonicalTmpDir
-    ? safeRealpathWithin(ancestry.projectDir, canonicalTmpDir)
-    : null;
+  const canonicalTmpDir = safeNonSymlinkWithin(ancestry.tmpDir, canonicalGeminiRoot);
+  const canonicalProjectDir = canonicalTmpDir ? safeNonSymlinkWithin(ancestry.projectDir, canonicalTmpDir) : null;
   if (!canonicalProjectDir) return "";
 
-  const rawRoot = readBoundedRegularFile(
-    join(ancestry.projectDir, ".project_root"),
-    canonicalProjectDir,
-    PROJECT_ROOT_MAX_BYTES,
-  );
+  const rawRoot = readBoundedRegularFile(join(canonicalProjectDir, ".project_root"), canonicalProjectDir, PROJECT_ROOT_MAX_BYTES);
   if (rawRoot) {
-    const firstLine = rawRoot.split(/\r?\n/).find((l) => l.trim().length > 0);
-    const clean = sanitizeCwd(firstLine);
+    const clean = sanitizeCwd(rawRoot.split(/\r?\n/).find((l) => l.trim().length > 0));
     if (clean) return clean;
   }
 
-  const rawRegistry = readBoundedRegularFile(
-    join(ancestry.geminiRoot, "projects.json"),
-    canonicalGeminiRoot,
-    PROJECTS_JSON_MAX_BYTES,
-  );
+  const canonicalProjectId = basename(canonicalProjectDir);
+  const rawRegistry = readBoundedRegularFile(join(canonicalGeminiRoot, "projects.json"), canonicalGeminiRoot, PROJECTS_JSON_MAX_BYTES);
   if (rawRegistry) {
     try {
       const parsed = JSON.parse(rawRegistry) as { projects?: unknown };
       if (parsed && typeof parsed === "object" && parsed.projects && typeof parsed.projects === "object") {
         for (const [projPath, slug] of Object.entries(parsed.projects as Record<string, unknown>)) {
-          if (slug === ancestry.projectId) {
+          if (slug === canonicalProjectId) {
             const clean = sanitizeCwd(projPath);
             if (clean) return clean;
           }
@@ -220,7 +230,6 @@ export function resolveGeminiProjectCwd(sessionFilePath: string): string {
       // Malformed projects.json — stay fail-closed (unattributed).
     }
   }
-
   return "";
 }
 
@@ -238,8 +247,8 @@ function extractInlineGeminiCwd(meta: { cwd?: unknown; directories?: unknown }):
 
 /**
  * Walk Gemini CLI session transcripts under `<geminiConfigRoot>/tmp/<project>/chats/`.
- * Enforces canonical containment on `tmp/`, each project dir, `chats/`, subagent
- * subdirs, and every yielded regular file, rejecting symlink escapes and loops.
+ * Enforces non-symlink canonical containment on `tmp/`, each project dir, `chats/`,
+ * subagent subdirs, and every yielded regular file (yielding canonical paths).
  */
 export function* walkGeminiSessionFiles(
   windowStartMs: number,
@@ -254,18 +263,12 @@ export function* walkGeminiSessionFiles(
     return;
   }
 
-  const tmpRoot = join(geminiRoot, "tmp");
-  const canonicalTmpRoot = safeRealpathWithin(tmpRoot, canonicalGeminiRoot);
+  const canonicalTmpRoot = safeNonSymlinkWithin(join(canonicalGeminiRoot, "tmp"), canonicalGeminiRoot);
   if (!canonicalTmpRoot) return;
-  try {
-    if (!statSync(canonicalTmpRoot).isDirectory()) return;
-  } catch {
-    return;
-  }
-
   let projectEntries: string[];
   try {
-    projectEntries = readdirSync(tmpRoot);
+    if (!statSync(canonicalTmpRoot).isDirectory()) return;
+    projectEntries = readdirSync(canonicalTmpRoot);
   } catch {
     return;
   }
@@ -273,17 +276,9 @@ export function* walkGeminiSessionFiles(
   const seenFiles = new Set<string>();
   for (const projectEntry of projectEntries) {
     if (projectEntry.startsWith(".")) continue;
-    const projectDir = join(tmpRoot, projectEntry);
-    const canonicalProjectDir = safeRealpathWithin(projectDir, canonicalTmpRoot);
+    const canonicalProjectDir = safeNonSymlinkWithin(join(canonicalTmpRoot, projectEntry), canonicalTmpRoot);
     if (!canonicalProjectDir) continue;
-    try {
-      if (!statSync(canonicalProjectDir).isDirectory()) continue;
-    } catch {
-      continue;
-    }
-
-    const chatsDir = join(projectDir, "chats");
-    const canonicalChatsDir = safeRealpathWithin(chatsDir, canonicalProjectDir);
+    const canonicalChatsDir = safeNonSymlinkWithin(join(canonicalProjectDir, "chats"), canonicalProjectDir);
     if (!canonicalChatsDir) continue;
     try {
       if (!statSync(canonicalChatsDir).isDirectory()) continue;
@@ -292,7 +287,7 @@ export function* walkGeminiSessionFiles(
     }
 
     const visitedDirs = new Set<string>([canonicalChatsDir]);
-    yield* walkChatsDir(chatsDir, canonicalChatsDir, 0, windowStartMs, visitedDirs, seenFiles);
+    yield* walkChatsDir(canonicalChatsDir, canonicalChatsDir, 0, windowStartMs, visitedDirs, seenFiles);
   }
 }
 
@@ -313,7 +308,7 @@ function* walkChatsDir(
   for (const entry of entries) {
     if (entry.startsWith(".")) continue;
     const fullPath = join(dir, entry);
-    const canonicalPath = safeRealpathWithin(fullPath, canonicalChatsDir);
+    const canonicalPath = safeNonSymlinkWithin(fullPath, canonicalChatsDir);
     if (!canonicalPath) continue;
     let st;
     try {
@@ -324,13 +319,13 @@ function* walkChatsDir(
     if (st.isDirectory()) {
       if (depth < MAX_CHATS_DEPTH && !visitedDirs.has(canonicalPath)) {
         visitedDirs.add(canonicalPath);
-        yield* walkChatsDir(fullPath, canonicalChatsDir, depth + 1, windowStartMs, visitedDirs, seenFiles);
+        yield* walkChatsDir(canonicalPath, canonicalChatsDir, depth + 1, windowStartMs, visitedDirs, seenFiles);
       }
     } else if (st.isFile() && (entry.endsWith(".jsonl") || entry.endsWith(".json"))) {
       if (seenFiles.has(canonicalPath)) continue;
       seenFiles.add(canonicalPath);
       if (st.mtimeMs < windowStartMs) continue;
-      yield fullPath;
+      yield canonicalPath;
     }
   }
 }
@@ -341,15 +336,8 @@ export function isGeminiMetadataRecord(rec: unknown): rec is Record<string, unkn
   const obj = rec as Record<string, unknown>;
   if (obj.type !== undefined) return false;
   if (typeof obj.sessionId === "string") {
-    return (
-      typeof obj.startTime === "string" ||
-      typeof obj.projectHash === "string" ||
-      typeof obj.lastUpdated === "string" ||
-      obj.kind === "main" ||
-      obj.kind === "subagent" ||
-      Array.isArray(obj.directories) ||
-      Array.isArray(obj.messages)
-    );
+    return typeof obj.startTime === "string" || typeof obj.projectHash === "string" || typeof obj.lastUpdated === "string" ||
+      obj.kind === "main" || obj.kind === "subagent" || Array.isArray(obj.directories) || Array.isArray(obj.messages);
   }
   return Array.isArray(obj.messages) && (typeof obj.startTime === "string" || typeof obj.projectHash === "string");
 }
@@ -448,7 +436,9 @@ function renderGeminiMessages(
 
   const startTime = sanitizeTimestamp(meta.startTime) || firstMsgTs || undefined;
   const endTime = sanitizeTimestamp(meta.lastUpdated) || lastMsgTs || startTime;
-  const cwd = extractInlineGeminiCwd(meta) || resolveGeminiProjectCwd(filePath);
+  // Prefer canonical project-dir attribution (.project_root / projects.json) over
+  // inline directories (which may reflect /dir add workspace additions).
+  const cwd = resolveGeminiProjectCwd(filePath) || extractInlineGeminiCwd(meta);
 
   return {
     agent: "gemini-cli",
@@ -501,18 +491,17 @@ function applyGeminiPatch(messages: Map<string, GeminiMessage>, patchObj: Record
   }
 }
 
-function applyGeminiRewind(messages: Map<string, GeminiMessage>, rewindId: string): void {
+/** Rewind messages from `rewindId` onward; returns false when target id is unknown. */
+function applyGeminiRewind(messages: Map<string, GeminiMessage>, rewindId: string): boolean {
   let found = false;
   const toDelete: string[] = [];
   for (const id of messages.keys()) {
     if (id === rewindId) found = true;
     if (found) toDelete.push(id);
   }
-  if (found) {
-    for (const id of toDelete) messages.delete(id);
-  } else {
-    messages.clear();
-  }
+  if (!found) return false;
+  for (const id of toDelete) messages.delete(id);
+  return true;
 }
 
 function mergeMetadata(meta: GeminiMetadataState, src: Record<string, unknown>): void {
@@ -525,11 +514,14 @@ function mergeMetadata(meta: GeminiMetadataState, src: Record<string, unknown>):
   }
   const updated = sanitizeTimestamp(src.lastUpdated);
   if (updated) meta.lastUpdated = updated;
-  if (Array.isArray(src.directories) && src.directories.length > 0) {
-    meta.directories = src.directories;
+  // Lockstep with geminiJsonlPrefixFromLines: keep the first valid cwd and first valid directories.
+  if (!meta.cwd) {
+    const cleanCwd = sanitizeCwd(src.cwd);
+    if (cleanCwd) meta.cwd = cleanCwd;
   }
-  if (!meta.cwd && typeof src.cwd === "string" && src.cwd.trim()) {
-    meta.cwd = src.cwd;
+  if (!meta.directories && Array.isArray(src.directories)) {
+    const cleanDirs = src.directories.map(sanitizeCwd).filter(Boolean);
+    if (cleanDirs.length > 0) meta.directories = cleanDirs;
   }
 }
 
@@ -538,10 +530,18 @@ function mergeMetadata(meta: GeminiMetadataState, src: Record<string, unknown>):
  * Returns `null` if the file is unreadable, malformed, or not a Gemini session.
  */
 export function parseGeminiTranscript(filePath: string, raw?: string): ParsedGeminiSession | null {
-  try {
-    raw ??= readFileSync(filePath, "utf-8");
-  } catch {
-    return null;
+  if (raw === undefined) {
+    if (isGeminiChatPath(filePath)) {
+      const contained = readContainedGeminiFile(filePath);
+      if (!contained) return null;
+      raw = contained.bytes.toString("utf-8");
+    } else {
+      try {
+        raw = readFileSync(filePath, "utf-8");
+      } catch {
+        return null;
+      }
+    }
   }
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -606,7 +606,7 @@ export function parseGeminiTranscript(filePath: string, raw?: string): ParsedGem
       mergeMetadata(meta, setObj);
       if (Array.isArray(setObj.messages)) setMessages(setObj.messages);
     } else if (typeof obj.$rewindTo === "string") {
-      applyGeminiRewind(messages, obj.$rewindTo);
+      if (!applyGeminiRewind(messages, obj.$rewindTo)) partial = true;
     } else if (obj.$patch && typeof obj.$patch === "object" && !Array.isArray(obj.$patch)) {
       applyGeminiPatch(messages, obj.$patch as Record<string, unknown>);
     } else if (isGeminiMessageRecord(obj)) {
@@ -627,39 +627,56 @@ export function parseGeminiTranscript(filePath: string, raw?: string): ParsedGem
  * stay in lockstep with `preparePages`.
  */
 export function geminiTranscriptPrefix(filePath: string): { cwd: string; startedAt: string } {
-  let raw = "";
-  let hitCap = false;
+  let targetPath = filePath;
+  if (isGeminiChatPath(filePath)) {
+    const verified = verifyGeminiChatFilePath(filePath);
+    if (!verified) return { cwd: "", startedAt: "" };
+    targetPath = verified.canonicalFile;
+  }
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd: number | undefined;
   try {
-    const fd = openSync(filePath, "r");
-    try {
-      const chunks: Buffer[] = [];
-      let offset = 0;
-      const isLegacyJson = filePath.endsWith(".json");
-      while (offset < PREFIX_HARD_CAP_BYTES) {
-        const buf = Buffer.allocUnsafe(PREFIX_CHUNK_BYTES);
-        const n = readSync(fd, buf, 0, buf.length, offset);
-        if (n <= 0) break;
-        const slice = buf.subarray(0, n);
-        chunks.push(slice);
-        offset += n;
-        if (!isLegacyJson && slice.includes(0x0a)) break;
+    fd = openSync(targetPath, flags);
+    if (!fstatSync(fd).isFile()) return { cwd: "", startedAt: "" };
+    const isLegacyJson = filePath.endsWith(".json");
+    const chunks: Buffer[] = [];
+    let offset = 0;
+    let eof = false;
+    const cap = PREFIX_HARD_CAP_BYTES;
+
+    while (offset <= cap) {
+      const want = isLegacyJson ? Math.min(PREFIX_CHUNK_BYTES, cap + 1 - offset) : Math.min(PREFIX_CHUNK_BYTES, cap - offset);
+      if (want <= 0) break;
+      const buf = Buffer.allocUnsafe(want);
+      const n = readSync(fd, buf, 0, want, offset);
+      if (n <= 0) {
+        eof = true;
+        break;
       }
-      if (offset >= PREFIX_HARD_CAP_BYTES) hitCap = true;
-      raw = Buffer.concat(chunks).toString("utf-8");
-    } finally {
-      closeSync(fd);
+      chunks.push(buf.subarray(0, n));
+      offset += n;
+      if (!isLegacyJson && chunks[chunks.length - 1].includes(0x0a)) {
+        const text = Buffer.concat(chunks).toString("utf-8");
+        const lastNl = text.lastIndexOf("\n");
+        const complete = text.slice(0, lastNl).split("\n").filter((l) => l.trim().length > 0);
+        const probe = geminiJsonlPrefixFromLines(targetPath, complete);
+        if (probe.startedAt && (probe.cwd || offset >= PREFIX_CHUNK_BYTES)) return probe;
+      }
     }
+
+    const raw = Buffer.concat(chunks).toString("utf-8");
+    if (isLegacyJson) {
+      return geminiLegacyJsonPrefix(targetPath, raw, !eof && offset > cap);
+    }
+    const completeLines = eof
+      ? raw.split("\n").filter((l) => l.trim().length > 0)
+      : raw.slice(0, Math.max(0, raw.lastIndexOf("\n"))).split("\n").filter((l) => l.trim().length > 0);
+    return geminiJsonlPrefixFromLines(targetPath, completeLines);
   } catch {
     return { cwd: "", startedAt: "" };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-
-  if (filePath.endsWith(".json")) {
-    return geminiLegacyJsonPrefix(filePath, raw, hitCap);
-  }
-  return geminiJsonlPrefixFromLines(
-    filePath,
-    raw.split("\n").filter((l) => l.trim().length > 0),
-  );
 }
 
 function geminiLegacyJsonPrefix(
@@ -689,14 +706,18 @@ function geminiLegacyJsonPrefix(
         }
       }
     }
-    const cwd = extractInlineGeminiCwd(parsed) || resolveGeminiProjectCwd(filePath);
+    const cwd = resolveGeminiProjectCwd(filePath) || extractInlineGeminiCwd(parsed);
     return { cwd, startedAt };
   }
+  // Oversized (>4 MiB) legacy JSON: inspect only top-level header strictly before "messages"
+  // so nested tool arguments or message payloads can never spoof session startTime.
   const head = trimmed.slice(0, 65536);
-  if (!/"sessionId"\s*:/.test(head) && !/"projectHash"\s*:/.test(head)) {
+  const msgIdx = head.search(/"messages"\s*:/);
+  const headerOnly = msgIdx >= 0 ? head.slice(0, msgIdx) : head;
+  if (!/"sessionId"\s*:/.test(headerOnly) && !/"projectHash"\s*:/.test(headerOnly)) {
     return { cwd: "", startedAt: "" };
   }
-  const startMatch = head.match(/"startTime"\s*:\s*"([^"\\]{1,64})"/);
+  const startMatch = headerOnly.match(/(?:^|[{,\s])"startTime"\s*:\s*"([^"\\]{1,64})"/);
   const startedAt = startMatch ? sanitizeTimestamp(startMatch[1]) : "";
   const cwd = resolveGeminiProjectCwd(filePath);
   return { cwd, startedAt };
@@ -710,7 +731,8 @@ export function geminiJsonlPrefixFromLines(
   let recognized = false;
   let metaStart = "";
   let firstMsgTs = "";
-  let cwd = "";
+  let inlineCwd = "";
+  const projectCwd = resolveGeminiProjectCwd(filePath);
 
   for (const line of lines) {
     let rec: unknown;
@@ -723,7 +745,7 @@ export function geminiJsonlPrefixFromLines(
     if (isGeminiMetadataRecord(rec)) {
       recognized = true;
       if (!metaStart) metaStart = sanitizeTimestamp(rec.startTime);
-      if (!cwd) cwd = extractInlineGeminiCwd(rec);
+      if (!projectCwd && !inlineCwd) inlineCwd = extractInlineGeminiCwd(rec);
       if (!firstMsgTs && Array.isArray(rec.messages)) {
         for (const m of rec.messages) {
           if (isGeminiMessageRecord(m)) {
@@ -735,7 +757,7 @@ export function geminiJsonlPrefixFromLines(
           }
         }
       }
-      if (recognized && metaStart && cwd) break;
+      if (recognized && metaStart && (projectCwd || inlineCwd)) break;
       continue;
     }
     const obj = rec as Record<string, unknown>;
@@ -743,18 +765,16 @@ export function geminiJsonlPrefixFromLines(
       recognized = true;
       const setObj = obj.$set as Record<string, unknown>;
       if (!metaStart) metaStart = sanitizeTimestamp(setObj.startTime);
-      if (!cwd) cwd = extractInlineGeminiCwd(setObj);
+      if (!projectCwd && !inlineCwd) inlineCwd = extractInlineGeminiCwd(setObj);
     } else if (isGeminiMessageRecord(obj)) {
       if (obj.type === "gemini") recognized = true;
       if (!firstMsgTs) firstMsgTs = sanitizeTimestamp(obj.timestamp);
     } else if (isGeminiMessageOrOpRecord(obj)) {
       recognized = true;
     }
-    if (recognized && metaStart && cwd) break;
+    if (recognized && metaStart && (projectCwd || inlineCwd)) break;
   }
 
   if (!recognized) return { cwd: "", startedAt: "" };
-  const startedAt = metaStart || firstMsgTs;
-  const resolvedCwd = cwd || resolveGeminiProjectCwd(filePath);
-  return { cwd: resolvedCwd, startedAt };
+  return { cwd: projectCwd || inlineCwd, startedAt: metaStart || firstMsgTs };
 }

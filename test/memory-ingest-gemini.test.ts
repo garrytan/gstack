@@ -22,6 +22,7 @@ import { homedir, tmpdir } from "os";
 import { join } from "path";
 import { spawnSync } from "child_process";
 import { installFakeBrain } from "./helpers/fake-gbrain-brain";
+import { resolveGeminiProjectCwd, readContainedGeminiFile } from "../lib/memory-ingest-gemini";
 
 const ROOT = join(import.meta.dir, "..");
 const INGEST = join(ROOT, "bin", "gstack-memory-ingest.ts");
@@ -449,6 +450,105 @@ describe("Gemini CLI transcript parser and root resolution (cross-platform)", ()
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("prefix/parse parity for $set directories, invalid early cwd, .project_root precedence, >256KiB first message, >4MiB legacy JSON nested startTime, and unknown $rewindTo", async () => {
+    const { parseTranscriptJsonl, transcriptPrefix } = await import("../bin/gstack-memory-ingest");
+    const dir = mkdtempSync(join(tmpdir(), "gstack-gemini-parity-"));
+    try {
+      const projDir = join(dir, ".gemini", "tmp", "parity-proj");
+      const chatsDir = join(projDir, "chats");
+      mkdirSync(chatsDir, { recursive: true });
+
+      // 1. $set changing directories keeps first valid directories in BOTH prefix and parse
+      const fSetDir = join(chatsDir, "session-set-dir.jsonl");
+      writeFileSync(
+        fSetDir,
+        [
+          { sessionId: "setd0001", startTime: "2026-12-08T21:00:00.000Z", directories: ["/workspace/first"] },
+          { $set: { directories: ["/workspace/second"] } },
+          { id: "u1", timestamp: "2026-12-08T21:00:01.000Z", type: "user", content: "hi" },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      );
+      expect(transcriptPrefix(fSetDir).cwd).toBe("/workspace/first");
+      expect(parseTranscriptJsonl(fSetDir)!.cwd).toBe(transcriptPrefix(fSetDir).cwd);
+
+      // 2. Invalid relative early cwd does not block later valid cwd in full parse or prefix
+      const fRelCwd = join(chatsDir, "session-rel-cwd.jsonl");
+      writeFileSync(
+        fRelCwd,
+        [
+          { sessionId: "relc0001", startTime: "2026-12-08T21:00:00.000Z", cwd: "relative/bad" },
+          { $set: { cwd: "/workspace/valid-abs" } },
+          { id: "u1", timestamp: "2026-12-08T21:00:01.000Z", type: "user", content: "hi" },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      );
+      expect(transcriptPrefix(fRelCwd).cwd).toBe("/workspace/valid-abs");
+      expect(parseTranscriptJsonl(fRelCwd)!.cwd).toBe(transcriptPrefix(fRelCwd).cwd);
+
+      // 3. .project_root takes precedence over inline directories (/dir add cannot hijack attribution)
+      writeFileSync(join(projDir, ".project_root"), "/workspace/canonical-root\n");
+      expect(transcriptPrefix(fSetDir).cwd).toBe("/workspace/canonical-root");
+      expect(parseTranscriptJsonl(fSetDir)!.cwd).toBe("/workspace/canonical-root");
+
+      // 4. Metadata header without startTime followed by a >256KiB timestamped first message
+      const fLargeMsg = join(chatsDir, "session-large-first-msg.jsonl");
+      writeFileSync(
+        fLargeMsg,
+        JSON.stringify({ sessionId: "larg0001", projectHash: "h", kind: "main" }) +
+          "\n" +
+          JSON.stringify({
+            id: "u1",
+            timestamp: "2026-12-08T21:30:00.000Z",
+            type: "user",
+            content: "x".repeat(300 * 1024),
+          }) +
+          "\n",
+      );
+      expect(transcriptPrefix(fLargeMsg).startedAt).toBe("2026-12-08T21:30:00.000Z");
+      expect(parseTranscriptJsonl(fLargeMsg)!.start_time).toBe("2026-12-08T21:30:00.000Z");
+
+      // 5. Unknown $rewindTo preserves prior messages and sets partial=true
+      const fBadRewind = join(chatsDir, "session-bad-rewind.jsonl");
+      writeFileSync(
+        fBadRewind,
+        [
+          { sessionId: "rewd0001", startTime: "2026-12-08T21:00:00.000Z" },
+          { id: "u1", timestamp: "2026-12-08T21:00:01.000Z", type: "user", content: "keep this turn" },
+          { $rewindTo: "missing-id" },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      );
+      const rewound = parseTranscriptJsonl(fBadRewind)!;
+      expect(rewound.partial).toBe(true);
+      expect(rewound.message_count).toBe(1);
+      expect(rewound.body).toContain("keep this turn");
+
+      // 6. Oversized (>4MiB) legacy JSON with NO top-level startTime and a nested "startTime" inside messages
+      // must NOT spoof a post-cutoff startTime in prefix extraction!
+      const fHugeLegacy = join(chatsDir, "session-huge-legacy.json");
+      const hugePayload = JSON.stringify({
+        sessionId: "huge0001",
+        projectHash: "h",
+        messages: [
+          {
+            id: "m1",
+            timestamp: "2025-01-01T00:00:00.000Z",
+            type: "user",
+            content: 'tool output {"startTime":"2026-12-08T23:59:59.000Z"} ' + "a".repeat(4 * 1024 * 1024 + 4096),
+          },
+        ],
+      });
+      writeFileSync(fHugeLegacy, hugePayload, "utf-8");
+      expect(transcriptPrefix(fHugeLegacy).startedAt).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe.skipIf(process.platform === "win32")(
@@ -776,6 +876,46 @@ describe.skipIf(process.platform === "win32")(
         expect(pages).toHaveLength(1);
         expect(pages[0].slug).toContain("legi0001");
         expect(pages[0].body).not.toContain("OUTSIDE_SECRET_MUST_NOT_INGEST");
+
+        // 5b. Cross-project symlink alias inside tmp/ (allowed-alias -> denied-target) must NOT attribute via alias in projects.json
+        const deniedRepo = b.repo("acme/denied-repo");
+        const allowedRepo = b.repo("acme/allowed-repo");
+        b.writeGeminiJsonl(
+          "denied-target",
+          "session-denied.jsonl",
+          [
+            { sessionId: "deny0001-0000-0000-0000-000000000009", startTime: ts, kind: "main" },
+            { id: "m1", timestamp: ts, type: "user", content: "DENIED_PROJECT_SESSION" },
+          ],
+        );
+        const aliasPath = join(b.home, ".gemini", "tmp", "allowed-alias");
+        symlinkSync(join(b.home, ".gemini", "tmp", "denied-target"), aliasPath);
+        const realProjectsJson = join(b.home, "isolated-alias-gemini");
+        mkdirSync(join(realProjectsJson, "tmp", "denied-target", "chats"), { recursive: true });
+        writeFileSync(
+          join(realProjectsJson, "projects.json"),
+          JSON.stringify({ projects: { [allowedRepo]: "allowed-alias", [deniedRepo]: "denied-target" } }),
+          "utf-8",
+        );
+        writeFileSync(
+          join(realProjectsJson, "tmp", "denied-target", "chats", "session-d.jsonl"),
+          JSON.stringify({ sessionId: "dny20001-0000-0000-0000-000000000010", startTime: ts }) +
+            "\n" +
+            JSON.stringify({ id: "m1", timestamp: ts, type: "user", content: "owned by denied-target" }) +
+            "\n",
+        );
+        symlinkSync(
+          join(realProjectsJson, "tmp", "denied-target"),
+          join(realProjectsJson, "tmp", "allowed-alias"),
+        );
+        const aliasProbe = b.run(["--probe"], { GEMINI_CONFIG_DIR: realProjectsJson });
+        expect(aliasProbe.status).toBe(0);
+        // Only the real denied-target session is counted (1 file, never duplicated via allowed-alias)
+        expect(aliasProbe.stdout).toContain("Total files in window: 1");
+        // Direct prefix/parse through the alias path must refuse containment (never attribute to allowedRepo)
+        const aliasedSession = join(realProjectsJson, "tmp", "allowed-alias", "chats", "session-d.jsonl");
+        expect(resolveGeminiProjectCwd(aliasedSession)).toBe("");
+        expect(readContainedGeminiFile(aliasedSession)).toBeNull();
 
         // 6. ~/.gemini/tmp itself symlinked outside ~/.gemini -> rejected completely (0 files)
         const cfgWithBadTmp = join(b.home, "gemini-bad-tmp");

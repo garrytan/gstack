@@ -116,6 +116,7 @@ import {
   isGeminiChatPath,
   isGeminiMetadataRecord,
   parseGeminiTranscript,
+  readContainedGeminiFile,
   walkGeminiSessionFiles,
 } from "../lib/memory-ingest-gemini";
 
@@ -1643,14 +1644,34 @@ function preparePages(
     try {
       // A1: fingerprint the exact bytes that are parsed, so a transcript that
       // grows during the run is never stamped as its newer self.
-      const mtime_ns = Math.floor(statSync(path).mtimeMs * 1e6);
-      const bytes = readFileSync(path);
+      let mtime_ns: number;
+      let bytes: Buffer;
+      if (type === "transcript" && isGeminiChatPath(path)) {
+        const contained = readContainedGeminiFile(path);
+        if (!contained) {
+          parseFailed++;
+          continue;
+        }
+        mtime_ns = contained.mtime_ns;
+        bytes = contained.bytes;
+      } else {
+        mtime_ns = Math.floor(statSync(path).mtimeMs * 1e6);
+        bytes = readFileSync(path);
+      }
       sourceFingerprint = { mtime_ns, sha256: createHash("sha256").update(bytes).digest("hex") };
       const raw = bytes.toString("utf-8");
       if (type === "transcript") {
         const session = parseTranscriptJsonl(path, raw);
         if (!session) {
           parseFailed++;
+          continue;
+        }
+        // Re-verify the new@ cutoff against the exact parsed bytes so a prefix
+        // mismatch or concurrent file swap can never stage pre-cutoff data.
+        const parsedCutoff = cutoffExclusion(ctx.consent, session.start_time);
+        if (parsedCutoff !== null) {
+          if (parsedCutoff === "pre-cutoff") ctx.scope.pre_cutoff++;
+          else ctx.scope.missing_start++;
           continue;
         }
         // The SAME gate probeMode uses (#2394) — routing both through
