@@ -6,6 +6,7 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -182,6 +183,18 @@ describe('gstack-outside-voice prints its own OUTSIDE_STATUS line on every outco
     const specSink = path.join(f.dir, 'spec.txt');
     voice({ ...f, env: { ...f.env, PROMPT_SINK: specSink } }, ['--gate', 'spec']);
     expect(fs.readFileSync(specSink, 'utf8')).not.toContain('OUTPUT CONTRACT');
+  });
+
+  test('host-subagent records the hash of the prompt the host sent, with no contract the subagent never saw', () => {
+    const f = fixture({ FAKE_MODE: 'clean' });
+    const result = path.join(f.dir, 'subagent.md');
+    fs.writeFileSync(result, '[P2] A nit. Severity: Low\nRecommendation: Ship it because the only finding is cosmetic\nVERDICT: FINDINGS\n');
+    const out = path.join(f.dir, 'out', 'review.md');
+    spawnSync(process.execPath, [OUTSIDE, 'run', '--runner', 'host-subagent', '--model', 'gpt-5', '--result', result, '--gate', 'review', '--pass', 'adversarial', '--prompt', f.prompt, '--out', out, '--cwd', f.repo],
+      { cwd: f.repo, env: f.env, encoding: 'utf8', timeout: 60_000 });
+    const meta = JSON.parse(fs.readFileSync(`${out}.meta.json`, 'utf8'));
+    expect(meta.runner).toBe('host-subagent');
+    expect(meta.input_sha256).toBe(createHash('sha256').update(fs.readFileSync(f.prompt)).digest('hex'));
   });
 
   test('--append-diff removes its private diff copy even when the run crashes', () => {

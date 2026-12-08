@@ -96,13 +96,15 @@ OUTPUT CONTRACT (required by the review tooling; it reads these lines):
 - The last line must be exactly \`VERDICT: CLEAN\` or \`VERDICT: FINDINGS\`, with nothing after it.
 `;
 const CONTRACT_GATES: readonly OutsideGate[] = ['review', 'structured'];
+/** host-subagent sends nothing: the host already ran its subagent, so a contract here would be recorded as sent and never was. */
+const CONTRACT_RUNNERS: readonly RunnerId[] = ['codex-cli', 'api'];
 
 /**
  * A private copy of the prompt: the branch diff appended as data when a base is given, then the
- * output contract for the gates that need it. The caller's file is never changed. Null when there is nothing to add.
+ * output contract for the gates that need it, when the runner sends the prompt. The caller's file is never changed. Null when there is nothing to add.
  */
-function preparePrompt(promptFile: string, base: string | undefined, gate: OutsideGate, cwd: string): { file: string; dir: string } | { error: string } | null {
-  const contract = CONTRACT_GATES.includes(gate);
+function preparePrompt(promptFile: string, base: string | undefined, gate: OutsideGate, runner: RunnerId, cwd: string): { file: string; dir: string } | { error: string } | null {
+  const contract = CONTRACT_GATES.includes(gate) && CONTRACT_RUNNERS.includes(runner);
   if (base === undefined && !contract) return null;
   let text = fs.readFileSync(promptFile, 'utf8');
   if (base !== undefined) {
@@ -208,7 +210,7 @@ async function main(argv: string[]): Promise<number> {
   if (choice.note) process.stderr.write(`${choice.note}\n`);
   if (choice.runner === 'codex-cli' && !await initCodexWindowsContainment(outFile, json)) return EXIT.fail;
   const appendBase = flag(rest, '--append-diff');
-  const prepared = preparePrompt(promptFile, appendBase, gate, cwd);
+  const prepared = preparePrompt(promptFile, appendBase, gate, choice.runner, cwd);
   if (prepared && 'error' in prepared) {
     process.stderr.write(resultLine('gstack-outside-voice run', 'OUTSIDE_RUNNER_UNAVAILABLE', prepared.error) + '\n');
     status('unavailable', 'reason=diff_unreadable');
