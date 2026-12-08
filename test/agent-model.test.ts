@@ -435,13 +435,25 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     expect(isCrossFamilyReviewer('openai/gpt-6.2-astra', 'anthropic/claude-opus-5-5')).toBe(true);
     expect(isCrossFamilyReviewer('openai/gpt-6.2-astra', 'google/gemini-4-neon')).toBe(true);
 
-    // Proxy-routed Anthropic / Google / OpenAI ids still resolve to their true provider family.
+    // Proxy-routed Anthropic / Google / OpenAI ids (including hyphenated router slugs) resolve to their true family.
     expect(authorProviderFamily('bedrock', 'us.anthropic.claude-fable-5-2')).toBe('anthropic');
+    expect(authorProviderFamily('openrouter', 'anthropic-claude')).toBe('anthropic');
     expect(authorProviderFamily('gemini', 'gemini-4-neon')).toBe('google');
     expect(authorProviderFamily('azure', 'gpt-6.2-astra')).toBe('openai');
     expect(selectCrossFamilyReviewers('bedrock', 'us.anthropic.claude-fable-5-2').allowedFamilies).toEqual(['openai', 'google']);
+    expect(selectCrossFamilyReviewers('openrouter', 'anthropic-claude').allowedFamilies).toEqual(['openai', 'google']);
 
-    // Third-party author allows all three frontier families; host mode stays fail-closed.
+    // Opaque router/unknown provider with unrecognized model fails closed (no recommendation that could collide).
+    expect(authorProviderFamily('openrouter', 'custom-opaque-model')).toBeNull();
+    expect(selectCrossFamilyReviewers('openrouter', 'custom-opaque-model')).toEqual({
+      excludedFamily: null,
+      allowedFamilies: ['anthropic', 'openai', 'google'],
+      recommended: [],
+      primary: null,
+    });
+    expect(isCrossFamilyReviewer('openrouter/custom-opaque-model', 'anthropic/claude-opus-5-5')).toBe(false);
+
+    // Recognized third-party lab allows all three frontier families; host mode stays fail-closed.
     expect(selectCrossFamilyReviewers('xai', 'grok-4.7').allowedFamilies).toEqual(['anthropic', 'openai', 'google']);
     expect(isCrossFamilyReviewer(null, 'openai/gpt-6.2-astra')).toBe(false);
     expect(isCrossFamilyReviewer('host', 'openai/gpt-6.2-astra')).toBe(false);

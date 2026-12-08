@@ -147,6 +147,10 @@ const FRONTIER_REVIEW_MODELS: Readonly<Record<FrontierReviewFamily, string>> = O
   google: `google/${newestModel('neon')}`,
 });
 
+const KNOWN_LAB_FAMILIES = new Set([
+  'anthropic', 'openai', 'google', 'xai', 'deepseek', 'qwen', 'zai', 'moonshot', 'meta', 'mistral', 'minimax',
+]);
+
 const PROVIDER_FAMILY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   gemini: 'google',
   'particle-ai': 'deepseek',
@@ -157,17 +161,18 @@ const PROVIDER_FAMILY_ALIASES: Readonly<Record<string, string>> = Object.freeze(
   alibaba: 'qwen',
 });
 
-/** Normalize a model's provider family for cross-family review checks (returns null when unknown/host). */
+/** Normalize a model's provider family for cross-family review checks (returns null when unknown, opaque router, or host). */
 export function authorProviderFamily(provider: string | null, model: string | null = null): string | null {
   const p = (provider ?? '').trim().toLowerCase();
   const m = (model ?? '').trim().toLowerCase();
   if (!p && !m) return null;
   if (p === 'anthropic' || p === 'openai' || p === 'google') return p;
   if (p in PROVIDER_FAMILY_ALIASES) return PROVIDER_FAMILY_ALIASES[p];
-  if (/(?:^|[.:])claude(?:$|[-._])/.test(m)) return 'anthropic';
-  if (/(?:^|[.:])(?:gpt-|o[0-9](?:-|$)|codex|chatgpt)/.test(m)) return 'openai';
-  if (/(?:^|[.:])(?:gemini|gemma)(?:$|[-._])/.test(m)) return 'google';
-  return p || null;
+  if (KNOWN_LAB_FAMILIES.has(p)) return p;
+  if (/(?:^|[.:_-])claude(?:$|[-._])/.test(m)) return 'anthropic';
+  if (/(?:^|[.:_-])(?:gpt-|o[0-9](?:-|$)|codex|chatgpt)/.test(m)) return 'openai';
+  if (/(?:^|[.:_-])(?:gemini|gemma)(?:$|[-._])/.test(m)) return 'google';
+  return null;
 }
 
 function modelIdFamily(idOrFamily: string | null | undefined): string | null {
@@ -323,7 +328,7 @@ export function renderAgentModel(s: AgentModelSelection): string[] {
 export function resolveUxDesignModel(opts: { env?: StateRootEnv; platform?: NodeJS.Platform; request?: string } = {}): UxDesignModelSelection {
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
-  const reading = readConfigKeyWithRoot(UX_DESIGN_MODEL_KEY, env, platform);
+  const reading = readConfigKeyWithRoot('ux_design_model', env, platform);
   const configPath = reading.root ? path.join(reading.root, 'config.yaml') : null;
   const preferencesPath = env.GSTACK_PREFERENCES_FILE?.trim() || null;
   let prefs: { value: string | null; warnings: string[] } = { value: null, warnings: [] };
@@ -419,7 +424,9 @@ export function renderUxDesignModel(s: UxDesignModelSelection): string[] {
   const cfr = s.crossFamilyReview;
   lines.push(printable(cfr.excludedFamily
     ? `  cross-family reviewers: ${cfr.recommended.join(', ')} (allowed families: ${cfr.allowedFamilies.join(', ')}; excludes: ${cfr.excludedFamily})`
-    : `  cross-family reviewers: choose a provider family different from the running host (allowed frontier families: ${cfr.allowedFamilies.join(', ')})`));
+    : s.status === 'selected'
+      ? `  cross-family reviewers: provider family for ${s.id} is unrecognized; choose a reviewer from a different model provider family (allowed frontier families: ${cfr.allowedFamilies.join(', ')})`
+      : `  cross-family reviewers: choose a provider family different from the running host (allowed frontier families: ${cfr.allowedFamilies.join(', ')})`));
   lines.push(`  exempt: ${s.exemptions.join('; ')}`);
   lines.push('  change it on this machine: gstack-config set ux_design_model <host|family|provider/model>; keep it across Capy machines: ux_design_model in the skill folder\'s preferences.yaml');
   for (const w of s.warnings) lines.push(`  warning: ${sanitize(w)}`);
