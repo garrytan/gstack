@@ -5823,11 +5823,33 @@ CODEX_ROUTE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-route-hook 
 CODEX_GUARD_HOOK="$(_hook_command_path hosts/codex/hooks/codex-destructive-guard-hook "$CODEX_GSTACK" || true)"
 CODEX_FREEZE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-freeze-hook "$CODEX_GSTACK" || true)"
 CODEX_CONTRACT_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-contract-stop-hook "$CODEX_GSTACK" || true)"
+# Native Codex launches Windows hooks through a Windows shell. Keep path
+# quoting inside the encoded PowerShell program so cmd.exe cannot expand it.
+_codex_windows_hook_command() {
+  local shell_bin
+  shell_bin="$(cygpath -am /usr/bin)" || return 1
+  GSTACK_CODEX_BASH="$1" GSTACK_CODEX_HOOK="$2" GSTACK_CODEX_SHELL_BIN="$shell_bin" bun_cmd -e '
+    const fs = require("fs");
+    const root = (process.env.SystemRoot ?? "").replaceAll("\\", "/");
+    const ps = root + "/System32/WindowsPowerShell/v1.0/powershell.exe";
+    const bash = process.env.GSTACK_CODEX_BASH;
+    const script = process.env.GSTACK_CODEX_HOOK;
+    if (!/^[A-Za-z]:\/[A-Za-z0-9_./-]+$/.test(ps) || !fs.existsSync(ps) || !/^[A-Za-z]:\//.test(script)) process.exit(1);
+    const quote = String.fromCharCode(39);
+    const literal = value => quote + value.replaceAll(quote, quote + quote) + quote;
+    // A non-login Git Bash launched from native Codex may lack its Unix tools on PATH.
+    const launch = "$ErrorActionPreference = " + literal("Stop") + "\n$env:Path = "
+      + literal(process.env.GSTACK_CODEX_SHELL_BIN) + " + [IO.Path]::PathSeparator + $env:Path\n& "
+      + literal(bash) + " --noprofile --norc " + literal(script) + "\nexit $LASTEXITCODE\n";
+    console.log(ps + " -NoProfile -NonInteractive -EncodedCommand " + Buffer.from(launch, "utf16le").toString("base64"));
+  '
+}
 # _codex_hook_gate KEY DECISION SOURCE_OF_DECISION — called from _skill_hook_gate
 # with the decision it resolved, so both hosts follow one switch (D1), and for
 # freeze (PreToolUse on apply_patch, active only while /freeze is set).
 _codex_hook_gate() {
-  local key="$1" decision="$2" src="$3" event cmd source timeout matcher out
+  local key="$1" decision="$2" src="$3" event cmd source timeout matcher out windows_bash windows_command
+  local windows_args=()
   case "$key" in
     skill_routing) event=UserPromptSubmit; cmd="$CODEX_ROUTE_HOOK"; source=gstack-skill-route; timeout=5; matcher="" ;;
     destructive_guard) event=PreToolUse; cmd="$CODEX_GUARD_HOOK"; source=gstack-destructive-guard; timeout=10; matcher=Bash ;;
@@ -5846,8 +5868,20 @@ _codex_hook_gate() {
     log "  Codex $event hook not registered: $CODEX_GSTACK/hosts/codex/hooks is missing or does not parse"
     return 0
   fi
+  if [ "${IS_WINDOWS:-0}" -eq 1 ]; then
+    windows_bash="$(cygpath -am "$BASH")" || windows_bash=""
+    if [ -z "$windows_bash" ] || [ ! -x "$windows_bash" ]; then
+      log "  Codex $event hook not registered: setup could not resolve the Git Bash executable"
+      return 0
+    fi
+    if ! windows_command="$(_codex_windows_hook_command "$windows_bash" "$(cygpath -am "$cmd")")"; then
+      log "  Codex $event hook not registered: setup could not build a Windows launcher"
+      return 0
+    fi
+    windows_args=(--command-windows "$windows_command")
+  fi
   if out=$(GSTACK_HOOKS_FORMAT=codex GSTACK_SETTINGS_FILE="$CODEX_HOOKS_FILE" "$CODEX_SETTINGS_HOOK" ensure-event --event "$event" \
-        --command "$cmd" --source "$source" --timeout "$timeout" ${matcher:+--matcher "$matcher"} 2>&1); then
+        --command "$cmd" --source "$source" --timeout "$timeout" ${matcher:+--matcher "$matcher"} "${windows_args[@]}" 2>&1); then
     case "$out" in
       *unchanged*) : ;;
       *) _CODEX_HOOKS_CHANGED=1

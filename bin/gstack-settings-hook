@@ -103,7 +103,7 @@ Usage:
   gstack-settings-hook add <hook-command>             # legacy SessionStart add
   gstack-settings-hook remove <hook-command>          # legacy SessionStart remove
   gstack-settings-hook add-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>]
-  gstack-settings-hook ensure-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>]
+  gstack-settings-hook ensure-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>] [--command-windows <cmd>]
   gstack-settings-hook remove-source --source <tag> [--event <name>]   # tagged OR table-identified items of <tag>
   gstack-settings-hook diff-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>]
   gstack-settings-hook prune-stale [--repoint <root>] [--all]
@@ -727,6 +727,7 @@ case "$ACTION" in
     SOURCE=""
     MATCHER=""
     TIMEOUT=""
+    COMMAND_WINDOWS=""
     shift
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -735,6 +736,7 @@ case "$ACTION" in
         --source)  SOURCE="$2"; shift 2 ;;
         --matcher) MATCHER="$2"; shift 2 ;;
         --timeout) TIMEOUT="$2"; shift 2 ;;
+        --command-windows) COMMAND_WINDOWS="$2"; shift 2 ;;
         *) echo "unknown flag: $1" >&2; exit 1 ;;
       esac
     done
@@ -761,6 +763,7 @@ case "$ACTION" in
     GSTACK_SOURCE="$SOURCE" \
     GSTACK_MATCHER="$MATCHER" \
     GSTACK_TIMEOUT="$TIMEOUT" \
+    GSTACK_COMMAND_WINDOWS="$COMMAND_WINDOWS" \
     GSTACK_DIFF_ONLY="$DIFF_ONLY" \
     GSTACK_ENSURE="$ENSURE" \
         bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$_HOOK_JS_PRELUDE"'gsMain(function () {
@@ -787,6 +790,7 @@ case "$ACTION" in
       // quoting step would drift per call site).
       const cmdNorm = gsQuoteCmd(gsStripWrap(cmd), gsHadBashPrefix(cmd));
       const hookEntry = { type: "command", command: cmdNorm };
+      if (GS_CODEX && process.env.GSTACK_COMMAND_WINDOWS) hookEntry.commandWindows = process.env.GSTACK_COMMAND_WINDOWS;
       if (timeoutRaw) {
         const n = Number(timeoutRaw);
         if (Number.isFinite(n) && n > 0) hookEntry.timeout = n;
