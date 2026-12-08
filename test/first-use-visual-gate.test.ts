@@ -4,8 +4,10 @@
  * lib/first-use.ts, lib/first-use-message.ts, bin/gstack-first-use; docs/first-use-check.md).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as zlib from 'node:zlib';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -41,19 +43,33 @@ const okFetch: Fetcher = async url => ({ status: url.endsWith('/account') ? 401 
 
 const sha256 = (data: Buffer) => crypto.createHash('sha256').update(data).digest('hex');
 
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i]!;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
 function makePng(width = 393, height = 852, tag = 'p'): Buffer {
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const chunk = (type: string, data: Buffer) => {
     const len = Buffer.alloc(4);
     len.writeUInt32BE(data.length, 0);
-    return Buffer.concat([len, Buffer.from(type, 'ascii'), data, Buffer.alloc(4)]);
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body), 0);
+    return Buffer.concat([len, body, crc]);
   };
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8;
-  ihdr[9] = 6;
-  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', Buffer.from(`idat:${tag}`)), chunk('IEND', Buffer.alloc(0))]);
+  ihdr[9] = 0;
+  const raw = Buffer.alloc(height * (1 + width));
+  for (let i = 0; i < tag.length && i < width; i++) raw[1 + i] = tag.charCodeAt(i) & 0xff;
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
 function makeJpeg(width = 393, height = 852, tag = 'j'): Buffer {
@@ -76,13 +92,37 @@ function makeGif(width = 393, height = 852, tag = 'g'): Buffer {
   return Buffer.concat([hdr, Buffer.from(tag), Buffer.from([0x3b])]);
 }
 
-function makeWebp(width = 393, height = 852, tag = 'w'): Buffer {
+function makeWebp(width = 393, height = 852, tag = 'w', withFrame = true): Buffer {
   const vp8x = Buffer.alloc(10);
   const wMinus1 = width - 1;
   const hMinus1 = height - 1;
   vp8x[4] = wMinus1 & 0xff; vp8x[5] = (wMinus1 >> 8) & 0xff; vp8x[6] = (wMinus1 >> 16) & 0xff;
   vp8x[7] = hMinus1 & 0xff; vp8x[8] = (hMinus1 >> 8) & 0xff; vp8x[9] = (hMinus1 >> 16) & 0xff;
-  const payload = Buffer.concat([Buffer.from('WEBP', 'ascii'), Buffer.from('VP8X', 'ascii'), Buffer.from([10, 0, 0, 0]), vp8x, Buffer.from('DATA', 'ascii'), Buffer.from([tag.length, 0, 0, 0]), Buffer.from(tag)]);
+  const tagBuf = Buffer.from(tag);
+  const vp8lData = Buffer.concat([
+    Buffer.from([
+      0x2f,
+      wMinus1 & 0xff,
+      ((wMinus1 >> 8) & 0x3f) | ((hMinus1 & 0x03) << 6),
+      (hMinus1 >> 2) & 0xff,
+      (hMinus1 >> 10) & 0x0f,
+    ]),
+    tagBuf,
+  ]);
+  const frameTag = withFrame ? 'VP8L' : 'DATA';
+  const frameSize = Buffer.alloc(4);
+  frameSize.writeUInt32LE(vp8lData.length, 0);
+  const pad = vp8lData.length & 1 ? Buffer.alloc(1) : Buffer.alloc(0);
+  const payload = Buffer.concat([
+    Buffer.from('WEBP', 'ascii'),
+    Buffer.from('VP8X', 'ascii'),
+    Buffer.from([10, 0, 0, 0]),
+    vp8x,
+    Buffer.from(frameTag, 'ascii'),
+    frameSize,
+    vp8lData,
+    pad,
+  ]);
   const riff = Buffer.alloc(8);
   riff.write('RIFF', 0, 'ascii');
   riff.writeUInt32LE(payload.length, 4);
@@ -221,12 +261,35 @@ describe('image structure and dimension validation', () => {
     expect(inspectImage(Buffer.from('not an image'), '.png')).toBeUndefined();
     expect(inspectImage(makePng(393, 852), '.jpg')).toBeUndefined();
     expect(inspectImage(makePng(393, 852), '.txt')).toBeUndefined();
+
+    // Corrupt PNG CRC and non-zlib IDAT fail; VP8X WebP without an actual frame chunk fails.
+    const badCrcPng = Buffer.from(makePng(128, 128));
+    badCrcPng[badCrcPng.length - 1]! ^= 0xff;
+    expect(inspectImage(badCrcPng, '.png')).toBeUndefined();
+    const fakeIdatPng = (() => {
+      const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const mk = (t: string, d: Buffer) => {
+        const l = Buffer.alloc(4); l.writeUInt32BE(d.length, 0);
+        const body = Buffer.concat([Buffer.from(t, 'ascii'), d]);
+        const c = Buffer.alloc(4); c.writeUInt32BE(crc32(body), 0);
+        return Buffer.concat([l, body, c]);
+      };
+      const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(128, 0); ihdr.writeUInt32BE(128, 4); ihdr[8] = 8; ihdr[9] = 0;
+      return Buffer.concat([sig, mk('IHDR', ihdr), mk('IDAT', Buffer.from('not-zlib-data')), mk('IEND', Buffer.alloc(0))]);
+    })();
+    expect(inspectImage(fakeIdatPng, '.png')).toBeUndefined();
+    expect(inspectImage(makeWebp(1280, 720, 'noframe', false), '.webp')).toBeUndefined();
   });
 
-  test('knownVisualJudgeFamily accepts only recognized provider families and rejects arbitrary slash prefixes', () => {
+  test('knownVisualJudgeFamily accepts recognized direct and routed IDs and rejects arbitrary slash prefixes', () => {
     expect(knownVisualJudgeFamily('google/gemini-4-carbon')).toBe('google');
     expect(knownVisualJudgeFamily('openai/gpt-6.2-astra')).toBe('openai');
     expect(knownVisualJudgeFamily('anthropic/claude-opus-5-5')).toBe('anthropic');
+    expect(knownVisualJudgeFamily('openrouter/google/gemini-4-carbon')).toBe('google');
+    expect(knownVisualJudgeFamily('openrouter/openai/gpt-6.2-astra')).toBe('openai');
+    expect(knownVisualJudgeFamily('bedrock/anthropic.claude-sonnet-5-5')).toBe('anthropic');
+    expect(knownVisualJudgeFamily('openrouter/foo/bar')).toBeUndefined();
+    expect(knownVisualJudgeFamily('openrouter/')).toBeUndefined();
     expect(knownVisualJudgeFamily('foo/bar')).toBeUndefined();
     expect(knownVisualJudgeFamily('bar/baz')).toBeUndefined();
     expect(knownVisualJudgeFamily('google/')).toBeUndefined();
@@ -616,6 +679,118 @@ describe('pre-handoff visual & taste gate: fail-closed enforcement and hardening
     if ('error' in resolvedRec) throw new Error(resolvedRec.error.detail);
     expect(resolvedRec.receipt).toMatchObject({ verdict: 'pass', open_p0: 0, open_p1: 0 });
     expect(decide(r.dir, r.build, new Date(T0.getTime() + 60_000))).toMatchObject({ ok: true, reasons: [] });
+  });
+
+  test('hardens historical reconciliation, unreadable history, FIFO open, nested evidence path, routed IDs, rollback safety, and long URLs', async () => {
+    const r = await createCompletedRun({ platform: 'ios', builder: 'anthropic/claude-fable-5-2' });
+    const fp = r.manifest.build.fingerprint;
+    const img = writeImg(r.work, 'hardening.png');
+
+    // #12: long reference URL (>240 chars) is preserved intact; >2048 chars is explicitly rejected.
+    const longUrl = `https://appllama.io/apps/things-3/today?${'param=value&'.repeat(30)}end=1`;
+    expect(longUrl.length).toBeGreaterThan(300);
+    const overMaxUrl = `https://appllama.io/${'a'.repeat(2100)}`;
+    expect(recordVisualGate({
+      dir: r.dir,
+      baseDir: r.work,
+      input: validVisualInput(r.work, fp, {
+        screenshots: [{ path: path.basename(img.file), form_factor: 'iPhone 17 Pro' }],
+        benchmarks: [{ source: 'appllama', app: 'Things 3', reference: overMaxUrl, notes: 'Matched spacing' }],
+        judges: [
+          { model: 'openrouter/google/gemini-4-carbon', verdict: 'pass', summary: 'Clean', screenshot_sha256s: [img.digest] },
+          { model: 'openrouter/openai/gpt-6.2-astra', verdict: 'pass', summary: 'Clean', screenshot_sha256s: [img.digest] },
+        ],
+      }),
+    })).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('max 2048') } });
+
+    // #11: routed judge IDs (openrouter/google/... + openrouter/openai/...) pass, and #12 preserves full longUrl.
+    const okRouted = recordVisualGate({
+      dir: r.dir,
+      baseDir: r.work,
+      now: T0,
+      input: validVisualInput(r.work, fp, {
+        screenshots: [{ path: path.basename(img.file), form_factor: 'iPhone 17 Pro' }],
+        benchmarks: [{ source: 'appllama', app: 'Things 3', reference: longUrl, notes: 'Matched spacing' }],
+        judges: [
+          { model: 'openrouter/google/gemini-4-carbon', verdict: 'pass', summary: 'Clean', screenshot_sha256s: [img.digest] },
+          { model: 'openrouter/openai/gpt-6.2-astra', verdict: 'pass', summary: 'Clean', screenshot_sha256s: [img.digest] },
+        ],
+      }),
+    });
+    if ('error' in okRouted) throw new Error(okRouted.error.detail);
+    expect(okRouted.receipt.benchmarks[0]!.reference).toBe(longUrl);
+    expect(decide(r.dir, r.build, T0).ok).toBe(true);
+
+    // #8: failed recordVisualGate referencing an already-committed screenshot never deletes that committed file.
+    const committedFile = path.join(r.dir, okRouted.receipt.screenshots[0]!.file);
+    const failedLater = recordVisualGate({
+      dir: r.dir,
+      baseDir: r.work,
+      input: validVisualInput(r.work, fp, {
+        screenshots: [{ path: path.basename(img.file), form_factor: 'iPhone 17 Pro' }],
+        judges: [{ model: 'openrouter/google/gemini-4-carbon', verdict: 'pass', summary: 'Only one', screenshot_sha256s: [img.digest] }],
+      }),
+    });
+    expect('error' in failedLater).toBe(true);
+    expect(fs.existsSync(committedFile)).toBe(true);
+    expect(decide(r.dir, r.build, T0).ok).toBe(true);
+
+    // #10: nested subdir inside visual-evidence/ (even via symlinked intermediate dir) is rejected.
+    const nestedRun = await createCompletedRun({ platform: 'ios' });
+    const nestedOk = recordVisualGate({ dir: nestedRun.dir, baseDir: nestedRun.work, now: T0, input: validVisualInput(nestedRun.work, nestedRun.manifest.build.fingerprint) });
+    if ('error' in nestedOk) throw new Error(nestedOk.error.detail);
+    const outsideDir = fresh('nested-outside');
+    const outsideShot = writeImg(outsideDir, 'ext.png');
+    fs.symlinkSync(outsideDir, path.join(nestedRun.dir, 'visual-evidence', 'sub'));
+    fs.writeFileSync(nestedOk.file, JSON.stringify({
+      ...nestedOk.receipt,
+      screenshots: [{ ...nestedOk.receipt.screenshots[0]!, file: 'visual-evidence/sub/ext.png', sha256: outsideShot.digest }],
+    }));
+    expect(decide(nestedRun.dir, nestedRun.build, T0).reasons.some(x => x.includes('outside visual-evidence/'))).toBe(true);
+
+    // #9: POSIX FIFO path returns immediately with error instead of hanging.
+    if (process.platform !== 'win32') {
+      const fifoPath = path.join(r.work, 'pipe.png');
+      const mk = spawnSync('mkfifo', [fifoPath], { timeout: 5_000 });
+      if (mk.status === 0) {
+        const fifoRes = recordVisualGate({
+          dir: r.dir,
+          baseDir: r.work,
+          input: validVisualInput(r.work, fp, {
+            screenshots: [{ path: fifoPath, form_factor: 'iPhone 17 Pro' }],
+          }),
+        });
+        expect(fifoRes).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('regular file') } });
+      }
+    }
+
+    // #6: damaged historical receipt with missing findings + open_p1=1 OR numeric timestamp fails closed without crashing.
+    const histRun = await createCompletedRun({ platform: 'ios' });
+    const histFp = histRun.manifest.build.fingerprint;
+    const histOk = recordVisualGate({ dir: histRun.dir, baseDir: histRun.work, now: T0, input: validVisualInput(histRun.work, histFp) });
+    if ('error' in histOk) throw new Error(histOk.error.detail);
+    const dmgHist = path.join(histRun.dir, 'visual-gate', '20261208T090000.000Z-dmg.json');
+    fs.writeFileSync(dmgHist, JSON.stringify({
+      schema_version: 1, kind: 'first-use-visual-gate', at: '2026-12-08T09:00:00.000Z',
+      build_fingerprint: histFp, open_p0: 0, open_p1: 1,
+    }));
+    expect(recordVisualGate({ dir: histRun.dir, baseDir: histRun.work, now: new Date(T0.getTime() + 1000), input: validVisualInput(histRun.work, histFp) }))
+      .toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('missing findings array') } });
+    expect(decide(histRun.dir, histRun.build, T0).reasons.some(x => x.includes('missing findings array'))).toBe(true);
+
+    // Numeric timestamp on historical row does not throw in recordVisualGate or decide().
+    fs.writeFileSync(dmgHist, JSON.stringify({
+      schema_version: 1, kind: 'first-use-visual-gate', at: 123456789,
+      build_fingerprint: histFp, findings: [], open_p0: 0, open_p1: 0,
+    }));
+    expect(recordVisualGate({ dir: histRun.dir, baseDir: histRun.work, now: new Date(T0.getTime() + 1000), input: validVisualInput(histRun.work, histFp) }))
+      .toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('invalid timestamp') } });
+    expect(decide(histRun.dir, histRun.build, T0).ok).toBe(false);
+
+    // #7: truncated/unreadable JSON receipt causes recordVisualGate to fail closed instead of issuing pass.
+    fs.writeFileSync(dmgHist, '{not valid json');
+    expect(recordVisualGate({ dir: histRun.dir, baseDir: histRun.work, now: new Date(T0.getTime() + 1000), input: validVisualInput(histRun.work, histFp) }))
+      .toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('unreadable visual-gate/') } });
   });
 });
 

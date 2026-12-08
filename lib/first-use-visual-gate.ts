@@ -82,9 +82,11 @@ const fail = (code: FirstUseCode, detail: string) => ({ error: { code, detail } 
 const sha256 = (data: string | Buffer) => crypto.createHash('sha256').update(data).digest('hex');
 const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '');
 
+export const REFERENCE_MAX = 2048;
 const PLACEHOLDER_RE = /^(?:none|n\/a|na|tbd|todo|null|unknown|-+|--+|placeholder)$/i;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$/;
+const ROUTER_PREFIXES = new Set(['openrouter', 'bedrock', 'vertex', 'together', 'fireworks']);
 
 function cleanValue(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -92,28 +94,31 @@ function cleanValue(raw: unknown): string {
   return cleaned && !PLACEHOLDER_RE.test(cleaned) ? cleaned : '';
 }
 
-/** Sanitizes a benchmark reference/URL without stripping Markdown link destinations. */
-function cleanReference(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
+/** Sanitizes a benchmark reference/URL without stripping Markdown link destinations or silently truncating. */
+function cleanReference(raw: unknown): { value: string } | { tooLong: number } {
+  if (typeof raw !== 'string') return { value: '' };
   const stripped = raw
     .replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
     .replace(/<[^>]*>/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   const mdLink = /^!?\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/.exec(stripped);
-  const value = (mdLink ? mdLink[1]! : stripped).slice(0, NOTE_MAX);
-  return value && !PLACEHOLDER_RE.test(value) ? value : '';
+  const value = mdLink ? mdLink[1]! : stripped;
+  if (value.length > REFERENCE_MAX) return { tooLong: value.length };
+  return { value: value && !PLACEHOLDER_RE.test(value) ? value : '' };
 }
 
-/** Recognizes only known model families (never arbitrary unknown slash prefixes). */
+/** Recognizes only known model families (supporting routed prefixes like openrouter/google/...). */
 export function knownVisualJudgeFamily(model: string): string | undefined {
   const trimmed = model.trim();
   if (!trimmed || /[\s\x00-\x1f\x7f-\x9f]/.test(trimmed)) return undefined;
-  const slash = trimmed.indexOf('/');
-  if (slash === 0 || slash === trimmed.length - 1) return undefined;
-  const tail = slash > 0 ? trimmed.slice(slash + 1) : trimmed;
-  if (!MODEL_NAME_RE.test(tail)) return undefined;
-  const family = modelFamily(trimmed);
+  const parts = trimmed.split('/');
+  if (parts.some(p => !p || !MODEL_NAME_RE.test(p))) return undefined;
+  const unwrapped = parts.length >= 2 && ROUTER_PREFIXES.has(parts[0]!.toLowerCase())
+    ? parts.slice(1).join('/')
+    : trimmed;
+  if (!unwrapped || unwrapped.split('/').length > 2) return undefined;
+  const family = modelFamily(unwrapped);
   return family && KNOWN_VISUAL_JUDGE_FAMILIES.has(family) ? family : undefined;
 }
 
@@ -161,7 +166,7 @@ function ensureContainedDir(runDir: string, subdir: string): Result<{ realSubdir
 }
 
 function readRegularFileNoFollow(src: string): Result<{ bytes: Buffer }> {
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
   let fd: number;
   try { fd = fs.openSync(src, flags); } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
@@ -183,13 +188,14 @@ function readRegularFileNoFollow(src: string): Result<{ bytes: Buffer }> {
   }
 }
 
-function copyScreenshot(
+interface PreparedScreenshot { evidence: VisualScreenshotEvidence; bytes: Buffer; dest: string }
+
+function prepareScreenshot(
   evidenceDir: string,
   index: number,
   entry: unknown,
   baseDir: string,
-  createdFiles: string[],
-): Result<{ evidence: VisualScreenshotEvidence }> {
+): Result<PreparedScreenshot> {
   if (!entry || typeof entry !== 'object') return fail('FIRST_USE_RECORD_INVALID', `screenshot ${index} must be an object with path and form_factor`);
   const raw = entry as Record<string, unknown>;
   const srcRaw = typeof raw.path === 'string' ? raw.path.trim() : '';
@@ -213,33 +219,34 @@ function copyScreenshot(
   const digest = sha256(readRes.bytes);
   const fileName = `${index}-${digest.slice(0, 16)}${ext}`;
   const relFile = path.posix.join('visual-evidence', fileName);
-  const dest = path.join(evidenceDir, fileName);
-  try {
-    if (!fs.existsSync(dest)) {
-      fs.writeFileSync(dest, readRes.bytes, { flag: 'wx' });
-      createdFiles.push(dest);
-    } else {
-      const existing = readRegularFileNoFollow(dest);
-      if ('error' in existing || sha256(existing.bytes) !== digest) {
-        return fail('FIRST_USE_RECORD_INVALID', `visual evidence collision or invalid target at ${relFile}`);
-      }
-    }
-  } catch (e) {
-    return fail('FIRST_USE_RECORD_INVALID', `cannot write ${dest}: ${(e as Error).message}`);
-  }
   const screen = cleanValue(raw.screen) || plainLine(path.basename(src, ext)) || `screen-${index}`;
   return {
-    evidence: {
-      screen,
-      form_factor: formFactor,
-      file: relFile,
-      sha256: digest,
-      bytes: readRes.bytes.length,
-      format: info.format,
-      width: info.width,
-      height: info.height,
-    },
+    evidence: { screen, form_factor: formFactor, file: relFile, sha256: digest, bytes: readRes.bytes.length, format: info.format, width: info.width, height: info.height },
+    bytes: readRes.bytes,
+    dest: path.join(evidenceDir, fileName),
   };
+}
+
+function commitScreenshot(item: PreparedScreenshot): Result<{ ok: true }> {
+  const tmp = `${item.dest}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, item.bytes, { flag: 'wx' });
+    try {
+      fs.linkSync(tmp, item.dest);
+      return { ok: true };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      const existing = readRegularFileNoFollow(item.dest);
+      if ('error' in existing || sha256(existing.bytes) !== item.evidence.sha256) {
+        return fail('FIRST_USE_RECORD_INVALID', `visual evidence collision or invalid target at ${item.evidence.file}`);
+      }
+      return { ok: true };
+    }
+  } catch (e) {
+    return fail('FIRST_USE_RECORD_INVALID', `cannot write ${item.dest}: ${(e as Error).message}`);
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+  }
 }
 
 function validateBenchmarks(raw: unknown): Result<{ benchmarks: VisualBenchmark[] }> {
@@ -255,12 +262,15 @@ function validateBenchmarks(raw: unknown): Result<{ benchmarks: VisualBenchmark[
       return fail('FIRST_USE_RECORD_INVALID', `benchmark ${i + 1} source must be ${BENCHMARK_SOURCES.join(' or ')}`);
     }
     const app = cleanValue(b.app);
-    const reference = cleanReference(b.reference);
+    const refRes = cleanReference(b.reference);
+    if ('tooLong' in refRes) {
+      return fail('FIRST_USE_RECORD_INVALID', `benchmark ${i + 1} reference is ${refRes.tooLong} chars (max ${REFERENCE_MAX})`);
+    }
     const notes = cleanValue(b.notes);
-    if (!app || !reference || !notes) {
+    if (!app || !refRes.value || !notes) {
       return fail('FIRST_USE_RECORD_INVALID', `benchmark ${i + 1} needs non-empty app, reference, and notes`);
     }
-    benchmarks.push({ source: source as BenchmarkSource, app, reference, notes });
+    benchmarks.push({ source: source as BenchmarkSource, app, reference: refRes.value, notes });
   }
   return { benchmarks };
 }
@@ -419,40 +429,33 @@ export function recordVisualGate(o: RecordVisualGateInput): Result<{ receipt: Vi
   const receiptDir = ensureContainedDir(o.dir, 'visual-gate');
   if ('error' in receiptDir) return receiptDir;
 
-  const createdFiles: string[] = [];
-  const cleanup = () => {
-    for (const f of createdFiles) {
-      try { fs.rmSync(f, { force: true }); } catch { /* best-effort */ }
-    }
-  };
-
   const baseDir = o.baseDir ?? process.cwd();
-  const screenshots: VisualScreenshotEvidence[] = [];
+  const prepared: PreparedScreenshot[] = [];
   for (const [i, item] of raw.screenshots.entries()) {
-    const copied = copyScreenshot(evidenceDir.realSubdir, i + 1, item, baseDir, createdFiles);
-    if ('error' in copied) {
-      cleanup();
-      return copied;
-    }
-    screenshots.push(copied.evidence);
+    const prep = prepareScreenshot(evidenceDir.realSubdir, i + 1, item, baseDir);
+    if ('error' in prep) return prep;
+    prepared.push(prep);
   }
 
-  const expectedDigests = new Set(screenshots.map(s => s.sha256));
+  const expectedDigests = new Set(prepared.map(p => p.evidence.sha256));
   const judges = validateJudges(raw.judges, uiBuilder, expectedDigests);
-  if ('error' in judges) {
-    cleanup();
-    return judges;
-  }
+  if ('error' in judges) return judges;
 
   const existingDir = readVisualGateDir(o.dir);
+  if (existingDir.unreadable.length > 0) {
+    return fail('FIRST_USE_RECORD_INVALID', `cannot verify prior visual-gate history: unreadable visual-gate/${existingDir.unreadable.join(', visual-gate/')}`);
+  }
   const priorMatching = existingDir.rows
     .filter(r => r.receipt.kind === 'first-use-visual-gate' && r.receipt.build_fingerprint === m.build.fingerprint)
-    .sort((a, b) => (a.receipt.at ?? '').localeCompare(b.receipt.at ?? '') || a.file.localeCompare(b.file));
+    .sort(compareReceiptRows);
   const priorCarry = collectCarriedOpenDefects(priorMatching, findings.findings);
-  if (priorCarry.invalid) {
-    cleanup();
-    return fail('FIRST_USE_RECORD_INVALID', priorCarry.invalid);
+  if (priorCarry.invalid) return fail('FIRST_USE_RECORD_INVALID', priorCarry.invalid);
+
+  for (const item of prepared) {
+    const committed = commitScreenshot(item);
+    if ('error' in committed) return committed;
   }
+
   const open_p0 = findings.findings.filter(f => f.severity === 'P0' && f.status === 'open').length;
   const open_p1 = findings.findings.filter(f => f.severity === 'P1' && f.status === 'open').length;
   const allJudgesPass = judges.judges.every(j => j.verdict === 'pass');
@@ -466,7 +469,7 @@ export function recordVisualGate(o: RecordVisualGateInput): Result<{ receipt: Vi
     platform: m.build.platform,
     ui_builder: { model: uiBuilder.model, family: uiBuilder.family },
     verdict,
-    screenshots,
+    screenshots: prepared.map(p => p.evidence),
     benchmarks: benchmarks.benchmarks,
     judges: judges.judges,
     findings: findings.findings,
@@ -475,13 +478,12 @@ export function recordVisualGate(o: RecordVisualGateInput): Result<{ receipt: Vi
   };
 
   const file = path.join(receiptDir.realSubdir, `${stamp(at)}-${crypto.randomBytes(3).toString('hex')}.json`);
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    cleanup();
     return fail('FIRST_USE_RECORD_INVALID', `cannot write ${file}: ${(e as Error).message}`);
   }
   return { receipt, file };
@@ -566,11 +568,12 @@ function verifyStoredScreenshots(dir: string, screenshots: unknown): { reasons: 
       continue;
     }
     const rel = typeof s.file === 'string' ? s.file : '';
-    const abs = rel ? path.resolve(realRun, rel) : '';
-    if (!rel || path.isAbsolute(rel) || !abs.startsWith(realEvidenceRoot + path.sep)) {
+    const base = rel.startsWith('visual-evidence/') ? rel.slice('visual-evidence/'.length) : '';
+    if (!base || base.includes('/') || base.includes('\\') || base === '.' || base === '..') {
       reasons.push(`visual_gate_evidence_stale: screenshot ${i + 1} path is outside visual-evidence/`);
       continue;
     }
+    const abs = path.join(realEvidenceRoot, base);
     const readRes = readRegularFileNoFollow(abs);
     if ('error' in readRes) {
       reasons.push(`visual_gate_evidence_stale: screenshot ${i + 1} (${rel}) is missing, linked, or unreadable`);
@@ -647,14 +650,29 @@ function verifyStoredJudges(
   return reasons;
 }
 
+const safeAt = (v: unknown): string => (typeof v === 'string' ? v : '');
+const compareReceiptRows = (a: StoredVisualGateRow, b: StoredVisualGateRow) =>
+  safeAt(a.receipt.at).localeCompare(safeAt(b.receipt.at)) || a.file.localeCompare(b.file);
+
 function collectCarriedOpenDefects(
   priorSorted: StoredVisualGateRow[],
   currentFindings: VisualDefect[],
 ): { omitted: VisualDefect[]; invalid?: string } {
   const carriedOpen = new Map<string, VisualDefect>();
   for (const row of priorSorted) {
+    if (typeof row.receipt.at !== 'string' || Number.isNaN(Date.parse(row.receipt.at))) {
+      return { omitted: [], invalid: `earlier receipt ${row.file} has invalid timestamp` };
+    }
+    if (!Array.isArray(row.receipt.findings)) {
+      return { omitted: [], invalid: `earlier receipt ${row.file} is missing findings array` };
+    }
     const parsed = validateFindings(row.receipt.findings);
     if ('error' in parsed) return { omitted: [], invalid: `earlier receipt ${row.file} has invalid findings: ${parsed.error.detail}` };
+    const rowOpenP0 = parsed.findings.filter(f => f.severity === 'P0' && f.status === 'open').length;
+    const rowOpenP1 = parsed.findings.filter(f => f.severity === 'P1' && f.status === 'open').length;
+    if (row.receipt.open_p0 !== rowOpenP0 || row.receipt.open_p1 !== rowOpenP1) {
+      return { omitted: [], invalid: `earlier receipt ${row.file} open defect counts (${String(row.receipt.open_p0)} P0, ${String(row.receipt.open_p1)} P1) do not match findings` };
+    }
     for (const f of parsed.findings) {
       if (f.severity !== 'P0' && f.severity !== 'P1') continue;
       if (f.status === 'open') carriedOpen.set(f.id, f);
@@ -671,6 +689,7 @@ function collectCarriedOpenDefects(
 }
 
 function verifyStoredFindings(matchingSorted: StoredVisualGateRow[], latest: VisualGateReceipt): string[] {
+  if (!Array.isArray(latest.findings)) return ['visual_gate_invalid: findings must be an array'];
   const checked = validateFindings(latest.findings);
   if ('error' in checked) return [`visual_gate_invalid: ${checked.error.detail}`];
   const reasons: string[] = [];
@@ -712,13 +731,11 @@ export function checkVisualGate(dir: string, m: Manifest): VisualGateCheckResult
     return { reasons };
   }
 
-  const byTime = (a: StoredVisualGateRow, b: StoredVisualGateRow) =>
-    (a.receipt.at ?? '').localeCompare(b.receipt.at ?? '') || a.file.localeCompare(b.file);
   const matchingSorted = vgDir.rows
     .filter(r => r.receipt.kind === 'first-use-visual-gate' && r.receipt.build_fingerprint === m.build.fingerprint)
-    .sort(byTime);
+    .sort(compareReceiptRows);
   if (matchingSorted.length === 0) {
-    const latest = [...vgDir.rows].sort(byTime).at(-1);
+    const latest = [...vgDir.rows].sort(compareReceiptRows).at(-1);
     reasons.push(`visual_gate_stale_build: newest visual-gate receipt targets build ${latest?.receipt.build_fingerprint ?? 'unknown'}, not ${m.build.fingerprint}; rerun gstack-first-use visual-gate --run <dir>`);
     return { reasons };
   }
