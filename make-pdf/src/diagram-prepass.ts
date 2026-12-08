@@ -113,7 +113,7 @@ export const DIAGRAM_SLOT_PREFIX = "gstack-diagram-slot-";
  *    column-0 placeholder would split the list. They replay verbatim as code.
  */
 export function extractDiagramFences(markdown: string): FenceExtraction {
-  const lines = markdown.split("\n");
+  const lines = markdown.split(/\r\n|\r|\n/);
   const out: string[] = [];
   const fences: DiagramFence[] = [];
   const runId = crypto.randomBytes(4).toString("hex");
