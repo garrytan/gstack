@@ -24,8 +24,8 @@
  * is that file; a job's id is its check run's id) are set aside, running or
  * finished: a cut lands its own job on main's head, the commit it may cut.
  * Check runs from NEVER_GATING_WORKFLOWS (workflows whose own header says they
- * never block: the nightly Windows free suite, the weekly mutation report, the
- * Trunk flaky-test upload, the marathon evals and the eval sweep) are set aside
+ * never block: the nightly Windows free suite, the weekly mutation report,
+ * the marathon evals and the eval sweep) are set aside
  * the same way.
  * Matching by job, not check suite, keeps check runs other workflows create
  * through the API, which GitHub files under any github-actions suite on the
@@ -93,9 +93,15 @@ export const CUT_WORKFLOW = '.github/workflows/weekly-release.yml';
 export const NEVER_GATING_WORKFLOWS: readonly string[] = [
   '.github/workflows/windows-free-tests.yml', // nightly Windows suite; minimal support never blocks (docs/support-tiers.md)
   '.github/workflows/mutation-report.yml', // weekly report-only mutation trial; not a required check
-  '.github/workflows/trunk-flaky-tests.yml', // detection only: uploads Free Tests JUnit to Trunk, nothing reads its result
   '.github/workflows/evals-marathon.yml', // non-blocking marathon lane; a red run reports through its own issue
   '.github/workflows/eval-sweep.yml', // weekly diagnostic sweep: no verdict, no pass-rate history
+];
+/**
+ * Retired non-blocking workflows whose files were deleted, kept here so historical check runs on recent commits
+ * in the 7-day scan window or hotfix pins stay set aside. crew/test/release-cut.test.ts checks none exist on disk.
+ */
+export const RETIRED_NEVER_GATING_WORKFLOWS: readonly string[] = [
+  '.github/workflows/trunk-flaky-tests.yml', // retired detection-only Trunk JUnit uploader; historical runs never gated a release
 ];
 const NOTES_LOCAL = 'refs/notes/gstack-trains-release';
 const RED = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
@@ -140,7 +146,7 @@ export function gateVerdict(gh: Gh, repo: string, sha: string, o: GateOptions = 
   const setAside = (): AsideRuns => {
     const wf = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`]));
     const wfRuns = (Array.isArray(wf) ? wf : wf ? [wf] : []) as Array<{ workflow_runs?: Array<{ id?: number; path?: string }> }>;
-    const asideWorkflows = new Set([CUT_WORKFLOW, ...NEVER_GATING_WORKFLOWS]);
+    const asideWorkflows = new Set([CUT_WORKFLOW, ...NEVER_GATING_WORKFLOWS, ...RETIRED_NEVER_GATING_WORKFLOWS]);
     const checkRunIds = new Set<number>();
     const workflowRunIds = new Set<number>();
     for (const w of wfRuns.flatMap(p => p.workflow_runs ?? []).filter(w => asideWorkflows.has(w.path ?? '') && typeof w.id === 'number')) {

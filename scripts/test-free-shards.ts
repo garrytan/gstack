@@ -91,7 +91,7 @@
  *       # GSTACK_FREE_JOBS sets the local full-suite process count and never changes --ci-run.
  *   bun run scripts/test-free-shards.ts --ci-run plan.json --shard 1 --result result.json --junit-dir junit/
  *       # also keep each child's bun JUnit report (every sub-shard and the flaky retry) in junit/;
- *       # CI uploads them to Trunk Flaky Tests for detection only. Verdicts never read them.
+ *       # optional caller-requested XML output. Verdicts never read them.
  *   bun run scripts/test-free-shards.ts --ci-verify plan.json --results results/
  */
 
