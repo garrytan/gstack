@@ -201,8 +201,8 @@ function deterministicPlanFloorFinding(input: PlanFloorReview): PlanFloorAssessm
   if (!questionQuote && /\b(?:tthw|time[- ]to[- ]first[- ]call|time[- ]to[- ]hello[- ]world)\b/i.test(q.header) && (q.question.replace(/\[\?\]/g, '').match(/\?/g)?.length ?? 0) === 1) {
     const soleLine = q.question.split(/\r?\n/).find(line => line.replace(/\[\?\]/g, '').includes('?'))?.trim() ?? '';
     const soleSentence = soleLine.split(/[.!]\s+/).find(part => part.replace(/\[\?\]/g, '').includes('?'))?.trim() ?? '';
-    const beforeSole = soleSentence ? q.question.slice(0, q.question.indexOf(soleSentence)) : q.question;
-    if (!nonCurrentFraming.test(beforeSole)) questionQuote = soleSentence.match(targetQuestionRe)?.[0];
+    const aroundSole = soleSentence ? q.question.replace(soleSentence, '') : q.question;
+    if (!nonCurrentFraming.test(aroundSole)) questionQuote = soleSentence.match(targetQuestionRe)?.[0];
   }
   const optionIndex = q.options.findIndex(o => /^(?:(?:under|<)\s*10\s*min\b|(?:champion|competitive|current trajectory)(?=$|\s*[(,]))/i.test(o.label.replace(/^[A-D][).:]\s*/, '').trim()));
   const option = optionIndex >= 0 ? q.options[optionIndex] : undefined;

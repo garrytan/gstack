@@ -15,7 +15,7 @@ import type { eligibleFreeRetryFiles as EligibleFreeRetryFiles } from '../../scr
 const ROOT = path.resolve(import.meta.dir, '../..');
 
 export const SETTLEMENT_MODE_GROUPS = {
-  lifecycle: ['success', 'failure', 'timeout', 'cancel', 'cancel-force', 'cancel-cold-probes', 'settle-cold-probes', 'settle-partial-capture', 'settle-slow-exit', 'cancel-vanishing-record',
+  lifecycle: ['success', 'failure', 'timeout', 'cancel', 'cancel-force', 'cancel-double-signal', 'cancel-cold-probes', 'settle-cold-probes', 'settle-partial-capture', 'settle-slow-exit', 'cancel-vanishing-record',
     'identity-probe-exit'],
   ownership: ['endpoint-mix', 'full-state-mix', 'terminal-mix', 'chromium-mix', 'replaced-pid', 'stale-child-start', 'replaced-start',
     'exit-environment-race', 'exit-mm-empty-environ', 'live-empty-environ', 'unavailable-environment', 'directory-remove-failure'],
@@ -198,7 +198,7 @@ function ownershipProcessAlive(identity: { pid: number; start: string; ticks: st
 export function registerOwnedBrowserSettlementCases(modes: readonly string[], { eligibleFreeRetryFiles }: { eligibleFreeRetryFiles: typeof EligibleFreeRetryFiles }): void {
   for (const mode of modes) {
     const probeShim = mode.endsWith('cold-probes') || mode === 'settle-partial-capture' || mode === 'identity-probe-exit';
-    test.skipIf(process.platform === 'win32' || ((['replaced-start', 'exit-environment-race', 'exit-mm-empty-environ', 'live-empty-environ', 'unavailable-environment', 'settle-slow-exit', 'cancel-vanishing-record'].includes(mode) || probeShim) && process.platform !== 'linux'))(mode, async () => {
+    test.skipIf(process.platform === 'win32' || ((['cancel-double-signal', 'replaced-start', 'exit-environment-race', 'exit-mm-empty-environ', 'live-empty-environ', 'unavailable-environment', 'settle-slow-exit', 'cancel-vanishing-record'].includes(mode) || probeShim) && process.platform !== 'linux'))(mode, async () => {
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'free-owned-browser-'));
       const actor = path.join(directory, 'actor.ts');
       fs.writeFileSync(actor, OWNERSHIP_ACTOR);
@@ -309,6 +309,7 @@ export function registerOwnedBrowserSettlementCases(modes: readonly string[], { 
         if (mode.startsWith('cancel')) {
           cancelledAt = Date.now();
           harness.kill('SIGTERM');
+          if (mode === 'cancel-double-signal') { await Bun.sleep(30); harness.kill('SIGTERM'); }
         }
         const watchdog = setTimeout(() => harness.kill('SIGKILL'), 20000);
         let exit: number;
@@ -317,6 +318,12 @@ export function registerOwnedBrowserSettlementCases(modes: readonly string[], { 
         expect({ exit, output }).toEqual({ exit: mode.startsWith('cancel') ? 143 : 0, output: expect.any(String) });
         const own = JSON.parse(fs.readFileSync(path.join(directory, 'owned.ready'), 'utf8'));
         const other = JSON.parse(fs.readFileSync(path.join(directory, 'sibling.ready'), 'utf8'));
+        if (mode === 'cancel-double-signal') {
+          await Bun.sleep(100);
+          expect(own.owned.map(ownershipProcessAlive)).toEqual([false, false, false]);
+          expect(other.owned.map(ownershipProcessAlive)).toEqual([true, true, true]);
+          return;
+        }
         const result = JSON.parse(fs.readFileSync(path.join(directory, 'owned.result'), 'utf8'));
         expect(output).not.toContain(own.state.token);
         expect(output).not.toContain(other.state.token);
