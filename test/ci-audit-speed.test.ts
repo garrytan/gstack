@@ -1,0 +1,1631 @@
+import { afterAll, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ciAuditMain } from '../lib/ci-audit/cli';
+import { initConfigFile, loadWorktreeConfig } from '../lib/ci-audit/config';
+import { runDiffAudit, runStaticAudit } from '../lib/ci-audit/checks/registry';
+import { renderTextReport, sanitizeReportForPublic } from '../lib/ci-audit/report';
+import { analyzeRepoSpeed } from '../lib/ci-audit/speed';
+import { solveDagCriticalPath } from '../lib/ci-audit/speed-dag';
+import { escapeMarkdownTableCell, formatSpeedSummaryLine, renderSpeedMarkdownSection } from '../lib/ci-audit/speed-report';
+import { classifyStepBucket, parseShardIdentityLinear } from '../lib/ci-audit/speed-steps';
+import { DEFAULT_THRESHOLDS, type AuditReport, type Finding } from '../lib/ci-audit/types';
+import { parseWorkflowYaml } from '../lib/ci-audit/yaml';
+import {
+  FetchGitHubTransport,
+  HistoryDiskCache,
+  jobAttemptCacheKey,
+  type HistoryJob,
+  type HistoryRun,
+  type HistoryTransport,
+  type TransportResponse,
+} from '../lib/github-actions-history';
+import { spawnSync } from '../lib/spawn-sync';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const tmpDirs: string[] = [];
+afterAll(() => {
+  for (const d of tmpDirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function makeDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+function writeFiles(root: string, files: Record<string, string>): void {
+  for (const [rel, body] of Object.entries(files)) {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, body, 'utf8');
+  }
+}
+
+function gitRun(cwd: string, args: string[], extraEnv?: Record<string, string>): { status: number; stdout: string; stderr: string } {
+  const r = spawnSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: { ...process.env, ...extraEnv },
+  });
+  return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+function isoAt(baseMs: number, offsetSec: number): string {
+  return new Date(baseMs + offsetSec * 1000).toISOString();
+}
+
+function makeRun(p: {
+  id: number;
+  workflowId?: number;
+  workflowPath?: string;
+  name?: string;
+  headSha: string;
+  event?: string;
+  conclusion?: string | null;
+  runAttempt?: number;
+  baseMs: number;
+  elapsedS: number;
+}): HistoryRun {
+  return {
+    id: p.id,
+    workflow_id: p.workflowId ?? 1,
+    workflow_path: p.workflowPath ?? '.github/workflows/ci.yml',
+    name: p.name ?? 'CI',
+    head_sha: p.headSha,
+    head_branch: 'feat/test',
+    head_repository_full_name: 'acme/app',
+    event: p.event ?? 'pull_request',
+    status: 'completed',
+    conclusion: p.conclusion === undefined ? 'success' : p.conclusion,
+    run_attempt: p.runAttempt ?? 1,
+    created_at: isoAt(p.baseMs, 0),
+    run_started_at: isoAt(p.baseMs, 0),
+    updated_at: isoAt(p.baseMs, p.elapsedS),
+    pull_requests: [1],
+  };
+}
+
+function makeJob(p: {
+  id: number;
+  runId: number;
+  attempt?: number;
+  workflowName?: string;
+  name: string;
+  conclusion?: string | null;
+  baseMs: number;
+  createdOffsetS?: number;
+  startOffsetS: number | null;
+  endOffsetS: number | null;
+  labels?: string[];
+  steps?: Array<{ number: number; name: string; startOffsetS: number | null; endOffsetS: number | null; conclusion?: string | null }>;
+}): HistoryJob {
+  return {
+    id: p.id,
+    run_id: p.runId,
+    run_attempt: p.attempt ?? 1,
+    workflow_name: p.workflowName ?? 'CI',
+    name: p.name,
+    status: 'completed',
+    conclusion: p.conclusion === undefined ? 'success' : p.conclusion,
+    created_at: p.createdOffsetS === undefined ? isoAt(p.baseMs, 0) : isoAt(p.baseMs, p.createdOffsetS),
+    started_at: p.startOffsetS === null ? null : isoAt(p.baseMs, p.startOffsetS),
+    completed_at: p.endOffsetS === null ? null : isoAt(p.baseMs, p.endOffsetS),
+    labels: p.labels ?? ['ubuntu-24.04'],
+    steps: p.steps?.map((st) => ({
+      number: st.number,
+      name: st.name,
+      conclusion: st.conclusion === undefined ? 'success' : st.conclusion,
+      started_at: st.startOffsetS === null ? null : isoAt(p.baseMs, st.startOffsetS),
+      completed_at: st.endOffsetS === null ? null : isoAt(p.baseMs, st.endOffsetS),
+    })),
+  };
+}
+
+describe('Suite A: Static speed checks (CI-10..CI-14 + standard-PR CI-04)', () => {
+  test('CI-10 flags fetch-depth: 0 on PR jobs, passes depth 1 / filter, and downgrades offline blob consumers to info', () => {
+    const dir = makeDir('ci-speed-ci10-');
+    writeFiles(dir, {
+      '.github/workflows/pr.yml': [
+        'name: PR',
+        'on: pull_request',
+        'jobs:',
+        '  bad-num:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          fetch-depth: 0',
+        '      - run: echo test',
+        '  bad-str:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          fetch-depth: "0"',
+        '  ok-filtered:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          fetch-depth: 0',
+        '          filter: blob:none',
+        '  ok-shallow:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          fetch-depth: 1',
+        '  blob-consumer:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          fetch-depth: 0',
+        '      - run: gstack-ci-audit diff --base origin/main',
+        '  deploy:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    environment: production',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          fetch-depth: 0',
+      ].join('\n'),
+    });
+
+    const { report } = runStaticAudit({ repoRoot: dir, todayIsoDate: '2026-12-08' });
+    const ci10 = report.findings.filter((f) => f.id === 'CI-10');
+    expect(ci10.map((f) => f.key_path).sort()).toEqual([
+      'jobs.bad-num.steps[0].with.fetch-depth',
+      'jobs.bad-str.steps[0].with.fetch-depth',
+      'jobs.blob-consumer.steps[0].with.fetch-depth',
+    ]);
+    expect(ci10.find((f) => f.key_path === 'jobs.bad-num.steps[0].with.fetch-depth')!.severity).toBe('medium');
+    expect(ci10.find((f) => f.key_path === 'jobs.bad-str.steps[0].with.fetch-depth')!.severity).toBe('medium');
+    const consumer = ci10.find((f) => f.key_path === 'jobs.blob-consumer.steps[0].with.fetch-depth')!;
+    expect(consumer.severity).toBe('info');
+    expect(consumer.recommendation).toContain('fetch-depth: 1');
+    expect(consumer.recommendation).not.toContain('add filter: blob:none');
+    const checkIds = report.checks.map((c) => c.id);
+    expect(checkIds).toContain('CI-10');
+    expect(checkIds).toContain('CI-11');
+    expect(checkIds).toContain('CI-12');
+    expect(checkIds).toContain('CI-14');
+    expect(checkIds).not.toContain('CI-13');
+  });
+
+  test('real git partial-clone (--filter=blob:none) fails offline diff under GIT_NO_LAZY_FETCH=1 whereas shallow single-ref base fetch passes BOTH CI-10 and offline diff', () => {
+    const root = makeDir('ci-speed-git-blob-');
+    const remote = path.join(root, 'remote.git');
+    const seed = path.join(root, 'seed');
+    fs.mkdirSync(remote);
+    fs.mkdirSync(seed);
+    expect(gitRun(remote, ['init', '--bare', '-b', 'main']).status).toBe(0);
+    expect(gitRun(remote, ['config', 'uploadpack.allowFilter', 'true']).status).toBe(0);
+
+    expect(gitRun(seed, ['init', '-b', 'main']).status).toBe(0);
+    expect(gitRun(seed, ['config', 'user.email', 'test@example.com']).status).toBe(0);
+    expect(gitRun(seed, ['config', 'user.name', 'Test']).status).toBe(0);
+    writeFiles(seed, {
+      '.github/workflows/ci.yml': [
+        'name: CI',
+        'on: pull_request',
+        'jobs:',
+        '  test:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          fetch-depth: 1',
+        '      - run: echo ok',
+      ].join('\n'),
+    });
+    expect(gitRun(seed, ['add', '.']).status).toBe(0);
+    expect(gitRun(seed, ['commit', '-m', 'base']).status).toBe(0);
+    expect(gitRun(seed, ['remote', 'add', 'origin', remote]).status).toBe(0);
+    expect(gitRun(seed, ['push', '-u', 'origin', 'main']).status).toBe(0);
+
+    expect(gitRun(seed, ['checkout', '-b', 'feat']).status).toBe(0);
+    writeFiles(seed, {
+      '.github/workflows/ci.yml': [
+        'name: CI',
+        'on: pull_request',
+        'jobs:',
+        '  test:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          fetch-depth: 1',
+        '      - run: echo ok',
+      ].join('\n'),
+    });
+    expect(gitRun(seed, ['add', '.']).status).toBe(0);
+    expect(gitRun(seed, ['commit', '-m', 'feat']).status).toBe(0);
+    expect(gitRun(seed, ['push', '-u', 'origin', 'feat']).status).toBe(0);
+
+    const partialDir = path.join(root, 'partial');
+    expect(gitRun(root, ['clone', '--filter=blob:none', '--branch', 'feat', pathToFileURL(remote).href, partialDir]).status).toBe(0);
+    const lazyRes = gitRun(partialDir, ['show', 'origin/main:.github/workflows/ci.yml'], { GIT_NO_LAZY_FETCH: '1' });
+    expect(lazyRes.status).not.toBe(0);
+
+    const shallowDir = path.join(root, 'shallow');
+    expect(gitRun(root, ['clone', '--depth=1', '--branch', 'feat', pathToFileURL(remote).href, shallowDir]).status).toBe(0);
+    expect(
+      gitRun(shallowDir, ['fetch', '--no-tags', '--depth=1', 'origin', 'refs/heads/main:refs/remotes/origin/main']).status,
+    ).toBe(0);
+    const okLazy = gitRun(shallowDir, ['show', 'origin/main:.github/workflows/ci.yml'], { GIT_NO_LAZY_FETCH: '1' });
+    expect(okLazy.status).toBe(0);
+    const prevLazy = process.env.GIT_NO_LAZY_FETCH;
+    process.env.GIT_NO_LAZY_FETCH = '1';
+    try {
+      const diffRes = runDiffAudit({ repoRoot: shallowDir, baseRef: 'origin/main', todayIsoDate: '2026-12-08' });
+      expect(diffRes.report.findings.some((f) => f.id === 'CI-11')).toBe(true);
+      expect(diffRes.report.findings.some((f) => f.id === 'CI-10')).toBe(false);
+    } finally {
+      if (prevLazy === undefined) delete process.env.GIT_NO_LAZY_FETCH;
+      else process.env.GIT_NO_LAZY_FETCH = prevLazy;
+    }
+
+    const tplDir = makeDir('ci-speed-tpl-');
+    const tplBody = fs.readFileSync(path.join(ROOT, 'ci-audit/templates/ci-audit-pr.yml'), 'utf8');
+    writeFiles(tplDir, { '.github/workflows/ci-audit-pr.yml': tplBody });
+    const tplStatic = runStaticAudit({ repoRoot: tplDir, todayIsoDate: '2026-12-08' });
+    expect(tplStatic.report.findings).toEqual([]);
+  });
+
+  test('CI-11 applies Decision B1 severities, rejects 0/empty/negative, and accepts positive, expressions, and reusable uses', () => {
+    const dir = makeDir('ci-speed-ci11-');
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': [
+        'name: CI',
+        'on: push',
+        'jobs:',
+        '  paid-missing:',
+        '    runs-on: macos-15',
+        '    steps: [{ run: echo hi }]',
+        '  ubi-missing:',
+        '    runs-on: ubicloud-standard-4',
+        '    steps: [{ run: echo hi }]',
+        '  free-missing:',
+        '    runs-on: ubuntu-24.04',
+        '    steps: [{ run: echo hi }]',
+        '  zero-timeout:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 0',
+        '    steps: [{ run: echo hi }]',
+        '  empty-timeout:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: ""',
+        '    steps: [{ run: echo hi }]',
+        '  expr-timeout:',
+        '    runs-on: macos-15',
+        '    timeout-minutes: ${{ inputs.timeout }}',
+        '    steps: [{ run: echo hi }]',
+        '  reusable-call:',
+        '    uses: ./.github/workflows/other.yml',
+      ].join('\n'),
+    });
+
+    const { report } = runStaticAudit({ repoRoot: dir, todayIsoDate: '2026-12-08' });
+    const ci11 = report.findings.filter((f) => f.id === 'CI-11');
+    const byKey = new Map(ci11.map((f) => [f.key_path, f]));
+    expect(byKey.get('jobs.paid-missing.timeout-minutes')?.severity).toBe('high');
+    expect(byKey.get('jobs.ubi-missing.timeout-minutes')?.severity).toBe('high');
+    expect(byKey.get('jobs.free-missing.timeout-minutes')?.severity).toBe('medium');
+    expect(byKey.get('jobs.zero-timeout.timeout-minutes')?.severity).toBe('medium');
+    expect(byKey.get('jobs.empty-timeout.timeout-minutes')?.severity).toBe('medium');
+    expect(byKey.has('jobs.expr-timeout.timeout-minutes')).toBe(false);
+    expect(byKey.has('jobs.reusable-call.timeout-minutes')).toBe(false);
+  });
+
+  test('CI-12 flags serialized lint-after-build, honors outputs/result/toJSON/download-artifact, and omits quantified savings', () => {
+    const dir = makeDir('ci-speed-ci12-');
+    writeFiles(dir, {
+      '.github/workflows/pr.yml': [
+        'name: PR',
+        'on: pull_request',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps: [{ run: npm run build }]',
+        '  lint-bad:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    needs: [build]',
+        '    steps: [{ run: npx eslint . }]',
+        '  lint-outputs:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    needs: [build]',
+        '    env:',
+        '      ART: ${{ needs.build.outputs.tag }}',
+        '    steps: [{ run: npx eslint . }]',
+        '  lint-result:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    needs: [build]',
+        "    if: ${{ needs.build.result == 'success' }}",
+        '    steps: [{ run: npx eslint . }]',
+        '  lint-tojson:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    needs: [build]',
+        '    steps:',
+        "      - run: echo '${{ toJSON(needs) }}' && npx eslint .",
+        '  lint-artifact:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    needs: [build]',
+        '    steps:',
+        '      - uses: actions/download-artifact@v4',
+        '      - run: npx eslint .',
+        '  test-after-build:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    needs: [build]',
+        '    steps: [{ run: npm test }]',
+      ].join('\n'),
+    });
+
+    const { report } = runStaticAudit({ repoRoot: dir, todayIsoDate: '2026-12-08' });
+    const ci12 = report.findings.filter((f) => f.id === 'CI-12');
+    expect(ci12.map((f) => f.key_path)).toEqual(['jobs.lint-bad.needs']);
+    expect(ci12[0]!.severity).toBe('medium');
+    expect(ci12[0]!.savings_wall_s).toBeUndefined();
+    expect(ci12[0]!.recommendation).toContain('skip');
+  });
+
+  test('CI-14 static flags uncached npm/pip/cargo, exempts bun/uv/RUNNER_TEMP/global installs, and CI-04 extends to standard PR runners', () => {
+    const dir = makeDir('ci-speed-ci14-ci04-');
+    writeFiles(dir, {
+      '.github/workflows/pr.yml': [
+        'name: PR',
+        'on: pull_request',
+        'jobs:',
+        '  uncached-npm:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/setup-node@v4',
+        '      - run: npm ci',
+        '  cached-npm:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/setup-node@v4',
+        '        with:',
+        '          cache: npm',
+        '      - run: npm ci',
+        '  fast-bun:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - run: bun install --frozen-lockfile',
+        '  fast-uv:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - run: uv sync',
+        '  runner-temp-bootstrap:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - run: cd "$RUNNER_TEMP/tool" && npm install',
+        '  global-tool:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - run: npm install -g typescript',
+        '  std-pr-sleep:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - run: sleep 90',
+        '  paid-sleep:',
+        '    runs-on: ubicloud-standard-16',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - run: sleep 90',
+        '  short-sleep:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - run: sleep 10',
+      ].join('\n'),
+    });
+
+    const { report } = runStaticAudit({ repoRoot: dir, todayIsoDate: '2026-12-08' });
+    const ci14 = report.findings.filter((f) => f.id === 'CI-14');
+    expect(ci14.map((f) => f.key_path)).toEqual(['jobs.uncached-npm.steps[1].run']);
+    expect(ci14[0]!.severity).toBe('medium');
+
+    const ci04 = report.findings.filter((f) => f.id === 'CI-04');
+    const ci04ByJob = new Map(ci04.map((f) => [f.key_path, f]));
+    expect(ci04ByJob.get('jobs.std-pr-sleep.steps[0].run')?.severity).toBe('medium');
+    expect(ci04ByJob.get('jobs.paid-sleep.steps[0].run')?.severity).toBe('high');
+    expect(ci04ByJob.has('jobs.short-sleep.steps[0].run')).toBe(false);
+  });
+});
+
+describe('Suite B: Two-phase head_sha collector, pagination cap, workflow routing & rate-limit preflight', () => {
+  test('two-phase collector concentrates job fetches on slow PR workflows and --workflow routes to workflow endpoint', async () => {
+    const dir = makeDir('ci-speed-twophase-');
+    writeFiles(dir, {
+      '.github/workflows/heavy.yml': [
+        'name: Heavy Tests',
+        'on: pull_request',
+        'jobs:',
+        '  unit:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    steps: [{ run: echo test }]',
+      ].join('\n'),
+      '.github/workflows/trivial1.yml': 'name: Trivial 1\non: pull_request\njobs:\n  ok: { runs-on: ubuntu-24.04, timeout-minutes: 5, steps: [{ run: echo 1 }] }\n',
+      '.github/workflows/trivial2.yml': 'name: Trivial 2\non: pull_request\njobs:\n  ok: { runs-on: ubuntu-24.04, timeout-minutes: 5, steps: [{ run: echo 2 }] }\n',
+      '.github/workflows/trivial3.yml': 'name: Trivial 3\non: pull_request\njobs:\n  ok: { runs-on: ubuntu-24.04, timeout-minutes: 5, steps: [{ run: echo 3 }] }\n',
+      '.github/workflows/trivial4.yml': 'name: Trivial 4\non: pull_request\njobs:\n  ok: { runs-on: ubuntu-24.04, timeout-minutes: 5, steps: [{ run: echo 4 }] }\n',
+    });
+
+    const nowMs = Date.parse('2026-12-08T12:00:00Z');
+    const calls: string[] = [];
+    const wfRuns: Array<{ id: number; wfId: number; path: string; name: string; sha: string; elapsed: number }> = [];
+    let nextId = 100;
+    for (let i = 0; i < 6; i++) {
+      const sha = 'sha' + i;
+      wfRuns.push({ id: nextId++, wfId: 1, path: '.github/workflows/heavy.yml', name: 'Heavy Tests', sha, elapsed: 240 });
+      wfRuns.push({ id: nextId++, wfId: 2, path: '.github/workflows/trivial1.yml', name: 'Trivial 1', sha, elapsed: 10 });
+      wfRuns.push({ id: nextId++, wfId: 3, path: '.github/workflows/trivial2.yml', name: 'Trivial 2', sha, elapsed: 8 });
+      wfRuns.push({ id: nextId++, wfId: 4, path: '.github/workflows/trivial3.yml', name: 'Trivial 3', sha, elapsed: 5 });
+      wfRuns.push({ id: nextId++, wfId: 5, path: '.github/workflows/trivial4.yml', name: 'Trivial 4', sha, elapsed: 2 });
+    }
+
+    const transport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4900, resetAtMs: nowMs + 3600_000 }),
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        calls.push(apiPath);
+        if (apiPath === 'repos/acme/app') return { status: 200, headers: {}, data: { private: false, visibility: 'public', default_branch: 'main' } };
+        if (apiPath.startsWith('repos/acme/app/actions/workflows?')) {
+          return {
+            status: 200,
+            headers: {},
+            data: {
+              total_count: 5,
+              workflows: [
+                { id: 1, name: 'Heavy Tests', path: '.github/workflows/heavy.yml', state: 'active' },
+                { id: 2, name: 'Trivial 1', path: '.github/workflows/trivial1.yml', state: 'active' },
+                { id: 3, name: 'Trivial 2', path: '.github/workflows/trivial2.yml', state: 'active' },
+                { id: 4, name: 'Trivial 3', path: '.github/workflows/trivial3.yml', state: 'active' },
+                { id: 5, name: 'Trivial 4', path: '.github/workflows/trivial4.yml', state: 'active' },
+              ],
+            },
+          };
+        }
+        if (apiPath.startsWith('repos/acme/app/actions/runs?')) {
+          return {
+            status: 200,
+            headers: {},
+            data: {
+              total_count: wfRuns.length,
+              workflow_runs: wfRuns.map((r, idx) => ({
+                id: r.id, workflow_id: r.wfId, path: r.path, name: r.name, head_sha: r.sha, head_branch: 'feat',
+                event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+                created_at: isoAt(nowMs - (idx + 1) * 3600_000, 0),
+                run_started_at: isoAt(nowMs - (idx + 1) * 3600_000, 0),
+                updated_at: isoAt(nowMs - (idx + 1) * 3600_000, r.elapsed),
+              })),
+            },
+          };
+        }
+        const mWf = apiPath.match(/^repos\/acme\/app\/actions\/workflows\/(\d+)\/runs\?/);
+        if (mWf) {
+          const id = Number(mWf[1]);
+          const subset = wfRuns.filter((r) => r.wfId === id);
+          return {
+            status: 200,
+            headers: {},
+            data: {
+              total_count: subset.length,
+              workflow_runs: subset.map((r, idx) => ({
+                id: r.id, workflow_id: r.wfId, path: r.path, name: r.name, head_sha: r.sha, head_branch: 'feat',
+                event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+                created_at: isoAt(nowMs - (idx + 1) * 3600_000, 0),
+                run_started_at: isoAt(nowMs - (idx + 1) * 3600_000, 0),
+                updated_at: isoAt(nowMs - (idx + 1) * 3600_000, r.elapsed),
+              })),
+            },
+          };
+        }
+        const mJobs = apiPath.match(/^repos\/acme\/app\/actions\/runs\/(\d+)\/attempts\/1\/jobs\?/);
+        if (mJobs) {
+          const runId = Number(mJobs[1]);
+          const r = wfRuns.find((x) => x.id === runId)!;
+          const b = nowMs - 7200_000;
+          return {
+            status: 200,
+            headers: {},
+            data: {
+              jobs: [{
+                id: runId * 10, name: r.wfId === 1 ? 'unit' : 'ok', status: 'completed', conclusion: 'success',
+                created_at: isoAt(b, 0), started_at: isoAt(b, 2), completed_at: isoAt(b, 2 + r.elapsed),
+                labels: ['ubuntu-24.04'],
+                steps: [
+                  { number: 1, name: 'Set up job', conclusion: 'success', started_at: isoAt(b, 2), completed_at: isoAt(b, 5) },
+                  { number: 2, name: 'Run tests', conclusion: 'success', started_at: isoAt(b, 5), completed_at: isoAt(b, 2 + r.elapsed) },
+                ],
+              }],
+            },
+          };
+        }
+        return { status: 404, headers: {}, data: { message: 'Not Found' } };
+      },
+    };
+
+    let outAll = '';
+    const cAll = await ciAuditMain(
+      ['speed', '--root', dir, '--repo', 'acme/app', '--runs', '18', '--no-cache', '--json'],
+      { stdout: (s) => { outAll += s; }, stderr: () => {}, cwd: () => dir, transport, nowMs: () => nowMs },
+    );
+    expect(cAll).toBe(0);
+    const repAll = JSON.parse(outAll) as AuditReport;
+    expect(repAll.speed?.status).toBe('ok');
+    expect(repAll.speed?.long_pole_job).toBe('unit');
+    expect(repAll.speed?.workflows_profiled).toContain('.github/workflows/heavy.yml');
+    expect(repAll.speed?.workflows_profiled).not.toContain('.github/workflows/trivial4.yml');
+    expect(repAll.speed?.api_calls?.jobs).toBe(18);
+
+    calls.length = 0;
+    let outOne = '';
+    const cOne = await ciAuditMain(
+      ['speed', '--root', dir, '--repo', 'acme/app', '--workflow', 'Heavy Tests', '--no-cache', '--json'],
+      { stdout: (s) => { outOne += s; }, stderr: () => {}, cwd: () => dir, transport, nowMs: () => nowMs },
+    );
+    expect(cOne).toBe(0);
+    expect(calls.some((c) => c.startsWith('repos/acme/app/actions/workflows/1/runs?'))).toBe(true);
+    expect(calls.some((c) => c.startsWith('repos/acme/app/actions/runs?'))).toBe(false);
+    const repOne = JSON.parse(outOne) as AuditReport;
+    expect(repOne.speed?.runs_analyzed).toBe(6);
+  });
+
+  test('10-page cap backward slicing never requests page > 10 and deduplicates by run.id', async () => {
+    const dir = makeDir('ci-speed-10page-');
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n',
+    });
+    const nowMs = Date.parse('2026-12-08T12:00:00Z');
+    const listUrls: string[] = [];
+    let globalId = 10_000;
+    const transport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4900, resetAtMs: nowMs + 3600_000 }),
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/app') return { status: 200, headers: {}, data: { private: false, visibility: 'public' } };
+        if (apiPath.startsWith('repos/acme/app/actions/workflows?')) {
+          return { status: 200, headers: {}, data: { total_count: 1, workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' }] } };
+        }
+        if (apiPath.startsWith('repos/acme/app/actions/workflows/1/runs?')) {
+          listUrls.push(apiPath);
+          const u = new URL('https://api.github.com/' + apiPath);
+          const page = Number(u.searchParams.get('page') ?? '1');
+          const created = u.searchParams.get('created') ?? '';
+          const isSecondSlice = created.includes('2026-12-07');
+          const count = isSecondSlice ? 10 : 100;
+          const base = isSecondSlice ? Date.parse('2026-12-06T12:00:00Z') : Date.parse('2026-12-08T00:00:00Z');
+          const runs = Array.from({ length: count }, (_, i) => {
+            const id = isSecondSlice ? (i === 0 ? 10_001 : globalId++) : globalId++;
+            const t = base - (page * 100 + i) * 60_000;
+            return {
+              id, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI', head_sha: 'sha-' + id, head_branch: 'main',
+              event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+              created_at: new Date(t).toISOString(), run_started_at: new Date(t).toISOString(), updated_at: new Date(t + 30_000).toISOString(),
+            };
+          });
+          return { status: 200, headers: {}, data: { total_count: 1050, workflow_runs: runs } };
+        }
+        if (apiPath.includes('/jobs?')) {
+          return {
+            status: 200, headers: {}, data: {
+              jobs: [{ id: 1, name: 'j', status: 'completed', conclusion: 'success', created_at: isoAt(nowMs, 0), started_at: isoAt(nowMs, 1), completed_at: isoAt(nowMs, 20), labels: ['ubuntu-24.04'], steps: [] }],
+            },
+          };
+        }
+        return { status: 404, headers: {}, data: {} };
+      },
+    };
+
+    let out = '';
+    const c = await ciAuditMain(
+      ['speed', '--root', dir, '--repo', 'acme/app', '--workflow', 'ci.yml', '--runs', '1050', '--max-list-calls', '12', '--max-job-calls', '5', '--allow-partial', '--no-cache', '--json'],
+      { stdout: (s) => { out += s; }, stderr: () => {}, cwd: () => dir, transport, nowMs: () => nowMs },
+    );
+    expect(c).toBe(0);
+    expect(listUrls.every((u) => !u.includes('page=11'))).toBe(true);
+    expect(listUrls.filter((u) => u.includes('page=1&') || u.endsWith('page=1')).length).toBeGreaterThanOrEqual(2);
+    expect(out).toContain('"speed"');
+  });
+
+  test('malformed 2xx page-2 job response fails with exit 3, refuses to poison v2 cache, and succeeds on clean retry', async () => {
+    const dir = makeDir('ci-speed-page2-poison-');
+    const stateRoot = path.join(dir, 'state');
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n',
+    });
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = stateRoot;
+    try {
+      const nowMs = Date.parse('2026-12-08T12:00:00Z');
+      let poisonPage2 = true;
+      const transport: HistoryTransport = {
+        getRateLimitSnapshot: () => ({ remaining: 4900, resetAtMs: nowMs + 3600_000 }),
+        async getJson(apiPath: string): Promise<TransportResponse> {
+          if (apiPath === 'repos/acme/app') return { status: 200, headers: {}, data: { private: false, visibility: 'public' } };
+          if (apiPath.startsWith('repos/acme/app/actions/workflows?')) {
+            return { status: 200, headers: {}, data: { total_count: 1, workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' }] } };
+          }
+          if (apiPath.startsWith('repos/acme/app/actions/workflows/1/runs?')) {
+            return {
+              status: 200, headers: {}, data: {
+                total_count: 1,
+                workflow_runs: [{
+                  id: 777, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI', head_sha: 'abc',
+                  head_branch: 'feat', event: 'pull_request', status: 'completed', conclusion: 'success',
+                  run_attempt: 1, created_at: isoAt(nowMs - 3600_000, 0), run_started_at: isoAt(nowMs - 3600_000, 0), updated_at: isoAt(nowMs - 3600_000, 30),
+                }],
+              },
+            };
+          }
+          if (apiPath.includes('/runs/777/attempts/1/jobs?') && apiPath.includes('&page=1')) {
+            const jobs = Array.from({ length: 100 }, (_, i) => ({
+              id: 1000 + i, name: 'j-' + i, status: 'completed', conclusion: 'success',
+              created_at: isoAt(nowMs, 0), started_at: isoAt(nowMs, 1), completed_at: isoAt(nowMs, 10), labels: ['ubuntu-24.04'], steps: [],
+            }));
+            return { status: 200, headers: {}, data: { jobs } };
+          }
+          if (apiPath.includes('/runs/777/attempts/1/jobs?') && apiPath.includes('&page=2')) {
+            if (poisonPage2) return { status: 200, headers: {}, data: { unexpected: 'corrupted-proxy-json' } };
+            return {
+              status: 200, headers: {}, data: {
+                jobs: [{ id: 2000, name: 'j-last', status: 'completed', conclusion: 'success', created_at: isoAt(nowMs, 0), started_at: isoAt(nowMs, 1), completed_at: isoAt(nowMs, 15), labels: ['ubuntu-24.04'], steps: [] }],
+              },
+            };
+          }
+          return { status: 404, headers: {}, data: {} };
+        },
+      };
+
+      let err1 = '';
+      const c1 = await ciAuditMain(
+        ['speed', '--root', dir, '--repo', 'acme/app', '--workflow', 'ci.yml', '--json'],
+        { stdout: () => {}, stderr: (s) => { err1 += s; }, cwd: () => dir, transport, nowMs: () => nowMs },
+      );
+      expect(c1).toBe(3);
+      expect(err1).toContain('CI_AUDIT_GH_API_ERROR');
+      const cache = new HistoryDiskCache({ repoRoot: dir });
+      expect(cache.has('acme/app', jobAttemptCacheKey(777, 1), nowMs)).toBe(false);
+
+      poisonPage2 = false;
+      let out2 = '';
+      const c2 = await ciAuditMain(
+        ['speed', '--root', dir, '--repo', 'acme/app', '--workflow', 'ci.yml', '--json'],
+        { stdout: (s) => { out2 += s; }, stderr: () => {}, cwd: () => dir, transport, nowMs: () => nowMs },
+      );
+      expect(c2).toBe(0);
+      expect(cache.has('acme/app', jobAttemptCacheKey(777, 1), nowMs)).toBe(true);
+      const cached = cache.get<HistoryJob[]>('acme/app', jobAttemptCacheKey(777, 1), nowMs);
+      expect(cached?.length).toBe(101);
+      expect(JSON.parse(out2).speed.runs_analyzed).toBe(1);
+    } finally {
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevState;
+    }
+  });
+
+  test('preflight rate-limit low aborts with exit 3 and actionable speed recovery guidance (never broken lower --max-job-calls)', async () => {
+    const dir = makeDir('ci-speed-rl-');
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n',
+    });
+    const nowMs = Date.parse('2026-12-08T12:00:00Z');
+    const transport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4, resetAtMs: nowMs + 1800_000 }),
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/app') return { status: 200, headers: {}, data: { private: false, visibility: 'public' } };
+        if (apiPath.startsWith('repos/acme/app/actions/workflows?')) {
+          return { status: 200, headers: {}, data: { total_count: 1, workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' }] } };
+        }
+        if (apiPath.startsWith('repos/acme/app/actions/workflows/1/runs?')) {
+          const runs = Array.from({ length: 10 }, (_, i) => ({
+            id: 500 + i, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI', head_sha: 's' + i,
+            head_branch: 'feat', event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+            created_at: isoAt(nowMs - (i + 1) * 3600_000, 0), run_started_at: isoAt(nowMs - (i + 1) * 3600_000, 0), updated_at: isoAt(nowMs - (i + 1) * 3600_000, 30),
+          }));
+          return { status: 200, headers: {}, data: { total_count: 10, workflow_runs: runs } };
+        }
+        return { status: 500, headers: {}, data: {} };
+      },
+    };
+
+    let err = '';
+    const c = await ciAuditMain(
+      ['speed', '--root', dir, '--repo', 'acme/app', '--workflow', 'ci.yml', '--no-cache', '--json'],
+      { stdout: () => {}, stderr: (s) => { err += s; }, cwd: () => dir, transport, nowMs: () => nowMs },
+    );
+    expect(c).toBe(3);
+    expect(err).toContain('CI_AUDIT_RATE_LIMIT_LOW');
+    expect(err).toContain('--runs 50');
+    expect(err).not.toContain('lower --max-job-calls');
+  });
+});
+
+describe('Suite C: Counterfactual DAG headroom, step invariants, reruns, shards, CI-14 runtime & captured-replay acceptance', () => {
+  test('120s/119s parallel tie saves 1s (not 60s), shared 60s serial predecessor saves 30s, and non-blocking learning job is excluded from verified gate', () => {
+    const wf = parseWorkflowYaml('.github/workflows/free-tests.yml', [
+      'name: Free Tests',
+      'on: pull_request',
+      'jobs:',
+      '  setup-plan:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    steps: [{ run: echo plan }]',
+      '  branch-a:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    needs: [setup-plan]',
+      '    steps: [{ run: echo test a }]',
+      '  branch-b:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    needs: [setup-plan]',
+      '    steps: [{ run: echo test b }]',
+      '  all-green:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 5',
+      '    needs: [branch-a, branch-b]',
+      '    steps: [{ run: echo gate }]',
+      '  trunk-dynamic-ci:',
+      '    name: Trunk Dynamic CI (learning only)',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    steps: [{ run: echo learning }]',
+    ].join('\n'));
+
+    const baseMs = Date.parse('2026-12-08T10:00:00Z');
+    const runs: HistoryRun[] = [];
+    const jobsByAttempt = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = baseMs - i * 3600_000;
+      const runId = 100 + i;
+      runs.push(makeRun({ id: runId, workflowPath: wf.file, name: 'Free Tests', headSha: 'sha' + i, baseMs: b, elapsedS: 400 }));
+      jobsByAttempt.set(runId + ':1', [
+        makeJob({ id: runId * 10 + 1, runId, name: 'setup-plan', baseMs: b, startOffsetS: 0, endOffsetS: 60 }),
+        makeJob({ id: runId * 10 + 2, runId, name: 'branch-a', baseMs: b, startOffsetS: 60, endOffsetS: 180 }),
+        makeJob({ id: runId * 10 + 3, runId, name: 'branch-b', baseMs: b, startOffsetS: 60, endOffsetS: 179 }),
+        makeJob({ id: runId * 10 + 4, runId, name: 'all-green', baseMs: b, startOffsetS: 180, endOffsetS: 185 }),
+        makeJob({ id: runId * 10 + 5, runId, name: 'Trunk Dynamic CI (learning only)', baseMs: b, startOffsetS: 0, endOffsetS: 400 }),
+      ]);
+    }
+
+    const res = analyzeRepoSpeed({
+      repo: 'acme/app',
+      repoRoot: '',
+      visibility: 'public',
+      windowStart: isoAt(baseMs - 86_400_000, 0),
+      windowEnd: isoAt(baseMs, 0),
+      samplingBasis: 'focused_pr',
+      workflows: [wf],
+      phase1Runs: runs,
+      selectedRuns: runs,
+      jobsByRunAttempt: jobsByAttempt,
+      thresholds: DEFAULT_THRESHOLDS,
+    });
+
+    expect(res.speed.gate_basis).toBe('verified_terminal_gate');
+    expect(res.speed.wall_p50_s).toBe(185);
+    const byJob = new Map(res.speed.bottlenecks.map((b) => [b.job, b]));
+    // 30% optimization lever on 60s serial predecessor passes 100% through to PR critical path (18s == job_local_saved_p50_s)!
+    expect(byJob.get('setup-plan')?.job_local_saved_p50_s).toBe(18);
+    expect(byJob.get('setup-plan')?.estimated_saved_p50_s).toBe(18);
+    expect(byJob.get('branch-a')?.job_local_saved_p50_s).toBe(60);
+    expect(byJob.get('branch-a')?.estimated_saved_p50_s).toBe(1);
+    expect(byJob.get('trunk-dynamic-ci')?.estimated_saved_p50_s).toBe(0);
+    expect(res.speed.bottlenecks[0]?.job).toBe('setup-plan');
+  });
+
+  test('captured-replay acceptance check: counterfactual ranker beats naive longest-job-only and matches realized gate delta', () => {
+    const wf = parseWorkflowYaml('.github/workflows/gate.yml', [
+      'name: Gate',
+      'on: pull_request',
+      'jobs:',
+      '  compile:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    steps: [{ run: echo compile }]',
+      '  suite-a:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    needs: [compile]',
+      '    steps: [{ run: echo a }]',
+      '  suite-b:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    needs: [compile]',
+      '    steps: [{ run: echo b }]',
+      '  merge-gate:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 5',
+      '    needs: [suite-a, suite-b]',
+      '    steps: [{ run: echo gate }]',
+      '  nightly-telemetry:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 15',
+      '    steps: [{ run: echo telemetry }]',
+    ].join('\n'));
+
+    const runScenario = (opts: { compileS: number; suiteAS: number; suiteBS: number; offPathS: number }) => {
+      const baseMs = Date.parse('2026-12-08T10:00:00Z');
+      const runs: HistoryRun[] = [];
+      const jobsByAttempt = new Map<string, HistoryJob[]>();
+      for (let i = 0; i < 6; i++) {
+        const b = baseMs - i * 3600_000;
+        const id = 10 + i;
+        const endGate = opts.compileS + Math.max(opts.suiteAS, opts.suiteBS) + 5;
+        runs.push(makeRun({ id, workflowPath: wf.file, headSha: 'h' + i, baseMs: b, elapsedS: Math.max(endGate, opts.offPathS) }));
+        jobsByAttempt.set(id + ':1', [
+          makeJob({ id: id * 10 + 1, runId: id, name: 'compile', baseMs: b, startOffsetS: 0, endOffsetS: opts.compileS }),
+          makeJob({ id: id * 10 + 2, runId: id, name: 'suite-a', baseMs: b, startOffsetS: opts.compileS, endOffsetS: opts.compileS + opts.suiteAS }),
+          makeJob({ id: id * 10 + 3, runId: id, name: 'suite-b', baseMs: b, startOffsetS: opts.compileS, endOffsetS: opts.compileS + opts.suiteBS }),
+          makeJob({ id: id * 10 + 4, runId: id, name: 'merge-gate', baseMs: b, startOffsetS: opts.compileS + Math.max(opts.suiteAS, opts.suiteBS), endOffsetS: endGate }),
+          makeJob({ id: id * 10 + 5, runId: id, name: 'nightly-telemetry', baseMs: b, startOffsetS: 0, endOffsetS: opts.offPathS }),
+        ]);
+      }
+      return analyzeRepoSpeed({
+        repo: 'acme/app',
+        repoRoot: '',
+        visibility: 'public',
+        windowStart: isoAt(baseMs - 86_400_000, 0),
+        windowEnd: isoAt(baseMs, 0),
+        samplingBasis: 'focused_pr',
+        workflows: [wf],
+        phase1Runs: runs,
+        selectedRuns: runs,
+        jobsByRunAttempt: jobsByAttempt,
+        thresholds: DEFAULT_THRESHOLDS,
+      });
+    };
+
+    const before = runScenario({ compileS: 80, suiteAS: 100, suiteBS: 98, offPathS: 260 });
+    const afterNaive = runScenario({ compileS: 80, suiteAS: 100, suiteBS: 98, offPathS: 130 });
+    expect(before.speed.wall_p50_s! - afterNaive.speed.wall_p50_s!).toBe(0);
+
+    expect(before.speed.bottlenecks[0]!.job).toBe('compile');
+    const predictedDelta = before.speed.bottlenecks[0]!.estimated_saved_p50_s;
+    const localDelta = before.speed.bottlenecks[0]!.job_local_saved_p50_s;
+    const afterRanked = runScenario({ compileS: 80 - (localDelta ?? 0), suiteAS: 100, suiteBS: 98, offPathS: 260 });
+    const realizedDelta = before.speed.wall_p50_s! - afterRanked.speed.wall_p50_s!;
+    expect(realizedDelta).toBe(24);
+    expect(predictedDelta).toBe(realizedDelta);
+  });
+
+  test('attempt-2 rerun carry-over timestamps are isolated and rerun metrics reported separately from attempt-1 wall clock', () => {
+    const wf = parseWorkflowYaml('.github/workflows/ci.yml', 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n');
+    const baseMs = Date.parse('2026-12-08T10:00:00Z');
+    const runs: HistoryRun[] = [];
+    const jobsByAttempt = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 5; i++) {
+      const b = baseMs - i * 3600_000;
+      const id = 200 + i;
+      runs.push(makeRun({ id, workflowPath: wf.file, headSha: 'clean' + i, baseMs: b, elapsedS: 60 }));
+      jobsByAttempt.set(id + ':1', [makeJob({ id: id * 10, runId: id, name: 'j', baseMs: b, startOffsetS: 0, endOffsetS: 60 })]);
+    }
+    const rerunBase = baseMs - 6 * 3600_000;
+    const rerunRun = makeRun({ id: 299, workflowPath: wf.file, headSha: 'rerun-sha', baseMs: rerunBase, elapsedS: 7260, runAttempt: 2 });
+    rerunRun.run_started_at = isoAt(rerunBase, 7200);
+    runs.push(rerunRun);
+    jobsByAttempt.set('299:1', [
+      makeJob({ id: 2991, runId: 299, attempt: 1, name: 'j', conclusion: 'failure', baseMs: rerunBase, startOffsetS: 0, endOffsetS: 50 }),
+    ]);
+
+    const res = analyzeRepoSpeed({
+      repo: 'acme/app',
+      repoRoot: '',
+      visibility: 'public',
+      windowStart: isoAt(baseMs - 86_400_000, 0),
+      windowEnd: isoAt(baseMs, 0),
+      samplingBasis: 'focused_pr',
+      workflows: [wf],
+      phase1Runs: runs,
+      selectedRuns: runs,
+      jobsByRunAttempt: jobsByAttempt,
+      thresholds: DEFAULT_THRESHOLDS,
+    });
+
+    expect(res.speed.runs_analyzed).toBe(5);
+    expect(res.speed.runs_excluded_failed).toBe(1);
+    expect(res.speed.wall_p50_s).toBe(60);
+    expect(res.speed.rerun_rate_pct).toBeCloseTo(16.7, 1);
+    expect(res.speed.effective_commit_to_green_p95_s).toBe(7260);
+  });
+
+  test('step invariants: clock skew clamp, null skip, 1s rounding scaling, free-tests.yml:594 & YAML-enriched checkout, and mixed classified/unclassified cohorts', () => {
+    expect(classifyStepBucket('Read the Playwright version for the browser cache key')).toBe('running');
+    expect(classifyStepBucket('Test install.sh')).toBe('running');
+    expect(classifyStepBucket('Pull repo', { index: 0, stableId: 's0', uses: 'actions/checkout@v4' })).toBe('checkout');
+    expect(classifyStepBucket('Persist browser binaries', { index: 1, stableId: 's1', uses: 'actions/cache/save@v4' })).toBe('cache_save');
+
+    const wf = parseWorkflowYaml('.github/workflows/ci.yml', [
+      'name: CI',
+      'on: pull_request',
+      'jobs:',
+      '  unit:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    steps:',
+      '      - name: Pull repo',
+      '        uses: actions/checkout@v4',
+      '      - name: Read the Playwright version for the browser cache key',
+      '        run: echo 1.48',
+    ].join('\n'));
+
+    const baseMs = Date.parse('2026-12-08T10:00:00Z');
+    const runs: HistoryRun[] = [];
+    const jobsByAttempt = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = baseMs - i * 3600_000;
+      const id = 300 + i;
+      runs.push(makeRun({ id, workflowPath: wf.file, headSha: 'st' + i, baseMs: b, elapsedS: 20 }));
+      if (i < 4) {
+        jobsByAttempt.set(id + ':1', [
+          makeJob({
+            id: id * 10 + 1, runId: id, name: 'unit', baseMs: b, createdOffsetS: 5, startOffsetS: 0, endOffsetS: 20,
+            steps: [
+              { number: 1, name: 'Pull repo', startOffsetS: 0, endOffsetS: 10 },
+              { number: 2, name: 'Read the Playwright version for the browser cache key', startOffsetS: 10, endOffsetS: 25 },
+              { number: 3, name: 'Skewed step', startOffsetS: 15, endOffsetS: 13 },
+            ],
+          }),
+          makeJob({ id: id * 10 + 2, runId: id, name: 'skipped-job', conclusion: 'skipped', baseMs: b, startOffsetS: null, endOffsetS: null }),
+        ]);
+      } else {
+        jobsByAttempt.set(id + ':1', [
+          makeJob({ id: id * 10 + 1, runId: id, name: 'unit', baseMs: b, startOffsetS: 0, endOffsetS: 500, steps: [] }),
+        ]);
+      }
+    }
+
+    const res = analyzeRepoSpeed({
+      repo: 'acme/app',
+      repoRoot: '',
+      visibility: 'public',
+      windowStart: isoAt(baseMs - 86_400_000, 0),
+      windowEnd: isoAt(baseMs, 0),
+      samplingBasis: 'focused_pr',
+      workflows: [wf],
+      phase1Runs: runs,
+      selectedRuns: runs,
+      jobsByRunAttempt: jobsByAttempt,
+      thresholds: DEFAULT_THRESHOLDS,
+    });
+
+    expect(res.speed.step_breakdown).toBe('partial');
+    expect(res.speed.clock_skew_clamped).toBeGreaterThan(0);
+    expect(res.speed.jobs_skipped).toBe(4);
+    expect(Number.isFinite(res.speed.setup_p50_s!)).toBe(true);
+    expect(Number.isFinite(res.speed.running_p50_s!)).toBe(true);
+    expect(res.speed.setup_p50_s! + res.speed.running_p50_s!).toBeLessThanOrEqual(20.01);
+    expect(res.speed.running_p50_s!).toBeLessThan(20);
+    expect(res.speed.unclassified_active_p50_s).toBe(500);
+  });
+
+  test('cohort separation splits docs-only fast runs (<30% jobs) from full-suite runs, handles templated names, cyclic needs, and drifted git revisions', () => {
+    const mkDagNode = (id: string, activeS: number) => ({
+      id, workflowPath: '.github/workflows/ci.yml', jobName: id, yamlJobId: id, logicalKey: id,
+      activeS, waitingS: 0, setupS: null, runningS: null, startMs: null, endMs: null,
+      needsYamlIds: [], isGating: true, isPaidOnRepo: false, ratePerMinUsd: 0,
+    });
+    const cycleRes = solveDagCriticalPath(
+      [mkDagNode('a', 10), mkDagNode('b', 20)],
+      new Map([['a', ['b']], ['b', ['a']]]),
+    );
+    expect(cycleRes.hasCycle).toBe(true);
+
+    const gitDir = makeDir('ci-speed-drift-');
+    expect(gitRun(gitDir, ['init', '-b', 'main']).status).toBe(0);
+    expect(gitRun(gitDir, ['config', 'user.email', 't@example.com']).status).toBe(0);
+    expect(gitRun(gitDir, ['config', 'user.name', 'T']).status).toBe(0);
+    writeFiles(gitDir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  j1: { name: "Shard ${{ matrix.shard }}", runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo old }] }\n',
+    });
+    expect(gitRun(gitDir, ['add', '.']).status).toBe(0);
+    expect(gitRun(gitDir, ['commit', '-m', 'v1']).status).toBe(0);
+    const oldSha = gitRun(gitDir, ['rev-parse', 'HEAD']).stdout.trim();
+    const newYaml = 'name: CI\non: pull_request\njobs:\n  j1: { name: "Shard ${{ matrix.shard }}", runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo new }] }\n';
+    writeFiles(gitDir, { '.github/workflows/ci.yml': newYaml });
+    const wf = parseWorkflowYaml('.github/workflows/ci.yml', newYaml);
+    const baseMs = Date.parse('2026-12-08T10:00:00Z');
+    const runs = [makeRun({ id: 1, workflowPath: wf.file, headSha: oldSha, baseMs, elapsedS: 50 })];
+    const jobsByAttempt = new Map<string, HistoryJob[]>([
+      ['1:1', [makeJob({ id: 11, runId: 1, name: 'Shard 1', baseMs, startOffsetS: 0, endOffsetS: 50 })]],
+    ]);
+    const driftRes = analyzeRepoSpeed({
+      repo: 'acme/app',
+      repoRoot: gitDir,
+      visibility: 'public',
+      windowStart: isoAt(baseMs - 86_400_000, 0),
+      windowEnd: isoAt(baseMs, 0),
+      samplingBasis: 'focused_pr',
+      workflows: [wf],
+      phase1Runs: runs,
+      selectedRuns: runs,
+      jobsByRunAttempt: jobsByAttempt,
+      thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(driftRes.speed.gate_basis).toBe('observed_workflow_elapsed');
+
+    const cohortWf = parseWorkflowYaml('.github/workflows/ci.yml', [
+      'name: CI',
+      'on: pull_request',
+      'jobs:',
+      '  j1: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }',
+      '  j2: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 2 }] }',
+      '  j3: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 3 }] }',
+      '  j4: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 4 }] }',
+      '  j5: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 5 }] }',
+      '  j6: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 6 }] }',
+    ].join('\n'));
+    const cRuns: HistoryRun[] = [];
+    const cJobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 5; i++) {
+      const id = 400 + i;
+      cRuns.push(makeRun({ id, workflowPath: cohortWf.file, headSha: 'full' + i, baseMs, elapsedS: 120 }));
+      cJobs.set(id + ':1', [1, 2, 3, 4, 5, 6].map((n) => makeJob({ id: id * 10 + n, runId: id, name: 'j' + n, baseMs, startOffsetS: 0, endOffsetS: 120 })));
+    }
+    for (let i = 0; i < 3; i++) {
+      const id = 450 + i;
+      cRuns.push(makeRun({ id, workflowPath: cohortWf.file, headSha: 'docs' + i, baseMs, elapsedS: 5 }));
+      cJobs.set(id + ':1', [makeJob({ id: id * 10 + 1, runId: id, name: 'j1', baseMs, startOffsetS: 0, endOffsetS: 5 })]);
+    }
+    const cohortRes = analyzeRepoSpeed({
+      repo: 'acme/app',
+      repoRoot: '',
+      visibility: 'public',
+      windowStart: isoAt(baseMs - 86_400_000, 0),
+      windowEnd: isoAt(baseMs, 0),
+      samplingBasis: 'focused_pr',
+      workflows: [cohortWf],
+      phase1Runs: cRuns,
+      selectedRuns: cRuns,
+      jobsByRunAttempt: cJobs,
+      thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(cohortRes.speed.cohorts.length).toBe(2);
+    expect(cohortRes.speed.wall_p50_s).toBe(120);
+  });
+
+  test('CI-13 fires on explicit shard skew + unsharded long pole, abstains on Node 20/22/24 matrix, and neutral queue-wait requires >=5 independent heads', () => {
+    const wf = parseWorkflowYaml('.github/workflows/ci.yml', [
+      'name: CI',
+      'on: pull_request',
+      'jobs:',
+      '  unit:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    strategy:',
+      '      matrix:',
+      '        shard: [1, 2, 3]',
+      '    steps: [{ run: echo shard }]',
+      '  compat:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    strategy:',
+      '      matrix:',
+      '        node: [20, 22, 24]',
+      '    steps: [{ run: echo node }]',
+      '  monolith:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    steps: [{ run: echo big }]',
+    ].join('\n'));
+
+    const baseMs = Date.parse('2026-12-08T10:00:00Z');
+    const runs: HistoryRun[] = [];
+    const jobsByAttempt = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = baseMs - i * 3600_000;
+      const id = 500 + i;
+      runs.push(makeRun({ id, workflowPath: wf.file, headSha: 'h' + i, baseMs: b, elapsedS: 150 }));
+      jobsByAttempt.set(id + ':1', [
+        makeJob({ id: id * 10 + 1, runId: id, name: 'unit (1)', baseMs: b, createdOffsetS: 0, startOffsetS: 20, endOffsetS: 120 }),
+        makeJob({ id: id * 10 + 2, runId: id, name: 'unit (2)', baseMs: b, createdOffsetS: 0, startOffsetS: 20, endOffsetS: 60 }),
+        makeJob({ id: id * 10 + 3, runId: id, name: 'unit (3)', baseMs: b, createdOffsetS: 0, startOffsetS: 20, endOffsetS: 60 }),
+        makeJob({ id: id * 10 + 4, runId: id, name: 'compat (20)', baseMs: b, createdOffsetS: 0, startOffsetS: 0, endOffsetS: 120 }),
+        makeJob({ id: id * 10 + 5, runId: id, name: 'compat (22)', baseMs: b, createdOffsetS: 0, startOffsetS: 0, endOffsetS: 30 }),
+        makeJob({ id: id * 10 + 6, runId: id, name: 'compat (24)', baseMs: b, createdOffsetS: 0, startOffsetS: 0, endOffsetS: 30 }),
+        makeJob({
+          id: id * 10 + 7, runId: id, name: 'monolith', baseMs: b, createdOffsetS: 0, startOffsetS: 0, endOffsetS: 130,
+          steps: [
+            { number: 1, name: 'Set up job', startOffsetS: 0, endOffsetS: 30 },
+            { number: 2, name: 'Run tests', startOffsetS: 30, endOffsetS: 130 },
+          ],
+        }),
+      ]);
+    }
+
+    const res = analyzeRepoSpeed({
+      repo: 'acme/app',
+      repoRoot: '',
+      visibility: 'private',
+      windowStart: isoAt(baseMs - 86_400_000, 0),
+      windowEnd: isoAt(baseMs, 0),
+      samplingBasis: 'focused_pr',
+      workflows: [wf],
+      phase1Runs: runs,
+      selectedRuns: runs,
+      jobsByRunAttempt: jobsByAttempt,
+      thresholds: DEFAULT_THRESHOLDS,
+    });
+
+    const skewFindings = res.findings.filter((f) => f.id === 'CI-13' && f.category === 'shard-skew');
+    expect(skewFindings.length).toBe(1);
+    expect(skewFindings[0]!.title).toContain('unit');
+    expect(skewFindings[0]!.severity).toBe('high');
+    expect(res.speed.shard_groups.some((sg) => sg.group.includes('compat'))).toBe(false);
+
+    const unsharded = res.findings.find((f) => f.id === 'CI-13' && f.category === 'unsharded-long-pole' && f.key_path === 'jobs.monolith');
+    expect(unsharded).toBeDefined();
+    expect(unsharded!.estimated_delta_runner_min).toBeGreaterThan(0);
+    expect(unsharded!.estimated_delta_usd).toBeGreaterThan(0);
+
+    expect(res.speed.queue_wait.elevated).toBe(true);
+    expect(res.speed.queue_wait.distinct_heads_affected).toBe(6);
+    expect(res.speed.queue_wait.note.toLowerCase()).not.toContain('ubicloud');
+
+    const sameHeadRuns = runs.map((r) => ({ ...r, head_sha: 'only-one-head' }));
+    const resSame = analyzeRepoSpeed({
+      repo: 'acme/app',
+      repoRoot: '',
+      visibility: 'public',
+      windowStart: isoAt(baseMs - 86_400_000, 0),
+      windowEnd: isoAt(baseMs, 0),
+      samplingBasis: 'focused_pr',
+      workflows: [wf],
+      phase1Runs: sameHeadRuns,
+      selectedRuns: sameHeadRuns,
+      jobsByRunAttempt: jobsByAttempt,
+      thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(resSame.speed.queue_wait.elevated).toBe(false);
+  });
+
+  test('CI-14 runtime: warm-only cache emits non-blocking candidate lead, proven net-negative & save-tax emit open, and fast install suppresses static CI-14', () => {
+    const wf = parseWorkflowYaml('.github/workflows/ci.yml', [
+      'name: CI',
+      'on: pull_request',
+      'jobs:',
+      '  warm-only: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo warm }] }',
+      '  bad-cache: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo bad }] }',
+      '  save-tax: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo tax }] }',
+      '  fast-install: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: npm ci }] }',
+    ].join('\n'));
+
+    const baseMs = Date.parse('2026-12-08T10:00:00Z');
+    const runs: HistoryRun[] = [];
+    const jobsByAttempt = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = baseMs - i * 3600_000;
+      const id = 600 + i;
+      runs.push(makeRun({ id, workflowPath: wf.file, headSha: 'c' + i, baseMs: b, elapsedS: 80 }));
+      const isCold = i < 3;
+      jobsByAttempt.set(id + ':1', [
+        makeJob({
+          id: id * 10 + 1, runId: id, name: 'warm-only', baseMs: b, startOffsetS: 0, endOffsetS: 40,
+          steps: [
+            { number: 1, name: 'Cache Playwright browsers', startOffsetS: 0, endOffsetS: 25 },
+            { number: 2, name: 'npm ci', startOffsetS: 25, endOffsetS: 30 },
+            { number: 3, name: 'Run tests', startOffsetS: 30, endOffsetS: 40 },
+          ],
+        }),
+        makeJob({
+          id: id * 10 + 2, runId: id, name: 'bad-cache', baseMs: b, startOffsetS: 0, endOffsetS: 60,
+          steps: isCold
+            ? [
+                { number: 1, name: 'Cache node_modules', startOffsetS: 0, endOffsetS: 2 },
+                { number: 2, name: 'npm ci', startOffsetS: 2, endOffsetS: 22 },
+                { number: 3, name: 'Post Cache node_modules', startOffsetS: 22, endOffsetS: 40 },
+              ]
+            : [
+                { number: 1, name: 'Cache node_modules', startOffsetS: 0, endOffsetS: 30 },
+                { number: 2, name: 'npm ci', startOffsetS: 30, endOffsetS: 45 },
+              ],
+        }),
+        makeJob({
+          id: id * 10 + 3, runId: id, name: 'save-tax', baseMs: b, startOffsetS: 0, endOffsetS: 50,
+          steps: [
+            { number: 1, name: 'Cache cargo', startOffsetS: 0, endOffsetS: 5 },
+            { number: 2, name: 'Run tests', startOffsetS: 5, endOffsetS: 30 },
+            { number: 3, name: 'Post Cache cargo', startOffsetS: 30, endOffsetS: 50 },
+          ],
+        }),
+        makeJob({
+          id: id * 10 + 4, runId: id, name: 'fast-install', baseMs: b, startOffsetS: 0, endOffsetS: 20,
+          steps: [
+            { number: 1, name: 'npm ci', startOffsetS: 0, endOffsetS: 6 },
+            { number: 2, name: 'Run tests', startOffsetS: 6, endOffsetS: 20 },
+          ],
+        }),
+      ]);
+    }
+
+    const res = analyzeRepoSpeed({
+      repo: 'acme/app',
+      repoRoot: '',
+      visibility: 'public',
+      windowStart: isoAt(baseMs - 86_400_000, 0),
+      windowEnd: isoAt(baseMs, 0),
+      samplingBasis: 'focused_pr',
+      workflows: [wf],
+      phase1Runs: runs,
+      selectedRuns: runs,
+      jobsByRunAttempt: jobsByAttempt,
+      thresholds: DEFAULT_THRESHOLDS,
+    });
+
+    const warmFinding = res.findings.find((f) => (f.key_path ?? '').includes('warm-only'));
+    expect(warmFinding?.status).toBe('candidate');
+    expect(res.findings.find((f) => (f.key_path ?? '').includes('bad-cache') && f.category === 'cache-net-negative')?.status).toBe('open');
+    expect(res.findings.find((f) => (f.key_path ?? '').includes('save-tax') && f.category === 'cache-save-tax')?.status).toBe('open');
+    expect(res.suppressedStaticCi14Keys.has('acme/app::.github/workflows/ci.yml::fast-install')).toBe(true);
+    const resDedup = analyzeRepoSpeed({
+      repo: 'acme/app',
+      repoRoot: '',
+      visibility: 'public',
+      windowStart: isoAt(baseMs - 86_400_000, 0),
+      windowEnd: isoAt(baseMs, 0),
+      samplingBasis: 'focused_pr',
+      workflows: [wf],
+      phase1Runs: runs,
+      selectedRuns: runs,
+      jobsByRunAttempt: jobsByAttempt,
+      thresholds: DEFAULT_THRESHOLDS,
+      ci03cCoveredJobs: new Set(['.github/workflows/ci.yml::save-tax']),
+    });
+    expect(resDedup.findings.some((f) => (f.key_path ?? '').includes('save-tax') && f.category === 'cache-save-tax')).toBe(false);
+  });
+});
+
+describe('Suite D: DX, CLI contracts & security hardening', () => {
+  test('always-on secret redaction scrubs synthetic tokens from invalid argv & HTTP error bodies even without --public-safe', async () => {
+    const dir = makeDir('ci-speed-redact-');
+    const fakeGhp = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+    const fakeUrlCred = 'https://alice:' + 'supersecretpass' + '@internal.invalid/hook';
+
+    let errArgv = '';
+    const cArgv = await ciAuditMain(
+      ['speed', '--root', dir, '--bad-flag=' + fakeGhp],
+      { stdout: () => {}, stderr: (s) => { errArgv += s; }, cwd: () => dir },
+    );
+    expect(cArgv).toBe(2);
+    expect(errArgv).not.toContain(fakeGhp);
+    expect(errArgv).toContain('docs/troubleshooting.md#ci-audit-usage');
+
+    const fetchTransport = new FetchGitHubTransport({
+      token: 'test-token',
+      maxRetries: 0,
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ message: 'upstream failed for ' + fakeGhp + ' at ' + fakeUrlCred }), {
+          status: 500,
+          headers: { 'x-github-request-id': 'REQ-123' },
+        })) as unknown as typeof fetch,
+    });
+    let caughtMsg = '';
+    try {
+      await fetchTransport.getJson('repos/acme/app');
+    } catch (err) {
+      caughtMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(caughtMsg).toContain('HTTP 500');
+    expect(caughtMsg).not.toContain(fakeGhp);
+    expect(caughtMsg).not.toContain('supersecretpass');
+  });
+
+  test('flag allowlist, malformed --repo, repeated --repo, coincident --out/--markdown-out, and partial second-write failure all fail cleanly', async () => {
+    const dir = makeDir('ci-speed-cli-');
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n',
+    });
+
+    let networkCalls = 0;
+    const guardTransport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4900, resetAtMs: Date.now() + 3600_000 }),
+      async getJson(): Promise<TransportResponse> {
+        networkCalls++;
+        return { status: 200, headers: {}, data: {} };
+      },
+    };
+
+    let errFlag = '';
+    expect(
+      await ciAuditMain(['speed', '--root', dir, '--repo', 'acme/app', '--offline', '--json'], {
+        stdout: () => {}, stderr: (s) => { errFlag += s; }, cwd: () => dir, transport: guardTransport,
+      }),
+    ).toBe(2);
+    expect(networkCalls).toBe(0);
+    const parsedErr = JSON.parse(errFlag);
+    expect(parsedErr.code).toBe('CI_AUDIT_USAGE');
+    expect(parsedErr.docs_url).toContain('docs/troubleshooting.md');
+    expect(parsedErr.recovery.side_effect).toBe('none');
+
+    expect(
+      await ciAuditMain(['speed', '--root', dir, '--repo', 'acme/a', '--repo', 'acme/b'], {
+        stdout: () => {}, stderr: () => {}, cwd: () => dir, transport: guardTransport,
+      }),
+    ).toBe(2);
+
+    for (const badRepo of ['../../etc/passwd', 'not-a-slug', 'a/b/c', '-bad/repo']) {
+      expect(
+        await ciAuditMain(['speed', '--root', dir, '--repo', badRepo], {
+          stdout: () => {}, stderr: () => {}, cwd: () => dir, transport: guardTransport,
+        }),
+      ).toBe(2);
+    }
+    expect(networkCalls).toBe(0);
+
+    const sameFile = path.join(dir, 'out.json');
+    expect(
+      await ciAuditMain(['static', '--root', dir, '--out', sameFile, '--markdown-out', sameFile], {
+        stdout: () => {}, stderr: () => {}, cwd: () => dir,
+      }),
+    ).toBe(2);
+
+    const okOut = path.join(dir, 'good.json');
+    const badMdDir = path.join(dir, 'is-a-dir');
+    fs.mkdirSync(badMdDir);
+    let errPartial = '';
+    const cPart = await ciAuditMain(
+      ['static', '--root', dir, '--out', okOut, '--markdown-out', badMdDir, '--json'],
+      { stdout: () => {}, stderr: (s) => { errPartial += s; }, cwd: () => dir },
+    );
+    expect(cPart).toBe(2);
+    expect(fs.existsSync(okOut)).toBe(true);
+    const partJson = JSON.parse(errPartial);
+    expect(partJson.recovery.side_effect).toBe('partial');
+    expect(partJson.recovery.committed_files).toContain(okOut);
+  });
+
+  test('unknown/duplicate --workflow exits 2 listing workflows; valid empty cohort returns typed null percentiles', async () => {
+    const dir = makeDir('ci-speed-wf-empty-');
+    writeFiles(dir, {
+      '.github/workflows/a.yml': 'name: Same Name\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n',
+      '.github/workflows/b.yml': 'name: Same Name\non: pull_request\njobs:\n  j: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo 2 }] }\n',
+    });
+    const nowMs = Date.parse('2026-12-08T12:00:00Z');
+    const transport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4900, resetAtMs: nowMs + 3600_000 }),
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/app') return { status: 200, headers: {}, data: { private: false, visibility: 'public' } };
+        if (apiPath.startsWith('repos/acme/app/actions/workflows?')) {
+          return {
+            status: 200, headers: {}, data: {
+              total_count: 2,
+              workflows: [
+                { id: 1, name: 'Same Name', path: '.github/workflows/a.yml', state: 'active' },
+                { id: 2, name: 'Same Name', path: '.github/workflows/b.yml', state: 'active' },
+              ],
+            },
+          };
+        }
+        if (apiPath.startsWith('repos/acme/app/actions/workflows/1/runs?')) {
+          return {
+            status: 200, headers: {}, data: {
+              total_count: 1,
+              workflow_runs: [{
+                id: 1, workflow_id: 1, path: '.github/workflows/a.yml', name: 'Same Name', head_sha: 'x',
+                head_branch: 'feat', event: 'pull_request', status: 'completed', conclusion: 'cancelled',
+                run_attempt: 1, created_at: isoAt(nowMs - 3600_000, 0), run_started_at: isoAt(nowMs - 3600_000, 0), updated_at: isoAt(nowMs - 3600_000, 10),
+              }],
+            },
+          };
+        }
+        return { status: 200, headers: {}, data: { jobs: [] } };
+      },
+    };
+
+    let errUnknown = '';
+    expect(
+      await ciAuditMain(['speed', '--root', dir, '--repo', 'acme/app', '--workflow', 'missing.yml', '--no-cache'], {
+        stdout: () => {}, stderr: (s) => { errUnknown += s; }, cwd: () => dir, transport, nowMs: () => nowMs,
+      }),
+    ).toBe(2);
+    expect(errUnknown).toContain('.github/workflows/a.yml');
+
+    let errDup = '';
+    expect(
+      await ciAuditMain(['speed', '--root', dir, '--repo', 'acme/app', '--workflow', 'Same Name', '--no-cache'], {
+        stdout: () => {}, stderr: (s) => { errDup += s; }, cwd: () => dir, transport, nowMs: () => nowMs,
+      }),
+    ).toBe(2);
+    expect(errDup.toLowerCase()).toContain('ambiguous');
+
+    let outEmpty = '';
+    expect(
+      await ciAuditMain(['speed', '--root', dir, '--repo', 'acme/app', '--workflow', '.github/workflows/a.yml', '--no-cache', '--json'], {
+        stdout: (s) => { outEmpty += s; }, stderr: () => {}, cwd: () => dir, transport, nowMs: () => nowMs,
+      }),
+    ).toBe(0);
+    const rep = JSON.parse(outEmpty) as AuditReport;
+    expect(rep.speed?.status).toBe('no_eligible_runs');
+    expect(rep.speed?.wall_p50_s).toBeNull();
+    expect(rep.speed?.wall_p95_s).toBeNull();
+    expect(rep.speed?.runs_excluded_cancelled).toBe(1);
+    expect(rep.speed?.note).toContain('--days 30');
+  });
+
+  test('10 KB adversarial shard job name parses in <5ms, GFM table escapes pipes/links, CI_AUDIT_SPEED precedes CI_AUDIT, and initConfigFile round-trips', () => {
+    const evilName = 'test (' + 'a'.repeat(5000) + ' ' + 'b'.repeat(5000) + ')';
+    const t0 = performance.now();
+    const parsed = parseShardIdentityLinear(evilName);
+    const dt = performance.now() - t0;
+    expect(dt).toBeLessThan(5);
+    expect(parsed).toBeNull();
+
+    const escaped = escapeMarkdownTableCell('job | [click](https://evil.example)\nnext ![img](https://evil.example)', true);
+    expect(escaped).toContain('\\|');
+    expect(escaped).not.toContain('\n');
+    expect(escaped).not.toContain('[click](');
+    expect(escaped).not.toContain('![img](');
+
+    const mockSpeed = {
+      status: 'ok' as const,
+      repo: 'acme/app',
+      window_start: '2026-12-01T00:00:00Z',
+      window_end: '2026-12-08T00:00:00Z',
+      sampling_basis: 'focused_pr' as const,
+      gate_basis: 'verified_terminal_gate' as const,
+      step_breakdown: 'available' as const,
+      workflows_profiled: ['.github/workflows/ci.yml'],
+      distinct_heads: 6,
+      runs_analyzed: 6,
+      runs_excluded_cancelled: 0,
+      runs_excluded_failed: 0,
+      jobs_skipped: 0,
+      clock_skew_clamped: 0,
+      wall_p50_s: 120,
+      wall_p95_s: 150,
+      waiting_p50_s: 2,
+      waiting_p95_s: 5,
+      setup_p50_s: 20,
+      setup_p95_s: 25,
+      running_p50_s: 100,
+      running_p95_s: 125,
+      unclassified_active_p50_s: null,
+      unattributed_boot_p50_s: 1,
+      rerun_rate_pct: 0,
+      effective_commit_to_green_p95_s: 150,
+      long_pole_job: 'unit | [bad](https://evil.example)',
+      long_pole_p50_s: 120,
+      cohorts: [],
+      bottlenecks: [],
+      top_steps: [],
+      shard_groups: [],
+      queue_wait: { waiting_p50_s: 2, waiting_p95_s: 5, distinct_heads_affected: 0, gating_jobs_sampled: 6, elevated: false, policy_wait_detected: false, note: 'ok' },
+      cache_leads: [],
+    };
+    const trailer = formatSpeedSummaryLine(mockSpeed);
+    expect(trailer.startsWith('CI_AUDIT_SPEED: wall_p50_s=120 wall_p95_s=150 waiting_p95_s=5 runs=6 heads=6 sampling=focused_pr long_pole=')).toBe(true);
+    const mdLines = renderSpeedMarkdownSection(mockSpeed, true);
+    expect(mdLines.join('\n')).not.toContain('[bad](');
+
+    const report: AuditReport = {
+      schema_version: 1,
+      mode: 'speed',
+      status: 'pass',
+      coverage: 'exact',
+      rates_as_of: '2026-12-01',
+      repo_root: '/tmp/secret-root',
+      generated_at: '2026-12-08T12:00:00Z',
+      config_source: 'none',
+      workflows_discovered: 1,
+      workflows_parsed: 1,
+      workflows_failed: [],
+      checks: [],
+      findings: [] as Finding[],
+      waived_findings: [] as Finding[],
+      expired_waivers: [],
+      counts: { critical: 0, high: 0, medium: 0, low: 0, info: 0, unverified: 0, waived: 0, expired_waivers: 0 },
+      speed: mockSpeed,
+    };
+    const rendered = renderTextReport(sanitizeReportForPublic(report), true).trim().split('\n');
+    expect(rendered[rendered.length - 1]!.startsWith('CI_AUDIT:')).toBe(true);
+    expect(rendered[rendered.length - 2]!.startsWith('CI_AUDIT_SPEED:')).toBe(true);
+
+    const cfgDir = makeDir('ci-speed-cfg-');
+    const dest = initConfigFile(cfgDir);
+    const rawInit = JSON.parse(fs.readFileSync(dest, 'utf8'));
+    expect(rawInit.thresholds.shard_skew_max).toBeUndefined();
+    const loadedInit = loadWorktreeConfig(cfgDir);
+    expect(loadedInit.config).not.toBeNull();
+
+    rawInit.thresholds.shard_skew_max = 1.75;
+    rawInit.speed = { ignore_workflows: ['docs.yml'], setup_step_patterns: ['^Install custom tool$'], shard_groups: { e2e: ['e2e-1', 'e2e-2'] } };
+    fs.writeFileSync(dest, JSON.stringify(rawInit, null, 2));
+    const loadedFloat = loadWorktreeConfig(cfgDir);
+    expect(loadedFloat.config?.thresholds?.shard_skew_max).toBe(1.75);
+    expect(loadedFloat.config?.speed?.shard_groups?.e2e).toEqual(['e2e-1', 'e2e-2']);
+  });
+
+  test('non-blocking CI-14 candidate lead stays exit 0 under --fail-on medium, and --public-safe crash emits safe incident_id locator', async () => {
+    const dir = makeDir('ci-speed-cand-crash-');
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': 'name: CI\non: pull_request\njobs:\n  warm-only: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo warm }] }\n',
+    });
+    const nowMs = Date.parse('2026-12-08T12:00:00Z');
+    const warmTransport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4900, resetAtMs: nowMs + 3600_000 }),
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/app') return { status: 200, headers: {}, data: { private: false, visibility: 'public' } };
+        if (apiPath.startsWith('repos/acme/app/actions/workflows?')) {
+          return { status: 200, headers: {}, data: { total_count: 1, workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' }] } };
+        }
+        if (apiPath.startsWith('repos/acme/app/actions/workflows/1/runs?')) {
+          const runs = Array.from({ length: 6 }, (_, i) => ({
+            id: 900 + i, workflow_id: 1, path: '.github/workflows/ci.yml', name: 'CI', head_sha: 'w' + i,
+            head_branch: 'feat', event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+            created_at: isoAt(nowMs - (i + 1) * 3600_000, 0), run_started_at: isoAt(nowMs - (i + 1) * 3600_000, 0), updated_at: isoAt(nowMs - (i + 1) * 3600_000, 40),
+          }));
+          return { status: 200, headers: {}, data: { total_count: 6, workflow_runs: runs } };
+        }
+        if (apiPath.includes('/jobs?')) {
+          const b = nowMs - 7200_000;
+          return {
+            status: 200, headers: {}, data: {
+              jobs: [{
+                id: 910, name: 'warm-only', status: 'completed', conclusion: 'success',
+                created_at: isoAt(b, 0), started_at: isoAt(b, 1), completed_at: isoAt(b, 41), labels: ['ubuntu-24.04'],
+                steps: [
+                  { number: 1, name: 'Cache Playwright browsers', conclusion: 'success', started_at: isoAt(b, 1), completed_at: isoAt(b, 26) },
+                  { number: 2, name: 'Run tests', conclusion: 'success', started_at: isoAt(b, 26), completed_at: isoAt(b, 41) },
+                ],
+              }],
+            },
+          };
+        }
+        return { status: 404, headers: {}, data: {} };
+      },
+    };
+
+    let outCand = '';
+    const cCand = await ciAuditMain(
+      ['speed', '--root', dir, '--repo', 'acme/app', '--workflow', 'ci.yml', '--fail-on', 'medium', '--no-cache', '--json'],
+      { stdout: (s) => { outCand += s; }, stderr: () => {}, cwd: () => dir, transport: warmTransport, nowMs: () => nowMs },
+    );
+    // Warm-only candidate lead must NOT cause --fail-on medium to exit 1!
+    expect(cCand).toBe(0);
+    const repCand = JSON.parse(outCand) as AuditReport;
+    expect(repCand.findings.some((f) => f.id === 'CI-14' && f.status === 'candidate')).toBe(true);
+
+    // Unexpected internal error under --public-safe emits incident_id and $GSTACK_STATE_ROOT trace locator (no raw host dir)
+    const crashTransport: HistoryTransport = {
+      getRateLimitSnapshot: () => ({ remaining: 4900, resetAtMs: nowMs + 3600_000 }),
+      async getJson(): Promise<TransportResponse> {
+        throw new Error('boom inside ' + dir + '/secret');
+      },
+    };
+    let errCrash = '';
+    const cCrash = await ciAuditMain(
+      ['speed', '--root', dir, '--repo', 'acme/app', '--public-safe', '--no-cache', '--json'],
+      { stdout: () => {}, stderr: (s) => { errCrash += s; }, cwd: () => dir, transport: crashTransport, nowMs: () => nowMs },
+    );
+    expect(cCrash).toBe(70);
+    expect(errCrash).toContain('incident_id=ci-');
+    expect(errCrash).toContain('$GSTACK_STATE_ROOT');
+    expect(errCrash).not.toContain(dir);
+  });
+});

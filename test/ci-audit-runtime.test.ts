@@ -13,7 +13,7 @@ import { runLiveAudit } from '../lib/ci-audit/runtime';
 import { expectedAttemptCalls, reconcileFetchedRunWeights, selectPassBAndPassARuns } from '../lib/ci-audit/sampling';
 import { extractSnapshotsFromText, formatSnapshotMarker } from '../lib/ci-audit/snapshot';
 import { DEFAULT_THRESHOLDS, type AuditReport, type CiAuditWeeklySnapshot } from '../lib/ci-audit/types';
-import { GitHubActionsHistoryClient, HistoryDiskCache, type HistoryRun, type HistoryTransport, type TransportResponse } from '../lib/github-actions-history';
+import { GitHubActionsHistoryClient, HistoryDiskCache, jobAttemptCacheKey, type HistoryRun, type HistoryTransport, type TransportResponse } from '../lib/github-actions-history';
 import { spawnSync } from '../lib/spawn-sync';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -2082,7 +2082,7 @@ describe('ci-audit sampling, keep-file normalization, billing CSV join, and CI-0
       for (const attempt of [1, 2]) {
         cache.set(
           'acme/cached',
-          `jobs:${r.id}:${attempt}`,
+          jobAttemptCacheKey(r.id, attempt),
           r.jobs.map((j) => ({
             ...j,
             id: j.id + attempt * 1000,
@@ -2333,8 +2333,96 @@ describe('ci-audit sampling, keep-file normalization, billing CSV join, and CI-0
     const digitRes = runCi09bLiveVms({ vmsJsonPath: digitVms, keepFilePath: digitKeep, todayIsoDate: '2026-11-08', thresholds: DEFAULT_THRESHOLDS });
     expect(digitRes.findings.map((f) => f.key_path)).toEqual(['vm:ubirun-u8team-1730000002-b-t24']);
 
-    // F. HistoryDiskCache.has() uses stat-only TTL check without reading JSON.
-    expect(cache.has('acme/cached', `jobs:${cachedRuns[0]!.id}:1`, cacheNow)).toBe(true);
+    // F. HistoryDiskCache.has() uses stat-only TTL check without reading JSON (v2 key hits; legacy v1 key misses).
+    expect(cache.has('acme/cached', jobAttemptCacheKey(cachedRuns[0]!.id, 1), cacheNow)).toBe(true);
+    expect(cache.has('acme/cached', `jobs:${cachedRuns[0]!.id}:1`, cacheNow)).toBe(false);
     expect(cache.has('acme/cached', 'jobs:9999999:1', cacheNow)).toBe(false);
+  });
+
+  test('fleet run mode produces per-repo speed sections with repo-scoped fingerprints, supports --no-speed, populates snapshot PR latency, and keeps CI-13 out of SavingsAttributor', async () => {
+    const dir = makeDir('ci-audit-fleet-speed-');
+    const mkRepoFx = (durS: number) => ({
+      visibility: 'private' as const,
+      workflows: [{
+        id: 1,
+        name: 'PR',
+        path: '.github/workflows/pr.yml',
+        yaml: 'name: PR\non: pull_request\njobs:\n  unit: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo test }] }\n',
+      }],
+      runs: Array.from({ length: 6 }, (_, i) => ({
+        id: 100 + i,
+        workflow_id: 1,
+        path: '.github/workflows/pr.yml',
+        name: 'PR',
+        head_sha: 'sha' + i,
+        head_branch: 'feat',
+        event: 'pull_request',
+        conclusion: 'success',
+        created_at: `2026-11-0${2 + (i % 5)}T10:00:00Z`,
+        run_started_at: `2026-11-0${2 + (i % 5)}T10:00:00Z`,
+        updated_at: `2026-11-0${2 + (i % 5)}T10:0${Math.floor(durS / 60)}:${String(durS % 60).padStart(2, '0')}Z`,
+        jobs: [{
+          id: 1000 + i,
+          name: 'unit',
+          conclusion: 'success',
+          started_at: `2026-11-0${2 + (i % 5)}T10:00:00Z`,
+          completed_at: `2026-11-0${2 + (i % 5)}T10:0${Math.floor(durS / 60)}:${String(durS % 60).padStart(2, '0')}Z`,
+          labels: ['ubuntu-24.04'],
+        }],
+      })),
+      mergedPrs: [],
+      caches: [],
+    });
+
+    const transport = makeReplayTransport({
+      'acme/alpha': mkRepoFx(130),
+      'acme/beta': mkRepoFx(140),
+    });
+
+    let outFleet = '';
+    const cFleet = await ciAuditMain(
+      ['run', '--root', dir, '--repo', 'acme/alpha', '--repo', 'acme/beta', '--today', '2026-11-09', '--no-cache', '--json'],
+      { stdout: (s) => { outFleet += s; }, stderr: () => {}, cwd: () => dir, transport },
+    );
+    expect(cFleet).toBe(0);
+    const rep = JSON.parse(outFleet) as AuditReport;
+    // All new check IDs CI-10..CI-14 appear in merged check summaries
+    const ids = rep.checks.map((c) => c.id);
+    for (const id of ['CI-10', 'CI-11', 'CI-12', 'CI-13', 'CI-14'] as const) {
+      expect(ids).toContain(id);
+    }
+    // Per-repo speed sections + distinct repo-scoped CI-13 fingerprints for identical job name "unit"
+    expect(rep.speed?.per_repo?.length).toBe(2);
+    const ci13 = rep.findings.filter((f) => f.id === 'CI-13');
+    expect(ci13.length).toBe(2);
+    expect(new Set(ci13.map((f) => f.fingerprint)).size).toBe(2);
+    // CI-13 is never passed into cost SavingsAttributor (no savings_usd on CI-13)
+    expect(ci13.every((f) => f.savings_usd === undefined)).toBe(true);
+    // Weekly snapshot includes optional PR latency fields
+    expect(rep.runtime?.snapshot?.pr_wall_p50_s).toBeGreaterThan(0);
+    expect(rep.runtime?.snapshot?.pr_long_pole_job).toBe('unit');
+
+    // --no-speed escape hatch omits speed section cleanly
+    let outNoSpeed = '';
+    const cNoSpeed = await ciAuditMain(
+      ['run', '--root', dir, '--repo', 'acme/alpha', '--today', '2026-11-09', '--no-speed', '--no-cache', '--json'],
+      { stdout: (s) => { outNoSpeed += s; }, stderr: () => {}, cwd: () => dir, transport },
+    );
+    expect(cNoSpeed).toBe(0);
+    expect((JSON.parse(outNoSpeed) as AuditReport).speed).toBeUndefined();
+
+    // Offline CSV mode makes 0 transport calls
+    const csvPath = path.join(dir, 'offline.csv');
+    fs.writeFileSync(csvPath, 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-03,ubicloud,acme/alpha,ubicloud-standard-4,60,0.12\n');
+    let offlineCalls = 0;
+    const offlineGuard: HistoryTransport = {
+      async getJson() { offlineCalls++; return { status: 500, headers: {}, data: {} }; },
+    };
+    const cOff = await ciAuditMain(
+      ['run', '--root', dir, '--offline', '--billing-csv', csvPath, '--today', '2026-11-09', '--json'],
+      { stdout: () => {}, stderr: () => {}, cwd: () => dir, transport: offlineGuard },
+    );
+    expect(cOff).toBe(0);
+    expect(offlineCalls).toBe(0);
   });
 });
