@@ -99,5 +99,6 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) {
-  main().catch(() => {}).finally(() => process.exit(0));
+  await main().catch(() => {});
+  process.exit(0);
 }
