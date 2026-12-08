@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { classifyDocsOnly, classifyEntries, DOCS_READER_EXEMPT, DOCS_READER_TESTS, DocsOnlyError, referencesTo } from '../lib/docs-only';
-import { addedLines, brokenLinks } from '../lib/doc-links';
+import { addedLines, anchorsOf, brokenLinks } from '../lib/doc-links';
 import { mergedChecksFor } from '../lib/land-docs-only';
 import { landPolicyErrors } from '../lib/land-merged-checks';
 import { docsOnlyLane } from '../lib/pregate/docs-only-lane';
@@ -200,6 +200,19 @@ describe('link check', () => {
     try {
       expect(brokenLinks(repo, ['docs/f.md']).map(b => b.target)).toEqual(['#inside-the-example']);
     } finally { fs.rmSync(path.join(repo, 'docs/f.md')); }
+  });
+
+  // Value: protects=heading anchors match the ones GitHub renders, so a valid link into a heading that holds a link or
+  //   an Indic script is accepted; fails_when=the link URL is slugged into the anchor or combining marks (Indic vowel
+  //   signs) are stripped, and pregate's docs-only lane and check-doc-links refuse links GitHub resolves;
+  //   why_new=no link test had a heading with a link or a combining mark; seam=none
+  test('headings with a link, a link inside code, or combining marks get the anchors GitHub renders', () => {
+    const headings = '## Install with [NuGet](https://www.nuget.org/packages/AlertifyJS/)\n\n## हिन्दी\n\n## বাংলা\n\n## The `[x](y)` syntax\n\n';
+    expect([...anchorsOf(headings)]).toEqual(['install-with-nuget', 'हिन्दी', 'বাংলা', 'the-xy-syntax']);
+    put('docs/h.md', `${headings}[a](#install-with-nuget) [b](#हिन्दी) [c](#${encodeURIComponent('हिन्दी')}) [d](#বাংলা) [e](#the-xy-syntax) [old](#install-with-nugethttpswwwnugetorgpackagesalertifyjs)\n`);
+    try {
+      expect(brokenLinks(repo, ['docs/h.md']).map(b => b.target)).toEqual(['#install-with-nugethttpswwwnugetorgpackagesalertifyjs']);
+    } finally { fs.rmSync(path.join(repo, 'docs/h.md')); }
   });
 
   test('added lines cover quoted and spaced names and untracked files, an undecodable anchor is broken, and an unknown base throws', () => {

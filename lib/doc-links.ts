@@ -15,8 +15,10 @@ export function stripDocLinkLineSuffix(rel: string): string {
   return /\.md$/i.test(rel) ? rel : rel.replace(/:\d+(?:-\d+)?$/, '');
 }
 
+/** GitHub slugs the rendered text: a link counts by its text alone (code spans stay literal), and combining marks stay. */
 export function githubSlug(heading: string): string {
-  return heading.trim().toLowerCase().replace(/<[^>]+>/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+  const text = heading.trim().replace(/(`+)[^`]*?\1|(?<!!)\[([^\]]*)\]\([^)]*\)/g, (m, tick: string | undefined, label: string | undefined) => tick ? m : label!);
+  return text.toLowerCase().replace(/<[^>]+>/g, '').replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
 }
 
 /**
