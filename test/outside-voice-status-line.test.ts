@@ -151,6 +151,39 @@ describe('gstack-outside-voice prints its own OUTSIDE_STATUS line on every outco
     expect(missing.statusLines).toEqual(['OUTSIDE_STATUS: unavailable reason=diff_unreadable provider=codex-cli pass=adversarial']);
   });
 
+  test('review and structured gates append the output contract to a private copy, so a host prompt that forgets VERDICT still completes', () => {
+    for (const gate of ['review', 'structured']) {
+      const f = fixture({ FAKE_MODE: 'clean' });
+      fs.writeFileSync(f.prompt, 'Find real defects with file:line. End with a line `Recommendation: <action> because <reason>`.\n');
+      const before = fs.readFileSync(f.prompt, 'utf8');
+      const sink = path.join(f.dir, 'sent.txt');
+      voice({ ...f, env: { ...f.env, PROMPT_SINK: sink } }, ['--gate', gate]);
+      const sent = fs.readFileSync(sink, 'utf8');
+      expect(sent.startsWith(before)).toBe(true);
+      const contract = sent.slice(before.length);
+      expect(contract).toContain('OUTPUT CONTRACT');
+      expect(contract).toContain('Recommendation: <action> because <reason>');
+      expect(contract).toMatch(/last line must be exactly `VERDICT: CLEAN` or `VERDICT: FINDINGS`/);
+      expect(fs.readFileSync(f.prompt, 'utf8')).toBe(before);
+    }
+  });
+
+  test('the output contract follows an appended diff and is not added for the autoplan or spec gates', () => {
+    const f = fixture({ FAKE_MODE: 'clean' });
+    const git = (...a: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
+    git('init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(f.repo, 'a.txt'), 'one\n');
+    git('add', '.'); git('commit', '-qm', 'base');
+    fs.writeFileSync(path.join(f.repo, 'a.txt'), 'one\ntwo\n');
+    const sink = path.join(f.dir, 'sent.txt');
+    voice({ ...f, env: { ...f.env, PROMPT_SINK: sink } }, ['--pass', 'structured', '--gate', 'structured', '--append-diff', 'main']);
+    const sent = fs.readFileSync(sink, 'utf8');
+    expect(sent.indexOf('OUTPUT CONTRACT')).toBeGreaterThan(sent.indexOf('+two'));
+    const specSink = path.join(f.dir, 'spec.txt');
+    voice({ ...f, env: { ...f.env, PROMPT_SINK: specSink } }, ['--gate', 'spec']);
+    expect(fs.readFileSync(specSink, 'utf8')).not.toContain('OUTPUT CONTRACT');
+  });
+
   test('--append-diff removes its private diff copy even when the run crashes', () => {
     const f = fixture({ FAKE_MODE: 'clean' });
     const tmp = path.join(f.dir, 'tmp');
