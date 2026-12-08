@@ -18,7 +18,7 @@ Conventions:
 - [/canary](canary/SKILL.md): Post-deploy canary monitoring.
 - [/captain](captain/SKILL.md): Control a crew of coding agents (/crew): lanes send READY; controller merges trains, keeps the digest, and fixes flakes.
 - [/careful](careful/SKILL.md): Safety guardrails for destructive commands.
-- [/ci-audit](ci-audit/SKILL.md): Audit GitHub Actions workflows, runner spend, cache reuse, concurrency, and VM defaults.
+- [/ci-audit](ci-audit/SKILL.md): Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults.
 - [/codex](codex/SKILL.md): OpenAI Codex CLI wrapper — three modes.
 - [/context-restore](context-restore/SKILL.md): Restore working context from /context-save.
 - [/context-save](context-save/SKILL.md): Save working context.
