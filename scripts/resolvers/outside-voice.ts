@@ -172,6 +172,8 @@ export function outsideVoiceInvocation(ctx: TemplateContext, requested: OutsideC
   const gateMs = opts.timeoutMs + OUTSIDE_CLEANUP_MS;
   const planRecommendation = ['plan-ceo-review', 'plan-eng-review'].includes(ctx.skillName)
     && (opts.gate ?? 'review') === 'review';
+  // ship and review sections are SHA-pinned by test/review-packets-removed.test.ts and already specify a standalone Recommendation line.
+  const pinnedReviewSkill = ctx.skillName === 'ship' || ctx.skillName === 'review';
   const completion = opts.gate === 'spec'
     ? 'Request exactly SCORE: N (integer 0-10) and AMBIGUITIES: ... (or NONE), as two distinct nonempty lines.'
     : opts.gate === 'structured'
@@ -179,8 +181,10 @@ export function outsideVoiceInvocation(ctx: TemplateContext, requested: OutsideC
       : opts.purpose === 'design-direction'
         ? 'Request a complete design proposal ending with Recommendation: <direction> because <product-specific reason>.'
         : planRecommendation
-          ? "Request severity (Critical, High, Medium or Low) per finding and the prompt's Recommendation and VERDICT lines."
-          : `Request severity (Critical, High, Medium or Low) per finding, a Recommendation: <action> because <reason> line, and ${VERDICT_LAST_LINE}.`;
+          ? "Request severity (Critical, High, Medium or Low) per finding, a standalone Recommendation line directly above `VERDICT:`, and the prompt's VERDICT line."
+          : pinnedReviewSkill
+            ? `Request severity (Critical, High, Medium or Low) per finding, a Recommendation: <action> because <reason> line, and ${VERDICT_LAST_LINE}.`
+            : `Request Critical/High/Medium/Low per finding, a Recommendation: <action> because <reason> line above \`VERDICT\`, and ${VERDICT_LAST_LINE}.`;
   const planPrompt = ['plan-ceo-review', 'plan-eng-review'].includes(ctx.skillName);
   const preparation = `${planPrompt
       ? 'Create a private prompt file: run `[ ! -L .gstack -a ! -L .gstack/tmp ] && mkdir -p -m700 .gstack/tmp && mktemp "$PWD/.gstack/tmp/gstack-plan-prompt.XXXXXX"` and keep the returned path. Use Write to put the **complete prompt and context**, including actual plan/spec/source, in it'

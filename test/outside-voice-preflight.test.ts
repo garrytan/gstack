@@ -71,10 +71,11 @@ test('CEO and Eng describe the actual disabled route and completion validator', 
       const prompt = output.slice(output.lastIndexOf('\n"', promptEnd) + 1, promptEnd);
       expect(prompt.startsWith('"')).toBe(true);
       expect(prompt.split('\n')[0]).toContain('.claude/skills/');
-      expect(prompt).toContain('Write Recommendation: <action> because <specific reason>');
+      expect(prompt).toContain('Write Recommendation: <action> because <specific reason> on its own line directly above `VERDICT:`');
       expect(prompt).toContain(OUTSIDE_VERDICT_REQUEST);
       expectMentions(prompt, [['no', 'findings', 'explain']], 'prompt');
       const invocation = outsideVoiceInvocation(ctx);
+      expect(invocation).toContain('standalone Recommendation line directly above `VERDICT:`');
       expect(invocation).toContain('missing Recommendation: <action> because <reason> markers');
       expect(invocation).not.toContain('score/severity/completion');
       if (skillName === 'plan-eng-review') {
