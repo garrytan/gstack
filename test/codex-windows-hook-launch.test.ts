@@ -172,7 +172,8 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       [
         '#!/usr/bin/env bash',
         'set -euo pipefail',
-        'cat > "$(cygpath -m "$GSTACK_TEST_PAYLOAD_OUT")"',
+        'out="$(cygpath -m "$GSTACK_TEST_PAYLOAD_OUT")"',
+        'cat > "$out"',
         'exit "${GSTACK_TEST_EXIT_CODE:-0}"',
         '',
       ].join('\n'),
@@ -226,46 +227,42 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
     expect(cmdWin).toContain('--noprofile --norc --');
     expect(cmdWin).not.toMatch(/-EncodedCommand|-enc\b/i);
 
-    // Strip Git's usr/bin from Windows PATH to prove the launcher supplies Unix tools (cat, cygpath).
+    // Strip Git's usr/bin from Windows PATH (removing all case variants of PATH) while keeping
+    // standard Windows system env vars so the launcher must supply Unix tools (cat, cygpath).
     const sysRoot = process.env.SystemRoot ?? 'C:\\Windows';
     const strippedPath = sysRoot + '\\System32;' + sysRoot + '\\System32\\WindowsPowerShell\\v1.0';
+    const makeStrippedEnv = (exitCode: string): NodeJS.ProcessEnv => {
+      const env: NodeJS.ProcessEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (!/^path$/i.test(k) && v !== undefined) env[k] = v;
+      }
+      env.PATH = strippedPath;
+      env.GSTACK_TEST_PAYLOAD_OUT = payloadOut;
+      env.GSTACK_TEST_EXIT_CODE = exitCode;
+      return env;
+    };
     const psExe = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const codexWrapped = cmdWin + '\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1';
     const samplePayload = JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'hello native windows' });
 
     const run = spawnSync(psExe, ['-NoProfile', '-Command', codexWrapped], {
       input: samplePayload,
-      env: {
-        SystemRoot: sysRoot,
-        COMSPEC: process.env.COMSPEC ?? path.join(sysRoot, 'System32', 'cmd.exe'),
-        TEMP: process.env.TEMP ?? os.tmpdir(),
-        TMP: process.env.TMP ?? os.tmpdir(),
-        USERPROFILE: process.env.USERPROFILE ?? os.homedir(),
-        PATH: strippedPath,
-        GSTACK_TEST_PAYLOAD_OUT: payloadOut,
-        GSTACK_TEST_EXIT_CODE: '0',
-      },
+      env: makeStrippedEnv('0'),
       encoding: 'utf8',
       timeout: 60_000,
     });
     expect(run.status, 'cmdWin=' + cmdWin + '\nstdout=' + run.stdout + '\nstderr=' + run.stderr).toBe(0);
-    expect(fs.existsSync(payloadOut), 'missing payloadOut; cmdWin=' + cmdWin + '\nstdout=' + run.stdout + '\nstderr=' + run.stderr).toBe(true);
+    expect(
+      fs.existsSync(payloadOut),
+      'missing payloadOut; dir=' + JSON.stringify(fs.readdirSync(dir)) + '\ncmdWin=' + cmdWin + '\nstdout=' + run.stdout + '\nstderr=' + run.stderr,
+    ).toBe(true);
     expect(JSON.parse(fs.readFileSync(payloadOut, 'utf8'))).toEqual(JSON.parse(samplePayload));
     expect(fs.existsSync(markerPwned)).toBe(false);
 
     // Verify non-zero exit code propagates cleanly through Codex's PowerShell wrapper.
     const nonZero = spawnSync(psExe, ['-NoProfile', '-Command', codexWrapped], {
       input: samplePayload,
-      env: {
-        SystemRoot: sysRoot,
-        COMSPEC: process.env.COMSPEC ?? path.join(sysRoot, 'System32', 'cmd.exe'),
-        TEMP: process.env.TEMP ?? os.tmpdir(),
-        TMP: process.env.TMP ?? os.tmpdir(),
-        USERPROFILE: process.env.USERPROFILE ?? os.homedir(),
-        PATH: strippedPath,
-        GSTACK_TEST_PAYLOAD_OUT: payloadOut,
-        GSTACK_TEST_EXIT_CODE: '7',
-      },
+      env: makeStrippedEnv('7'),
       encoding: 'utf8',
       timeout: 60_000,
     });
@@ -277,16 +274,7 @@ describe('Codex native Windows commandWindows launcher (readable PowerShell)', (
       fs.rmSync(payloadOut, { force: true });
       const runPwsh = spawnSync(pwsh, ['-NoProfile', '-Command', codexWrapped], {
         input: samplePayload,
-        env: {
-          SystemRoot: sysRoot,
-          COMSPEC: process.env.COMSPEC ?? path.join(sysRoot, 'System32', 'cmd.exe'),
-          TEMP: process.env.TEMP ?? os.tmpdir(),
-          TMP: process.env.TMP ?? os.tmpdir(),
-          USERPROFILE: process.env.USERPROFILE ?? os.homedir(),
-          PATH: strippedPath,
-          GSTACK_TEST_PAYLOAD_OUT: payloadOut,
-          GSTACK_TEST_EXIT_CODE: '0',
-        },
+        env: makeStrippedEnv('0'),
         encoding: 'utf8',
         timeout: 60_000,
       });
