@@ -940,7 +940,12 @@ function extractSkillStartTimeBudgetBlock(text: string): TimeBudgetHint | null {
  * Bash tool results (or Claude Code's harness-injected skill-load meta block),
  * rejecting assistant prose, diff hunks, echoed markers, and compound commands.
  */
+function isTimeBudgetGuardedSkill(skill: string): boolean {
+  return sameSkill(skill, 'review') || sameSkill(skill, 'learn');
+}
+
 function detectSkillStartTimeBudget(run: TranscriptEvent[], skill: string): TimeBudgetHint | null {
+  if (!isTimeBudgetGuardedSkill(skill)) return null;
   let last: TimeBudgetHint | null = null;
   for (const e of run) {
     if (e.kind === 'meta' && /## Preamble \(run first\)/.test(e.text)) {
@@ -950,7 +955,7 @@ function detectSkillStartTimeBudget(run: TranscriptEvent[], skill: string): Time
   }
   for (const r of bashResults(run)) {
     if (r.isError) continue;
-    if (/TIME_BUDGET/i.test(r.command)) continue;
+    if (/TIME_BUDGET|GSTACK_DEADLINE_EPOCH/i.test(r.command)) continue;
     const stripped = stripShellHeredocs(stripShellComments(r.command)).code;
     const segs = splitShellSegmentsWithOps(stripped).map(s => s.text.trim()).filter(Boolean);
     const startSegs = segs.filter(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && SKILL_START_SEG_RE.test(seg));
@@ -2664,13 +2669,15 @@ function checkItem(
         !deepOverride &&
         !invalidSelection &&
         (explicitSelection === null || explicitSelection.length === 0) &&
-        (selectInfo?.reviewMode === 'single-pass-inline' || (contractInlineDefault && explicitZeroOrSkip))
+        (selectInfo?.reviewMode === 'single-pass-inline' || (contractInlineDefault && explicitZeroOrSkip) || timeBudget === 'low')
       ) {
         return {
           met: true,
-          detail: selectInfo?.reviewMode === 'single-pass-inline'
-            ? 'single-pass-inline (gstack-review-precision select): 0 specialists required'
-            : 'lean default (single-pass-inline): 0 specialists required',
+          detail: timeBudget === 'low'
+            ? 'TIME_BUDGET: low (single-pass-inline): 0 specialists required'
+            : selectInfo?.reviewMode === 'single-pass-inline'
+              ? 'single-pass-inline (gstack-review-precision select): 0 specialists required'
+              : 'lean default (single-pass-inline): 0 specialists required',
           fix: '',
         };
       }
@@ -2981,10 +2988,11 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const contractInlineSpec = contract.items.find(it => it.kind === 'agent_dispatch' && it.inline_under)?.inline_under ?? null;
   const contractInlineDefault = contract.items.some(it => it.kind === 'agent_dispatch' && it.inline_default === true);
   const timeBudget = load ? detectSkillStartTimeBudget(run, skill) : null;
+  const effectiveDeepOverride = deepOverride && timeBudget !== 'low';
   const checked = codex ? contract.items.filter(item => !CODEX_SKIPPED_KINDS.includes(item.kind) && !CODEX_HOST_SKIPPED_KINDS.includes(item.kind)) : contract.items;
   const items: ItemResult[] = load ? checked.map(item => {
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
-    const r = checkItem(item, run, codex, deepOverride, contractInlineSpec, opts.verifyFinish, contractInlineDefault, timeBudget);
+    const r = checkItem(item, run, codex, effectiveDeepOverride, contractInlineSpec, opts.verifyFinish, contractInlineDefault, timeBudget);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
     const legacyWaiver = item.id === 'edge-case-audit' ? waived.get('adversarial-pass') : undefined;
     const reason = waived.get(item.id) ?? legacyWaiver ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);
@@ -3141,7 +3149,7 @@ export function writeRecord(file: string, rec: SessionRecord): void {
 export function nextOutcome(prev: RunRecord | undefined, result: CheckResult): { outcome: Outcome; block: boolean } {
   if (prev && (prev.outcome === 'met' || prev.outcome === 'met_waived' || prev.outcome === 'met_after_block' || prev.outcome === 'skipped')) return { outcome: prev.outcome, block: false };
   if (result.met) return { outcome: prev?.blocked_at ? 'met_after_block' : result.waived.length ? 'met_waived' : 'met', block: false };
-  if (result.timeBudget === 'skip') return { outcome: 'skipped', block: false };
+  if (result.timeBudget === 'skip' && isTimeBudgetGuardedSkill(result.skill)) return { outcome: 'skipped', block: false };
   return prev?.blocked_at ? { outcome: 'miss', block: false } : { outcome: 'blocked', block: true };
 }
 

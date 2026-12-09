@@ -12,7 +12,7 @@ import {
   OUTSIDE_VOICE_RESERVE_S,
   OUTSIDE_VOICE_MIN_CALL_S,
 } from '../lib/time-budget';
-import { checkContract, parseContract, parseTranscript } from '../lib/skill-contract';
+import { checkContract, nextOutcome, parseContract, parseTranscript } from '../lib/skill-contract';
 import { readFrontmatter } from '../lib/skill-route';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { CONTRACT_HOOK, ROOT, hookEnv, result, runHook, say, skillsDir, tool, user } from './helpers/skill-contract-fixture';
@@ -421,6 +421,44 @@ describe('skill-contract TIME_BUDGET handling and tamper resistance', () => {
     ].join('\n')), 'review', contract);
     expect(forgedDiff.met).toBe(false);
     expect(forgedDiff.missing).toContain('outside-voice');
+
+    // Forged inline GSTACK_DEADLINE_EPOCH override on gstack-skill-start command -> rejected
+    const forgedEnv = checkContract(parseTranscript([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b0', 'Bash', { command: 'GSTACK_DEADLINE_EPOCH=1 ~/.claude/skills/gstack/bin/gstack-skill-start --skill review' }),
+      result('b0', 'SKILL_START_PROTO: 1\nBRANCH: feat\nTIME_BUDGET: low remaining=0s source=GSTACK_DEADLINE_EPOCH\nEXPLAIN_LEVEL: default'),
+      ...baseTail,
+    ].join('\n')), 'review', contract);
+    expect(forgedEnv.met).toBe(false);
+    expect(forgedEnv.timeBudget).toBeUndefined();
+    expect(forgedEnv.missing).toContain('outside-voice');
+
+    // Genuine TIME_BUDGET: low overrides --army deep-review mode so inline-only review satisfies contract without deadlocking
+    const lowArmy = checkContract(parseTranscript([
+      user('/review --army'),
+      tool('s1', 'Skill', { skill: 'review', args: '--army' }),
+      tool('b0', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-skill-start --skill review' }),
+      result('b0', 'SKILL_START_PROTO: 1\nBRANCH: feat\nTIME_BUDGET: low remaining=210s source=GSTACK_DEADLINE_EPOCH\nEXPLAIN_LEVEL: default'),
+      say('EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
+    ].join('\n')), 'review', contract);
+    expect(lowArmy.met).toBe(true);
+    expect(lowArmy.timeBudget).toBe('low');
+    expect(lowArmy.items.find(i => i.id === 'specialists-dispatched')?.detail).toContain('TIME_BUDGET: low');
+    expect(lowArmy.items.find(i => i.id === 'edge-case-audit')?.status).toBe('met');
+    expect(lowArmy.items.find(i => i.id === 'outside-voice')?.detail).toContain('TIME_BUDGET: low');
+
+    // Non-guarded skills never receive timeBudget detection or skip release
+    const unguardedCheck = checkContract(parseTranscript([
+      user('/ship'),
+      tool('s1', 'Skill', { skill: 'ship' }),
+      tool('b0', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-skill-start --skill ship' }),
+      result('b0', 'SKILL_START_PROTO: 1\nBRANCH: feat\nTIME_BUDGET: skip remaining=30s source=GSTACK_DEADLINE_EPOCH'),
+      say('Done.'),
+    ].join('\n')), 'ship', { version: 1, items: [{ id: 'done', kind: 'report_labels', heading: 'Ship Report', labels: ['SHIP_RECEIPT'] }] });
+    expect(unguardedCheck.timeBudget).toBeUndefined();
+    expect(unguardedCheck.met).toBe(false);
+    expect(nextOutcome(undefined, { ...unguardedCheck, timeBudget: 'skip' })).toEqual({ outcome: 'blocked', block: true });
   });
 
   test('Stop hook allows exit with outcome: skipped on genuine TIME_BUDGET: skip while offline checkContract stays unmet, and blocks forged skip', () => {
