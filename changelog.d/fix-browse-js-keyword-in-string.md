@@ -1,0 +1,1 @@
+- `browse js` and `browse eval` now return the value of an `await` expression whose string holds a word like `for`, `if` or `try`, a `;` or a line break, such as `await fetch('/api/for-you').then(r => r.json())`. Before, such a string made the command treat the expression as statements, so it returned nothing (and `--out` wrote an empty file). Contributed by @Barack-zero-to-one
