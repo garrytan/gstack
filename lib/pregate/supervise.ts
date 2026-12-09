@@ -85,6 +85,14 @@ export function groupAlive(pgid: number): boolean {
   try { process.kill(-pgid, 0); return true; } catch (e: any) { return e?.code === 'EPERM'; }
 }
 
+/** Poll local process liveness every 50 ms up to `graceMs` during SIGTERM -> SIGKILL shutdown. */
+export async function waitWhileAlive(graceMs: number, stillAlive: () => boolean): Promise<void> {
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline && stillAlive()) {
+    await new Promise(res => setTimeout(res, 50));
+  }
+}
+
 /** SIGKILL every supervised process tree and any saved shutdown groups (synchronous exit safety net and second-signal escalation). */
 export function cancelActive(): number {
   const pids = [...ACTIVE];
@@ -112,12 +120,7 @@ export async function cancelActiveGraceful(graceMs = 1000, opts: { keepShutdown?
     for (const g of groups) if (g > 1) PENDING_GROUPS.add(g);
     return { pid, groups };
   });
-  const deadline = Date.now() + graceMs;
-  while (Date.now() < deadline) {
-    const anyAlive = targets.some(t => [...t.groups].some(g => g > 1 && groupAlive(g)));
-    if (!anyAlive) break;
-    await new Promise(res => setTimeout(res, 50));
-  }
+  await waitWhileAlive(graceMs, () => targets.some(t => [...t.groups].some(g => g > 1 && groupAlive(g))));
   for (const t of targets) {
     for (const g of t.groups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
     if (ACTIVE.has(t.pid)) killTree(t.pid, 'SIGKILL', t.groups);

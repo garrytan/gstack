@@ -14,7 +14,7 @@ import { fragmentSlug } from './changelog-fragments';
 import { laneMapping, recordCiResult, type ShipLaneMapping } from './ci-carry';
 import { isConfigUnavailable, loadConfigFromBase, loadConfigFromUser } from './pregate/config';
 import { defaultUserConfigPath, userConfigRejection } from './pregate/context';
-import { groupAlive, killGroup, killPidTree, killTree } from './pregate/supervise';
+import { groupAlive, killGroup, killPidTree, killTree, waitWhileAlive } from './pregate/supervise';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides, stampOnlyLine } from './stamp-only';
 import { DEFAULT_POLICY, matchesAny } from './ship-policy';
@@ -113,12 +113,7 @@ export async function cancelActiveShipChildrenGraceful(graceMs = 2500): Promise<
     for (const p of killed.pids) if (p > 1 && p !== process.pid) PENDING_SHIP_PIDS.add(p);
     return { pid, detached, killed };
   });
-  const deadline = Date.now() + graceMs;
-  while (Date.now() < deadline) {
-    const anyAlive = targets.some(t => targetsAlive(t.detached, t.killed));
-    if (!anyAlive) break;
-    await new Promise(res => setTimeout(res, 50));
-  }
+  await waitWhileAlive(graceMs, () => targets.some(t => targetsAlive(t.detached, t.killed)));
   for (const t of targets) {
     if (ACTIVE_SHIP_PIDS.has(t.pid)) signalShipChild(t.pid, t.detached, 'SIGKILL', t.killed);
     else reapSurviving(t.detached, t.killed, t.pid);

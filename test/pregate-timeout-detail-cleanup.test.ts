@@ -25,6 +25,7 @@ const strayPids: number[] = [];
 afterEach(() => {
   while (strayPids.length) {
     const pid = strayPids.pop()!;
+    if (!Number.isInteger(pid) || pid <= 1) continue;
     try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
     try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
   }
@@ -403,16 +404,23 @@ test('spawns graceful, SIGTERM-ignoring, and detached grandchildren', async () =
     const repo = makeFixtureRepo();
     repos.push(repo);
     const pidFile = path.join(repo.root, 'lane-worker.pid');
-    const res = await runLanes(
-      repo.work,
-      [{ label: 'slow', command: `bash -c 'echo $$ > "${pidFile}"; sleep 600'` }],
-      1,
-      { timeoutMs: 2_000 },
-    );
-    expect(res[0]!.exit).not.toBe(0);
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    try {
+      process.env.GSTACK_STATE_ROOT = repo.env.GSTACK_STATE_ROOT;
+      const res = await runLanes(
+        repo.work,
+        [{ label: 'slow', command: `bash -c 'echo $$ > "${pidFile}"; sleep 600'` }],
+        1,
+        { timeoutMs: 2_000 },
+      );
+      expect(res[0]!.exit).not.toBe(0);
+    } finally {
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevState;
+    }
     const workerPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
-    strayPids.push(workerPid);
-    expect(workerPid).toBeGreaterThan(1);
+    expect(Number.isInteger(workerPid) && workerPid > 1).toBe(true);
+    if (Number.isInteger(workerPid) && workerPid > 1) strayPids.push(workerPid);
     expect(await goneSoon(workerPid, 6000), `lane worker pid ${workerPid} should be reaped on runLanes timeout`).toBe(true);
   });
 
