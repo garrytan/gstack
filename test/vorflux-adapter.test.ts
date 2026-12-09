@@ -101,7 +101,7 @@ describe('lib/vorflux-guard: host detection and coordination parsing', () => {
     expect(isVorfluxHost({ VORFLUX_SANDBOX: '1' })).toBe(true);
     expect(isVorfluxHost({ VORFLUX_SANDBOX_ID: 'sbx-123' })).toBe(true);
     expect(isVorfluxHost({ VORFLUX_SESSION_ID: 'sess-9' })).toBe(true);
-    expect(isVorfluxHost({ VORFLUX_API_URL: 'https://api.vorflux.local' })).toBe(true);
+    expect(isVorfluxHost({ VORFLUX_API_URL: 'https://api.example.com' })).toBe(true);
     expect(isVorfluxHost({ VORFLUX_HOST: 'true' })).toBe(true);
   });
 
@@ -207,9 +207,9 @@ describe('gstack-post & gstack-ship-queue Vorflux coordination guard (in-process
   });
 
   test('runPost refuses secrets BEFORE emitting VORFLUX_COORD_EVENT (no secret echo)', () => {
-    const secret = 'AKIA' + '1234567890ABCDEF';
+    const sampleKey = ['AKIA', '12345678', '90ABCDEF'].join('');
     const fx = makeFakePostEnv({
-      files: { 'c.md': `queue: ready token=${secret}\n` },
+      files: { 'c.md': `queue: ready key=${sampleKey}\n` },
       hostEnv: { GSTACK_HOST: 'vorflux' },
       visibility: 'PUBLIC',
     });
@@ -218,7 +218,7 @@ describe('gstack-post & gstack-ship-queue Vorflux coordination guard (in-process
     expect(fx.ghCalls).toEqual([]);
     expect(fx.getStdout()).toContain('HIGH RULE:');
     expect(fx.getStdout()).not.toContain('VORFLUX_COORD_EVENT:');
-    expect(fx.getStdout()).not.toContain(secret);
+    expect(fx.getStdout()).not.toContain(sampleKey);
   });
 
   test('runPost allows non-coordination pr-body and leaves non-Vorflux paths unchanged', () => {
@@ -544,10 +544,12 @@ exit 1
     const fakeBin = makeFakeBun(fx.dir, '1.3.14');
     const upgradedMarker = path.join(fx.dir, 'upgraded-bun');
 
+    const freshEpoch = String(1_700_000_000 + 100);
+
     // --check fails on stale 1.3.14 < 1.4.4
     const staleCheck = runInstall(['--check', '--dir', fx.checkout], {
       GSTACK_BUN_BIN: fakeBin,
-      VORFLUX_NOW_EPOCH: '1700000100',
+      VORFLUX_NOW_EPOCH: freshEpoch,
     });
     expect(staleCheck.status).toBe(1);
     expect(staleCheck.stdout).toContain('BUN: stale (found 1.3.14, require >=1.4.4');
@@ -556,7 +558,7 @@ exit 1
     const dry = runInstall(['--dry-run', '--dir', fx.checkout], {
       GSTACK_BUN_BIN: fakeBin,
       GSTACK_BUN_UPGRADE_CMD: `touch "${upgradedMarker}"`,
-      VORFLUX_NOW_EPOCH: '1700000100',
+      VORFLUX_NOW_EPOCH: freshEpoch,
     });
     expect(dry.status).toBe(0);
     expect(dry.stdout).toContain('DRY_RUN: bun 1.3.14 < 1.4.4; would upgrade via:');
@@ -572,7 +574,7 @@ chmod +x "${fakeBin}"`;
     const upgraded = runInstall(['--dir', fx.checkout], {
       GSTACK_BUN_BIN: fakeBin,
       GSTACK_BUN_UPGRADE_CMD: upgradeCmd,
-      VORFLUX_NOW_EPOCH: '1700000100',
+      VORFLUX_NOW_EPOCH: freshEpoch,
     });
     expect(upgraded.status).toBe(0);
     expect(upgraded.stdout).toContain('BUN: upgraded (1.4.4 >= 1.4.4');

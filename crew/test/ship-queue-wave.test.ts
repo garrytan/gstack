@@ -461,3 +461,17 @@ test('wave with no subcommand prints the wave help and exits usage', () => {
   const r = queue(fx, ['wave']);
   expect([r.status, r.out]).toEqual([EXIT.usage, WAVE_HELP + '\n']);
 }, 60_000);
+
+test('under GSTACK_HOST=vorflux, wave build refuses gh pr comment frozen notices and emits VORFLUX_COORD_EVENT', () => {
+  const fx = make();
+  const heads = threePrs(fx);
+  const r = queue(fx, ['wave', 'build', '--area', 'ship', '--prs', heads.map((h, i) => `${i + 1}@${h}`).join(',')], { GSTACK_HOST: 'vorflux' });
+  expect(r.status).toBe(EXIT.ok);
+  expect(r.out).toContain('FROZEN_NOTICE: #1 failed #2 failed #3 failed');
+  const events = r.out.split('\n').filter(l => l.startsWith('VORFLUX_COORD_EVENT: ')).map(l => JSON.parse(l.slice('VORFLUX_COORD_EVENT: '.length)));
+  expect(events.map((e: { target: string }) => e.target)).toEqual(['1', '2', '3']);
+  expect(events.every((e: { host: string; source: string; op: string; action: string }) => e.host === 'vorflux' && e.source === 'gstack-ship-queue' && e.op === 'pr-comment' && e.action === 'route_via_host_api')).toBe(true);
+  expect(r.err).toContain('GSTACK_HOST=vorflux');
+  const prs = fx.read().prs as Record<string, { comments?: Array<{ body: string }> }>;
+  expect([prs['1']?.comments ?? [], prs['2']?.comments ?? [], prs['3']?.comments ?? []]).toEqual([[], [], []]);
+}, 120_000);
