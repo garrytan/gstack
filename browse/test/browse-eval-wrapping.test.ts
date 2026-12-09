@@ -84,3 +84,35 @@ describe('browse js / eval wrapping (#2727)', () => {
     );
   });
 });
+
+// Value: `browse js` / `eval` must return the expression's value even when a
+// string literal holds a JS keyword, a `;` or a newline. Those are data, not
+// statements; reading them as statements picked the block wrapper and the
+// result came back undefined (an empty file with --out).
+describe('string literals do not force the block wrapper', () => {
+  const run = (code: string) => new Function('return ' + wrapForEvaluate(code))();
+
+  it('returns the value when a string holds a keyword', async () => {
+    expect(await run("await Promise.resolve('/api/for-you')")).toBe('/api/for-you');
+    expect(await run('await Promise.resolve(".try-again").then(s => s.slice(1))')).toBe('try-again');
+  });
+
+  it('returns the value when a string holds a semicolon', async () => {
+    expect(await run("await Promise.resolve('a; b')")).toBe('a; b');
+  });
+
+  it('returns the value when a template literal spans lines', async () => {
+    expect(await run('await Promise.resolve(`line one\nif two`)')).toBe('line one\nif two');
+  });
+
+  it('handles escaped quotes and apostrophes inside strings', async () => {
+    expect(await run(String.raw`await Promise.resolve('it\'s; for')`)).toBe("it's; for");
+    expect(await run('await Promise.resolve("don\'t return")')).toBe("don't return");
+  });
+
+  it('still uses the block wrapper for a real statement outside a string', async () => {
+    expect(needsBlockWrapper("await Promise.resolve('x'); return 'y'")).toBe(true);
+    expect(await run("await Promise.resolve('x'); return 'y'")).toBe('y');
+    expect(needsBlockWrapper("const v = await Promise.resolve('for'); return v")).toBe(true);
+  });
+});

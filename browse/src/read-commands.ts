@@ -118,7 +118,8 @@ export function isSingleParenOrIifeExpression(code: string): boolean {
 export function needsBlockWrapper(code: string): boolean {
   const trimmed = code.trim();
   if (isSingleParenOrIifeExpression(trimmed)) return false;
-  const clean = trimmed.replace(/;+\s*$/, '');
+  // String literals are data: a keyword, `;` or newline inside one is not a statement.
+  const clean = trimmed.replace(/;+\s*$/, '').replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/g, '""');
   if (clean.split('\n').length > 1) return true;
   if (/\b(const|let|var|function|class|return|throw|if|for|while|switch|try)\b/.test(clean)) return true;
   if (clean.includes(';')) return true;
