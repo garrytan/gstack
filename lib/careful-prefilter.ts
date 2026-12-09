@@ -54,7 +54,7 @@ export const PREFILTER_RULES: PrefilterRules = {
  * changing that script, re-check the rules above against it, extend test/helpers/hook-fuzz.ts with the new rule's
  * words, and update this value; test/hook-fast-paths.test.ts fails until they agree.
  */
-export const CHECK_CAREFUL_SHA256 = 'dd9e6c7b60f91c2b4a6db021b2d0870a466273d91e8936ca4afbb046e56a11d7';
+export const CHECK_CAREFUL_SHA256 = '5271c444681199a94732be5cab2f69d8a52eee231ad5607d31b9fd049be25459';
 
 /**
  * sha256 of the careful/bin/hook-extract.sh that check-careful.sh sources. The script asks about every command when it

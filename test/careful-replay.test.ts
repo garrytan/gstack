@@ -603,6 +603,12 @@ describe('additive careful hardening: comma build args, semicolon PowerShell fla
     ['module-qualified Remove-Item with double backslash in pwsh -c', 'pwsh -c "Microsoft.PowerShell.Management\\\\Remove-Item C:\\proj \u2014Force"', 'Bash', 'ask'],
     ['module-qualified Remove-Item unquoted after pwsh -c', 'pwsh -c Microsoft.PowerShell.Management\\Remove-Item C:\\proj -Recurse', 'Bash', 'ask'],
     ['call-operator quoted module-qualified Remove-Item (PowerShell)', "& 'Microsoft.PowerShell.Management\\Remove-Item' -Recurse C:\\proj", 'PowerShell', 'ask'],
+    ['call-operator quoted module-qualified Remove-Item (Bash)', "& 'Microsoft.PowerShell.Management\\Remove-Item' -Recurse C:\\proj", 'Bash', 'ask'],
+    ['call-operator double-quoted module-qualified Remove-Item (Bash)', '& "Microsoft.PowerShell.Management\\Remove-Item" C:\\proj \u2013Recurse; echo done', 'Bash', 'ask'],
+    ['call-operator quoted Storage Clear-Disk (PowerShell)', "& 'Storage\\Clear-Disk'", 'PowerShell', 'ask'],
+    ['call-operator quoted Storage Clear-Disk (Bash)', "& 'Storage\\Clear-Disk'", 'Bash', 'ask'],
+    ['pwsh -c quoted Clear-Disk launcher invocation', 'pwsh -c "Clear-Disk"', 'Bash', 'ask'],
+    ['pwsh -c piped Format-Volume invocation', 'pwsh -c "Get-Volume D | Format-Volume"', 'Bash', 'ask'],
     ['assignment RHS module-qualified Remove-Item (PowerShell)', '$null = Microsoft.PowerShell.Management\\Remove-Item C:\\proj -Recurse; echo done', 'PowerShell', 'ask'],
     ['module-qualified Format-Volume (Bash)', 'Storage\\Format-Volume -DriveLetter D', 'Bash', 'ask'],
     ['module-qualified Clear-Disk (Bash)', 'Storage\\Clear-Disk -Number 1', 'Bash', 'ask'],
@@ -622,6 +628,14 @@ describe('additive careful hardening: comma build args, semicolon PowerShell fla
     ['control: module-qualified Remove-Item with -Filter only (Bash)', 'Microsoft.PowerShell.Management\\Remove-Item -Filter *.tmp x', 'Bash', 'allow'],
     ['control: quoted en-dash Remove-Item in echo', 'echo "Remove-Item \u2013Recurse C:\\proj"', 'Bash', 'allow'],
     ['control: quoted semicolon-delimited Remove-Item in echo', 'echo "a; Remove-Item x -Recurse; echo b"', 'Bash', 'allow'],
+    ['control: Get-Help quoted Clear-Disk (PowerShell)', 'Get-Help "Clear-Disk"', 'PowerShell', 'allow'],
+    ['control: Get-Help single-quoted Format-Volume (PowerShell)', "Get-Help 'Format-Volume'", 'PowerShell', 'allow'],
+    ['control: Get-Help quoted Clear-Content (PowerShell)', 'Get-Help "Clear-Content"', 'PowerShell', 'allow'],
+    ['control: Get-Help quoted Invoke-Expression (PowerShell)', 'Get-Help "Invoke-Expression"', 'PowerShell', 'allow'],
+    ['control: nested pwsh Get-Help quoted Clear-Disk', `pwsh -c "Get-Help 'Clear-Disk'"`, 'Bash', 'allow'],
+    ['control: nested pwsh Write-Output quoted Remove-Item -Recurse', `pwsh -c "Write-Output 'Remove-Item C:\\proj -Recurse'"`, 'Bash', 'allow'],
+    ['control: call-operator benign executable (PowerShell)', '& "C:\\Program Files\\nodejs\\node.exe" --version', 'PowerShell', 'allow'],
+    ['control: quoted call-operator Remove-Item inside echo (Bash)', `echo "a; & 'Remove-Item' -Recurse C:\\proj"`, 'Bash', 'allow'],
   ] as Array<[string, string, string, Decision]>)('%s -> %s', (_label, command, tool, expected) => {
     expect(decide(command, 'clean', tool).decision).toBe(expected);
   });
@@ -635,6 +649,9 @@ describe('additive careful hardening: comma build args, semicolon PowerShell fla
     ['win-codex en-dash rm', 'rm \u2013r C:\\proj', 'ask', 'ps_remove_item'],
     ['win-codex em-dash ri + semicolon', 'ri \u2014fo C:\\proj; echo done', 'ask', 'ps_remove_item'],
     ['win-codex module-qualified + en-dash + semicolon', 'Microsoft.PowerShell.Management\\Remove-Item C:\\proj \u2013Recurse; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex call-operator quoted module-qualified Remove-Item', "& 'Microsoft.PowerShell.Management\\Remove-Item' -Recurse C:\\proj", 'ask', 'ps_remove_item'],
+    ['win-codex call-operator double-quoted rm alias', '& "rm" C:\\proj \u2013r; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex call-operator quoted Storage Clear-Disk', "& 'Storage\\Clear-Disk'", 'ask', 'ps_clear_disk'],
     ['win-codex control: plain rm -r dist stays allowed', 'rm -r dist', 'allow', ''],
     ['win-codex control: quoted semicolon Remove-Item stays allowed', "rg '; Remove-Item x -Recurse;' .", 'allow', ''],
   ] as Array<[string, string, Decision, string]>)('%s -> %s', (_label, command, expected, pattern) => {
