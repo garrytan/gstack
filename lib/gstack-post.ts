@@ -44,6 +44,7 @@ import { parseChangelog } from "./changelog-check";
 import { versionWidth } from "./version-source";
 import { securityFingerprints } from "./security-findings";
 import { approvalsGrantStopSpans } from "./approval-record";
+import { guardVorfluxComment } from "./vorflux-guard";
 
 export const OPS = ["pr-comment", "issue-comment", "reply", "pr-title", "pr-body", "pr-create", "issue-create", "fold"] as const;
 export type Op = (typeof OPS)[number];
@@ -60,6 +61,8 @@ export interface PostEnv {
   hostPublish?(op: Op, target: string | undefined, parts: Array<[Part, string]>, dest: HostDest): string;
   /** GH_REPO: gh's PR and issue commands write there, but gh repo view ignores it, so the destination read names it. */
   ghRepo?: string;
+  /** Host environment passed by the CLI for host-specific write guards (e.g. GSTACK_HOST=vorflux). */
+  hostEnv?: NodeJS.ProcessEnv;
 }
 
 /** Where the gh write would have gone, so the host's PR tool can send the hand-off to the same place. */
@@ -878,6 +881,21 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
           ? "gstack-post: the text, destination or findings changed since that token; nothing was posted. Ask about these findings again.\n"
           : "gstack-post: MEDIUM findings; nothing was posted. Ask the user about each finding; to post these exact bytes, rerun with --confirm <token>. Any edit needs a new scan.\n");
         return EXIT.confirm;
+      }
+    }
+    if (COMMENT_OPS.has(req.op) && remote.kind === "github" && body !== undefined && env.hostEnv) {
+      const blocked = guardVorfluxComment({
+        source: "gstack-post",
+        op: req.op,
+        target: n,
+        repo: env.ghRepo?.trim() || remote.segments.join("/"),
+        body,
+        env: env.hostEnv,
+      });
+      if (blocked.refused) {
+        env.out(blocked.stdout);
+        env.err(blocked.stderr);
+        return EXIT.refused;
       }
     }
     if (env.hostPublish) {

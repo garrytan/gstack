@@ -1,0 +1,488 @@
+#!/usr/bin/env sh
+# Idempotent gstack bootstrapper and freshness guard for Vorflux sandboxes.
+#
+# Clones or fast-forwards garrytan/gstack on main (refusing dirty or diverged
+# checkouts cleanly; auto-fast-forwarding checkouts >24h old), verifies Bun
+# against .bun-version / package.json engines.bun (>=1.4.2) with safe upgrade
+# when stale, and prints the Vorflux environment exports.
+#
+# Usage:
+#   sh vorflux/install.sh [options]
+#
+# Options:
+#   --dry-run          Show clone/fast-forward, Bun, and env actions without mutating anything
+#   --check            Read-only health check (exits non-zero if missing, dirty, diverged, stale, or Bun too old)
+#   --dir <path>       Target gstack checkout directory (default: $HOME/.local/share/gstack)
+#   --repo <url>       Git remote URL (default: https://github.com/garrytan/gstack.git)
+#   --branch <name>    Branch to track (default: main)
+#   --no-upgrade-bun   Report stale Bun instead of running the Bun installer
+#   --env              Print export lines only and exit 0
+#   -h, --help         Show this help text
+set -eu
+
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SCRIPT_REPO=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+DEFAULT_REPO="https://github.com/garrytan/gstack.git"
+DEFAULT_BRANCH="main"
+DEFAULT_MIN_BUN="1.4.2"
+STALE_SECONDS="${VORFLUX_STALE_SECONDS:-86400}"
+
+DIR="${GSTACK_DIR:-$HOME/.local/share/gstack}"
+REPO="${GSTACK_REPO:-$DEFAULT_REPO}"
+BRANCH="${GSTACK_BRANCH:-$DEFAULT_BRANCH}"
+DRY_RUN=0
+CHECK_ONLY=0
+UPGRADE_BUN=1
+ENV_ONLY=0
+
+usage() {
+  cat <<'USAGE'
+Usage: sh vorflux/install.sh [options]
+
+Bootstrap or refresh gstack inside a Vorflux sandbox.
+
+Options:
+  --dry-run          Print planned git, Bun, and env actions without modifying disk
+  --check            Read-only status check (exits 1 if missing, dirty, diverged, stale, or Bun too old)
+  --dir <path>       Target gstack checkout directory (default: $HOME/.local/share/gstack)
+  --repo <url>       Repository URL to clone (default: https://github.com/garrytan/gstack.git)
+  --branch <name>    Branch to track (default: main)
+  --no-upgrade-bun   Skip automatic Bun upgrade when sandbox Bun is stale
+  --env              Print GSTACK_HOST and GSTACK_PREGATE_CI_CARRY exports only
+  -h, --help         Show this help message
+USAGE
+}
+
+die() {
+  printf 'vorflux-install: %s\n' "$*" >&2
+  exit 1
+}
+
+die_usage() {
+  printf 'vorflux-install: %s\n' "$*" >&2
+  printf 'Run with --help for usage.\n' >&2
+  exit 2
+}
+
+print_exports() {
+  printf 'export GSTACK_HOST=vorflux\n'
+  printf 'export GSTACK_PREGATE_CI_CARRY=1\n'
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --check)
+      CHECK_ONLY=1
+      shift
+      ;;
+    --dir)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || die_usage "--dir requires a path"
+      DIR="$2"
+      shift 2
+      ;;
+    --dir=*)
+      DIR="${1#--dir=}"
+      [ -n "$DIR" ] || die_usage "--dir requires a path"
+      shift
+      ;;
+    --repo)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || die_usage "--repo requires a URL"
+      REPO="$2"
+      shift 2
+      ;;
+    --repo=*)
+      REPO="${1#--repo=}"
+      [ -n "$REPO" ] || die_usage "--repo requires a URL"
+      shift
+      ;;
+    --branch)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || die_usage "--branch requires a branch name"
+      BRANCH="$2"
+      shift 2
+      ;;
+    --branch=*)
+      BRANCH="${1#--branch=}"
+      [ -n "$BRANCH" ] || die_usage "--branch requires a branch name"
+      shift
+      ;;
+    --no-upgrade-bun)
+      UPGRADE_BUN=0
+      shift
+      ;;
+    --env)
+      ENV_ONLY=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die_usage "unknown option: $1"
+      ;;
+  esac
+done
+
+if [ "$ENV_ONLY" -eq 1 ]; then
+  print_exports
+  exit 0
+fi
+
+# Strip non-version prefix (>=, ^, ~, v, whitespace) to extract MAJOR.MINOR.PATCH.
+normalize_semver() {
+  printf '%s' "$1" | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+# Return 0 if semver $1 >= $2, 1 otherwise.
+semver_gte() {
+  a_norm=$(normalize_semver "$1")
+  b_norm=$(normalize_semver "$2")
+  [ -n "$a_norm" ] && [ -n "$b_norm" ] || return 1
+  awk -v a="$a_norm" -v b="$b_norm" '
+    BEGIN {
+      split(a, av, ".");
+      split(b, bv, ".");
+      for (i = 1; i <= 3; i++) {
+        ai = (av[i] == "" ? 0 : av[i] + 0);
+        bi = (bv[i] == "" ? 0 : bv[i] + 0);
+        if (ai > bi) exit 0;
+        if (ai < bi) exit 1;
+      }
+      exit 0;
+    }
+  '
+}
+
+resolve_bun_bin() {
+  if [ -n "${GSTACK_BUN_BIN:-}" ]; then
+    if [ -x "$GSTACK_BUN_BIN" ]; then
+      printf '%s' "$GSTACK_BUN_BIN"
+      return 0
+    fi
+    return 1
+  fi
+  if command -v bun >/dev/null 2>&1; then
+    command -v bun
+    return 0
+  fi
+  if [ -x "$HOME/.bun/bin/bun" ]; then
+    printf '%s' "$HOME/.bun/bin/bun"
+    return 0
+  fi
+  return 1
+}
+
+read_engines_bun() {
+  pkg_file="$1"
+  [ -f "$pkg_file" ] || return 0
+  bun_probe=""
+  if bun_probe=$(resolve_bun_bin 2>/dev/null); then
+    raw=$("$bun_probe" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); if (p.engines && p.engines.bun) process.stdout.write(String(p.engines.bun));' "$pkg_file" 2>/dev/null || true)
+    if [ -n "$raw" ]; then
+      normalize_semver "$raw"
+      return 0
+    fi
+  fi
+  raw=$(awk '
+    /"engines"[[:space:]]*:/ { in_engines = 1 }
+    in_engines && /"bun"[[:space:]]*:/ { print; exit }
+    in_engines && /}/ { in_engines = 0 }
+  ' "$pkg_file" 2>/dev/null || true)
+  normalize_semver "$raw"
+}
+
+detect_required_bun() {
+  root="$1"
+  pin_ver=""
+  engine_ver=""
+  if [ -f "$root/.bun-version" ]; then
+    pin_ver=$(normalize_semver "$(head -n 1 "$root/.bun-version" | tr -d '\r')")
+  fi
+  if [ -f "$root/package.json" ]; then
+    engine_ver=$(read_engines_bun "$root/package.json")
+  fi
+  if [ -n "$pin_ver" ] && [ -n "$engine_ver" ]; then
+    if semver_gte "$engine_ver" "$pin_ver"; then
+      printf '%s' "$engine_ver"
+    else
+      printf '%s' "$pin_ver"
+    fi
+    return 0
+  fi
+  if [ -n "$pin_ver" ]; then
+    printf '%s' "$pin_ver"
+    return 0
+  fi
+  if [ -n "$engine_ver" ]; then
+    printf '%s' "$engine_ver"
+    return 0
+  fi
+  printf '%s' "$DEFAULT_MIN_BUN"
+}
+
+now_epoch() {
+  if [ -n "${VORFLUX_NOW_EPOCH:-}" ]; then
+    printf '%s' "$VORFLUX_NOW_EPOCH"
+  else
+    date +%s
+  fi
+}
+
+file_mtime_epoch() {
+  target="$1"
+  [ -e "$target" ] || return 1
+  if stat -c %Y "$target" >/dev/null 2>&1; then
+    stat -c %Y "$target"
+    return 0
+  fi
+  if stat -f %m "$target" >/dev/null 2>&1; then
+    stat -f %m "$target"
+    return 0
+  fi
+  return 1
+}
+
+check_git_clean_and_branch() {
+  checkout="$1"
+  git -C "$checkout" rev-parse --is-inside-work-tree >/dev/null 2>&1     || die "refused: $checkout exists but is not a git checkout"
+
+  dirty=$(git -C "$checkout" status --porcelain 2>/dev/null || true)
+  if [ -n "$dirty" ]; then
+    first_dirty=$(printf '%s\n' "$dirty" | head -n 5 | tr '\n' '; ')
+    die "refused: dirty checkout at $checkout ($first_dirty); commit, stash, or clean it before updating"
+  fi
+
+  cur_branch=$(git -C "$checkout" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  if [ -z "$cur_branch" ]; then
+    die "refused: detached HEAD at $checkout; switch to $BRANCH before updating"
+  fi
+  if [ "$cur_branch" != "$BRANCH" ]; then
+    die "refused: checkout at $checkout is on branch '$cur_branch', expected '$BRANCH'"
+  fi
+}
+
+check_git_divergence() {
+  checkout="$1"
+  ref="$2"
+  head_sha=$(git -C "$checkout" rev-parse HEAD)
+  ref_sha=$(git -C "$checkout" rev-parse "$ref")
+  if [ "$head_sha" = "$ref_sha" ]; then
+    printf 'current'
+    return 0
+  fi
+  if git -C "$checkout" merge-base --is-ancestor "$head_sha" "$ref_sha" 2>/dev/null; then
+    printf 'behind'
+    return 0
+  fi
+  if git -C "$checkout" merge-base --is-ancestor "$ref_sha" "$head_sha" 2>/dev/null; then
+    printf 'ahead'
+    return 0
+  fi
+  printf 'diverged'
+}
+
+checkout_is_stale() {
+  checkout="$1"
+  now=$(now_epoch)
+  ref_ts=""
+  git_dir=$(git -C "$checkout" rev-parse --git-dir 2>/dev/null || true)
+  if [ -n "$git_dir" ]; then
+    case "$git_dir" in
+      /*) fetch_head="$git_dir/FETCH_HEAD" ;;
+      *) fetch_head="$checkout/$git_dir/FETCH_HEAD" ;;
+    esac
+    if [ -f "$fetch_head" ]; then
+      ref_ts=$(file_mtime_epoch "$fetch_head" 2>/dev/null || true)
+    fi
+  fi
+  if [ -z "$ref_ts" ]; then
+    ref_ts=$(git -C "$checkout" log -1 --format=%ct HEAD 2>/dev/null || printf '0')
+  fi
+  age=$((now - ref_ts))
+  [ "$age" -gt "$STALE_SECONDS" ]
+}
+
+GIT_STATUS="ok"
+BUN_STATUS="ok"
+FAIL_COUNT=0
+
+# --- Step 1: Checkout clone / fast-forward ---
+if [ ! -e "$DIR" ]; then
+  if [ "$CHECK_ONLY" -eq 1 ]; then
+    printf 'GIT: missing (%s)\n' "$DIR"
+    GIT_STATUS="missing"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+  elif [ "$DRY_RUN" -eq 1 ]; then
+    printf 'DRY_RUN: git clone --single-branch --branch %s %s %s\n' "$BRANCH" "$REPO" "$DIR"
+    GIT_STATUS="would-clone"
+  else
+    mkdir -p "$(dirname -- "$DIR")"
+    git clone --quiet --single-branch --branch "$BRANCH" "$REPO" "$DIR"       || die "git clone failed for $REPO ($BRANCH)"
+    new_sha=$(git -C "$DIR" rev-parse --short HEAD)
+    printf 'GIT: cloned %s at %s\n' "$DIR" "$new_sha"
+    GIT_STATUS="cloned"
+  fi
+else
+  check_git_clean_and_branch "$DIR"
+  remote_ref="refs/remotes/origin/$BRANCH"
+  has_remote_ref=0
+  if git -C "$DIR" rev-parse --verify --quiet "$remote_ref" >/dev/null 2>&1; then
+    has_remote_ref=1
+  fi
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if [ "$has_remote_ref" -eq 1 ]; then
+      rel=$(check_git_divergence "$DIR" "$remote_ref")
+      case "$rel" in
+        ahead|diverged)
+          die "refused: checkout at $DIR has $rel commits relative to origin/$BRANCH; refusing to overwrite"
+          ;;
+        behind)
+          printf 'DRY_RUN: git -C %s fetch --quiet origin %s && git -C %s merge --ff-only origin/%s\n' "$DIR" "$BRANCH" "$DIR" "$BRANCH"
+          GIT_STATUS="would-ff"
+          ;;
+        current)
+          if checkout_is_stale "$DIR"; then
+            printf 'DRY_RUN: checkout is >%ss old; would run git -C %s fetch --quiet origin %s && git -C %s merge --ff-only origin/%s\n' "$STALE_SECONDS" "$DIR" "$BRANCH" "$DIR" "$BRANCH"
+            GIT_STATUS="would-refresh-stale"
+          else
+            printf 'DRY_RUN: checkout at %s is clean and current (%s)\n' "$DIR" "$(git -C "$DIR" rev-parse --short HEAD)"
+            GIT_STATUS="current"
+          fi
+          ;;
+      esac
+    else
+      printf 'DRY_RUN: git -C %s fetch --quiet origin %s && git -C %s merge --ff-only origin/%s\n' "$DIR" "$BRANCH" "$DIR" "$BRANCH"
+      GIT_STATUS="would-fetch"
+    fi
+  elif [ "$CHECK_ONLY" -eq 1 ]; then
+    if [ "$has_remote_ref" -eq 1 ]; then
+      rel=$(check_git_divergence "$DIR" "$remote_ref")
+      case "$rel" in
+        ahead|diverged)
+          printf 'GIT: %s (%s relative to origin/%s)\n' "$rel" "$DIR" "$BRANCH"
+          GIT_STATUS="$rel"
+          FAIL_COUNT=$((FAIL_COUNT + 1))
+          ;;
+        behind)
+          printf 'GIT: behind (%s is behind origin/%s; rerun without --check to fast-forward)\n' "$DIR" "$BRANCH"
+          GIT_STATUS="behind"
+          FAIL_COUNT=$((FAIL_COUNT + 1))
+          ;;
+        current)
+          if checkout_is_stale "$DIR"; then
+            printf 'GIT: stale (%s is >%ss old; rerun without --check to fetch and fast-forward)\n' "$DIR" "$STALE_SECONDS"
+            GIT_STATUS="stale"
+            FAIL_COUNT=$((FAIL_COUNT + 1))
+          else
+            printf 'GIT: ok (%s at %s)\n' "$DIR" "$(git -C "$DIR" rev-parse --short HEAD)"
+            GIT_STATUS="ok"
+          fi
+          ;;
+      esac
+    else
+      if checkout_is_stale "$DIR"; then
+        printf 'GIT: stale (%s has no origin/%s ref and is >%ss old)\n' "$DIR" "$BRANCH" "$STALE_SECONDS"
+        GIT_STATUS="stale"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+      else
+        printf 'GIT: ok (%s at %s)\n' "$DIR" "$(git -C "$DIR" rev-parse --short HEAD)"
+        GIT_STATUS="ok"
+      fi
+    fi
+  else
+    stale_note=""
+    if checkout_is_stale "$DIR"; then
+      stale_note=" (auto-refreshing checkout >${STALE_SECONDS}s old)"
+    fi
+    git -C "$DIR" fetch --quiet origin "$BRANCH"       || die "git fetch origin $BRANCH failed in $DIR"
+    rel=$(check_git_divergence "$DIR" "refs/remotes/origin/$BRANCH")
+    case "$rel" in
+      ahead|diverged)
+        die "refused: checkout at $DIR has $rel commits relative to origin/$BRANCH; refusing to overwrite"
+        ;;
+      behind)
+        old_sha=$(git -C "$DIR" rev-parse --short HEAD)
+        git -C "$DIR" merge --ff-only -q "refs/remotes/origin/$BRANCH"           || die "fast-forward failed in $DIR"
+        new_sha=$(git -C "$DIR" rev-parse --short HEAD)
+        printf 'GIT: fast-forwarded %s -> %s%s\n' "$old_sha" "$new_sha" "$stale_note"
+        GIT_STATUS="fast-forwarded"
+        ;;
+      current)
+        cur_sha=$(git -C "$DIR" rev-parse --short HEAD)
+        printf 'GIT: current at %s%s\n' "$cur_sha" "$stale_note"
+        GIT_STATUS="current"
+        ;;
+    esac
+  fi
+fi
+
+# --- Step 2: Bun version check / upgrade ---
+PIN_ROOT="$DIR"
+if [ ! -f "$PIN_ROOT/package.json" ] && [ ! -f "$PIN_ROOT/.bun-version" ] && [ -f "$SCRIPT_REPO/package.json" ]; then
+  PIN_ROOT="$SCRIPT_REPO"
+fi
+REQ_BUN=$(detect_required_bun "$PIN_ROOT")
+
+BUN_BIN=""
+BUN_VER=""
+if BUN_BIN=$(resolve_bun_bin 2>/dev/null); then
+  BUN_VER=$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)
+fi
+
+UPGRADE_CMD="${GSTACK_BUN_UPGRADE_CMD:-curl -fsSL https://bun.sh/install | bash}"
+
+if [ -n "$BUN_VER" ] && semver_gte "$BUN_VER" "$REQ_BUN"; then
+  printf 'BUN: ok (%s >= %s at %s)\n' "$BUN_VER" "$REQ_BUN" "$BUN_BIN"
+  BUN_STATUS="ok"
+else
+  got_label="${BUN_VER:-missing}"
+  if [ "$CHECK_ONLY" -eq 1 ]; then
+    printf 'BUN: stale (found %s, require >=%s; fix: %s)\n' "$got_label" "$REQ_BUN" "$UPGRADE_CMD"
+    BUN_STATUS="stale"
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+  elif [ "$DRY_RUN" -eq 1 ]; then
+    printf 'DRY_RUN: bun %s < %s; would upgrade via: %s\n' "$got_label" "$REQ_BUN" "$UPGRADE_CMD"
+    BUN_STATUS="would-upgrade"
+  elif [ "$UPGRADE_BUN" -eq 0 ]; then
+    die "bun $got_label is below required >=$REQ_BUN (--no-upgrade-bun set); upgrade with: $UPGRADE_CMD"
+  else
+    printf 'BUN: upgrading %s -> >=%s\n' "$got_label" "$REQ_BUN"
+    sh -c "$UPGRADE_CMD" || die "Bun upgrade command failed: $UPGRADE_CMD"
+    PATH="$HOME/.bun/bin:$PATH"
+    export PATH
+    BUN_BIN=$(resolve_bun_bin 2>/dev/null || true)
+    BUN_VER=""
+    if [ -n "$BUN_BIN" ]; then
+      BUN_VER=$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)
+    fi
+    if [ -z "$BUN_VER" ] || ! semver_gte "$BUN_VER" "$REQ_BUN"; then
+      die "Bun after upgrade is '${BUN_VER:-missing}', still below required >=$REQ_BUN"
+    fi
+    printf 'BUN: upgraded (%s >= %s at %s)\n' "$BUN_VER" "$REQ_BUN" "$BUN_BIN"
+    BUN_STATUS="upgraded"
+  fi
+fi
+
+# --- Step 3: Vorflux environment exports ---
+export GSTACK_HOST=vorflux
+export GSTACK_PREGATE_CI_CARRY=1
+print_exports
+
+if [ "$FAIL_COUNT" -gt 0 ]; then
+  printf 'VORFLUX_INSTALL: fail git=%s bun=%s\n' "$GIT_STATUS" "$BUN_STATUS"
+  exit 1
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf 'VORFLUX_INSTALL: dry-run git=%s bun=%s\n' "$GIT_STATUS" "$BUN_STATUS"
+else
+  printf 'VORFLUX_INSTALL: ok git=%s bun=%s\n' "$GIT_STATUS" "$BUN_STATUS"
+fi

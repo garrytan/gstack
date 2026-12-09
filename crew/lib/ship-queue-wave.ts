@@ -26,6 +26,7 @@ import { RESULT_CODES } from '../../lib/result-codes';
 import { versionAtRef } from '../../lib/restamp';
 import { globToRegExp, type ShipPolicy } from '../../lib/ship-policy';
 import { ciAtHead, type QueueContext } from '../../lib/ship-queue';
+import { guardVorfluxComment } from '../../lib/vorflux-guard';
 import { git, sha256, type QueueFailure } from './ship-queue-gate';
 import { fetchBase, mergeCommit, mergeStep, outFailed, outOk, outRefused, parsePins, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
 import { prInfo, type PrInfo } from './ship-queue-train-github';
@@ -405,10 +406,17 @@ function comments(ctx: QueueContext, pr: string): string[] | null {
 
 /** Post a comment once: a body carrying the marker is never posted twice. */
 function commentOnce(ctx: QueueContext, pr: string, mark: string, body: string): 'posted' | 'present' | 'failed' {
+  const fullBody = `${body}\n\n${mark}`;
+  const guarded = guardVorfluxComment({ source: 'gstack-ship-queue', op: 'pr-comment', target: pr, body: fullBody, forceCoordination: true });
+  if (guarded.refused) {
+    process.stdout.write(guarded.stdout);
+    process.stderr.write(guarded.stderr);
+    return 'failed';
+  }
   const seen = comments(ctx, pr);
   if (seen === null) return 'failed';
   if (seen.some(b => b.includes(mark))) return 'present';
-  return ctx.gh(['pr', 'comment', pr, '--body', `${body}\n\n${mark}`]).ok ? 'posted' : 'failed';
+  return ctx.gh(['pr', 'comment', pr, '--body', fullBody]).ok ? 'posted' : 'failed';
 }
 
 function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean): TrainOut {
