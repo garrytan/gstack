@@ -870,35 +870,66 @@ describe('pre-report source verification and root-cause deduplication', () => {
 });
 
 describe('diff-triggered focused specialist selection', () => {
-  test('skips all specialists on pure docs diffs <= 200 lines and keeps contract red-team over 200 lines', () => {
+  test('runs lean single-pass inline by default (0 subagents) and keeps opt-in --army docs/red-team rules', () => {
     const res = selectDiffTriggeredSpecialists({
       changedPaths: ['README.md', 'docs/guide.md'],
       diffLines: 180,
     });
     expect(res.selected).toEqual([]);
+    expect(res.reviewMode).toBe('single-pass-inline');
+    expect(res.edgeCaseAuditMode).toBe('inline');
     expect(res.dispatchLine).toContain('Dispatching 0 specialists: none.');
 
-    const largeDocs = selectDiffTriggeredSpecialists({
+    // Lean default: even 240-line docs diff stays single-pass inline
+    const largeDocsDefault = selectDiffTriggeredSpecialists({
       changedPaths: ['README.md', 'docs/guide.md'],
       diffLines: 240,
     });
-    expect(largeDocs.selected.map((s) => s.name)).toEqual(['cross-cutting']);
+    expect(largeDocsDefault.selected).toEqual([]);
+    expect(largeDocsDefault.reviewMode).toBe('single-pass-inline');
+
+    // Opt-in --army: pure docs <= 200 skips specialists, > 200 keeps cross-cutting
+    const smallDocsArmy = selectDiffTriggeredSpecialists({
+      changedPaths: ['README.md', 'docs/guide.md'],
+      diffLines: 180,
+      army: true,
+    });
+    expect(smallDocsArmy.selected).toEqual([]);
+
+    const largeDocsArmy = selectDiffTriggeredSpecialists({
+      changedPaths: ['README.md', 'docs/guide.md'],
+      diffLines: 240,
+      army: true,
+    });
+    expect(largeDocsArmy.selected.map((s) => s.name)).toEqual(['cross-cutting']);
   });
 
-  test('skips specialists on tiny <50-line diffs except state-machines when truly triggered (unknown does not spawn on <=300 lines)', () => {
-    const plainSmall = selectDiffTriggeredSpecialists({
+  test('lean default stays inline with focus hints; opt-in --army skips <50-line specialists except state-machines when triggered', () => {
+    const plainSmallDefault = selectDiffTriggeredSpecialists({
       changedPaths: ['src/auth/login.ts'],
       diffLines: 20,
     });
-    expect(plainSmall.selected).toEqual([]);
-    expect(plainSmall.smallLowRisk).toBe(false);
-    expect(plainSmall.edgeCaseAuditMode).toBe('subagent');
-    expect(plainSmall.highRiskTriggers).toContain('auth/security');
+    expect(plainSmallDefault.selected).toEqual([]);
+    expect(plainSmallDefault.reviewMode).toBe('single-pass-inline');
+    expect(plainSmallDefault.edgeCaseAuditMode).toBe('inline');
+    expect(plainSmallDefault.highRiskTriggers).toContain('auth/security');
+    expect(plainSmallDefault.modeLine).toContain('focus hints: auth/security');
+
+    const plainSmallArmy = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/auth/login.ts'],
+      diffLines: 20,
+      army: true,
+    });
+    expect(plainSmallArmy.selected).toEqual([]);
+    expect(plainSmallArmy.smallLowRisk).toBe(false);
+    expect(plainSmallArmy.edgeCaseAuditMode).toBe('subagent');
+    expect(plainSmallArmy.highRiskTriggers).toContain('auth/security');
 
     const smSmall = selectDiffTriggeredSpecialists({
       changedPaths: ['src/workflow-transition.ts'],
       diffLines: 20,
       scope: { SCOPE_STATE_MACHINE: 'true' },
+      army: true,
     });
     expect(smSmall.selected.map((s) => s.name)).toEqual(['state-machines']);
     expect(smSmall.smallLowRisk).toBe(false);
@@ -918,24 +949,45 @@ describe('diff-triggered focused specialist selection', () => {
       changedPaths: ['src/other.ts'],
       diffLines: 320,
       scope: { SCOPE_STATE_MACHINE: 'unknown' },
+      army: true,
     });
     expect(smUnknownLarge.selected.map((s) => s.name)).toContain('state-machines');
     expect(smUnknownLarge.smallLowRisk).toBe(false);
     expect(smUnknownLarge.edgeCaseAuditMode).toBe('subagent');
   });
 
-  test('selects single-pass inline mode on <100-line low-risk diffs while preserving full dispatch on high-risk, >=100-line, or --deep diffs', () => {
-    const authDiff = selectDiffTriggeredSpecialists({
+  test('runs lean single-pass inline by default at any diff size/risk while preserving full dispatch on --army / --deep', () => {
+    // Lean default: 0 subagents even on auth, migration, billing, or large diffs, while still computing focus hints
+    const authDefault = selectDiffTriggeredSpecialists({
       changedPaths: ['src/auth/token.ts'],
       diffLines: 80,
     });
-    expect(authDiff.selected.map((s) => s.name)).toEqual(['security', 'testing']);
-    expect(authDiff.smallLowRisk).toBe(false);
-    expect(authDiff.edgeCaseAuditMode).toBe('subagent');
+    expect(authDefault.selected).toEqual([]);
+    expect(authDefault.reviewMode).toBe('single-pass-inline');
+    expect(authDefault.edgeCaseAuditMode).toBe('inline');
+    expect(authDefault.highRiskTriggers).toContain('auth/security');
+    expect(authDefault.modeLine).toContain('focus hints: auth/security');
+
+    // --army is an exact alias of --deep for multi-agent dispatch
+    const authArmy = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/auth/token.ts'],
+      diffLines: 80,
+      army: true,
+    });
+    const authDeep = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/auth/token.ts'],
+      diffLines: 80,
+      deep: true,
+    });
+    expect(authArmy.selected.map((s) => s.name)).toEqual(['security', 'testing']);
+    expect(authDeep.selected.map((s) => s.name)).toEqual(authArmy.selected.map((s) => s.name));
+    expect(authArmy.reviewMode).toBe('multi-agent');
+    expect(authArmy.edgeCaseAuditMode).toBe('subagent');
 
     const migrationDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['db/migrations/20261201_add_index.sql'],
       diffLines: 90,
+      army: true,
     });
     expect(migrationDiff.selected.map((s) => s.name)).toEqual(['data-migration', 'testing']);
     expect(migrationDiff.smallLowRisk).toBe(false);
@@ -962,6 +1014,7 @@ describe('diff-triggered focused specialist selection', () => {
     const billingSmall = selectDiffTriggeredSpecialists({
       changedPaths: ['src/billing/charge.ts'],
       diffLines: 60,
+      army: true,
     });
     expect(billingSmall.smallLowRisk).toBe(false);
     expect(billingSmall.highRiskTriggers).toContain('money/gate/concurrency');
@@ -989,6 +1042,7 @@ describe('diff-triggered focused specialist selection', () => {
     const lockModuleSmall = selectDiffTriggeredSpecialists({
       changedPaths: ['src/lock.ts'],
       diffLines: 60,
+      army: true,
     });
     expect(lockModuleSmall.smallLowRisk).toBe(false);
     expect(lockModuleSmall.highRiskTriggers).toContain('money/gate/concurrency');
@@ -1018,19 +1072,19 @@ describe('diff-triggered focused specialist selection', () => {
       'setup',
       'scripts/install.sh',
     ]) {
-      const gateSmall = selectDiffTriggeredSpecialists({ changedPaths: [gatePath], diffLines: 80 });
+      const gateSmall = selectDiffTriggeredSpecialists({ changedPaths: [gatePath], diffLines: 80, army: true });
       expect(gateSmall.smallLowRisk, gatePath).toBe(false);
       expect(gateSmall.highRiskTriggers, gatePath).toContain('money/gate/concurrency');
       expect(gateSmall.edgeCaseAuditMode, gatePath).toBe('subagent');
       expect(gateSmall.selected.map((s) => s.name), gatePath).toContain('testing');
     }
 
-    // Empty path inventory fails closed (never claims smallLowRisk without changed paths)
+    // Empty path inventory never claims smallLowRisk without changed paths
     const emptyPaths = selectDiffTriggeredSpecialists({ changedPaths: [], diffLines: 0 });
     expect(emptyPaths.smallLowRisk).toBe(false);
-    expect(emptyPaths.edgeCaseAuditMode).toBe('subagent');
+    expect(emptyPaths.reviewMode).toBe('single-pass-inline');
 
-    // Non-test production line gating: 7 prod lines + 184 test lines (191 total < 500) stays single-pass inline
+    // Non-test production line split still computes accurately
     const smallProdWithLargeTests = selectDiffTriggeredSpecialists({
       changedPaths: ['pkg/proxy/handler.go', 'pkg/proxy/handler_test.go'],
       diffLines: 191,
@@ -1045,7 +1099,7 @@ describe('diff-triggered focused specialist selection', () => {
     expect(smallProdWithLargeTests.testDiffLines).toBe(184);
     expect(smallProdWithLargeTests.totalDiffLines).toBe(191);
 
-    // 10 prod + 240 test = 250 total (> 200, < 500) still stays single-pass inline (no cross-cutting)
+    // 10 prod + 240 test = 250 total stays single-pass inline
     const smallProdOver200Total = selectDiffTriggeredSpecialists({
       changedPaths: ['src/utils/format.ts', 'test/format.test.ts'],
       diffLines: 250,
@@ -1056,24 +1110,36 @@ describe('diff-triggered focused specialist selection', () => {
     expect(smallProdOver200Total.selected).toEqual([]);
     expect(smallProdOver200Total.edgeCaseAuditMode).toBe('inline');
 
-    // 105 prod lines triggers multi-agent even with 0 test lines
+    // 105 prod lines stays single-pass inline by default, multi-agent under --army
+    const over100Default = selectDiffTriggeredSpecialists({
+      changedPaths: ['src/utils/format.ts'],
+      diffLines: 105,
+      prodDiffLines: 105,
+      testDiffLines: 0,
+    });
+    expect(over100Default.smallLowRisk).toBe(false);
+    expect(over100Default.reviewMode).toBe('single-pass-inline');
+    expect(over100Default.selected).toEqual([]);
+
     const over100Prod = selectDiffTriggeredSpecialists({
       changedPaths: ['src/utils/format.ts'],
       diffLines: 105,
       prodDiffLines: 105,
       testDiffLines: 0,
+      army: true,
     });
     expect(over100Prod.smallLowRisk).toBe(false);
     expect(over100Prod.reviewMode).toBe('multi-agent');
     expect(over100Prod.edgeCaseAuditMode).toBe('subagent');
     expect(over100Prod.selected.map((s) => s.name)).toContain('testing');
 
-    // 10 prod + 510 test = 520 total (>= 500 cap) triggers multi-agent + cross-cutting
+    // 10 prod + 510 test = 520 total stays inline by default, multi-agent + cross-cutting under --army
     const over500Total = selectDiffTriggeredSpecialists({
       changedPaths: ['src/utils/format.ts', 'test/format.test.ts'],
       diffLines: 520,
       prodDiffLines: 10,
       testDiffLines: 510,
+      army: true,
     });
     expect(over500Total.smallLowRisk).toBe(false);
     expect(over500Total.reviewMode).toBe('multi-agent');
@@ -1081,7 +1147,7 @@ describe('diff-triggered focused specialist selection', () => {
     expect(over500Total.selected.map((s) => s.name)).toContain('cross-cutting');
     expect(over500Total.selected.map((s) => s.name)).toContain('testing');
 
-    // High-risk path in either prod OR test path disqualifies single-pass inline (including GST-5298 secur token)
+    // High-risk path in either prod OR test path emits highRiskTriggers focus hints (and triggers subagents under --army)
     for (const riskyPaths of [
       ['src/auth/token.go', 'src/auth/token_test.go'],
       ['src/util.go', 'src/auth/token_test.go'],
@@ -1089,15 +1155,24 @@ describe('diff-triggered focused specialist selection', () => {
       ['src/secure_store.ts'],
       ['src/insecure_mode.ts'],
     ]) {
-      const risky = selectDiffTriggeredSpecialists({
+      const riskyDefault = selectDiffTriggeredSpecialists({
         changedPaths: riskyPaths,
         diffLines: 191,
         prodDiffLines: 7,
         testDiffLines: 184,
       });
-      expect(risky.smallLowRisk, riskyPaths.join(',')).toBe(false);
-      expect(risky.highRiskTriggers, riskyPaths.join(',')).toContain('auth/security');
-      expect(risky.edgeCaseAuditMode, riskyPaths.join(',')).toBe('subagent');
+      expect(riskyDefault.smallLowRisk, riskyPaths.join(',')).toBe(false);
+      expect(riskyDefault.highRiskTriggers, riskyPaths.join(',')).toContain('auth/security');
+      expect(riskyDefault.reviewMode, riskyPaths.join(',')).toBe('single-pass-inline');
+
+      const riskyArmy = selectDiffTriggeredSpecialists({
+        changedPaths: riskyPaths,
+        diffLines: 191,
+        prodDiffLines: 7,
+        testDiffLines: 184,
+        army: true,
+      });
+      expect(riskyArmy.edgeCaseAuditMode, riskyPaths.join(',')).toBe('subagent');
     }
 
     // isTestPath covers common test path conventions without false-matching production names
@@ -1137,10 +1212,11 @@ describe('diff-triggered focused specialist selection', () => {
       expect(isTestPath(pp), pp).toBe(false);
     }
 
-    // Shipped /spec skill prose and test/helpers runtime modules count as prod lines (never single-pass on large diffs)
+    // Shipped /spec skill prose and test/helpers runtime modules count as prod lines
     const specSkillEdit = selectDiffTriggeredSpecialists({
       changedPaths: ['spec/SKILL.md.tmpl', 'spec/SKILL.md'],
       diffLines: 240,
+      army: true,
     });
     expect(specSkillEdit.smallLowRisk).toBe(false);
     expect(specSkillEdit.reviewMode).toBe('multi-agent');
@@ -1153,13 +1229,14 @@ describe('diff-triggered focused specialist selection', () => {
     expect(helperEdit.smallLowRisk).toBe(false);
     expect(helperEdit.prodDiffLines).toBe(390);
 
-    // Multi-agent diff (>300 total, >=100 prod) keeps all >300 rules (security/backend, state-machines/unknown, simplification)
+    // Multi-agent opt-in (--army) on >300 total keeps all >300 rules (security/backend, state-machines/unknown, simplification)
     const multiOver300 = selectDiffTriggeredSpecialists({
       changedPaths: ['src/worker.ts', 'test/worker.test.ts'],
       diffLines: 400,
       prodDiffLines: 140,
       testDiffLines: 260,
       scope: { SCOPE_BACKEND: 'true', SCOPE_STATE_MACHINE: 'unknown' },
+      army: true,
     });
     expect(multiOver300.smallLowRisk).toBe(false);
     expect(multiOver300.selected.map((s) => s.name)).toContain('security');
@@ -1171,6 +1248,7 @@ describe('diff-triggered focused specialist selection', () => {
     const boundary100 = selectDiffTriggeredSpecialists({
       changedPaths: ['src/index.ts'],
       diffLines: 100,
+      army: true,
     });
     expect(boundary100.smallLowRisk).toBe(false);
     expect(boundary100.selected.map((s) => s.name)).toEqual(['testing']);
@@ -1180,6 +1258,7 @@ describe('diff-triggered focused specialist selection', () => {
       changedPaths: ['src/orders.ts'],
       diffLines: 120,
       scope: { SCOPE_BACKEND: 'true' },
+      army: true,
     });
     expect(smallBackendDiff.selected.map((s) => s.name)).toEqual(['testing']);
 
@@ -1187,6 +1266,7 @@ describe('diff-triggered focused specialist selection', () => {
       changedPaths: ['src/orders.ts'],
       diffLines: 320,
       scope: { SCOPE_BACKEND: 'true' },
+      army: true,
     });
     expect(largeBackendDiff.selected.map((s) => s.name)).toContain('security');
     expect(largeBackendDiff.selected.map((s) => s.name)).toContain('simplification');
@@ -1195,6 +1275,7 @@ describe('diff-triggered focused specialist selection', () => {
     const largeDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/api/routes.ts'],
       diffLines: 350,
+      army: true,
     });
     const names = largeDiff.selected.map((s) => s.name);
     expect(names).toContain('api-contract');
@@ -1205,7 +1286,7 @@ describe('diff-triggered focused specialist selection', () => {
     expect(simp?.advisoryOnly).toBe(true);
   });
 
-  test('dispatches all matched domain specialists on >300-line multi-domain diffs without a fan-out cap', () => {
+  test('dispatches all matched domain specialists on >300-line multi-domain diffs under --army without a fan-out cap', () => {
     const broadDiff = selectDiffTriggeredSpecialists({
       changedPaths: [
         'src/auth/session.ts',
@@ -1216,6 +1297,7 @@ describe('diff-triggered focused specialist selection', () => {
         'src/components/Checkout.tsx',
       ],
       diffLines: 420,
+      army: true,
       scope: {
         SCOPE_AUTH: 'true',
         SCOPE_MIGRATIONS: 'true',
@@ -1241,6 +1323,7 @@ describe('diff-triggered focused specialist selection', () => {
     const genericLargeDiff = selectDiffTriggeredSpecialists({
       changedPaths: ['src/utils/format-text.ts'],
       diffLines: 340,
+      army: true,
     });
     expect(genericLargeDiff.selected.map((s) => s.name)).toEqual(['testing', 'simplification', 'cross-cutting']);
     expect(genericLargeDiff.skipped.some((s) => s.name === 'maintainability')).toBe(true);
@@ -1526,10 +1609,10 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(dispatchDoc).toContain('DIFF_LINES > 200');
     expect(dispatchDoc).toContain('DIFF_LINES <= 300');
     expect(dispatchDoc).toContain('no fan-out cap');
-    expect(dispatchDoc).toContain('review-army.md');
+    expect(dispatchDoc).toContain('--army');
     expect(armyDoc).toContain('DIFF_LINES > 200');
-    expect(armyDoc).toContain('50 <= DIFF_LINES <= 300');
-    expect(armyDoc).toContain('no fan-out cap');
+    expect(armyDoc).toContain('Lean default (single-pass inline — 0 subagents)');
+    expect(armyDoc).toContain('Opt-in Review Army');
     expect(armyDoc).not.toContain('at most 4');
     expect(blockerDoc).toContain('Symmetric Severity Calibration');
     expect(blockerDoc).toContain('Silent safety or upgrade-gate skips');
@@ -1548,7 +1631,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(doc).toContain('gstack-review-precision gate');
     }
     expect(skillDoc).toContain('precision_gate: true');
-    expect(skillDoc).toContain('over: 200, names: [cross-cutting]');
+    expect(skillDoc).toContain('inline_default: true');
     expect(skillDoc).toContain('Gate edits:');
     expect(skillDoc).toContain('gstack-contributor-mode detect');
   });
@@ -1600,13 +1683,32 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(gateOut.acceptedBlockers[0].calibratedReadOnly).toBe(true);
     expect(gateOut.dropped).toHaveLength(1);
 
-    const selectRun = spawnSync(
+    const selectDefaultRun = spawnSync(
       'bun',
       [...bunIsolationArgs(), cli, 'select', '--diff-lines', '250', '--paths', 'README.md'],
       { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
     );
-    expect(selectRun.status).toBe(0);
-    expect(JSON.parse(selectRun.stdout).selected.map((s: { name: string }) => s.name)).toEqual(['cross-cutting']);
+    expect(selectDefaultRun.status).toBe(0);
+    expect(JSON.parse(selectDefaultRun.stdout)).toMatchObject({ selected: [], reviewMode: 'single-pass-inline', edgeCaseAuditMode: 'inline' });
+
+    const selectArmyRun = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'select', '--diff-lines', '250', '--paths', 'README.md', '--army'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(selectArmyRun.status).toBe(0);
+    expect(JSON.parse(selectArmyRun.stdout).selected.map((s: { name: string }) => s.name)).toEqual(['cross-cutting']);
+
+    // Unknown --force specialist name fails loudly with exit 2 listing valid names
+    const badForce = spawnSync(
+      'bun',
+      [...bunIsolationArgs(), cli, 'select', '--diff-lines', '80', '--paths', 'src/app.ts', '--force', 'nonexistent-spec'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(badForce.status).toBe(2);
+    expect(badForce.stderr).toContain('unknown specialist "nonexistent-spec"');
+    expect(badForce.stderr).toContain('security');
+    expect(badForce.stderr).toContain('cross-cutting');
 
     const prettyMultiLine = spawnSync(
       'bun',
@@ -1756,7 +1858,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
 
     const eqFlagsSelect = spawnSync(
       'bun',
-      [...bunIsolationArgs(), cli, 'select', '--diff-lines=120', '--paths=src/orders.ts', '--scope=SCOPE_BACKEND=true'],
+      [...bunIsolationArgs(), cli, 'select', '--diff-lines=120', '--paths=src/orders.ts', '--scope=SCOPE_BACKEND=true', '--army'],
       { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
     );
     expect(eqFlagsSelect.status).toBe(0);
@@ -2058,12 +2160,18 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       { paths: ['src/auth/token.ts'], lines: 90, scope: { SCOPE_AUTH: 'true', SCOPE_BACKEND: 'true' }, expected: ['security', 'testing'] },
       { paths: ['src/cache/loader.ts'], lines: 160, scope: { SCOPE_BACKEND: 'true' }, expected: ['performance', 'testing'] },
       { paths: ['README.md', 'docs/guide.md'], lines: 150, scope: {}, expected: [] },
-      { paths: ['docs/hero/storyboard.html'], lines: 80, scope: { SCOPE_FRONTEND: 'true' }, expected: [] },
+      { paths: ['docs/hero/storyboard.html'], lines: 80, scope: { SCOPE_FRONTEND: 'true' }, expected: ['design', 'testing'] },
       { paths: ['docs/hero/storyboard.html'], lines: 120, scope: { SCOPE_FRONTEND: 'true' }, expected: ['design', 'testing'] },
     ];
     let totalSpecialists = 0;
     for (const s of scenarios) {
-      const res = selectDiffTriggeredSpecialists({ changedPaths: s.paths, diffLines: s.lines, scope: s.scope });
+      // Lean default: 0 specialists for every scenario
+      const lean = selectDiffTriggeredSpecialists({ changedPaths: s.paths, diffLines: s.lines, scope: s.scope });
+      expect(lean.selected).toEqual([]);
+      expect(lean.reviewMode).toBe('single-pass-inline');
+
+      // Opt-in --army: risk-matched specialists for every scenario
+      const res = selectDiffTriggeredSpecialists({ changedPaths: s.paths, diffLines: s.lines, scope: s.scope, army: true });
       expect(res.selected.map((x) => x.name)).toEqual(s.expected);
       totalSpecialists += res.selected.length;
     }
@@ -2796,16 +2904,21 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(fullWorkflowDoc).toContain('caller_guard_checked: true');
   });
 
-  test('auth-scoped role, entitlements, and Info.plist paths route to multi-agent without explicit --scope flags', () => {
+  test('auth-scoped role, entitlements, and Info.plist paths emit auth/security focus hints by default and route to multi-agent under --army', () => {
     for (const p of ['app/models/user_role.rb', 'ios/App.entitlements', 'ios/Info.plist', 'ios/App-Info.plist', 'ios/PrivacyInfo.xcprivacy']) {
-      const direct = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 20, prodDiffLines: 20, testDiffLines: 0 });
+      const directDefault = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 20, prodDiffLines: 20, testDiffLines: 0 });
+      expect(directDefault.smallLowRisk, p).toBe(false);
+      expect(directDefault.reviewMode, p).toBe('single-pass-inline');
+      expect(directDefault.highRiskTriggers, p).toContain('auth/security');
+
+      const direct = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 20, prodDiffLines: 20, testDiffLines: 0, army: true });
       expect(direct.smallLowRisk, p).toBe(false);
       expect(direct.reviewMode, p).toBe('multi-agent');
       expect(direct.highRiskTriggers, p).toContain('auth/security');
 
       const cli = spawnSync(
         process.execPath,
-        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p],
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p, '--army'],
         { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
       );
       expect(cli.status, p).toBe(0);
@@ -2837,7 +2950,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     // Unknown executable extensions under docs/ must NOT be treated as pure prose
     const phpDoc = spawnSync(
       process.execPath,
-      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/api/login.php'],
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/api/login.php', '--army'],
       { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
     );
     expect(phpDoc.status).toBe(0);
@@ -2849,11 +2962,11 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(isPureDocsDiff(['review/references/blocker-gate.md'])).toBe(false);
     expect(isPureDocsDiff(['docs/mobile/Info.plist'])).toBe(false);
 
-    // Machine-consumed Apple permission configs under docs/ must stay multi-agent (never pure-docs inline)
+    // Machine-consumed Apple permission configs under docs/ stay non-docs & multi-agent under --army
     for (const p of ['docs/mobile/Info.plist', 'docs/sample/App.entitlements', 'docs/sample/PrivacyInfo.xcprivacy']) {
       const appleDoc = spawnSync(
         process.execPath,
-        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p],
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', p, '--army'],
         { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
       );
       expect(appleDoc.status, p).toBe(0);
@@ -2879,11 +2992,11 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(parsed.selected, p).toEqual([]);
     }
 
-    // Agent-prompt Markdown (alone or mixed with code) must keep money/gate/concurrency high-risk routing
+    // Agent-prompt Markdown (alone or mixed with code) keeps money/gate/concurrency triggers (multi-agent under --army)
     for (const pathsArg of ['review/references/blocker-gate.md', 'review/references/blocker-gate.md,src/util.ts']) {
       const promptDiff = spawnSync(
         process.execPath,
-        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', pathsArg],
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', pathsArg, '--army'],
         { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
       );
       expect(promptDiff.status, pathsArg).toBe(0);
@@ -2894,10 +3007,10 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       });
     }
 
-    // Mixed non-pure-docs diff retains base !pureDocs path-trigger behavior
+    // Mixed non-pure-docs diff retains base !pureDocs path-trigger behavior (multi-agent under --army)
     const mixed = spawnSync(
       process.execPath,
-      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.md,src/utils/slug.ts'],
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.md,src/utils/slug.ts', '--army'],
       { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
     );
     expect(mixed.status).toBe(0);
@@ -2909,7 +3022,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
 
     const docsCode = spawnSync(
       process.execPath,
-      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.ts'],
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.ts', '--army'],
       { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
     );
     expect(docsCode.status).toBe(0);
@@ -2921,7 +3034,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
 
     const explicit = spawnSync(
       process.execPath,
-      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.md', '--scope', 'SCOPE_AUTH=true'],
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-lines', '20', '--paths', 'docs/auth.md', '--scope', 'SCOPE_AUTH=true', '--army'],
       { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
     );
     expect(explicit.status).toBe(0);
@@ -2984,7 +3097,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(detectStateMachineInDiff(repo, baseSha)).toBe('true');
     const deletedGuardSelect = spawnSync(
       process.execPath,
-      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--army'],
       { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
     );
     expect(deletedGuardSelect.status).toBe(0);
@@ -3002,7 +3115,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(detectStateMachineInDiff(repo, baseSha)).toBe('true');
     const trackedSelect = spawnSync(
       process.execPath,
-      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--army'],
       { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
     );
     expect(trackedSelect.status).toBe(0);
@@ -3029,7 +3142,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(detectStateMachineInDiff(repo, baseSha)).toBe('true');
     const untrackedSelect = spawnSync(
       process.execPath,
-      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+      [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--army'],
       { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
     );
     expect(untrackedSelect.status).toBe(0);
@@ -3038,7 +3151,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(untrackedParsed.reviewMode).toBe('multi-agent');
     expect(untrackedParsed.highRiskTriggers).toContain('state-machine');
 
-    // Oversized (>4 MiB) untracked code returns 'unknown' and conservatively selects state-machines
+    // Oversized (>4 MiB) untracked code returns 'unknown' and conservatively selects state-machines under --army
     fs.rmSync(path.join(repo, 'src/new_items.ts'), { force: true });
     const hugeCode = path.join(repo, 'src/huge_items.ts');
     fs.writeFileSync(
@@ -3049,7 +3162,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(detectStateMachineInDiff(repo, baseSha)).toBe('unknown');
       const hugeSelect = spawnSync(
         process.execPath,
-        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--markers'],
+        [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--army', '--markers'],
         { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
       );
       expect(hugeSelect.status).toBe(0);
@@ -3114,7 +3227,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
         expect(detectStateMachineInDiff(repo, baseSha)).toBe('unknown');
         const unreadSelect = spawnSync(
           process.execPath,
-          [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo],
+          [...bunIsolationArgs(), path.join(ROOT, 'bin/gstack-review-precision'), 'select', '--diff-base', baseSha, '--repo', repo, '--army'],
           { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
         );
         expect(unreadSelect.status).toBe(0);
@@ -3388,9 +3501,10 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     for (const sc of scenarios) {
       gitExec(['checkout', '--', 'src/format.ts', 'test/format.test.ts']);
       sc.write();
+      const selectArgs = [...bunIsolationArgs(), precisionBin, 'select', '--diff-base', baseSha, '--repo', repo, '--markers', ...(sc.expectInline ? [] : ['--army'])];
       const selectRes = spawnSync(
         process.execPath,
-        [...bunIsolationArgs(), precisionBin, 'select', '--diff-base', baseSha, '--repo', repo, '--markers'],
+        selectArgs,
         { cwd: ROOT, encoding: 'utf8', timeout: 15_000 },
       );
       expect(selectRes.status, sc.name).toBe(0);
@@ -3401,7 +3515,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       const claudeTranscript: Transcript = {
         sessionId: 'inline-replay-claude',
         events: [
-          { kind: 'prompt', line: 1, text: 'review my changes' },
+          { kind: 'prompt', line: 1, text: sc.expectInline ? 'review my changes' : 'review my changes --army' },
           { kind: 'tool_use', line: 2, id: 'u1', name: 'Skill', input: { skill: 'review' } },
           { kind: 'tool_result', line: 3, id: 'u1', text: 'loaded', isError: false },
           { kind: 'tool_use', line: 4, id: 'u2', name: 'Bash', input: { command: `"${precisionBin}" select --diff-base ${baseSha} --markers` } },
@@ -3432,7 +3546,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
         sessionId: 'inline-replay-codex',
         format: 'codex',
         events: [
-          { kind: 'prompt', line: 1, text: 'review my changes' },
+          { kind: 'prompt', line: 1, text: sc.expectInline ? 'review my changes' : 'review my changes --army' },
           { kind: 'load', line: 2, skill: 'review', via: 'read' },
           { kind: 'tool_use', line: 3, id: 'c1', name: 'Bash', input: { command: `"${precisionBin}" select --diff-base ${baseSha} --markers` } },
           { kind: 'tool_result', line: 4, id: 'c1', text: selectRes.stdout, isError: false },

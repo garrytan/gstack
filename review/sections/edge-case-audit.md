@@ -80,7 +80,7 @@ echo "CODEX_MODE: $_CODEX_MODE"
 ```
 
 Branch on the echoed `CODEX_MODE`:
-- **`disabled`** (or a send's `consent_missing` line) — `codex_reviews` is off or unreadable. Skip the Codex passes only; the Claude edge-case audit below STILL runs (inline in the main thread on small low-risk diffs under 100 prod lines and 500 total lines, otherwise as a subagent). Print: "Codex passes skipped (codex_reviews disabled) — running Claude edge-case audit only."
+- **`disabled`** (or a send's `consent_missing` line) — `codex_reviews` is off or unreadable. Skip the Codex passes only; the Claude edge-case audit below STILL runs (inline in the main thread by default, or as a subagent on --army/--deep opt-in). Print: "Codex passes skipped (codex_reviews disabled) — running Claude edge-case audit only."
 - **`helper_unavailable`** — the probe is missing or not executable; relay the line above (cause and fix). Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
 - **`not_installed`** — Codex CLI absent. Print: "Codex not installed; outside coverage unavailable. Install: `npm install -g @openai/codex`." Keep the required Claude edge-case audit pass; do not dispatch a duplicate.
 - **`under_codex`** — stale artifact selected its own harness. Print: "Codex outside review unavailable: harness mismatch; no outside process started. Missing coverage. Repair: setup --host codex." Skip the outside invocation and follow the workflow's native-review instructions below. Conflicting inherited harness markers are not grounds to guess another provider.
@@ -93,17 +93,17 @@ Branch on the echoed `CODEX_MODE`:
 
 `CODEX_MODE: disabled` means skip the Codex passes ONLY.
 `ready` and `unverified` run them; every other mode skips them with the printed reason.
-The Claude edge-case audit always runs: inline in the main thread (0 subagents) on small low-risk diffs (`PROD_DIFF_LINES < 100`, `DIFF_LINES < 500`, and `edgeCaseAuditMode: "inline"`), or as a fresh subagent on diffs with `PROD_DIFF_LINES >= 100`, `DIFF_LINES >= 500`, high-risk diffs, or overrides.
+The Claude edge-case audit always runs: inline in the main thread (0 subagents) by default (`edgeCaseAuditMode: "inline"`), or as a fresh subagent on explicit `--army`/`--deep`/`--all-specialists`/`--<specialist>`/"full review"/"structured review"/"P1 gate" opt-in.
 
 **User override:** If the user explicitly requested "full review", "structured review", or "P1 gate", also run the Codex structured review regardless of diff size (still requires `CODEX_MODE: ready` (or `unverified`)).
 
 ---
 
-### Claude edge-case audit (inline on small low-risk diffs; subagent otherwise)
+### Claude edge-case audit (inline by default; subagent on --army)
 
-**Inline single-pass mode (small low-risk diffs: `PROD_DIFF_LINES < 100` and `DIFF_LINES < 500`, and `gstack-review-precision select` reported `edgeCaseAuditMode: "inline"` with no override):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present findings under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS`), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.
+**Inline single-pass mode (lean default — `edgeCaseAuditMode: "inline"`, 0 subagents):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present findings under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS`), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.
 
-**Subagent mode (`PROD_DIFF_LINES >= 100`, `DIFF_LINES >= 500`, any high-risk trigger, or any `--deep` / `--all-specialists` / `--<specialist>` / "full review" / "structured review" / "P1 gate" override):**
+**Subagent mode (explicit `--army` / `--deep` / `--all-specialists` / `--<specialist>` / "full review" / "structured review" / "P1 gate" opt-in):**
 
 Before dispatch, run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit`
 and save the returned token for this native attempt. Do the same before each outside
@@ -192,7 +192,7 @@ if { [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ] || [ "${GSTACK
 fi
 _OUTSIDE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/gstack-outside.XXXXXXXX") || exit 1
 trap 'rm -r "$_OUTSIDE_TMP"' EXIT
-"$HOME/.claude/skills/gstack/bin/gstack-outside-voice" run --runner codex-cli --pass structured --gate structured --effort high --timeout-ms 540000 --show --append-diff <base> --prompt '<prepared-prompt-file>' --out "$_OUTSIDE_TMP/review.md"
+"$HOME/.claude/skills/gstack/bin/gstack-outside-voice" run --runner codex-cli --pass structured --gate structured --effort high --timeout-ms 540000 --show --append-diff <base> --respect-deadline --prompt '<prepared-prompt-file>' --out "$_OUTSIDE_TMP/review.md"
 ```
 
 Use Bash `timeout: 600000` in the foreground, never `run_in_background`; show the full response in a `tool-output` fence. Only `OUTSIDE_STATUS: completed` is outside coverage; `unverified` is missing coverage, and any other status (refusal, empty or malformed output, timeout, CLI failure) means `outside_status: unavailable` for the reason it names. P0/P1 findings block like native ones. Retain the required native pass without duplicating it; it cannot complete outside coverage. After either outcome, delete only your private prompt; scratch cleanup is automatic.

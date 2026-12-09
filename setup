@@ -81,8 +81,8 @@ Claude Code hooks (docs/skill-routing-and-contracts.md):
                     Run /careful's destructive-command check before every
                     Bash and PowerShell call (PreToolUse). Saved as
                     destructive_guard.
-                    skill_contracts and destructive_guard are on by default;
-                    skill_routing is off by default (flag, env, or config).
+                    destructive_guard is on by default; skill_routing and
+                    skill_contracts are off by default (flag, env, or config).
   --ceo-review-gate / --no-ceo-review-gate
                     After /plan-ceo-review loads, block its final stop (and a
                     review subagent's) until the output file ranks the top
@@ -5767,10 +5767,15 @@ _skill_hook_gate() {
   if [ -n "${CODEX_HOOKS_FILE:-}" ]; then _codex_hook_gate "$key" "$decision" "$src"; fi
   [ -x "$SETTINGS_HOOK" ] || return 0
   if [ "$decision" = "off" ] || [ "$NO_TEAM_MODE" -eq 1 ]; then
-    local rc=0
-    "$SETTINGS_HOOK" remove-source --source "$source" >/dev/null 2>&1 || rc=$?
+    local rc=0 rem_out=""
+    rem_out=$("$SETTINGS_HOOK" remove-source --source "$source" 2>&1) || rc=$?
     if [ "$rc" -ne 0 ]; then
       log "  warning: could not remove gstack's $event hook ($source) (exit $rc) — rerun: $SETTINGS_HOOK remove-source --source $source"
+    elif [ "$key" = "skill_contracts" ] && [ "$src" = "default" ] && [ "$NO_TEAM_MODE" -eq 0 ]; then
+      case "$rem_out" in
+        *"OK: removed 0 "*) ;;
+        *"OK: removed "*) _HOOKS_DEFAULT_OFF_REMOVED="$_HOOKS_DEFAULT_OFF_REMOVED $key" ;;
+      esac
     fi
     return 0
   fi
@@ -5792,7 +5797,7 @@ _skill_hook_gate() {
   done
 }
 # ─── Codex hooks (GST-3172) ──────────────────────────────────────────────────
-# Registers three Codex hooks by default (four with skill_routing on) in ${CODEX_HOME:-~/.codex}/hooks.json
+# Registers two Codex hooks by default (four with skill_routing and skill_contracts on) in ${CODEX_HOME:-~/.codex}/hooks.json
 # (docs/skill-routing-and-contracts.md#codex): skill_routing (UserPromptSubmit),
 # skill_contracts (Stop, GST-3173), destructive_guard (PreToolUse on Bash) and
 # freeze (PreToolUse on apply_patch, active only while /freeze is set), each in its own matcher group with
@@ -5905,8 +5910,17 @@ _codex_hook_gate() {
   esac
   if [ "$decision" = "off" ] || [ "$NO_TEAM_MODE" -eq 1 ]; then
     [ -f "$CODEX_HOOKS_FILE" ] || return 0
-    GSTACK_HOOKS_FORMAT=codex GSTACK_SETTINGS_FILE="$CODEX_HOOKS_FILE" "$CODEX_SETTINGS_HOOK" remove-source --source "$source" >/dev/null \
-      || log "  warning: could not remove gstack's Codex $event hook from $CODEX_HOOKS_FILE"
+    local _cx_rem=""
+    if _cx_rem=$(GSTACK_HOOKS_FORMAT=codex GSTACK_SETTINGS_FILE="$CODEX_HOOKS_FILE" "$CODEX_SETTINGS_HOOK" remove-source --source "$source" 2>&1); then
+      if [ "$key" = "skill_contracts" ] && [ "$src" = "default" ] && [ "$NO_TEAM_MODE" -eq 0 ]; then
+        case "$_cx_rem" in
+          *"OK: removed 0 "*) ;;
+          *"OK: removed "*) _HOOKS_DEFAULT_OFF_REMOVED="$_HOOKS_DEFAULT_OFF_REMOVED $key" ;;
+        esac
+      fi
+    else
+      log "  warning: could not remove gstack's Codex $event hook from $CODEX_HOOKS_FILE${_cx_rem:+ ($_cx_rem)}"
+    fi
     return 0
   fi
   [ "$CODEX_HOOKS_READY" -eq 1 ] || return 0
@@ -5970,6 +5984,7 @@ _codex_hook_gate() {
 }
 
 _HOOKS_ON_BY_DEFAULT=""
+_HOOKS_DEFAULT_OFF_REMOVED=""
 SKILL_ROUTE_BIN="$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-skill-route")"
 SKILL_ROUTE_HOOK="$(_hook_command_path hosts/claude/hooks/skill-route-hook || true)"
 SKILL_CONTRACT_HOOK="$(_hook_command_path hosts/claude/hooks/skill-contract-stop-hook || true)"
@@ -6008,11 +6023,20 @@ _HOOKS_NOTICE_MARKER="$GSTACK_STATE_ROOT/.hooks-on-by-default-notice"
 if [ -n "$_HOOKS_ON_BY_DEFAULT" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_HOOKS_NOTICE_MARKER" ]; then
   log ""
   log "gstack's helper hooks are now on by default. This run turned on:$_HOOKS_ON_BY_DEFAULT"
-  log "  skill_contracts: a skill with required steps (/review's specialist reviewers) is held once if it stops without them"
   log "  destructive_guard: rm -rf, DROP TABLE, force-push and the like ask before they run"
-  log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-skill-contracts, --no-destructive-guard."
+  log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-destructive-guard."
+  log "  Optional hooks (off by default): ./setup --skill-contracts, ./setup --skill-routing"
   log "  Docs: docs/skill-routing-and-contracts.md"
   mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null && : > "$_HOOKS_NOTICE_MARKER" 2>/dev/null || true
+fi
+_SKILL_CONTRACTS_OFF_MARKER="$GSTACK_STATE_ROOT/.skill-contracts-default-off-notice"
+if [ -n "$_HOOKS_DEFAULT_OFF_REMOVED" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_SKILL_CONTRACTS_OFF_MARKER" ]; then
+  log ""
+  log "Note: skill_contracts (Stop hook) is now off by default, and its previous default registration was removed."
+  log "  Opt back in anytime: ./setup --skill-contracts (Claude Code) or ./setup --host codex --skill-contracts (Codex)."
+  log "  Offline check remains available: gstack-skill-contract check"
+  log "  Docs: docs/skill-routing-and-contracts.md"
+  mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null && : > "$_SKILL_CONTRACTS_OFF_MARKER" 2>/dev/null || true
 fi
 # Both skill gates register HOOK_TIMEOUT_S from lib/skill-gates.ts, the longest
 # gate deadline plus a margin (GST-1615): Claude Code kills a hook at its

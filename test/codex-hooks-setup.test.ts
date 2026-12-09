@@ -143,20 +143,21 @@ describe('setup: Codex hook registration', () => {
     expect(hooks()).toEqual({});
   });
 
-  test('default off on Codex removes previously default-installed skill-route while keeping user hooks and other gstack hooks, and honors explicit opt-in', () => {
-    // Fresh install with skill_routing unset registers the other three Codex hooks only.
+  test('default off on Codex removes previously default-installed skill-route and skill-contracts while keeping user hooks and other gstack hooks, and honors explicit opt-in', () => {
+    // Fresh install with skill_routing and skill_contracts unset registers only PreToolUse hooks.
     expect(gate('skill_routing', '')).toEqual({ code: 0, out: '' });
     expect(gate('destructive_guard', '').code).toBe(0);
-    expect(gate('skill_contracts', '').code).toBe(0);
+    expect(gate('skill_contracts', '')).toEqual({ code: 0, out: '' });
     expect(gate('freeze', 'on').code).toBe(0);
     expect(hooks().UserPromptSubmit).toBeUndefined();
     expect(hooks().PreToolUse).toHaveLength(2);
-    expect(hooks().Stop).toHaveLength(1);
+    expect(hooks().Stop).toBeUndefined();
 
-    // Upgrade over a previously default-installed codex-skill-route-hook with a user hook after it:
-    // removes only gstack's routing hook while preserving the user hook's position and other gstack hooks.
+    // Upgrade over previously default-installed skill-route and skill-contracts hooks with user hooks beside them:
+    // removes only gstack's default-off hooks while preserving user hooks and other gstack hooks.
     const runtimeRoot = path.join(dir, 'codex', 'skills', 'gstack');
     const gstackRoute = { hooks: [{ type: 'command', command: runtimeRoot + '/hosts/codex/hooks/codex-skill-route-hook', timeout: 5 }] };
+    const gstackStop = { hooks: [{ type: 'command', command: runtimeRoot + '/hosts/codex/hooks/codex-skill-contract-stop-hook', timeout: 10 }] };
     const userPrompt = { hooks: [{ type: 'command', command: '/usr/local/bin/my-codex-prompt-hook', timeout: 5 }] };
     const userPre = { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/local/bin/my-codex-guard', timeout: 3 }] };
     const existing = hooks();
@@ -164,17 +165,17 @@ describe('setup: Codex hook registration', () => {
       hooks: {
         UserPromptSubmit: [gstackRoute, userPrompt],
         PreToolUse: [userPre, ...existing.PreToolUse],
-        Stop: existing.Stop,
+        Stop: [gstackStop],
       },
     }, null, 2));
     expect(gate('skill_routing', '')).toEqual({ code: 0, out: '' });
     expect(gate('destructive_guard', '')).toEqual({ code: 0, out: '' });
-    expect(gate('skill_contracts', '')).toEqual({ code: 0, out: '' });
+    expect(gate('skill_contracts', '').code).toBe(0);
     expect(gate('freeze', 'on')).toEqual({ code: 0, out: '' });
     expect(hooks().UserPromptSubmit).toEqual([{ hooks: [] }, userPrompt]);
     expect(hooks().PreToolUse).toHaveLength(3);
     expect(hooks().PreToolUse[0]).toEqual(userPre);
-    expect(hooks().Stop).toHaveLength(1);
+    expect(hooks().Stop).toBeUndefined();
 
     // Explicit opt-in via env and config registers codex-skill-route-hook again.
     const envOn = gate('skill_routing', '', { GSTACK_SKILL_ROUTING: 'on' });

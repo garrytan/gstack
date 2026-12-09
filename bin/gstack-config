@@ -1225,6 +1225,16 @@ $_gstack_legacy_root"
     if [ "$KEY" = "operational_learnings" ] && [ -z "${GSTACK_SETUP_RUNNING:-}" ]; then
       printf 'gstack-config: operational_learnings=%s applies immediately to runtime writes and on the next ./setup run for rendered skills. Apply now: cd %q && ./setup --refresh-registered\n' "$VALUE" "$(cd "$(dirname "$0")/.." && pwd)"
     fi
+    if [ "$KEY" = "skill_contracts" ] && [ -z "${GSTACK_SETUP_RUNNING:-}" ]; then
+      case "$(printf '%s' "$VALUE" | LC_ALL=C tr 'A-Z' 'a-z')" in
+        on|yes|y|true|1)
+          _sc_claude="${GSTACK_SETTINGS_FILE:-$HOME/.claude/settings.json}"
+          _sc_codex="${CODEX_HOME:-$HOME/.codex}/hooks.json"
+          if ! { [ -f "$_sc_claude" ] && grep -q 'skill-contract-stop-hook' "$_sc_claude" 2>/dev/null; } &&              ! { [ -f "$_sc_codex" ] && grep -q 'skill-contract-stop-hook' "$_sc_codex" 2>/dev/null; }; then
+            echo "note: run ./setup --skill-contracts to register the Stop hook (or ./setup --host codex --skill-contracts on Codex)" >&2
+          fi ;;
+      esac
+    fi
     ;;
   unset)
     KEY="${2:?Usage: gstack-config unset <key>}"

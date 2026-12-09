@@ -185,7 +185,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
 
     const skill = read('review/SKILL.md');
     expect(skill).toContain('task_name: edge-case-audit');
-    expect(skill).toContain('names: [cross-cutting]');
+    expect(skill).toContain('inline_default: true');
     expect(skill).toContain('pass: edge-case');
     expect(skill).toContain('gstack-outside-voice --pass edge-case');
 
@@ -338,7 +338,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     expect(skill).toContain('its prompt including "defensive-security and chaos engineer"');
     expect(skill).toContain('gstack-review-precision gate');
     expect(skill).toContain('Never downgrade a verified bug to `INFORMATIONAL`.');
-    expect(skill).toContain('`<=300L`: risk-matched');
+    expect(skill).toContain('opt-in `--army`/`--deep`/`--all-specialists`/`--<specialist>` (`review-army.md`)');
   });
 
   test('review-evidence supports neutral edge-case-audit and legacy adversarial-review aliases symmetrically', () => {
@@ -467,6 +467,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     const gatedLegacy = selectDiffTriggeredSpecialists({
       changedPaths: ['README.md'],
       diffLines: 250,
+      army: true,
       gatedOut: ['red-team'],
     });
     expect(gatedLegacy.gated).toEqual(['cross-cutting']);

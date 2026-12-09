@@ -32,12 +32,13 @@ import { apiTimeoutMs } from '../lib/outside-voice-api';
 import { resultLine } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
+import { clampOutsideTimeoutMs } from '../lib/time-budget';
 
 const HELP = `gstack-outside-voice — one outside voice, three runners (docs/unattended.md)
 
   run --runner <r> --prompt <file> --out <file> [--model <id>] [--result <file>] [--native-model <id>]
       [--fallback <r>] [--gate review|structured|spec|proposal|autoplan] [--timeout-ms N] [--max-tokens N] [--cwd <dir>]
-      [--pass <name>] [--effort <level>] [--append-diff <base>] [--show] [--json]
+      [--pass <name>] [--effort <level>] [--append-diff <base>] [--respect-deadline] [--show] [--json]
   runners [--model <id>] [--json]        the runner table: id, capabilities, available here
   family <model-id>                      print the model family (anthropic, openai, google, ...)
 
@@ -199,6 +200,21 @@ async function main(argv: string[]): Promise<number> {
     status('not_run', 'reason=consent_missing');
     return EXIT.refused;
   }
+  const respectDeadline = (pass === 'edge-case' || rest.includes('--respect-deadline')) && requested !== 'host-subagent' && !resultFile;
+  const writeDeadlineSkip = (remainingS: number | undefined): number => {
+    const detail = `remaining ${remainingS ?? 0}s < 240s reserve (GSTACK_DEADLINE_EPOCH)`;
+    const skippedResult = { status: 'skipped', reason: 'time_budget', runner: requested, detail };
+    fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
+    fs.writeFileSync(path.resolve(outFile), `OUTSIDE_STATUS: skipped reason=time_budget\n# Skipped: ${detail}\n`);
+    fs.writeFileSync(`${path.resolve(outFile)}.meta.json`, JSON.stringify(skippedResult, null, 2) + '\n');
+    if (json) process.stdout.write(JSON.stringify(skippedResult) + '\n');
+    status('skipped', 'reason=time_budget');
+    return EXIT.ok;
+  };
+  if (respectDeadline) {
+    const preDeadline = clampOutsideTimeoutMs(timeoutMs ?? 300_000);
+    if (preDeadline.skip) return writeDeadlineSkip(preDeadline.remainingS);
+  }
   const choice = selectRunner(requested, { model, resultFile }, fallbackText);
   if (!choice.runner) {
     process.stderr.write(resultLine('gstack-outside-voice run', 'OUTSIDE_RUNNER_UNAVAILABLE', choice.reason) + '\n');
@@ -219,11 +235,16 @@ async function main(argv: string[]): Promise<number> {
   }
   let result: Awaited<ReturnType<ReturnType<typeof createRunner>['run']>>;
   try {
+    let budgetMs = Math.max(1, (timeoutMs ?? (choice.runner === 'api' ? apiTimeoutMs(maxTokens) : 300_000)) - (Date.now() - STARTED));
+    if (respectDeadline) {
+      const launchDeadline = clampOutsideTimeoutMs(budgetMs);
+      if (launchDeadline.skip) return writeDeadlineSkip(launchDeadline.remainingS);
+      budgetMs = Math.max(1, launchDeadline.clampedTimeoutMs);
+    }
     const runner = createRunner(choice.runner);
     const stop = () => runner.cancel();
     process.on('SIGTERM', stop);
     process.on('SIGINT', stop);
-    const budgetMs = Math.max(1, (timeoutMs ?? (choice.runner === 'api' ? apiTimeoutMs(maxTokens) : 300_000)) - (Date.now() - STARTED));
     try {
       result = await runner.run({ promptFile: prepared ? prepared.file : path.resolve(promptFile), outFile: path.resolve(outFile), model, timeoutMs: budgetMs, cwd, gate, maxTokens, effort, resultFile: resultFile ? path.resolve(resultFile) : undefined });
     } finally {

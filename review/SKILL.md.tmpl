@@ -30,7 +30,7 @@ contract:
   version: 1
   items:
     - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [cross-cutting] } }
-    - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit, inline_under: { marker: "PROD_DIFF_LINES: N", under: 100, total_marker: "DIFF_LINES: N", total_under: 500 } }
+    - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit, inline_default: true }
     - { id: outside-voice, kind: outside_voice, pass: edge-case }
     - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
@@ -51,7 +51,7 @@ Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` target_bra
 ## Step 1: Check branch
 1. No diff: **"Nothing to review — you're on the base branch or have no changes against it."**; stop
 2. `[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base> && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"` (offline: `GSTACK_OFFLINE=1`); `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
-3. **Inline** (not `--deep`/`--all-specialists`/`--<specialist>`/"full review"/"structured review"/"P1 gate"): **before reading diff/code**, `gstack-review-log --start review`+`--start edge-case-audit` (save tokens); set `DIFF_BASE`; `gstack-review-precision select --diff-base "$DIFF_BASE" --markers`. On `single-pass-inline`, **skip `STOP` reads** (`edge-case-audit.md` if needed; 4.7 smoke): Step 3, `gstack-gate-diff "$DIFF_BASE"`, review, `EDGE-CASE AUDIT (inline):`, {{REVIEW_INLINE_OUTSIDE_PREFLIGHT}}, `--finish <tok>` (`edge-case-audit` `"source":"in-host"`+`review`)
+3. **Default inline** (0 subagents unless `--army`/`--deep`/`--all-specialists`/`--<specialist>`/"full review"/"structured review"/"P1 gate"): **before reading diff/code**, `gstack-review-log --start review`+`--start edge-case-audit` (save tokens); set `DIFF_BASE`; `gstack-review-precision select --diff-base "$DIFF_BASE" --markers`. On `single-pass-inline`, **skip `STOP` reads** (`edge-case-audit.md` if needed; 4.7 smoke): Step 3, `gstack-gate-diff "$DIFF_BASE"`, review (apply printed focus hints), `EDGE-CASE AUDIT (inline):`, {{REVIEW_INLINE_OUTSIDE_PREFLIGHT}}, `--finish <tok>` (`edge-case-audit` `"source":"in-host"`+`review`)
 4. `gstack-contributor-mode detect` (`--contributor`): on `CONTRIBUTOR_MODE: on`, Steps 4–5 & log 5.8
 
 ## Step 1.5: Scope Drift Detection
@@ -77,10 +77,10 @@ Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-st
 
 **Evidence-Backed Blocker Gate:** `path:line`, quote, trigger+trace, callers
 **Read-Only Sandbox Calibration:** traced bugs stay `CRITICAL`
-**Focused Specialists:** `review-army.md` (`<=300L`: risk-matched; `>200L` cross-cutting)
+**Focused Specialists:** opt-in `--army`/`--deep`/`--all-specialists`/`--<specialist>` (`review-army.md`)
 
 ## Step 4.5: Review Army & Edge-Case Audit
-inline: no army
+default inline: 0 subagents (`--army` for multi-agent)
 {{SECTION:review-army}}
 {{SECTION:edge-case-audit}}
 
