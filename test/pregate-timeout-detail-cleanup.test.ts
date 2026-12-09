@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { buildContext } from '../lib/pregate/context';
-import { binAsync, pregateStepTimeoutArgs } from '../lib/ship-bin-common';
+import { binAsync, pregateStepTimeoutArgs, runLanes } from '../lib/ship-bin-common';
 import { formatPregateDetail } from '../lib/ship-preflight';
 import { BASE_PREGATE, BIN, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 import { lineOf, PREFLIGHT, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
@@ -101,11 +101,23 @@ describe('bug 1: --step-timeout propagates into per-runner timeout (no 600s sile
       expect(fromCfg.ctx.timeoutSource).toContain('step_timeout_s from ');
     }
 
-    const fromHead = buildContext({ repoRoot: repoWithStepCfg.work, base: 'main', policyFrom: 'head', allowRepoCommands: true, env: { ...process.env, ...repoWithStepCfg.env } });
-    expect('ctx' in fromHead).toBe(true);
-    if ('ctx' in fromHead) {
-      expect(fromHead.ctx.timeoutMs).toBe(600_000);
-      expect(fromHead.ctx.timeoutSource).toBe('the 600 s default');
+    // --policy-from head preserves trusted base step_timeout_s when a PR adds lanes
+    const fromHeadPreservesBase = buildContext({ repoRoot: repoWithStepCfg.work, base: 'main', policyFrom: 'head', allowRepoCommands: true, env: { ...process.env, ...repoWithStepCfg.env } });
+    expect('ctx' in fromHeadPreservesBase).toBe(true);
+    if ('ctx' in fromHeadPreservesBase) {
+      expect(fromHeadPreservesBase.ctx.timeoutMs).toBe(7_200_000);
+      expect(fromHeadPreservesBase.ctx.timeoutSource).toContain('step_timeout_s from ');
+    }
+
+    // --policy-from head never adopts a head-only step_timeout_s when no base policy exists
+    const headOnly = makeFixtureRepo({ pregate: null });
+    repos.push(headOnly);
+    commit(headOnly, { '.gstack/pregate.json': JSON.stringify({ ...BASE_PREGATE, step_timeout_s: 7200 }) + '\n' });
+    const fromHeadOnly = buildContext({ repoRoot: headOnly.work, base: 'main', policyFrom: 'head', allowRepoCommands: true, env: { ...process.env, ...headOnly.env } });
+    expect('ctx' in fromHeadOnly).toBe(true);
+    if ('ctx' in fromHeadOnly) {
+      expect(fromHeadOnly.ctx.timeoutMs).toBe(600_000);
+      expect(fromHeadOnly.ctx.timeoutSource).toBe('the 600 s default');
     }
 
     const fromRemote = buildContext({ repoRoot: repoWithStepCfg.work, base: 'main', policyFrom: 'base', allowRepoCommands: true, remote: { spendCapUsd: 10 }, env: { ...process.env, ...repoWithStepCfg.env } });
@@ -153,6 +165,14 @@ describe('bug 1: --step-timeout propagates into per-runner timeout (no 600s sile
       fs.mkdirSync(path.dirname(userCfg), { recursive: true });
       fs.writeFileSync(userCfg, JSON.stringify({ ...BASE_PREGATE, timeout_s: 1 }) + '\n');
       expect(pregateStepTimeoutArgs(noBase.work, 'main', { seconds: 15, source: '--step-timeout' }, '15')).toEqual(['--step-timeout', '15']);
+
+      // User policy resolving inside the checkout must be rejected (matching buildContext), so --step-timeout 1200 is still forwarded against the 600s default
+      const inRepoState = path.join(noBase.work, '.evil-state');
+      process.env.GSTACK_STATE_ROOT = inRepoState;
+      const inRepoCfg = defaultUserConfigPath(noBase.work);
+      fs.mkdirSync(path.dirname(inRepoCfg), { recursive: true });
+      fs.writeFileSync(inRepoCfg, JSON.stringify({ ...BASE_PREGATE, timeout_s: 3600 }) + '\n');
+      expect(pregateStepTimeoutArgs(noBase.work, 'main', { seconds: 1200, source: '--step-timeout' }, '1200')).toEqual(['--step-timeout', '1200']);
     } finally {
       if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
       else process.env.GSTACK_STATE_ROOT = prevState;
@@ -348,6 +368,52 @@ test('spawns graceful, SIGTERM-ignoring, and detached grandchildren', async () =
     expect(r.status).toBe(143);
     expect(r.err).toContain('cancelled by parent-exit');
     expect(fs.existsSync(path.join(repo.work, '.gstack/tmp/pregate.json'))).toBe(false);
+  });
+
+  test.skipIf(process.platform === 'win32')('GSTACK_PARENT_GUARD exits 143 even when the dead parent is still an unreaped zombie', async () => {
+    const repo = makeFixtureRepo();
+    repos.push(repo);
+    // Fork an intermediate parent that exits immediately without being waited on (so it stays a zombie Z
+    // where kill(guardPid, 0) still succeeds), then spawn gstack-pregate with GSTACK_PARENT_GUARD=<zombie>.
+    const py = [
+      'import os, subprocess, sys, time',
+      'z = os.fork()',
+      'if z == 0:',
+      '    os._exit(0)',
+      'time.sleep(0.15)',
+      'env = dict(os.environ, GSTACK_PARENT_GUARD=str(z))',
+      'r = subprocess.run([sys.argv[1], "--help"], cwd=sys.argv[2], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)',
+      'os.waitpid(z, 0)',
+      'sys.stderr.write(r.stderr)',
+      'sys.exit(r.returncode)',
+    ].join('\n');
+    const helper = spawn('python3', ['-c', py, BIN('gstack-pregate'), repo.work], {
+      cwd: repo.work,
+      env: { ...process.env, ...repo.env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let err = '';
+    helper.stderr!.on('data', d => { err += d; });
+    const code = await new Promise<number | null>(resolve => helper.on('exit', c => resolve(c)));
+    expect(code).toBe(143);
+    expect(err).toContain('cancelled by parent-exit');
+  });
+
+  test.skipIf(process.platform === 'win32')('runLanes timeout reaps the non-detached gstack-evidence worker subprocess tree', async () => {
+    const repo = makeFixtureRepo();
+    repos.push(repo);
+    const pidFile = path.join(repo.root, 'lane-worker.pid');
+    const res = await runLanes(
+      repo.work,
+      [{ label: 'slow', command: `bash -c 'echo $$ > "${pidFile}"; sleep 600'` }],
+      1,
+      { timeoutMs: 2_000 },
+    );
+    expect(res[0]!.exit).not.toBe(0);
+    const workerPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    strayPids.push(workerPid);
+    expect(workerPid).toBeGreaterThan(1);
+    expect(await goneSoon(workerPid, 6000), `lane worker pid ${workerPid} should be reaped on runLanes timeout`).toBe(true);
   });
 
   test('binAsync detaches signal cleanup handlers after the child exits', async () => {

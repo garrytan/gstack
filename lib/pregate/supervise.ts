@@ -198,6 +198,53 @@ export function killTree(root: number, signal: NodeJS.Signals, known: Iterable<n
   return groups;
 }
 
+/**
+ * Signal a non-detached child `rootPid` (which shares this process's process group)
+ * and every descendant in its parent-PID subtree, plus any detached descendant group
+ * outside our own group. Never signals pid 1, this process, or this process's own group.
+ */
+export function killPidTree(
+  rootPid: number,
+  signal: NodeJS.Signals,
+  knownPids: Iterable<number> = [],
+  knownGroups: Iterable<number> = [],
+): { pids: Set<number>; groups: Set<number> } {
+  if (process.platform === 'win32') {
+    killTree(rootPid, signal);
+    return { pids: new Set([rootPid]), groups: new Set() };
+  }
+  const pids = new Set<number>([rootPid, ...knownPids]);
+  const groups = new Set<number>(knownGroups);
+  const procs = processTable();
+  const own = procs?.find(p => p.pid === process.pid)?.pgid;
+  if (procs) {
+    const byPid = new Map<number, Proc>();
+    const children = new Map<number, Proc[]>();
+    for (const p of procs) {
+      byPid.set(p.pid, p);
+      const list = children.get(p.ppid);
+      if (list) list.push(p);
+      else children.set(p.ppid, [p]);
+    }
+    const visited = new Set<number>();
+    const queue = [...pids];
+    while (queue.length) {
+      const cur = queue.pop()!;
+      if (visited.has(cur) || cur <= 1 || cur === process.pid) continue;
+      visited.add(cur);
+      const proc = byPid.get(cur);
+      if (proc && proc.pgid > 1 && proc.pgid !== own && proc.pgid !== process.pid) groups.add(proc.pgid);
+      for (const ch of children.get(cur) ?? []) {
+        pids.add(ch.pid);
+        queue.push(ch.pid);
+      }
+    }
+  }
+  for (const g of groups) if (g > 1 && g !== own && g !== process.pid) killGroup(g, signal);
+  for (const p of pids) if (p > 1 && p !== process.pid) { try { process.kill(p, signal); } catch { /* gone */ } }
+  return { pids, groups };
+}
+
 /** The adapter that reads per-file progress from this runner's output, or null when it has none. */
 export function adapterFor(command: string): ProgressAdapter | null {
   for (const [name, re] of Object.entries(PROGRESS_ADAPTERS)) if (re.test(command)) return name as ProgressAdapter;

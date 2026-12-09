@@ -436,7 +436,7 @@ async function main(argv: string[]): Promise<number> {
     const guardPid = Number(rawParentGuard);
     if (process.ppid === guardPid) {
       parentGuard = true;
-    } else if (pidMissing(guardPid)) {
+    } else if (process.platform !== 'win32' || pidMissing(guardPid)) {
       process.stderr.write('gstack-pregate: cancelled by parent-exit; killed 0 test process group(s); no pregate.json written\n');
       return 143;
     }

@@ -13,8 +13,8 @@ import * as path from 'node:path';
 import { fragmentSlug } from './changelog-fragments';
 import { laneMapping, recordCiResult, type ShipLaneMapping } from './ci-carry';
 import { isConfigUnavailable, loadConfigFromBase, loadConfigFromUser } from './pregate/config';
-import { defaultUserConfigPath } from './pregate/context';
-import { groupAlive, killGroup, killTree } from './pregate/supervise';
+import { defaultUserConfigPath, userConfigRejection } from './pregate/context';
+import { groupAlive, killGroup, killPidTree, killTree } from './pregate/supervise';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides, stampOnlyLine } from './stamp-only';
 import { DEFAULT_POLICY, matchesAny } from './ship-policy';
@@ -47,33 +47,57 @@ export function sh(cwd: string, command: string, timeout = 1_800_000): Run {
 }
 /** Active async children: pid -> whether it runs in its own detached process group. */
 const ACTIVE_SHIP_PIDS = new Map<number, boolean>();
+const PENDING_SHIP_PIDS = new Set<number>();
 const PENDING_SHIP_GROUPS = new Set<number>();
 let SHIP_SHUTTING_DOWN = false;
 let SHIP_HANDLERS_ATTACHED = false;
 let SHIP_SIGNAL_SHUTTING = false;
 
-function signalShipChild(pid: number, detached: boolean, signal: NodeJS.Signals): Set<number> {
-  if (process.platform === 'win32') {
-    killTree(pid, signal);
-    return new Set([pid]);
-  }
-  if (detached) return killTree(pid, signal);
-  try { process.kill(pid, signal); } catch { /* already gone */ }
-  return killTree(pid, signal);
+interface KilledTargets { pids: Set<number>; groups: Set<number> }
+
+function pidAlive(pid: number): boolean {
+  if (process.platform === 'win32' || pid <= 1 || pid === process.pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === 'EPERM'; }
 }
 
-function pidOrGroupAlive(pid: number, detached: boolean, groups: Set<number>): boolean {
+function signalShipChild(pid: number, detached: boolean, signal: NodeJS.Signals, known?: KilledTargets): KilledTargets {
+  if (process.platform === 'win32') {
+    killTree(pid, signal);
+    return { pids: new Set([pid]), groups: new Set() };
+  }
+  if (detached) return { pids: new Set(), groups: killTree(pid, signal, known?.groups) };
+  return killPidTree(pid, signal, known?.pids, known?.groups);
+}
+
+function reapSurviving(detached: boolean, targets: KilledTargets, excludePid?: number): void {
+  if (process.platform === 'win32') return;
+  for (const g of targets.groups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
+  if (!detached) {
+    for (const p of targets.pids) {
+      if (p > 1 && p !== process.pid && p !== excludePid && pidAlive(p)) killPidTree(p, 'SIGKILL');
+    }
+  }
+}
+
+function targetsAlive(detached: boolean, targets: KilledTargets): boolean {
   if (process.platform === 'win32') return false;
-  if (detached) return [...groups].some(g => g > 1 && groupAlive(g));
-  try { process.kill(pid, 0); return true; } catch (e: any) { if (e?.code === 'EPERM') return true; }
-  return [...groups].some(g => g > 1 && g !== pid && groupAlive(g));
+  if ([...targets.groups].some(g => g > 1 && groupAlive(g))) return true;
+  if (detached) return false;
+  let any = false;
+  for (const p of [...targets.pids]) {
+    if (pidAlive(p)) any = true;
+    else { targets.pids.delete(p); PENDING_SHIP_PIDS.delete(p); }
+  }
+  return any;
 }
 
 export function cancelActiveShipChildren(): number {
   const entries = [...ACTIVE_SHIP_PIDS.entries()];
   for (const [pid, detached] of entries) signalShipChild(pid, detached, 'SIGKILL');
   for (const g of PENDING_SHIP_GROUPS) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
+  for (const p of PENDING_SHIP_PIDS) if (pidAlive(p)) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
   ACTIVE_SHIP_PIDS.clear();
+  PENDING_SHIP_PIDS.clear();
   PENDING_SHIP_GROUPS.clear();
   return entries.length;
 }
@@ -84,25 +108,23 @@ export async function cancelActiveShipChildrenGraceful(graceMs = 2500): Promise<
   if (!entries.length) return 0;
   if (process.platform === 'win32') return cancelActiveShipChildren();
   const targets = entries.map(([pid, detached]) => {
-    const groups = signalShipChild(pid, detached, 'SIGTERM');
-    if (detached) for (const g of groups) if (g > 1) PENDING_SHIP_GROUPS.add(g);
-    return { pid, detached, groups };
+    const killed = signalShipChild(pid, detached, 'SIGTERM');
+    for (const g of killed.groups) if (g > 1) PENDING_SHIP_GROUPS.add(g);
+    for (const p of killed.pids) if (p > 1 && p !== process.pid) PENDING_SHIP_PIDS.add(p);
+    return { pid, detached, killed };
   });
   const deadline = Date.now() + graceMs;
   while (Date.now() < deadline) {
-    const anyAlive = targets.some(t => pidOrGroupAlive(t.pid, t.detached, t.groups));
+    const anyAlive = targets.some(t => targetsAlive(t.detached, t.killed));
     if (!anyAlive) break;
     await new Promise(res => setTimeout(res, 50));
   }
   for (const t of targets) {
-    if (t.detached) {
-      for (const g of t.groups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
-      if (ACTIVE_SHIP_PIDS.has(t.pid)) killTree(t.pid, 'SIGKILL', t.groups);
-      for (const g of t.groups) PENDING_SHIP_GROUPS.delete(g);
-    } else {
-      if (ACTIVE_SHIP_PIDS.has(t.pid)) signalShipChild(t.pid, false, 'SIGKILL');
-    }
+    if (ACTIVE_SHIP_PIDS.has(t.pid)) signalShipChild(t.pid, t.detached, 'SIGKILL', t.killed);
+    else reapSurviving(t.detached, t.killed, t.pid);
     ACTIVE_SHIP_PIDS.delete(t.pid);
+    for (const g of t.killed.groups) PENDING_SHIP_GROUPS.delete(g);
+    for (const p of t.killed.pids) PENDING_SHIP_PIDS.delete(p);
   }
   return entries.length;
 }
@@ -134,6 +156,7 @@ function trackShipChild(pid: number, detached: boolean): void {
 
 function untrackShipChild(pid: number): void {
   ACTIVE_SHIP_PIDS.delete(pid);
+  PENDING_SHIP_PIDS.delete(pid);
   if (ACTIVE_SHIP_PIDS.size === 0 && SHIP_HANDLERS_ATTACHED && !SHIP_SHUTTING_DOWN) {
     SHIP_HANDLERS_ATTACHED = false;
     for (const [sig, fn] of SHIP_SIG_HANDLERS) process.off(sig, fn);
@@ -168,7 +191,7 @@ export interface BinAsyncOptions {
   graceMs?: number;
 }
 
-/** A sibling bin run without blocking, in its own process group so timeouts and parent cancellation reap the entire tree. */
+/** A sibling bin run without blocking, detached under parentGuard and PID-tree reaped otherwise so timeouts and cancellation leave no orphans. */
 export function binAsync(cwd: string, name: string, args: string[], timeout = 3_600_000, opts: BinAsyncOptions = {}): Promise<Run> {
   const inv = scriptInvocation(path.join(BIN_DIR, name), args);
   if (!inv.ok) return Promise.resolve({ status: null, stdout: '', stderr: inv.error });
@@ -192,7 +215,7 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
     child.stderr?.on('data', d => err.push(d));
     let settled = false;
     let timedOut = false;
-    let killedGroups = new Set<number>();
+    let killed: KilledTargets = { pids: new Set(), groups: new Set() };
     let escalate: ReturnType<typeof setTimeout> | null = null;
     const finish = (status: number | null, errorMsg?: string) => {
       if (settled) return;
@@ -202,18 +225,16 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
       child.stdin?.destroy();
       if (child.pid) untrackShipChild(child.pid);
       if (SHIP_SHUTTING_DOWN) return;
-      if (child.pid && timedOut && detached) {
-        for (const g of killedGroups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
-      }
+      if (child.pid && timedOut) reapSurviving(detached, killed, child.pid);
       const stderrText = errorMsg ? [errorMsg, err.text()].filter(Boolean).join('\n') : err.text();
       resolve({ status, stdout: out.text(), stderr: stderrText, ...(timedOut ? { timedOut: true } : {}) });
     };
     const timer = setTimeout(() => {
       timedOut = true;
       if (!child.pid) return;
-      killedGroups = signalShipChild(child.pid, detached, 'SIGTERM');
+      killed = signalShipChild(child.pid, detached, 'SIGTERM');
       escalate = setTimeout(() => {
-        if (child.pid) killedGroups = signalShipChild(child.pid, detached, 'SIGKILL');
+        if (child.pid) killed = signalShipChild(child.pid, detached, 'SIGKILL', killed);
       }, graceMs);
     }, timeout);
     child.on('error', e => finish(null, e.message));
@@ -367,12 +388,14 @@ export async function carryLane(cwd: string, base: string, l: { label: string; c
   const rec = await new Promise<{ status: number | null; stderr: string; bound: boolean }>(resolve => {
     const child = spawn(inv.cmd, inv.argv, { cwd, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     if (child.pid) trackShipChild(child.pid, false);
-    let stderr = '', local = false, bound = false, settled = false;
+    let stderr = '', local = false, bound = false, stopped = false, settled = false;
+    let killed: KilledTargets = { pids: new Set(), groups: new Set() };
     let escalate: ReturnType<typeof setTimeout> | null = null;
     const stopChild = () => {
+      stopped = true;
       if (!child.pid) return;
-      signalShipChild(child.pid, false, 'SIGTERM');
-      escalate = setTimeout(() => { if (child.pid) signalShipChild(child.pid, false, 'SIGKILL'); }, 2500);
+      killed = signalShipChild(child.pid, false, 'SIGTERM');
+      escalate = setTimeout(() => { if (child.pid) killed = signalShipChild(child.pid, false, 'SIGKILL', killed); }, 2500);
     };
     const finish = (status: number | null, errMsg?: string) => {
       if (settled) return;
@@ -381,6 +404,7 @@ export async function carryLane(cwd: string, base: string, l: { label: string; c
       if (escalate) clearTimeout(escalate);
       if (child.pid) untrackShipChild(child.pid);
       if (SHIP_SHUTTING_DOWN) return;
+      if (child.pid && stopped) reapSurviving(false, killed, child.pid);
       resolve({ status, stderr: errMsg ? [errMsg, stderr].filter(Boolean).join('\n') : stderr, bound });
     };
     let timer = setTimeout(() => { bound = true; stopChild(); }, timeoutS * 1000);
@@ -438,7 +462,7 @@ export function pregateStepTimeoutArgs(cwd: string, base: string | undefined, st
     : null;
   if (configuredRunnerS === null && (!loaded || (!isConfigUnavailable(loaded) && !loaded.present))) {
     const userPath = defaultUserConfigPath(cwd);
-    const userLoaded = userPath ? loadConfigFromUser(userPath) : null;
+    const userLoaded = userPath && !userConfigRejection(cwd, userPath) ? loadConfigFromUser(userPath) : null;
     if (userLoaded && !isConfigUnavailable(userLoaded) && !userLoaded.errors.length && userLoaded.present) {
       configuredRunnerS = userLoaded.config.timeout_s;
     }
