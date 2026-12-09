@@ -34,7 +34,8 @@ import { lanesCheck } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
-import { defaultBaseBranch, noDefaultBaseLine } from './default-base';
+import { defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
+export { isOfflineEnv } from './default-base';
 
 /** body: the package.json script behind a '<pm> run x' command, shown by detect; trust hashes the whole scripts map. */
 export interface Check { name: string; command: string; source: string; body?: string }
@@ -278,55 +279,29 @@ export interface RunOptions { root: string; only?: string[]; timeoutMs: number; 
 export interface Loaded { ctx: PregateContext; checks: Check[]; set: string }
 const basisOf = (ctx: PregateContext) => sha256(JSON.stringify([ctx.baseRef, ctx.baseSha, ctx.configLabel, ctx.configDigest ?? '']));
 
-/** True when GSTACK_OFFLINE requests offline mode (matches /review's `${GSTACK_OFFLINE:-0} != 0`, while treating explicit false/off/no as online). */
-export function isOfflineEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env.GSTACK_OFFLINE ?? '').trim().toLowerCase();
-  return raw !== '' && raw !== '0' && raw !== 'false' && raw !== 'off' && raw !== 'no';
-}
-
-function readGit(root: string, args: string[], gitEnv: NodeJS.ProcessEnv): string {
-  const r = spawnSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
-  return r.status === 0 ? (r.stdout ?? '').trim() : '';
-}
-
 function hasOriginRemote(root: string, gitEnv: NodeJS.ProcessEnv): boolean {
-  return readGit(root, ['remote', 'get-url', 'origin'], gitEnv).length > 0;
+  const r = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+  return r.status === 0 && (r.stdout ?? '').trim().length > 0;
 }
 
-function offlineDefaultBase(root: string, gitEnv: NodeJS.ProcessEnv): { branch: string | null; skipped?: { remote: string; branch: string } } {
-  const current = readGit(root, ['symbolic-ref', '--quiet', 'HEAD'], gitEnv).replace(/^refs\/heads\//, '');
-  const upstream = current ? readGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], gitEnv) : '';
-  const headSha = readGit(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}'], gitEnv);
-  const prefix = 'refs/remotes/origin/';
-  const target = readGit(root, ['symbolic-ref', '--quiet', `${prefix}HEAD`], gitEnv);
-  let skipped: { remote: string; branch: string } | undefined;
-  if (target.startsWith(prefix)) {
-    const branch = target.slice(prefix.length);
-    const targetSha = readGit(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${target}^{commit}`], gitEnv);
-    if (branch !== current && upstream !== `origin/${branch}` && targetSha !== headSha) return { branch };
-    skipped = { remote: 'origin', branch };
-  }
-  for (const name of ['main', 'master']) {
-    if (readGit(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${name}^{commit}`], gitEnv)) {
-      return { branch: name, skipped };
-    }
-  }
-  return { branch: null, skipped };
-}
-
-function offlinePolicyFix(root: string, base: string, env: NodeJS.ProcessEnv, gitEnv: NodeJS.ProcessEnv): string | undefined {
+function offlinePolicyFix(root: string, base: string, message: string, env: NodeJS.ProcessEnv, gitEnv: NodeJS.ProcessEnv): string | undefined {
+  const missingRef = message.includes('is not a resolvable commit');
   if (isOfflineEnv(env)) {
-    return `GSTACK_OFFLINE is set, so remote sync is skipped and origin/${base} is unavailable locally; pass an existing origin/* branch with --base or run the repository's local build and test commands directly (the working-tree copy is never used silently)`;
+    return missingRef
+      ? `GSTACK_OFFLINE is set, so remote sync is skipped and origin/${base} is unavailable locally; pass an existing origin/* branch with --base or run the repository's local build and test commands directly (the working-tree copy is never used silently)`
+      : `GSTACK_OFFLINE is set, so remote sync is skipped; inspect the pin files committed on origin/${base} or run the repository's local build and test commands directly (the working-tree copy is never used silently)`;
   }
   if (!hasOriginRemote(root, gitEnv)) {
-    return `no origin remote is configured, so origin/${base} is unavailable; run the repository's local build and test commands directly, or configure an origin remote (the working-tree copy is never used silently)`;
+    return missingRef
+      ? `no origin remote is configured, so origin/${base} is unavailable; run the repository's local build and test commands directly, or configure an origin remote (the working-tree copy is never used silently)`
+      : `no origin remote is configured; inspect the pin files committed on origin/${base} or run the repository's local build and test commands directly (the working-tree copy is never used silently)`;
   }
   return undefined;
 }
 
 function refuseChecks(root: string, base: string, refused: ContextRefusal, env: NodeJS.ProcessEnv, gitEnv: NodeJS.ProcessEnv): { refused: string } {
   const needsOfflineFix = refused.code === 'POLICY_SOURCE_UNAVAILABLE' && (!refused.fix || /\bgit\s+fetch\b/i.test(refused.fix));
-  const fix = needsOfflineFix ? (offlinePolicyFix(root, base, env, gitEnv) ?? refused.fix) : refused.fix;
+  const fix = needsOfflineFix ? (offlinePolicyFix(root, base, refused.message, env, gitEnv) ?? refused.fix) : refused.fix;
   const effective: ContextRefusal = fix !== undefined ? { ...refused, fix } : refused;
   return { refused: describeRefusal(effective, base, 'gstack-checks').line };
 }
@@ -340,7 +315,7 @@ function refuseChecks(root: string, base: string, refused: ContextRefusal, env: 
 export function resolveChecksBase(root: string, explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
   if (explicit && explicit.trim()) return explicit.trim().replace(/^origin\//, '');
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
-  const found = isOfflineEnv(env) ? offlineDefaultBase(root, gitEnv) : defaultBaseBranch(root);
+  const found = defaultBaseBranch(root, undefined, env);
   if (found.branch) return found.branch;
   if (found.skipped) {
     process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);

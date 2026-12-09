@@ -790,5 +790,20 @@ describe('offline mode (GSTACK_OFFLINE) and missing origin remote', () => {
     expect(calls).not.toContain('git:ls-remote');
     expect(calls).not.toContain('git:remote');
     expect(calls.some(c => c.startsWith('gh:'))).toBe(false);
+
+    // Also verify the locally-present base path when HEAD is on main at origin/main (exercises baseContainsHead -> defaultBaseBranch).
+    fs.writeFileSync(logFile, '');
+    repo.git('checkout', '-q', 'main');
+    try {
+      const onBase = runBin(repo, 'gstack-checks', ['detect'], { GSTACK_OFFLINE: '1', PATH: `${shimDir}:${origPath}` });
+      expect(onBase.status, onBase.err).toBe(0);
+      expect(onBase.out).toContain('TESTS pregate selection against origin/main');
+      const onBaseCalls = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean) : [];
+      expect(onBaseCalls).not.toContain('git:fetch');
+      expect(onBaseCalls).not.toContain('git:ls-remote');
+      expect(onBaseCalls.some(c => c.startsWith('gh:'))).toBe(false);
+    } finally {
+      repo.git('checkout', '-q', 'feature');
+    }
   }, 60_000);
 });
