@@ -19,7 +19,9 @@ triggers:
 Find up to five new opportunities to share code, then recommend the best three.
 Favor areas people are actively changing and changes that delete more code than
 they add. Fewer findings, including none, are valid; never invent callers to fill
-a quota.
+a quota. When the target repository or module is already lean and well-factored,
+bail out cleanly with zero recommendations rather than proposing high-churn
+extractions for negligible structural gain.
 
 ## Scope and read-only boundary
 

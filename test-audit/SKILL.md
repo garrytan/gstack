@@ -153,6 +153,19 @@ Add seed candidates to the shortlist. A `SUPPRESSED` test is never a candidate: 
 its path and `reason="..."` for the appendix. A shortlist line is a lead, not a verdict;
 a source grep may be the declared contract the retention bar keeps.
 
+Optional zero-LLM mutation pre-filter: when a fast scoped test command is known for
+TS/JS/Python source files, run `gstack-test-knockout` to stub each top-level function
+body one at a time in a throwaway copy (never mutating the working tree) and flag
+functions whose tests still pass (`SURVIVED`):
+
+```bash
+~/.claude/skills/gstack/bin/gstack-test-knockout --file <src-file> --cmd "<test-cmd>" --json
+```
+
+Use `--diff <ref>` instead of `--file` to check changed source files. Any `SURVIVED`
+function is a concrete weak-coverage or tautological-test lead for Step 3 before
+spending model reads.
+
 ## Step 3: Evidence
 
 Read at most `--max-candidates × 3` files and run at most `--max-candidates × 3`
