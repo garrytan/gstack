@@ -360,7 +360,9 @@ describe('api runner (supplied-input review)', () => {
     expect(fs.readFileSync(out, 'utf8')).toBe(REVIEW);
     const call = seen.find(s => s.url === '/v1/chat/completions')!;
     expect(call.auth).toBe('Bearer sk-test');
-    expect(call.body.messages[0].content).toBe(fs.readFileSync(promptFile, 'utf8'));
+    expect(call.body.messages[0].content.startsWith(fs.readFileSync(promptFile, 'utf8'))).toBe(true);
+    expect(call.body.messages[0].content).toContain('OUTPUT CONTRACT');
+    expect(call.body.messages[0].content).toContain('VERDICT: NOT_REVIEWED');
     expect(call.body.model).toBe('gpt-6-astra');
     const plain = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'plain.md'), '--model', 'gpt-5.4'], env);
     expect(plain.stdout).toContain('OUTSIDE_STATUS: completed provider=api model=gpt-5.4-2026-10 family=openai label=supplied-input-review');
@@ -373,6 +375,27 @@ describe('api runner (supplied-input review)', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout)).toMatchObject({ status: 'completed', model: 'claude-sonnet-5', family: 'anthropic', usage: { input_tokens: 800, output_tokens: 150 } });
     expect(seen.find(s => s.url === '/v1/messages')!.auth).toBe('ak-test');
+    expect(seen.find(s => s.url === '/v1/messages')!.body.messages[0].content).toContain('OUTPUT CONTRACT');
+  });
+
+  test('api appends OUTPUT CONTRACT for review/structured only, leaving non-review gates and promptFile untouched', async () => {
+    const tmp = path.join(TMP, 'api-contract-tmp');
+    fs.mkdirSync(tmp, { recursive: true });
+    const env = { ...cleanEnv(emptyBin), OPENAI_API_KEY: 'sk-test', OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1`, TMPDIR: tmp };
+    const original = fs.readFileSync(promptFile, 'utf8');
+    const beforeLen = seen.length;
+    const structured = await runAsync(['run', '--runner', 'api', '--gate', 'structured', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'structured.md'), '--model', 'openai/gpt-6-astra', '--json'], env);
+    expect(structured.status, structured.stderr).toBe(0);
+    expect(seen[beforeLen]!.body.messages[0].content.startsWith(original)).toBe(true);
+    expect(seen[beforeLen]!.body.messages[0].content).toContain('OUTPUT CONTRACT');
+    const proposal = await runAsync(['run', '--runner', 'api', '--gate', 'proposal', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'proposal.md'), '--model', 'openai/gpt-6-astra', '--json'], env);
+    expect(proposal.status, proposal.stderr).toBe(0);
+    expect(seen[beforeLen + 1]!.body.messages[0].content).toBe(original);
+    const fb = await runAsync(['run', '--runner', 'codex-cli', '--fallback', 'api', '--gate', 'review', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'fb.md'), '--model', 'openai/gpt-6-astra', '--json'], env);
+    expect(fb.status, fb.stderr).toBe(0);
+    expect(seen[beforeLen + 2]!.body.messages[0].content).toContain('OUTPUT CONTRACT');
+    expect(fs.readFileSync(promptFile, 'utf8')).toBe(original);
+    expect(fs.readdirSync(tmp).filter(n => n.startsWith('gstack-outside-voice-'))).toEqual([]);
   });
 
   test('a provider error is a failed terminal result (exit 1), never a completed voice; a missing key is unavailable (exit 3)', async () => {
