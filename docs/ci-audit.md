@@ -1,6 +1,6 @@
-# CI & GitHub Actions Cost and Hygiene Audit (`/ci-audit`)
+# CI & GitHub Actions Speed, Critical Path, and Cost Audit (`/ci-audit`)
 
-`/ci-audit` and its standalone CLI `bin/gstack-ci-audit` audit GitHub Actions workflows, runtime runner-minute trends, provider billing CSVs, CI history/billing scripts, and ephemeral cloud VM defaults.
+`/ci-audit` and its standalone CLI `bin/gstack-ci-audit` audit GitHub Actions workflows, PR wall-clock critical paths, runtime runner-minute trends, provider billing CSVs, CI history/billing scripts, and ephemeral cloud VM defaults deterministically with zero LLM tokens ($0 runtime cost).
 
 ## Install
 
@@ -16,95 +16,279 @@ Or install the full `ops` pack:
 cd ~/.claude/skills/gstack && ./setup --pack ops
 ```
 
+## Quickstart (Host-Neutral CLI)
+
+```bash
+# 1. Offline static check (0 credentials, 0 API calls, <1s)
+bin/gstack-ci-audit static --root .
+
+# 2. Pre-merge regression guard (reads base-owned .gstack/ci-audit.json)
+bin/gstack-ci-audit diff --base origin/main
+
+# 3. PR speed & critical-path profile (rolling 14-day window ending now)
+bin/gstack-ci-audit speed --days 14 --runs 100
+
+# 4. Single-workflow profile friendly to CI GITHUB_TOKEN (1,000/hr limit)
+bin/gstack-ci-audit speed --workflow .github/workflows/free-tests.yml --runs 50
+
+# 5. Live runtime cost & weekly alarm + optional billing CSV
+bin/gstack-ci-audit run --days 7 --public-safe
+bin/gstack-ci-audit run --billing-csv invoice.csv --offline
+```
+
 ## Commands
 
 ### `static` (default)
 
-Scan every `.github/workflows/*.{yml,yaml}` file and repository CI/VM scripts offline with zero credentials or API calls:
-
-```bash
-~/.claude/skills/gstack/bin/gstack-ci-audit static --root .
-```
+Scans every `.github/workflows/*.{yml,yaml}` file and repository CI/VM scripts offline with zero credentials or API calls. Evaluates `CI-01`, `CI-03c`, `CI-04` (paid `>=8 vCPU` + standard PR runners), `CI-05`, `CI-06`, `CI-08`, `CI-09a/c`, `CI-10`, `CI-11`, `CI-12`, and `CI-14` static. Runtime-only `CI-13` is omitted from `static`/`diff`.
 
 ### `diff`
 
-Compare the current checkout against a base git ref to block new CI regressions on pull requests:
-
-```bash
-~/.claude/skills/gstack/bin/gstack-ci-audit diff --base origin/main
-```
+Compares the current checkout against a base git ref to block new CI regressions on pull requests:
 
 - Defaults `--base` to `origin/$GITHUB_BASE_REF` when set, otherwise `origin/HEAD`, pinning all base reads to the resolved commit OID.
-- Reads the entire `.gstack/ci-audit.json` (waivers, thresholds, rates, `reuse_jobs`, `billing_alert`) **exclusively from `--base`**, so pull requests cannot self-waive or loosen thresholds.
+- Reads the entire `.gstack/ci-audit.json` (waivers, thresholds, rates, `reuse_jobs`, `speed`, `billing_alert`) **exclusively from `--base`**, so pull requests cannot self-waive or loosen thresholds.
 - Fails loudly with exit `2` (`CI_AUDIT_BASE_REF_MISSING`) and the exact single-ref `git fetch` command in shallow clones missing the base ref.
 - Prints a copy-paste JSON waiver escape hatch when new blocking findings require maintainer approval on the base branch.
 
-### `run` (live telemetry, weekly alarm, billing CSV & fleet rollup)
+### `speed` (PR wall-clock critical path, step drill-down, shard skew)
 
-Collect unbiased GitHub Actions history with adaptive UTC bisection down to 1 second (never silently stopping at GitHub's 1,000-result query cap or 2,500 `total_count` clamp):
+Profiles why PR checks take time using a **two-phase `head_sha` PR collector**:
 
-```bash
-~/.claude/skills/gstack/bin/gstack-ci-audit run --days 7 --public-safe
+- **Phase 1 (cheap run-list pass, 2–5 calls, 0 job calls):** Lists recent completed PR runs across declared PR events (`pull_request`, plus `pull_request_target`/`merge_group` only when workflows declare them), never paginating past GitHub's 10-page/1,000-result cap (slicing `created=` backward with `run.id` deduplication). Ranks PR-gating workflows by critical-path impact.
+- **Phase 2 (focused job budget):** Concentrates `--max-job-calls` on the top critical-path workflows so long-pole bottlenecks get deep p50/p95 coverage instead of diluting calls across trivial workflows. Passing `--workflow <name|path>` routes directly to the per-workflow runs endpoint.
+- **Rolling window ending now:** `--days N` (default `14`) ends at current time so recent CI fixes appear immediately.
+- **Compressed v2 disk cache:** Job attempts cache under `jobs:v2:<runId>:<attempt>` as gzipped JSON (16 MB gunzip cap), making repeat runs **0 job API calls** warm.
+- **Measurements only, no predictions:** every number is a duration that was observed. v1 does not estimate how many seconds a fix would save, and it does not guess cache hits or misses from step timings.
+- **Wall time is PR-wide:** a PR waits for its slowest workflow, so wall time is measured across every workflow run on the same commit, from the first job queued to the last one finished. A sibling workflow that got no job sample still counts, timed from the run list (`timing_only_runs` says how many), so wall time is never understated. `--workflow` narrows the profile to that workflow's PR runs.
+- **Critical path:** a job is on the critical path when the commit's last-finishing workflow was waiting on it. This needs the job order, so it is reported only when the workflow file matches the run's commit and the workflow calls no reusable workflow; otherwise the share reads `0%` and only durations are shown. Bottlenecks rank by how often a job was on the critical path, then by active time.
+
+#### API Call Budget Reference (Typical vs Hard Cap)
+
+| Invocation | Typical cold API calls | Hard call cap | Warm repeat (cached v2) | Recommended token |
+|---|---:|---:|---:|---|
+| `speed --runs 50 --workflow <path>` | ~53 calls (1 attempt, <=100 jobs/run) | list `20`, jobs `150` | **0 job calls** (~2 list calls) | `GITHUB_TOKEN` (1,000/hr) or PAT |
+| `speed --runs 100` (default) | ~105 calls (Phase 1 + focused Phase 2) | list `20`, jobs `150` | **0 job calls** (~3–5 list calls) | `gh auth login` / `GH_TOKEN` (5,000/hr) |
+| `speed --runs 150` | ~156–225 calls (auto-scaled for reruns) | list `20`, jobs `225` (auto `max(150, 1.5*runs)`) | **0 job calls** (~4–6 list calls) | `gh auth login` / `GH_TOKEN` (5,000/hr) |
+
+#### Annotated Sample `speed` Output
+
+```markdown
+# CI Audit Speed & Critical-Path Report
+
+Workflows parsed: 4/4 | Config: worktree | Coverage: exact | Rates as of: 2026-12-01
+
+## PR Speed & Critical Path (acme/app)
+Window: 2026-11-24..2026-12-08 | Basis: focused_pr (verified_terminal_gate) | Steps: available | Green runs: 42 across 38 head(s) (excluded: 4 cancelled, 3 failed)
+API calls: list=3, jobs=49, remote_workflows=0, cache_hits=0
+
+| Phase | p50 | p95 |
+| --- | ---: | ---: |
+| Waiting (queue) | 3s | 8s |
+| Setup (checkout/cache/install) | 28s | 41s |
+| Running (tests/build/lint) | 134s | 189s |
+| PR Wall Clock (attempt-1 green) | 165s | 238s |
+Rerun rate: 7.1% | Effective commit-to-green p95: 312s
+
+### Ranked Critical-Path Bottlenecks
+| # | Job | Workflow | Active p50/p95 | Setup p50 | On Critical Path | Lever |
+| ---: | --- | --- | --- | ---: | ---: | --- |
+| 1 | test-suite | .github/workflows/ci.yml | 162s / 228s | 28s | 100% of runs | shard job (2x) or split slow tests |
+
+### Slowest Steps (test-suite)
+| Step | Bucket | p50 | p95 | Share |
+| --- | --- | ---: | ---: | ---: |
+| Run integration suite | running | 118s | 164s | 72.8% |
+| Install dependencies | install | 19s | 27s | 11.7% |
+
+Queue Wait: PR-gating queue wait is within threshold (p50 3s, p95 8s <= 10s; 0 head(s) above threshold).
+
+CI_AUDIT_SPEED: wall_p50_s=165 wall_p95_s=238 waiting_p95_s=8 runs=42 heads=38 sampling=focused_pr long_pole="test-suite"
+CI_AUDIT: status=findings critical=0 high=0 medium=1 unverified=0 coverage=exact rates_as_of=2026-12-01
 ```
 
+### `run` (live telemetry, weekly alarm, billing CSV & fleet rollup)
+
+Collects unbiased GitHub Actions history with adaptive UTC bisection down to 1 second (never silently stopping at GitHub's 1,000-result query cap or 2,500 `total_count` clamp). Also computes opportunistic PR speed stats at 0 extra API calls (pass `--no-speed` to disable) and writes optional additive PR latency fields (`pr_wall_p50_s`, `pr_wall_p95_s`, `pr_long_pole_job`, `pr_long_pole_p50_s`, `pr_rerun_rate_pct`) into `CiAuditWeeklySnapshot`.
+
 Key options:
-- `--repo <owner/name>` — Target GitHub repository (repeatable for multi-repo fleet rollups; remote repos read workflows via Contents API and mark local script checks `unavailable: no_local_checkout`).
-- `--days <N>` / `--since <YYYY-MM-DD>` / `--until <YYYY-MM-DD>` — Audit date window (default: 7 days; auto-aligns to CSV dates when `--billing-csv` is passed without explicit bounds, refusing disjoint explicit dates with `CI_AUDIT_CSV_PERIOD_MISMATCH`).
-- `--billing-csv <path>` — Reconcile GitHub Actions Usage CSV, Ubicloud Invoice/Usage CSV, or documented generic CSV (`date,provider,repo,runner_label,minutes,billed_usd`; repeatable). Add `--offline` to run CSV-internal rate checks (`CI-01`) and reconciled ledger with 0 GitHub API calls.
-- `--prior-snapshots <path>` / `--snapshot-out <path>` — Read prior rolling weekly snapshots (from a JSON file or a tracking issue body containing `<!-- gstack-ci-audit:snapshot ... -->`) for `CI-00` and persist updated history.
-- `--vms-json <path>` / `--check-ubicloud-vms` / `--keep-file <path>` — Opt-in live ephemeral VM inspection (`CI-09b`). `--check-ubicloud-vms` invokes only the trusted gstack install's `bin/gstack-ubi list` (repo config never runs shell commands). Failed explicit VM sources exit `4` unless `--allow-partial`.
-- `--max-list-calls <N>` (default 200) / `--max-job-calls <N>` (default 200) / `--deadline-s <N>` (default 120) — Call and time budgets; hitting a cap exits `4` (`CI_AUDIT_TRUNCATED`) naming the exact flag to raise.
-- `--json` / `--markdown-out <path>` / `--out <path>` / `--public-safe` / `--allow-partial` / `--fail-on <level>`.
+- `--repo <owner/name>` — Target GitHub repository (repeatable for multi-repo fleet rollups; fleet rollups keep per-repo speed sections isolated under `speed.per_repo`).
+- `--days <N>` / `--since <YYYY-MM-DD>` / `--until <YYYY-MM-DD>` — Audit date window (default: 7 completed UTC days; auto-aligns to CSV dates when `--billing-csv` is passed without explicit bounds).
+- `--billing-csv <path>` — Reconcile GitHub Actions Usage CSV, Ubicloud Invoice/Usage CSV, or documented generic CSV (`date,provider,repo,runner_label,minutes,billed_usd`; repeatable). Add `--offline` for 0 API calls.
+- `--prior-snapshots <path>` / `--snapshot-out <path>` — Read prior rolling weekly snapshots for `CI-00` and persist updated history.
+- `--vms-json <path>` / `--check-ubicloud-vms` / `--keep-file <path>` — Opt-in live ephemeral VM inspection (`CI-09b`).
+- `--max-list-calls <N>` / `--max-job-calls <N>` / `--deadline-s <N>` / `--cache-max-mb <N>` / `--no-cache` / `--remote`.
 
 ### `cache prune`, `init-config`, and `schema`
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-ci-audit cache prune
-~/.claude/skills/gstack/bin/gstack-ci-audit init-config
-~/.claude/skills/gstack/bin/gstack-ci-audit schema
+bin/gstack-ci-audit cache prune
+bin/gstack-ci-audit init-config
+bin/gstack-ci-audit schema
 ```
 
-In text mode, the last stdout line is always machine-parseable:
+In text mode, the last stdout line is always machine-parseable (preceded by `CI_AUDIT_SPEED:` whenever speed profiling ran):
 
 ```text
+CI_AUDIT_SPEED: wall_p50_s=<N|null> wall_p95_s=<N|null> waiting_p95_s=<N|null> runs=<N> heads=<N> sampling=<focused_pr|opportunistic_run_sample> long_pole="<job>"|null
 CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unverified=<N> coverage=<exact|lower_bound|static> rates_as_of=<YYYY-MM-DD>
 ```
 
-## All 10 Checks (`CI-00` Alarm + `CI-01`..`CI-09` Diagnoses)
+## Known limitations
+
+`speed` reports measured timings and advice, not proof. Check a finding against the cited runs before you act on it in these cases:
+
+- **Mixed outcomes on one commit.** A commit where one workflow passed and a sibling workflow failed still counts as a green sample; only the passed workflow's time is measured.
+- **Joins without queue timestamps.** When GitHub returns no queue time for a job, the critical path through a job with several `needs` can name the wrong prerequisite.
+- **Re-dispatched commits.** Sample floors count distinct commits, but percentiles count runs, so a commit dispatched many times weighs more than one dispatched once.
+- **`--workflow` on a remote repository.** Every workflow file is downloaded before the selector applies, so one malformed file that you did not select fails the profile.
+- **Jobs with no step data.** Setup time reads as about 0s and the sharding cost delta as $0; treat both as unknown.
+- **Cache step order (`CI-14`).** A cache restore anywhere in the job counts, even one placed after the install or guarded by a non-PR `if:`.
+- **`needs.*.result` (`CI-12`).** A job whose `if:` reads its prerequisites only through `needs.*.result` is reported as having a removable dependency.
+- **Workflow paths that differ only by case.** With both `Build.yml` and `build.yml` present, `--workflow` can select the other file.
+
+## All 15 Checks (`CI-00`..`CI-14`)
 
 | Check | Mode | What it catches | Honesty & safety guard |
 |---|---|---|---|
-| **CI-00** | Runtime | Weekly runner-minute or spend jump (`>=+25%` vs median of last 4 persisted weekly snapshots) | Labeled `estimated_minutes_only` without billing CSV; guarded by 95% CI half-width |
-| **CI-01** | Static + CSV | Explicit premium/`>=32 vCPU` labels and billed effective `$/min` divergence (`>=1.15x` or silent tier surcharge) | Compares CSV effective rate strictly against `rates.json`/config (never self-baselining); states monthly/export latency plainly; `unverified` without CSV |
-| **CI-02** | Runtime | Redundant same-workflow full CI dispatches per merged PR (`>1.5x`, floor `>=5` PRs) | Same-workflow duplicates only; joins via PR number, head repo+branch, and `merge_commit_sha` |
-| **CI-03a/b/c** | Static + Runtime | Low CI-reuse hit rate (`<70%`), 10 GB cache quota (`>=85%`) or unaccessed churn (`>40%`), and volatile cache write keys | Configurable `reuse_jobs` (default `["reuse"]`); `not_applicable` when repo has no reuse jobs |
-| **CI-04** | Static + Runtime | Wall-clock sleeps, soaks, or unbounded polls idling on paid `>=8 vCPU` runners | Dynamic `runs-on` marked `unverified_dynamic` offline, resolved via runtime `job.labels` |
-| **CI-05** | Static + Runtime | Public-repo paid workflows eligible for free standard GitHub runners | Standard GitHub SKUs only (larger runners stay paid on public repos); private repos never told `ubuntu-latest` is free; account-wide concurrency evaluated as a set |
-| **CI-06** | Static + Runtime | Missing/broken PR `concurrency: cancel-in-progress` and active overlapping uncancelled PR runs | Accepts dynamic PR expressions, `workflow_call`, `merge_group`, and deploy/release protection |
-| **CI-07** | Runtime | `>15%` failed or cancelled runner-minute waste per workflow (floor `>=5` runs, `>=30` min) | Separates observed failed execution (including bug-catching red PRs) from avoidable cancel/repeat waste; deduplicated per `job_attempt_id` |
-| **CI-08** | Static | Repository CI/billing scripts (excluding `test/**`) with silent pagination caps or silent `$0.00` error swallowing | Preserves duplicate call counts per function; `unavailable: no_local_checkout` for remote repos |
-| **CI-09a/b/c** | Static + Opt-in Runtime | Oversized ephemeral VM defaults (`>8 vCPU`), disabled GC (`0`), excessive TTL (`>24h`), aged live VMs, and missing/stale (`>90d`) billing-alert attestation | Opt-in live VM check is CLI-only (zero repo-config commands); age-only without `--keep-file` |
+| **CI-00** | Runtime | Weekly runner-minute or spend jump (`>=+25%` vs median of last 4 persisted snapshots) | Labeled `estimated_minutes_only` without billing CSV; guarded by 95% CI half-width |
+| **CI-01** | Static + CSV | Explicit premium/`>=32 vCPU` labels and billed effective `$/min` divergence (`>=1.15x`) | Compares strictly against `rates.json`/config; `unverified` without CSV |
+| **CI-02** | Runtime | Redundant same-workflow full CI dispatches per merged PR (`>1.5x`, floor `>=5` PRs) | Same-workflow duplicates only; joins via PR number, head repo+branch, `merge_commit_sha` |
+| **CI-03a/b/c** | Static + Runtime | Low CI-reuse hit rate (`<70%`), 10 GB cache churn, and volatile cache write keys | Configurable `reuse_jobs`; `not_applicable` when repo has no reuse jobs |
+| **CI-04** | Static + Runtime | Sleeps/soaks/unbounded polls on paid `>=8 vCPU` runners (`high`) and standard PR runners (`medium`) | Dynamic `runs-on` marked `unverified_dynamic` offline, resolved via runtime `job.labels` |
+| **CI-05** | Static + Runtime | Public-repo paid workflows eligible for free standard GitHub runners | Standard GitHub SKUs only; private repos never told `ubuntu-latest` is free |
+| **CI-06** | Static + Runtime | Missing/broken PR `concurrency: cancel-in-progress` and active overlapping PR runs | Accepts dynamic PR expressions, `workflow_call`, `merge_group`, deploy/release protection |
+| **CI-07** | Runtime | `>15%` failed or cancelled runner-minute waste per workflow (floor `>=5` runs, `>=30` min) | Separates observed failed execution from avoidable cancel/repeat waste |
+| **CI-08** | Static | CI/billing scripts (excluding `test/**`) with silent pagination caps or silent `$0.00` catches | Preserves duplicate calls per function; `unavailable: no_local_checkout` on remote repos |
+| **CI-09a/b/c** | Static + Opt-in | Ephemeral VM defaults (`>8 vCPU`), disabled GC, excessive TTL (`>24h`), aged VMs, stale alert attestation | Opt-in live VM check is CLI-only (zero repo-config commands) |
+| **CI-10** | Static + Diff + Speed + Run | PR-gating `actions/checkout` using `fetch-depth: 0` without partial-clone filter | Detects offline full-blob readers (`gstack-ci-audit diff`, `gitleaks`, `GIT_NO_LAZY_FETCH=1`) and recommends shallow single-ref fetch instead of `filter: blob:none` |
+| **CI-11** | Static + Diff + Speed + Run | Non-reusable job missing `timeout-minutes` or setting `""` / `<= 0` | `high` on paid/non-standard runners, `medium` on standard free runners; accepts `${{ ... }}` expressions |
+| **CI-12** | Static + Diff + Speed + Run | PR-gating pure lint/format/typecheck job serialized behind heavy build/test via `needs:` | Scans `needs.*.outputs`, `needs.*.result`, `toJSON(needs)`, and `download-artifact`; notes GitHub's implicit `if: success()` skip/failure gating |
+| **CI-13** | Speed + Run | Unsharded PR long-pole job (`p50 > 90s`) or explicit-axis shard skew (`>1.5x` & `>=15s` tail) | Requires `>=5` green attempt-1 PR commits (one commit is one sample however many workflows ran on it or how often it was re-run); `high` only for severe skew or a long pole measured on the critical path; abstains on Node/Python version matrices unless explicit shard axis or `speed.shard_groups`, and only compares shards that share every other matrix value (Node 20 shards are never compared with Node 22 shards); never enters `SavingsAttributor` |
+| **CI-14** | Static + Diff + Speed + Run | Uncached non-fast PR installs, or a PR-blocking cache-save tax (`>=15s`) | Statically exempts `bun`/`uv`/`RUNNER_TEMP`, and only counts a cache that holds that installer's own files (a browser cache does not cover `npm ci`); runtime reports measured restore and save durations only: step timings cannot show a cache hit or miss, so there is no hit rate and no verdict on whether a cache pays for itself, and a slow restore stays a non-blocking `candidate` lead |
 
-Every savings estimate uses single-cause per-`job_attempt_id` precedence so `deduplicated_savings <= observed_total`.
+Every cost savings estimate uses single-cause per-`job_attempt_id` precedence so `deduplicated_savings <= observed_total`.
+
+## Copy-Paste YAML Recipes (`CI-10`..`CI-14`)
+
+### `CI-10`: Shallow checkout + single-ref base fetch (offline-diff safe)
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 1
+    persist-credentials: false
+- name: Fetch PR base ref
+  env:
+    GH_TOKEN: ${{ github.token }}
+  run: |
+    # persist-credentials: false leaves no token in the checkout, so this one fetch carries its own.
+    # Without it the fetch fails on a private repository.
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+    GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" \
+      git fetch --no-tags --depth=1 origin "refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+```
+
+### `CI-11`: Explicit job timeout
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+```
+
+### `CI-12`: Parallelize independent lint/typecheck from build/test
+
+```yaml
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Remove unnecessary `needs: [build]` when lint reads only checked-out source.
+```
+
+### `CI-13`: Explicit-axis test sharding
+
+```yaml
+jobs:
+  test:
+    name: test (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+```
+
+### `CI-14`: Lockfile-keyed cache + restore-only on PRs
+
+```yaml
+- uses: actions/setup-node@v4
+  with:
+    node-version: 24
+    cache: npm
+# Or for large custom caches, restore on PRs and save only on main:
+- uses: actions/cache/restore@v4
+  id: deps-cache
+  with:
+    path: ~/.cache/deps
+    key: deps-${{ runner.os }}-${{ hashFiles('**/lockfile') }}
+- if: github.ref == 'refs/heads/main' && steps.deps-cache.outputs.cache-hit != 'true'
+  uses: actions/cache/save@v4
+  with:
+    path: ~/.cache/deps
+    key: deps-${{ runner.os }}-${{ hashFiles('**/lockfile') }}
+```
+
+## Config Overrides (`.gstack/ci-audit.json`)
+
+Optional speed thresholds and overrides:
+
+```json
+{
+  "schema_version": 1,
+  "thresholds": {
+    "long_pole_unsharded_p50_s": 90,
+    "shard_skew_max": 1.5,
+    "shard_skew_min_tail_s": 15,
+    "min_speed_samples": 5,
+    "cache_overhead_min_s": 15,
+    "cache_save_pr_max_s": 15,
+    "queue_wait_p95_max_s": 10
+  },
+  "speed": {
+    "ignore_workflows": [".github/workflows/ci-audit-weekly.yml"],
+    "setup_step_patterns": ["^Hydrate custom toolchain$"],
+    "shard_groups": {
+      "e2e-shards": ["e2e-alpha", "e2e-beta", "e2e-gamma"]
+    }
+  }
+}
+```
+
+`setup_step_patterns` entries are step names, not regular expressions: plain text, matched case-insensitively, with an optional `^` at the start, an optional `$` at the end, and `*` for "any text". `Hydrate` matches any step containing that word, `^Hydrate*toolchain$` matches the whole name, and anything using `\ ( ) [ ] { } + ? |` or `.*` is rejected when the config loads. A matching step counts as setup time even if its name looks like a build or test step.
 
 ## Weekly Automation & Downstream Repo Templates
 
-- On `garrytan/gstack`, `.github/workflows/ci-audit-weekly.yml` runs every Monday at 11:00 UTC on free `ubuntu-24.04` with `--public-safe`, minimal permissions (`contents: read`, `actions: read`, `pull-requests: read`, `issues: write`), and bot-authored (`author:app/github-actions`) tracking-issue upsert carrying the rolling weekly snapshot so external issues cannot overwrite or poison the 4-week baseline.
-- For any other repository, copy the self-contained templates and set `GSTACK_REF` to a gstack release tag (`>= v1.108.0.0`) or 40-char commit SHA (templates ship a fail-loud placeholder that exits 2 until pinned) from:
+- On `garrytan/gstack`, `.github/workflows/ci-audit-weekly.yml` runs every Monday at 11:00 UTC on free `ubuntu-24.04` with `--public-safe`, minimal permissions, and bot-authored (`author:app/github-actions`) tracking-issue upsert carrying the rolling weekly snapshot.
+- For any other repository, copy the self-contained templates and pin `GSTACK_REF` to a gstack release tag or 40-char commit SHA:
   - `ci-audit/templates/ci-audit-weekly.yml` (weekly alarm & runtime diagnosis)
-  - `ci-audit/templates/ci-audit-pr.yml` (pre-merge regression diff guard)
+  - `ci-audit/templates/ci-audit-pr.yml` (pre-merge regression diff guard using shallow `fetch-depth: 1` + single-ref base fetch)
 
 ## Pre-Merge Self-Test Ratchet
 
-In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a baseline fingerprint ratchet and run `gstack-ci-audit static --no-config --no-waivers --json` inside your unit test suite (see `test/ci-audit-self.test.ts` and `test/fixtures/ci-audit/baseline.json`). Any new High or Critical finding fails CI immediately, and fixed findings must be removed from the baseline.
+In shallow depth-1 CI suites (where `origin/main` is not fetched), commit a baseline fingerprint ratchet and run `gstack-ci-audit static --no-config --no-waivers --json` inside your unit test suite (see `test/ci-audit-self.test.ts` and `test/fixtures/ci-audit/baseline.json`).
 
 ## Exit Codes
 
 | Exit code | Meaning |
 |---|---|
 | `0` | Pass (complete run with zero findings `>= --fail-on`; `--allow-partial` converts exit `4` into the normal `0`/`1` verdict) |
-| `1` | Findings meeting or exceeding `--fail-on` |
-| `2` | Input error (bad arguments, invalid config, invalid CSV, `CI_AUDIT_CSV_PERIOD_MISMATCH`, missing base ref, unsafe path) |
-| `3` | Dependency or GitHub API error (missing `gh`/`GH_TOKEN`, 401 auth, 404 repo access, low rate limit, non-retryable API error) |
-| `4` | Incomplete or truncated coverage (`CI_AUDIT_TRUNCATED` naming exact budget/deadline flag or unsplittable 1s burst; `CI_AUDIT_INCOMPLETE` on parse failure or failed explicit VM source) |
-| `70` | Unexpected internal error (writes a redacted trace to `$GSTACK_STATE_ROOT/projects/<slug>/ci-audit/error-*.log`) |
+| `1` | Findings meeting or exceeding `--fail-on` (advisory `CI-14` `candidate` leads and `unverified_dynamic` findings never trigger `--fail-on`) |
+| `2` | Input error (bad arguments, disallowed flag for subcommand, unknown/ambiguous `--workflow`, invalid `--repo`, coincident `--out`/`--markdown-out`, invalid config/CSV, missing base ref, unsafe path) |
+| `3` | Dependency or GitHub API error (missing `gh`/`GH_TOKEN`/`GITHUB_TOKEN`, 401 auth, 404 repo access, low rate limit, non-retryable or malformed 2xx API error) |
+| `4` | Incomplete or truncated coverage (`CI_AUDIT_TRUNCATED` or `CI_AUDIT_INCOMPLETE`) |
+| `70` | Unexpected internal error (emits safe `incident_id` and redacted trace under `$GSTACK_STATE_ROOT/projects/<slug>/ci-audit/error-*.log`) |

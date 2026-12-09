@@ -3908,11 +3908,11 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 <a id="ci-audit-gh-missing"></a>
 ### `CI_AUDIT_GH_MISSING`
-**Meaning.** Neither `gh` nor `GH_TOKEN` is available for GitHub API requests (exit 3). **Fix.** Install `gh` and authenticate with `gh auth login`, or export `GH_TOKEN`.
+**Meaning.** Neither `gh`, `GH_TOKEN`, nor `GITHUB_TOKEN` is available for GitHub API requests in `run` or `speed` (exit 3). **Fix.** Install `gh` and authenticate with `gh auth login`, or export `GH_TOKEN` / `GITHUB_TOKEN`.
 
 <a id="ci-audit-gh-unauthenticated"></a>
 ### `CI_AUDIT_GH_UNAUTHENTICATED`
-**Meaning.** GitHub API credentials are missing or rejected (exit 3). **Fix.** Run `gh auth login` or `export GH_TOKEN=...` with read-only `actions` and `contents` access.
+**Meaning.** GitHub API credentials are missing or rejected (exit 3). **Fix.** Run `gh auth login` or export `GH_TOKEN` / `GITHUB_TOKEN` with read-only `actions: read` and `contents: read` access.
 
 <a id="ci-audit-repo-not-found"></a>
 ### `CI_AUDIT_REPO_NOT_FOUND`
@@ -3920,7 +3920,7 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 <a id="ci-audit-rate-limit-low"></a>
 ### `CI_AUDIT_RATE_LIMIT_LOW`
-**Meaning.** Remaining GitHub API quota is below the calls planned for this audit (exit 3). **Fix.** Wait for rate-limit reset, shorten the date window, or reduce `--max-job-calls`.
+**Meaning.** Remaining GitHub API quota is below the uncached calls planned for this audit (exit 3). **Fix.** Wait for the reset timestamp and retry once (cached v2 job pages are reused automatically), or narrow scope with `--days`, `--runs 50`, or `--workflow <path>` (in CI with `GITHUB_TOKEN` 1,000/hr, prefer `--runs 50 --workflow <path>`).
 
 <a id="ci-audit-gh-api-error"></a>
 ### `CI_AUDIT_GH_API_ERROR`
