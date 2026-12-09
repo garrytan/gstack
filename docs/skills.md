@@ -1010,7 +1010,11 @@ retirement card (what it detects, non-test callers with the search command, the
 stronger remaining proof, history, what retiring it unlocks, and the validation
 command). Contract tests such as SKILL.md goldens and prompt-byte checks
 (machine-read tokens, not English sentences; see [the value bar](test-value-bar.md))
-are retained. The report and a JSON sidecar land in `~/.gstack/projects/<slug>/`.
+are retained. When a fast scoped test command is known, the optional zero-LLM
+`bin/gstack-test-knockout` helper stubs each top-level TS/JS/Python function in a
+throwaway copy (`--file <src>` or `--diff <ref>`, never touching the working tree)
+and flags functions whose tests still pass as `SURVIVED` weak-coverage leads.
+The report and a JSON sidecar land in `~/.gstack/projects/<slug>/`.
 Nothing is edited unless you approve a batch; spawned sessions stay report-only.
 Tests marked `gstack:test-value keep reason="..."` are skipped and listed in the
 report's appendix.
