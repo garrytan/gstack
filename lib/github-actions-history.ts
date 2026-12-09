@@ -1,8 +1,26 @@
 import { spawnSync } from './spawn-sync';
 import { HistoryDiskCache, pruneHistoryCache, type CachePruneResult } from './ci-audit/cache';
 import { CiAuditError, type RepoVisibility, type UncoveredRangeSummary } from './ci-audit/types';
+import {
+  assertEnvelopeArrayField,
+  jobAttemptCacheKey,
+  normalizeJob,
+  normalizeRun,
+  summarizeSafeHttpErrorBody,
+  type HistoryJobStep,
+  type NormalizedJob,
+  type NormalizedRun,
+} from './github-actions-normalize';
 
-export { HistoryDiskCache, pruneHistoryCache, type CachePruneResult };
+export {
+  HistoryDiskCache,
+  pruneHistoryCache,
+  jobAttemptCacheKey,
+  normalizeJob,
+  normalizeRun,
+  type CachePruneResult,
+  type HistoryJobStep,
+};
 
 export interface HistoryWorkflow {
   id: number;
@@ -11,38 +29,8 @@ export interface HistoryWorkflow {
   state: string;
 }
 
-export interface HistoryRun {
-  id: number;
-  workflow_id: number;
-  workflow_path: string;
-  name: string;
-  head_sha: string;
-  head_branch: string;
-  head_repository_full_name: string;
-  event: string;
-  status: string;
-  conclusion: string | null;
-  run_attempt: number;
-  created_at: string;
-  updated_at: string;
-  run_started_at: string;
-  pull_requests: number[];
-}
-
-export interface HistoryJob {
-  id: number;
-  run_id: number;
-  run_attempt: number;
-  workflow_name: string;
-  name: string;
-  status: string;
-  conclusion: string | null;
-  started_at: string | null;
-  completed_at: string | null;
-  labels: string[];
-  runner_name?: string;
-  runner_group_name?: string;
-}
+export type HistoryRun = NormalizedRun;
+export type HistoryJob = NormalizedJob;
 
 export interface HistoryPullRequest {
   number: number;
@@ -100,6 +88,7 @@ export interface CollectJobsOptions {
   deadlineMs: number;
   concurrency?: number;
   cache?: HistoryDiskCache | null;
+  maxAttempts?: number;
   nowMs?: () => number;
 }
 
@@ -109,6 +98,7 @@ export interface CollectJobsResult {
   coverage: 'exact' | 'lower_bound';
   truncated: boolean;
   jobCallsUsed: number;
+  cacheHits: number;
   uncoveredRanges: UncoveredRangeSummary[];
   truncationFlags: string[];
 }
@@ -245,11 +235,20 @@ export class FetchGitHubTransport implements HistoryTransport {
       const rstHdr = Number(headers['x-ratelimit-reset']);
       if (Number.isFinite(rstHdr)) this.resetAtMs = rstHdr * 1000;
       let data: unknown = null;
+      let jsonParseFailed = false;
       if (text.trim()) {
-        try { data = JSON.parse(text); } catch { data = text; }
+        try { data = JSON.parse(text); } catch { jsonParseFailed = true; data = null; }
       }
 
       if (res.status >= 200 && res.status < 300) {
+        if (jsonParseFailed) {
+          const reqTag = requestId ? ` (X-GitHub-Request-Id: ${requestId})` : '';
+          throw new CiAuditError(
+            'CI_AUDIT_GH_API_ERROR',
+            3,
+            `GitHub API GET /${cleanPath} returned a non-JSON HTTP ${res.status} response${reqTag}; refusing to cache or treat as empty.`,
+          );
+        }
         return { status: res.status, data, headers, requestId };
       }
 
@@ -302,7 +301,7 @@ export class FetchGitHubTransport implements HistoryTransport {
         `Repository "${repoName}" was not found or token lacks read access (HTTP 404${reqTag}). Verify spelling and grant actions: read + contents: read.`,
       );
     }
-    const snippet = bodyText.replace(/\s+/g, ' ').trim().slice(0, 140);
+    const snippet = summarizeSafeHttpErrorBody(bodyText);
     throw new CiAuditError(
       'CI_AUDIT_GH_API_ERROR',
       3,
@@ -333,45 +332,7 @@ export async function runWithConcurrency<T, R>(
   return results;
 }
 
-function normalizeRun(raw: any, workflowPath: string): HistoryRun {
-  const prs = Array.isArray(raw.pull_requests)
-    ? raw.pull_requests.map((p: any) => Number(p?.number)).filter((n: number) => Number.isFinite(n))
-    : [];
-  return {
-    id: Number(raw.id),
-    workflow_id: Number(raw.workflow_id ?? 0),
-    workflow_path: String(raw.path ?? workflowPath),
-    name: String(raw.name ?? workflowPath),
-    head_sha: String(raw.head_sha ?? ''),
-    head_branch: String(raw.head_branch ?? ''),
-    head_repository_full_name: String(raw.head_repository?.full_name ?? raw.repository?.full_name ?? ''),
-    event: String(raw.event ?? ''),
-    status: String(raw.status ?? ''),
-    conclusion: raw.conclusion === null || raw.conclusion === undefined ? null : String(raw.conclusion),
-    run_attempt: Math.max(1, Number(raw.run_attempt ?? 1)),
-    created_at: String(raw.created_at ?? ''),
-    updated_at: String(raw.updated_at ?? ''),
-    run_started_at: String(raw.run_started_at ?? raw.created_at ?? ''),
-    pull_requests: prs,
-  };
-}
 
-function normalizeJob(raw: any, runId: number, runAttempt: number, workflowName: string): HistoryJob {
-  return {
-    id: Number(raw.id),
-    run_id: runId,
-    run_attempt: runAttempt,
-    workflow_name: workflowName,
-    name: String(raw.name ?? ''),
-    status: String(raw.status ?? ''),
-    conclusion: raw.conclusion === null || raw.conclusion === undefined ? null : String(raw.conclusion),
-    started_at: raw.started_at ? String(raw.started_at) : null,
-    completed_at: raw.completed_at ? String(raw.completed_at) : null,
-    labels: Array.isArray(raw.labels) ? raw.labels.map((l: unknown) => String(l)) : [],
-    runner_name: raw.runner_name ? String(raw.runner_name) : undefined,
-    runner_group_name: raw.runner_group_name ? String(raw.runner_group_name) : undefined,
-  };
-}
 
 /** Adaptive disjoint UTC bisection down to 1s with 2,500-clamp-safe leaf sums. */
 export function isDeadlineTruncated(err: unknown): boolean {
@@ -423,9 +384,11 @@ export async function collectWorkflowRunsBisected(
       }
       throw err;
     }
-    const body1 = (page1.data ?? {}) as { total_count?: number; workflow_runs?: any[] };
-    const reportedTotal = typeof body1.total_count === 'number' ? body1.total_count : 0;
-    const runs1 = Array.isArray(body1.workflow_runs) ? body1.workflow_runs : [];
+    const runs1 = page1.status >= 200 && page1.status < 300
+      ? assertEnvelopeArrayField(page1.data, 'workflow_runs', `${baseQuery}&page=1`)
+      : [];
+    const body1 = (page1.data ?? {}) as { total_count?: number };
+    const reportedTotal = typeof body1.total_count === 'number' ? body1.total_count : runs1.length;
 
     if (reportedTotal > GITHUB_MAX_RESULTS_PER_QUERY && segStart < segEnd) {
       const mid = Math.floor((segStart + segEnd) / 2);
@@ -467,8 +430,9 @@ export async function collectWorkflowRunsBisected(
         }
         throw err;
       }
-      const pBody = (pRes.data ?? {}) as { workflow_runs?: any[] };
-      const pRuns = Array.isArray(pBody.workflow_runs) ? pBody.workflow_runs : [];
+      const pRuns = pRes.status >= 200 && pRes.status < 300
+        ? assertEnvelopeArrayField(pRes.data, 'workflow_runs', `${baseQuery}&page=${page}`)
+        : [];
       for (const r of pRuns) {
         const norm = normalizeRun(r, opts.workflowPath);
         if (Number.isFinite(norm.id)) deduped.set(norm.id, norm);
@@ -524,17 +488,20 @@ export async function collectJobsForRuns(
   const uncoveredRanges: UncoveredRangeSummary[] = [];
   const truncationFlags = new Set<string>();
   let jobCallsUsed = 0;
+  let cacheHits = 0;
   let stoppedReason: 'job_call_cap' | 'deadline' | null = null;
 
   await runWithConcurrency(opts.runs, opts.concurrency ?? DEFAULT_CONCURRENCY, async (run) => {
     if (stoppedReason) return;
     let runComplete = true;
-    for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
+    const maxAtt = opts.maxAttempts ? Math.min(run.run_attempt, opts.maxAttempts) : run.run_attempt;
+    for (let attempt = 1; attempt <= maxAtt; attempt++) {
       const attemptKey = `${run.id}:${attempt}`;
-      const cacheKey = `jobs:${run.id}:${attempt}`;
+      const cacheKey = jobAttemptCacheKey(run.id, attempt);
       if (run.status === 'completed' && opts.cache) {
         const cached = opts.cache.get<HistoryJob[]>(opts.repo, cacheKey, nowMs());
         if (cached) {
+          cacheHits++;
           jobsByRunAttempt.set(attemptKey, cached);
           continue;
         }
@@ -566,8 +533,17 @@ export async function collectJobsForRuns(
           if (isDeadlineTruncated(err)) { stoppedReason = 'deadline'; truncationFlags.add('--deadline-s'); attemptTruncated = true; runComplete = false; break; }
           throw err;
         }
-        const body = (res.data ?? {}) as { jobs?: any[] };
-        const pageJobs = Array.isArray(body.jobs) ? body.jobs : [];
+        const is2xx = res.status >= 200 && res.status < 300;
+        if (!is2xx) {
+          attemptTruncated = true;
+          runComplete = false;
+          break;
+        }
+        const pageJobs = assertEnvelopeArrayField(
+          res.data,
+          'jobs',
+          `repos/${opts.repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=${GITHUB_PAGE_SIZE}&page=${page}`,
+        );
         for (const j of pageJobs) jobs.push(normalizeJob(j, run.id, attempt, run.name));
         if (pageJobs.length < GITHUB_PAGE_SIZE) break;
         page++;
@@ -598,6 +574,7 @@ export async function collectJobsForRuns(
     coverage: truncated ? 'lower_bound' : 'exact',
     truncated,
     jobCallsUsed,
+    cacheHits,
     uncoveredRanges,
     truncationFlags: [...truncationFlags].sort(),
   };
@@ -623,8 +600,10 @@ export class GitHubActionsHistoryClient {
     let truncated = false;
     for (let page = 1; page <= maxPages; page++) {
       const res = await this.transport.getJson(`repos/${repo}/actions/workflows?per_page=${GITHUB_PAGE_SIZE}&page=${page}`);
-      const body = (res.data ?? {}) as { workflows?: any[]; total_count?: number };
-      const list = Array.isArray(body.workflows) ? body.workflows : [];
+      const list = res.status >= 200 && res.status < 300
+        ? (assertEnvelopeArrayField(res.data, 'workflows', `repos/${repo}/actions/workflows?per_page=${GITHUB_PAGE_SIZE}&page=${page}`) as any[])
+        : [];
+      const body = (res.data ?? {}) as { total_count?: number };
       for (const wf of list) {
         out.push({
           id: Number(wf.id),
@@ -733,8 +712,10 @@ export class GitHubActionsHistoryClient {
       const res = await this.transport.getJson(
         `repos/${repo}/actions/caches?per_page=${GITHUB_PAGE_SIZE}&page=${page}`,
       );
-      const body = (res.data ?? {}) as { actions_caches?: any[]; total_count?: number };
-      const list = Array.isArray(body.actions_caches) ? body.actions_caches : [];
+      const list = res.status >= 200 && res.status < 300
+        ? (assertEnvelopeArrayField(res.data, 'actions_caches', `repos/${repo}/actions/caches?per_page=${GITHUB_PAGE_SIZE}&page=${page}`) as any[])
+        : [];
+      const body = (res.data ?? {}) as { total_count?: number };
       for (const c of list) {
         caches.push({
           id: Number(c.id),

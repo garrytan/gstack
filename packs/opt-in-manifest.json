@@ -168,7 +168,7 @@
       "name": "ci-audit",
       "dir": "ci-audit",
       "pack": "ops",
-      "description": "Audit GitHub Actions workflows, runner spend, cache reuse, concurrency, and VM defaults. Use for: ci audit, audit github actions, ci cost audit. (gstack)",
+      "description": "Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults. Use for: ci audit, ci speed, why is ci slow. (gstack)",
       "path": "ci-audit/SKILL.md",
       "template_path": "ci-audit/SKILL.md.tmpl"
     },
