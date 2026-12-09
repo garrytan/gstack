@@ -14,6 +14,9 @@ Read each documentation file and cross-reference it against the diff. Use these 
 - Are install/setup instructions consistent with the changes?
 - Are examples, demos, and usage descriptions still valid?
 - Are troubleshooting steps still accurate?
+- If `README.md` is modified in the diff (or during a public release README update), apply
+  the conditional README quality check from `sections/audit-scope.md` (skip completely when
+  `README.md` is untouched).
 
 **ARCHITECTURE.md:**
 - Do ASCII diagrams and component descriptions match the current code?

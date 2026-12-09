@@ -2,7 +2,9 @@
 
 **gstack: ship agent-written code you can trust.** Review that catches blocking bugs, a guard that catches destructive commands, and a PR that carries its own evidence. gstack tests itself in public against the same model running without it, and deletes the skills that lose.
 
-It works like a small engineering team inside Claude Code and other coding agents: a partner (`/office-hours`) who pushes back on your idea before you write a line, a reviewer who reads your diff for production bugs, a QA lead who opens a real browser, and a release engineer who ships the PR. Try `/review` first on a diff you already have, or `/gstack-ship` when you are ready to run the review panel, test, and open a PR. You run it with slash commands (or `$` skill mentions in Codex CLI), and it is free and MIT-licensed. Built by [Garry Tan](https://x.com/garrytan), President & CEO of [Y Combinator](https://www.ycombinator.com/), who uses it every day.
+Inside Claude Code, Codex CLI (`$` mentions), and other coding agents, gstack gives you slash-command roles: `/office-hours` pushes back on your idea, `/review` catches production bugs in your diff, `/qa` tests in a real browser, and `/gstack-ship` runs the review panel, tests, and opens the PR.
+
+Start on any local diff with `/review`, or run `/gstack-ship` when ready to open a PR. Free and MIT-licensed, built by [Garry Tan](https://x.com/garrytan), President & CEO of [Y Combinator](https://www.ycombinator.com/), for daily use.
 
 **Read next:** [Every eval, wins and losses](https://github.com/garrytan/gstack-evals) · [How one person's agent crews merged 197 PRs in 14 days, and what that number hides](capy/README.md) · [Why gstack](docs/why-gstack.md)
 
@@ -24,7 +26,7 @@ It works like a small engineering team inside Claude Code and other coding agent
 
 ![The gstack loop: /office-hours writes a design doc, /autoplan reviews the plan, your agent builds, /review flags blocking bugs, /qa reproduces and fixes bugs, and /gstack-ship opens a PR that shows what was checked. In Claude Code, a guard checks shell commands along the way.](docs/images/gstack-loop.svg)
 
-An example end-to-end session (starting from a new idea):
+An illustrative end-to-end session (starting from a new idea; abridged):
 
 ```
 You:    I want to build a daily briefing app for my calendar.
@@ -45,7 +47,7 @@ You:    /gstack-ship
 
 ## Install — about 30 seconds
 
-Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/) and [Bun](https://bun.sh/) v1.4.2+ (setup refuses Bun older than 1.3.3; if Bun is missing or below 1.3.3, setup auto-installs a pinned, checksum-verified build only when you pass `--yes`, set `GSTACK_INSTALL_BUN=1`, or confirm its interactive prompt), plus [Node.js](https://nodejs.org/) on Windows. Run:
+Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/), and [Bun](https://bun.sh/) v1.4.2+ (plus [Node.js](https://nodejs.org/) on Windows). Setup refuses Bun older than 1.3.3 and offers a pinned, checksum-verified install if missing (`--yes` or `GSTACK_INSTALL_BUN=1` skips the prompt). Run:
 
 ```bash
 git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup
@@ -81,7 +83,7 @@ New installs follow `stable`. Team mode, channels, platform notes and hook detai
 
 ## Start with four skills
 
-**Try it first on a diff you already have:** open a branch with local changes and run `/review` (or `$review` in Codex CLI) to inspect your diff without pushing anything; when you are ready to run the full review panel, tests, push, and open a PR, run `/gstack-ship` (or `$gstack-ship`).
+**Try it first on a diff you already have:** open a branch with local changes and run `/review` (or `$review` in Codex CLI) without pushing anything. Second-model review runs automatically when a Codex or Claude login is present and falls back to single-model otherwise.
 
 | Skill | What it does |
 |-------|--------------|
