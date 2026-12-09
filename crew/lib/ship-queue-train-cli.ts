@@ -210,7 +210,7 @@ export async function readyMain(ctx: QueueContext, args: string[], base: { pr: s
 
 export async function postMergeMain(ctx: QueueContext, args: string[]): Promise<number> {
   const sha = flag(args, '--post-merge');
-  if (!sha || !/^[0-9a-f]{40}$/.test(sha)) return usage('verify --post-merge needs the merged commit\'s full 40-hex SHA');
+  if (!sha || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha)) return usage('verify --post-merge needs the merged commit\'s full SHA (40 or 64 hex)');
   const timeoutSec = positive(flag(args, '--timeout'), 2700);
   if (!Number.isFinite(timeoutSec)) return usage('--timeout needs a positive number of seconds');
   const checks = flag(args, '--checks')?.split(',').map(s => s.trim()).filter(Boolean);

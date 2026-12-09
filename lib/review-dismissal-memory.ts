@@ -51,7 +51,7 @@ interface EvalContext {
 
 const MS_PER_DAY = 86_400_000;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-const GIT_SHA_RE = /^[0-9a-f]{40}$/;
+const GIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const SAFE_RELATIVE_PATH_RE = /^(?![\\/])(?![A-Za-z]:)[^\x00\r\n]+$/;
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const ISO_8601_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|([+-])(\d{2}):(\d{2}))$/;
@@ -592,7 +592,7 @@ export function validateDismissalRecord(raw: unknown): { ok: true; record: Dismi
   if (typeof ttl !== 'number' || !Number.isFinite(ttl) || ttl <= 0 || ttl > MAX_DISMISSAL_TTL_DAYS) return { ok: false, id: idHint, detail: `expires_after_days must be in (0, ${MAX_DISMISSAL_TTL_DAYS}]` };
   if (obj.anchor_line !== undefined && (!Number.isInteger(obj.anchor_line) || (obj.anchor_line as number) < 1)) return { ok: false, id: idHint, detail: 'anchor_line must be a positive integer' };
   if (obj.symbol_relative_line !== undefined && (!Number.isInteger(obj.symbol_relative_line) || (obj.symbol_relative_line as number) < 0)) return { ok: false, id: idHint, detail: 'symbol_relative_line must be a non-negative integer' };
-  if (obj.created_at_commit !== undefined && (typeof obj.created_at_commit !== 'string' || !GIT_SHA_RE.test(obj.created_at_commit.trim()))) return { ok: false, id: idHint, detail: 'created_at_commit must be a 40-char lowercase git SHA' };
+  if (obj.created_at_commit !== undefined && (typeof obj.created_at_commit !== 'string' || !GIT_SHA_RE.test(obj.created_at_commit.trim()))) return { ok: false, id: idHint, detail: 'created_at_commit must be a full lowercase git SHA (40 or 64 hex)' };
   if (obj.reason !== undefined && typeof obj.reason !== 'string') return { ok: false, id: idHint, detail: 'reason must be a string' };
   const id = idHint ?? `dism_${sha256Hex(`${filePath}:${symName.value.trim()}:${bodyHash}:${quoteHash.value.trim()}`).slice(0, 12)}`;
   return { ok: true, record: { schema_version: DISMISSAL_SCHEMA_VERSION, id, file_path: filePath, enclosing_symbol_name: symName.value.trim(), enclosing_symbol_body_sha256: bodyHash, anchor_line_quote_sha256: quoteHash.value.trim(), anchor_line: obj.anchor_line as number | undefined, symbol_relative_line: obj.symbol_relative_line as number | undefined, created_at_commit: typeof obj.created_at_commit === 'string' ? obj.created_at_commit.trim() : undefined, created_at: created.value.trim(), expires_after_days: ttl, reason: typeof obj.reason === 'string' && obj.reason.trim() ? obj.reason.trim() : undefined } };

@@ -48,7 +48,7 @@ import { readRuledNotes, ruledEdits, type RuledNote } from './ruled-notes';
 export type ReceiptDepth = NonNullable<ShipReceipt['review_depth']>;
 const RANK: Record<Depth | 'platform', number> = { platform: -1, light: 0, standard: 1, full: 2 };
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(v);
-const sha = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{40}$/.test(v);
+const sha = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(v);
 const BIN_DIR = path.join(import.meta.dir, '..', 'bin');
 const short = (s: string | null | undefined) => (s ? s.slice(0, 12) : 'none');
 

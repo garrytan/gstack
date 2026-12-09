@@ -4089,8 +4089,8 @@ other than `bun test`; the files are appended to the command.
 <a id="queue-post-merge-red"></a>
 ### `QUEUE_POST_MERGE_RED`
 
-**Meaning.** `gstack-ship-queue verify --post-merge <sha>` (the full 40-character
-SHA) watched the check runs attached to a commit the train merged onto the
+**Meaning.** `gstack-ship-queue verify --post-merge <sha>` (the full SHA: 40
+characters, 64 in a SHA-256 repository) watched the check runs attached to a commit the train merged onto the
 base branch (the push workflows: free tests, the Windows subset, the main
 backstop) and its commit statuses until none was still running, and at least
 one check concluded `failure`, `timed_out`, `cancelled` or another non-success,

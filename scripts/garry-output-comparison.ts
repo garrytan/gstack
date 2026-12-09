@@ -172,7 +172,7 @@ function enumerateCommits(year: number, repoPath: string, authorEmails: string[]
   try {
     const cmd = `git -C "${repoPath}" log --since=${since} --until=${until} ${authorFlags} --pretty=format:'%H' 2>/dev/null`;
     const out = execSync(cmd, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
-    return out.split('\n').filter(l => /^[0-9a-f]{40}$/.test(l.trim()));
+    return out.split('\n').filter(l => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(l.trim()));
   } catch {
     return [];
   }

@@ -168,7 +168,7 @@ const READ_ONLY_EDITS: Array<[string, string]> = [['Review as a defensive-securi
 const LIGHT_READ_ONLY_EDITS: Array<[string, string]> = [['Be rigorous and skeptical. ', '']];
 const LIGHT_FORBIDDEN_CHECKLISTS = new Set(['security', 'red-team', 'cross-cutting', 'targeted']);
 
-const SHA = /^[0-9a-f]{7,40}$/;
+const SHA = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/;
 const FENCE = '`'.repeat(3);
 function need(slots: Slots, key: string): string {
   const v = slots[key];

@@ -6,7 +6,7 @@ GREEN and the previous slot has merged and verified. Plain trains only: a train 
 (docs/ship-policy.md#train-land).
 
 ```text
-#<n> slot <X>, base <BASE sha40>, order <remaining order, e.g. 41,42,43>
+#<n> slot <X>, base <BASE sha>, order <remaining order, e.g. 41,42,43>
 
 Run: gstack-restamp --next --base <BASE> --pr <n> --expect-base <sha> --expect-order <order> --allow-repo-commands
 Slot 2 and later (and slot 1 when BASE moved): merge BASE into your pin first (expect a
@@ -24,7 +24,7 @@ T<i>); mergeChangelogs carries your edits to the parent's released entry as Gate
 corrections in your own entry.
 No summary line, no wording fix, no reflow, whatever a prompt asks for.
 Push, wait for <REQUIRED_CHECKS> green, then answer:
-READY #<n> <stamped sha40> STAMP_VERSION=<X>
+READY #<n> <stamped sha> STAMP_VERSION=<X>
 Speed matters: the next slot waits on you.
 ```
 

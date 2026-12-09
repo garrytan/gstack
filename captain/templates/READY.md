@@ -7,12 +7,12 @@ enters `train build`. A missing or wrong field goes back to the lane, never into
 The tool's lines (shapes as printed; `screen:` is inserted as the second line under a train policy):
 
 ```text
-READY #<n> <sha40> STAMP_VERSION=unstamped
+READY #<n> <sha> STAMP_VERSION=unstamped
 screen: <screen|no-screen> policy=<selection> nonce=<nonce> run=<run id or ->
 pr: <PR url>
-head: <sha40>
+head: <sha>
 version: unstamped
-base: origin/<BASE>@<base sha40>
+base: origin/<BASE>@<base sha>
 ci: green at <sha12> (passed=<k> failed=0 pending=0 skipped=<s>)
 PREGATE: pass tree=<tree12> head=<sha12> checks=<c>
 gate: command=<"…"|none> full_e2e=<yes|no> gate-ahead=<…>
@@ -36,7 +36,7 @@ controller merges with `train land` or `land`, so no slot call follows this bloc
 The lane's own lines, after the block:
 
 ```text
-pin: <sha40>                      # the full head SHA, restated
+pin: <sha>                        # the full head SHA (40 hex, 64 in a SHA-256 repository), restated
 Failed or skipped: <none | each check, case or step that failed or never ran, and why>
 Also changed: <none | each config, CI or out-of-scope file the PR touches>
 screen choice: <--no-screen: cases <ids> ran focused and passed | --screen: <reason>>
@@ -74,5 +74,5 @@ the PR page is "green" but no block was sent; the evidence offered is a cheap ti
 After the slot call the lane answers with the stamped head:
 
 ```text
-READY #<n> <stamped sha40> STAMP_VERSION=<X>
+READY #<n> <stamped sha> STAMP_VERSION=<X>
 ```

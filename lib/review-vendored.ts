@@ -101,7 +101,7 @@ export function parseManifest(text: string, where: string): { pins: VendoredPin[
     if (!p || typeof p !== 'object') { bad(' must be an object'); return; }
     for (const k of Object.keys(p)) if (!['upstream', 'commit', 'local_prefix', 'upstream_prefix', 'files'].includes(k)) bad(`.${k}: unknown key`);
     if (typeof p.upstream !== 'string' || !UPSTREAM.test(p.upstream)) bad('.upstream must be an https repository URL');
-    if (typeof p.commit !== 'string' || !/^[0-9a-f]{40}$/.test(p.commit)) bad('.commit must be a full 40-character lowercase commit id');
+    if (typeof p.commit !== 'string' || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(p.commit)) bad('.commit must be a full 40- or 64-character lowercase commit id');
     for (const k of ['local_prefix', 'upstream_prefix'] as const) {
       const v = p[k];
       if (typeof v !== 'string' || (v !== '' && (!v.endsWith('/') || pathProblem(v.slice(0, -1)))) || (k === 'local_prefix' && v === '')) bad(`.${k} must be ${k === 'local_prefix' ? 'a' : '"" or a'} repo-relative directory ending in /`);

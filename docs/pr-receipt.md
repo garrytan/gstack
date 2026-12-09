@@ -26,7 +26,7 @@ Anyone reading a pull request on GitHub can check that the footer matches the co
 1. Open the pull request's **Commits** tab on GitHub and note the latest commit's 7-character SHA (or run `gh pr view <number> --json headRefOid --jq .headRefOid`).
 2. Confirm that the short SHA in the footer (`1be3d56`) matches the prefix of that latest commit SHA. If new commits were pushed after the check ran, the SHAs will not match.
 3. Expand **Agent notes** directly above the footer and inspect the `gstack-ship-receipt` JSON block:
-   - `head` is the full 40-character commit SHA that the footer's short SHA comes from.
+   - `head` is the full commit SHA (40 hex characters, 64 in a SHA-256 repository) that the footer's short SHA comes from.
    - `review_loop.passes` shows how many review passes completed.
    - `outside_voice` shows the independent model's `status`, `model`, `family`, and `native_family` when `second-model reviewed` is listed.
    - `ci` or `ci_carried` (matched against `head_tree`) shows the green CI run recorded when `tests run` is listed.

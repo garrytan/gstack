@@ -17,7 +17,7 @@ type Row = Record<string, any>;
 export type OpenBlocker = string | { id: string; fingerprint: string };
 export interface TrailerClearing { id: string; commit: string; review: string }
 
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const git = (cwd: string, args: string[]) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   return r.status === 0 ? r.stdout ?? '' : null;

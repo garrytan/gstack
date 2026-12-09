@@ -1,0 +1,123 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { commitsInRange, readAuthorizedReadOnlyReview } from '../lib/branch-review-rounds';
+import { WorkflowRevisionVerifier } from '../lib/ci-audit/job-match';
+import { proveCitation } from '../lib/review-citation';
+import { validateDismissalRecord } from '../lib/review-dismissal-memory';
+import { computeManifestSha, validateRunManifest } from '../lib/run-manifest';
+import { runScriptSync } from '../lib/script-invocation';
+import { gitArgvIn } from './helpers/scratch-repo';
+import { buildRow, type ApprovalRow } from '../lib/approval-record';
+import { GATE_SOURCE, gateDispositionDigest, gateDispositionRow, gateDispositions } from '../lib/gate-dispositions';
+import { RECEIPT_RE } from '../lib/plan-reality';
+import { extractDirectSubjectShas, extractFallbackRevertShas } from '../lib/retro-second-look-parse';
+import { ruledNotes } from '../lib/ruled-notes';
+import { testLaneExceptionRow, testLaneExceptions } from '../lib/test-lane-exception';
+
+// An approval row binds the full head of the commit it rules on: 40 hex in a SHA-1 repository, 64 in a SHA-256 one.
+// A head of any other length binds nothing.
+const BRANCH = 'feat';
+const row = (scope: string, ask: string, source?: string) => {
+  const r = buildRow({ scope, ask, words: 'ok', by: 'qm minder (CAPY-1)', ...(source ? { source } : {}) }, BRANCH, new Date('2026-11-05T01:02:03Z'));
+  if ('code' in r) throw new Error(r.message);
+  return r;
+};
+
+describe('approval rows bind a 40- or 64-hex head and no length between', () => {
+  for (const [n, binds] of [[40, true], [64, true], [50, false]] as const) {
+    test(`${n}-hex head`, () => {
+      const head = 'c'.repeat(n), count = binds ? 1 : 0;
+      expect(ruledNotes([row(`ruled_note F1 ${head}`, `ruled_note F1 at ${head}: fine`)])).toHaveLength(count);
+      const lane = testLaneExceptionRow(head, ['test/a.test.ts'], 'fine');
+      expect(testLaneExceptions([row(lane.scope, lane.ask)])).toHaveLength(count);
+      const gate = gateDispositionRow('F1', 'G1', head, 'fine');
+      const g = row(gate.scope, gate.ask, GATE_SOURCE);
+      expect(gateDispositions([{ ...g, digest: gateDispositionDigest(g as unknown as Record<string, unknown>) } as ApprovalRow], BRANCH)).toHaveLength(count);
+      // A fix-check grant's stop= run id reads as a phone number; only a grant scope with a full head exempts it.
+      const grant = buildRow({ scope: `review_round_grant ${head} pr=507 kind=fix-check stop=507-7192673 findings=p2/outside-voice#3`, ask: `review_round_grant fix-check at ${head} for pr 507: fine`, words: 'one fix round', by: 'qm minder (CAPY-1)' }, BRANCH);
+      expect('code' in grant).toBe(!binds);
+    });
+  }
+});
+
+test('a plan receipt names a 7-40 or 64-hex commit id and no length between', () => {
+  for (const [n, ok] of [[40, true], [64, true], [50, false]] as const) expect(RECEIPT_RE.exec('d'.repeat(n))?.[0] ?? null).toBe(ok ? 'd'.repeat(n) : null);
+});
+
+test('a revert names a 7-40 or 64-hex commit id and no length between', () => {
+  for (const [n, ok] of [[40, true], [64, true], [50, false]] as const) {
+    const id = '1'.repeat(n);
+    expect(extractDirectSubjectShas(`Revert ${id}`)).toEqual(ok ? [id] : []);
+    expect(extractFallbackRevertShas('undo', `This reverts commit ${id}.`)).toEqual(ok ? [id] : []);
+  }
+});
+
+test('a run manifest and a dismissal record take a 40- or 64-hex commit and no length between', () => {
+  const dismissal = { file_path: 'src/a.ts', enclosing_symbol_name: 'f', enclosing_symbol_body_sha256: 'a'.repeat(64), anchor_line_quote_sha256: 'b'.repeat(64), created_at: '2026-11-05T01:02:03Z' };
+  for (const [n, ok] of [[40, true], [64, true], [50, false]] as const) {
+    const id = 'e'.repeat(n);
+    expect(validateRunManifest({ head: id, base_sha: id, manifest_sha: computeManifestSha({ head: id, base_sha: id }) }).ok).toBe(ok);
+    expect(validateDismissalRecord({ ...dismissal, created_at_commit: id }).ok).toBe(ok);
+  }
+});
+
+const tmps: string[] = [];
+afterEach(() => { for (const d of tmps.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+
+describe('a SHA-256 repository', () => {
+  const setup = () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-sha256-ids-'));
+    tmps.push(root);
+    const dir = path.join(root, 'repo'), state = path.join(root, 'state'), cfg = path.join(root, 'gitconfig');
+    fs.mkdirSync(dir); fs.mkdirSync(state);
+    fs.writeFileSync(cfg, '[user]\n\tname = T\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n');
+    const env: Record<string, string> = { ...(process.env as Record<string, string>), GSTACK_STATE_ROOT: state, GSTACK_HOME: state, GSTACK_STATE_DIR: state, HOME: state, GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: cfg };
+    const git = (...args: string[]) => {
+      const r = gitArgvIn(dir, args, 30_000, env);
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+      return String(r.stdout ?? '').trim();
+    };
+    git('init', '-q', '--object-format=sha256', '-b', 'main');
+    const commit = (n: number) => {
+      fs.mkdirSync(path.join(dir, '.github/workflows'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.github/workflows/ci.yml'), `name: ci${n}\n`);
+      git('add', '-A'); git('commit', '-qm', `c${n}`);
+      return git('rev-parse', 'HEAD');
+    };
+    return { dir, env, git, commit };
+  };
+
+  test('commitsInRange keeps every commit between two 64-hex heads', () => {
+    const { git, dir, commit } = setup();
+    const [a, b, c] = [commit(1), commit(2), commit(3)];
+    expect(a).toHaveLength(64);
+    expect(commitsInRange(dir, a, c)).toEqual([a, b, c].map(head => ({ head, tree: git('rev-parse', `${head}^{tree}`) })));
+  });
+
+  test('ci-audit verifies a workflow file at a 64-hex head', () => {
+    const { dir, commit } = setup();
+    const head = commit(1);
+    expect(new WorkflowRevisionVerifier(dir).verify('.github/workflows/ci.yml', 'name: ci1\n', head)).toBe('verified');
+  });
+
+  test('a citation proof gets past the revision check with 64-hex ids', () => {
+    const { dir, commit } = setup();
+    const a = commit(1), b = commit(2);
+    let err = '';
+    try { proveCitation(dir, path.join(dir, 'missing-ledger.json'), b, a); } catch (e) { err = String(e); }
+    expect(err).not.toBe('');
+    expect(err).not.toContain('dirty or unknown revision');
+  });
+
+  test('an owner can authorize a read-only review at a 64-hex head', () => {
+    const { dir, env, git, commit } = setup();
+    commit(1);
+    git('checkout', '-q', '-b', 'feat/ro');
+    const head = commit(2);
+    const r = runScriptSync(path.join(import.meta.dir, '..', 'bin', 'gstack-approvals'), ['add', '--ask', `Authorize read-only final verification review at ${head}`, '--scope', `read_only_review ${head}`, '--words', 'one read-only pass', '--by', 'Captain Reviewer'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(readAuthorizedReadOnlyReview(dir, env, 'feat/ro', head)?.head).toBe(head);
+  });
+});
