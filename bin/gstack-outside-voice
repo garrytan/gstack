@@ -200,7 +200,7 @@ async function main(argv: string[]): Promise<number> {
     status('not_run', 'reason=consent_missing');
     return EXIT.refused;
   }
-  const respectDeadline = pass === 'edge-case' || rest.includes('--respect-deadline');
+  const respectDeadline = (pass === 'edge-case' || rest.includes('--respect-deadline')) && requested !== 'host-subagent' && !resultFile;
   const writeDeadlineSkip = (remainingS: number | undefined): number => {
     const detail = `remaining ${remainingS ?? 0}s < 240s reserve (GSTACK_DEADLINE_EPOCH)`;
     const skippedResult = { status: 'skipped', reason: 'time_budget', runner: requested, detail };

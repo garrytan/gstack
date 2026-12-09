@@ -241,7 +241,7 @@ case "${GSTACK_TIME_BUDGET:-}" in
   [oO][fF][fF]) _TB_STATE="off" ;;
   *)
     if [ -n "${GSTACK_DEADLINE_EPOCH:-}" ]; then
-      if [[ "$GSTACK_DEADLINE_EPOCH" =~ ^[0-9]{9,11}$ ]]; then
+      if [[ "$GSTACK_DEADLINE_EPOCH" =~ ^[1-9][0-9]{8,10}$ ]]; then
         _TB_NOW="${_TEL_START:-$(date +%s)}"
         _TB_REM=$(( 10#$GSTACK_DEADLINE_EPOCH - 10#$_TB_NOW ))
         [ "$_TB_REM" -lt 0 ] && _TB_REM=0

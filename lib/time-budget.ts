@@ -4,7 +4,7 @@
  * GSTACK_TIME_BUDGET=off). Inactive when GSTACK_DEADLINE_EPOCH is unset.
  */
 
-export const DEADLINE_EPOCH_RE = /^[0-9]{9,11}$/;
+export const DEADLINE_EPOCH_RE = /^[1-9][0-9]{8,10}$/;
 export const TIME_BUDGET_SKIP_THRESHOLD_S = 120;
 export const TIME_BUDGET_LOW_THRESHOLD_S = 300;
 export const OUTSIDE_VOICE_RESERVE_S = 180;

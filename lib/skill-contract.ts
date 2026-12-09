@@ -240,7 +240,8 @@ export function itemSummary(item: ContractItem): string {
 }
 
 export type TranscriptEvent =
-  | { kind: 'prompt' | 'meta' | 'text'; line: number; text: string }
+  | { kind: 'prompt' | 'text'; line: number; text: string }
+  | { kind: 'meta'; line: number; text: string; injected?: boolean }
   | { kind: 'tool_use'; line: number; id: string; name: string; input: Record<string, any>; cwd?: string }
   | { kind: 'tool_result'; line: number; id: string; text: string; isError: boolean }
   /** Codex only: the model read, or Codex injected, a gstack-* SKILL.md (lib/codex-rollout.ts). */
@@ -300,7 +301,12 @@ export function parseTranscript(text: string, opts: { includeSidechain?: boolean
       } else if (block.type === 'tool_result') {
         events.push({ kind: 'tool_result', line, id: String(block.tool_use_id ?? ''), text: blockText(block.content), isError: block.is_error === true });
       } else if (block.type === 'text' && typeof block.text === 'string') {
-        events.push({ kind: rec.isMeta === true || META_PREFIX.test(block.text) ? 'meta' : 'prompt', line, text: block.text });
+        const isMetaEvent = rec.isMeta === true || META_PREFIX.test(block.text);
+        events.push(
+          isMetaEvent
+            ? { kind: 'meta', line, text: block.text, ...(rec.isMeta === true && !META_PREFIX.test(block.text) ? { injected: true } : {}) }
+            : { kind: 'prompt', line, text: block.text },
+        );
       }
     }
   }
@@ -949,8 +955,13 @@ function isTimeBudgetGuardedSkill(skill: string): boolean {
 function detectSkillStartTimeBudget(run: TranscriptEvent[], skill: string): TimeBudgetHint | null {
   if (!isTimeBudgetGuardedSkill(skill)) return null;
   let last: TimeBudgetHint | null = null;
+  let seenTurnAction = false;
   for (const e of run) {
-    if (e.kind === 'meta' && /## Preamble \(run first\)/.test(e.text)) {
+    if (e.kind === 'tool_use' || e.kind === 'text') {
+      seenTurnAction = true;
+      continue;
+    }
+    if (!seenTurnAction && e.kind === 'meta' && e.injected === true && /## Preamble \(run first\)/.test(e.text)) {
       const hint = extractSkillStartTimeBudgetBlock(e.text);
       if (hint) last = hint;
     }

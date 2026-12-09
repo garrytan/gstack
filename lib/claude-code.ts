@@ -338,22 +338,50 @@ export async function claudeCodeMain(argv: string[]): Promise<number> {
         (role !== undefined && role !== 'plan-review')) {
       throw new Error('Provide --cwd, --access none|read-only, a positive --timeout-ms, and optionally --role plan-review.');
     }
+    const writeDeadlineSkip = async (): Promise<number> => {
+      result = { status: 'skipped', reason: 'time_budget', provider: 'claude-code', result: '' };
+      await new Promise<void>((resolve, reject) => {
+        process.stdout.write(`${JSON.stringify(result)}\n`, (error) => error ? reject(error) : resolve());
+      });
+      return 0;
+    };
+    const requestedTimeoutMs = timeoutMs;
+    let stdinBudgetMs: number | null = null;
     if (respectDeadline) {
-      const clamp = clampOutsideTimeoutMs(timeoutMs);
-      if (clamp.skip) {
-        result = { status: 'skipped', reason: 'time_budget', provider: 'claude-code', result: '' };
-        await new Promise<void>((resolve, reject) => {
-          process.stdout.write(`${JSON.stringify(result)}\n`, (error) => error ? reject(error) : resolve());
-        });
-        return 0;
-      }
-      timeoutMs = Math.max(1, clamp.clampedTimeoutMs);
+      const preClamp = clampOutsideTimeoutMs(requestedTimeoutMs);
+      if (preClamp.skip) return await writeDeadlineSkip();
+      timeoutMs = Math.max(1, preClamp.clampedTimeoutMs);
+      stdinBudgetMs = preClamp.remainingS !== undefined ? Math.max(1, (preClamp.remainingS - 240) * 1000) : null;
     }
     // This entry runs in a dedicated process. Its Windows job owns the CLI and
     // descendants even after the immediate provider process exits; the final
     // process.exit happens only after the result below has flushed to stdout.
     await initializeWindowsReviewJob();
-    result = await runClaudeCode({ cwd, access, timeoutMs, resume: values.get('--resume'), role: role as ClaudeCodeOptions['role'], prompt: await Bun.stdin.text() });
+    let promptText: string;
+    if (respectDeadline && stdinBudgetMs !== null) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = Symbol('stdin-deadline');
+      try {
+        const readOrTimeout = await Promise.race([
+          Bun.stdin.text(),
+          new Promise<typeof timedOut>((resolve) => {
+            timer = setTimeout(() => resolve(timedOut), stdinBudgetMs!);
+          }),
+        ]);
+        if (readOrTimeout === timedOut) return await writeDeadlineSkip();
+        promptText = readOrTimeout;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    } else {
+      promptText = await Bun.stdin.text();
+    }
+    if (respectDeadline) {
+      const launchClamp = clampOutsideTimeoutMs(requestedTimeoutMs);
+      if (launchClamp.skip) return await writeDeadlineSkip();
+      timeoutMs = Math.max(1, launchClamp.clampedTimeoutMs);
+    }
+    result = await runClaudeCode({ cwd, access, timeoutMs, resume: values.get('--resume'), role: role as ClaudeCodeOptions['role'], prompt: promptText });
   } catch (error) {
     result = error instanceof WindowsReviewSupervisionError
       ? failure('supervision', error.message, true)
