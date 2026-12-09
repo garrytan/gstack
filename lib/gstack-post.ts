@@ -895,13 +895,17 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
       if (probe.refused) {
         const ghRepo = env.ghRepo?.trim();
         const origin = remote.segments.join("/");
-        let destRepo = ghRepo || origin;
+        let destRepo = "";
         const view = env.run("gh", ["repo", "view", ...(ghRepo ? [ghRepo] : []), "--json", "nameWithOwner,url"]);
         if (view.status === 0) {
           try {
             const v = JSON.parse(view.stdout);
             if (v && typeof v.nameWithOwner === "string" && v.nameWithOwner.trim()) destRepo = v.nameWithOwner.trim();
           } catch {}
+        }
+        if (view.status !== 0 || !destRepo) {
+          env.err(`gstack-post: cannot resolve the repository gh would have written to (gh repo view${ghRepo ? ` ${ghRepo}` : ""} --json nameWithOwner,url: ${view.stderr.trim().split("\n")[0] || "no repository"}); nothing was posted\n`);
+          return EXIT.cliFailed;
         }
         if (req.target !== undefined && !/^[1-9][0-9]*$/.test(req.target) && origin.toLowerCase() !== destRepo.toLowerCase()) {
           env.err(`gstack-post: target ${req.target} names ${origin}, but gh resolves ${destRepo} (gh repo set-default or GH_REPO); pass the number of the ${destRepo} pull request or issue; nothing was posted\n`);

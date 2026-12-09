@@ -125,6 +125,9 @@ describe('lib/vorflux-guard: host detection and coordination parsing', () => {
       'question:proceed?',
       '## queue: land after CI',
       '### hold: waiting on review',
+      '+ queue: bullet plus form',
+      '```x`y',
+      'hold: after invalid backtick info string',
       '```ts',
       'const cfg = {',
       '  queue: [],',
@@ -144,6 +147,8 @@ describe('lib/vorflux-guard: host detection and coordination parsing', () => {
       { kind: 'question', line: 6, text: 'question:proceed?', detail: 'proceed?' },
       { kind: 'queue', line: 7, text: '## queue: land after CI', detail: 'land after CI' },
       { kind: 'hold', line: 8, text: '### hold: waiting on review', detail: 'waiting on review' },
+      { kind: 'queue', line: 9, text: '+ queue: bullet plus form', detail: 'bullet plus form' },
+      { kind: 'hold', line: 11, text: 'hold: after invalid backtick info string', detail: 'after invalid backtick info string' },
     ]);
   });
 
@@ -245,6 +250,25 @@ describe('gstack-post & gstack-ship-queue Vorflux coordination guard (in-process
       repo: 'upstream-org/widget',
       kinds: ['question'],
     });
+  });
+
+  test('runPost fails closed (exit 3) under Vorflux when gh repo view fails', () => {
+    const fx = makeFakePostEnv({
+      files: { 'c.md': 'queue: ready\n' },
+      hostEnv: { GSTACK_HOST: 'vorflux' },
+    });
+    const origRun = fx.env.run;
+    fx.env.run = (cmd, args, input) => {
+      if (cmd === 'gh' && args[0] === 'repo' && args[1] === 'view' && args.includes('nameWithOwner,url')) {
+        return { status: 1, stdout: '', stderr: 'not logged in\n' };
+      }
+      return origRun(cmd, args, input);
+    };
+    const rc = runPost(['pr-comment', '42', '--body-file', 'c.md'], fx.env);
+    expect(rc).toBe(POST_EXIT.cliFailed);
+    expect(fx.ghCalls).toEqual([]);
+    expect(fx.getStdout()).not.toContain('VORFLUX_COORD_EVENT:');
+    expect(fx.getStderr()).toContain('cannot resolve the repository');
   });
 
   test('runPost refuses secrets BEFORE emitting VORFLUX_COORD_EVENT (no secret echo)', () => {
@@ -529,11 +553,11 @@ exit 1
     const dirtyFile = path.join(fx.checkout, 'uncommitted.txt');
     fs.writeFileSync(dirtyFile, 'keep me\n');
 
-    const dry = runInstall(['--dry-run', '--dir', fx.checkout]);
+    const dry = runInstall(['--dry-run', '--dir', fx.checkout, '--repo', fx.origin]);
     expect(dry.status).toBe(1);
     expect(dry.stderr).toContain('dirty checkout');
 
-    const live = runInstall(['--dir', fx.checkout]);
+    const live = runInstall(['--dir', fx.checkout, '--repo', fx.origin]);
     expect(live.status).toBe(1);
     expect(live.stderr).toContain('dirty checkout');
     expect(fs.readFileSync(dirtyFile, 'utf8')).toBe('keep me\n');
@@ -546,7 +570,7 @@ exit 1
     spawnSync('git', ['commit', '-m', 'local commit'], { cwd: fx.checkout, env: fx.gitEnv, timeout: 15_000 });
     const headBefore = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: fx.checkout, encoding: 'utf8', timeout: 15_000 }).stdout.trim();
 
-    const res = runInstall(['--dir', fx.checkout]);
+    const res = runInstall(['--dir', fx.checkout, '--repo', fx.origin]);
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('refused: checkout');
     const headAfter = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: fx.checkout, encoding: 'utf8', timeout: 15_000 }).stdout.trim();
@@ -566,12 +590,12 @@ exit 1
     const upstreamHead = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: fx.seed, encoding: 'utf8', timeout: 15_000 }).stdout.trim();
 
     // --check reports stale without mutating
-    const checkBefore = runInstall(['--check', '--dir', fx.checkout], { VORFLUX_NOW_EPOCH: String(nowEpoch) });
+    const checkBefore = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], { VORFLUX_NOW_EPOCH: String(nowEpoch) });
     expect(checkBefore.status).toBe(1);
     expect(checkBefore.stdout).toContain('GIT: stale');
 
     // Live install auto-fast-forwards cleanly
-    const updated = runInstall(['--dir', fx.checkout], { VORFLUX_NOW_EPOCH: String(nowEpoch) });
+    const updated = runInstall(['--dir', fx.checkout, '--repo', fx.origin], { VORFLUX_NOW_EPOCH: String(nowEpoch) });
     expect(updated.status).toBe(0);
     expect(updated.stdout).toContain('GIT: fast-forwarded');
     expect(updated.stdout).toContain('auto-refreshing checkout');
@@ -588,7 +612,7 @@ exit 1
     const freshEpoch = String(1_700_000_000 + 100);
 
     // --check fails on stale 1.3.14 < 1.4.4
-    const staleCheck = runInstall(['--check', '--dir', fx.checkout], {
+    const staleCheck = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], {
       GSTACK_BUN_BIN: fakeBin,
       VORFLUX_NOW_EPOCH: freshEpoch,
     });
@@ -596,7 +620,7 @@ exit 1
     expect(staleCheck.stdout).toContain('BUN: stale (found 1.3.14, require >=1.4.4');
 
     // --dry-run reports planned upgrade without executing it
-    const dry = runInstall(['--dry-run', '--dir', fx.checkout], {
+    const dry = runInstall(['--dry-run', '--dir', fx.checkout, '--repo', fx.origin], {
       GSTACK_BUN_BIN: fakeBin,
       GSTACK_BUN_UPGRADE_CMD: `touch "${upgradedMarker}"`,
       VORFLUX_NOW_EPOCH: freshEpoch,
@@ -612,7 +636,7 @@ if [ "$1" = "--version" ]; then echo "1.4.4"; exit 0; fi
 exit 0
 EOF
 chmod +x "${fakeBin}"`;
-    const upgraded = runInstall(['--dir', fx.checkout], {
+    const upgraded = runInstall(['--dir', fx.checkout, '--repo', fx.origin], {
       GSTACK_BUN_BIN: fakeBin,
       GSTACK_BUN_UPGRADE_CMD: upgradeCmd,
       VORFLUX_NOW_EPOCH: freshEpoch,
@@ -655,7 +679,7 @@ chmod +x "${fakeBin}"`;
     fs.writeFileSync(path.join(staleDir, 'bun'), '#!/usr/bin/env sh\n[ "$1" = "--version" ] && { echo "1.3.14"; exit 0; }\nexit 1\n', { mode: 0o755 });
     fs.writeFileSync(path.join(versionDir, 'bun'), '#!/usr/bin/env sh\n[ "$1" = "--version" ] && { echo "1.4.4"; exit 0; }\nexit 1\n', { mode: 0o755 });
 
-    const checkRes = runInstall(['--check', '--dir', fx.checkout], {
+    const checkRes = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], {
       HOME: homeDir,
       PATH: `${staleDir}:${process.env.PATH ?? ''}`,
       GSTACK_BUN_BIN: '',
@@ -665,6 +689,59 @@ chmod +x "${fakeBin}"`;
     expect(checkRes.status).toBe(0);
     expect(checkRes.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${path.join(versionDir, 'bun')})`);
     expect(checkRes.stdout).toContain(`export PATH='${versionDir}':"$PATH"`);
+  });
+
+  test('refuses subdirectory of an enclosing repo and mismatched origin, records freshness on fresh clone, and quotes apostrophes in PATH', () => {
+    const fx = initOriginAndClone({ commitEpoch: 1_700_000_000 });
+    const sub = path.join(fx.checkout, 'nested');
+    fs.mkdirSync(sub, { recursive: true });
+
+    // Refuses subdirectory inside an enclosing checkout
+    const subRes = runInstall(['--dry-run', '--dir', sub, '--repo', fx.origin]);
+    expect(subRes.status).toBe(1);
+    expect(subRes.stderr).toContain('enclosing git checkout');
+
+    // Refuses mismatched origin remote
+    const mismatchRes = runInstall(['--dry-run', '--dir', fx.checkout, '--repo', 'https://example.invalid/other/repo.git']);
+    expect(mismatchRes.status).toBe(1);
+    expect(mismatchRes.stderr).toContain('expected');
+
+    // Fresh clone of an older commit immediately passes --check
+    const freshTarget = path.join(fx.dir, 'fresh-clone');
+    const cloned = runInstall(['--dir', freshTarget, '--repo', fx.origin]);
+    expect(cloned.status).toBe(0);
+    expect(cloned.stdout).toContain('GIT: cloned');
+    const postCheck = runInstall(['--check', '--dir', freshTarget, '--repo', fx.origin]);
+    expect(postCheck.status).toBe(0);
+    expect(postCheck.stdout).toContain('VORFLUX_INSTALL: ok');
+
+    // Round-trip eval of --env with an apostrophe in the Bun path
+    const staleDir = path.join(fx.dir, 'sysbin');
+    const apostropheRoot = path.join(fx.dir, "O'Brien", 'gstack-bun');
+    const versionDir = path.join(apostropheRoot, '1.4.4');
+    fs.mkdirSync(staleDir, { recursive: true });
+    fs.mkdirSync(versionDir, { recursive: true });
+    fs.writeFileSync(path.join(staleDir, 'bun'), '#!/usr/bin/env sh\n[ "$1" = "--version" ] && { echo "1.3.14"; exit 0; }\nexit 1\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(versionDir, 'bun'), '#!/usr/bin/env sh\n[ "$1" = "--version" ] && { echo "1.4.4"; exit 0; }\nexit 1\n', { mode: 0o755 });
+
+    const roundTrip = spawnSync(
+      'sh',
+      ['-c', `eval "$(sh "${INSTALL_SH}" --env --dir "${fx.checkout}")" && bun --version`],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 20_000,
+        env: {
+          ...process.env,
+          HOME: path.join(fx.dir, 'empty-home'),
+          PATH: `${staleDir}:${process.env.PATH ?? ''}`,
+          GSTACK_BUN_BIN: '',
+          GSTACK_BUN_TOOL_ROOT: apostropheRoot,
+        },
+      },
+    );
+    expect(roundTrip.status).toBe(0);
+    expect(roundTrip.stdout.trim()).toBe('1.4.4');
   });
 });
 

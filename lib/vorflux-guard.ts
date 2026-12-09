@@ -39,8 +39,8 @@ export type VorfluxGuardResult =
   | { refused: true; event: VorfluxCoordEvent; stdout: string; stderr: string };
 
 const FALSY = /^(?:0|false|off|no)$/i;
-const FENCE_OPEN = /^[ \t]{0,3}(`{3,}|~{3,})/;
-const COORD_LINE = /^[ \t]{0,3}(?:(?:[-*>]|\d+\.|#{1,6})[ \t]+)*(?:\*\*|__|`)?(queue|hold|question)(?:\*\*|__|`)?[ \t]*:(?:\*\*|__|`)?[ \t]*(.*)$/i;
+const FENCE_OPEN = /^[ \t]{0,3}(?:(`{3,})[^`]*$|(~{3,}).*$)/;
+const COORD_LINE = /^[ \t]{0,3}(?:(?:[-*+>]|\d+\.|#{1,6})[ \t]+)*(?:\*\*|__|`)?(queue|hold|question)(?:\*\*|__|`)?[ \t]*:(?:\*\*|__|`)?[ \t]*(.*)$/i;
 
 function isTruthyEnv(value: string | undefined): boolean {
   const trimmed = value?.trim();
@@ -86,8 +86,9 @@ export function extractCoordinationLines(body: string): CoordinationLine[] {
     }
     const open = FENCE_OPEN.exec(raw);
     if (open) {
-      fenceChar = open[1]![0]!;
-      fenceLen = open[1]!.length;
+      const marker = open[1] ?? open[2]!;
+      fenceChar = marker[0]!;
+      fenceLen = marker.length;
       continue;
     }
     const match = COORD_LINE.exec(raw);

@@ -32,8 +32,8 @@ sh vorflux/install.sh --check
 
 | Concern | Behavior |
 |---|---|
-| Checkout freshness | Clones `garrytan/gstack` on `main` or fast-forwards clean checkouts (auto-refreshing checkouts >24h old). Refuses dirty, detached, or diverged checkouts cleanly without overwriting local work. |
-| Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Prefers `./setup --yes --no-browser --no-harness-auto` (checksum-verified Bun into `~/.local/share/gstack-bun/<version>/bun` without Chromium or harness registration) when present, or `GSTACK_BUN_UPGRADE_CMD`, and prepends the selected Bun directory to `PATH` in `--env` whenever a stale system Bun sits earlier on `PATH`. |
+| Checkout freshness | Clones `garrytan/gstack` on `main` or fast-forwards clean checkouts whose root and `origin` match `--repo` (auto-refreshing checkouts >24h old). Refuses subdirectories of enclosing repos, mismatched origins, and dirty, detached, or diverged checkouts cleanly. |
+| Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Upgrades stale sandbox Bun (such as `1.3.x`) to the required version via the official Bun installer (or any explicit `GSTACK_BUN_UPGRADE_CMD` command you supply), and prepends the selected Bun directory to `PATH` in `--env` whenever a stale system Bun sits earlier on `PATH`. |
 | Bun config isolation | Uses `--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}"` so audited repositories cannot inject `.env` or `bunfig.toml` preloads into `gstack`. |
 | Sandbox env defaults | Exports `GSTACK_HOST=vorflux` and `GSTACK_PREGATE_CI_CARRY=1`. |
 
@@ -43,7 +43,7 @@ In Vorflux sandboxes, `gh` authenticates as the account owner's personal GitHub 
 
 When `GSTACK_HOST=vorflux` (or a Vorflux sandbox environment variable such as `VORFLUX_SANDBOX`, `VORFLUX_SANDBOX_ID`, `VORFLUX_SESSION_ID`, or `VORFLUX_API_URL`) is active:
 
-- `bin/gstack-post` refuses GitHub `pr-comment`, `issue-comment`, and `reply` payloads containing `queue:`, `hold:`, or `question:` coordination lines (exit `1`, `gh` never invoked).
+- `bin/gstack-post` refuses GitHub `pr-comment`, `issue-comment`, and `reply` payloads containing `queue:`, `hold:`, or `question:` coordination lines (exit `1`, never invokes `gh` to post the comment; resolves the target repository read-only via `gh repo view` and fails closed if that lookup fails).
 - `bin/gstack-ship-queue` refuses all `gh pr comment` / `gh issue comment` calls.
 - Both CLIs emit a single-line machine-readable event on stdout plus concise guidance on stderr:
 

@@ -245,7 +245,20 @@ detect_required_bun() {
 }
 
 shell_quote() {
-  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\''/g")"
+  sq_in="$1"
+  printf "'"
+  while :; do
+    case "$sq_in" in
+      *"'"*)
+        printf "%s'\\''" "${sq_in%%"'"*}"
+        sq_in="${sq_in#*"'"}"
+        ;;
+      *)
+        printf "%s'" "$sq_in"
+        break
+        ;;
+    esac
+  done
 }
 
 # Print shell exports; prepend selected Bun's directory to PATH whenever the
@@ -305,9 +318,36 @@ file_mtime_epoch() {
   return 1
 }
 
+normalize_repo_url() {
+  u=$(printf '%s' "$1" | sed 's:/*$::; s:\.git$::')
+  if [ -d "$1" ]; then
+    abs=$(CDPATH= cd -- "$1" 2>/dev/null && pwd -P || true)
+    [ -n "$abs" ] && u=$(printf '%s' "$abs" | sed 's:/*$::; s:\.git$::')
+  fi
+  printf '%s' "$u"
+}
+
 check_git_clean_and_branch() {
   checkout="$1"
-  git -C "$checkout" rev-parse --is-inside-work-tree >/dev/null 2>&1     || die "refused: $checkout exists but is not a git checkout"
+  [ -d "$checkout" ] || die "refused: $checkout exists but is not a directory"
+  git -C "$checkout" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "refused: $checkout exists but is not a git checkout"
+
+  top=$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null || true)
+  top_real=$(CDPATH= cd -- "$top" 2>/dev/null && pwd -P || printf '%s' "$top")
+  checkout_real=$(CDPATH= cd -- "$checkout" 2>/dev/null && pwd -P || printf '%s' "$checkout")
+  if [ -z "$top_real" ] || [ "$top_real" != "$checkout_real" ]; then
+    die "refused: $checkout is inside enclosing git checkout $top_real, not a standalone checkout root"
+  fi
+
+  origin_url=$(git -C "$checkout" remote get-url origin 2>/dev/null || true)
+  if [ -z "$origin_url" ]; then
+    die "refused: checkout at $checkout has no origin remote"
+  fi
+  norm_origin=$(normalize_repo_url "$origin_url")
+  norm_expected=$(normalize_repo_url "$REPO")
+  if [ "$norm_origin" != "$norm_expected" ]; then
+    die "refused: checkout at $checkout has origin '$origin_url', expected '$REPO' (pass --repo to override)"
+  fi
 
   dirty=$(git -C "$checkout" status --porcelain 2>/dev/null || true)
   if [ -n "$dirty" ]; then
@@ -380,7 +420,8 @@ if [ ! -e "$DIR" ]; then
     GIT_STATUS="would-clone"
   else
     mkdir -p "$(dirname -- "$DIR")"
-    git clone --quiet --single-branch --branch "$BRANCH" "$REPO" "$DIR"       || die "git clone failed for $REPO ($BRANCH)"
+    git clone --quiet --single-branch --branch "$BRANCH" "$REPO" "$DIR" || die "git clone failed for $REPO ($BRANCH)"
+    git -C "$DIR" fetch --quiet origin "$BRANCH" 2>/dev/null || true
     new_sha=$(git -C "$DIR" rev-parse --short HEAD)
     printf 'GIT: cloned %s at %s\n' "$DIR" "$new_sha"
     GIT_STATUS="cloned"
@@ -495,10 +536,8 @@ fi
 
 if [ -n "${GSTACK_BUN_UPGRADE_CMD:-}" ]; then
   UPGRADE_CMD="$GSTACK_BUN_UPGRADE_CMD"
-elif [ -f "$DIR/setup" ]; then
-  UPGRADE_CMD="bash $(shell_quote "$DIR/setup") --yes --no-browser --no-harness-auto"
 else
-  UPGRADE_CMD="curl -fsSL https://bun.sh/install | bash"
+  UPGRADE_CMD="curl -fsSL https://bun.sh/install | bash -s -- bun-v${REQ_BUN}"
 fi
 
 SELECTED_BUN=""

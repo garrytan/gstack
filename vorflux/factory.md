@@ -6,7 +6,7 @@ Operating rules for autonomous coding sessions running `gstack` inside Vorflux s
 
 Inside a Vorflux sandbox, `gh` authenticates as the account owner's personal GitHub login. Under `GSTACK_HOST=vorflux`, never post `queue:`, `hold:`, `question:`, or merge-queue coordination comments through `gh pr comment`.
 
-- `gstack-post` and `gstack-ship-queue` enforce this in code: when `GSTACK_HOST=vorflux` (or a Vorflux sandbox environment marker) is active, blocked coordination comments exit non-zero, never invoke `gh`, emit `VORFLUX_COORD_EVENT: <json>` on stdout, and print routing guidance on stderr.
+- `gstack-post` and `gstack-ship-queue` enforce this in code: when `GSTACK_HOST=vorflux` (or a Vorflux sandbox environment marker) is active, blocked coordination comments exit non-zero, never post through `gh`, emit `VORFLUX_COORD_EVENT: <json>` on stdout, and print routing guidance on stderr.
 - Route every `VORFLUX_COORD_EVENT` payload through the Vorflux host API or owning maintainer channel instead of posting under the owner's GitHub login.
 - PR creation (`pr-create`) and PR body receipt updates (`pr-body`) remain available so workers can open PRs and attach verified `/gstack-ship` receipts.
 
