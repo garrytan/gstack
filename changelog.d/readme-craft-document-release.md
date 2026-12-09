@@ -1,0 +1,1 @@
+- Add a conditional README quality check to `/document-release` (runs only when `README.md` changes: deterministic link/badge/leak/prose lint via `readme-lint.mjs` with an inline 4-point fallback, plus an advisory cross-family cold-developer rubric for major rewrites and releases) and tighten `README.md`'s opening summary for faster scanning.

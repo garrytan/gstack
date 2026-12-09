@@ -125,6 +125,11 @@ After auditing each file individually, do a cross-doc consistency pass:
    should be discoverable from one of the two entry-point files.
 5. Flag any contradictions between documents. Auto-fix clear factual inconsistencies (e.g., a
    version mismatch). Use AskUserQuestion for narrative contradictions.
+6. **Conditional README quality check:** If `README.md` was modified in the incoming diff,
+   edited by any earlier step (Steps 3–6, including item 5 above), or updated for a public
+   release, run the conditional README quality check from `sections/audit-scope.md` on the
+   final `README.md` bytes. Skip completely when `README.md` is untouched across the diff
+   and Steps 3–6.
 
 In ship-owned mode, protected metadata/manifests stay untouched even for factual
 inconsistencies, and narrative contradictions return as blockers. This is the last
@@ -424,6 +429,12 @@ All approved cross-model doc fixes above are included in this commit, push, and 
 
 **Empty check first:** Run `git status` (never use `-uall`). If no documentation files were
 modified by this run (including approved VERSION/manifest updates), skip commit/push but still perform PR-body debt/title updates and produce the doc-health summary below.
+
+**README check before staging:** Compare `README.md` against the bytes checked in Step 6
+(including when `README.md` was untouched through Step 6 and an approved post-Step-6 review
+made the first edit). If `README.md` changed since Step 6 — or was edited for the first time
+after Step 6 — run the conditional README quality check from `sections/audit-scope.md` on
+the final `README.md` bytes before staging.
 
 **Commit:**
 
