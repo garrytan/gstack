@@ -160,7 +160,7 @@ _RX_VAR='^[$][{]?([A-Za-z_][A-Za-z0-9_]*)(:[?][^}]*)?[}]?(/.*)?$'
 _RX_HOME='(~|[$]HOME|[$][{]HOME[}])'
 _RX_TMP='^(/private)?(/tmp|/var/tmp)/[^[:space:]]+$'
 _RX_CACHE="^${_RX_HOME}/(\.cache|\.npm|\.bun/install/cache|\.cargo/registry|\.local/share/uv|Library/Caches)(/|\$)"
-_RX_ARTIFACT="^([^[:space:];&|#(${_BT}\$]*/)?(node_modules|\.next|dist|__pycache__|\.cache|build|\.turbo|coverage|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|\.nox|htmlcov|\.eggs|\.venv|venv|[^/[:space:]]+\.egg-info)(/|/\*)?\$"
+_RX_ARTIFACT="^([^[:space:];&|#(${_BT}\$,{}]*/)?(node_modules|\.next|dist|__pycache__|\.cache|build|\.turbo|coverage|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|\.nox|htmlcov|\.eggs|\.venv|venv|[^/[:space:],{}]+\.egg-info)(/|/\*)?\$"
 _RX_ROOT="^(/+|/+\*|${_RX_HOME}(/+|/+\*)?|/(usr|etc|var|home|opt|bin|sbin|lib|lib64|boot|root|srv|System|Users|Library|Applications|private|mnt/c|c)(/+|/+\*)?|${_RX_HOME}/(Documents|Desktop|Downloads|Library|Pictures|Movies|Music|\.ssh|\.config|\.aws|\.gnupg|\.kube)(/+|/+\*)?)\$"
 
 # A device node under /dev, and a system folder a cd can lead a relative delete into.
@@ -1637,12 +1637,13 @@ fi
 case "$CMD" in
   *$'\n'*) : ;; # multi-line: fall through to the destructive checks
   *..*) : ;; # a path climbing out with .. is never build output here
+  *,*) : ;; # comma-joined args (PowerShell arrays, brace lists) may delete non-build paths
   *rm*)
     # A target may also sit in one pair of quotes when nothing inside them
     # differs from its unquoted spelling (#4628: rm -rf "/home/me/app/dist").
     _RX_BUILD_NAMES='(node_modules|\.next|dist|__pycache__|\.cache|build|\.turbo|coverage)'
-    _RX_BUILD_Q="([A-Za-z0-9_./@+,:%=-]*/)?${_RX_BUILD_NAMES}"
-    _RX_BUILD_T="(([^[:space:];&|#(${_BT}]*/)?${_RX_BUILD_NAMES}|\"${_RX_BUILD_Q}\"|'${_RX_BUILD_Q}')"
+    _RX_BUILD_Q="([A-Za-z0-9_./@+:%=-]*/)?${_RX_BUILD_NAMES}"
+    _RX_BUILD_T="(([^[:space:];&|#(${_BT},\"']*/)?${_RX_BUILD_NAMES}|\"${_RX_BUILD_Q}\"|'${_RX_BUILD_Q}')"
     if grep -qE "^[[:space:]]*rm[[:space:]]+(-[a-zA-Z]*[rR][a-zA-Z]*[[:space:]]+|--recursive[[:space:]]+)${_RX_BUILD_T}([[:space:]]+${_RX_BUILD_T})*[[:space:]]*\$" <<< "$CMD" 2>/dev/null; then
       echo '{}'
       exit 0
@@ -1793,6 +1794,15 @@ if [ -z "$_WIN_SCAN" ] && [[ $CMD_LOWER =~ $_WIN_LAUNCH_RE ]]; then
   _WIN_SCAN="${BASH_REMATCH[2]}"
 fi
 _WHY_DYNAMIC="Encoded or dynamic PowerShell can't be inspected, so /careful cannot tell what it will run. Read it before approving; Claude Code permission deny rules (for example \"PowerShell(Remove-Item *)\") are the stronger layer."
+# PowerShell accepts ASCII hyphen plus Unicode en-dash (U+2013), em-dash
+# (U+2014), and horizontal bar (U+2015) as parameter dashes, and allows
+# module-qualified cmdlets (e.g. Microsoft.PowerShell.Management\Remove-Item).
+_PS_EN_DASH=$'\xe2\x80\x93'
+_PS_EM_DASH=$'\xe2\x80\x94'
+_PS_HBAR=$'\xe2\x80\x95'
+_PS_DASH="(-|${_PS_EN_DASH}|${_PS_EM_DASH}|${_PS_HBAR})"
+_PS_MOD='([a-z][a-z0-9_.-]*\\\\?)?'
+_PS_ASSIGN="([$]([a-z0-9_:]+|[{][^}]+[}])[[:space:]]*,[[:space:]]*)*[$]([a-z0-9_:]+|[{][^}]+[}])[[:space:]]*[+]?=[[:space:]]*"
 if [ -n "$_WIN_SCAN" ]; then
   # cmd escapes with ^ (r^d is rd) and PowerShell with a backtick
   # (Re`move-Item is Remove-Item); dropping both only joins characters.
@@ -1802,7 +1812,7 @@ if [ -n "$_WIN_SCAN" ]; then
   # Command position: start of text, a statement/pipeline separator, an
   # opening bracket or quote, or right after a shell launcher and its
   # switches. Names elsewhere (ord, --del, /rd/, git branch -d) never match.
-  _CP="(^|[;&|({}\"'${_NL}]|(powershell|pwsh|cmd)(\.exe)?([[:space:]]+(-|/+)[a-z]+([[:space:]:=]+[a-z0-9_.-]+)?)*)[[:space:]]*"
+  _CP="(^|[;&|({}\"'${_NL}]|(powershell|pwsh|cmd)(\.exe)?([[:space:]]+(${_PS_DASH}|/+)[a-z]+([[:space:]:=]+[a-z0-9_.-]+)?)*)[[:space:]]*(${_PS_ASSIGN})?"
   _STMT="[^;|${_NL}]*"
   _CMD_STMT="[^;|&${_NL}]*"
   # One table: pattern name, ERE, warning. Parameters match any unique
@@ -1810,34 +1820,34 @@ if [ -n "$_WIN_SCAN" ]; then
   # is ambiguous with -Filter), with or without a :$true value.
   _WIN_RULES=(
     ps_remove_item
-    "${_CP}(remove-item|rm|ri|del|erase|rd|rmdir)[[:space:]](${_STMT}[[:space:]])?-(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)([[:space:]:]|$)"
+    "${_CP}${_PS_MOD}(remove-item|rm|ri|del|erase|rd|rmdir)[\"']?[[:space:]](${_STMT}[[:space:]])?${_PS_DASH}(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)([[:space:]:;|&)}>\"]|'|$)"
     "Destructive: PowerShell Remove-Item (or rm/ri/del/erase/rd/rmdir) with -Recurse or -Force. This permanently removes files."
     cmd_rd_s
-    "${_CP}(rd|rmdir)[[:space:]]${_CMD_STMT}/s([[:space:]/]|$)"
+    "${_CP}(rd|rmdir)[[:space:]]${_CMD_STMT}/s([[:space:]/;&|)}>\"]|'|$)"
     "Destructive: cmd rd/rmdir /s deletes a whole directory tree."
     cmd_del_s
-    "${_CP}(del|erase)[[:space:]]${_CMD_STMT}/s([[:space:]/]|$)"
+    "${_CP}(del|erase)[[:space:]]${_CMD_STMT}/s([[:space:]/;&|)}>\"]|'|$)"
     "Destructive: cmd del/erase /s deletes matching files in every subdirectory."
     ps_format_volume
-    "${_CP}format-volume([[:space:]]|$)"
+    "${_CP}${_PS_MOD}format-volume([[:space:];|&)}>\"]|'|$)"
     "Destructive: Format-Volume erases a whole volume."
     ps_clear_disk
-    "${_CP}clear-disk([[:space:]]|$)"
+    "${_CP}${_PS_MOD}clear-disk([[:space:];|&)}>\"]|'|$)"
     "Destructive: Clear-Disk wipes every partition on a disk."
     ps_clear_content
-    "${_CP}(clear-content|clc)([[:space:]]|$)"
+    "${_CP}${_PS_MOD}(clear-content|clc)([[:space:];|&)}>\"]|'|$)"
     "Destructive: Clear-Content empties files (like truncate)."
     ps_dotnet_delete
     '\[(system\.)?io\.(directory|file)\]::delete'
     "Destructive: .NET [IO.Directory]::Delete / [IO.File]::Delete removes files without Remove-Item."
     ps_encoded_command
-    "(^|[^a-z0-9_.$-])(powershell|pwsh)(\.exe)?[[:space:]](${_STMT}[[:space:]])?-(e|ec|en|enc[a-z]*)([[:space:]:]|$)"
+    "(^|[^a-z0-9_.$-])(powershell|pwsh)(\.exe)?[[:space:]](${_STMT}[[:space:]])?${_PS_DASH}(e|ec|en|enc[a-z]*)([[:space:]:;|&)}>\"]|'|$)"
     "PowerShell -EncodedCommand. ${_WHY_DYNAMIC}"
     ps_invoke_expression
-    "${_CP}(invoke-expression|iex)([[:space:](]|$)"
+    "${_CP}${_PS_MOD}(invoke-expression|iex)([[:space:](;|&)}>\"]|'|$)"
     "PowerShell Invoke-Expression (iex). ${_WHY_DYNAMIC}"
     ps_start_process_shell
-    "${_CP}(start-process|saps|start)[[:space:]](${_STMT}[[:space:]\"',])?(powershell|pwsh|cmd|bash|wsl|sh)(\.exe)?([[:space:]\"',]|$)"
+    "${_CP}${_PS_MOD}(start-process|saps|start)[\"']?[[:space:]](${_STMT}[[:space:]\"',])?(powershell|pwsh|cmd|bash|wsl|sh)(\.exe)?([[:space:]\"',;|&)}>]|$)"
     "Start-Process launching another shell. ${_WHY_DYNAMIC}"
     ps_call_operator
     "(^|[^&])&[[:space:]]*[\$(]"
@@ -1860,7 +1870,6 @@ if [ -z "$WARN" ] && [ "$TOOL_NAME" != "PowerShell" ]; then
   # Unquoted command position + commit-message masking avoids false positives on
   # quoted echo/rg/grep arguments and ordinary POSIX commands.
   _NL=$'\n'
-  _PS_ASSIGN="([$]([a-z0-9_:]+|[{][^}]+[}])[[:space:]]*,[[:space:]]*)*[$]([a-z0-9_:]+|[{][^}]+[}])[[:space:]]*[+]?=[[:space:]]*"
   _PS_CP="(^|[;&|({${_NL}])[[:space:]]*(${_PS_ASSIGN})?"
   _STMT="[^;|${_NL}]*"
   _CMD_STMT="[^;|&${_NL}]*"
@@ -1871,31 +1880,31 @@ if [ -z "$WARN" ] && [ "$TOOL_NAME" != "PowerShell" ]; then
     _PS_SCAN="${_PS_SCAN//\`/}"
     _PS_BASH_RULES=(
       ps_remove_item
-      "${_PS_CP}(remove-item|rm|ri|del|erase|rd|rmdir)[[:space:]](${_STMT}[[:space:]])?-(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)([[:space:]:]|$)"
+      "${_PS_CP}${_PS_MOD}(remove-item|rm|ri|del|erase|rd|rmdir)[[:space:]](${_STMT}[[:space:]])?${_PS_DASH}(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)([[:space:]:;|&)}>]|$)"
       "Destructive: PowerShell Remove-Item (or rm/ri/del/erase/rd/rmdir) with -Recurse or -Force. This permanently removes files."
       cmd_rd_s
-      "${_PS_CP}(rd|rmdir)[[:space:]](${_CMD_STMT}[[:space:]])?(/[a-z])*/s([[:space:]/]|$)"
+      "${_PS_CP}(rd|rmdir)[[:space:]](${_CMD_STMT}[[:space:]])?(/[a-z])*/s([[:space:]/;&|)}>]|$)"
       "Destructive: cmd rd/rmdir /s deletes a whole directory tree."
       cmd_del_s
-      "${_PS_CP}(del|erase)[[:space:]](${_CMD_STMT}[[:space:]])?(/[a-z])*/s([[:space:]/]|$)"
+      "${_PS_CP}(del|erase)[[:space:]](${_CMD_STMT}[[:space:]])?(/[a-z])*/s([[:space:]/;&|)}>]|$)"
       "Destructive: cmd del/erase /s deletes matching files in every subdirectory."
       ps_format_volume
-      "${_PS_CP}format-volume([[:space:]]|$)"
+      "${_PS_CP}${_PS_MOD}format-volume([[:space:];|&)}>]|$)"
       "Destructive: Format-Volume erases a whole volume."
       ps_clear_disk
-      "${_PS_CP}clear-disk([[:space:]]|$)"
+      "${_PS_CP}${_PS_MOD}clear-disk([[:space:];|&)}>]|$)"
       "Destructive: Clear-Disk wipes every partition on a disk."
       ps_clear_content
-      "${_PS_CP}(clear-content|clc)([[:space:]]|$)"
+      "${_PS_CP}${_PS_MOD}(clear-content|clc)([[:space:];|&)}>]|$)"
       "Destructive: Clear-Content empties files (like truncate)."
       ps_dotnet_delete
       '\[(system\.)?io\.(directory|file)\]::delete'
       "Destructive: .NET [IO.Directory]::Delete / [IO.File]::Delete removes files without Remove-Item."
       ps_invoke_expression
-      "${_PS_CP}(invoke-expression|iex)([[:space:](]|$)"
+      "${_PS_CP}${_PS_MOD}(invoke-expression|iex)([[:space:](;|&)}>]|$)"
       "PowerShell Invoke-Expression (iex). ${_WHY_DYNAMIC}"
       ps_start_process_shell
-      "${_PS_CP}(start-process|saps|start)[[:space:]](${_STMT}[[:space:]\"',])?(powershell|pwsh|cmd|bash|wsl|sh)(\.exe)?([[:space:]\"',]|$)"
+      "${_PS_CP}${_PS_MOD}(start-process|saps|start)[[:space:]](${_STMT}[[:space:]\"',])?(powershell|pwsh|cmd|bash|wsl|sh)(\.exe)?([[:space:]\"',;|&)}>]|$)"
       "Start-Process launching another shell. ${_WHY_DYNAMIC}"
       ps_call_operator
       "(^|[^&])&[[:space:]]*[\$(]"
@@ -1916,25 +1925,25 @@ if [ -z "$WARN" ] && [ "$TOOL_NAME" != "PowerShell" ]; then
       *remove-item*|*format-volume*|*clear-disk*|*clear-content*|*::delete*|*invoke-expression*|*start-process*)
         _PS_BASH_RULES=(
           ps_remove_item
-          "${_PS_CP}remove-item[[:space:]](${_STMT}[[:space:]])?-(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)([[:space:]:]|$)"
+          "${_PS_CP}${_PS_MOD}remove-item[[:space:]](${_STMT}[[:space:]])?${_PS_DASH}(r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force)([[:space:]:;|&)}>]|$)"
           "Destructive: PowerShell Remove-Item (or rm/ri/del/erase/rd/rmdir) with -Recurse or -Force. This permanently removes files."
           ps_format_volume
-          "${_PS_CP}format-volume([[:space:]]|$)"
+          "${_PS_CP}${_PS_MOD}format-volume([[:space:];|&)}>]|$)"
           "Destructive: Format-Volume erases a whole volume."
           ps_clear_disk
-          "${_PS_CP}clear-disk([[:space:]]|$)"
+          "${_PS_CP}${_PS_MOD}clear-disk([[:space:];|&)}>]|$)"
           "Destructive: Clear-Disk wipes every partition on a disk."
           ps_clear_content
-          "${_PS_CP}clear-content([[:space:]]|$)"
+          "${_PS_CP}${_PS_MOD}clear-content([[:space:];|&)}>]|$)"
           "Destructive: Clear-Content empties files (like truncate)."
           ps_dotnet_delete
           '\[(system\.)?io\.(directory|file)\]::delete'
           "Destructive: .NET [IO.Directory]::Delete / [IO.File]::Delete removes files without Remove-Item."
           ps_invoke_expression
-          "${_PS_CP}invoke-expression([[:space:](]|$)"
+          "${_PS_CP}${_PS_MOD}invoke-expression([[:space:](;|&)}>]|$)"
           "PowerShell Invoke-Expression (iex). ${_WHY_DYNAMIC}"
           ps_start_process_shell
-          "${_PS_CP}start-process[[:space:]](${_STMT}[[:space:]\"',])?(powershell|pwsh|cmd|bash|wsl|sh)(\.exe)?([[:space:]\"',]|$)"
+          "${_PS_CP}${_PS_MOD}start-process[[:space:]](${_STMT}[[:space:]\"',])?(powershell|pwsh|cmd|bash|wsl|sh)(\.exe)?([[:space:]\"',;|&)}>]|$)"
           "Start-Process launching another shell. ${_WHY_DYNAMIC}"
         )
         _WI=0
