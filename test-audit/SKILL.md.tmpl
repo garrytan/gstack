@@ -95,12 +95,13 @@ body one at a time in a throwaway copy (never mutating the working tree) and fla
 functions whose tests still pass (`SURVIVED`):
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-test-knockout --file <src-file> --cmd "<test-cmd>" --json
+~/.claude/skills/gstack/bin/gstack-test-knockout --file <src-file> --cmd "<test-cmd>" --deadline 120000 --json
 ```
 
 Use `--diff <ref>` instead of `--file` to check changed source files. Any `SURVIVED`
 function is a concrete weak-coverage or tautological-test lead for Step 3 before
-spending model reads.
+spending model reads (functions only called during module load or top-level CLI entry
+report `SURVIVED` by design because the guard arms after import).
 
 ## Step 3: Evidence
 

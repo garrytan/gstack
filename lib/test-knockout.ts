@@ -1,10 +1,11 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { killProcessTree } from './process-tree';
 
 export type KnockoutLang = 'ts' | 'js' | 'py';
-export type KnockoutStatus = 'KILLED' | 'SURVIVED' | 'TIMEOUT';
+export type KnockoutStatus = 'KILLED' | 'SURVIVED' | 'TIMEOUT' | 'ERROR';
 
 export interface KnockoutTarget {
   file: string;
@@ -18,6 +19,7 @@ export interface KnockoutResult extends KnockoutTarget {
   status: KnockoutStatus;
   exitCode: number | null;
   durationMs: number;
+  error?: string;
 }
 
 export interface KnockoutReport {
@@ -26,7 +28,7 @@ export interface KnockoutReport {
   cmd: string;
   files: string[];
   baseline: { passed: boolean; exitCode: number | null; durationMs: number; outputTail?: string };
-  summary: { total: number; killed: number; survived: number; timedOut: number };
+  summary: { total: number; killed: number; survived: number; timedOut: number; errors: number; truncated: number };
   results: KnockoutResult[];
 }
 
@@ -37,6 +39,7 @@ export interface KnockoutOptions {
   cmd: string;
   timeoutMs?: number;
   maxFunctions?: number;
+  deadlineMs?: number;
 }
 
 interface Token { kind: 'ident' | 'punct' | 'string' | 'other'; text: string; start: number; end: number; line: number }
@@ -45,13 +48,16 @@ interface PyFn extends KnockoutTarget { insertLine: number; insertCol: number; i
 
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 const JS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs']);
-const SYMLINK_DIRS = new Set(['node_modules', '.venv', 'venv']);
+const VENV_DIRS = new Set(['.venv', 'venv']);
+const CACHE_SKIP = new Set(['.cache', '.vite', '.turbo', '.parcel-cache']);
 const SKIP_DIRS = new Set(['.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.tox', '.next', 'coverage']);
 const TEST_FILE_RE = /(^|\/)((tests?|spec|__tests__)\/|test_[^/]+\.py$)|_test\.(ts|js|py)$|\.(test|spec)\.[jt]sx?$/;
 const REGEX_PREV = new Set(['(', '[', '{', ',', ';', ':', '=', '!', '?', '&', '|', '^', '~', '+', '-', '*', '%', '/', '<', '>', '=>', '&&', '||', '??', '==', '===', '!=', '!==', '<=', '>=', 'return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'new', 'await', 'yield', 'else', 'do']);
 const NO_ASI_PREV = new Set(['+', '-', '*', '/', '%', '&&', '||', '??', '?', ':', ',', '.', '?.', '=', '=>', '(', '[', '{', '<', '>', '<=', '>=', '===', '!==', '==', '!=', '&', '|', '^', 'return', 'typeof', 'await', '!']);
 const CONT_NEXT = new Set(['.', '?.', '?', ':', '&&', '||', '??', '+', '-', '*', '/', '%', '===', '!==', '==', '!=', '<', '>', '<=', '>=', 'instanceof', 'in']);
+const TYPE_BRACE_PREV = new Set([':', '|', '&', '=>', '(', '[', '<', ',']);
 const TWO_CHAR = new Set(['=>', '&&', '||', '??', '?.', '==', '!=', '<=', '>=']);
+const MAX_TAIL_CHARS = 32_768;
 
 export function detectLanguage(filePath: string): KnockoutLang | null {
   const ext = path.extname(filePath).toLowerCase();
@@ -66,12 +72,12 @@ function tokenizeTsJs(src: string): Token[] {
     const start = i++, startLine = line;
     while (i < src.length) {
       const c = src[i]!;
-      if (c === '\\') { i += 2; continue; }
+      if (c === '\\') { if (src[i + 1] === '\n') line++; i += 2; continue; }
       if (c === '\n') { line++; i++; continue; }
       if (c === '`') { toks.push({ kind: 'string', text: '``', start, end: ++i, line: startLine }); return; }
       if (c === '$' && src[i + 1] === '{') {
         i += 2; tplDepths.push(depth++);
-        toks.push({ kind: 'punct', text: '{', start: i - 1, end: i, line }); return;
+        toks.push({ kind: 'string', text: '`${', start, end: i, line: startLine }); return;
       }
       i++;
     }
@@ -86,16 +92,22 @@ function tokenizeTsJs(src: string): Token[] {
       while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') line++; i++; }
       i += 2; continue;
     }
+    if (c === "'" && toks.length && toks[toks.length - 1]!.kind === 'ident' && toks[toks.length - 1]!.end === i && !REGEX_PREV.has(toks[toks.length - 1]!.text)) {
+      i++; continue;
+    }
     if (c === '"' || c === "'") {
       const start = i++, startLine = line;
-      while (i < src.length && src[i] !== c) {
+      while (i < src.length && src[i] !== c && src[i] !== '\n') {
         if (src[i] === '\\') { if (src[i + 1] === '\n') line++; i += 2; continue; }
-        if (src[i] === '\n') line++; i++;
+        i++;
       }
-      toks.push({ kind: 'string', text: src.slice(start, ++i), start, end: i, line: startLine }); continue;
+      if (i < src.length && src[i] === c) i++;
+      toks.push({ kind: 'string', text: src.slice(start, i), start, end: i, line: startLine }); continue;
     }
     if (c === '`') { scanTpl(); continue; }
-    if (c === '/' && (!toks.length || REGEX_PREV.has(toks[toks.length - 1]!.text))) {
+    const prevTok = toks[toks.length - 1];
+    const isJsxCloseTag = prevTok?.text === '<' && prevTok.end === i;
+    if (c === '/' && !isJsxCloseTag && (!prevTok || REGEX_PREV.has(prevTok.text))) {
       const start = i++, startLine = line;
       let cls = false;
       while (i < src.length) {
@@ -159,9 +171,8 @@ function findFnBodyBrace(toks: Token[], i: number): number {
     if (t === '<') { i = skipBalanced(toks, i, '<', '>'); continue; }
     if (t === ';') return -1;
     if (t === '{') {
-      const after = skipBalanced(toks, i, '{', '}');
-      const next = toks[after]?.text;
-      if (next === '{' || next === '|' || next === '&' || next === '[' || next === '=>' || next === ';') { i = after; continue; }
+      const prev = toks[i - 1]?.text;
+      if (prev && TYPE_BRACE_PREV.has(prev)) { i = skipBalanced(toks, i, '{', '}'); continue; }
       return i;
     }
     i++;
@@ -175,7 +186,7 @@ function findExprEnd(toks: Token[], startIdx: number): number {
     const t = toks[i]!;
     if (t.text === '(') dp++; else if (t.text === ')') dp = Math.max(0, dp - 1);
     else if (t.text === '[') db++; else if (t.text === ']') db = Math.max(0, db - 1);
-    else if (t.text === '{') dc++; else if (t.text === '}') dc = Math.max(0, dc - 1);
+    else if (t.text === '{' || t.text === '`${') dc++; else if (t.text === '}') dc = Math.max(0, dc - 1);
     else if (dp === 0 && db === 0 && dc === 0 && (t.text === ';' || t.text === ',')) {
       return i > startIdx ? toks[i - 1]!.end : t.start;
     }
@@ -222,7 +233,11 @@ export function extractTsJsFunctions(src: string, file: string, language: 'ts' |
     return p;
   };
   for (let i = 0; i < toks.length; ) {
-    if (depth > 0) { if (toks[i]!.text === '{') depth++; else if (toks[i]!.text === '}') depth--; i++; continue; }
+    if (depth > 0) {
+      if (toks[i]!.text === '{' || toks[i]!.text === '`${') depth++;
+      else if (toks[i]!.text === '}') depth--;
+      i++; continue;
+    }
     if (toks[i]!.text === 'declare') {
       while (i < toks.length && toks[i]!.text !== ';' && toks[i]!.text !== '{') i++;
       i = toks[i]?.text === '{' ? skipBalanced(toks, i, '{', '}') : i + 1; continue;
@@ -248,7 +263,7 @@ export function extractTsJsFunctions(src: string, file: string, language: 'ts' |
         if (next >= 0) { i = next; continue; }
       }
     }
-    if (toks[i]!.text === '{') depth++;
+    if (toks[i]!.text === '{' || toks[i]!.text === '`${') depth++;
     i++;
   }
   return fns;
@@ -262,6 +277,17 @@ export function applyTsJsKnockout(src: string, fn: TsJsFn): string {
   let at = /^#![^\n]*\r?\n/.exec(mutated)?.[0].length ?? 0;
   at += /^[ \t]*(['"])use strict\1;?[ \t]*\r?\n/.exec(mutated.slice(at))?.[0].length ?? 0;
   return `${mutated.slice(0, at)}var __gstack_ko_ready = false;\n${mutated.slice(at)}\n__gstack_ko_ready = true;\n`;
+}
+
+function validateTsJsMutant(file: string, mutated: string): string | null {
+  const ext = path.extname(file).toLowerCase();
+  const loader = ext === '.tsx' ? 'tsx' : ext === '.jsx' ? 'jsx' : TS_EXTS.has(ext) ? 'ts' : 'js';
+  try {
+    new Bun.Transpiler({ loader }).transformSync(mutated);
+    return null;
+  } catch (err) {
+    return `invalid_mutant: ${(err as Error).message}`;
+  }
 }
 
 const PY_AST_SCRIPT = [
@@ -281,8 +307,12 @@ const PY_AST_SCRIPT = [
   '        b = node.body',
   "        is_doc = len(b) > 1 and isinstance(b[0], ast.Expr) and isinstance(getattr(b[0], 'value', None), ast.Constant) and isinstance(b[0].value.value, str)",
   '        first = b[1] if is_doc else b[0]',
-  "        prefix = lines[first.lineno - 1][:first.col_offset] if first.lineno - 1 < len(lines) else ''",
-  "        fns.append({'name': node.name, 'line': node.lineno, 'exported': not node.name.startswith('_'), 'insertLine': first.lineno, 'insertCol': first.col_offset, 'isInline': (not is_doc) and prefix.rstrip().endswith(':'), 'futureLine': future_line})",
+  "        decs = getattr(first, 'decorator_list', None) or []",
+  '        anchor = decs[0] if decs else first',
+  '        raw_line = lines[anchor.lineno - 1] if anchor.lineno - 1 < len(lines) else ""',
+  "        char_col = (len(raw_line) - len(raw_line.lstrip(' \t'))) if decs else len(raw_line.encode('utf-8')[:anchor.col_offset].decode('utf-8', 'replace'))",
+  '        prefix = raw_line[:char_col]',
+  "        fns.append({'name': node.name, 'line': node.lineno, 'exported': not node.name.startswith('_'), 'insertLine': anchor.lineno, 'insertCol': char_col, 'isInline': (not is_doc) and (not decs) and prefix.rstrip().endswith(':'), 'futureLine': future_line})",
   'print(json.dumps(fns))',
 ].join('\n');
 
@@ -320,17 +350,75 @@ export function applyPythonKnockout(src: string, fn: PyFn): string {
   return lines.join('\n');
 }
 
+function validatePythonMutant(mutated: string): string | null {
+  const py = pythonBin();
+  if (!py) return 'python3 not found';
+  const res = spawnSync(py, ['-I', '-S', '-c', 'import ast, sys; ast.parse(sys.stdin.read())'], { input: mutated, encoding: 'utf8', timeout: 5_000 });
+  return res.status === 0 ? null : `invalid_mutant: ${(res.stderr || res.stdout || '').trim()}`;
+}
+
+function isInsideDir(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function linkEntry(target: string, linkPath: string, isDir: boolean): void {
+  if (process.platform === 'win32' && !isDir) return;
+  try { fs.symlinkSync(target, linkPath, isDir ? (process.platform === 'win32' ? 'junction' : 'dir') : 'file'); } catch { /* skip non-linkable */ }
+}
+
+function linkNodeModulesDir(srcNm: string, dstNm: string, realRoot: string, workDir: string): void {
+  if (fs.existsSync(dstNm)) return;
+  let realSrcNm: string, entries: string[];
+  try { realSrcNm = fs.realpathSync(srcNm); entries = fs.readdirSync(srcNm); } catch { return; }
+  fs.mkdirSync(dstNm, { recursive: true });
+  const linkPkg = (srcEntry: string, dstEntry: string) => {
+    let st: fs.Stats;
+    try { st = fs.lstatSync(srcEntry); } catch { return; }
+    if (st.isSymbolicLink()) {
+      try {
+        const targetReal = fs.realpathSync(srcEntry);
+        if (isInsideDir(realRoot, targetReal) && !isInsideDir(realSrcNm, targetReal)) {
+          const remapped = path.join(workDir, path.relative(realRoot, targetReal));
+          if (fs.existsSync(remapped)) linkEntry(remapped, dstEntry, true);
+          return;
+        }
+      } catch { return; }
+    }
+    let isDir = st.isDirectory();
+    if (st.isSymbolicLink()) { try { isDir = fs.statSync(srcEntry).isDirectory(); } catch { isDir = false; } }
+    linkEntry(srcEntry, dstEntry, isDir);
+  };
+  for (const entry of entries) {
+    if (CACHE_SKIP.has(entry)) continue;
+    const srcEntry = path.join(srcNm, entry), dstEntry = path.join(dstNm, entry);
+    if (entry.startsWith('@')) {
+      try {
+        if (fs.lstatSync(srcEntry).isDirectory()) {
+          fs.mkdirSync(dstEntry, { recursive: true });
+          for (const scoped of fs.readdirSync(srcEntry)) linkPkg(path.join(srcEntry, scoped), path.join(dstEntry, scoped));
+          continue;
+        }
+      } catch { continue; }
+    }
+    linkPkg(srcEntry, dstEntry);
+  }
+}
+
 function copyIsolatedWorkspace(root: string, workDir: string, targetFiles: Set<string>): void {
   const targetTop = new Set([...targetFiles].map((f) => f.split('/')[0]));
+  const nmPairs: Array<[string, string]> = [];
   const walk = (srcDir: string, dstDir: string, depth: number) => {
     fs.mkdirSync(dstDir, { recursive: true });
     for (const entry of fs.readdirSync(srcDir)) {
       if (SKIP_DIRS.has(entry)) continue;
       const srcPath = path.join(srcDir, entry), dstPath = path.join(dstDir, entry);
+      if (path.resolve(srcPath) === workDir) continue;
       let stat: fs.Stats;
       try { stat = fs.lstatSync(srcPath); } catch { continue; }
-      if (depth === 0 && SYMLINK_DIRS.has(entry) && !targetTop.has(entry) && stat.isDirectory()) {
-        fs.symlinkSync(srcPath, dstPath, process.platform === 'win32' ? 'junction' : 'dir'); continue;
+      if (entry === 'node_modules' && stat.isDirectory()) { nmPairs.push([srcPath, dstPath]); continue; }
+      if (depth === 0 && VENV_DIRS.has(entry) && !targetTop.has(entry) && stat.isDirectory()) {
+        linkEntry(srcPath, dstPath, true); continue;
       }
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) walk(srcPath, dstPath, depth + 1);
@@ -338,10 +426,15 @@ function copyIsolatedWorkspace(root: string, workDir: string, targetFiles: Set<s
     }
   };
   walk(root, workDir, 0);
+  for (const [srcNm, dstNm] of nmPairs) linkNodeModulesDir(srcNm, dstNm, root, workDir);
 }
 
 function assertInsideWorkDir(workDir: string, targetPath: string): void {
   const realWork = fs.realpathSync(workDir);
+  const parentReal = fs.realpathSync(path.dirname(targetPath));
+  if (parentReal !== realWork && !parentReal.startsWith(realWork + path.sep)) {
+    throw new Error(`Target parent escapes throwaway workspace: ${targetPath}`);
+  }
   if (fs.lstatSync(targetPath).isSymbolicLink()) throw new Error(`Refusing to mutate symlink: ${targetPath}`);
   const realTarget = fs.realpathSync(targetPath);
   if (realTarget !== realWork && !realTarget.startsWith(realWork + path.sep)) {
@@ -349,27 +442,71 @@ function assertInsideWorkDir(workDir: string, targetPath: string): void {
   }
 }
 
-function runTestCmd(cmd: string, cwd: string, timeoutMs: number) {
+function safeRestoreFile(workDir: string, targetPath: string, original: string): void {
+  const realWork = fs.realpathSync(workDir);
+  const parentReal = fs.realpathSync(path.dirname(targetPath));
+  if (parentReal !== realWork && !parentReal.startsWith(realWork + path.sep)) return;
+  try {
+    if (fs.lstatSync(targetPath).isSymbolicLink()) fs.unlinkSync(targetPath);
+  } catch { /* file may have been removed */ }
+  const safePath = path.join(parentReal, path.basename(targetPath));
+  fs.writeFileSync(safePath, original, 'utf8');
+}
+
+async function runTestCmd(cmd: string, cwd: string, timeoutMs: number): Promise<{
+  passed: boolean; timedOut: boolean; spawnError: string | null; exitCode: number | null; durationMs: number; outputTail: string;
+}> {
   const start = Date.now();
-  const res = spawnSync(cmd, [], { cwd, shell: true, encoding: 'utf8', timeout: timeoutMs });
-  const timedOut = (res.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
-  return {
-    passed: !timedOut && res.status === 0, timedOut, exitCode: res.status, durationMs: Date.now() - start,
-    outputTail: `${res.stderr || ''}\n${res.stdout || ''}`.trim().split(/\r?\n/).slice(-12).join('\n'),
-  };
+  const detached = process.platform !== 'win32';
+  return await new Promise((resolve) => {
+    let tail = '';
+    let timedOut = false;
+    let settled = false;
+    let spawnError: string | null = null;
+    const append = (chunk: Buffer | string) => {
+      tail += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      if (tail.length > MAX_TAIL_CHARS) tail = tail.slice(-MAX_TAIL_CHARS);
+    };
+    const child = spawn(cmd, { cwd, shell: true, detached, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+    child.stdout?.on('data', append);
+    child.stderr?.on('data', append);
+    const finish = (exitCode: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(fallbackTimer);
+      resolve({
+        passed: !timedOut && !spawnError && exitCode === 0,
+        timedOut, spawnError, exitCode, durationMs: Date.now() - start,
+        outputTail: tail.trim().split(/\r?\n/).slice(-12).join('\n'),
+      });
+    };
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child, { detached });
+      fallbackTimer = setTimeout(() => finish(null), 2_000);
+      fallbackTimer.unref();
+    }, timeoutMs);
+    timer.unref();
+    child.once('error', (err) => { spawnError = err.message; finish(null); });
+    child.once('close', (code) => finish(code));
+  });
 }
 
 export function resolveDiffFiles(root: string, diffBase: string): string[] {
-  const res = spawnSync('git', ['diff', '--name-only', '--diff-filter=ACMR', diffBase, '--'], { cwd: root, encoding: 'utf8', timeout: 15_000 });
+  if (diffBase.startsWith('-')) throw new Error(`Invalid --diff ref (must not start with '-'): ${diffBase}`);
+  const res = spawnSync('git', ['diff', '--name-only', '-z', '--relative', '--diff-filter=ACMR', '--end-of-options', diffBase, '--'], { cwd: root, encoding: 'utf8', timeout: 15_000 });
   if (res.status !== 0) throw new Error(`git diff failed for base "${diffBase}": ${(res.stderr || '').trim()}`);
-  return res.stdout.split(/\r?\n/).map((f) => f.trim().replace(/\\/g, '/'))
+  return res.stdout.split('\0').map((f) => f.trim().replace(/\\/g, '/'))
     .filter((f) => f && detectLanguage(f) !== null && !TEST_FILE_RE.test(f) && fs.existsSync(path.join(root, f)));
 }
 
-export function runKnockout(opts: KnockoutOptions): KnockoutReport {
+export async function runKnockout(opts: KnockoutOptions): Promise<KnockoutReport> {
   const root = fs.realpathSync(path.resolve(opts.root ?? process.cwd()));
   const timeoutMs = opts.timeoutMs ?? 30_000;
   const maxFunctions = opts.maxFunctions ?? 40;
+  const deadlineAt = opts.deadlineMs && opts.deadlineMs > 0 ? Date.now() + opts.deadlineMs : 0;
   const rawFiles = [...(opts.files ?? []), ...(opts.diffBase ? resolveDiffFiles(root, opts.diffBase) : [])];
   const relFiles = [...new Set(rawFiles.map((f) => {
     const abs = path.resolve(root, f);
@@ -382,17 +519,17 @@ export function runKnockout(opts: KnockoutOptions): KnockoutReport {
   }))];
   if (relFiles.length === 0) {
     if (!opts.diffBase) throw new Error('No target TS/JS/Python source files resolved');
-    return { ok: true, cmd: opts.cmd, files: [], baseline: { passed: true, exitCode: 0, durationMs: 0 }, summary: { total: 0, killed: 0, survived: 0, timedOut: 0 }, results: [] };
+    return { ok: true, cmd: opts.cmd, files: [], baseline: { passed: true, exitCode: 0, durationMs: 0 }, summary: { total: 0, killed: 0, survived: 0, timedOut: 0, errors: 0, truncated: 0 }, results: [] };
   }
   const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-knockout-')));
   try {
     copyIsolatedWorkspace(root, workDir, new Set(relFiles));
-    const baseRun = runTestCmd(opts.cmd, workDir, timeoutMs);
+    const baseRun = await runTestCmd(opts.cmd, workDir, timeoutMs);
     if (!baseRun.passed) {
       return {
         ok: false, error: 'baseline_failed', cmd: opts.cmd, files: relFiles,
         baseline: { passed: false, exitCode: baseRun.exitCode, durationMs: baseRun.durationMs, outputTail: baseRun.outputTail },
-        summary: { total: 0, killed: 0, survived: 0, timedOut: 0 }, results: [],
+        summary: { total: 0, killed: 0, survived: 0, timedOut: 0, errors: 0, truncated: 0 }, results: [],
       };
     }
     const targets: Array<{ kind: 'tsjs'; fn: TsJsFn } | { kind: 'py'; fn: PyFn }> = [];
@@ -402,24 +539,36 @@ export function runKnockout(opts: KnockoutOptions): KnockoutReport {
       if (lang === 'py') for (const fn of extractPythonFunctions(workFile, rel)) targets.push({ kind: 'py', fn });
       else for (const fn of extractTsJsFunctions(fs.readFileSync(workFile, 'utf8'), rel, lang)) targets.push({ kind: 'tsjs', fn });
     }
+    const selected = targets.slice(0, maxFunctions);
+    let truncated = Math.max(0, targets.length - selected.length);
     const results: KnockoutResult[] = [];
-    for (const item of targets.slice(0, maxFunctions)) {
+    for (let idx = 0; idx < selected.length; idx++) {
+      if (deadlineAt > 0 && Date.now() >= deadlineAt) { truncated += selected.length - idx; break; }
+      const item = selected[idx]!;
       const workFile = path.join(workDir, item.fn.file);
       assertInsideWorkDir(workDir, workFile);
       const original = fs.readFileSync(workFile, 'utf8');
+      const mutated = item.kind === 'py' ? applyPythonKnockout(original, item.fn) : applyTsJsKnockout(original, item.fn);
+      const syntaxErr = item.kind === 'py' ? validatePythonMutant(mutated) : validateTsJsMutant(item.fn.file, mutated);
+      if (syntaxErr) {
+        results.push({ file: item.fn.file, name: item.fn.name, line: item.fn.line, exported: item.fn.exported, language: item.fn.language, status: 'ERROR', exitCode: null, durationMs: 0, error: syntaxErr });
+        continue;
+      }
       try {
-        fs.writeFileSync(workFile, item.kind === 'py' ? applyPythonKnockout(original, item.fn) : applyTsJsKnockout(original, item.fn), 'utf8');
-        const run = runTestCmd(opts.cmd, workDir, timeoutMs);
-        const status: KnockoutStatus = run.timedOut ? 'TIMEOUT' : run.passed ? 'SURVIVED' : 'KILLED';
-        results.push({ file: item.fn.file, name: item.fn.name, line: item.fn.line, exported: item.fn.exported, language: item.fn.language, status, exitCode: run.exitCode, durationMs: run.durationMs });
+        fs.writeFileSync(workFile, mutated, 'utf8');
+        const remaining = deadlineAt > 0 ? Math.max(100, Math.min(timeoutMs, deadlineAt - Date.now())) : timeoutMs;
+        const run = await runTestCmd(opts.cmd, workDir, remaining);
+        const status: KnockoutStatus = run.timedOut ? 'TIMEOUT' : run.spawnError ? 'ERROR' : run.passed ? 'SURVIVED' : 'KILLED';
+        results.push({ file: item.fn.file, name: item.fn.name, line: item.fn.line, exported: item.fn.exported, language: item.fn.language, status, exitCode: run.exitCode, durationMs: run.durationMs, ...(run.spawnError ? { error: run.spawnError } : {}) });
       } finally {
-        fs.writeFileSync(workFile, original, 'utf8');
+        safeRestoreFile(workDir, workFile, original);
       }
     }
     const killed = results.filter((r) => r.status === 'KILLED').length;
     const survived = results.filter((r) => r.status === 'SURVIVED').length;
     const timedOut = results.filter((r) => r.status === 'TIMEOUT').length;
-    return { ok: true, cmd: opts.cmd, files: relFiles, baseline: { passed: true, exitCode: baseRun.exitCode, durationMs: baseRun.durationMs }, summary: { total: results.length, killed, survived, timedOut }, results };
+    const errors = results.filter((r) => r.status === 'ERROR').length;
+    return { ok: true, cmd: opts.cmd, files: relFiles, baseline: { passed: true, exitCode: baseRun.exitCode, durationMs: baseRun.durationMs }, summary: { total: results.length, killed, survived, timedOut, errors, truncated }, results };
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
@@ -427,8 +576,8 @@ export function runKnockout(opts: KnockoutOptions): KnockoutReport {
 
 export function formatKnockoutSummary(report: KnockoutReport): string {
   if (!report.baseline.passed) return `BASELINE_FAILED exit=${report.baseline.exitCode} (${report.baseline.durationMs}ms)\n${report.baseline.outputTail ?? ''}`.trim();
-  const out = report.results.map((r) => `${r.status.padEnd(8)} ${r.file}:${r.line} ${r.name} (${r.durationMs}ms)`);
-  out.push(`KNOCKOUT_SUMMARY: total=${report.summary.total} killed=${report.summary.killed} survived=${report.summary.survived} timeout=${report.summary.timedOut}`);
+  const out = report.results.map((r) => `${r.status.padEnd(8)} ${r.file}:${r.line} ${r.name} (${r.durationMs}ms)${r.error ? ` [${r.error}]` : ''}`);
+  out.push(`KNOCKOUT_SUMMARY: total=${report.summary.total} killed=${report.summary.killed} survived=${report.summary.survived} timeout=${report.summary.timedOut} errors=${report.summary.errors} truncated=${report.summary.truncated}`);
   return out.join('\n');
 }
 
@@ -445,16 +594,17 @@ const USAGE = [
   '  --cmd <command>        Test command to run against each knocked-out function',
   '  --root <dir>           Project root (default: current working directory)',
   '  --timeout <ms>         Per-run subprocess timeout in ms (default: 30000)',
+  '  --deadline <ms>        Overall wall-clock budget in ms (0 = unlimited)',
   '  --max-functions <n>    Maximum functions to knock out (default: 40)',
   '  --json                 Output machine-readable JSON',
   '  --strict               Exit 1 if any knocked-out function SURVIVED',
   '  -h, --help             Show this help',
 ].join('\n');
 
-export function testKnockoutMain(argv: string[]): number {
+export async function testKnockoutMain(argv: string[]): Promise<number> {
   const files: string[] = [];
   let diffBase: string | undefined, cmd = '', root: string | undefined;
-  let timeoutMs = 30_000, maxFunctions = 40, jsonOut = false, strict = false;
+  let timeoutMs = 30_000, maxFunctions = 40, deadlineMs = 0, jsonOut = false, strict = false;
   const needVal = (flag: string, idx: number): string => { const v = argv[idx]; if (v === undefined) throw new Error(`Missing value for ${flag}`); return v; };
   try {
     for (let i = 0; i < argv.length; i++) {
@@ -465,6 +615,7 @@ export function testKnockoutMain(argv: string[]): number {
       if (a === '--cmd') { cmd = needVal(a, ++i); continue; }
       if (a === '--root') { root = needVal(a, ++i); continue; }
       if (a === '--timeout') { timeoutMs = Number(needVal(a, ++i)); if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('--timeout must be a positive number'); continue; }
+      if (a === '--deadline') { deadlineMs = Number(needVal(a, ++i)); if (!Number.isFinite(deadlineMs) || deadlineMs < 0) throw new Error('--deadline must be a non-negative number'); continue; }
       if (a === '--max-functions') { maxFunctions = Number(needVal(a, ++i)); if (!Number.isInteger(maxFunctions) || maxFunctions <= 0) throw new Error('--max-functions must be a positive integer'); continue; }
       if (a === '--json') { jsonOut = true; continue; }
       if (a === '--strict') { strict = true; continue; }
@@ -474,7 +625,7 @@ export function testKnockoutMain(argv: string[]): number {
     if (files.length === 0 && !diffBase) throw new Error('Pass at least one --file <path> or --diff <ref>');
   } catch (err) { process.stderr.write(`gstack-test-knockout: ${(err as Error).message}\n`); return 2; }
   try {
-    const report = runKnockout({ root, files, diffBase, cmd, timeoutMs, maxFunctions });
+    const report = await runKnockout({ root, files, diffBase, cmd, timeoutMs, maxFunctions, deadlineMs });
     process.stdout.write((jsonOut ? JSON.stringify(report, null, 2) : formatKnockoutSummary(report)) + '\n');
     if (!report.baseline.passed) return 1;
     return strict && report.summary.survived > 0 ? 1 : 0;

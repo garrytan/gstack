@@ -8,6 +8,7 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   applyPythonKnockout,
   applyTsJsKnockout,
+  extractPythonFunctions,
   extractTsJsFunctions,
   formatKnockoutSummary,
   runKnockout,
@@ -32,7 +33,8 @@ function snapshotTree(dir: string): Record<string, string> {
       const full = path.join(cur, entry);
       const stat = fs.lstatSync(full);
       const rel = path.relative(dir, full).replace(/\\/g, '/');
-      if (stat.isDirectory()) walk(full);
+      if (stat.isSymbolicLink()) snap[rel] = `symlink:${fs.readlinkSync(full)}`;
+      else if (stat.isDirectory()) walk(full);
       else if (stat.isFile()) snap[rel] = createHash('sha256').update(fs.readFileSync(full)).digest('hex');
     }
   };
@@ -67,7 +69,7 @@ afterAll(() => {
 });
 
 describe('extractTsJsFunctions', () => {
-  test('extracts exported and top-level TS/JS functions while ignoring comments, strings, regexes, overloads, and declarations', () => {
+  test('extracts exported/top-level TS/JS functions including template arrows, trailing semicolons, and TSX while ignoring comments/strings/overloads', () => {
     const src = [
       '// function fakeInLineComment() { return 1; }',
       '/* export function fakeInBlockComment() {} */',
@@ -80,7 +82,9 @@ describe('extractTsJsFunctions', () => {
       '  const re = /function fakeInRegex\(\)/;',
       '  return typeof x === "string" ? s + tpl + re.source : x + 1;',
       '}',
+      'export function trailingSemi(): string { return "x"; };',
       'export const concise = (a: number, b: number) => a + b',
+      'export const greetTpl = (name: string) => `hello ${name}`;',
       'export const objReturn = (v: number): { value: number } => ({ value: v });',
       'export const typedArrow: (n: number) => number = (n) => n * 2;',
       'export async function asyncWork(x: string): Promise<{ ok: boolean }> {',
@@ -93,7 +97,9 @@ describe('extractTsJsFunctions', () => {
     const fns = extractTsJsFunctions(src, 'src/sample.ts', 'ts');
     expect(fns.map((f) => ({ name: f.name, exported: f.exported, bodyKind: f.bodyKind }))).toEqual([
       { name: 'overloaded', exported: true, bodyKind: 'block' },
+      { name: 'trailingSemi', exported: true, bodyKind: 'block' },
       { name: 'concise', exported: true, bodyKind: 'expr' },
+      { name: 'greetTpl', exported: true, bodyKind: 'expr' },
       { name: 'objReturn', exported: true, bodyKind: 'expr' },
       { name: 'typedArrow', exported: true, bodyKind: 'expr' },
       { name: 'asyncWork', exported: true, bodyKind: 'block' },
@@ -101,12 +107,27 @@ describe('extractTsJsFunctions', () => {
       { name: 'default', exported: true, bodyKind: 'block' },
     ]);
 
-    // Every knocked-out variant stays syntactically valid JS/TS
+    const transpiler = new Bun.Transpiler({ loader: 'ts' });
     for (const fn of fns) {
       const out = applyTsJsKnockout(src, fn);
       expect(out).toContain('var __gstack_ko_ready = false;');
       expect(out).toContain(`__GSTACK_KNOCKOUT__:${fn.name}`);
-      expect(out).toContain('__gstack_ko_ready = true;');
+      expect(() => transpiler.transformSync(out)).not.toThrow();
+    }
+  });
+
+  test('handles TSX concise arrows and JSX apostrophes without dropping subsequent functions', () => {
+    const tsx = [
+      'export const Heading = () => <h1>Hello</h1>;',
+      'export function Card() { return <p>Don\'t panic</p>; }',
+      'export function afterApostrophe(x: number): number { return x + 1; }',
+    ].join('\n');
+    const fns = extractTsJsFunctions(tsx, 'src/ui.tsx', 'ts');
+    expect(fns.map((f) => f.name)).toEqual(['Heading', 'Card', 'afterApostrophe']);
+    const transpiler = new Bun.Transpiler({ loader: 'tsx' });
+    for (const fn of fns) {
+      const out = applyTsJsKnockout(tsx, fn);
+      expect(() => transpiler.transformSync(out)).not.toThrow();
     }
   });
 });
@@ -125,6 +146,7 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
       '  return a + b;',
       '}',
       'export const multiply = (a: number, b: number) => a * b;',
+      'export const greetUnused = (who: string) => `hi ${who}`;',
       'export function tautological(x: number): number {',
       '  return x * 3;',
       '}',
@@ -135,25 +157,26 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     ].join('\n'));
     fs.writeFileSync(path.join(dir, 'test', 'math.test.ts'), [
       "import { expect, test } from 'bun:test';",
-      "import { BASE, add, multiply, tautological } from '../src/math';",
+      "import { BASE, add, multiply, greetUnused, tautological } from '../src/math';",
       "test('covered functions', () => {",
       '  expect(BASE).toBe(10);',
       '  expect(add(2, 3)).toBe(5);',
       '  expect(multiply(3, 4)).toBe(12);',
       '});',
-      "test('tautological check does not execute function', () => {",
+      "test('tautological check does not execute functions', () => {",
       "  expect(typeof tautological).toBe('function');",
+      "  expect(typeof greetUnused).toBe('function');",
       '});',
       '',
     ].join('\n'));
     return dir;
   }
 
-  test('distinguishes KILLED vs SURVIVED, preserves import-time init, and never mutates the live tree', () => {
+  test('distinguishes KILLED vs SURVIVED, preserves import-time init, and never mutates the live tree', async () => {
     const dir = createTsFixture();
     const before = snapshotTree(dir);
 
-    const report = runKnockout({
+    const report = await runKnockout({
       root: dir,
       files: ['src/math.ts'],
       cmd: bunTestCmd('test/math.test.ts'),
@@ -167,13 +190,47 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
       initBase: 'SURVIVED',
       add: 'KILLED',
       multiply: 'KILLED',
+      greetUnused: 'SURVIVED',
       tautological: 'SURVIVED',
       uncovered: 'SURVIVED',
     });
-    expect(report.summary).toEqual({ total: 5, killed: 2, survived: 3, timedOut: 0 });
-    expect(formatKnockoutSummary(report)).toContain('KNOCKOUT_SUMMARY: total=5 killed=2 survived=3 timeout=0');
+    expect(report.summary).toEqual({ total: 6, killed: 2, survived: 4, timedOut: 0, errors: 0, truncated: 0 });
+    expect(formatKnockoutSummary(report)).toContain('KNOCKOUT_SUMMARY: total=6 killed=2 survived=4 timeout=0 errors=0 truncated=0');
+    expect(snapshotTree(dir)).toEqual(before);
+  });
 
-    // Live tree must be byte-for-byte untouched with zero stray files
+  test('remaps workspace package symlinks inside node_modules and isolates .cache writes from live tree', async () => {
+    const dir = mkTmp('gstack-ko-ws-');
+    fs.mkdirSync(path.join(dir, 'packages', 'core'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'node_modules', '@demo'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'node_modules', '.cache'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'packages', 'core', 'package.json'), JSON.stringify({ name: '@demo/core', main: './index.ts' }));
+    fs.writeFileSync(path.join(dir, 'packages', 'core', 'index.ts'), 'export function triple(n: number) { return n * 3; }\n');
+    fs.symlinkSync(path.join(dir, 'packages', 'core'), path.join(dir, 'node_modules', '@demo', 'core'), process.platform === 'win32' ? 'junction' : 'dir');
+    fs.writeFileSync(path.join(dir, 'test', 'ws.test.ts'), [
+      "import { expect, test } from 'bun:test';",
+      "import * as fs from 'node:fs';",
+      "import * as path from 'node:path';",
+      "import { triple } from '@demo/core';",
+      "test('workspace import hits mutated copy and writes local cache only', () => {",
+      "  fs.mkdirSync(path.join(process.cwd(), 'node_modules', '.cache'), { recursive: true });",
+      "  fs.writeFileSync(path.join(process.cwd(), 'node_modules', '.cache', 'marker.txt'), 'ran');",
+      '  expect(triple(4)).toBe(12);',
+      '});',
+      '',
+    ].join('\n'));
+    const before = snapshotTree(dir);
+
+    const report = await runKnockout({
+      root: dir,
+      files: ['packages/core/index.ts'],
+      cmd: bunTestCmd('test/ws.test.ts'),
+      timeoutMs: 30_000,
+    });
+    expect(report.ok).toBe(true);
+    expect(report.results.map((r) => [r.name, r.status])).toEqual([['triple', 'KILLED']]);
+    expect(fs.existsSync(path.join(dir, 'node_modules', '.cache', 'marker.txt'))).toBe(false);
     expect(snapshotTree(dir)).toEqual(before);
   });
 
@@ -186,10 +243,9 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     const parsed = JSON.parse(strictFail.stdout) as KnockoutReport;
     expect(parsed.ok).toBe(true);
     expect(parsed.summary.killed).toBe(2);
-    expect(parsed.summary.survived).toBe(3);
+    expect(parsed.summary.survived).toBe(4);
     expect(snapshotTree(dir)).toEqual(before);
 
-    // Fully covered module should exit 0 under --strict
     fs.writeFileSync(path.join(dir, 'src', 'covered.ts'), 'export function double(n: number) { return n * 2; }\n');
     fs.writeFileSync(path.join(dir, 'test', 'covered.test.ts'), [
       "import { expect, test } from 'bun:test';",
@@ -222,7 +278,7 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     expect(snapshotTree(dir)).toEqual(before);
   });
 
-  test('handles CLI validation errors, path escape rejection, --max-functions, and --help', () => {
+  test('handles CLI validation, dash-prefixed --diff rejection, TIMEOUT process cleanup, large stdout, and --max-functions truncation', async () => {
     const dir = createTsFixture();
     expect(runCli(['--help'], dir).status).toBe(0);
     expect(runCli(['--unknown-flag'], dir).status).toBe(2);
@@ -230,30 +286,41 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     expect(runCli(['--cmd', 'true'], dir).status).toBe(2);
     expect(runCli(['--file', 'src/missing.ts', '--cmd', 'true'], dir).status).toBe(2);
     expect(runCli(['--file', '../outside.ts', '--cmd', 'true'], dir).status).toBe(2);
+    expect(runCli(['--diff', '--output=/tmp/should-not-write', '--cmd', 'true'], dir).status).toBe(2);
     expect(runCli(['--file', 'src/math.ts', '--cmd', bunTestCmd('test/math.test.ts'), '--timeout', '0'], dir).status).toBe(2);
 
-    // Verify TIMEOUT classification when a knocked-out run exceeds --timeout
+    // Bounded timeout + process-group cleanup
     const hangDir = mkTmp('gstack-ko-hang-');
     fs.writeFileSync(path.join(hangDir, 'mod.ts'), 'export function work() { return 1; }\n');
-    const hangScript = path.join(hangDir, 'check.ts');
-    fs.writeFileSync(hangScript, [
+    fs.writeFileSync(path.join(hangDir, 'check.ts'), [
       "import { work } from './mod';",
-      "try { work(); } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000); }",
-      "",
+      'try { work(); } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000); }',
+      '',
     ].join('\n'));
     const hangCmd = `${JSON.stringify(process.execPath)} ${bunIsolationArgs().map((a) => JSON.stringify(a)).join(' ')} run check.ts`;
-    const hangReport = runKnockout({ root: hangDir, files: ['mod.ts'], cmd: hangCmd, timeoutMs: 800 });
+    const hangReport = await runKnockout({ root: hangDir, files: ['mod.ts'], cmd: hangCmd, timeoutMs: 700 });
     expect(hangReport.ok).toBe(true);
-    expect(hangReport.results).toHaveLength(1);
     expect(hangReport.results[0]!.status).toBe('TIMEOUT');
     expect(hangReport.summary.timedOut).toBe(1);
 
+    // Large stdout (>2 MiB) must not trigger ENOBUFS false KILLED
+    const loudDir = mkTmp('gstack-ko-loud-');
+    fs.writeFileSync(path.join(loudDir, 'mod.ts'), 'export function unused() { return 1; }\n');
+    fs.writeFileSync(path.join(loudDir, 'loud.ts'), 'process.stdout.write("x".repeat(2_200_000));\n');
+    const loudCmd = `${JSON.stringify(process.execPath)} ${bunIsolationArgs().map((a) => JSON.stringify(a)).join(' ')} run loud.ts`;
+    const loudReport = await runKnockout({ root: loudDir, files: ['mod.ts'], cmd: loudCmd, timeoutMs: 15_000 });
+    expect(loudReport.ok).toBe(true);
+    expect(loudReport.results[0]!.status).toBe('SURVIVED');
+
+    // --max-functions reports truncated count explicitly
     const capped = runCli(['--file', 'src/math.ts', '--cmd', bunTestCmd('test/math.test.ts'), '--max-functions', '2', '--json'], dir);
     expect(capped.status).toBe(0);
-    expect((JSON.parse(capped.stdout) as KnockoutReport).results.length).toBe(2);
+    const cappedReport = JSON.parse(capped.stdout) as KnockoutReport;
+    expect(cappedReport.results.length).toBe(2);
+    expect(cappedReport.summary.truncated).toBe(4);
   });
 
-  test('--diff discovers changed non-test source files and returns empty report when none changed', () => {
+  test('--diff discovers changed non-test source files from both repo root and subdirectories', () => {
     const dir = createTsFixture();
     const git = (args: string[]) => {
       const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 15_000 });
@@ -266,12 +333,10 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     git(['add', '.']);
     git(['commit', '-q', '-m', 'init']);
 
-    // Clean working tree vs HEAD -> 0 files, clean exit 0
     const empty = runCli(['--diff', 'HEAD', '--cmd', bunTestCmd('test/math.test.ts'), '--json'], dir);
     expect(empty.status).toBe(0);
     expect((JSON.parse(empty.stdout) as KnockoutReport).files).toEqual([]);
 
-    // Modify src/math.ts and test/math.test.ts -> only src/math.ts is selected
     fs.appendFileSync(path.join(dir, 'src', 'math.ts'), 'export function extra(n: number) { return n + 5; }\n');
     fs.appendFileSync(path.join(dir, 'test', 'math.test.ts'), '// comment\n');
     const before = snapshotTree(dir);
@@ -281,6 +346,11 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     const parsed = JSON.parse(diffRun.stdout) as KnockoutReport;
     expect(parsed.files).toEqual(['src/math.ts']);
     expect(parsed.results.some((r) => r.name === 'extra' && r.status === 'SURVIVED')).toBe(true);
+
+    // Subdirectory --root resolves paths relative to that subdirectory
+    const subRun = runCli(['--root', path.join(dir, 'src'), '--diff', 'HEAD', '--cmd', 'true', '--json'], dir);
+    expect(subRun.status).toBe(0);
+    expect((JSON.parse(subRun.stdout) as KnockoutReport).files).toEqual(['math.ts']);
     expect(snapshotTree(dir)).toEqual(before);
   });
 });
@@ -288,7 +358,7 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
 const PY_BIN = hasPython();
 
 describe.skipIf(!PY_BIN)('bin/gstack-test-knockout end-to-end (Python)', () => {
-  test('handles from __future__, docstrings, inline defs, and distinguishes KILLED vs SURVIVED without mutating live tree', () => {
+  test('handles equal-length names without stale .pyc reuse, non-ASCII inline defs, decorated inner defs, and leaves live tree untouched', async () => {
     const dir = mkTmp('gstack-ko-py-');
     fs.writeFileSync(path.join(dir, 'calc.py'), [
       '"""Calculator module."""',
@@ -299,14 +369,21 @@ describe.skipIf(!PY_BIN)('bin/gstack-test-knockout end-to-end (Python)', () => {
       '',
       'SCALE = _init_scale()',
       '',
-      'def add(a: int, b: int) -> int:',
+      'def used(a: int, b: int) -> int:',
       '    """Add two integers."""',
       '    return a + b',
       '',
-      'def square(x: int) -> int: return x * x',
+      'def idle(a: int, b: int) -> int:',
+      '    """Same-length name as used (regression for stale .pyc reuse)."""',
+      '    return a - b',
       '',
-      'def unused(x: int) -> int:',
-      '    return x - 1',
+      'def greet(n: str = "éé") -> str: return n',
+      '',
+      'def outer() -> int:',
+      '    @staticmethod',
+      '    def inner() -> int:',
+      '        return 7',
+      '    return inner()',
       '',
     ].join('\n'));
     fs.writeFileSync(path.join(dir, 'test_calc.py'), [
@@ -316,9 +393,8 @@ describe.skipIf(!PY_BIN)('bin/gstack-test-knockout end-to-end (Python)', () => {
       'class TestCalc(unittest.TestCase):',
       '    def test_covered(self):',
       '        self.assertEqual(calc.SCALE, 2)',
-      '        self.assertEqual(calc.add(2, 3), 5)',
-      '        self.assertIn("Add two", calc.add.__doc__ or "")',
-      '        self.assertEqual(calc.square(4), 16)',
+      '        self.assertEqual(calc.used(2, 3), 5)',
+      '        self.assertIn("Add two", calc.used.__doc__ or "")',
       '',
       'if __name__ == "__main__":',
       '    unittest.main()',
@@ -326,7 +402,7 @@ describe.skipIf(!PY_BIN)('bin/gstack-test-knockout end-to-end (Python)', () => {
     ].join('\n'));
     const before = snapshotTree(dir);
 
-    const report = runKnockout({
+    const report = await runKnockout({
       root: dir,
       files: ['calc.py'],
       cmd: `${PY_BIN} test_calc.py`,
@@ -335,21 +411,23 @@ describe.skipIf(!PY_BIN)('bin/gstack-test-knockout end-to-end (Python)', () => {
 
     expect(report.ok).toBe(true);
     expect(report.baseline.passed).toBe(true);
+    expect(report.summary.errors).toBe(0);
     const byName = Object.fromEntries(report.results.map((r) => [r.name, r.status]));
     expect(byName).toEqual({
       _init_scale: 'SURVIVED',
-      add: 'KILLED',
-      square: 'KILLED',
-      unused: 'SURVIVED',
+      used: 'KILLED',
+      idle: 'SURVIVED',
+      greet: 'SURVIVED',
+      outer: 'SURVIVED',
     });
     expect(snapshotTree(dir)).toEqual(before);
 
-    // Sanity check inline knockout helper directly
-    const inlineMut = applyPythonKnockout('def f(x): return x\n', {
-      file: 'f.py', name: 'f', line: 1, exported: true, language: 'py',
-      insertLine: 1, insertCol: 10, isInline: true, futureLine: 0,
-    });
-    expect(inlineMut).toContain('__gstack_ko_ready = False');
-    expect(inlineMut).toContain('raise RuntimeError("__GSTACK_KNOCKOUT__:f")');
+    // Direct AST check for UTF-8 inline def and decorated nested def
+    const extracted = extractPythonFunctions(path.join(dir, 'calc.py'), 'calc.py');
+    const greetFn = extracted.find((f) => f.name === 'greet')!;
+    expect(greetFn.isInline).toBe(true);
+    const greetMut = applyPythonKnockout(fs.readFileSync(path.join(dir, 'calc.py'), 'utf8'), greetFn);
+    expect(greetMut).toContain('return n');
+    expect(greetMut).not.toContain('reif');
   });
 });

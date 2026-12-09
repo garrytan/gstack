@@ -4,4 +4,4 @@
 
 import { testKnockoutMain } from '../lib/test-knockout';
 
-process.exit(testKnockoutMain(process.argv.slice(2)));
+process.exit(await testKnockoutMain(process.argv.slice(2)));
