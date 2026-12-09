@@ -375,7 +375,7 @@ describe('diff --base mode, base-owned config, expired waivers, and shallow clon
 
     // 1. Active base waiver passes
     writeFiles(repo, {
-      '.github/workflows/waived.yml': 'name: Waived\non: workflow_dispatch\njobs:\n  big: { runs-on: ubicloud-standard-32, steps: [{ run: echo 1 }] }\n',
+      '.github/workflows/waived.yml': 'name: Waived\non: workflow_dispatch\njobs:\n  big: { runs-on: ubicloud-standard-32, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n',
     });
     const activeWaiverRes = runCli(['diff', '--base', 'main', '--today', '2026-12-04', '--json', '--root', repo], { cwd: repo });
     expect(activeWaiverRes.status).toBe(0);
@@ -385,7 +385,7 @@ describe('diff --base mode, base-owned config, expired waivers, and shallow clon
 
     // 2. Expired base waiver restores ORIGINAL high severity and fails exit 1
     writeFiles(repo, {
-      '.github/workflows/expired.yml': 'name: Expired\non: workflow_dispatch\njobs:\n  big: { runs-on: ubicloud-standard-32, steps: [{ run: echo 1 }] }\n',
+      '.github/workflows/expired.yml': 'name: Expired\non: workflow_dispatch\njobs:\n  big: { runs-on: ubicloud-standard-32, timeout-minutes: 10, steps: [{ run: echo 1 }] }\n',
     });
     const expRes = runCli(['diff', '--base', 'main', '--today', '2026-12-04', '--json', '--root', repo], { cwd: repo });
     expect(expRes.status).toBe(1);
@@ -1331,7 +1331,7 @@ describe('PR 2 folded hardening suite (all 12 deferred outside-voice items + 3 n
         '  group: sw-${{ github.event.pull_request.number || github.run_id }}',
         "  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}",
         'jobs:',
-        '  ok: { runs-on: ubuntu-24.04, steps: [{ run: echo ok }] }',
+        '  ok: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo ok }] }',
       ].join('\n'),
       '.github/workflows/prt.yml': [
         'name: PR Target',
@@ -1482,6 +1482,89 @@ describe('PR 2 folded hardening suite (all 12 deferred outside-voice items + 3 n
     expect(detectSoakInStep(mkStep('timeout $T sleep 3600'), 60)).toContain('sleep 3600');
     expect(detectSoakInStep(mkStep('timeout ${{ inputs.t }} sleep 3600'), 60)).toContain('sleep 3600');
     expect(detectSoakInStep(mkStep('let x=1<<2\nsleep 3600'), 60)).toContain('sleep 3600');
+  });
+
+  test('buildLineMap preserves job-level needs and step lines across nested env/with/strategy blocks, and waivers suppress CI-10..CI-14', async () => {
+    const wf = parseWorkflowYaml('.github/workflows/nested.yml', [
+      'name: Nested',
+      'on: pull_request',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    steps: [{ run: npm run build }]',
+      '  lint:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    env:',
+      '      needs: not-a-job-needs-key',
+      '      LIST:',
+      '        - item1',
+      '    strategy:',
+      '      matrix:',
+      '        shard: [1, 2]',
+      '    needs: [build]',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:',
+      '          fetch-depth: 0',
+      '      - run: npx eslint .',
+    ].join('\n'));
+    expect(wf.jobs.lint!.needs).toEqual(['build']);
+    expect(wf.jobs.lint!.needsLine).toBe(18);
+    expect(wf.jobs.lint!.steps[0]!.line).toBe(20);
+    expect(wf.jobs.lint!.steps[1]!.line).toBe(23);
+    expect(wf.jobs.lint!.matrix?.hasExplicitShardAxis).toBe(true);
+
+    // Waivers cleanly suppress CI-10, CI-11, CI-12, and CI-14
+    const dir = makeDir('ci-audit-waive-speed-');
+    writeFiles(dir, {
+      '.github/workflows/pr.yml': [
+        'name: PR',
+        'on: pull_request',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-24.04',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with: { fetch-depth: 0 }',
+        '      - run: npm ci && npm run build',
+        '  lint:',
+        '    runs-on: ubuntu-24.04',
+        '    timeout-minutes: 10',
+        '    needs: [build]',
+        '    steps: [{ run: npx eslint . }]',
+      ].join('\n'),
+    });
+    // First discover exact CI-10..CI-14 fingerprints, then waive them via .gstack/ci-audit.json
+    let baselineOut = '';
+    expect(await ciAuditMain(['static', '--root', dir, '--today', '2026-12-08', '--json'], {
+      stdout: (s) => { baselineOut += s; }, stderr: () => {}, cwd: () => dir,
+    })).toBe(0);
+    const baseRep = JSON.parse(baselineOut) as AuditReport;
+    const speedFindings = baseRep.findings.filter((f) => ['CI-10', 'CI-11', 'CI-12', 'CI-14'].includes(f.id));
+    expect(speedFindings.map((f) => f.id).sort()).toEqual(['CI-10', 'CI-11', 'CI-12', 'CI-14']);
+    writeFiles(dir, {
+      '.gstack/ci-audit.json': JSON.stringify({
+        schema_version: 1,
+        waivers: speedFindings.map((f) => ({
+          fingerprint: f.fingerprint,
+          reason: 'approved test waiver for ' + f.id,
+          expires: '2027-06-01',
+          approved_by: 'ops',
+        })),
+      }),
+    });
+    let out = '';
+    const code = await ciAuditMain(['static', '--root', dir, '--today', '2026-12-08', '--json'], {
+      stdout: (s) => { out += s; },
+      stderr: () => {},
+      cwd: () => dir,
+    });
+    expect(code).toBe(0);
+    const rep = JSON.parse(out) as AuditReport;
+    expect(rep.findings.filter((f) => ['CI-10', 'CI-11', 'CI-12', 'CI-14'].includes(f.id))).toEqual([]);
+    expect(rep.waived_findings.map((f) => f.id).sort()).toEqual(['CI-10', 'CI-11', 'CI-12', 'CI-14']);
   });
 });
 

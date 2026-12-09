@@ -2,6 +2,7 @@ import { classifyRunnerLabel } from '../pricing';
 import type { CheckSummary, Finding } from '../types';
 import type { WorkflowStep } from '../yaml';
 import type { StaticCheckContext } from './ci01-premium-labels';
+import { isPrGatingJob } from './pr-scope';
 
 function parseSleepSeconds(raw: string): number | null {
   const m = raw.trim().match(/^(\d+(?:\.\d+)?)([smhd])?$/i);
@@ -429,24 +430,46 @@ export function runCi04Static(ctx: StaticCheckContext): { summary: CheckSummary;
         const cls = classifyRunnerLabel(label, ctx.customRates);
         return cls.isPaidOnPublic && (cls.vcpus ?? 0) >= ctx.thresholds.soak_vcpu_min;
       });
-      if (paidBigLabels.length === 0) continue;
+      if (paidBigLabels.length > 0) {
+        for (const step of job.steps) {
+          const reason = detectSoakInStep(step, ctx.thresholds.soak_seconds_min);
+          if (!reason) continue;
+          findings.push({
+            id: 'CI-04',
+            fingerprint: `CI-04:${wf.file}:jobs.${job.id}:${step.stableId}`,
+            severity: 'high',
+            status: 'open',
+            category: 'runner-idle',
+            title: `Wall-clock sleep/poll on paid >= ${ctx.thresholds.soak_vcpu_min} vCPU runner in job "${job.id}"`,
+            file: wf.file,
+            key_path: `jobs.${job.id}.steps[${step.index}].run`,
+            line: step.line ?? job.line,
+            evidence: `Paid runner(s) [${paidBigLabels.join(', ')}] execute ${reason}.`,
+            recommendation: 'Move wait/soak/poll steps onto a small or free standard runner (such as ubuntu-24.04) or split compute from waiting.',
+          });
+        }
+        continue;
+      }
 
-      for (const step of job.steps) {
-        const reason = detectSoakInStep(step, ctx.thresholds.soak_seconds_min);
-        if (!reason) continue;
-        findings.push({
-          id: 'CI-04',
-          fingerprint: `CI-04:${wf.file}:jobs.${job.id}:${step.stableId}`,
-          severity: 'high',
-          status: 'open',
-          category: 'runner-idle',
-          title: `Wall-clock sleep/poll on paid >= ${ctx.thresholds.soak_vcpu_min} vCPU runner in job "${job.id}"`,
-          file: wf.file,
-          key_path: `jobs.${job.id}.steps[${step.index}].run`,
-          line: step.line ?? job.line,
-          evidence: `Paid runner(s) [${paidBigLabels.join(', ')}] execute ${reason}.`,
-          recommendation: 'Move wait/soak/poll steps onto a small or free standard runner (such as ubuntu-24.04) or split compute from waiting.',
-        });
+      // Standard PR-gating runner extension: wall-clock sleeps/polls still add directly to PR wait time.
+      if (!job.runsOn.unresolved && isPrGatingJob(wf, job)) {
+        for (const step of job.steps) {
+          const reason = detectSoakInStep(step, ctx.thresholds.soak_seconds_min);
+          if (!reason) continue;
+          findings.push({
+            id: 'CI-04',
+            fingerprint: `CI-04:${wf.file}:jobs.${job.id}:${step.stableId}:pr-wait`,
+            severity: 'medium',
+            status: 'open',
+            category: 'pr-latency',
+            title: `Wall-clock sleep/poll on PR-gating runner in job "${job.id}"`,
+            file: wf.file,
+            key_path: `jobs.${job.id}.steps[${step.index}].run`,
+            line: step.line ?? job.line,
+            evidence: `PR-gating runner(s) [${job.runsOn.labels.join(', ') || job.runsOn.raw}] execute ${reason}, delaying PR feedback.`,
+            recommendation: 'Replace fixed sleeps/polls on PR checks with readiness probes, shorter bounded retries, or an asynchronous post-merge job.',
+          });
+        }
       }
     }
   }

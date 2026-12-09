@@ -28,13 +28,8 @@ import {
   type ReportCounts,
   type WorkflowParseFailure,
 } from '../types';
-import { runCi01Static, type StaticCheckContext } from './ci01-premium-labels';
-import { runCi03cStatic } from './ci03c-volatile-cache';
-import { runCi04Static } from './ci04-soak-paid-runner';
-import { runCi05Static } from './ci05-free-runner-candidates';
-import { runCi06Static } from './ci06-concurrency';
-import { runCi08Static } from './ci08-cost-scripts';
-import { runCi09aStatic, runCi09cStatic } from './ci09-ephemeral-vms';
+import type { StaticCheckContext } from './ci01-premium-labels';
+import { runStaticCheckSuite } from './static-suite';
 
 function executeStaticChecks(
   repoRoot: string,
@@ -53,37 +48,8 @@ function executeStaticChecks(
     billingAlertVerifiedAt: config?.billing_alert?.verified_at,
   };
 
-  const c1 = runCi01Static(ctx);
-  const c3 = runCi03cStatic(ctx);
-  const c4 = runCi04Static(ctx);
-  const c5 = runCi05Static(ctx);
-  const c6 = runCi06Static(ctx);
-  const c8 = runCi08Static(ctx);
-  const c9a = runCi09aStatic(ctx);
-  const c9c = runCi09cStatic(ctx, c9a.hasVmScripts);
-
-  const checks: CheckSummary[] = [
-    c1.summary,
-    c3.summary,
-    c4.summary,
-    c5.summary,
-    c6.summary,
-    c8.summary,
-    c9a.summary,
-    c9c.summary,
-  ];
-  const findings = [
-    ...c1.findings,
-    ...c3.findings,
-    ...c4.findings,
-    ...c5.findings,
-    ...c6.findings,
-    ...c8.findings,
-    ...c9a.findings,
-    ...c9c.findings,
-  ].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || compareAscii(a.fingerprint, b.fingerprint));
-
-  return { checks, findings };
+  const suite = runStaticCheckSuite(ctx, { includeCi05Static: true, includeLocalScripts: true });
+  return { checks: suite.checks, findings: suite.findings };
 }
 
 export function computeCounts(active: Finding[], waived: Finding[], expiredCount: number): ReportCounts {
@@ -107,10 +73,16 @@ export function computeCounts(active: Finding[], waived: Finding[], expiredCount
   return counts;
 }
 
+export function isNonBlockingAdvisoryFinding(f: Finding): boolean {
+  return f.status === 'unverified_dynamic' || (f.status === 'candidate' && f.id === 'CI-14');
+}
+
 export function findingsTriggerFailOn(findings: Finding[], failOn: FailOnLevel): boolean {
   if (failOn === 'none') return false;
   const threshold = FAIL_ON_RANK[failOn];
-  return findings.some((f) => f.status !== 'unverified_dynamic' && SEVERITY_RANK[f.severity] >= threshold);
+  return findings.some(
+    (f) => !isNonBlockingAdvisoryFinding(f) && SEVERITY_RANK[f.severity] >= threshold,
+  );
 }
 
 function effectiveFindingRank(f: Finding): number {

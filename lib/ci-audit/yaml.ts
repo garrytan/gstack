@@ -22,12 +22,29 @@ export interface WorkflowStep {
   line?: number;
 }
 
+export interface WorkflowJobMatrix {
+  keys: string[];
+  isDynamicExpr: boolean;
+  rawExpr?: string;
+  hasExplicitShardAxis: boolean;
+  maxCombos: number | null;
+}
+
 export interface WorkflowJob {
   id: string;
   name?: string;
   uses?: string;
   if?: string;
+  needs: string[];
+  needsLine?: number;
+  env?: Record<string, unknown>;
+  strategyRaw?: unknown;
+  maxParallel?: number;
+  matrix?: WorkflowJobMatrix;
+  continueOnError?: boolean | string;
   runsOnRaw: unknown;
+  /** The job's parsed YAML mapping, for checks that must see every field (container, services, outputs). */
+  raw: Record<string, unknown>;
   runsOn: RunsOnClassification;
   timeoutMinutes?: number | string;
   concurrency?: { group?: string; cancelInProgress?: boolean | string };
@@ -136,8 +153,10 @@ export function buildLineMap(rawText: string): Map<string, number> {
   let jobsIndent = -1;
   let currentJob: string | null = null;
   let jobIndent = -1;
+  let jobPropIndent = -1;
   let inSteps = false;
   let stepsIndent = -1;
+  let stepItemIndent = -1;
   let stepIdx = -1;
 
   for (let i = 0; i < lines.length; i++) {
@@ -156,7 +175,9 @@ export function buildLineMap(rawText: string): Map<string, number> {
     if (indent === 0) {
       inJobs = false;
       currentJob = null;
+      jobPropIndent = -1;
       inSteps = false;
+      stepItemIndent = -1;
       const topMatch = clean.match(/^['"]?([A-Za-z0-9_.-]+)['"]?\s*:/);
       if (topMatch) {
         const key = topMatch[1]!;
@@ -170,32 +191,48 @@ export function buildLineMap(rawText: string): Map<string, number> {
       if (indent <= jobsIndent) {
         inJobs = false;
         currentJob = null;
+        jobPropIndent = -1;
         inSteps = false;
+        stepItemIndent = -1;
       } else if (currentJob === null || indent === jobIndent) {
         const jobMatch = clean.trimStart().match(/^['"]?([A-Za-z0-9_.-]+)['"]?\s*:/);
         if (jobMatch) {
           currentJob = jobMatch[1]!;
           jobIndent = indent;
+          jobPropIndent = -1;
           inSteps = false;
+          stepItemIndent = -1;
           stepIdx = -1;
           map.set(`jobs.${currentJob}`, lineNo);
         }
       } else if (currentJob !== null && indent > jobIndent) {
-        if (inSteps && indent <= stepsIndent) inSteps = false;
+        const ts = clean.trimStart();
+        const isSeqItem = ts.startsWith('- ') || ts === '-';
+        if (inSteps && (indent < stepsIndent || (indent === stepsIndent && !isSeqItem))) {
+          inSteps = false;
+          stepItemIndent = -1;
+        }
         if (inSteps) {
-          if (clean.trimStart().startsWith('- ') || clean.trimStart() === '-') {
-            stepIdx++;
-            map.set(`jobs.${currentJob}.steps[${stepIdx}]`, lineNo);
+          if (isSeqItem) {
+            if (stepItemIndent === -1) stepItemIndent = indent;
+            if (indent === stepItemIndent) {
+              stepIdx++;
+              map.set(`jobs.${currentJob}.steps[${stepIdx}]`, lineNo);
+            }
           }
         } else {
-          const propMatch = clean.trimStart().match(/^['"]?([A-Za-z0-9_.-]+)['"]?\s*:/);
+          const propMatch = ts.match(/^['"]?([A-Za-z0-9_.-]+)['"]?\s*:/);
           if (propMatch) {
-            const prop = propMatch[1]!;
-            map.set(`jobs.${currentJob}.${prop}`, lineNo);
-            if (prop === 'steps') {
-              inSteps = true;
-              stepsIndent = indent;
-              stepIdx = -1;
+            if (jobPropIndent === -1) jobPropIndent = indent;
+            if (indent === jobPropIndent) {
+              const prop = propMatch[1]!;
+              map.set(`jobs.${currentJob}.${prop}`, lineNo);
+              if (prop === 'steps') {
+                inSteps = true;
+                stepsIndent = indent;
+                stepItemIndent = -1;
+                stepIdx = -1;
+              }
             }
           }
         }
@@ -501,6 +538,69 @@ function parseConcurrency(raw: unknown): { group?: string; cancelInProgress?: bo
   return undefined;
 }
 
+export const EXPLICIT_SHARD_AXIS_RE = /^(?:shard|shards|shard[_-]?(?:id|index|num|number)|slice|chunk|partition|bucket|split)$/i;
+const EXPLICIT_SHARD_JOB_NAME_MATRIX_RE = /\$\{\{[^}]*\bmatrix\.(?:shard|shards|shard[_-]?(?:id|index|num|number)|slice|chunk|partition|bucket|split)\b[^}]*\}\}/i;
+
+function parseNeeds(raw: unknown): string[] {
+  if (typeof raw === 'string' && raw.trim()) return [raw.trim()];
+  if (Array.isArray(raw)) {
+    return raw.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())).map((v) => v.trim());
+  }
+  return [];
+}
+
+function parseMatrixInfo(rawMatrix: unknown, jobName?: string): WorkflowJobMatrix | undefined {
+  if (rawMatrix === undefined || rawMatrix === null) return undefined;
+  const nameHasShardRef = Boolean(jobName && EXPLICIT_SHARD_JOB_NAME_MATRIX_RE.test(jobName));
+  if (typeof rawMatrix === 'string') {
+    const rawExpr = rawMatrix.trim();
+    return {
+      keys: [],
+      isDynamicExpr: rawExpr.includes('${{'),
+      rawExpr,
+      hasExplicitShardAxis: nameHasShardRef,
+      maxCombos: null,
+    };
+  }
+  if (typeof rawMatrix !== 'object' || Array.isArray(rawMatrix)) return undefined;
+  const obj = rawMatrix as Record<string, unknown>;
+  const keySet = new Set<string>();
+  let isDynamicExpr = false;
+  let combos: number | null = 1;
+  let hasAxes = false;
+
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === 'include' || k === 'exclude') continue;
+    keySet.add(k);
+    hasAxes = true;
+    if (Array.isArray(v)) {
+      if (combos !== null) combos *= Math.max(v.length, 1);
+      if (v.some((item) => typeof item === 'string' && item.includes('${{'))) isDynamicExpr = true;
+    } else if (typeof v === 'string' && v.includes('${{')) {
+      isDynamicExpr = true;
+      combos = null;
+    } else {
+      combos = null;
+    }
+  }
+  let includeCount = 0;
+  if (Array.isArray(obj.include)) {
+    for (const item of obj.include) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        includeCount++;
+        for (const [ik, iv] of Object.entries(item as Record<string, unknown>)) {
+          keySet.add(ik);
+          if (typeof iv === 'string' && iv.includes('${{')) isDynamicExpr = true;
+        }
+      }
+    }
+  }
+  const keys = [...keySet];
+  const maxCombos = isDynamicExpr ? null : hasAxes ? (combos ?? 0) + includeCount : includeCount || null;
+  const hasExplicitShardAxis = nameHasShardRef || keys.some((k) => EXPLICIT_SHARD_AXIS_RE.test(k));
+  return { keys, isDynamicExpr, hasExplicitShardAxis, maxCombos };
+}
+
 function parseTriggers(rawOn: unknown): Record<string, unknown> {
   if (typeof rawOn === 'string') return { [rawOn]: {} };
   if (Array.isArray(rawOn)) {
@@ -575,9 +675,15 @@ export function parseWorkflowYaml(file: string, rawText: string): ParsedWorkflow
     for (const [jobId, rawJob] of Object.entries(doc.jobs as Record<string, unknown>)) {
       if (!rawJob || typeof rawJob !== 'object' || Array.isArray(rawJob)) continue;
       const j = rawJob as Record<string, unknown>;
+      const jobName = typeof j.name === 'string' ? j.name : undefined;
       const strategy = j.strategy && typeof j.strategy === 'object' ? (j.strategy as Record<string, unknown>) : undefined;
-      const matrix = strategy?.matrix && typeof strategy.matrix === 'object' && !Array.isArray(strategy.matrix)
-        ? (strategy.matrix as Record<string, unknown>)
+      const rawMatrix = strategy?.matrix;
+      const matrix = rawMatrix && typeof rawMatrix === 'object' && !Array.isArray(rawMatrix)
+        ? (rawMatrix as Record<string, unknown>)
+        : undefined;
+      const maxParallelRaw = strategy?.['max-parallel'];
+      const maxParallel = typeof maxParallelRaw === 'number' && Number.isFinite(maxParallelRaw) && maxParallelRaw > 0
+        ? Math.floor(maxParallelRaw)
         : undefined;
       const envVal = typeof j.environment === 'string'
         ? j.environment
@@ -587,10 +693,22 @@ export function parseWorkflowYaml(file: string, rawText: string): ParsedWorkflow
 
       jobs[jobId] = {
         id: jobId,
-        name: typeof j.name === 'string' ? j.name : undefined,
+        name: jobName,
         uses: typeof j.uses === 'string' ? j.uses : undefined,
         if: typeof j.if === 'string' ? j.if : undefined,
+        needs: parseNeeds(j.needs),
+        needsLine: lineMap.get(`jobs.${jobId}.needs`),
+        env: j.env && typeof j.env === 'object' && !Array.isArray(j.env)
+          ? (j.env as Record<string, unknown>)
+          : undefined,
+        strategyRaw: j.strategy,
+        maxParallel,
+        matrix: parseMatrixInfo(rawMatrix, jobName),
+        continueOnError: typeof j['continue-on-error'] === 'boolean' || typeof j['continue-on-error'] === 'string'
+          ? j['continue-on-error']
+          : undefined,
         runsOnRaw: j['runs-on'],
+        raw: j,
         runsOn: classifyRunsOn(j['runs-on'], matrix),
         timeoutMinutes: typeof j['timeout-minutes'] === 'number' || typeof j['timeout-minutes'] === 'string'
           ? j['timeout-minutes']
