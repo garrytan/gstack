@@ -10,9 +10,8 @@ no, and `gstack-config set telemetry off` turns it off at any time.
   (success/error/abort), duration, gstack version, OS and CPU architecture,
   whether the browser was used, whether the run was live or a test, a session
   id, the count of live session markers (below), the error class, the failed
-  step (passed through gstack's secret and file-path redaction, cut to 200
-  characters), and an error message passed through gstack's secret redaction
-  (cut to 200 characters). `community` adds a stable device
+  step and an error message (each passed through gstack's secret and
+  file-path redaction, which also removes URLs, and cut to 200 characters). `community` adds a stable device
   ID; `anonymous` sends no device ID. Prompt-injection detections add the attacking
   page's domain, a payload hash, a confidence score, the detection layer and
   the verdict.

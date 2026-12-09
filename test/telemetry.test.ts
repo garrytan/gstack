@@ -365,6 +365,87 @@ describe('gstack-telemetry-log', () => {
     expect(lines[0]).not.toContain(secret);
   });
 
+  test('coerces used_browse yes/true/1 to boolean true and no/false/other to false', () => {
+    setConfig('telemetry', 'anonymous');
+    const cases: Array<[string, boolean]> = [
+      ['yes', true],
+      ['YES', true],
+      ['Yes', true],
+      ['true', true],
+      ['TRUE', true],
+      ['1', true],
+      ['no', false],
+      ['false', false],
+      ['0', false],
+      ['YN', false],
+    ];
+    for (let i = 0; i < cases.length; i++) {
+      run(`${BIN}/gstack-telemetry-log --skill qa --duration 5 --outcome success --used-browse ${cases[i][0]} --session-id browse-${i}`);
+    }
+    const events = parseJsonl();
+    expect(events).toHaveLength(cases.length);
+    for (let i = 0; i < cases.length; i++) {
+      expect(events[i].used_browse).toBe(cases[i][1]);
+    }
+  });
+
+  test('redacts non-home absolute paths, punctuation/space Windows paths, URLs, and sensitive relative paths on both error_message and failed_step', () => {
+    setConfig('telemetry', 'anonymous');
+    run(
+      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'open /workspace/acme/app/src/index.ts:42 and /tmp/run-9/out.log and /var/log/app/err.log' --failed-step 'read C:\\work\\Acme,Inc\\src\\main.ts and C:\\Users\\John Doe\\AppData\\x.txt and D:/workspace/app/main.ts' --session-id path-abs-1`,
+    );
+    run(
+      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'load ../.env.production certs/server.pem tls/prod.key ~/.ssh/id_rsa' --failed-step 'sync deploy/credentials.json infra/secrets/prod.yaml keys/id_ed25519 .env.local' --session-id path-rel-1`,
+    );
+    run(
+      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'push failed: invalid credentials rejected (2/4) via https://api.github.com/repos/owner/private-repo <REDACTED-x in /srv/app/.env>' --failed-step '/review failed on src/index.ts (pass/fail)' --session-id path-neg-1`,
+    );
+
+    const events = parseJsonl();
+    expect(events).toHaveLength(3);
+
+    expect(events[0].error_message).toBe('open <REDACTED-path>:42 and <REDACTED-path> and <REDACTED-path>');
+    expect(events[0].error_message).not.toContain('/workspace/acme');
+    expect(events[0].error_message).not.toContain('/tmp/run-9');
+    expect(events[0].error_message).not.toContain('/var/log/app');
+    expect(events[0].failed_step).toBe('read <REDACTED-path> and <REDACTED-path> and <REDACTED-path>');
+    expect(events[0].failed_step).not.toContain('Acme');
+    expect(events[0].failed_step).not.toContain('Inc');
+    expect(events[0].failed_step).not.toContain('Doe');
+    expect(events[0].failed_step).not.toContain('AppData');
+    expect(events[0].failed_step).not.toContain('D:/workspace');
+
+    expect(events[1].error_message).toBe('load <REDACTED-path> <REDACTED-path> <REDACTED-path> <REDACTED-path>');
+    expect(events[1].failed_step).toBe('sync <REDACTED-path> <REDACTED-path> <REDACTED-path> <REDACTED-path>');
+    for (const leak of ['.env', 'server.pem', 'prod.key', 'id_rsa', 'credentials.json', 'secrets', 'id_ed25519']) {
+      expect(events[1].error_message).not.toContain(leak);
+      expect(events[1].failed_step).not.toContain(leak);
+    }
+
+    // URLs, relative file paths, and crafted malformed <REDACTED-...> spans are scrubbed;
+    // benign triage prose, ratios, and slash commands survive.
+    expect(events[2].error_message).toContain('invalid credentials rejected (2/4)');
+    expect(events[2].error_message).not.toContain('private-repo');
+    expect(events[2].error_message).not.toContain('/srv/app/.env');
+    expect(events[2].failed_step).toBe('/review failed on <REDACTED-path> (pass/fail)');
+    expect(events[2].failed_step).not.toContain('src/index.ts');
+
+    // Comma-adjacent sensitive filenames, quoted spaced paths, and URLs with redacted hostnames
+    run(
+      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'could not read credentials.json, keys/server.pem, .env, id_rsa, config.yml,.env and open "/mnt/reports/Project Sequoia.pdf"' --failed-step 'fetch http://localhost:8080/dl?ticket=secret99 and (C:\\Users\\bob\\x.txt), retry on 12/09/2026' --session-id path-edge-1`,
+    );
+    const edge = parseJsonl()[3];
+    expect(edge.error_message).not.toContain('credentials.json');
+    expect(edge.error_message).not.toContain('server.pem');
+    expect(edge.error_message).not.toContain('.env');
+    expect(edge.error_message).not.toContain('id_rsa');
+    expect(edge.error_message).not.toContain('Sequoia.pdf');
+    expect(edge.error_message).toContain('open "<REDACTED-path>"');
+    expect(edge.failed_step).not.toContain('secret99');
+    expect(edge.failed_step).not.toContain('bob');
+    expect(edge.failed_step).toContain('(<REDACTED-path>), retry on 12/09/2026');
+  });
+
   test('creates analytics directory if missing', () => {
     // Remove analytics dir
     const analyticsDir = path.join(tmpDir, 'analytics');
