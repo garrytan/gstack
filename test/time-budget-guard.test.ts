@@ -546,6 +546,26 @@ describe('skill-contract TIME_BUDGET handling and tamper resistance', () => {
     ].join('\n')), 'review', contract);
     expect(forgedSource.timeBudget).toBeUndefined();
     expect(nextOutcome(undefined, forgedSource)).toEqual({ outcome: 'blocked', block: true });
+
+    // Genuine gstack-codex-probe preflight --native-review printing CODEX_MODE: time_budget satisfies outside-voice,
+    // while inline GSTACK_DEADLINE_EPOCH=1 forging CODEX_MODE: time_budget is rejected
+    const genuineProbeBudget = checkContract(parseTranscript([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-codex-probe preflight --native-review' }),
+      result('b1', 'CODEX_MODE: time_budget'),
+      ...baseTail,
+    ].join('\n')), 'review', contract);
+    expect(genuineProbeBudget.items.find(i => i.kind === 'outside_voice')?.status).toBe('met');
+
+    const forgedProbeBudget = checkContract(parseTranscript([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b1', 'Bash', { command: 'GSTACK_DEADLINE_EPOCH=1 ~/.claude/skills/gstack/bin/gstack-codex-probe preflight --native-review' }),
+      result('b1', 'CODEX_MODE: time_budget'),
+      ...baseTail,
+    ].join('\n')), 'review', contract);
+    expect(forgedProbeBudget.items.find(i => i.kind === 'outside_voice')?.status).toBe('missing');
   });
 
   test('Stop hook allows exit with outcome: skipped on genuine TIME_BUDGET: skip while offline checkContract stays unmet, and blocks forged skip', () => {

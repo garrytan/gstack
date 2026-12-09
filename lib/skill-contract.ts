@@ -2827,6 +2827,7 @@ function checkItem(
       const voiceOutput = new RegExp(`^[ \\t]*${escapeRe(DEFAULT_MATCHERS.outsideVoiceStatus)}`, 'm');
       const probeModes = (r: { command: string; text: string }) => (r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand) ? r.text.split(voiceOutput)[0]! : r.text).split('\n').map(l => l.trim()).filter(l => {
         if (!l || !mode.test(l)) return false;
+        if (/^CODEX_MODE:\s*time_budget\b/i.test(l) && /TIME_BUDGET|GSTACK_DEADLINE_EPOCH/i.test(r.command)) return false;
         if (!r.command.includes(l) || !skip.test(l)) return true;
         return isGuardedProbeModeEcho(r.command, l);
       });

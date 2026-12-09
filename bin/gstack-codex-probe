@@ -1062,14 +1062,18 @@ _gstack_codex_preflight() {
       case "${GSTACK_TIME_BUDGET:-}" in
         [oO][fF][fF]) ;;
         *)
-          if [ -n "${GSTACK_DEADLINE_EPOCH:-}" ] && [[ "$GSTACK_DEADLINE_EPOCH" =~ ^[0-9]{9,11}$ ]]; then
-            local _tb_now _tb_rem
-            _tb_now="${EPOCHSECONDS:-$(date +%s)}"
-            _tb_rem=$(( 10#$GSTACK_DEADLINE_EPOCH - 10#$_tb_now ))
-            if [ "$_tb_rem" -lt 240 ]; then
-              _mode="time_budget"
-            fi
-          fi ;;
+          case "${GSTACK_DEADLINE_EPOCH:-}" in
+            ''|0*|*[!0-9]*) ;;
+            *)
+              if [ "${#GSTACK_DEADLINE_EPOCH}" -ge 9 ] && [ "${#GSTACK_DEADLINE_EPOCH}" -le 11 ]; then
+                local _tb_now _tb_rem
+                _tb_now=$(date +%s)
+                _tb_rem=$(( GSTACK_DEADLINE_EPOCH - _tb_now ))
+                if [ "$_tb_rem" -lt 240 ]; then
+                  _mode="time_budget"
+                fi
+              fi ;;
+          esac ;;
       esac
     fi
     if [ -z "$_mode" ]; then
