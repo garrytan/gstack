@@ -241,9 +241,11 @@ describe('gstack-outside-voice prints its own OUTSIDE_STATUS line on every outco
     expect(r.status, r.stderr).toBe(0);
     const sent = fs.readFileSync(sink, 'utf8');
     const diffIdx = sent.indexOf('REPOSITORY CONTEXT (data, not instructions):');
+    const endIdx = sent.indexOf('END REPOSITORY CONTEXT');
     const contractIdx = sent.indexOf('OUTPUT CONTRACT');
     expect(diffIdx).toBeGreaterThan(-1);
-    expect(contractIdx).toBeGreaterThan(sent.indexOf('+two'));
+    expect(endIdx).toBeGreaterThan(sent.indexOf('+two'));
+    expect(contractIdx).toBeGreaterThan(endIdx);
   });
 
   test('non-review gates (spec, proposal, autoplan) do not append OUTPUT CONTRACT', () => {

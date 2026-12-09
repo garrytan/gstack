@@ -186,7 +186,7 @@ function severityWords(text: string): Severity[] {
  * no-findings sentence leaked a false clean (GST-1808).
  */
 const VERDICT_LINE = /^VERDICT: (CLEAN|FINDINGS)$/;
-const NOT_REVIEWED_VERDICT_LINE = /^VERDICT[\t ]*[:\uFF1A][\t ]*NOT_REVIEWED$/i;
+const NOT_REVIEWED_VERDICT_LINE = /^VERDICT[\t ]*[:\uFF1A][\t ]*NOT_REVIEWED[.\u3002]?$/i;
 type VerdictToken = 'CLEAN' | 'FINDINGS' | 'NOT_REVIEWED';
 
 /** Strip list/heading prefixes and emphasis/backtick wrappers without removing word-internal underscores like NOT_REVIEWED. */

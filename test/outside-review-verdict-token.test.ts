@@ -167,6 +167,8 @@ describe('language-independent VERDICT: NOT_REVIEWED classifies as unavailable (
       'No pude leer el diff.\n### VERDICT: NOT_REVIEWED',
       'No pude leer el diff.\nVERDICT: `NOT_REVIEWED`',
       'diff を読み取れませんでした。\nVERDICT：NOT_REVIEWED',
+      'No pude leer el diff.\nVERDICT: NOT_REVIEWED.',
+      'diff を読み取れませんでした。\nVERDICT：NOT_REVIEWED。',
     ];
     for (const text of variants) {
       const r = classifyOutsideReview({ text, gate: 'review' });

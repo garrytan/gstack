@@ -1936,8 +1936,10 @@ the readiness dashboard and the PR body, and never count it as a pass.
   code fence (bold, inline code or a list marker around the whole line is
   fine). A closing `VERDICT: NOT_REVIEWED` line (case-insensitive) always marks
   the run [`unavailable`](#outside-review-not-reviewed) regardless of the
-  explanation language. Every outside-review prompt (and `gstack-outside-voice`
-  itself for `review` and `structured` runs) asks for it. Prose is never evidence for
+  explanation language. Every outside-review prompt asks for the closing verdict
+  line, and `gstack-outside-voice` appends an `OUTPUT CONTRACT` including
+  `VERDICT: NOT_REVIEWED` on `review` and `structured` runs for `codex-cli`
+  and `api`. Prose is never evidence for
   `clean`: a reply without that line is
   [`unverified`](#outside-review-missing-verdict) however plainly it says it
   found nothing ("No issues found in the diff."), because each prose rule

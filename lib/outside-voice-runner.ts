@@ -281,7 +281,8 @@ class CodexCliRunner implements OutsideRunner {
     const lastComplete = forThisInput(last) && ['clean', 'findings'].includes(lastRead.verdict);
     const ownBlocks = ownRead.findings.highest === 'P0' || ownRead.findings.highest === 'P1';
     const lastMarked = forThisInput(last) && !['missing_markers', 'empty_response'].includes(lastRead.reason ?? '');
-    const text = ownUndecided && lastComplete && (lastRead.verdict === 'findings' || !ownBlocks) ? last : !ownMarked && (lastMarked || !forThisInput(own)) ? last : own;
+    const lastNotReviewed = forThisInput(last) && lastRead.reason === 'not_reviewed';
+    const text = lastNotReviewed && !ownBlocks ? last : ownUndecided && lastComplete && (lastRead.verdict === 'findings' || !ownBlocks) ? last : !ownMarked && (lastMarked || !forThisInput(own)) ? last : own;
     if (text !== own) fs.writeFileSync(req.outFile, text);
     const events = fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, 'utf8') : '';
     const stderr = fs.existsSync(stderrFile) ? fs.readFileSync(stderrFile, 'utf8') : '';
