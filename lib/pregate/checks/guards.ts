@@ -42,7 +42,7 @@ const EVIDENCE = path.resolve(import.meta.dir, '..', '..', '..', 'bin', 'gstack-
  * decided, printed as not owed), else a same-tree local ledger pass under the runtime the guard would launch with.
  */
 function priorPass(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEnv): { prior?: string; carryNone?: string } {
-  const evidence = (args: string[]) => runScriptSync(EVIDENCE, args, { cwd: ctx.repoRoot, env, encoding: 'utf8', timeout: 600_000 });
+  const evidence = (args: string[]) => runScriptSync(EVIDENCE, args, { cwd: ctx.repoRoot, env, encoding: 'utf8', timeout: Math.max(600_000, ctx.timeoutMs) });
   let carryNone: string | undefined;
   if (laneMapping(ctx.config.ship_lanes_from, guard.command)) {
     const ci = evidence(['record-ci', '--label', `guard-${guard.id}`, '--base', ctx.base, '--', guard.command]);

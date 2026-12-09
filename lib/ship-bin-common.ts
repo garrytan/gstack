@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import { fragmentSlug } from './changelog-fragments';
 import { laneMapping, recordCiResult, type ShipLaneMapping } from './ci-carry';
 import { isConfigUnavailable, loadConfigFromBase } from './pregate/config';
+import { groupAlive, killTree } from './pregate/supervise';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides, stampOnlyLine } from './stamp-only';
 import { DEFAULT_POLICY, matchesAny } from './ship-policy';
@@ -43,17 +44,131 @@ export function gh(cwd: string, args: string[], timeout = 60_000): Run {
 export function sh(cwd: string, command: string, timeout = 1_800_000): Run {
   return done(runBashSync(command, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 }));
 }
-/** A sibling bin run without blocking, so independent test lanes run in parallel. */
-export function binAsync(cwd: string, name: string, args: string[], timeout = 3_600_000): Promise<Run> {
+const ACTIVE_SHIP_PIDS = new Set<number>();
+let SHIP_SHUTTING_DOWN = false;
+let SHIP_SIGNALS_INSTALLED = false;
+
+export function cancelActiveShipChildren(): number {
+  const pids = [...ACTIVE_SHIP_PIDS];
+  for (const pid of pids) killTree(pid, 'SIGKILL');
+  ACTIVE_SHIP_PIDS.clear();
+  return pids.length;
+}
+
+export async function cancelActiveShipChildrenGraceful(graceMs = 2500): Promise<number> {
+  SHIP_SHUTTING_DOWN = true;
+  const pids = [...ACTIVE_SHIP_PIDS];
+  if (!pids.length) return 0;
+  if (process.platform === 'win32') return cancelActiveShipChildren();
+  const targets = pids.map(pid => ({ pid, groups: killTree(pid, 'SIGTERM') }));
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline) {
+    const anyAlive = targets.some(t => [...t.groups].some(g => g > 1 && groupAlive(g)));
+    if (!anyAlive) break;
+    await new Promise(res => setTimeout(res, 50));
+  }
+  for (const t of targets) {
+    killTree(t.pid, 'SIGKILL', t.groups);
+    ACTIVE_SHIP_PIDS.delete(t.pid);
+  }
+  return pids.length;
+}
+
+/** Reap every detached child process tree when a ship helper CLI is cancelled or exits. */
+export function installShipSignalHandlers(): void {
+  if (SHIP_SIGNALS_INSTALLED) return;
+  SHIP_SIGNALS_INSTALLED = true;
+  let shutting = false;
+  const handle = (code: number) => () => {
+    if (shutting) {
+      cancelActiveShipChildren();
+      process.exit(code);
+    }
+    shutting = true;
+    void cancelActiveShipChildrenGraceful(2500).then(() => process.exit(code));
+  };
+  process.on('SIGINT', handle(130));
+  process.on('SIGTERM', handle(143));
+  process.on('SIGHUP', handle(129));
+  process.on('exit', () => { cancelActiveShipChildren(); });
+}
+
+function tailBuffer(maxBytes: number) {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  return {
+    push(chunk: Buffer | string) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      chunks.push(buf);
+      bytes += buf.length;
+      while (bytes > maxBytes && chunks.length > 1) {
+        bytes -= chunks.shift()!.length;
+      }
+      if (bytes > maxBytes && chunks.length === 1) {
+        chunks[0] = chunks[0]!.subarray(chunks[0]!.length - maxBytes);
+        bytes = chunks[0]!.length;
+      }
+    },
+    text() { return Buffer.concat(chunks).toString('utf8'); },
+  };
+}
+
+export interface BinAsyncOptions {
+  /** Hold stdin open and pass GSTACK_PARENT_GUARD=<pid> so the child reaps its tree even if this process is SIGKILLed. */
+  parentGuard?: boolean;
+  maxBytes?: number;
+  graceMs?: number;
+}
+
+/** A sibling bin run without blocking, in its own process group so timeouts and parent cancellation reap the entire tree. */
+export function binAsync(cwd: string, name: string, args: string[], timeout = 3_600_000, opts: BinAsyncOptions = {}): Promise<Run> {
   const inv = scriptInvocation(path.join(BIN_DIR, name), args);
   if (!inv.ok) return Promise.resolve({ status: null, stdout: '', stderr: inv.error });
+  if (SHIP_SHUTTING_DOWN) return new Promise(() => {});
+  const maxBytes = opts.maxBytes ?? 200_000;
+  const graceMs = opts.graceMs ?? 2500;
   return new Promise(resolve => {
-    const child = spawn(inv.cmd, inv.argv, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '', stderr = '';
-    child.stdout.on('data', d => { stdout = (stdout + d).slice(-200_000); });
-    child.stderr.on('data', d => { stderr = (stderr + d).slice(-200_000); });
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
-    child.on('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+    const child = spawn(inv.cmd, inv.argv, {
+      cwd,
+      env: opts.parentGuard ? { ...process.env, GSTACK_PARENT_GUARD: String(process.pid) } : process.env,
+      stdio: [opts.parentGuard ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+    child.stdin?.on('error', () => {});
+    if (child.pid) ACTIVE_SHIP_PIDS.add(child.pid);
+    const out = tailBuffer(maxBytes);
+    const err = tailBuffer(maxBytes);
+    child.stdout?.on('data', d => out.push(d));
+    child.stderr?.on('data', d => err.push(d));
+    let settled = false;
+    let timedOut = false;
+    let killedGroups = new Set<number>();
+    let escalate: ReturnType<typeof setTimeout> | null = null;
+    const finish = (status: number | null, errorMsg?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (escalate) clearTimeout(escalate);
+      child.stdin?.destroy();
+      if (SHIP_SHUTTING_DOWN) return;
+      if (child.pid) {
+        ACTIVE_SHIP_PIDS.delete(child.pid);
+        if (timedOut && process.platform !== 'win32') killTree(child.pid, 'SIGKILL', killedGroups);
+      }
+      const stderrText = errorMsg ? [errorMsg, err.text()].filter(Boolean).join('\n') : err.text();
+      resolve({ status, stdout: out.text(), stderr: stderrText, ...(timedOut ? { timedOut: true } : {}) });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (!child.pid) return;
+      killedGroups = killTree(child.pid, 'SIGTERM');
+      escalate = setTimeout(() => {
+        if (child.pid) killedGroups = killTree(child.pid, 'SIGKILL', killedGroups);
+      }, graceMs);
+    }, timeout);
+    child.on('error', e => finish(null, e.message));
+    child.on('close', status => finish(status));
   });
 }
 
@@ -201,18 +316,39 @@ export async function carryLane(cwd: string, base: string, l: { label: string; c
   const inv = scriptInvocation(path.join(BIN_DIR, 'gstack-evidence'), ['record-ci', '--label', l.label, '--base', base, '--remote-gate-stands-in', '--', l.command]);
   if (!inv.ok) return { label: l.label, exit: null, testsRan: 'unknown', log: '-', carryNone: `record_failed: ${inv.error}` };
   const rec = await new Promise<{ status: number | null; stderr: string; bound: boolean }>(resolve => {
-    const child = spawn(inv.cmd, inv.argv, { cwd, stdio: ['ignore', 'ignore', 'pipe'] });
-    let stderr = '', local = false, bound = false;
-    let timer = setTimeout(() => { bound = true; child.kill('SIGKILL'); }, timeoutS * 1000);
+    const child = spawn(inv.cmd, inv.argv, { cwd, stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
+    if (child.pid) ACTIVE_SHIP_PIDS.add(child.pid);
+    let stderr = '', local = false, bound = false, killed = false, settled = false;
+    let killedGroups = new Set<number>();
+    let escalate: ReturnType<typeof setTimeout> | null = null;
+    const stopChild = () => {
+      killed = true;
+      if (!child.pid) return;
+      killedGroups = killTree(child.pid, 'SIGTERM');
+      escalate = setTimeout(() => { if (child.pid) killedGroups = killTree(child.pid, 'SIGKILL', killedGroups); }, 2500);
+    };
+    const finish = (status: number | null, errMsg?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (escalate) clearTimeout(escalate);
+      if (SHIP_SHUTTING_DOWN) return;
+      if (child.pid) {
+        ACTIVE_SHIP_PIDS.delete(child.pid);
+        if (killed && process.platform !== 'win32') killTree(child.pid, 'SIGKILL', killedGroups);
+      }
+      resolve({ status, stderr: errMsg ? [errMsg, stderr].filter(Boolean).join('\n') : stderr, bound });
+    };
+    let timer = setTimeout(() => { bound = true; stopChild(); }, timeoutS * 1000);
     child.stderr.on('data', d => {
       stderr = (stderr + d).slice(-200_000);
       if (local || !/^CI_RECORD_PHASE: local /m.test(stderr)) return;
       local = true;
       clearTimeout(timer);
-      timer = setTimeout(() => child.kill('SIGKILL'), LOCAL_RUNS_ALLOWANCE_S * 1000);
+      timer = setTimeout(() => stopChild(), LOCAL_RUNS_ALLOWANCE_S * 1000);
     });
-    child.on('error', e => { clearTimeout(timer); resolve({ status: null, stderr: [e.message, stderr].filter(Boolean).join('\n'), bound: false }); });
-    child.on('close', status => { clearTimeout(timer); resolve({ status, stderr, bound }); });
+    child.on('error', e => finish(null, e.message));
+    child.on('close', status => finish(status));
   });
   if (rec.bound) return { label: l.label, exit: null, testsRan: 'unknown', log: '-', carryNone: `ci_record_timeout: finding and verifying the CI run took over the ${timeoutS} s bound (ci_record_timeout_s); nothing was recorded` };
   const got = recordCiResult(rec.stderr);
@@ -248,6 +384,17 @@ export function stepBudget(cwd: string, base: string | undefined, flagValue: str
   return { seconds: 3600, source: 'the default; set --step-timeout or step_timeout_s' };
 }
 
+/** Forward --timeout or a larger explicit --step-timeout to gstack-pregate so runners are not cut off by a shorter default. */
+export function pregateStepTimeoutArgs(cwd: string, base: string | undefined, step: StepBudget, explicitStepTimeout: string | undefined, explicitTimeout?: string): string[] {
+  if (explicitTimeout) return ['--timeout', explicitTimeout];
+  if (explicitStepTimeout === undefined) return [];
+  const loaded = base ? loadConfigFromBase(cwd, base) : null;
+  const baseRunnerS = loaded && !isConfigUnavailable(loaded) && !loaded.errors.length && loaded.config.timeout_s
+    ? loaded.config.timeout_s
+    : 600;
+  return step.seconds > baseRunnerS ? ['--step-timeout', explicitStepTimeout] : [];
+}
+
 /** A pregate the step budget stopped: a verdict-free line and the way out, never `unreadable (exit 143)`. */
 export function pregateTimeLimit(what: string, step: StepBudget, pg: Run, base: string, rerun: string, carry = true): { line: string; stop: string } {
   const way = carry ? `carry the long lanes from CI instead (map them in origin/${base}'s .gstack/pregate.json ship_lanes_from, push, gstack-ci-carry wait --base ${base}), or ` : '';
@@ -266,7 +413,7 @@ export function pregateTimeLimit(what: string, step: StepBudget, pg: Run, base: 
  * per_file remainder or exception preflight here; only the refused lanes go to record-ci, for a cleared remote gate. Every other
  * lane runs through gstack-evidence run --reuse (a pass at this tree, command and runtime is reused; `reuse: false` forces a run).
  */
-export async function runLanes(cwd: string, list: { label: string; command: string }[], concurrency = Infinity, opts: { base?: string; reuse?: boolean; hold?: boolean; recordCiTimeoutS?: number } = {}): Promise<LaneResult[]> {
+export async function runLanes(cwd: string, list: { label: string; command: string }[], concurrency = Infinity, opts: { base?: string; reuse?: boolean; hold?: boolean; recordCiTimeoutS?: number; timeoutMs?: number } = {}): Promise<LaneResult[]> {
   const out: LaneResult[] = [];
   const mapped = opts.base ? mappedLanes(cwd, opts.base, list) : new Map<string, ShipLaneMapping>();
   const bound = mapped.size ? opts.recordCiTimeoutS ?? recordCiTimeout(shipPolicy(cwd, opts.base!), opts.base!).seconds : 0;
@@ -285,7 +432,7 @@ export async function runLanes(cwd: string, list: { label: string; command: stri
       const l = list[i]!;
       const carry = carries[i];
       if (carry && done(carry)) { out[i] = carry; continue; }
-      const r = await binAsync(cwd, 'gstack-evidence', ['run', ...(opts.reuse === false ? [] : ['--reuse']), '--label', l.label, '--', l.command]);
+      const r = await binAsync(cwd, 'gstack-evidence', ['run', ...(opts.reuse === false ? [] : ['--reuse']), '--label', l.label, '--', l.command], opts.timeoutMs);
       const rec = /gstack-evidence: recorded label=\S+ exit=(\S+) tests_ran=(\S+) log=(\S+)/.exec(r.stderr);
       const reused = /gstack-evidence: reused label=\S+ tree=\S+ from=(\S+)/.exec(r.stderr)?.[1];
       out[i] = { label: l.label, exit: r.status, testsRan: rec?.[2] ?? 'unknown', log: rec?.[3] ?? '-', ...(reused ? { reused } : {}), ...(carry?.carryNone ? { carryNone: carry.carryNone } : {}) };
