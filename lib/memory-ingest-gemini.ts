@@ -468,26 +468,25 @@ function applyGeminiPatch(messages: Map<string, GeminiMessage>, patchObj: Record
       if (typeof id === "string") messages.delete(id);
     }
   }
-  if (Array.isArray(patchObj.orderIds)) {
-    const orderSet = new Set<string>();
-    const ordered: Array<[string, GeminiMessage]> = [];
-    for (const id of patchObj.orderIds) {
-      if (typeof id === "string" && messages.has(id) && !orderSet.has(id)) {
-        orderSet.add(id);
-        ordered.push([id, messages.get(id)!]);
-      }
+  if (Array.isArray(patchObj.orderIds)) applyGeminiOrderIds(messages, patchObj.orderIds);
+}
+
+function applyGeminiOrderIds<T>(messages: Map<string, T>, orderIds: unknown[]): void {
+  const orderSet = new Set<string>();
+  const ordered: Array<[string, T]> = [];
+  for (const id of orderIds) {
+    if (typeof id === "string" && messages.has(id) && !orderSet.has(id)) {
+      orderSet.add(id);
+      ordered.push([id, messages.get(id)!]);
     }
-    const prefix: Array<[string, GeminiMessage]> = [];
-    for (const entry of messages.entries()) {
-      if (!orderSet.has(entry[0])) prefix.push(entry);
-    }
-    messages.clear();
-    for (const [k, v] of [...prefix, ...ordered]) messages.set(k, v);
   }
+  const prefix = [...messages.entries()].filter(([k]) => !orderSet.has(k));
+  messages.clear();
+  for (const [k, v] of [...prefix, ...ordered]) messages.set(k, v);
 }
 
 /** Rewind messages from `rewindId` onward; returns false when target id is unknown. */
-function applyGeminiRewind(messages: Map<string, GeminiMessage>, rewindId: string): boolean {
+function applyGeminiRewind<T>(messages: Map<string, T>, rewindId: string): boolean {
   let found = false;
   const toDelete: string[] = [];
   for (const id of messages.keys()) {
@@ -660,24 +659,17 @@ export function geminiTranscriptPrefix(filePath: string): { cwd: string; started
         const text = Buffer.concat(chunks).toString("utf-8");
         const lastNl = text.lastIndexOf("\n");
         const complete = text.slice(0, lastNl).split("\n").filter((l) => l.trim().length > 0);
-        const probe = geminiJsonlPrefixFromLines(targetPath, complete);
-        if (probe.startedAt) return probe;
+        const probe = geminiJsonlPrefixState(targetPath, complete);
+        if (probe.hasMetaStart && probe.settledCwd) return { cwd: probe.cwd, startedAt: probe.startedAt };
       }
     }
 
     const raw = Buffer.concat(chunks).toString("utf-8");
-    if (isLegacyJson) {
-      return geminiLegacyJsonPrefix(targetPath, raw, !eof && offset > cap);
-    }
-    const completeLines = eof
-      ? raw.split("\n").filter((l) => l.trim().length > 0)
-      : raw.slice(0, Math.max(0, raw.lastIndexOf("\n"))).split("\n").filter((l) => l.trim().length > 0);
-    return geminiJsonlPrefixFromLines(targetPath, completeLines);
-  } catch {
-    return { cwd: "", startedAt: "" };
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
+    if (isLegacyJson) return geminiLegacyJsonPrefix(targetPath, raw, !eof && offset > cap);
+    const slice = eof ? raw : raw.slice(0, Math.max(0, raw.lastIndexOf("\n")));
+    return geminiJsonlPrefixFromLines(targetPath, slice.split("\n").filter((l) => l.trim().length > 0));
+  } catch { return { cwd: "", startedAt: "" }; }
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 
 function firstMessageTimestamp(arr: unknown): string {
@@ -686,14 +678,6 @@ function firstMessageTimestamp(arr: unknown): string {
     const ts = isGeminiMessageRecord(m) ? sanitizeTimestamp(m.timestamp) : "";
     if (ts) return ts;
   }
-  return "";
-}
-
-function extractHeaderInlineCwd(headerOnly: string): string {
-  const cwdMatch = headerOnly.match(/(?:^|[{,\s])"cwd"\s*:\s*("(?:[^"\\]|\\.){1,4096}")/);
-  if (cwdMatch) { try { const c = sanitizeCwd(JSON.parse(cwdMatch[1])); if (c) return c; } catch {} }
-  const dirsMatch = headerOnly.match(/(?:^|[{,\s])"directories"\s*:\s*(\[[^\]]{0,16384}\])/);
-  if (dirsMatch) { try { return extractInlineGeminiCwd({ directories: JSON.parse(dirsMatch[1]) }); } catch {} }
   return "";
 }
 
@@ -706,27 +690,22 @@ function geminiLegacyJsonPrefix(
   if (!trimmed) return { cwd: "", startedAt: "" };
   if (!hitCap) {
     let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      return { cwd: "", startedAt: "" };
-    }
+    try { parsed = JSON.parse(trimmed); } catch { return { cwd: "", startedAt: "" }; }
     if (!isGeminiMetadataRecord(parsed)) return { cwd: "", startedAt: "" };
     const startedAt = sanitizeTimestamp(parsed.startTime) || firstMessageTimestamp(parsed.messages);
     const cwd = resolveGeminiProjectCwd(filePath) || extractInlineGeminiCwd(parsed);
     return { cwd, startedAt };
   }
-  // Oversized (>4 MiB) legacy JSON: inspect only top-level header strictly before "messages"
-  // so nested tool arguments or message payloads can never spoof startTime or cwd.
+  // Oversized (>4 MiB) legacy JSON: parse only the verified root header before "messages"
+  // so nested objects or message payloads can never spoof startTime or cwd.
   const head = trimmed.slice(0, 65536);
   const msgIdx = head.search(/"messages"\s*:/);
-  const headerOnly = msgIdx >= 0 ? head.slice(0, msgIdx) : head;
   if (msgIdx >= 0) {
     try {
-      const parsedHeader = JSON.parse(headerOnly.replace(/,\s*$/, "") + "}");
+      const parsedHeader = JSON.parse(head.slice(0, msgIdx).replace(/,\s*$/, "") + "}");
       if (parsedHeader && typeof parsedHeader === "object" && !Array.isArray(parsedHeader)) {
         const hdr = parsedHeader as Record<string, unknown>;
-        if (typeof hdr.sessionId !== "string" && typeof hdr.projectHash !== "string") {
+        if (typeof hdr.sessionId !== "string" && typeof hdr.projectHash !== "string" && typeof hdr.startTime !== "string") {
           return { cwd: "", startedAt: "" };
         }
         return {
@@ -736,45 +715,44 @@ function geminiLegacyJsonPrefix(
       }
     } catch {}
   }
-  if (!/"sessionId"\s*:/.test(headerOnly) && !/"projectHash"\s*:/.test(headerOnly)) {
-    return { cwd: "", startedAt: "" };
-  }
-  const startMatch = headerOnly.match(/(?:^|[{,\s])"startTime"\s*:\s*"([^"\\]{1,64})"/);
-  const startedAt = startMatch ? sanitizeTimestamp(startMatch[1]) : "";
-  const cwd = resolveGeminiProjectCwd(filePath) || extractHeaderInlineCwd(headerOnly);
-  return { cwd, startedAt };
+  // Header could not be parsed at root depth: fail closed on inline cwd; keep sidecar cwd only.
+  return { cwd: resolveGeminiProjectCwd(filePath), startedAt: "" };
 }
 
-/** Extract `{ cwd, startedAt }` from already-read JSONL lines of a Gemini transcript. */
-export function geminiJsonlPrefixFromLines(
+function geminiJsonlPrefixState(
   filePath: string,
   lines: string[],
-): { cwd: string; startedAt: string } {
+): { cwd: string; startedAt: string; hasMetaStart: boolean; settledCwd: boolean } {
   let recognized = false;
   let metaStart = "";
-  let firstMsgTs = "";
   let inlineCwd = "";
   let inlineDir = "";
+  let syntheticIdx = 0;
+  const msgTs = new Map<string, string>();
   const projectCwd = resolveGeminiProjectCwd(filePath);
   const captureInline = (src: Record<string, unknown>) => {
     if (projectCwd) return;
     if (!inlineCwd) inlineCwd = sanitizeCwd(src.cwd);
     if (!inlineDir) inlineDir = extractInlineGeminiCwd({ directories: src.directories });
   };
+  const replaceMsgTs = (arr: unknown[]) => {
+    msgTs.clear();
+    for (const item of arr) {
+      if (!isGeminiMessageRecord(item)) continue;
+      const id = typeof item.id === "string" && item.id ? item.id : `__msg_${syntheticIdx++}`;
+      msgTs.set(id, sanitizeTimestamp(item.timestamp));
+    }
+  };
 
   for (const line of lines) {
     let rec: unknown;
-    try {
-      rec = JSON.parse(line);
-    } catch {
-      continue;
-    }
+    try { rec = JSON.parse(line); } catch { continue; }
     if (!rec || typeof rec !== "object" || Array.isArray(rec)) continue;
     if (isGeminiMetadataRecord(rec)) {
       recognized = true;
       if (!metaStart) metaStart = sanitizeTimestamp(rec.startTime);
       captureInline(rec);
-      if (Array.isArray(rec.messages)) firstMsgTs = firstMessageTimestamp(rec.messages);
+      if (!metaStart && Array.isArray(rec.messages)) replaceMsgTs(rec.messages);
       if (recognized && metaStart && (projectCwd || inlineCwd)) break;
       continue;
     }
@@ -784,16 +762,39 @@ export function geminiJsonlPrefixFromLines(
       const setObj = obj.$set as Record<string, unknown>;
       if (!metaStart) metaStart = sanitizeTimestamp(setObj.startTime);
       captureInline(setObj);
-      if (Array.isArray(setObj.messages)) firstMsgTs = firstMessageTimestamp(setObj.messages);
+      if (!metaStart && Array.isArray(setObj.messages)) replaceMsgTs(setObj.messages);
+    } else if (typeof obj.$rewindTo === "string") {
+      recognized = true;
+      if (!metaStart) applyGeminiRewind(msgTs, obj.$rewindTo);
+    } else if (obj.$patch && typeof obj.$patch === "object" && !Array.isArray(obj.$patch)) {
+      recognized = true;
+      if (!metaStart) {
+        const patchObj = obj.$patch as Record<string, unknown>;
+        if (Array.isArray(patchObj.removeIds)) {
+          for (const id of patchObj.removeIds) if (typeof id === "string") msgTs.delete(id);
+        }
+        if (Array.isArray(patchObj.orderIds)) applyGeminiOrderIds(msgTs, patchObj.orderIds);
+      }
     } else if (isGeminiMessageRecord(obj)) {
       if (obj.type === "gemini") recognized = true;
-      if (!firstMsgTs) firstMsgTs = sanitizeTimestamp(obj.timestamp);
+      if (!metaStart) {
+        const id = typeof obj.id === "string" && obj.id ? obj.id : `__msg_${syntheticIdx++}`;
+        msgTs.set(id, sanitizeTimestamp(obj.timestamp));
+      }
     } else if (isGeminiMessageOrOpRecord(obj)) {
       recognized = true;
     }
     if (recognized && metaStart && (projectCwd || inlineCwd)) break;
   }
 
-  if (!recognized) return { cwd: "", startedAt: "" };
-  return { cwd: projectCwd || inlineCwd || inlineDir, startedAt: metaStart || firstMsgTs };
+  if (!recognized) return { cwd: "", startedAt: "", hasMetaStart: false, settledCwd: false };
+  let firstMsgTs = "";
+  if (!metaStart) for (const ts of msgTs.values()) { if (ts) { firstMsgTs = ts; break; } }
+  return { cwd: projectCwd || inlineCwd || inlineDir, startedAt: metaStart || firstMsgTs, hasMetaStart: Boolean(metaStart), settledCwd: Boolean(projectCwd || inlineCwd) };
+}
+
+/** Extract `{ cwd, startedAt }` from already-read JSONL lines of a Gemini transcript. */
+export function geminiJsonlPrefixFromLines(filePath: string, lines: string[]): { cwd: string; startedAt: string } {
+  const { cwd, startedAt } = geminiJsonlPrefixState(filePath, lines);
+  return { cwd, startedAt };
 }

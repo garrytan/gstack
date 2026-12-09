@@ -656,6 +656,59 @@ describe("Gemini CLI transcript parser and root resolution (cross-platform)", ()
       );
       expect(transcriptPrefix(fHugeSpoof).cwd).toBe("");
 
+      // 3b. Oversized (>4MiB) legacy JSON with top-level startTime + messages but no sessionId/projectHash
+      const fHugeNoId = join(chatsDir, "session-huge-noid.json");
+      writeFileSync(
+        fHugeNoId,
+        JSON.stringify({
+          startTime: "2026-12-08T21:12:00.000Z",
+          cwd: "/workspace/huge-noid",
+          messages: [{ id: "m1", timestamp: "2026-12-08T21:12:01.000Z", type: "user", content: pad }],
+        }),
+        "utf-8",
+      );
+      expect(transcriptPrefix(fHugeNoId)).toEqual({
+        cwd: "/workspace/huge-noid",
+        startedAt: "2026-12-08T21:12:00.000Z",
+      });
+
+      // 3c. JSONL with >256KiB first turn followed by $set.cwd (no sidecar) still finds $set.cwd in prefix
+      const fLateSetCwd = join(chatsDir, "session-late-set-cwd.jsonl");
+      writeFileSync(
+        fLateSetCwd,
+        [
+          { sessionId: "late0001", startTime: "2026-12-08T21:20:00.000Z", directories: ["/workspace/early-dir"] },
+          { id: "m1", timestamp: "2026-12-08T21:20:01.000Z", type: "user", content: "x".repeat(300 * 1024) },
+          { $set: { cwd: "/workspace/late-explicit" } },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      );
+      expect(transcriptPrefix(fLateSetCwd).cwd).toBe("/workspace/late-explicit");
+      expect(parseTranscriptJsonl(fLateSetCwd)!.cwd).toBe("/workspace/late-explicit");
+
+      // 3d. $set.messages followed by $patch.removeIds or $rewindTo keeps prefix firstMsgTs in lockstep
+      const fRewindTs = join(chatsDir, "session-rewind-ts.jsonl");
+      writeFileSync(
+        fRewindTs,
+        [
+          { sessionId: "rwts0001", projectHash: "h", kind: "main" },
+          {
+            $set: {
+              messages: [
+                { id: "m1", timestamp: "2026-12-08T20:00:00.000Z", type: "user", content: "removed" },
+                { id: "m2", timestamp: "2026-12-08T22:30:00.000Z", type: "user", content: "kept" },
+              ],
+            },
+          },
+          { $patch: { removeIds: ["m1"] } },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      );
+      expect(transcriptPrefix(fRewindTs).startedAt).toBe("2026-12-08T22:30:00.000Z");
+      expect(parseTranscriptJsonl(fRewindTs)!.start_time).toBe("2026-12-08T22:30:00.000Z");
+
       // 4. Same-day sessions missing metadata sessionId never collide in the 12-char page slug slice
       const fNoId1 = join(chatsDir, "session-2026-12-08T10-00-aaaa1111.jsonl");
       const fNoId2 = join(chatsDir, "session-2026-12-08T14-30-bbbb2222.jsonl");

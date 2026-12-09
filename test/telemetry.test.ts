@@ -389,16 +389,16 @@ describe('gstack-telemetry-log', () => {
     }
   });
 
-  test('redacts non-home absolute paths and sensitive relative paths on both error_message and failed_step', () => {
+  test('redacts non-home absolute paths, punctuation/space Windows paths, URLs, and sensitive relative paths on both error_message and failed_step', () => {
     setConfig('telemetry', 'anonymous');
     run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'open /workspace/acme/app/src/index.ts:42 and /tmp/run-9/out.log and /var/log/app/err.log' --failed-step 'read C:\\Users\\alice\\repo\\cfg.yaml and D:/workspace/app/main.ts' --session-id path-abs-1`,
+      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'open /workspace/acme/app/src/index.ts:42 and /tmp/run-9/out.log and /var/log/app/err.log' --failed-step 'read C:\\work\\Acme,Inc\\src\\main.ts and C:\\Users\\John Doe\\AppData\\x.txt and D:/workspace/app/main.ts' --session-id path-abs-1`,
     );
     run(
       `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'load ../.env.production certs/server.pem tls/prod.key ~/.ssh/id_rsa' --failed-step 'sync deploy/credentials.json infra/secrets/prod.yaml keys/id_ed25519 .env.local' --session-id path-rel-1`,
     );
     run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'push failed: invalid credentials rejected (2/4) via https://api.github.com/repos/owner/repo' --failed-step '/review failed on src/index.ts' --session-id path-neg-1`,
+      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'push failed: invalid credentials rejected (2/4) via https://api.github.com/repos/owner/private-repo <REDACTED-x in /srv/app/.env>' --failed-step '/review failed on src/index.ts (pass/fail)' --session-id path-neg-1`,
     );
 
     const events = parseJsonl();
@@ -408,8 +408,11 @@ describe('gstack-telemetry-log', () => {
     expect(events[0].error_message).not.toContain('/workspace/acme');
     expect(events[0].error_message).not.toContain('/tmp/run-9');
     expect(events[0].error_message).not.toContain('/var/log/app');
-    expect(events[0].failed_step).toBe('read <REDACTED-path> and <REDACTED-path>');
-    expect(events[0].failed_step).not.toContain('alice');
+    expect(events[0].failed_step).toBe('read <REDACTED-path> and <REDACTED-path> and <REDACTED-path>');
+    expect(events[0].failed_step).not.toContain('Acme');
+    expect(events[0].failed_step).not.toContain('Inc');
+    expect(events[0].failed_step).not.toContain('Doe');
+    expect(events[0].failed_step).not.toContain('AppData');
     expect(events[0].failed_step).not.toContain('D:/workspace');
 
     expect(events[1].error_message).toBe('load <REDACTED-path> <REDACTED-path> <REDACTED-path> <REDACTED-path>');
@@ -419,10 +422,13 @@ describe('gstack-telemetry-log', () => {
       expect(events[1].failed_step).not.toContain(leak);
     }
 
-    // Benign triage prose, URLs, slash commands, and ordinary relative paths survive.
+    // URLs, relative file paths, and crafted malformed <REDACTED-...> spans are scrubbed;
+    // benign triage prose, ratios, and slash commands survive.
     expect(events[2].error_message).toContain('invalid credentials rejected (2/4)');
-    expect(events[2].error_message).toContain('https://api.github.com/repos/owner/repo');
-    expect(events[2].failed_step).toBe('/review failed on src/index.ts');
+    expect(events[2].error_message).not.toContain('private-repo');
+    expect(events[2].error_message).not.toContain('/srv/app/.env');
+    expect(events[2].failed_step).toBe('/review failed on <REDACTED-path> (pass/fail)');
+    expect(events[2].failed_step).not.toContain('src/index.ts');
   });
 
   test('creates analytics directory if missing', () => {
