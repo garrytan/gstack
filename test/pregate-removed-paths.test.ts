@@ -489,6 +489,92 @@ describe('removed paths in lanes (#3529)', () => {
         expect(nr.check.status).toBe('pass');
         expect(nr.ran).toContain('test/pkg-text.test.js');
       });
+
+      // Value: protects=normalized relative paths (test/./util.test.js), explicit extensions (.ts vs deleted .js),
+      //   stem boundaries (util.test-utils.js), workspace-relative package.json scripts, JSON Unicode escapes,
+      //   generator-covered removed tests, and non-executable Makefile/workflow mentions all behave accurately;
+      //   fails_when=substring matching misses test/./ or false-positives on .ts/sibling workspaces/comments,
+      //   git grep misses JSON \u escapes, or generator inputs exit before runner-config checks;
+      //   why_new=regression suite for review findings (#3537); seam=mentionsFile + namerCoverage + selectLanes; no_claim=none
+      test('normalized paths fail closed while explicit extensions, stem boundaries, and sibling workspaces do not false-positive', () => {
+        const dotSeg = fixture({
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/./util.test.js" } }\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(dotSeg, { 'test/util.test.js': null });
+        const dsr = lanes(dotSeg, ['--explain']);
+        expect(dsr.check.code).toBe('PREGATE_NO_LANE');
+        expect(dsr.out).toContain('test/util.test.js: removed, but still named by package.json');
+
+        const migratedExt = fixture({
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/util.test.js", "other": "node --test test/util.test-utils.js" } }\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        move(migratedExt, 'test/util.test.js', 'test/util.test.ts', ['package.json', t => t.replace('test/util.test.js', 'test/util.test.ts')]);
+        const mer = lanes(migratedExt);
+        expect(mer.check.code).not.toBe('PREGATE_NO_LANE');
+        expect(mer.removed[0]).toContain('old name of test/util.test.ts');
+
+        const siblingPkg = fixture({
+          baseFiles: {
+            'packages/a/test/alpha.test.js': RETRY_TEST,
+            'packages/b/test/alpha.test.js': RETRY_TEST,
+            'packages/b/package.json': '{ "name": "b", "scripts": { "smoke": "node --test test/alpha.test.js" } }\n',
+            'test/pkg-b.test.js': readerTestFor('packages/b/package.json'),
+          },
+        });
+        commit(siblingPkg, { 'packages/a/test/alpha.test.js': null });
+        const spr = lanes(siblingPkg);
+        expect(spr.status).toBe(0);
+        expect(spr.check.status).toBe('pass');
+      }, 15_000);
+
+      test('JSON Unicode escapes in package.json scripts and generator-covered removed tests still fail closed', () => {
+        const unicodeEsc = fixture({
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/util\\u002etest.js" } }\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(unicodeEsc, { 'test/util.test.js': null });
+        const uer = lanes(unicodeEsc, ['--explain']);
+        expect(uer.check.code).toBe('PREGATE_NO_LANE');
+        expect(uer.out).toContain('test/util.test.js: removed, but still named by package.json');
+
+        const genRepo = fixture({
+          registry: {
+            $schema: 'https://github.com/garrytan/gstack/docs/pregate.md#generated-v1',
+            entries: [{ id: 'test-index', command: 'node gen.js', outputs: ['generated/digest.md'], inputs: ['test/**', 'gen.js'] }],
+          },
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/util.test.js" } }\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(genRepo, { 'test/util.test.js': null });
+        const gr = lanes(genRepo, ['--explain']);
+        expect(gr.check.code).toBe('PREGATE_NO_LANE');
+        expect(gr.out).toContain('test/util.test.js: removed, but still named by package.json');
+      }, 15_000);
+
+      test('Makefile comments and workflow comments or on.paths trigger filters keep the ordinary namer rule', () => {
+        const nonExec = fixture({
+          baseFiles: {
+            'Makefile': '# retired test/util.test.js\nsmoke:\n\tnode --test test/other.test.js\n',
+            '.github/workflows/ci-paths.yml': 'name: Paths\non:\n  pull_request:\n    paths:\n      - test/util.test.js\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    steps:\n      # formerly test/util.test.js\n      - run: node --test test/other.test.js\n',
+            'test/config-checks.test.js': readerTestFor('Makefile') + readerTestFor('.github/workflows/ci-paths.yml').split('\n').slice(4).join('\n'),
+          },
+        });
+        commit(nonExec, { 'test/util.test.js': null });
+        const ner = lanes(nonExec);
+        expect(ner.status).toBe(0);
+        expect(ner.check.status).toBe('pass');
+        expect(ner.ran).toContain('test/config-checks.test.js');
+      });
     });
 
     function linkOnMain(repo: FixtureRepo, links: Record<string, string>) {

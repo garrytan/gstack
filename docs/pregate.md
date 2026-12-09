@@ -388,14 +388,17 @@ Two stages with separate clocks, both printed:
   a path with or without the extension, or a dotted module), such as a curation list (`files naming it run: …`), and fails closed when
   such a file has no test (`still named by …, which no test covers`). A
   runner config that invokes the removed test directly — a `package.json`
-  `scripts` string value (or an unreadable/malformed `package.json`), a
-  Makefile (`Makefile`, `makefile`, `GNUmakefile`, or `*.mk`), or a GitHub
-  Actions workflow under `.github/workflows/` (`.yml`/`.yaml`) — always fails
-  closed (`still named by …, a runner config`) even when a test covers that
-  config file, because version, format, or wiring tests do not run that script,
-  target, or workflow step; only an explicit `[]` declaration in `dependencies`
-  covering the removed test path clears it (`package.json` mentions only in
-  non-script fields such as `files`, `exports`, or `description` keep the
+  `scripts` string value (including JSON Unicode escapes, or an
+  unreadable/malformed `package.json`), executable lines of a Makefile
+  (`Makefile`, `makefile`, `GNUmakefile`, or `*.mk`), or non-comment,
+  non-`on:` sections of a GitHub Actions workflow under `.github/workflows/`
+  (`.yml`/`.yaml`) — always fails closed (`still named by …, a runner config`)
+  even when a test or generator covers that config file, because version,
+  format, wiring, or regen checks do not run that script, target, or workflow
+  step; remove the stale reference, or declare `[]` in `dependencies` covering
+  the removed test path when no remaining test maps it (`package.json` mentions
+  only in non-script fields such as `files`, `exports`, or `description`,
+  Makefile comments, and workflow comments or `on:` trigger filters keep the
   ordinary namer rule; #3537). A
   Markdown file counts only when a rendered link points to the test (`[alpha](../test/alpha.test.js)`,
   a `[label]: …` definition, or an HTML `href`/`src`, ignoring code spans and fences), resolved against
