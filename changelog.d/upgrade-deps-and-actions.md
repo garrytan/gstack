@@ -1,0 +1,1 @@
+Upgraded production dependencies (`playwright` to 1.65.2 with re-targeted Windows console-hide patch, `sharp` to 0.35.6, `marked` to 18.4.1, and `html-to-docx` to 2.0.0 using external `image-size` 2.3.0) and pinned GitHub Actions (`actions/setup-node` v7.2.0, `github/codeql-action/upload-sarif` v4.39.5).

@@ -1,5 +1,5 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
-index 559de664371f8abe23e261b4a1063e97727d9097..0714a29f8a82d6f085b3c3d18453bb6b7b46e5b2 100644
+index c09d4f45f03b4cb41bbec4c42c30ed092272b6a9..9fbd4f6f6786ec0c2cff9e430b3b96b11e15f87c 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
 @@ -10332,7 +10332,11 @@ async function launchProcess(options) {

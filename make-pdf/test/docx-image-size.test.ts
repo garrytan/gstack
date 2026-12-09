@@ -1,10 +1,9 @@
 /**
- * DOCX image sizing (#2753). package.json overrides image-size to 2.x, which
- * fixes GHSA-5p2g-fcmc-qvqq and GHSA-w3rx-r6r6-pgpr in the lockfile, but
- * html-to-docx 1.8.0 never loads it: it runs its own bundled image-size 1.x.
- * The golden document.xml pins the Word output the change must not move. The
- * guard tests prove ICNS bytes, which hang that bundled copy, never reach it,
- * however the <img> tag is spelled.
+ * DOCX image sizing (#2753). html-to-docx 2.0.0 imports image-size ^2.2.0
+ * externally (fixing GHSA-5p2g-fcmc-qvqq and GHSA-w3rx-r6r6-pgpr at runtime
+ * as well as in the lockfile). The golden document.xml pins the Word output
+ * the upgrade must not move, and guardDocxImages stays in place as
+ * defense-in-depth so ICNS bytes never reach the converter.
  */
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -54,7 +53,7 @@ describe("make-pdf --to docx image sizing", () => {
         expect(unzip(["-p", out, media[i]]).equals(fs.readFileSync(path.join(FIXTURES, img.file)))).toBe(true);
       }
 
-      const normalized = xml.replace(/image-[A-Za-z0-9_-]{21}\.(png|jpeg|gif)/g, "image-ID.$1");
+      const normalized = xml.replace(/image-[0-9a-f]{32}\.(png|jpeg|gif)/g, "image-ID.$1");
       const golden = fs.readFileSync(path.join(FIXTURES, "document.golden.xml"), "utf8").replace(/\r\n/g, "\n");
       expect(normalized.trimEnd()).toBe(golden.trimEnd());
     } finally {
@@ -91,6 +90,237 @@ describe("make-pdf --to docx image sizing", () => {
   test("the re-parse uses the html-to-vdom copy html-to-docx loads", () => {
     const fromDocx = require.resolve("html-to-vdom/package.json", { paths: [path.dirname(require.resolve("html-to-docx/package.json"))] });
     expect(fromDocx).toBe(require.resolve("html-to-vdom/package.json"));
+  });
+
+  test("html-to-docx imports external image-size 2.x instead of bundling 1.x", () => {
+    const docxDir = path.dirname(require.resolve("html-to-docx/package.json"));
+    const esm = fs.readFileSync(path.join(docxDir, "dist", "index.mjs"), "utf8");
+    const cjs = fs.readFileSync(path.join(docxDir, "dist", "index.cjs"), "utf8");
+    expect(esm).toMatch(/from ["']image-size["']/);
+    expect(cjs).toMatch(/require\(["']image-size["']\)/);
+    const imgSizePkgPath = require.resolve("image-size/package.json", { paths: [docxDir] });
+    expect(imgSizePkgPath).toBe(require.resolve("image-size/package.json"));
+    const imgSizePkg = JSON.parse(fs.readFileSync(imgSizePkgPath, "utf8"));
+    expect(Bun.semver.satisfies(imgSizePkg.version, ">=2.2.0")).toBe(true);
+  });
+
+  test("unreadable inline images never leak base64 bytes to stderr and fail closed under --strict", () => {
+    // Valid 8-byte PNG signature so signedExtensionMime accepts it as image/png,
+    // followed by corrupt non-IHDR payload carrying a private sentinel string.
+    const sentinel = "PRIVATE-SCREENSHOT-SENTINEL-DO-NOT-LOG";
+    const damagedPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from(sentinel, "utf8"),
+    ]);
+    const b64 = damagedPng.toString("base64");
+    const dataUri = `data:image/png;base64,${b64}`;
+
+    expect(() => guardDocxImages(`<p><img alt=">" src="${dataUri}"></p>`, () => {})).toThrow("hides an unreadable or unsupported inline image");
+
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-docx-damaged-"));
+    try {
+      fs.writeFileSync(path.join(workDir, "damaged.png"), damagedPng);
+      fs.writeFileSync(path.join(workDir, "doc.md"), `# Damaged\n\n![local](damaged.png)\n\n![inline](${dataUri})\n`);
+      const out = path.join(workDir, "out.docx");
+
+      // Default (non-strict, verbose): succeeds, warns without payload, drops damaged images.
+      const warnScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output: ${JSON.stringify(out)}, to: "docx" });`;
+      const warnRun = Bun.spawnSync([process.execPath, "-e", warnScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(warnRun.exitCode).toBe(0);
+      expect(warnRun.stderr.toString()).toContain("docx: dropped an unreadable or unsupported inline image");
+      expect(warnRun.stderr.toString()).not.toContain(b64);
+      expect(unzip(["-p", out, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+
+      // Default (non-strict, quiet): succeeds, drops damaged images, zero stderr output.
+      const quietScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output: ${JSON.stringify(out)}, to: "docx", quiet: true });`;
+      const quietRun = Bun.spawnSync([process.execPath, "-e", quietScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(quietRun.exitCode).toBe(0);
+      expect(quietRun.stderr.toString()).toBe("");
+      expect(unzip(["-p", out, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+
+      // Strict + quiet: fails with StrictModeError and never echoes base64 bytes to stderr or message.
+      const strictScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+try {
+  await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output: ${JSON.stringify(out)}, to: "docx", quiet: true, strict: true });
+  console.log("UNEXPECTED_OK");
+} catch (err) {
+  console.log(err.name + ":" + err.message);
+}`;
+      const strictRun = Bun.spawnSync([process.execPath, "-e", strictScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(strictRun.exitCode).toBe(0);
+      expect(strictRun.stdout.toString().trim()).toContain("StrictModeError:docx: dropped an unreadable or unsupported inline image");
+      expect(strictRun.stdout.toString()).not.toContain(b64);
+      expect(strictRun.stderr.toString()).toBe("");
+      expect(strictRun.stderr.toString()).not.toContain(b64);
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  test("guard matches html-to-docx base64 decoder, multiline payloads, missing src, and slashless MIME", () => {
+    const validPngB64 = fs.readFileSync(path.join(FIXTURES, "wide.png")).toString("base64");
+    const wrappedPngB64 = validPngB64.slice(0, 40) + "\r\n" + validPngB64.slice(40, 80) + "\n" + validPngB64.slice(80);
+    const wrappedHtml = `<p><img src="data:image/png;base64,${wrappedPngB64}"></p>`;
+    const keptWarnings: string[] = [];
+    expect(guardDocxImages(wrappedHtml, msg => keptWarnings.push(msg), { strict: true })).toBe(wrappedHtml);
+    expect(keptWarnings).toEqual([]);
+
+    // Non-ASCII code unit >= 128 whose low byte equals 'i' (0x69): Bun Buffer.from decodes it,
+    // but html-to-docx base64ToBytes skips >= 128 and would otherwise warn with the raw URI.
+    const sneakyNonAscii = String.fromCharCode(0x0100 + validPngB64.charCodeAt(0)) + validPngB64.slice(1);
+    const nonAsciiUri = `data:image/png;base64,${sneakyNonAscii}`;
+    const dropWarnings: string[] = [];
+    expect(guardDocxImages(`<p><img src="${nonAsciiUri}"></p>`, msg => dropWarnings.push(msg))).toBe("<p></p>");
+    expect(guardDocxImages(`<p><img alt="chart"></p>`, msg => dropWarnings.push(msg))).toBe("<p></p>");
+    expect(guardDocxImages(`<p><img src="data:image;base64,${validPngB64}"></p>`, msg => dropWarnings.push(msg))).toBe("<p></p>");
+    expect(dropWarnings).toHaveLength(3);
+    expect(() => guardDocxImages(`<p><img alt=">"></p>`, () => {})).toThrow("hides an unreadable or unsupported inline image");
+    expect(() => guardDocxImages(`<p><img alt="chart"></p>`, () => {}, { strict: true })).toThrow("re-run without --strict");
+
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-docx-parity-"));
+    try {
+      fs.writeFileSync(
+        path.join(workDir, "wrapped.md"),
+        `# Wrapped\n\n<img src="data:image/png;base64,${wrappedPngB64}">\n`,
+      );
+      const wrappedOut = path.join(workDir, "wrapped.docx");
+      const wrappedScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(path.join(workDir, "wrapped.md"))}, output: ${JSON.stringify(wrappedOut)}, to: "docx", quiet: true, strict: true });`;
+      const wrappedRun = Bun.spawnSync([process.execPath, "-e", wrappedScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(wrappedRun.exitCode).toBe(0);
+      expect(wrappedRun.stderr.toString()).toBe("");
+      expect(unzip(["-p", wrappedOut, "word/document.xml"]).toString("utf8")).toContain("<w:drawing>");
+
+      fs.writeFileSync(
+        path.join(workDir, "bad.md"),
+        `# Bad\n\n<img src="${nonAsciiUri}">\n\n<img alt="chart">\n`,
+      );
+      const badOut = path.join(workDir, "bad.docx");
+      const badScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(path.join(workDir, "bad.md"))}, output: ${JSON.stringify(badOut)}, to: "docx", quiet: true });`;
+      const badRun = Bun.spawnSync([process.execPath, "-e", badScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(badRun.exitCode).toBe(0);
+      expect(badRun.stderr.toString()).toBe("");
+      expect(unzip(["-p", badOut, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  test("attribute scanner ignores src= inside other attributes and enforces offline posture on unquoted remote URLs", async () => {
+    const validPng = fs.readFileSync(path.join(FIXTURES, "wide.png"));
+    const pngUri = "data:image/png;base64," + validPng.toString("base64");
+
+    // alt="Set src=auto" before the real src must keep the valid image unchanged.
+    const altHtml = `<p><img alt="Set src=auto" src="${pngUri}"></p>`;
+    const altWarnings: string[] = [];
+    expect(guardDocxImages(altHtml, msg => altWarnings.push(msg), { strict: true })).toBe(altHtml);
+    expect(altWarnings).toEqual([]);
+
+    // Double-encoded newline (%250A) in raw data URI fails createMediaFile after second decode; guard drops it.
+    const doubleEnc = `<p><img src="data:image/png;base64,%250A${validPng.toString("base64")}"></p>`;
+    const dblWarnings: string[] = [];
+    expect(guardDocxImages(doubleEnc, msg => dblWarnings.push(msg))).toBe("<p></p>");
+    expect(dblWarnings).toHaveLength(1);
+
+    // HTML comments containing <img> tags are ignored untouched.
+    const commented = `<!-- <img src="http://127.0.0.1:1/nope.png"> --><p>ok</p>`;
+    const commentWarnings: string[] = [];
+    expect(guardDocxImages(commented, msg => commentWarnings.push(msg), { strict: true })).toBe(commented);
+    expect(commentWarnings).toEqual([]);
+
+    // Spin up a loopback server to verify offline mode makes zero requests even for unquoted http(s) src,
+    // and --allow-network redacts signed query params on error pages and fails closed under --strict.
+    let hits = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        hits += 1;
+        const url = new URL(req.url);
+        if (url.pathname === "/good.png") {
+          return new Response(validPng, { status: 200, headers: { "content-type": "image/png" } });
+        }
+        return new Response("<html><body>403 Expired</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      },
+    });
+
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-docx-remote-"));
+    try {
+      const baseUrl = `http://127.0.0.1:${server.port}`;
+
+      // 1. Offline mode (default): unquoted remote <img src=...> must be blocked with ZERO requests.
+      const unquotedMd = path.join(workDir, "offline.md");
+      fs.writeFileSync(unquotedMd, `# Offline\n\n<img src=${baseUrl}/good.png?sig=OFFLINE-SECRET>\n`);
+      const offlineOut = path.join(workDir, "offline.docx");
+      await generate({ input: unquotedMd, output: offlineOut, to: "docx", quiet: true });
+      expect(hits).toBe(0);
+      expect(unzip(["-p", offlineOut, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+
+      // Obfuscated unquoted remote <img> with '>' in alt fails closed in offline mode with ZERO requests.
+      expect(() => guardDocxImages(`<p><img alt=">" src=${baseUrl}/good.png></p>`, () => {})).toThrow("hides a remote image");
+      expect(hits).toBe(0);
+
+      const runScript = async (script: string) => {
+        const proc = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        return { exitCode, stdout, stderr };
+      };
+
+      // 2. --allow-network with a valid remote PNG (and alt="Set src=auto" + signed query): embeds cleanly.
+      const goodMd = path.join(workDir, "good.md");
+      fs.writeFileSync(goodMd, `# Good\n\n<img alt="Set src=auto" src="${baseUrl}/good.png?a=1&amp;sig=KEEP-SECRET">\n`);
+      const goodOut = path.join(workDir, "good.docx");
+      const goodRun = await runScript(`import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(goodMd)}, output: ${JSON.stringify(goodOut)}, to: "docx", allowNetwork: true, quiet: true, strict: true });`);
+      expect(goodRun.exitCode).toBe(0);
+      expect(goodRun.stderr).toBe("");
+      expect(unzip(["-p", goodOut, "word/document.xml"]).toString("utf8")).toContain("<w:drawing>");
+
+      // 3. --allow-network with a signed URL returning an HTML error page:
+      //    - verbose warns with redacted URL (no signing query!)
+      //    - quiet emits ZERO stderr
+      //    - strict throws StrictModeError with redacted URL (no signing query!)
+      const secretQuery = "SIG-TOKEN-DO-NOT-LEAK-98765";
+      const errMd = path.join(workDir, "err.md");
+      fs.writeFileSync(errMd, `# Err\n\n<img src="${baseUrl}/signed.png?sig=${secretQuery}">\n`);
+      const errOut = path.join(workDir, "err.docx");
+
+      const warnRun = await runScript(`import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(errMd)}, output: ${JSON.stringify(errOut)}, to: "docx", allowNetwork: true });`);
+      expect(warnRun.exitCode).toBe(0);
+      expect(warnRun.stderr).toContain(`docx: skipped remote image that could not be loaded (${baseUrl}/signed.png)`);
+      expect(warnRun.stderr).not.toContain(secretQuery);
+
+      const quietRun = await runScript(`import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(errMd)}, output: ${JSON.stringify(errOut)}, to: "docx", allowNetwork: true, quiet: true });`);
+      expect(quietRun.exitCode).toBe(0);
+      expect(quietRun.stderr).toBe("");
+
+      const strictRun = await runScript(`import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+try {
+  await generate({ input: ${JSON.stringify(errMd)}, output: ${JSON.stringify(errOut)}, to: "docx", allowNetwork: true, quiet: true, strict: true });
+  console.log("UNEXPECTED_OK");
+} catch (err) {
+  console.log(err.name + ":" + err.message);
+}`);
+      expect(strictRun.exitCode).toBe(0);
+      expect(strictRun.stdout.trim()).toContain(`StrictModeError:docx: skipped remote image that could not be loaded (${baseUrl}/signed.png)`);
+      expect(strictRun.stdout).not.toContain(secretQuery);
+      expect(strictRun.stderr).toBe("");
+    } finally {
+      server.stop(true);
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
   });
 
   test("an ICNS file named .png is dropped with a warning instead of hanging the conversion", () => {
