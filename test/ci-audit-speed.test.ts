@@ -3162,5 +3162,72 @@ describe('Suite E: root-cause hardening regressions', () => {
       expect(template).toContain(line);
     }
   });
+  test('a short workflow that runs long after CI finished never becomes the run the PR waited for', () => {
+    const ciYaml = 'name: CI\non: pull_request\njobs:\n  suite: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo suite }] }\n';
+    const labelYaml = 'name: Label\non: pull_request\njobs:\n  label: { runs-on: ubuntu-24.04, timeout-minutes: 5, steps: [{ run: echo label }] }\n';
+    const repo = commitWorkflows({ '.github/workflows/ci.yml': ciYaml, '.github/workflows/label.yml': labelYaml });
+    const ciWf = parseWorkflowYaml('.github/workflows/ci.yml', ciYaml);
+    const labelWf = parseWorkflowYaml('.github/workflows/label.yml', labelYaml);
+    const ciRuns: HistoryRun[] = [];
+    const labelRuns: HistoryRun[] = [];
+    const jobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = eMs - i * 3600_000;
+      const c = 9700 + i * 2;
+      const l = c + 1;
+      // CI runs 0-240s; the 5s labeler fires 400s after CI finished (a later PR event on the same commit).
+      ciRuns.push(makeRun({ id: c, workflowId: 1, workflowPath: ciWf.file, name: 'CI', headSha: repo.headShas[i]!, baseMs: b, elapsedS: 240 }));
+      labelRuns.push(makeRun({ id: l, workflowId: 2, workflowPath: labelWf.file, name: 'Label', headSha: repo.headShas[i]!, baseMs: b + 640_000, elapsedS: 5 }));
+      jobs.set(`${c}:1`, [makeJob({ id: c * 10, runId: c, name: 'suite', baseMs: b, startOffsetS: 0, endOffsetS: 240 })]);
+      jobs.set(`${l}:1`, [makeJob({ id: l * 10, runId: l, name: 'label', baseMs: b + 640_000, startOffsetS: 0, endOffsetS: 5 })]);
+    }
+    const all = [...ciRuns, ...labelRuns];
+    // Both analyzed, then with the labeler known from the run list only.
+    for (const selected of [all, ciRuns]) {
+      const res = analyzeRepoSpeed({
+        repo: 'acme/app', repoRoot: repo.repoRoot, visibility: 'public',
+        windowStart: isoAt(eMs - 7 * 86_400_000, 0), windowEnd: isoAt(eMs, 0),
+        samplingBasis: 'focused_pr', workflows: [ciWf, labelWf], phase1Runs: all, selectedRuns: selected, jobsByRunAttempt: jobs, thresholds: DEFAULT_THRESHOLDS,
+      });
+      expect(res.speed.wall_p50_s).toBe(240);
+      expect(res.speed.timing_only_runs).toBe(0);
+      expect(res.speed.long_pole_job).toBe('suite');
+      expect(res.speed.bottlenecks.find((b) => b.job === 'suite')?.critical_path_share_pct).toBe(100);
+      expect(res.speed.bottlenecks.find((b) => b.job === 'label')?.critical_path_share_pct ?? 0).toBe(0);
+      expect(res.findings.find((f) => f.key_path === 'jobs.suite')?.severity).toBe('high');
+    }
+  });
+
+  test('--workflow overrides speed.ignore_workflows, CI-04 rows are recounted from findings, and spaceless shard job ids are grouped', () => {
+    const wf = parseWorkflowYaml('.github/workflows/weekly.yml', 'name: Weekly\non: pull_request\njobs:\n  audit: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo audit }] }\n');
+    const runs: HistoryRun[] = [];
+    const jobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 5; i++) {
+      const b = eMs - i * 3600_000;
+      runs.push(makeRun({ id: 9800 + i, workflowPath: wf.file, headSha: `w${i}`, baseMs: b, elapsedS: 30 }));
+      jobs.set(`${9800 + i}:1`, [makeJob({ id: 98000 + i, runId: 9800 + i, name: 'audit', baseMs: b, startOffsetS: 0, endOffsetS: 30 })]);
+    }
+    const base = {
+      repo: 'acme/app', repoRoot: null, visibility: 'public' as const,
+      windowStart: isoAt(eMs - 7 * 86_400_000, 0), windowEnd: isoAt(eMs, 0),
+      samplingBasis: 'focused_pr' as const, workflows: [wf], phase1Runs: runs, selectedRuns: runs, jobsByRunAttempt: jobs, thresholds: DEFAULT_THRESHOLDS,
+      config: { schema_version: 1 as const, speed: { ignore_workflows: ['weekly.yml'] } },
+    };
+    // Ignored by config: nothing profiled. Named with --workflow: the explicit request wins.
+    expect(analyzeRepoSpeed(base).speed.runs_analyzed).toBe(0);
+    expect(analyzeRepoSpeed({ ...base, workflowFilter: 'weekly.yml' }).speed.runs_analyzed).toBe(5);
+
+    const ci04 = (status: Finding['status']): Finding => ({
+      id: 'CI-04', fingerprint: `CI-04:w:${status}`, severity: 'medium', status, category: 'c', title: 't', file: 'w', evidence: 'e', recommendation: 'r',
+    });
+    // Run mode keeps only the runtime CI-04 row; open static findings must still show in it.
+    expect(summarizeChecks([{ id: 'CI-04', status: 'pass', findings_count: 0 }], [ci04('open'), ci04('open')])).toEqual([{ id: 'CI-04', status: 'findings', findings_count: 2 }]);
+    expect(summarizeChecks([{ id: 'CI-04', status: 'unverified_dynamic', findings_count: 0, note: 'n' }], [ci04('unverified_dynamic')])[0]).toMatchObject({ status: 'unverified_dynamic', findings_count: 0 });
+
+    expect(parseShardIdentityLinear('test-shard-1')).toMatchObject({ group: 'test', shardLabel: 'shard-1' });
+    expect(parseShardIdentityLinear('e2e_shard_2')).toMatchObject({ group: 'e2e', shardLabel: 'shard_2' });
+    expect(parseShardIdentityLinear('sharding-docs')).toBeNull();
+    expect(parseShardIdentityLinear('build')).toBeNull();
+  });
 });
 

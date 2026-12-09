@@ -214,7 +214,7 @@ export interface AggregatedHeadWave<T extends HeadWaveRunLike> {
 
 const WAVE_OVERLAP_TOLERANCE_MS = 60_000;
 
-/** The workflow run a PR head waited for: the one that finished last (the longest when no finish time is known). */
+/** Among the runs of one wave, the one a PR head waited for: it finished last (the longest when no finish time is known). */
 function compareControllingRun(a: HeadWaveRunLike, b: HeadWaveRunLike): number {
   const aEnd = a.endMs ?? Number.NEGATIVE_INFINITY;
   const bEnd = b.endMs ?? Number.NEGATIVE_INFINITY;
@@ -276,30 +276,36 @@ export function aggregateHeadWaves<T extends HeadWaveRunLike>(runs: T[]): Array<
     }
 
     for (const cluster of clusters) {
-      const ctrl = [...cluster].sort(compareControllingRun)[0]!;
-      let spanS = Math.max(...cluster.map((r) => r.wallS));
-      if (ctrl.originMs !== null && ctrl.endMs !== null) {
-        let waveStart = ctrl.originMs;
-        let waveEnd = ctrl.endMs;
+      // Grow the wave from the cluster's longest run over every run that overlaps it. A cluster can
+      // also hold a different workflow that ran long after (a labeler on a later PR event): it is
+      // outside the wave, so it neither stretches the wall time nor counts as the run the PR waited for.
+      const seed = [...cluster].sort((a, b) => b.wallS - a.wallS || compareControllingRun(a, b))[0]!;
+      let ctrl = seed;
+      let waveRuns = cluster;
+      let spanS = seed.wallS;
+      if (seed.originMs !== null && seed.endMs !== null) {
+        let waveStart = seed.originMs;
+        let waveEnd = seed.endMs;
+        const inWave = (r: T) => r.originMs !== null && r.endMs !== null
+          && r.originMs <= waveEnd + WAVE_OVERLAP_TOLERANCE_MS && r.endMs >= waveStart - WAVE_OVERLAP_TOLERANCE_MS;
         let changed = true;
         while (changed) {
           changed = false;
           for (const r of cluster) {
-            if (r.originMs === null || r.endMs === null) continue;
-            if (r.originMs <= waveEnd + WAVE_OVERLAP_TOLERANCE_MS && r.endMs >= waveStart - WAVE_OVERLAP_TOLERANCE_MS) {
-              if (r.originMs < waveStart) { waveStart = r.originMs; changed = true; }
-              if (r.endMs > waveEnd) { waveEnd = r.endMs; changed = true; }
-            }
+            if (!inWave(r)) continue;
+            if (r.originMs! < waveStart) { waveStart = r.originMs!; changed = true; }
+            if (r.endMs! > waveEnd) { waveEnd = r.endMs!; changed = true; }
           }
         }
-        const observedSpanS = Math.max(0, (waveEnd - waveStart) / 1000);
-        if (observedSpanS > spanS) spanS = observedSpanS;
+        waveRuns = cluster.filter((r) => inWave(r) || r.originMs === null || r.endMs === null);
+        ctrl = [...waveRuns].sort(compareControllingRun)[0] ?? seed;
+        spanS = Math.max(spanS, (waveEnd - waveStart) / 1000);
       }
       waves.push({
         headKey,
         wallS: Number(spanS.toFixed(2)),
         controllingRun: ctrl,
-        runs: cluster,
+        runs: waveRuns,
       });
     }
   }

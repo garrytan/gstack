@@ -418,6 +418,11 @@ function buildEmptySpeedResult(p: {
   };
 }
 
+/** speed.ignore_workflows, unless --workflow named a workflow outright: an explicit request wins over the config. */
+function ignoredWorkflowsFor(input: AnalyzeRepoSpeedInput): string[] | undefined {
+  return input.workflowFilter ? undefined : input.config?.speed?.ignore_workflows;
+}
+
 function collectAttempt1GreenRuns(input: AnalyzeRepoSpeedInput) {
   const wfByPath = new Map<string, ParsedWorkflow>(input.workflows.map((w) => [w.file, w]));
   const verifier = new WorkflowRevisionVerifier(input.repoRoot);
@@ -433,7 +438,7 @@ function collectAttempt1GreenRuns(input: AnalyzeRepoSpeedInput) {
   const distinctHeads = new Set<string>();
   const profiledWorkflows = new Set<string>();
 
-  const ignoredWfs = input.config?.speed?.ignore_workflows;
+  const ignoredWfs = ignoredWorkflowsFor(input);
   for (const run of input.selectedRuns) {
     if (isWorkflowIgnored(run.workflow_path, ignoredWfs)) continue;
     profiledWorkflows.add(run.workflow_path);
@@ -491,7 +496,7 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
     clockSkewClamped,
   } = collectAttempt1GreenRuns(input);
 
-  const activePhase1Runs = input.phase1Runs.filter((r) => !isWorkflowIgnored(r.workflow_path, input.config?.speed?.ignore_workflows));
+  const activePhase1Runs = input.phase1Runs.filter((r) => !isWorkflowIgnored(r.workflow_path, ignoredWorkflowsFor(input)));
   const { rerunRatePct, commitToGreenP95S } = computeRerunMetrics(activePhase1Runs, Boolean(input.completedOnlyList));
   const queueWait = evaluateQueueWait(greenAttempt1Runs, input.thresholds);
 

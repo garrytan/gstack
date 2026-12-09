@@ -440,17 +440,18 @@ export function parseShardIdentityLinear(
       const prefix = trimmed.slice(0, spaceIdx).replace(/[-–—:]+$/, '').trim();
       if (prefix) return { group: prefix, shardLabel: tail, classification: 'explicit_axis' };
     }
-    const lower = trimmed.toLowerCase();
-    for (const kw of ['shard', 'slice', 'chunk', 'partition', 'bucket', 'split']) {
-      const kwIdx = lower.lastIndexOf(kw);
-      if (kwIdx <= 0) continue;
-      const before = lower[kwIdx - 1]!;
-      if (before !== ' ' && before !== '-' && before !== '_' && before !== '/') continue;
-      const suffix = trimmed.slice(kwIdx);
-      if (suffix.length <= 32 && isExplicitPartitionToken(suffix)) {
-        const prefix = trimmed.slice(0, kwIdx).replace(/[\s\-–—_/:]+$/, '').trim();
-        if (prefix) return { group: prefix, shardLabel: suffix, classification: 'explicit_axis' };
-      }
+  }
+  // A job id has no spaces, so "test-shard-1" and "e2e_shard_2" are found by keyword alone.
+  const lower = trimmed.toLowerCase();
+  for (const kw of ['shard', 'slice', 'chunk', 'partition', 'bucket', 'split']) {
+    const kwIdx = lower.lastIndexOf(kw);
+    if (kwIdx <= 0) continue;
+    const before = lower[kwIdx - 1]!;
+    if (before !== ' ' && before !== '-' && before !== '_' && before !== '/') continue;
+    const suffix = trimmed.slice(kwIdx);
+    if (suffix.length <= 32 && isExplicitPartitionToken(suffix)) {
+      const prefix = trimmed.slice(0, kwIdx).replace(/[\s\-–—_/:]+$/, '').trim();
+      if (prefix) return { group: prefix, shardLabel: suffix, classification: 'explicit_axis' };
     }
   }
 

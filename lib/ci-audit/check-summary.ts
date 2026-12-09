@@ -5,12 +5,13 @@ function statusRank(status: CheckSummary['status']): number {
 }
 
 /** Checks whose findings come from both the static suite and runtime profiling. */
-const RUNTIME_ADJUSTED_CHECK_IDS: readonly CheckId[] = ['CI-13', 'CI-14'];
+const RUNTIME_ADJUSTED_CHECK_IDS: readonly CheckId[] = ['CI-04', 'CI-13', 'CI-14'];
 
 /**
- * Merge per-source check summaries into one ordered row per check. CI-13 and CI-14 are then
+ * Merge per-source check summaries into one ordered row per check. CI-04, CI-13 and CI-14 are then
  * recounted from the final active findings (after runtime evidence, static suppression and
- * waivers), so checks[] can never disagree with findings[] for them. Candidate leads do not count.
+ * waivers), so checks[] can never disagree with findings[] for them. Candidate leads and
+ * unverified-dynamic findings do not count.
  */
 export function summarizeChecks(summaries: CheckSummary[], activeFindings: Finding[]): CheckSummary[] {
   const byId = new Map<CheckId, CheckSummary>();
@@ -29,7 +30,7 @@ export function summarizeChecks(summaries: CheckSummary[], activeFindings: Findi
     });
   }
   for (const id of RUNTIME_ADJUSTED_CHECK_IDS) {
-    const open = activeFindings.filter((f) => f.id === id && f.status !== 'candidate').length;
+    const open = activeFindings.filter((f) => f.id === id && f.status !== 'candidate' && f.status !== 'unverified_dynamic').length;
     const prev = byId.get(id);
     if (!prev && open === 0) continue;
     const settled = prev && prev.status !== 'findings' ? prev.status : 'pass';
