@@ -99,6 +99,13 @@ export function serializeSnapshotAllowlist(
     ...(s.sample_insufficient ? { sample_insufficient: true } : {}),
     coverage: s.coverage,
     runs_count: s.runs_count,
+    ...(typeof s.pr_wall_p50_s === 'number' && Number.isFinite(s.pr_wall_p50_s) ? { pr_wall_p50_s: s.pr_wall_p50_s } : {}),
+    ...(typeof s.pr_wall_p95_s === 'number' && Number.isFinite(s.pr_wall_p95_s) ? { pr_wall_p95_s: s.pr_wall_p95_s } : {}),
+    ...(typeof s.pr_long_pole_job === 'string' && s.pr_long_pole_job.trim()
+      ? { pr_long_pole_job: opts.publicSafe ? escapePublicMarkdown(s.pr_long_pole_job, opts.repoRoot) : s.pr_long_pole_job }
+      : {}),
+    ...(typeof s.pr_long_pole_p50_s === 'number' && Number.isFinite(s.pr_long_pole_p50_s) ? { pr_long_pole_p50_s: s.pr_long_pole_p50_s } : {}),
+    ...(typeof s.pr_rerun_rate_pct === 'number' && Number.isFinite(s.pr_rerun_rate_pct) ? { pr_rerun_rate_pct: s.pr_rerun_rate_pct } : {}),
   };
 }
 
@@ -131,6 +138,10 @@ export function writeSnapshotHistoryFile(
 /** Format a compact HTML comment marker carrying rolling weekly snapshots for tracking-issue persistence. */
 export function formatSnapshotMarker(snapshots: CiAuditWeeklySnapshot[], opts: { publicSafe?: boolean; repoRoot?: string } = {}): string {
   const clean = snapshots.slice(-MAX_RETAINED_WEEKS).map((s) => serializeSnapshotAllowlist(s, opts));
-  const payload = JSON.stringify({ schema_version: 1, snapshots: clean });
+  // The payload sits inside an HTML comment, so no field may spell a comment delimiter
+  // (<!--, -->, --!>). JSON reads \u003c and \u003e back as < and >, so the round trip is exact.
+  const payload = JSON.stringify({ schema_version: 1, snapshots: clean })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e');
   return `${SNAPSHOT_MARKER_PREFIX}${payload}${SNAPSHOT_MARKER_SUFFIX}`;
 }

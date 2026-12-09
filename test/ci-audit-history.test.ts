@@ -2,15 +2,19 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import {
   FetchGitHubTransport,
   GitHubActionsHistoryClient,
   HistoryDiskCache,
   collectJobsForRuns,
   collectWorkflowRunsBisected,
+  jobAttemptCacheKey,
+  normalizeJob,
   type HistoryTransport,
   type TransportResponse,
 } from '../lib/github-actions-history';
+import { summarizeSafeHttpErrorBody } from '../lib/github-actions-normalize';
 import { ciAuditMain } from '../lib/ci-audit/cli';
 import { CiAuditError, type AuditReport } from '../lib/ci-audit/types';
 import {
@@ -450,5 +454,80 @@ describe('Step 11 transport & preflight boundary hardening', () => {
     expect(pre.truncated).toBe(true);
     expect(pre.truncationFlags).toContain('--max-list-calls');
     expect(pre.uncoveredRanges.length).toBe(4);
+  });
+
+  test('normalizeJob bounds untrusted fields and compacts unexecuted steps; v2 gzip cache enforces 16MB gunzip cap and v1-first prune', () => {
+    const raw = {
+      id: 42,
+      name: 'x'.repeat(400),
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-08T00:00:00Z',
+      started_at: '2026-12-08T00:00:02Z',
+      completed_at: '2026-12-08T00:00:30Z',
+      labels: Array.from({ length: 50 }, (_, i) => 'lbl-' + i + '-' + 'y'.repeat(200)),
+      steps: [
+        { number: 1, name: 'unexecuted', conclusion: null, started_at: null, completed_at: null },
+        ...Array.from({ length: 520 }, (_, i) => ({
+          number: i + 2,
+          name: 'step-' + i + '-' + 'z'.repeat(300),
+          conclusion: 'success',
+          started_at: '2026-12-08T00:00:02Z',
+          completed_at: '2026-12-08T00:00:03Z',
+        })),
+      ],
+    };
+    const norm = normalizeJob(raw, 100, 1, 'CI');
+    expect(norm.name.length).toBe(256);
+    expect(norm.labels.length).toBe(32);
+    expect(norm.labels[0]!.length).toBe(128);
+    expect(norm.steps!.length).toBe(500);
+    expect(norm.steps![0]!.name.startsWith('step-0-')).toBe(true);
+    expect(norm.steps![0]!.name.length).toBe(256);
+    expect(norm.created_at).toBe('2026-12-08T00:00:00Z');
+
+    // v2 cache key + gzip round-trip + 16 MB gunzip bomb rejection + v1-first prune
+    const dir = makeDir('ci-hist-v2cache-');
+    const stateRoot = path.join(dir, 'state');
+    const cache = new HistoryDiskCache({ repoRoot: dir, stateRoot });
+    const now = Date.parse('2026-12-08T12:00:00Z');
+    const v2Key = jobAttemptCacheKey(100, 1);
+    expect(v2Key).toBe('jobs:v2:100:1');
+    cache.set('acme/app', v2Key, [norm], now);
+    expect(cache.has('acme/app', v2Key, now)).toBe(true);
+    const roundTrip = cache.get<typeof norm[]>('acme/app', v2Key, now);
+    expect(roundTrip?.length).toBe(1);
+    expect(roundTrip![0]!.steps?.length).toBe(500);
+
+    // Verify file on disk is actually gzip-compressed (.v2.json.gz)
+    const repoCacheDir = fs.readdirSync(cache.cacheRoot).map((n) => path.join(cache.cacheRoot, n)).find((p) => fs.statSync(p).isDirectory())!;
+    const v2Files = fs.readdirSync(repoCacheDir).filter((f) => f.endsWith('.v2.json.gz'));
+    expect(v2Files.length).toBe(1);
+
+    // Replace gzip file with a >16 MB decompressed bomb (tiny compressed zeros -> >17 MB uncompressed) -> cache.get must refuse cleanly!
+    const bombBuf = zlib.gzipSync(Buffer.alloc(17 * 1024 * 1024, 0x20));
+    fs.writeFileSync(path.join(repoCacheDir, v2Files[0]!), bombBuf);
+    expect(cache.get('acme/app', v2Key, now)).toBeNull();
+
+    // v1-first eviction priority: seed one large v1 entry (newer mtime) and one valid v2 entry (older mtime)
+    const dir2 = makeDir('ci-hist-prune-');
+    const cache2 = new HistoryDiskCache({ repoRoot: dir2, stateRoot: path.join(dir2, 'state') });
+    cache2.set('acme/app', jobAttemptCacheKey(200, 1), [{ id: 1, pad: 'a'.repeat(50_000) }], now - 10_000);
+    cache2.set('acme/app', 'jobs:200:1', [{ id: 1, pad: 'b'.repeat(600_000) }], now);
+    // Prune with a tight maxMb that forces eviction -> v1 must be evicted while v2 survives!
+    const pruned = cache2.prune({ maxMb: 0.1, nowMs: now });
+    expect(pruned.removedFiles).toBeGreaterThanOrEqual(1);
+    expect(cache2.has('acme/app', 'jobs:200:1', now)).toBe(false);
+    expect(cache2.has('acme/app', jobAttemptCacheKey(200, 1), now)).toBe(true);
+  });
+
+  test('an API error message is masked before it is cut to 120 characters', () => {
+    const sample = ['ghp', 'a1B2'.repeat(9)].join('_');
+    const straddlingToken = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'x'.repeat(100)} ${sample} tail` }));
+    expect(straddlingToken).not.toContain('ghp_a1B2');
+    expect(straddlingToken.length).toBeLessThanOrEqual(120);
+    const straddlingUrl = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'y'.repeat(96)} https://user:${'hunter2'.repeat(4)}@proxy.example/x` }));
+    expect(straddlingUrl).not.toContain('hunter2');
+    expect(straddlingUrl.length).toBeLessThanOrEqual(120);
   });
 });
