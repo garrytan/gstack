@@ -54,43 +54,99 @@ function isHttpUrl(src: string): boolean {
   }
 }
 
-function decodeBase64(base64: string): Buffer {
-  const normalized = base64.replace(/-/g, "+").replace(/_/g, "/");
-  return Buffer.from(normalized, "base64");
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_CODES = new Int16Array(128).fill(-1);
+for (let i = 0; i < 64; i += 1) BASE64_CODES[BASE64_ALPHABET.charCodeAt(i)] = i;
+BASE64_CODES["-".charCodeAt(0)] = 62;
+BASE64_CODES["_".charCodeAt(0)] = 63;
+const BASE64_PADDING = "=".charCodeAt(0);
+
+/** Mirrors html-to-docx 2.0.0's base64ToBytes (ignores code units >= 128). */
+function base64ToBytes(input: string): Uint8Array {
+  const bytes = new Uint8Array(Math.floor((input.length * 3) / 4) + 3);
+  let length = 0;
+  let accumulator = 0;
+  let bits = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const charCode = input.charCodeAt(i);
+    if (charCode === BASE64_PADDING) break;
+    const value = charCode < 128 ? BASE64_CODES[charCode] : -1;
+    if (value >= 0) {
+      accumulator = ((accumulator << 6) | value) & 0xffffff;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        bytes[length] = (accumulator >> bits) & 255;
+        length += 1;
+      }
+    }
+  }
+  return bytes.subarray(0, length);
+}
+
+function isIcnsBytes(bytes: Uint8Array): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x69 && bytes[1] === 0x63 && bytes[2] === 0x6e && bytes[3] === 0x73;
 }
 
 function isIcns(base64: string | null | undefined): boolean {
-  return base64 != null && decodeBase64(base64).toString("ascii", 0, 4) === "icns";
+  if (base64 == null) return false;
+  if (isIcnsBytes(base64ToBytes(base64))) return true;
+  const normalized = base64.replace(/-/g, "+").replace(/_/g, "/");
+  return Buffer.from(normalized, "base64").toString("ascii", 0, 4) === "icns";
 }
 
 function measureSafely(base64: string | null | undefined): boolean {
   if (!base64) return false;
   try {
-    const { width, height } = imageSize(decodeBase64(base64));
+    const { width, height } = imageSize(base64ToBytes(base64));
     return typeof width === "number" && typeof height === "number";
   } catch {
     return false;
   }
 }
 
+function hasUnclosedQuote(tag: string): boolean {
+  let quote: string | null = null;
+  for (let i = 0; i < tag.length; i += 1) {
+    const ch = tag[i];
+    if (quote === null) {
+      if (ch === "\"" || ch === "'") quote = ch;
+    } else if (ch === quote) {
+      quote = null;
+    }
+  }
+  return quote !== null;
+}
+
 type ImageVerdict = "ok" | "icns" | "unreadable";
 
 /**
- * Classifies an <img> src across both html-to-docx 2.0.0 call sites:
+ * Classifies an <img> src across html-to-docx 2.0.0's image call sites:
  * prepareImage matches raw src and URI-decodes the payload; buildImage
- * URI-decodes the whole src, matches that, and sizes the payload as is.
+ * URI-decodes the whole src, matches that, and sizes the payload as is;
+ * createMediaFile requires a slash in the MIME type and decodes once more.
  */
 function classifyImageSrc(src: unknown): ImageVerdict {
-  if (typeof src !== "string") return "ok";
+  if (typeof src !== "string") return "unreadable";
   const raw = src.match(DATA_URI);
   const rawPayload = raw ? tryDecode(raw[2]) : null;
   const decodedSrc = tryDecode(src);
-  const decodedPayload = decodedSrc?.match(DATA_URI)?.[2] ?? null;
+  const decodedMatch = decodedSrc?.match(DATA_URI) ?? null;
+  const decodedPayload = decodedMatch?.[2] ?? null;
 
   if ((raw && isIcns(rawPayload)) || isIcns(decodedPayload)) return "icns";
   if (isHttpUrl(src)) return "ok";
 
-  if (!raw || !measureSafely(rawPayload) || !decodedSrc || !measureSafely(decodedPayload)) {
+  if (
+    !raw ||
+    !raw[1].includes("/") ||
+    !measureSafely(rawPayload) ||
+    !decodedSrc ||
+    !decodedMatch ||
+    !decodedMatch[1].includes("/") ||
+    !measureSafely(decodedPayload) ||
+    tryDecode(decodedSrc) === null
+  ) {
     return "unreadable";
   }
   return "ok";
@@ -132,8 +188,10 @@ export function guardDocxImages(
 ): string {
   const strict = opts?.strict === true;
   const guarded = html.replace(IMG_TAG, (tag) => {
+    if (hasUnclosedQuote(tag)) return tag;
     const src = tag.match(SRC_ATTR);
-    const verdict = classifyImageSrc(src?.[1] ?? src?.[2] ?? src?.[3]);
+    const rawAttr = src?.[1] ?? src?.[2] ?? src?.[3];
+    const verdict = classifyImageSrc(rawAttr?.replace(/[\r\n]/g, " "));
     if (verdict === "ok") return tag;
     if (verdict === "icns") {
       const msg = "docx: dropped an ICNS image (unsupported format blocked by guard)";

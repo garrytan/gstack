@@ -159,6 +159,56 @@ try {
     }
   });
 
+  test("guard matches html-to-docx base64 decoder, multiline payloads, missing src, and slashless MIME", () => {
+    const validPngB64 = fs.readFileSync(path.join(FIXTURES, "wide.png")).toString("base64");
+    const wrappedPngB64 = validPngB64.slice(0, 40) + "\r\n" + validPngB64.slice(40, 80) + "\n" + validPngB64.slice(80);
+    const wrappedHtml = `<p><img src="data:image/png;base64,${wrappedPngB64}"></p>`;
+    const keptWarnings: string[] = [];
+    expect(guardDocxImages(wrappedHtml, msg => keptWarnings.push(msg), { strict: true })).toBe(wrappedHtml);
+    expect(keptWarnings).toEqual([]);
+
+    // Non-ASCII code unit >= 128 whose low byte equals 'i' (0x69): Bun Buffer.from decodes it,
+    // but html-to-docx base64ToBytes skips >= 128 and would otherwise warn with the raw URI.
+    const sneakyNonAscii = String.fromCharCode(0x0100 + validPngB64.charCodeAt(0)) + validPngB64.slice(1);
+    const nonAsciiUri = `data:image/png;base64,${sneakyNonAscii}`;
+    const dropWarnings: string[] = [];
+    expect(guardDocxImages(`<p><img src="${nonAsciiUri}"></p>`, msg => dropWarnings.push(msg))).toBe("<p></p>");
+    expect(guardDocxImages(`<p><img alt="chart"></p>`, msg => dropWarnings.push(msg))).toBe("<p></p>");
+    expect(guardDocxImages(`<p><img src="data:image;base64,${validPngB64}"></p>`, msg => dropWarnings.push(msg))).toBe("<p></p>");
+    expect(dropWarnings).toHaveLength(3);
+    expect(() => guardDocxImages(`<p><img alt=">"></p>`, () => {})).toThrow("hides an unreadable or unsupported inline image");
+    expect(() => guardDocxImages(`<p><img alt="chart"></p>`, () => {}, { strict: true })).toThrow("re-run without --strict");
+
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-docx-parity-"));
+    try {
+      fs.writeFileSync(
+        path.join(workDir, "wrapped.md"),
+        `# Wrapped\n\n<img src="data:image/png;base64,${wrappedPngB64}">\n`,
+      );
+      const wrappedOut = path.join(workDir, "wrapped.docx");
+      const wrappedScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(path.join(workDir, "wrapped.md"))}, output: ${JSON.stringify(wrappedOut)}, to: "docx", quiet: true, strict: true });`;
+      const wrappedRun = Bun.spawnSync([process.execPath, "-e", wrappedScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(wrappedRun.exitCode).toBe(0);
+      expect(wrappedRun.stderr.toString()).toBe("");
+      expect(unzip(["-p", wrappedOut, "word/document.xml"]).toString("utf8")).toContain("<w:drawing>");
+
+      fs.writeFileSync(
+        path.join(workDir, "bad.md"),
+        `# Bad\n\n<img src="${nonAsciiUri}">\n\n<img alt="chart">\n`,
+      );
+      const badOut = path.join(workDir, "bad.docx");
+      const badScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(path.join(workDir, "bad.md"))}, output: ${JSON.stringify(badOut)}, to: "docx", quiet: true });`;
+      const badRun = Bun.spawnSync([process.execPath, "-e", badScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(badRun.exitCode).toBe(0);
+      expect(badRun.stderr.toString()).toBe("");
+      expect(unzip(["-p", badOut, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
   test("an ICNS file named .png is dropped with a warning instead of hanging the conversion", () => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-docx-icns-"));
     try {
