@@ -95,7 +95,7 @@ body one at a time in a throwaway copy (never mutating the working tree) and fla
 functions whose tests still pass (`SURVIVED`):
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-test-knockout --file <src-file> --cmd "<test-cmd>" --deadline 120000 --json
+~/.claude/skills/gstack/bin/gstack-test-knockout --file <source-file-under-test> --cmd "<tests>" --deadline 120000 --json
 ```
 
 Use `--diff <ref>` instead of `--file` to check changed source files. Any `SURVIVED`
