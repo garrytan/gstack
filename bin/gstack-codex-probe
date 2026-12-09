@@ -1017,10 +1017,11 @@ _gstack_codex_role_args() {
 }
 
 _gstack_codex_preflight() {
-  local _native_review=0 _cfg="" _cfg_rc=0 _mode="" _mp=0 _ps=""
+  local _native_review=0 _respect_deadline=0 _cfg="" _cfg_rc=0 _mode="" _mp=0 _ps=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --native-review) _native_review=1; shift ;;
+      --respect-deadline) _respect_deadline=1; shift ;;
       *) return 64 ;;
     esac
   done
@@ -1055,6 +1056,23 @@ _gstack_codex_preflight() {
   elif ! _gstack_codex_auth_probe >/dev/null 2>&1; then
     _mode="not_authed"; _gstack_codex_log_event codex_auth_failed >/dev/null 2>&1 || true
   else
+    # Standalone /review (--native-review) or explicit --respect-deadline: skip live probes
+    # when <240s remain before GSTACK_DEADLINE_EPOCH (same 180s reserve + 60s min as outside-voice).
+    if [ "$_native_review" -eq 1 ] || [ "$_respect_deadline" -eq 1 ]; then
+      case "${GSTACK_TIME_BUDGET:-}" in
+        [oO][fF][fF]) ;;
+        *)
+          if [ -n "${GSTACK_DEADLINE_EPOCH:-}" ] && [[ "$GSTACK_DEADLINE_EPOCH" =~ ^[0-9]{9,11}$ ]]; then
+            local _tb_now _tb_rem
+            _tb_now="${EPOCHSECONDS:-$(date +%s)}"
+            _tb_rem=$(( 10#$GSTACK_DEADLINE_EPOCH - 10#$_tb_now ))
+            if [ "$_tb_rem" -lt 240 ]; then
+              _mode="time_budget"
+            fi
+          fi ;;
+      esac
+    fi
+    if [ -z "$_mode" ]; then
     _gstack_codex_sandbox_preflight >&2 || _mp=3
     if [ "$_mp" -eq 0 ]; then
       _GSTACK_CODEX_PROBE_STATE=""
@@ -1088,6 +1106,7 @@ _gstack_codex_preflight() {
       _mode="unverified (rate_limited)"
     else
       _mode="ready"; _gstack_codex_version_check >&2 || true
+    fi
     fi
   fi
   printf 'CODEX_MODE: %s\n' "$_mode"

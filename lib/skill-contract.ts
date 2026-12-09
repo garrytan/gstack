@@ -921,7 +921,9 @@ function parsePrecisionSelect(run: TranscriptEvent[]): ParsedPrecisionSelect | n
 export type TimeBudgetHint = 'skip' | 'low' | 'normal';
 
 const SKILL_START_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*(?:gstack-skill-start|gstack-skill-load["']?\s+start)["']?(?:\s|$)/;
-const SKILL_START_FORGE_CMD_RE = /(?:^|[\s(`"'])(?:echo|printf|cat|git|head|tail|sed|awk|grep|rg|python3?|node|bun)\b/;
+const SKILL_START_FORGE_CMD_RE = /(?:^|[\s(`"'])(?:echo|printf|cat|git|head|tail|sed|awk|grep|rg|python3?|node|bun|source|eval)\b|(?:^|[\s(`"'])\.(?:\s|$)/;
+const CODEX_PREAMBLE_ROOT_SEG_RE = /^[A-Za-z_][A-Za-z0-9_]*=\$\(git\s+rev-parse\s+--show-toplevel(?:\s+2>\/dev\/null)?\)(?:\/[A-Za-z0-9_./-]+)?$/;
+const CODEX_PREAMBLE_FALLBACK_ECHO_RE = /^echo\s+["']gstack:\s*no install found\b[^"'`]*["']\s*>&2$/;
 const TIME_BUDGET_LINE_RE = /^TIME_BUDGET:\s*(skip|low|normal)\s+remaining=\d+s\s+source=GSTACK_DEADLINE_EPOCH$/m;
 
 function extractSkillStartTimeBudgetBlock(text: string): TimeBudgetHint | null {
@@ -957,11 +959,18 @@ function detectSkillStartTimeBudget(run: TranscriptEvent[], skill: string): Time
     if (r.isError) continue;
     if (/TIME_BUDGET|GSTACK_DEADLINE_EPOCH/i.test(r.command)) continue;
     const stripped = stripShellHeredocs(stripShellComments(r.command)).code;
-    const segs = splitShellSegmentsWithOps(stripped).map(s => s.text.trim()).filter(Boolean);
+    const segsWithOps = splitShellSegmentsWithOps(stripped).map(s => ({ ...s, text: s.text.trim() })).filter(s => s.text.length > 0);
+    const segs = segsWithOps.map(s => s.text);
     const startSegs = segs.filter(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && SKILL_START_SEG_RE.test(seg));
     if (!startSegs.length) continue;
-    // Reject compound commands that pipe/chain arbitrary output emitters alongside gstack-skill-start.
-    if (segs.some(seg => !SKILL_START_SEG_RE.test(seg) && SKILL_START_FORGE_CMD_RE.test(seg))) continue;
+    // Reject compound commands that pipe/chain arbitrary output emitters or env-sourcing alongside gstack-skill-start,
+    // while allowing the generated Codex preamble's root-resolution and stderr missing-install fallback segments.
+    const isBenignCodexPreambleSeg = (s: { text: string; prevOp: string; nextPipe: boolean }) =>
+      !s.nextPipe && (
+        CODEX_PREAMBLE_ROOT_SEG_RE.test(s.text) ||
+        (s.prevOp === '||' && CODEX_PREAMBLE_FALLBACK_ECHO_RE.test(s.text) && !s.text.includes('$('))
+      );
+    if (segsWithOps.some(s => !SKILL_START_SEG_RE.test(s.text) && !isBenignCodexPreambleSeg(s) && SKILL_START_FORGE_CMD_RE.test(s.text))) continue;
     const skillMatch = startSegs.some(seg => {
       const m = /--skill(?:=|\s+)["']?([^\s"']+)["']?/.exec(seg);
       return !m || sameSkill(m[1], skill);
@@ -2969,10 +2978,14 @@ function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad,
  */
 export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number; env?: NodeJS.ProcessEnv; verifyFinish?: FinishVerifier } = {}): CheckResult {
   const events = t.events;
-  const loads = skillLoads(t).filter(l => sameSkill(l.skill, skill));
+  const allLoads = skillLoads(t);
+  const loads = allLoads.filter(l => sameSkill(l.skill, skill));
   const load = (opts.loadLine === undefined ? loads[loads.length - 1] : loads.find(l => l.line === opts.loadLine)) ?? null;
   const next = load ? loads.find(l => l.at > load.at) : undefined;
   const run = load ? events.slice(load.at + 1, next?.at) : [];
+  const nextOtherLoad = load ? allLoads.find(l => l.at > load.at && !sameSkill(l.skill, skill)) : undefined;
+  const ownEnd = nextOtherLoad && (!next || nextOtherLoad.at < next.at) ? nextOtherLoad.at : next?.at;
+  const ownRun = load ? events.slice(load.at + 1, ownEnd) : [];
   const results = new Map<string, ToolResult>();
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
   const waived = load ? waivers(run, skill, results) : new Map<string, string>();
@@ -2987,7 +3000,7 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const deepOverride = load ? promptRequestsDeepReview(events, load) : false;
   const contractInlineSpec = contract.items.find(it => it.kind === 'agent_dispatch' && it.inline_under)?.inline_under ?? null;
   const contractInlineDefault = contract.items.some(it => it.kind === 'agent_dispatch' && it.inline_default === true);
-  const timeBudget = load ? detectSkillStartTimeBudget(run, skill) : null;
+  const timeBudget = load ? detectSkillStartTimeBudget(ownRun, skill) : null;
   const effectiveDeepOverride = deepOverride && timeBudget !== 'low';
   const checked = codex ? contract.items.filter(item => !CODEX_SKIPPED_KINDS.includes(item.kind) && !CODEX_HOST_SKIPPED_KINDS.includes(item.kind)) : contract.items;
   const items: ItemResult[] = load ? checked.map(item => {

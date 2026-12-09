@@ -5919,7 +5919,7 @@ _codex_hook_gate() {
         esac
       fi
     else
-      log "  warning: could not remove gstack's Codex $event hook from $CODEX_HOOKS_FILE"
+      log "  warning: could not remove gstack's Codex $event hook from $CODEX_HOOKS_FILE${_cx_rem:+ ($_cx_rem)}"
     fi
     return 0
   fi

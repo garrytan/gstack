@@ -307,7 +307,9 @@ if [ -s "$_GH/projects/${SLUG:-unknown}/.former-slugs" ]; then
   done
 fi
 _LEARN_FILE="$_GH/projects/${SLUG:-unknown}/learnings.jsonl"
-if [ -f "$_LEARN_FILE" ]; then
+if [ "$_TB_STATE" = "skip" ] && { [ "$SKILL_NAME" = "review" ] || [ "$SKILL_NAME" = "learn" ]; }; then
+  echo "LEARNINGS: skipped (time_budget)"
+elif [ -f "$_LEARN_FILE" ]; then
   _LEARN_COUNT=$(wc -l < "$_LEARN_FILE" 2>/dev/null | tr -d ' ')
   echo "LEARNINGS: $_LEARN_COUNT entries loaded"
   if [ "$_LEARN_COUNT" -gt 5 ] 2>/dev/null; then

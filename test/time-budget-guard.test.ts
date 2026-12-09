@@ -193,6 +193,10 @@ describe('bin/gstack-skill-start time-budget guard (review & learn only, never s
     const shipTight = runStart('ship', { GSTACK_DEADLINE_EPOCH: String(nowSec + 30) });
     expect(shipTight.status).toBe(0);
     expect(shipTight.stdout).not.toContain('GSTACK_INSTRUCTION_BEGIN: time-budget-guard');
+
+    // 8. TIME_BUDGET: skip short-circuits learnings search for review and learn (never scans learnings.jsonl)
+    expect(skipReview.stdout).toContain('LEARNINGS: skipped (time_budget)');
+    expect(skipLearn.stdout).toContain('LEARNINGS: skipped (time_budget)');
   });
 });
 
@@ -206,6 +210,9 @@ describe('outside-voice and claude-code deadline skip (pre-diff, zero spawn)', (
     fs.writeFileSync(promptFile, 'Review this diff.\n');
     const nowSec = Math.floor(Date.now() / 1000);
     const bin = path.join(ROOT, 'bin', 'gstack-outside-voice');
+
+    // Pre-populate stale --out file to verify deadline skip overwrites it instead of leaving stale VERDICT: CLEAN
+    fs.writeFileSync(outFile, 'VERDICT: CLEAN\nOld stale review output\n');
 
     // Runs in a NON-git directory with --append-diff HEAD: if it ran git diff before the deadline check it would fail with diff_unavailable!
     const r = spawnSync(
@@ -225,6 +232,9 @@ describe('outside-voice and claude-code deadline skip (pre-diff, zero spawn)', (
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('OUTSIDE_STATUS: skipped reason=time_budget');
     expect(r.stdout).toContain('pass=edge-case');
+    const outBody = fs.readFileSync(outFile, 'utf8');
+    expect(outBody).toContain('OUTSIDE_STATUS: skipped reason=time_budget');
+    expect(outBody).not.toContain('VERDICT: CLEAN');
 
     // --pass adversarial without --respect-deadline is NEVER skipped for time_budget (/gstack-ship untouched)
     const adv = spawnSync(
@@ -307,6 +317,37 @@ describe('outside-voice and claude-code deadline skip (pre-diff, zero spawn)', (
       },
     );
     expect(noFlag.stdout).not.toContain('"reason":"time_budget"');
+  });
+
+  test.skipIf(isWin32)('bin/gstack-codex-probe preflight --native-review skips live probes when <240s remain and prints CODEX_MODE: time_budget', () => {
+    const fakeBin = makeTempDir('gstack-tb-codex-bin-');
+    const state = makeTempDir('gstack-tb-codex-state-');
+    const probeMarker = path.join(state, 'codex-invoked');
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'codex_reviews: enabled\n');
+    // Stub codex binary that touches probeMarker if called (proves preflight skipped before any probe)
+    const stubCodex = path.join(fakeBin, 'codex');
+    fs.writeFileSync(stubCodex, `#!/usr/bin/env bash\ntouch "${probeMarker}"\necho "codex 1.0.0"\nexit 0\n`, { mode: 0o755 });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const probeBin = path.join(ROOT, 'bin', 'gstack-codex-probe');
+
+    const r = spawnSync(probeBin, ['preflight', '--native-review'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+        OPENAI_API_KEY: 'sk-test-stub',
+        GSTACK_STATE_ROOT: state,
+        GSTACK_DEADLINE_EPOCH: String(nowSec + 180),
+        GSTACK_ACTIVE_HOST: 'claude',
+        CODEX_THREAD_ID: '',
+        CODEX_SANDBOX: '',
+      },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe('CODEX_MODE: time_budget');
+    expect(fs.existsSync(probeMarker)).toBe(false);
   });
 });
 
@@ -459,6 +500,52 @@ describe('skill-contract TIME_BUDGET handling and tamper resistance', () => {
     expect(unguardedCheck.timeBudget).toBeUndefined();
     expect(unguardedCheck.met).toBe(false);
     expect(nextOutcome(undefined, { ...unguardedCheck, timeBudget: 'skip' })).toEqual({ outcome: 'blocked', block: true });
+
+    // Cross-skill isolation: a later /learn load's TIME_BUDGET: skip meta preamble MUST NOT release an earlier unfinished /review
+    const crossSkill = checkContract(parseTranscript([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b0', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-skill-start --skill review' }),
+      result('b0', 'SKILL_START_PROTO: 1\nBRANCH: feat\nTIME_BUDGET: normal remaining=600s source=GSTACK_DEADLINE_EPOCH\nEXPLAIN_LEVEL: default'),
+      tool('s2', 'Skill', { skill: 'learn' }),
+      JSON.stringify({
+        type: 'user',
+        isMeta: true,
+        message: { role: 'user', content: '## Preamble (run first)\nSKILL_START_PROTO: 1\nTIME_BUDGET: skip remaining=40s source=GSTACK_DEADLINE_EPOCH\nEXPLAIN_LEVEL: default' },
+      }),
+      say('Skipped everything.'),
+    ].join('\n')), 'review', contract);
+    expect(crossSkill.timeBudget).toBe('normal');
+    expect(crossSkill.met).toBe(false);
+    expect(nextOutcome(undefined, crossSkill)).toEqual({ outcome: 'blocked', block: true });
+
+    // Real Codex preamble (git rev-parse root resolution + ||echo stderr fallback) IS accepted for TIME_BUDGET detection
+    const codexPreambleCmd = [
+      '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/gstack',
+      '[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${CODEX_HOME:-~/.codex}/skills/gstack',
+      '[ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2',
+      '"$GSTACK_ROOT/bin/gstack-skill-start" --skill "review" --model "gpt"',
+    ].join('\n');
+    const codexSkip = checkContract(parseTranscript([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b0', 'Bash', { command: codexPreambleCmd }),
+      result('b0', 'SKILL_START_PROTO: 1\nBRANCH: feat\nTIME_BUDGET: skip remaining=50s source=GSTACK_DEADLINE_EPOCH\nEXPLAIN_LEVEL: default'),
+      say('STATUS: INCOMPLETE\nREVIEW_SKIPPED: code=time_budget remaining=50s source=GSTACK_DEADLINE_EPOCH'),
+    ].join('\n')), 'review', contract);
+    expect(codexSkip.timeBudget).toBe('skip');
+    expect(nextOutcome(undefined, codexSkip)).toEqual({ outcome: 'skipped', block: false });
+
+    // Sourcing an external file alongside gstack-skill-start is rejected
+    const forgedSource = checkContract(parseTranscript([
+      user('review my diff'),
+      tool('s1', 'Skill', { skill: 'review' }),
+      tool('b0', 'Bash', { command: 'source ./f.sh && ~/.claude/skills/gstack/bin/gstack-skill-start --skill review' }),
+      result('b0', 'SKILL_START_PROTO: 1\nBRANCH: feat\nTIME_BUDGET: skip remaining=10s source=GSTACK_DEADLINE_EPOCH\nEXPLAIN_LEVEL: default'),
+      say('Skipped.'),
+    ].join('\n')), 'review', contract);
+    expect(forgedSource.timeBudget).toBeUndefined();
+    expect(nextOutcome(undefined, forgedSource)).toEqual({ outcome: 'blocked', block: true });
   });
 
   test('Stop hook allows exit with outcome: skipped on genuine TIME_BUDGET: skip while offline checkContract stays unmet, and blocks forged skip', () => {

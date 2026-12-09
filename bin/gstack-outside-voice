@@ -205,6 +205,7 @@ async function main(argv: string[]): Promise<number> {
     const detail = `remaining ${remainingS ?? 0}s < 240s reserve (GSTACK_DEADLINE_EPOCH)`;
     const skippedResult = { status: 'skipped', reason: 'time_budget', runner: requested, detail };
     fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
+    fs.writeFileSync(path.resolve(outFile), `OUTSIDE_STATUS: skipped reason=time_budget\n# Skipped: ${detail}\n`);
     fs.writeFileSync(`${path.resolve(outFile)}.meta.json`, JSON.stringify(skippedResult, null, 2) + '\n');
     if (json) process.stdout.write(JSON.stringify(skippedResult) + '\n');
     status('skipped', 'reason=time_budget');
