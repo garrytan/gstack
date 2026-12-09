@@ -200,13 +200,21 @@ async function main(argv: string[]): Promise<number> {
     status('not_run', 'reason=consent_missing');
     return EXIT.refused;
   }
-  const respectDeadline = (pass === 'edge-case' || rest.includes('--respect-deadline')) && requested !== 'host-subagent' && !resultFile;
+  const choice = selectRunner(requested, { model, resultFile }, fallbackText);
+  const effectiveRunner = choice.runner ?? requested;
+  if (choice.runner && statusSink) statusSink.provider = choice.runner;
+  const respectDeadline = (pass === 'edge-case' || rest.includes('--respect-deadline')) && effectiveRunner !== 'host-subagent';
+  const unlinkIfExists = (p: string) => { try { fs.unlinkSync(p); } catch (e: any) { if (e?.code !== 'ENOENT') throw e; } };
   const writeDeadlineSkip = (remainingS: number | undefined): number => {
     const detail = `remaining ${remainingS ?? 0}s < 240s reserve (GSTACK_DEADLINE_EPOCH)`;
-    const skippedResult = { status: 'skipped', reason: 'time_budget', runner: requested, detail };
-    fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
-    fs.writeFileSync(path.resolve(outFile), `OUTSIDE_STATUS: skipped reason=time_budget\n# Skipped: ${detail}\n`);
-    fs.writeFileSync(`${path.resolve(outFile)}.meta.json`, JSON.stringify(skippedResult, null, 2) + '\n');
+    const skippedResult = { status: 'skipped', reason: 'time_budget', runner: effectiveRunner, detail };
+    const outPath = path.resolve(outFile);
+    const metaPath = `${outPath}.meta.json`;
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    unlinkIfExists(outPath);
+    unlinkIfExists(metaPath);
+    fs.writeFileSync(outPath, `OUTSIDE_STATUS: skipped reason=time_budget\n# Skipped: ${detail}\n`, { mode: 0o600 });
+    fs.writeFileSync(metaPath, JSON.stringify(skippedResult, null, 2) + '\n', { mode: 0o600 });
     if (json) process.stdout.write(JSON.stringify(skippedResult) + '\n');
     status('skipped', 'reason=time_budget');
     return EXIT.ok;
@@ -215,7 +223,6 @@ async function main(argv: string[]): Promise<number> {
     const preDeadline = clampOutsideTimeoutMs(timeoutMs ?? 300_000);
     if (preDeadline.skip) return writeDeadlineSkip(preDeadline.remainingS);
   }
-  const choice = selectRunner(requested, { model, resultFile }, fallbackText);
   if (!choice.runner) {
     process.stderr.write(resultLine('gstack-outside-voice run', 'OUTSIDE_RUNNER_UNAVAILABLE', choice.reason) + '\n');
     if (requested === 'codex-cli') process.stderr.write('Codex outside review unavailable: codex-cli not ready and no other runner configured. Missing coverage.\n');

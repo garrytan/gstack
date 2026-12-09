@@ -388,6 +388,21 @@ describe('bisect: one executor per prefix, one trial per case', () => {
     fs.writeFileSync(path.join(knownSub, 'e2e-20261207.json'), JSON.stringify({ tests: [{ name: 'case-a', cost_usd: 1.5 }] }));
     fs.writeFileSync(path.join(unknownSub, 'e2e-20261207.json'), JSON.stringify({ tests: [{ name: 'case-a', cost_known: false }] }));
     expect(evalDirCostUsd(mixedDir, 'case-a')).toBeNull();
+
+    // Unreadable/non-directory evalDir returns null instead of throwing and converting a completed bisect verdict into INCOMPLETE.
+    const notADir = path.join(scratch, 'not-a-dir');
+    fs.writeFileSync(notADir, 'not a directory');
+    expect(evalDirCostUsd(notADir, 'case-a')).toBeNull();
+    const guardedEvalRoot = path.join(scratch, 'guarded-bisect');
+    fs.mkdirSync(guardedEvalRoot, { recursive: true });
+    fs.writeFileSync(path.join(guardedEvalRoot, 'case-a'), 'blocks readdirSync with ENOTDIR');
+    const guarded = await runBisectPrefix(
+      { schema: 1, nonce: 'gate.bisect-guard', cases: [{ id: 'case-a', kind: 'rule' }], prefixes: [B] },
+      1,
+      { rootDir: scratch, evalDir: guardedEvalRoot, checkedOut: B, runCase: async () => ({ status: 'PASS', redClass: null }) },
+    );
+    expect(guarded.panels[0]).toEqual({ case: 'case-a', kind: 'rule', status: 'PASS', red_class: null, cost_usd: null });
+    expect(guarded.cost_usd).toBeNull();
   });
 });
 

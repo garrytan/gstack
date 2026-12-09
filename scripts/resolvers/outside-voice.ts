@@ -139,7 +139,7 @@ if [ "$_OUTSIDE_SKIP" -eq 42 ]; then echo 'OUTSIDE_STATUS: skipped reason=time_b
 [ "$_OUTSIDE_SKIP" -eq 0 ] || { [ "$_OUTSIDE_EXIT" -ne 0 ] || _OUTSIDE_EXIT=1; }` : `bun --no-env-file --config=/dev/null -e 'const r=await Bun.file(process.argv[1]).json(); await Bun.write(process.argv[3],typeof r.stderr==="string"?r.stderr:""); if(r.status!=="completed" || typeof r.result!=="string" || !r.result.trim()) process.exit(1); await Bun.write(process.argv[2],r.result)' "$_OUTSIDE_TMP/result.json" "$_OUTSIDE_TMP/text" "$_OUTSIDE_TMP/stderr" || { [ "$_OUTSIDE_EXIT" -ne 0 ] || _OUTSIDE_EXIT=1; }`}`;
   const preDiffDeadline = v.id === 'claude-code' && opts.respectDeadline
     ? `case "\${GSTACK_TIME_BUDGET:-}" in [oO][fF][fF]) ;; *)
-  if [[ "\${GSTACK_DEADLINE_EPOCH:-}" =~ ^[0-9]{9,11}$ ]]; then
+  if [[ "\${GSTACK_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]{8,10}$ ]]; then
     _TB_REM=$(( 10#$GSTACK_DEADLINE_EPOCH - 10#$(date +%s) ))
     if [ "$_TB_REM" -lt 240 ]; then
       echo '{"status":"skipped","reason":"time_budget"}'
