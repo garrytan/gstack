@@ -780,6 +780,173 @@ chmod +x "${fakeBin}"`;
     expect(missingRefCheck.stdout).toContain('GIT: missing-remote-ref');
     expect(missingRefCheck.stdout + missingRefCheck.stderr).not.toContain('redacted999');
   });
+
+  test('keeps existing >= floor Bun on PATH and never prepends older managed Bun 1.4.2 ahead of 1.4.4', () => {
+    const fx = initOriginAndClone({ packageBun: '>=1.4.2' });
+    const freshEpoch = String(1_700_000_000 + 100);
+    const noBunPath = (process.env.PATH ?? '/usr/bin:/bin')
+      .split(path.delimiter)
+      .filter((d) => d && !fs.existsSync(path.join(d, 'bun')))
+      .join(path.delimiter) || '/usr/bin:/bin';
+    const writeBun = (dir: string, version: string) => {
+      fs.mkdirSync(dir, { recursive: true });
+      const bin = path.join(dir, 'bun');
+      fs.writeFileSync(bin, `#!/usr/bin/env sh\n[ "$1" = "--version" ] && { echo "${version}"; exit 0; }\nexit 1\n`, { mode: 0o755 });
+      return bin;
+    };
+
+    const sysBun144Dir = path.join(fx.dir, 'sys-144');
+    const sysBun144 = writeBun(sysBun144Dir, '1.4.4');
+    const homeDir = path.join(fx.dir, 'home');
+    const localBinDir = path.join(homeDir, '.local', 'bin');
+    writeBun(localBinDir, '1.4.2');
+    const toolRoot = path.join(fx.dir, 'managed-bun');
+    const managed142Dir = path.join(toolRoot, '1.4.2');
+    writeBun(managed142Dir, '1.4.2');
+
+    // 1. PATH already has bun 1.4.4 AND managed store + ~/.local/bin have 1.4.2:
+    //    --env, --check, and --dry-run all keep 1.4.4 and emit no PATH prepend.
+    const base144Env = {
+      HOME: homeDir,
+      PATH: `${sysBun144Dir}:${noBunPath}`,
+      GSTACK_BUN_BIN: '',
+      GSTACK_BUN_TOOL_ROOT: toolRoot,
+      BUN_INSTALL: '',
+      VORFLUX_NOW_EPOCH: freshEpoch,
+    };
+    const env144 = runInstall(['--env', '--dir', fx.checkout], base144Env);
+    expect(env144.status).toBe(0);
+    expect(env144.stdout).not.toContain('export PATH=');
+    expect(env144.stdout).not.toContain(managed142Dir);
+    expect(env144.stdout).toContain('export GSTACK_HOST=vorflux');
+
+    const check144 = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], base144Env);
+    expect(check144.status).toBe(0);
+    expect(check144.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${sysBun144})`);
+    expect(check144.stdout).not.toContain('export PATH=');
+
+    const dry144 = runInstall(['--dry-run', '--dir', fx.checkout, '--repo', fx.origin], base144Env);
+    expect(dry144.status).toBe(0);
+    expect(dry144.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${sysBun144})`);
+    expect(dry144.stdout).not.toContain('export PATH=');
+
+    // 2. Managed 1.4.2 previously prepended ahead of 1.4.4 on PATH: recovers 1.4.4.
+    const poisonedEnv = { ...base144Env, PATH: `${managed142Dir}:${sysBun144Dir}:${noBunPath}` };
+    for (const args of [
+      ['--env', '--dir', fx.checkout],
+      ['--check', '--dir', fx.checkout, '--repo', fx.origin],
+      ['--dry-run', '--dir', fx.checkout, '--repo', fx.origin],
+    ]) {
+      const res = runInstall(args, poisonedEnv);
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain(`export PATH='${sysBun144Dir}':"$PATH"`);
+      expect(res.stdout).not.toContain(`export PATH='${managed142Dir}'`);
+    }
+
+    // 3. PATH has no bun (or 1.4.2), ~/.local/bin has 1.4.2, managed store has 1.4.2,
+    //    and ~/.bun/bin has 1.4.4: prefers ~/.bun/bin (1.4.4) over 1.4.2.
+    const homeBunDir = path.join(homeDir, '.bun', 'bin');
+    const homeBun144 = writeBun(homeBunDir, '1.4.4');
+    const sysBun142Dir = path.join(fx.dir, 'sys-142');
+    writeBun(sysBun142Dir, '1.4.2');
+
+    for (const pathVal of [noBunPath, `${sysBun142Dir}:${noBunPath}`]) {
+      const resEnv = { ...base144Env, PATH: pathVal };
+      const envRes = runInstall(['--env', '--dir', fx.checkout], resEnv);
+      expect(envRes.status).toBe(0);
+      expect(envRes.stdout).toContain(`export PATH='${homeBunDir}':"$PATH"`);
+      expect(envRes.stdout).not.toContain(managed142Dir);
+      expect(envRes.stdout).not.toContain(localBinDir);
+
+      const checkRes = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], resEnv);
+      expect(checkRes.status).toBe(0);
+      expect(checkRes.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${homeBun144})`);
+    }
+
+    // 4. Existing >= floor Bun (1.4.2) on PATH with no newer user Bun keeps PATH 1.4.2
+    //    and does not prepend managed fallback store (even if managed store has 1.4.4).
+    const cleanHome = path.join(fx.dir, 'clean-home');
+    fs.mkdirSync(cleanHome, { recursive: true });
+    const managed144Dir = path.join(toolRoot, '1.4.4');
+    const managed144 = writeBun(managed144Dir, '1.4.4');
+    const keep142Env = {
+      HOME: cleanHome,
+      PATH: `${sysBun142Dir}:${noBunPath}`,
+      GSTACK_BUN_BIN: '',
+      GSTACK_BUN_TOOL_ROOT: toolRoot,
+      BUN_INSTALL: '',
+      VORFLUX_NOW_EPOCH: freshEpoch,
+    };
+    const envKeep = runInstall(['--env', '--dir', fx.checkout], keep142Env);
+    expect(envKeep.status).toBe(0);
+    expect(envKeep.stdout).not.toContain('export PATH=');
+    expect(envKeep.stdout).not.toContain(toolRoot);
+
+    // 5. Stale 1.3.14 (or missing bun) on PATH still falls back to managed store,
+    //    picking the highest valid managed version (1.4.4 over 1.4.2) and also honoring BUN_INSTALL.
+    const staleDir = path.join(fx.dir, 'sys-1314');
+    writeBun(staleDir, '1.3.14');
+    for (const pathVal of [noBunPath, `${staleDir}:${noBunPath}`]) {
+      const fbEnv = { ...keep142Env, PATH: pathVal };
+      const checkFb = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], fbEnv);
+      expect(checkFb.status).toBe(0);
+      expect(checkFb.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${managed144})`);
+      expect(checkFb.stdout).toContain(`export PATH='${managed144Dir}':"$PATH"`);
+    }
+
+    const customBunInstall = path.join(fx.dir, 'custom-bun-install');
+    const customBunBinDir = path.join(customBunInstall, 'bin');
+    const customBun144 = writeBun(customBunBinDir, '1.4.4');
+    const bunInstallEnv = {
+      ...keep142Env,
+      PATH: `${staleDir}:${noBunPath}`,
+      BUN_INSTALL: customBunInstall,
+      GSTACK_BUN_TOOL_ROOT: path.join(fx.dir, 'only-142-store'),
+    };
+    writeBun(path.join(fx.dir, 'only-142-store', '1.4.2'), '1.4.2');
+    const checkBunInstall = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], bunInstallEnv);
+    expect(checkBunInstall.status).toBe(0);
+    expect(checkBunInstall.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${customBun144})`);
+    expect(checkBunInstall.stdout).toContain(`export PATH='${customBunBinDir}':"$PATH"`);
+
+    // 6. Stale 1.3.14 (or missing bun) with only managed 1.4.2 falls back to 1.4.2;
+    //    when no managed fallback exists either, --check fails stale and --dry-run plans upgrade.
+    const only142Root = path.join(fx.dir, 'only-142-store');
+    const only142Dir = path.join(only142Root, '1.4.2');
+    for (const pathVal of [noBunPath, `${staleDir}:${noBunPath}`]) {
+      const only142Env = { ...keep142Env, PATH: pathVal, GSTACK_BUN_TOOL_ROOT: only142Root };
+      const env142 = runInstall(['--env', '--dir', fx.checkout], only142Env);
+      expect(env142.status).toBe(0);
+      expect(env142.stdout).toContain(`export PATH='${only142Dir}':"$PATH"`);
+
+      const emptyRootEnv = { ...keep142Env, PATH: pathVal, GSTACK_BUN_TOOL_ROOT: path.join(fx.dir, 'empty-store') };
+      const checkMissing = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], emptyRootEnv);
+      expect(checkMissing.status).toBe(1);
+      expect(checkMissing.stdout).toContain('BUN: stale');
+
+      const dryMissing = runInstall(['--dry-run', '--dir', fx.checkout, '--repo', fx.origin], emptyRootEnv);
+      expect(dryMissing.status).toBe(0);
+      expect(dryMissing.stdout).toContain('DRY_RUN: bun ');
+      expect(dryMissing.stdout).toContain('would upgrade via:');
+    }
+
+    // 7. Symlinked PATH directory pointing to the same physical dir emits no redundant PATH export,
+    //    and two-digit major semver (e.g. 10.0.0) parses without truncating leading digits.
+    const symlinkBinDir = path.join(fx.dir, 'sys-144-link');
+    fs.symlinkSync(sysBun144Dir, symlinkBinDir);
+    const symlinkEnv = { ...base144Env, PATH: `${symlinkBinDir}:${noBunPath}` };
+    const envSymlink = runInstall(['--env', '--dir', fx.checkout], symlinkEnv);
+    expect(envSymlink.status).toBe(0);
+    expect(envSymlink.stdout).not.toContain('export PATH=');
+
+    const sysBun10Dir = path.join(fx.dir, 'sys-1000');
+    const sysBun10 = writeBun(sysBun10Dir, '10.0.0');
+    const env10 = { ...base144Env, PATH: `${sysBun10Dir}:${noBunPath}` };
+    const check10 = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], env10);
+    expect(check10.status).toBe(0);
+    expect(check10.stdout).toContain(`BUN: ok (10.0.0 >= 1.4.2 at ${sysBun10})`);
+    expect(check10.stdout).not.toContain('export PATH=');
+  });
 });
 
 describe('vorflux/ docs: links, privacy firewall, and conciseness', () => {
