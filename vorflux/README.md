@@ -33,7 +33,7 @@ sh vorflux/install.sh --check
 | Concern | Behavior |
 |---|---|
 | Checkout freshness | Clones `garrytan/gstack` on `main` or fast-forwards clean checkouts whose root and `origin` match `--repo` (auto-refreshing checkouts >24h old). Refuses subdirectories of enclosing repos, mismatched origins, and dirty, detached, or diverged checkouts cleanly. |
-| Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Upgrades stale sandbox Bun (such as `1.3.x`) to the required version via the official Bun installer (or any explicit `GSTACK_BUN_UPGRADE_CMD` command you supply), and prepends the selected Bun directory to `PATH` in `--env` whenever a stale system Bun sits earlier on `PATH`. |
+| Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Upgrades stale sandbox Bun (such as `1.3.x`) by downloading the pinned release archive verified against `bin/gstack-bun-version.sh`'s SHA-256 table into `~/.local/share/gstack-bun/<version>/bun` without modifying shell profiles or host skill symlinks (or runs any explicit `GSTACK_BUN_UPGRADE_CMD` you supply), and prepends the selected Bun directory to `PATH` in `--env` whenever a stale system Bun sits earlier on `PATH`. |
 | Bun config isolation | Uses `--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}"` so audited repositories cannot inject `.env` or `bunfig.toml` preloads into `gstack`. |
 | Sandbox env defaults | Exports `GSTACK_HOST=vorflux` and `GSTACK_PREGATE_CI_CARRY=1`. |
 
@@ -48,7 +48,7 @@ When `GSTACK_HOST=vorflux` (or a Vorflux sandbox environment variable such as `V
 - Both CLIs emit a single-line machine-readable event on stdout plus concise guidance on stderr:
 
 ```text
-VORFLUX_COORD_EVENT: {"schema_version":1,"host":"vorflux","source":"gstack-post","op":"pr-comment","target":"42","repo":"owner/repo","kinds":["queue"],"lines":[{"kind":"queue","line":1,"detail":"ready for merge"}],"body":"queue: ready for merge","action":"route_via_host_api"}
+VORFLUX_COORD_EVENT: {"schema_version":1,"host":"vorflux","source":"gstack-post","op":"pr-comment","target":"42","repo":"owner/repo","repo_url":"https://github.com/owner/repo","kinds":["queue"],"lines":[{"kind":"queue","line":1,"detail":"ready for merge"}],"body":"queue: ready for merge","action":"route_via_host_api"}
 ```
 
 Callers parse `VORFLUX_COORD_EVENT:` and deliver coordination through the Vorflux host API or maintainer channel. Non-Vorflux environments (`GSTACK_HOST` unset, `capy`, `claude`) keep their existing behavior unchanged.

@@ -128,6 +128,8 @@ describe('lib/vorflux-guard: host detection and coordination parsing', () => {
       '+ queue: bullet plus form',
       '```x`y',
       'hold: after invalid backtick info string',
+      '\t```ts',
+      'queue: after tab-indented code line',
       '```ts',
       'const cfg = {',
       '  queue: [],',
@@ -149,6 +151,7 @@ describe('lib/vorflux-guard: host detection and coordination parsing', () => {
       { kind: 'hold', line: 8, text: '### hold: waiting on review', detail: 'waiting on review' },
       { kind: 'queue', line: 9, text: '+ queue: bullet plus form', detail: 'bullet plus form' },
       { kind: 'hold', line: 11, text: 'hold: after invalid backtick info string', detail: 'after invalid backtick info string' },
+      { kind: 'queue', line: 13, text: 'queue: after tab-indented code line', detail: 'after tab-indented code line' },
     ]);
   });
 
@@ -742,6 +745,40 @@ chmod +x "${fakeBin}"`;
     );
     expect(roundTrip.status).toBe(0);
     expect(roundTrip.stdout.trim()).toBe('1.4.4');
+
+    // Credential-bearing URLs never leak in mismatch, dry-run, or clone failures,
+    // and compare equal to their credential-free canonical origin.
+    const runGit = (cwd: string, args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 15_000 });
+    const withCreds = (user: string, val: string, hostPath: string) => ['https://', user, ':', val, '@', hostPath].join('');
+    const credCheckout = path.join(fx.dir, 'cred-checkout');
+    fs.mkdirSync(credCheckout, { recursive: true });
+    expect(runGit(credCheckout, ['init', '-q', '-b', 'main']).status).toBe(0);
+    expect(runGit(credCheckout, ['config', 'user.email', 'test@example.com']).status).toBe(0);
+    expect(runGit(credCheckout, ['config', 'user.name', 'Test User']).status).toBe(0);
+    fs.writeFileSync(path.join(credCheckout, 'package.json'), JSON.stringify({ engines: { bun: '>=1.4.2' } }));
+    expect(runGit(credCheckout, ['add', '.']).status).toBe(0);
+    expect(runGit(credCheckout, ['commit', '-q', '-m', 'init']).status).toBe(0);
+    expect(runGit(credCheckout, ['remote', 'add', 'origin', withCreds('x-access', 'redacted999', 'github.com/acme/other.git')]).status).toBe(0);
+
+    const credMismatch = runInstall(['--check', '--dir', credCheckout, '--repo', withCreds('acct', 'val888', 'github.com/garrytan/gstack.git')]);
+    expect(credMismatch.status).toBe(1);
+    expect(credMismatch.stderr).not.toContain('redacted999');
+    expect(credMismatch.stderr).not.toContain('x-access');
+    expect(credMismatch.stderr).not.toContain('val888');
+    expect(credMismatch.stderr).toContain('https://github.com/acme/other.git');
+    expect(credMismatch.stderr).toContain('https://github.com/garrytan/gstack.git');
+
+    const credDry = runInstall(['--dry-run', '--dir', path.join(fx.dir, 'no-such-dir'), '--repo', withCreds('bot', 'val777', 'github.com/garrytan/gstack.git')]);
+    expect(credDry.status).toBe(0);
+    expect(credDry.stdout).not.toContain('val777');
+    expect(credDry.stdout).toContain('https://github.com/garrytan/gstack.git');
+
+    // Same repo with credentials passes origin check, and missing origin/main fails --check unhealthy
+    expect(runGit(credCheckout, ['remote', 'set-url', 'origin', withCreds('x-access', 'redacted999', 'github.com/garrytan/gstack.git')]).status).toBe(0);
+    const missingRefCheck = runInstall(['--check', '--dir', credCheckout, '--repo', 'https://github.com/garrytan/gstack.git']);
+    expect(missingRefCheck.status).toBe(1);
+    expect(missingRefCheck.stdout).toContain('GIT: missing-remote-ref');
+    expect(missingRefCheck.stdout + missingRefCheck.stderr).not.toContain('redacted999');
   });
 });
 
@@ -763,7 +800,7 @@ describe('vorflux/ docs: links, privacy firewall, and conciseness', () => {
   test('vorflux/ files and lib/vorflux-guard.ts contain zero private paths or internal codes', () => {
     const privatePathRe = /\/(?:home|Users)\/[A-Za-z0-9._-]+\/|\/memory\/knowledge\/|\/data\//;
     const internalRuleRe = /\bR(?:[1-9]|[1-9]\d|1[0-5]\d)\b/;
-    const internalTicketRe = /\b[A-Z]{3,5}-\d{2,}\b/;
+    const internalTicketRe = /\b(?!SHA-256\b)[A-Z]{3,5}-\d{2,}\b/;
 
     for (const rel of ALL_VORFLUX) {
       const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');

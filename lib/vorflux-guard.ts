@@ -28,6 +28,7 @@ export interface VorfluxCoordEvent {
   target: string | null;
   to?: string;
   repo?: string;
+  repo_url?: string;
   kinds: Array<CoordinationKind | 'coordination'>;
   lines: Array<{ kind: CoordinationKind; line: number; detail: string }>;
   body: string;
@@ -39,7 +40,7 @@ export type VorfluxGuardResult =
   | { refused: true; event: VorfluxCoordEvent; stdout: string; stderr: string };
 
 const FALSY = /^(?:0|false|off|no)$/i;
-const FENCE_OPEN = /^[ \t]{0,3}(?:(`{3,})[^`]*$|(~{3,}).*$)/;
+const FENCE_OPEN = /^[ ]{0,3}(?:(`{3,})[^`]*$|(~{3,}).*$)/;
 const COORD_LINE = /^[ \t]{0,3}(?:(?:[-*+>]|\d+\.|#{1,6})[ \t]+)*(?:\*\*|__|`)?(queue|hold|question)(?:\*\*|__|`)?[ \t]*:(?:\*\*|__|`)?[ \t]*(.*)$/i;
 
 function isTruthyEnv(value: string | undefined): boolean {
@@ -77,7 +78,7 @@ export function extractCoordinationLines(body: string): CoordinationLine[] {
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i]!;
     if (fenceChar) {
-      const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+      const closeRe = new RegExp(`^[ ]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
       if (closeRe.test(raw)) {
         fenceChar = '';
         fenceLen = 0;
@@ -118,6 +119,7 @@ export function guardVorfluxComment(opts: {
   target?: string;
   to?: string;
   repo?: string;
+  repoUrl?: string;
   body: string;
   env?: NodeJS.ProcessEnv;
   forceCoordination?: boolean;
@@ -136,6 +138,7 @@ export function guardVorfluxComment(opts: {
     target: opts.target ?? null,
     ...(opts.to ? { to: opts.to } : {}),
     ...(opts.repo ? { repo: opts.repo } : {}),
+    ...(opts.repoUrl ? { repo_url: opts.repoUrl } : {}),
     kinds,
     lines: coordLines.map(({ kind, line, detail }) => ({ kind, line, detail })),
     body: opts.body,
@@ -161,6 +164,7 @@ function readBodyFileSafe(filePath: string): string {
 export function guardShipQueueGhArgs(
   args: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
+  defaults?: { repo?: string; repoUrl?: string },
 ): VorfluxGuardResult {
   if (!isVorfluxHost(env)) return { refused: false };
 
@@ -210,11 +214,14 @@ export function guardShipQueueGhArgs(
     }
   }
 
+  const resolvedRepo = repo ?? defaults?.repo;
+  const resolvedUrl = repo ? undefined : defaults?.repoUrl;
   return guardVorfluxComment({
     source: 'gstack-ship-queue',
     op,
     target,
-    repo,
+    repo: resolvedRepo,
+    repoUrl: resolvedUrl,
     body,
     env,
     forceCoordination: true,
@@ -231,16 +238,22 @@ export function wrapShipQueueGh<R extends { ok: boolean; out: string; err: strin
     env?: NodeJS.ProcessEnv;
     stdout?: (s: string) => void;
     stderr?: (s: string) => void;
+    resolveRepo?: () => { repo?: string; repoUrl?: string } | null;
   },
 ): (args: string[]) => R {
   const writeOut = opts?.stdout ?? ((s: string) => { process.stdout.write(s); });
   const writeErr = opts?.stderr ?? ((s: string) => { process.stderr.write(s); });
+  let cachedRepo: { repo?: string; repoUrl?: string } | null | undefined;
   return (args: string[]): R => {
-    const guarded = guardShipQueueGhArgs(args, opts?.env);
-    if (guarded.refused) {
-      writeOut(guarded.stdout);
-      writeErr(guarded.stderr);
-      return { ok: false, out: '', err: guarded.stderr.trim() } as R;
+    const probe = guardShipQueueGhArgs(args, opts?.env);
+    if (probe.refused) {
+      if (cachedRepo === undefined) cachedRepo = opts?.resolveRepo ? opts.resolveRepo() : null;
+      const guarded = cachedRepo ? guardShipQueueGhArgs(args, opts?.env, cachedRepo) : probe;
+      if (guarded.refused) {
+        writeOut(guarded.stdout);
+        writeErr(guarded.stderr);
+        return { ok: false, out: '', err: guarded.stderr.trim() } as R;
+      }
     }
     return gh(args);
   };

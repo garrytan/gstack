@@ -318,8 +318,12 @@ file_mtime_epoch() {
   return 1
 }
 
+strip_url_creds() {
+  printf '%s' "$1" | sed 's|^\([A-Za-z][A-Za-z0-9+.-]*://\)[^/@]*@|\1|'
+}
+
 normalize_repo_url() {
-  u=$(printf '%s' "$1" | sed 's:/*$::; s:\.git$::')
+  u=$(strip_url_creds "$1" | sed 's:/*$::; s:\.git$::')
   if [ -d "$1" ]; then
     abs=$(CDPATH= cd -- "$1" 2>/dev/null && pwd -P || true)
     [ -n "$abs" ] && u=$(printf '%s' "$abs" | sed 's:/*$::; s:\.git$::')
@@ -346,7 +350,9 @@ check_git_clean_and_branch() {
   norm_origin=$(normalize_repo_url "$origin_url")
   norm_expected=$(normalize_repo_url "$REPO")
   if [ "$norm_origin" != "$norm_expected" ]; then
-    die "refused: checkout at $checkout has origin '$origin_url', expected '$REPO' (pass --repo to override)"
+    safe_origin=$(strip_url_creds "$origin_url")
+    safe_expected=$(strip_url_creds "$REPO")
+    die "refused: checkout at $checkout has origin '$safe_origin', expected '$safe_expected' (pass --repo to override)"
   fi
 
   dirty=$(git -C "$checkout" status --porcelain 2>/dev/null || true)
@@ -416,11 +422,11 @@ if [ ! -e "$DIR" ]; then
     GIT_STATUS="missing"
     FAIL_COUNT=$((FAIL_COUNT + 1))
   elif [ "$DRY_RUN" -eq 1 ]; then
-    printf 'DRY_RUN: git clone --single-branch --branch %s %s %s\n' "$BRANCH" "$REPO" "$DIR"
+    printf 'DRY_RUN: git clone --single-branch --branch %s %s %s\n' "$BRANCH" "$(strip_url_creds "$REPO")" "$DIR"
     GIT_STATUS="would-clone"
   else
     mkdir -p "$(dirname -- "$DIR")"
-    git clone --quiet --single-branch --branch "$BRANCH" "$REPO" "$DIR" || die "git clone failed for $REPO ($BRANCH)"
+    git clone --quiet --single-branch --branch "$BRANCH" "$REPO" "$DIR" || die "git clone failed for $(strip_url_creds "$REPO") ($BRANCH)"
     git -C "$DIR" fetch --quiet origin "$BRANCH" 2>/dev/null || true
     new_sha=$(git -C "$DIR" rev-parse --short HEAD)
     printf 'GIT: cloned %s at %s\n' "$DIR" "$new_sha"
@@ -485,14 +491,9 @@ else
           ;;
       esac
     else
-      if checkout_is_stale "$DIR"; then
-        printf 'GIT: stale (%s has no origin/%s ref and is >%ss old)\n' "$DIR" "$BRANCH" "$STALE_SECONDS"
-        GIT_STATUS="stale"
-        FAIL_COUNT=$((FAIL_COUNT + 1))
-      else
-        printf 'GIT: ok (%s at %s)\n' "$DIR" "$(git -C "$DIR" rev-parse --short HEAD)"
-        GIT_STATUS="ok"
-      fi
+      printf 'GIT: missing-remote-ref (%s has no origin/%s ref; rerun without --check to fetch)\n' "$DIR" "$BRANCH"
+      GIT_STATUS="missing-remote-ref"
+      FAIL_COUNT=$((FAIL_COUNT + 1))
     fi
   else
     stale_note=""
@@ -534,10 +535,68 @@ if BUN_BIN=$(resolve_bun_bin "$REQ_BUN" 2>/dev/null); then
   BUN_VER=$(bun_version_of "$BUN_BIN" || true)
 fi
 
+upgrade_bun_verified() {
+  ver_script=""
+  if [ -f "$PIN_ROOT/bin/gstack-bun-version.sh" ]; then
+    ver_script="$PIN_ROOT/bin/gstack-bun-version.sh"
+  elif [ -f "$SCRIPT_REPO/bin/gstack-bun-version.sh" ]; then
+    ver_script="$SCRIPT_REPO/bin/gstack-bun-version.sh"
+  fi
+  [ -n "$ver_script" ] || die "cannot verify Bun archive: bin/gstack-bun-version.sh not found (pass GSTACK_BUN_UPGRADE_CMD to override)"
+  # shellcheck disable=SC1090
+  . "$ver_script"
+  target=$(gstack_bun_target) || die "no verified Bun archive for $(uname -s 2>/dev/null || echo unknown) $(uname -m 2>/dev/null || echo unknown)"
+  want="$REQ_BUN"
+  if ! sha=$(gstack_bun_archive_sha256 "$target" "$want" 2>/dev/null); then
+    want="${GSTACK_BUN_DEFAULT:-$REQ_BUN}"
+    if ! semver_gte "$want" "$REQ_BUN" || ! sha=$(gstack_bun_archive_sha256 "$target" "$want" 2>/dev/null); then
+      die "no verified SHA-256 checksum for Bun >=$REQ_BUN ($target); set GSTACK_BUN_UPGRADE_CMD or install Bun manually"
+    fi
+  fi
+  command -v curl >/dev/null 2>&1 || die "curl is required to download verified Bun $want"
+  command -v unzip >/dev/null 2>&1 || die "unzip is required to extract verified Bun $want"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha_cmd="sha256sum"
+  elif command -v shasum >/dev/null 2>&1; then
+    sha_cmd="shasum -a 256"
+  else
+    die "sha256sum or shasum is required to verify Bun $want archive"
+  fi
+  tool_root="${GSTACK_BUN_TOOL_ROOT:-$HOME/.local/share/gstack-bun}"
+  dest_dir="$tool_root/$want"
+  tmp_dir=$(mktemp -d 2>/dev/null || mktemp -d -t gstack-bun) || die "mktemp failed during Bun upgrade"
+  url="https://github.com/oven-sh/bun/releases/download/bun-v${want}/bun-${target}.zip"
+  if ! curl -fsSL "$url" -o "$tmp_dir/bun.zip"; then
+    rm -rf "$tmp_dir"
+    die "failed to download Bun $want archive from $url"
+  fi
+  got_sha=$($sha_cmd "$tmp_dir/bun.zip" | awk '{print $1}')
+  if [ "$got_sha" != "$sha" ]; then
+    rm -rf "$tmp_dir"
+    die "Bun $want archive SHA-256 mismatch (expected $sha, got ${got_sha:-empty}); nothing installed"
+  fi
+  if ! unzip -q -o "$tmp_dir/bun.zip" -d "$tmp_dir/extract"; then
+    rm -rf "$tmp_dir"
+    die "failed to extract Bun $want archive"
+  fi
+  bun_exe="bun"
+  case "$target" in windows-*) bun_exe="bun.exe" ;; esac
+  extracted="$tmp_dir/extract/bun-${target}/$bun_exe"
+  if [ ! -f "$extracted" ]; then
+    rm -rf "$tmp_dir"
+    die "expected binary missing in Bun $want archive"
+  fi
+  mkdir -p "$dest_dir"
+  cp "$extracted" "$dest_dir/$bun_exe.tmp"
+  chmod 755 "$dest_dir/$bun_exe.tmp"
+  mv -f "$dest_dir/$bun_exe.tmp" "$dest_dir/$bun_exe"
+  rm -rf "$tmp_dir"
+}
+
 if [ -n "${GSTACK_BUN_UPGRADE_CMD:-}" ]; then
-  UPGRADE_CMD="$GSTACK_BUN_UPGRADE_CMD"
+  UPGRADE_DESC="$GSTACK_BUN_UPGRADE_CMD"
 else
-  UPGRADE_CMD="curl -fsSL https://bun.sh/install | bash -s -- bun-v${REQ_BUN}"
+  UPGRADE_DESC="verified SHA-256 Bun archive (>=v${REQ_BUN}) into ${GSTACK_BUN_TOOL_ROOT:-$HOME/.local/share/gstack-bun}"
 fi
 
 SELECTED_BUN=""
@@ -548,17 +607,21 @@ if [ -n "$BUN_VER" ] && semver_gte "$BUN_VER" "$REQ_BUN"; then
 else
   got_label="${BUN_VER:-missing}"
   if [ "$CHECK_ONLY" -eq 1 ]; then
-    printf 'BUN: stale (found %s, require >=%s; fix: %s)\n' "$got_label" "$REQ_BUN" "$UPGRADE_CMD"
+    printf 'BUN: stale (found %s, require >=%s; fix: %s)\n' "$got_label" "$REQ_BUN" "$UPGRADE_DESC"
     BUN_STATUS="stale"
     FAIL_COUNT=$((FAIL_COUNT + 1))
   elif [ "$DRY_RUN" -eq 1 ]; then
-    printf 'DRY_RUN: bun %s < %s; would upgrade via: %s\n' "$got_label" "$REQ_BUN" "$UPGRADE_CMD"
+    printf 'DRY_RUN: bun %s < %s; would upgrade via: %s\n' "$got_label" "$REQ_BUN" "$UPGRADE_DESC"
     BUN_STATUS="would-upgrade"
   elif [ "$UPGRADE_BUN" -eq 0 ]; then
-    die "bun $got_label is below required >=$REQ_BUN (--no-upgrade-bun set); upgrade with: $UPGRADE_CMD"
+    die "bun $got_label is below required >=$REQ_BUN (--no-upgrade-bun set); upgrade with: $UPGRADE_DESC"
   else
     printf 'BUN: upgrading %s -> >=%s\n' "$got_label" "$REQ_BUN"
-    sh -c "$UPGRADE_CMD" || die "Bun upgrade command failed: $UPGRADE_CMD"
+    if [ -n "${GSTACK_BUN_UPGRADE_CMD:-}" ]; then
+      sh -c "$GSTACK_BUN_UPGRADE_CMD" || die "Bun upgrade command failed: $GSTACK_BUN_UPGRADE_CMD"
+    else
+      upgrade_bun_verified
+    fi
     BUN_BIN=$(resolve_bun_bin "$REQ_BUN" 2>/dev/null || true)
     BUN_VER=""
     if [ -n "$BUN_BIN" ]; then
