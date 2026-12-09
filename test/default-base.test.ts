@@ -317,4 +317,15 @@ describe('a remote HEAD naming the branch under another name is skipped; a real 
       }
     });
   }, 120_000);
+
+  test('GSTACK_OFFLINE=1 skips gh pr view and git ls-remote while keeping local base detection', () => {
+    withEnv({ ...fx.env, GSTACK_OFFLINE: '1' }, () => {
+      // Offline mode still resolves local origin/main on control and alias checkouts without calling gh or ls-remote.
+      expect(defaultBaseBranch(fx.control).branch).toBe('main');
+      expect(defaultBaseBranch(fx.alias).branch).toBe('main');
+      expect(baseContainsHead(fx.alias, 'origin/pr-branch')).toContain('the real base is main');
+      // Offline mode skips live remote HEAD lookup on trunk (where origin/HEAD equals checked-out trunk and no origin/main or origin/master exists).
+      expect(defaultBaseBranch(fx.trunk)).toEqual({ branch: null, skipped: { remote: 'origin', branch: 'trunk' } });
+    });
+  }, 60_000);
 });
