@@ -252,6 +252,26 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1200,"output_tokens":340}
     fs.writeFileSync(prompt3, `You are the outside reviewer.\n3. Write the whole result to this file: ${out3}\n`);
     const r3 = await createRunner('codex-cli').run({ promptFile: prompt3, outFile: out3, timeoutMs: 30_000, cwd: ROOT, gate: 'review', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: notRevOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: 'No issues.\nRecommendation: ship because clean.\nVERDICT: CLEAN' }, binDir: gstackBin });
     expect([r3.status, r3.reason, r3.verdict?.verdict]).toEqual(['unavailable', 'not_reviewed', 'unavailable']);
+
+    const notReadyOwn = path.join(TMP, 'own-notready-notrev.md');
+    const notReadyText = '[P2] Missing rollback note.\nVerdict: not ready\nVERDICT: FINDINGS\n';
+    fs.writeFileSync(notReadyOwn, notReadyText);
+    const out4 = path.join(TMP, 'own-notready-notrev', 'review.md');
+    const prompt4 = path.join(TMP, 'own-notready-notrev-prompt.md');
+    fs.writeFileSync(prompt4, `You are the outside reviewer.\n3. Write the whole result to this file: ${out4}\n`);
+    const r4 = await createRunner('codex-cli').run({ promptFile: prompt4, outFile: out4, timeoutMs: 30_000, cwd: ROOT, gate: 'structured', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: notReadyOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect([r4.status, r4.verdict?.verdict]).toEqual(['completed', 'findings']);
+    expect(fs.readFileSync(out4, 'utf8')).toBe(notReadyText);
+
+    const specFailOwn = path.join(TMP, 'own-specfail-notrev.md');
+    const specFailText = 'SCORE: 4\nAMBIGUITIES: rollback is unspecified\n';
+    fs.writeFileSync(specFailOwn, specFailText);
+    const out5 = path.join(TMP, 'own-specfail-notrev', 'review.md');
+    const prompt5 = path.join(TMP, 'own-specfail-notrev-prompt.md');
+    fs.writeFileSync(prompt5, `You are the outside reviewer.\n3. Write the whole result to this file: ${out5}\n`);
+    const r5 = await createRunner('codex-cli').run({ promptFile: prompt5, outFile: out5, timeoutMs: 30_000, cwd: ROOT, gate: 'spec', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: specFailOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect([r5.status, r5.verdict?.verdict, r5.verdict?.score]).toEqual(['completed', 'findings', 4]);
+    expect(fs.readFileSync(out5, 'utf8')).toBe(specFailText);
   });
 
   test('a reviewer file whose own verdict says it is not ready is kept over a clean closing message (GST-3188 review)', async () => {
