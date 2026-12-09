@@ -137,6 +137,7 @@ function outputsOf(all: readonly string[], globs: readonly string[]): string[] {
 
 const WORKFLOW_FILE = /^\.github\/workflows\/.+\.ya?ml$/i;
 const OTHER_EXT = /^\.(?:[cm]?[jt]sx?|py|rb|go|rs|dart|bats|sh|bash|json|ya?ml|md|txt|map|snap)(?![\w-])/i;
+const DIR_SWITCH = /\b(?:cd|pushd|workspace|workspaces)\b|--(?:cwd|prefix|dir|root|filter)(?:=|\s)|(?:^|\s)-[Cw](?:\s|$)/;
 
 function stemOf(file: string): string {
   const base = path.posix.basename(file);
@@ -153,40 +154,34 @@ function matchesFileEnd(after: string, ext: string): boolean {
 /**
  * True when `text` mentions `file` (by exact filename, extensionless path, or dotted module name) without pointing at a
  * different extension (`alpha.test.ts` vs deleted `alpha.test.js`), a longer stem (`alpha.test-utils`), or another directory.
- * Normalized paths (`test/./alpha.test.js`) resolve against `baseDir` (and repo root unless `strictBaseDir` pins relative
- * paths to a package manifest's directory).
+ * Normalized paths (`test/./alpha.test.js`) keep the fail-closed suffix/`./`/`../` rules; only a nested `package.json` outside
+ * `file`'s tree with no directory-switching command scopes a plain relative path to its own package directory.
  */
-function mentionsFile(text: string, file: string, baseDir?: string, strictBaseDir = false): boolean {
+function mentionsFile(text: string, file: string, nestedPkgDir?: string): boolean {
   const base = path.posix.basename(file);
   const dot = base.lastIndexOf('.');
   const stem = dot > 0 ? base.slice(0, dot) : base;
   const ext = dot > 0 ? base.slice(dot) : '';
   const dir = path.posix.dirname(file);
   const parts = text.split(stem);
+  const scopeToPkg = nestedPkgDir && nestedPkgDir !== '.' && dir !== nestedPkgDir && !dir.startsWith(`${nestedPkgDir}/`);
   for (let i = 0; i < parts.length - 1; i++) {
     const before = parts[i]!;
     if (!matchesFileEnd(parts[i + 1]!, ext)) continue;
-    if (!strictBaseDir && dir !== '.' && before.endsWith(`${dir}/`)) return true;
+    if (dir !== '.' && before.endsWith(`${dir}/`)) return true;
     const rawQ = /(?:^|[\s'"`=,(\[;:])(\/?(?:[\w.@-]+\/)+)$/.exec(before)?.[1];
     if (!rawQ) return true;
     const normQ = path.posix.normalize(rawQ).replace(/\/$/, '') || '.';
+    if (scopeToPkg && !DIR_SWITCH.test(before) && !rawQ.startsWith('/') && !rawQ.startsWith('../')) {
+      const joined = path.posix.normalize(path.posix.join(nestedPkgDir, normQ)).replace(/\/$/, '') || '.';
+      if (joined !== dir && normQ !== dir) continue;
+    }
+    if (rawQ.startsWith('./') || rawQ.startsWith('../') || normQ === dir) return true;
     if (normQ.startsWith('/')) {
       if (dir !== '.' && normQ.endsWith(`/${dir}`)) return true;
       continue;
     }
-    if (baseDir !== undefined) {
-      const joined = path.posix.normalize(baseDir === '.' ? normQ : path.posix.join(baseDir, normQ)).replace(/\/$/, '') || '.';
-      if (joined === dir) return true;
-      if (strictBaseDir) {
-        if (/\bcd\s+/.test(before) && normQ !== '.' && !normQ.startsWith('..') && `/${dir}/`.endsWith(`/${normQ}/`)) return true;
-        continue;
-      }
-      if (normQ === dir) return true;
-      const isAncestor = baseDir === '.' || dir === baseDir || dir.startsWith(`${baseDir}/`);
-      if (isAncestor && normQ !== '.' && !normQ.startsWith('..') && `/${dir}/`.endsWith(`/${normQ}/`)) return true;
-    } else if (normQ === dir || rawQ.startsWith('./') || rawQ.startsWith('../') || (normQ !== '.' && (`/${dir}/`.endsWith(`/${normQ}/`) || `/${normQ}/`.endsWith(`/${dir}/`)))) {
-      return true;
-    }
+    if (normQ !== '.' && (`/${dir}/`.endsWith(`/${normQ}/`) || `/${normQ}/`.endsWith(`/${dir}/`))) return true;
   }
   return false;
 }
@@ -236,7 +231,8 @@ function packageJsonScriptsMention(text: string, namer: string, file: string, fa
   const scripts = (parsed as Record<string, unknown>).scripts;
   if (!scripts || typeof scripts !== 'object' || Array.isArray(scripts)) return false;
   const pkgDir = path.posix.dirname(namer);
-  return Object.values(scripts).some(v => typeof v === 'string' && mentionsFile(v, file, pkgDir, true));
+  const nestedPkgDir = pkgDir === '.' ? undefined : pkgDir;
+  return Object.values(scripts).some(v => typeof v === 'string' && mentionsFile(v, file, nestedPkgDir));
 }
 
 /**
@@ -255,8 +251,8 @@ function isRunnerConfigNamer(ctx: PregateContext, namer: string, file: string): 
   try { text = fs.readFileSync(path.join(ctx.repoRoot, namer), 'utf8'); }
   catch { return true; }
   if (isPkg) return packageJsonScriptsMention(text, namer, file, true);
-  if (isMake) return mentionsFile(makefileExecutableText(text), file, path.posix.dirname(namer));
-  return mentionsFile(workflowExecutableText(text), file, '.');
+  if (isMake) return mentionsFile(makefileExecutableText(text), file);
+  return mentionsFile(workflowExecutableText(text), file);
 }
 
 /**
@@ -285,7 +281,8 @@ function namedBy(ctx: PregateContext, file: string): string[] {
         }
       } catch { return true; }
     }
-    return mentionsFile(text, file, path.posix.dirname(n), isPackageJsonPath(n));
+    const pkgDir = isPackageJsonPath(n) ? path.posix.dirname(n) : undefined;
+    return mentionsFile(text, file, pkgDir === '.' ? undefined : pkgDir);
   });
 }
 

@@ -575,6 +575,31 @@ describe('removed paths in lanes (#3529)', () => {
         expect(ner.check.status).toBe('pass');
         expect(ner.ran).toContain('test/config-checks.test.js');
       });
+
+      // Value: protects=cd-relative ./ scripts, workflow working-directory steps, and non-cd directory-changing commands
+      //   (pnpm -C, bun --cwd, npm --prefix) still fail closed when their target test is deleted;
+      //   fails_when=mentionsFile drops ./ or subdirectory-relative paths under cd, working-directory, or -C/--cwd/--prefix;
+      //   why_new=regression for round-2 fail-open findings (#3537); seam=namedBy + mentionsFile + isRunnerConfigNamer; no_claim=none
+      test.each([
+        ['cd-relative ./ package script', 'package.json', '{ "name": "fixture", "scripts": { "smoke": "cd test && node --test ./util.test.js" } }\n', 'test/util.test.js', {}],
+        ['workflow working-directory with ./ path', '.github/workflows/wd.yml', 'name: WD\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - working-directory: test\n        run: node --test ./util.test.js\n', 'test/util.test.js', {}],
+        ['workflow working-directory in monorepo', '.github/workflows/mono.yml', 'name: Mono\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - working-directory: packages/a\n        run: node --test test/alpha.test.js\n', 'packages/a/test/alpha.test.js', { 'packages/a/test/alpha.test.js': RETRY_TEST }],
+        ['root package script with pnpm -C', 'package.json', '{ "name": "fixture", "scripts": { "smoke": "pnpm -C packages/a exec node --test test/alpha.test.js" } }\n', 'packages/a/test/alpha.test.js', { 'packages/a/test/alpha.test.js': RETRY_TEST }],
+        ['root package script with bun --cwd', 'package.json', '{ "name": "fixture", "scripts": { "smoke": "bun --cwd packages/a test test/alpha.test.js" } }\n', 'packages/a/test/alpha.test.js', { 'packages/a/test/alpha.test.js': RETRY_TEST }],
+      ] as [string, string, string, string, Record<string, string>][])('a deleted test invoked via %s still fails closed', (_how, configPath, configText, removed, extra) => {
+        const repo = fixture({
+          baseFiles: {
+            [configPath]: configText,
+            'test/config-format.test.js': readerTestFor(configPath),
+            ...extra,
+          },
+        });
+        commit(repo, { [removed]: null });
+        const r = lanes(repo, ['--explain']);
+        expect(r.status).toBe(1);
+        expect(r.check.code).toBe('PREGATE_NO_LANE');
+        expect(r.out).toContain(`${removed}: removed, but still named by ${configPath}`);
+      });
     });
 
     function linkOnMain(repo: FixtureRepo, links: Record<string, string>) {
