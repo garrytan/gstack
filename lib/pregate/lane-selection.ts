@@ -135,6 +135,126 @@ function readWorkingTree(repoRoot: string, rel: string): { text: string | null; 
 /** Tracked files matching a registry entry's output globs. */
 function outputsOf(all: readonly string[], globs: readonly string[]): string[] { return all.filter(f => matchesAny(globs, f)); }
 
+const WORKFLOW_FILE = /^\.github\/workflows\/.+\.ya?ml$/i;
+const OTHER_EXT = /^\.(?:[cm]?[jt]sx?|py|rb|go|rs|dart|bats|sh|bash|json|ya?ml|md|txt|map|snap)(?![\w-])/i;
+const DIR_SWITCH = /\b(?:cd|pushd|workspace|workspaces)\b|--(?:cwd|prefix|dir|root|filter)(?:=|\s)|(?:^|\s)-[Cw](?:\s|$)/;
+
+function stemOf(file: string): string {
+  const base = path.posix.basename(file);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(0, dot) : base;
+}
+
+function matchesFileEnd(after: string, ext: string): boolean {
+  if (ext && after.startsWith(ext) && !/^[\w-]/.test(after.slice(ext.length))) return true;
+  if (/^[\w-]/.test(after)) return false;
+  return !OTHER_EXT.test(after);
+}
+
+/**
+ * True when `text` mentions `file` (by exact filename, extensionless path, or dotted module name) without pointing at a
+ * different extension (`alpha.test.ts` vs deleted `alpha.test.js`), a longer stem (`alpha.test-utils`), or another directory.
+ * Normalized paths (`test/./alpha.test.js`) keep the fail-closed suffix/`./`/`../` rules; only a nested `package.json` outside
+ * `file`'s tree with no directory-switching command scopes a plain relative path to its own package directory.
+ */
+function mentionsFile(text: string, file: string, nestedPkgDir?: string): boolean {
+  const base = path.posix.basename(file);
+  const dot = base.lastIndexOf('.');
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const ext = dot > 0 ? base.slice(dot) : '';
+  const dir = path.posix.dirname(file);
+  const parts = text.split(stem);
+  const scopeToPkg = nestedPkgDir && nestedPkgDir !== '.' && dir !== nestedPkgDir && !dir.startsWith(`${nestedPkgDir}/`);
+  for (let i = 0; i < parts.length - 1; i++) {
+    const before = parts[i]!;
+    if (!matchesFileEnd(parts[i + 1]!, ext)) continue;
+    if (dir !== '.' && before.endsWith(`${dir}/`)) return true;
+    const rawQ = /(?:^|[\s'"`=,(\[;:])(\/?(?:[\w.@-]+\/)+)$/.exec(before)?.[1];
+    if (!rawQ) return true;
+    const normQ = path.posix.normalize(rawQ).replace(/\/$/, '') || '.';
+    if (scopeToPkg && !DIR_SWITCH.test(before) && !rawQ.startsWith('/') && !rawQ.startsWith('../')) {
+      const joined = path.posix.normalize(path.posix.join(nestedPkgDir, normQ)).replace(/\/$/, '') || '.';
+      if (joined !== dir && normQ !== dir) continue;
+    }
+    if (rawQ.startsWith('./') || rawQ.startsWith('../') || normQ === dir) return true;
+    if (normQ.startsWith('/')) {
+      if (dir !== '.' && normQ.endsWith(`/${dir}`)) return true;
+      continue;
+    }
+    if (normQ !== '.' && (`/${dir}/`.endsWith(`/${normQ}/`) || `/${normQ}/`.endsWith(`/${dir}/`))) return true;
+  }
+  return false;
+}
+
+function isMakefilePath(rel: string): boolean {
+  const base = path.posix.basename(rel).toLowerCase();
+  return base === 'makefile' || base === 'gnumakefile' || (base.length > 3 && base.endsWith('.mk'));
+}
+
+function isPackageJsonPath(rel: string): boolean {
+  return path.posix.basename(rel).toLowerCase() === 'package.json';
+}
+
+function makefileExecutableText(text: string): string {
+  const out: string[] = [];
+  let continued = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!continued && /^\s*#/.test(line)) continue;
+    const cleaned = !continued && !line.startsWith('\t') ? line.replace(/(?<!\\)#.*$/, '') : line;
+    if (cleaned.trim()) out.push(cleaned);
+    continued = /\\$/.test(cleaned);
+  }
+  return out.join('\n');
+}
+
+function workflowExecutableText(text: string): string {
+  const out: string[] = [];
+  let inOn = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*#/.test(line)) continue;
+    if (/^\S/.test(line)) {
+      inOn = /^(?:['"]?on['"]?)\s*:/.test(line);
+      if (inOn) continue;
+    } else if (inOn) {
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+function packageJsonScriptsMention(text: string, namer: string, file: string, failClosedOnParseError: boolean): boolean {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text.replace(/^\uFEFF/, '')); }
+  catch { return failClosedOnParseError; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const scripts = (parsed as Record<string, unknown>).scripts;
+  if (!scripts || typeof scripts !== 'object' || Array.isArray(scripts)) return false;
+  const pkgDir = path.posix.dirname(namer);
+  const nestedPkgDir = pkgDir === '.' ? undefined : pkgDir;
+  return Object.values(scripts).some(v => typeof v === 'string' && mentionsFile(v, file, nestedPkgDir));
+}
+
+/**
+ * True when a non-Markdown file already matched by `namedBy` is a runner config that invokes `file` directly: a `package.json`
+ * whose `scripts` object holds a string value referencing `file` (or an unreadable/malformed `package.json`, failing closed),
+ * executable lines of a Makefile (`Makefile`, `makefile`, `GNUmakefile`, `*.mk`), or non-comment/non-`on:` sections of a
+ * GitHub Actions workflow under `.github/workflows/`. Non-script `package.json` fields, Makefile comments, and workflow comments
+ * or `on:` trigger filters stay under the ordinary namer rule (#3537).
+ */
+function isRunnerConfigNamer(ctx: PregateContext, namer: string, file: string): boolean {
+  const isMake = isMakefilePath(namer);
+  const isWorkflow = WORKFLOW_FILE.test(namer);
+  const isPkg = isPackageJsonPath(namer);
+  if (!isMake && !isWorkflow && !isPkg) return false;
+  let text: string;
+  try { text = fs.readFileSync(path.join(ctx.repoRoot, namer), 'utf8'); }
+  catch { return true; }
+  if (isPkg) return packageJsonScriptsMention(text, namer, file, true);
+  if (isMake) return mentionsFile(makefileExecutableText(text), file);
+  return mentionsFile(workflowExecutableText(text), file);
+}
+
 /**
  * Tracked files outside Markdown that mention `file`'s name without its final extension anywhere, where the import graph cannot
  * see: a curation list, a durations manifest, a script, a workflow, an extensionless path (`node test/alpha.test`), a dotted
@@ -143,8 +263,7 @@ function outputsOf(all: readonly string[], globs: readonly string[]): string[] {
  * listed tests beside another test that still exists, or another directory's listed test.
  */
 function namedBy(ctx: PregateContext, file: string): string[] {
-  const base = path.posix.basename(file);
-  const stem = base.includes('.') ? base.slice(0, base.lastIndexOf('.')) : base;
+  const stem = stemOf(file);
   const r = spawnSync('git', ['grep', '--untracked', '-l', '-F', '-e', stem, '--', '.', ...MARKDOWN_EXCLUDE_PATHSPECS], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
   if (r.status === 1) return [];
   if (r.status !== 0) return ['(git grep failed)'];
@@ -162,11 +281,8 @@ function namedBy(ctx: PregateContext, file: string): string[] {
         }
       } catch { return true; }
     }
-    return text.split(stem).slice(0, -1).some(before => {
-      if (before.endsWith(`${dir}/`)) return true;
-      const q = /(?:^|[\s'"`=,(\[])((?:[\w.@-]+\/)+)$/.exec(before)?.[1];
-      return !q || q.startsWith('./') || q.startsWith('../') || `/${dir}/`.endsWith(`/${q}`) || `/${q}`.endsWith(`/${dir}/`);
-    });
+    const pkgDir = isPackageJsonPath(n) ? path.posix.dirname(n) : undefined;
+    return mentionsFile(text, file, pkgDir === '.' ? undefined : pkgDir);
   });
 }
 
@@ -346,9 +462,7 @@ function specialMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): str
  * source-line suffixes (`:42`, `:10-20`) via `lib/doc-links.ts`, and reject paths that escape the repository root.
  */
 function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkCache): string[] {
-  const base = path.posix.basename(file);
-  const dot = base.lastIndexOf('.');
-  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const stem = stemOf(file);
   const byStem = gitGrepMarkdown(ctx, ['-e', stem]);
   if (byStem === null) return ['(git grep failed)'];
   const special = specialMarkdownDocs(ctx, cache);
@@ -362,17 +476,37 @@ function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkC
 }
 
 /**
- * The tests of the remaining files that name a removed test, and why it is refused when one of them has no test. A non-Markdown
- * namer (a curation list, a durations manifest) needs a test. A Markdown file that links to it adds the tests that read that doc
- * (such as a link checker) and needs none, since an unchecked doc only leaves a dead link.
+ * The tests of the remaining files that name a removed test, and why it is refused when one of them has no test or is a runner
+ * config (`package.json` `scripts`, Makefile / `*.mk`, `.github/workflows/*.yml`). A non-Markdown namer (a curation list, a
+ * durations manifest) needs a test; a runner config always refuses because its own tests do not execute that script, target or
+ * step (#3537). A Markdown file that links to it adds the tests that read that doc (such as a link checker) and needs none, since
+ * an unchecked doc only leaves a dead link.
  */
-function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache): { suite: string[]; refused?: string } {
+function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache, pkgManifests: readonly string[]): { suite: string[]; refused?: string } {
   const suite = new Set<string>();
-  const uncovered = namedBy(ctx, file).filter(f => !gone.has(f)).filter(n => {
+  const runnerConfigs: string[] = [];
+  const uncovered: string[] = [];
+  const seen = new Set<string>();
+  for (const n of namedBy(ctx, file).filter(f => !gone.has(f))) {
+    seen.add(n);
+    if (n === '(git grep failed)') {
+      uncovered.push(n);
+      continue;
+    }
     const m = testsFor(graph, n, ctx.config.dependencies);
     for (const t of m.tests) suite.add(t);
-    return !m.tests.length && !m.declaredNone;
-  });
+    if (isRunnerConfigNamer(ctx, n, file)) runnerConfigs.push(n);
+    else if (!m.tests.length && !m.declaredNone) uncovered.push(n);
+  }
+  for (const pkg of pkgManifests) {
+    if (seen.has(pkg) || gone.has(pkg)) continue;
+    let text: string;
+    try { text = fs.readFileSync(path.join(ctx.repoRoot, pkg), 'utf8'); } catch { continue; }
+    if (!text.includes('\\u')) continue;
+    if (!packageJsonScriptsMention(text, pkg, file, false)) continue;
+    for (const t of testsFor(graph, pkg, ctx.config.dependencies).tests) suite.add(t);
+    runnerConfigs.push(pkg);
+  }
   for (const doc of markdownLinkers(ctx, file, mdCache).filter(f => !gone.has(f))) {
     if (doc === '(git grep failed)') {
       if (!uncovered.includes(doc)) uncovered.push(doc);
@@ -380,7 +514,13 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
     }
     for (const t of testsFor(graph, doc, ctx.config.dependencies).tests) suite.add(t);
   }
-  return { suite: [...suite].sort(), ...(uncovered.length ? { refused: `removed, but still named by ${shown(uncovered)}, which no test covers` } : {}) };
+  runnerConfigs.sort();
+  uncovered.sort();
+  const reasons = [
+    runnerConfigs.length ? `still named by ${shown(runnerConfigs)}, ${runnerConfigs.length === 1 ? 'a runner config' : 'runner configs'}` : '',
+    uncovered.length ? `still named by ${shown(uncovered)}, which no test covers` : '',
+  ].filter(Boolean);
+  return { suite: [...suite].sort(), ...(reasons.length ? { refused: `removed, but ${reasons.join('; ')}` } : {}) };
 }
 
 /**
@@ -393,7 +533,7 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
  * deleted test, or one renamed to a non-test path, also runs the tests that directly exercise the files it exercised and names
  * those left with no test.
  */
-function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache): { removed: Removed; suite: string[] } | { refused: string; suite?: string[] } {
+function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache, pkgManifests: readonly string[]): { removed: Removed; suite: string[] } | { refused: string; suite?: string[] } {
   if (!isTestFile(file)) return { refused: 'removed, but only a removed test is waived; any other removal owes what an edit owes' };
   if (!RESOLVED_IMPORTS.test(file) && !file.endsWith('.bats')) return { refused: 'removed, but a Go or Ruby test may define helpers its package still uses, which the graph cannot see' };
   const edges = [...graph.reverse].filter(([k]) => k === file || (k.endsWith('/**') && file.startsWith(k.slice(0, -2)))).flatMap(([, list]) => list);
@@ -401,7 +541,7 @@ function removedPath(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string
   if (importers.length) return { refused: `removed, but still imported by ${shown(importers)}` };
   const links = linkedBy(ctx, gone, file);
   if (links.length) return { refused: `removed, but a symlink still points at it: ${shown(links)}` };
-  const { suite: namerSuite, refused } = namerCoverage(ctx, graph, gone, file, mdCache);
+  const { suite: namerSuite, refused } = namerCoverage(ctx, graph, gone, file, mdCache, pkgManifests);
   if (refused) return { refused, suite: namerSuite };
   const namerNote = namerSuite.length ? `files naming it run: ${shown(namerSuite)}` : '';
   const renamedTo = ctx.touched.find(t => t.renamedFrom === file)?.path;
@@ -438,6 +578,7 @@ export function selectLanes(ctx: PregateContext): Selection {
   const goneSet = new Set(gone);
   const mdCache: MarkdownLinkCache = { parsed: new Map() };
   const all = listRepoFiles(ctx.repoRoot);
+  const pkgManifests = all.filter(f => !goneSet.has(f) && isPackageJsonPath(f));
   const provenance: string[] = [];
   const tests = new Set<string>();
   const noLane: string[] = [];
@@ -452,6 +593,16 @@ export function selectLanes(ctx: PregateContext): Selection {
     for (const t of r.suite) tests.add(t);
     provenance.push(`${file}: removed (no lane owed) — ${r.removed.note}`);
   };
+  const checkCoveredRemovedTest = (file: string): boolean => {
+    if (!goneSet.has(file) || !isTestFile(file)) return false;
+    const namers = namerCoverage(ctx, graph, goneSet, file, mdCache, pkgManifests);
+    for (const t of namers.suite) tests.add(t);
+    const links = linkedBy(ctx, goneSet, file);
+    if (links.length) { noLane.push(file); provenance.push(`${file}: removed, but a symlink still points at it: ${shown(links)}; no lane until declared`); return true; }
+    if (namers.refused) { noLane.push(file); provenance.push(`${file}: ${namers.refused}; no lane until declared`); return true; }
+    if (namers.suite.length) provenance.push(`${file}: files naming it run: ${shown(namers.suite)}`);
+    return false;
+  };
   for (const t of touched) { seeds.set(t.path, t.status === 'D' ? 'deleted' : 'touched'); if (t.renamedFrom) seeds.set(t.renamedFrom, `renamed to ${t.path}`); }
   for (const e of ctx.registry.entries) {
     if (!touched.some(t => matchesAny(e.inputs, t.path) || matchesAny(e.outputs, t.path))) continue;
@@ -461,21 +612,14 @@ export function selectLanes(ctx: PregateContext): Selection {
     const m = testsFor(graph, file, ctx.config.dependencies);
     for (const t of m.tests) tests.add(t);
     provenance.push(...m.provenance.map(p => `${p} [${why}]`));
-    if (m.tests.length && goneSet.has(file) && isTestFile(file)) {
-      const namers = namerCoverage(ctx, graph, goneSet, file, mdCache);
-      for (const t of namers.suite) tests.add(t);
-      const links = linkedBy(ctx, goneSet, file);
-      if (links.length) { noLane.push(file); provenance.push(`${file}: removed, but a symlink still points at it: ${shown(links)}; no lane until declared`); }
-      else if (namers.refused) { noLane.push(file); provenance.push(`${file}: ${namers.refused}; no lane until declared`); }
-      else if (namers.suite.length) provenance.push(`${file}: files naming it run: ${shown(namers.suite)}`);
-    }
+    if (m.tests.length) checkCoveredRemovedTest(file);
     if (m.tests.length || why.startsWith('generated')) continue;
     // An explicit `[]` already cleared the file. A removed test still runs its owning suite and any covered namers; label the rest docs/no-tests only when it is that class.
     if (m.declaredNone) {
-      const r = gone.includes(file) ? removedPath(ctx, graph, goneSet, file, mdCache) : null;
+      const r = gone.includes(file) ? removedPath(ctx, graph, goneSet, file, mdCache, pkgManifests) : null;
       if (r && 'removed' in r) { waive(file, r); continue; }
       if (r) {
-        const suite = r.suite ?? (isTestFile(file) ? namerCoverage(ctx, graph, goneSet, file, mdCache).suite : []);
+        const suite = r.suite ?? (isTestFile(file) ? namerCoverage(ctx, graph, goneSet, file, mdCache, pkgManifests).suite : []);
         for (const t of suite) tests.add(t);
         if (suite.length) provenance.push(`${file}: files naming it run: ${shown(suite)}`);
         provenance.push(`${file}: ${r.refused}; cleared by its [] declaration`);
@@ -488,7 +632,7 @@ export function selectLanes(ctx: PregateContext): Selection {
     if (renamedFrom && testsFor(graph, renamedFrom, ctx.config.dependencies).tests.length) { provenance.push(`${file}: lane via its old name ${renamedFrom}`); continue; }
     // A registry input with a regen command is verified by the `regen` check (its outputs are compared fresh).
     const generator = ctx.registry.entries.find(e => e.command && matchesAny(e.inputs, file));
-    if (generator) { provenance.push(`${file}: covered by regen ${generator.id} (registry input)`); continue; }
+    if (generator) { if (!checkCoveredRemovedTest(file)) provenance.push(`${file}: covered by regen ${generator.id} (registry input)`); continue; }
     // The pin files are validated by pregate itself (validateConfig / validateRegistry) on every run.
     if (file === PREGATE_CONFIG_PATH || file === GENERATED_PATH || file === ALWAYS_RUN_PATH) { provenance.push(`${file}: pin file validated by pregate`); continue; }
     // Reached only when testsFor mapped nothing, so a Markdown file a test reads never lands here.
@@ -515,7 +659,7 @@ export function selectLanes(ctx: PregateContext): Selection {
       provenance.push(`${file}: not version-stamp-only (${verdict.reason})`);
     }
     if (gone.includes(file)) {
-      const r = removedPath(ctx, graph, goneSet, file, mdCache);
+      const r = removedPath(ctx, graph, goneSet, file, mdCache, pkgManifests);
       if ('removed' in r) { waive(file, r); continue; }
       provenance.push(`${file}: ${r.refused}; no lane until declared`);
     }

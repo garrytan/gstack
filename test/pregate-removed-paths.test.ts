@@ -25,12 +25,12 @@ afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
 
 const UTIL_V2 = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { add } = require('../lib/util.js');\ntest('adds again', () => assert.strictEqual(add(2, 2), 4));\n";
 
-function lanes(repo: FixtureRepo) {
-  const r = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests']);
+function lanes(repo: FixtureRepo, extraArgs: string[] = []) {
+  const r = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests', ...extraArgs]);
   const out = JSON.parse(fs.readFileSync(path.join(repo.work, '.gstack/tmp/pregate.json'), 'utf8'));
   const check = out.checks.find((c: { id: string }) => c.id === 'lanes');
   const lines: string[] = check.lines ?? [];
-  return { status: r.status, check, lines, removed: lines.filter(l => l.startsWith('removed (no lane owed): ')), ran: lines.find(l => l.startsWith('ran: ')) ?? '' };
+  return { status: r.status, out: r.out + r.err, check, lines, removed: lines.filter(l => l.startsWith('removed (no lane owed): ')), ran: lines.find(l => l.startsWith('ran: ')) ?? '' };
 }
 
 function move(repo: FixtureRepo, from: string, to: string, edit?: [string, (text: string) => string]) {
@@ -311,6 +311,295 @@ describe('removed paths in lanes (#3529)', () => {
       expect(r.removed).toEqual([]);
       const explain = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests', '--explain']);
       expect(explain.out + explain.err).toContain('test/util.test.js: removed, but still named by scripts/skip-list.txt, which no test covers');
+    });
+
+    describe('runner configs naming a removed test (#3537)', () => {
+      const readerTestFor = (rel: string) =>
+        `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst path = require('node:path');\ntest('reads config', () => assert.ok(fs.readFileSync(path.join(__dirname, '..', ${JSON.stringify(rel)}), 'utf8').length > 0));\n`;
+
+      // Value: protects=deleting or renaming a test still invoked by a package.json script, Makefile/*.mk, or GitHub Actions workflow
+      //   fails closed with PREGATE_NO_LANE even when a passing format/version/wiring test covers that config file;
+      //   fails_when=namerCoverage treats runner configs as ordinary namers whose own passing tests waive the removal;
+      //   why_new=#3534 ran the config's own tests and passed (#3537); seam=namerCoverage + isRunnerConfigNamer; no_claim=editing scripts
+      test.each([
+        ['package.json script', 'package.json', '{ "name": "fixture", "scripts": { "smoke": "node --test test/util.test.js" } }\n', 'test/util.test.js', {}],
+        ['nested package.json script (extensionless)', 'packages/app/package.json', '{ "name": "app", "scripts": { "smoke": "node --test test/alpha.test" } }\n', 'packages/app/test/alpha.test.js', { 'packages/app/test/alpha.test.js': RETRY_TEST }],
+        ['Makefile', 'Makefile', 'smoke:\n\tnode --test test/util.test.js\n', 'test/util.test.js', {}],
+        ['lowercase makefile', 'makefile', 'smoke:\n\tnode --test test/util.test.js\n', 'test/util.test.js', {}],
+        ['GNUmakefile', 'GNUmakefile', 'smoke:\n\tnode --test test/util.test.js\n', 'test/util.test.js', {}],
+        ['.mk fragment', 'mk/smoke.mk', 'smoke:\n\tnode --test test/util.test.js\n', 'test/util.test.js', {}],
+        ['GitHub Actions .yml workflow', '.github/workflows/smoke.yml', 'name: Smoke\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node --test test/util.test.js\n', 'test/util.test.js', {}],
+        ['GitHub Actions .yaml workflow', '.github/workflows/smoke.yaml', 'name: Smoke\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node --test test/util.test.js\n', 'test/util.test.js', {}],
+      ] as [string, string, string, string, Record<string, string>][])('a deleted test still named by a covered %s fails closed', (_how, configPath, configText, removed, extra) => {
+        const repo = fixture({
+          baseFiles: {
+            [configPath]: configText,
+            'test/config-format.test.js': readerTestFor(configPath),
+            ...extra,
+          },
+        });
+        commit(repo, { [removed]: null });
+        const r = lanes(repo, ['--explain']);
+        expect(r.status).toBe(1);
+        expect(r.check.code).toBe('PREGATE_NO_LANE');
+        expect(r.removed).toEqual([]);
+        expect(r.out).toContain(`${removed}: removed, but still named by ${configPath}`);
+      });
+
+      // Value: protects=renaming a test, mapping it to another test in dependencies, or declaring [] on the runner config itself
+      //   still fails closed while a runner config still invokes the removed test path;
+      //   fails_when=rename/mapped-test paths skip runner-config refusal or declaring [] on package.json/Makefile waives the test;
+      //   why_new=covers rename, mapped-test, and config-[] bypass paths (#3537); seam=selectLanes + removedPath + namerCoverage; no_claim=none
+      test('renaming a test, mapping it to another test, or declaring [] on the runner config still fails closed', () => {
+        const renamed = fixture({
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/util.test.js" } }\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        move(renamed, 'test/util.test.js', 'test/util2.test.js');
+        const rr = lanes(renamed, ['--explain']);
+        expect(rr.check.code).toBe('PREGATE_NO_LANE');
+        expect(rr.out).toContain('test/util.test.js: removed, but still named by package.json');
+
+        const mapped = fixture({
+          pregate: withDeps({ 'test/util.test.js': ['test/retry.test.js'], '.github/workflows/**': ['test/wf.test.js'] }),
+          baseFiles: {
+            'test/retry.test.js': RETRY_TEST,
+            'test/wf.test.js': readerTestFor('.github/workflows/smoke.yml'),
+            '.github/workflows/smoke.yml': 'name: Smoke\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node --test test/util.test.js\n',
+          },
+        });
+        commit(mapped, { 'test/util.test.js': null });
+        const mr = lanes(mapped, ['--explain']);
+        expect(mr.check.code).toBe('PREGATE_NO_LANE');
+        expect(mr.out).toContain('test/util.test.js: removed, but still named by .github/workflows/smoke.yml');
+
+        const configWaived = fixture({
+          pregate: withDeps({ 'Makefile': [] }),
+          baseFiles: { 'Makefile': 'smoke:\n\tnode --test test/util.test.js\n' },
+        });
+        commit(configWaived, { 'test/util.test.js': null });
+        const cr = lanes(configWaived, ['--explain']);
+        expect(cr.check.code).toBe('PREGATE_NO_LANE');
+        expect(cr.out).toContain('test/util.test.js: removed, but still named by Makefile');
+      });
+
+      // Value: protects=package.json mentioning a removed test only in non-script fields (files, exports, description, or scripts
+      //   targeting a different directory) keeps existing namer behavior instead of refusing when covered by a test;
+      //   fails_when=any package.json mention is treated as a runner script; why_new=negative control (#3537);
+      //   seam=isRunnerConfigNamer; no_claim=none
+      test('package.json mentioning the removed test only in non-script fields keeps existing behavior', () => {
+        const covered = fixture({
+          baseFiles: {
+            'package.json': JSON.stringify({
+              name: 'fixture',
+              description: 'includes test/util.test.js metadata',
+              files: ['test/util.test.js'],
+              exports: { './util-test': './test/util.test.js' },
+              scripts: {
+                test: 'node --test test/*.test.js',
+                other: 'node --test packages/other/util.test.js',
+              },
+            }, null, 2) + '\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(covered, { 'test/util.test.js': null });
+        const cr = lanes(covered);
+        expect(cr.status).toBe(0);
+        expect(cr.check.status).toBe('pass');
+        expect(cr.ran).toContain('test/pkg-format.test.js');
+        expect(cr.removed[0]).toContain('files naming it run: test/pkg-format.test.js');
+
+        const uncovered = fixture({
+          baseFiles: {
+            'package.json': JSON.stringify({ name: 'fixture', files: ['test/util.test.js'] }, null, 2) + '\n',
+          },
+        });
+        commit(uncovered, { 'test/util.test.js': null });
+        const ur = lanes(uncovered, ['--explain']);
+        expect(ur.check.code).toBe('PREGATE_NO_LANE');
+        expect(ur.out).toContain('test/util.test.js: removed, but still named by package.json, which no test covers');
+      });
+
+      // Value: protects=an explicit [] declaration in dependencies covering the removed test clears the runner-config refusal
+      //   across package.json, Makefile, and workflow namers while still running covered namer tests;
+      //   fails_when=[] on the removed path no longer overrides runner-config refusal; why_new=escape hatch (#3537);
+      //   seam=selectLanes declaredNone + namerCoverage; no_claim=none
+      test('an explicit [] declaration on the removed test path clears the runner-config refusal', () => {
+        const repo = fixture({
+          pregate: withDeps({ 'test/util.test.js': [] }),
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/util.test.js" } }\n',
+            'Makefile': 'smoke:\n\tnode --test test/util.test.js\n',
+            '.github/workflows/smoke.yml': 'name: Smoke\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node --test test/util.test.js\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(repo, { 'test/util.test.js': null });
+        const r = lanes(repo, ['--explain']);
+        expect(r.status).toBe(0);
+        expect(r.check.status).toBe('pass');
+        expect(r.ran).toContain('test/pkg-format.test.js');
+        expect(r.out).toContain('cleared by its [] declaration');
+      });
+
+      // Value: protects=malformed package.json fails closed safely without crashing even when covered by a passing text-reading test,
+      //   and valid package.json with non-object/non-string scripts does not crash;
+      //   fails_when=JSON.parse throws uncaught or malformed package.json fails open; why_new=defensive edge case (#3537);
+      //   seam=isRunnerConfigNamer; no_claim=none
+      test('malformed package.json fails closed without crashing, and non-object scripts stays safe', () => {
+        const malformed = fixture({
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/util.test.js"\n',
+            'test/pkg-text.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(malformed, { 'test/util.test.js': null });
+        const mr = lanes(malformed, ['--explain']);
+        expect(mr.status).toBe(1);
+        expect(mr.check.code).toBe('PREGATE_NO_LANE');
+        expect(mr.removed).toEqual([]);
+        expect(mr.out).toContain('test/util.test.js: removed, but still named by package.json');
+
+        const nestedMalformed = fixture({
+          baseFiles: {
+            'packages/app/package.json': '{ "name": "app", "scripts": { "smoke": "node --test test/alpha.test.js"\n',
+            'packages/app/test/alpha.test.js': RETRY_TEST,
+            'test/pkg-text.test.js': readerTestFor('packages/app/package.json'),
+          },
+        });
+        commit(nestedMalformed, { 'packages/app/test/alpha.test.js': null });
+        const nmr = lanes(nestedMalformed, ['--explain']);
+        expect(nmr.status).toBe(1);
+        expect(nmr.check.code).toBe('PREGATE_NO_LANE');
+        expect(nmr.removed).toEqual([]);
+        expect(nmr.out).toContain('packages/app/test/alpha.test.js: removed, but still named by packages/app/package.json');
+
+        const nonObjectScripts = fixture({
+          baseFiles: {
+            'package.json': JSON.stringify({ name: 'fixture', scripts: null, files: ['test/util.test.js'] }) + '\n',
+            'test/pkg-text.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(nonObjectScripts, { 'test/util.test.js': null });
+        const nr = lanes(nonObjectScripts);
+        expect(nr.status).toBe(0);
+        expect(nr.check.status).toBe('pass');
+        expect(nr.ran).toContain('test/pkg-text.test.js');
+      });
+
+      // Value: protects=normalized relative paths (test/./util.test.js), explicit extensions (.ts vs deleted .js),
+      //   stem boundaries (util.test-utils.js), workspace-relative package.json scripts, JSON Unicode escapes,
+      //   generator-covered removed tests, and non-executable Makefile/workflow mentions all behave accurately;
+      //   fails_when=substring matching misses test/./ or false-positives on .ts/sibling workspaces/comments,
+      //   git grep misses JSON \u escapes, or generator inputs exit before runner-config checks;
+      //   why_new=regression suite for review findings (#3537); seam=mentionsFile + namerCoverage + selectLanes; no_claim=none
+      test('normalized paths fail closed while explicit extensions, stem boundaries, and sibling workspaces do not false-positive', () => {
+        const dotSeg = fixture({
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/./util.test.js" } }\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(dotSeg, { 'test/util.test.js': null });
+        const dsr = lanes(dotSeg, ['--explain']);
+        expect(dsr.check.code).toBe('PREGATE_NO_LANE');
+        expect(dsr.out).toContain('test/util.test.js: removed, but still named by package.json');
+
+        const migratedExt = fixture({
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/util.test.js", "other": "node --test test/util.test-utils.js" } }\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        move(migratedExt, 'test/util.test.js', 'test/util.test.ts', ['package.json', t => t.replace('test/util.test.js', 'test/util.test.ts')]);
+        const mer = lanes(migratedExt);
+        expect(mer.check.code).not.toBe('PREGATE_NO_LANE');
+        expect(mer.removed[0]).toContain('old name of test/util.test.ts');
+
+        const siblingPkg = fixture({
+          baseFiles: {
+            'packages/a/test/alpha.test.js': RETRY_TEST,
+            'packages/b/test/alpha.test.js': RETRY_TEST,
+            'packages/b/package.json': '{ "name": "b", "scripts": { "smoke": "node --test test/alpha.test.js" } }\n',
+            'test/pkg-b.test.js': readerTestFor('packages/b/package.json'),
+          },
+        });
+        commit(siblingPkg, { 'packages/a/test/alpha.test.js': null });
+        const spr = lanes(siblingPkg);
+        expect(spr.status).toBe(0);
+        expect(spr.check.status).toBe('pass');
+      }, 15_000);
+
+      test('JSON Unicode escapes in package.json scripts and generator-covered removed tests still fail closed', () => {
+        const unicodeEsc = fixture({
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/util\\u002etest.js" } }\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(unicodeEsc, { 'test/util.test.js': null });
+        const uer = lanes(unicodeEsc, ['--explain']);
+        expect(uer.check.code).toBe('PREGATE_NO_LANE');
+        expect(uer.out).toContain('test/util.test.js: removed, but still named by package.json');
+
+        const genRepo = fixture({
+          registry: {
+            $schema: 'https://github.com/garrytan/gstack/docs/pregate.md#generated-v1',
+            entries: [{ id: 'test-index', command: 'node gen.js', outputs: ['generated/digest.md'], inputs: ['test/**', 'gen.js'] }],
+          },
+          baseFiles: {
+            'package.json': '{ "name": "fixture", "scripts": { "smoke": "node --test test/util.test.js" } }\n',
+            'test/pkg-format.test.js': readerTestFor('package.json'),
+          },
+        });
+        commit(genRepo, { 'test/util.test.js': null });
+        const gr = lanes(genRepo, ['--explain']);
+        expect(gr.check.code).toBe('PREGATE_NO_LANE');
+        expect(gr.out).toContain('test/util.test.js: removed, but still named by package.json');
+      }, 15_000);
+
+      test('Makefile comments and workflow comments or on.paths trigger filters keep the ordinary namer rule', () => {
+        const nonExec = fixture({
+          baseFiles: {
+            'Makefile': '# retired test/util.test.js\nsmoke:\n\tnode --test test/other.test.js\n',
+            '.github/workflows/ci-paths.yml': 'name: Paths\non:\n  pull_request:\n    paths:\n      - test/util.test.js\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    steps:\n      # formerly test/util.test.js\n      - run: node --test test/other.test.js\n',
+            'test/config-checks.test.js': readerTestFor('Makefile') + readerTestFor('.github/workflows/ci-paths.yml').split('\n').slice(4).join('\n'),
+          },
+        });
+        commit(nonExec, { 'test/util.test.js': null });
+        const ner = lanes(nonExec);
+        expect(ner.status).toBe(0);
+        expect(ner.check.status).toBe('pass');
+        expect(ner.ran).toContain('test/config-checks.test.js');
+      });
+
+      // Value: protects=cd-relative ./ scripts, workflow working-directory steps, and non-cd directory-changing commands
+      //   (pnpm -C, bun --cwd, npm --prefix) still fail closed when their target test is deleted;
+      //   fails_when=mentionsFile drops ./ or subdirectory-relative paths under cd, working-directory, or -C/--cwd/--prefix;
+      //   why_new=regression for round-2 fail-open findings (#3537); seam=namedBy + mentionsFile + isRunnerConfigNamer; no_claim=none
+      test.each([
+        ['cd-relative ./ package script', 'package.json', '{ "name": "fixture", "scripts": { "smoke": "cd test && node --test ./util.test.js" } }\n', 'test/util.test.js', {}],
+        ['workflow working-directory with ./ path', '.github/workflows/wd.yml', 'name: WD\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - working-directory: test\n        run: node --test ./util.test.js\n', 'test/util.test.js', {}],
+        ['workflow working-directory in monorepo', '.github/workflows/mono.yml', 'name: Mono\non: [push]\njobs:\n  smoke:\n    runs-on: ubuntu-24.04\n    steps:\n      - working-directory: packages/a\n        run: node --test test/alpha.test.js\n', 'packages/a/test/alpha.test.js', { 'packages/a/test/alpha.test.js': RETRY_TEST }],
+        ['root package script with pnpm -C', 'package.json', '{ "name": "fixture", "scripts": { "smoke": "pnpm -C packages/a exec node --test test/alpha.test.js" } }\n', 'packages/a/test/alpha.test.js', { 'packages/a/test/alpha.test.js': RETRY_TEST }],
+        ['root package script with bun --cwd', 'package.json', '{ "name": "fixture", "scripts": { "smoke": "bun --cwd packages/a test test/alpha.test.js" } }\n', 'packages/a/test/alpha.test.js', { 'packages/a/test/alpha.test.js': RETRY_TEST }],
+      ] as [string, string, string, string, Record<string, string>][])('a deleted test invoked via %s still fails closed', (_how, configPath, configText, removed, extra) => {
+        const repo = fixture({
+          baseFiles: {
+            [configPath]: configText,
+            'test/config-format.test.js': readerTestFor(configPath),
+            ...extra,
+          },
+        });
+        commit(repo, { [removed]: null });
+        const r = lanes(repo, ['--explain']);
+        expect(r.status).toBe(1);
+        expect(r.check.code).toBe('PREGATE_NO_LANE');
+        expect(r.out).toContain(`${removed}: removed, but still named by ${configPath}`);
+      });
     });
 
     function linkOnMain(repo: FixtureRepo, links: Record<string, string>) {
