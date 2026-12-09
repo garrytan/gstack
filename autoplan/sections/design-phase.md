@@ -4,7 +4,7 @@ Before dispatch, Read `methodologyPath` from `bun "<SNAPSHOT_TOOL>" methodology 
 
 **Override rules:**
 - Focus areas: all relevant dimensions (P1)
-- Structural issues (missing states, broken hierarchy): auto-fix (P5)
+- Structural issues (missing states, broken hierarchy, layout restructuring within the planned UI surface): auto-fix (P5); cross-surface scope changes stay USER CHALLENGE
 - Aesthetic/taste issues: mark TASTE DECISION
 - Design system alignment: auto-fix if DESIGN.md exists and fix is obvious
 - Dual voices: always run BOTH Claude subagent AND Codex if available (P6).

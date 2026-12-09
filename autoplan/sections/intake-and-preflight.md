@@ -42,11 +42,13 @@ branch name wherever the instructions say "the base branch" or `<default>`.
 ## Design Doc Check
 
 ```bash
-setopt +o nomatch 2>/dev/null || true  # zsh compat
-SLUG=$(~/.claude/skills/gstack/browse/bin/remote-slug 2>/dev/null || basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-' || echo 'no-branch')
-DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH")
+if SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG); then
+  BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH)
+  DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH")
 [ -n "$DESIGN" ] && echo "Design doc found: $DESIGN" || echo "No design doc found"
+else
+  DESIGN=""; echo "No design doc found"
+fi
 ```
 If a design doc exists, read it; its problem statement, constraints and chosen
 approach feed the pipeline.
@@ -224,7 +226,7 @@ Re-run: copy RESTORE_PATH's bytes to SOURCE_PLAN, then /autoplan.
 ### Step 2: Read context
 
 - Read CLAUDE.md, TODOS.md, git log -30, git diff against the base branch --stat
-- Discover design docs: `~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH"` (prints the doc path, or nothing)
+- Use any design doc found in Design Doc Check above.
 - Use init's full-input `scope`. For changed input or semantic enabling flags, rerun:
 ```bash
 bun "<SNAPSHOT_TOOL>" scope "<ACTIVE_PLAN>"
