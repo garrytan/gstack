@@ -2082,7 +2082,7 @@ network.
 ### `... outside review unavailable: the reviewer reported that it could not complete the review (VERDICT: NOT_REVIEWED)`
 
 **Meaning.** The reviewer ended with `VERDICT: NOT_REVIEWED` because it could
-not inspect the diff or run required checks. gstack treats this token as
+not inspect the diff or complete the review. gstack treats this token as
 `unavailable` regardless of the language of the explanation above it, never as
 `clean` or `findings`.
 

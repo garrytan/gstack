@@ -90,7 +90,7 @@ const REVIEW_OUTPUT_CONTRACT = [
   'OUTPUT CONTRACT (required by the review runner; follow regardless of the language of your explanation):',
   '- Tag each finding with a severity label (`[P0]`–`[P3]` or `Critical`/`High`/`Medium`/`Low`).',
   '- Include one standalone line: `Recommendation: <action> because <reason>` (name a specific finding or why no fix is needed).',
-  '- End with a final line that is strictly `VERDICT: CLEAN` (no findings), `VERDICT: FINDINGS` (one or more labeled findings), or `VERDICT: NOT_REVIEWED` (use `VERDICT: NOT_REVIEWED` only if you could not inspect the diff or run required checks to complete the review, regardless of the language of your explanation).',
+  '- End with a final line that is strictly `VERDICT: CLEAN` (no findings), `VERDICT: FINDINGS` (one or more labeled findings), or `VERDICT: NOT_REVIEWED` (use `VERDICT: NOT_REVIEWED` only if you could not inspect the diff or complete the review, regardless of the language of your explanation).',
   '',
 ].join('\n');
 

@@ -272,6 +272,37 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1200,"output_tokens":340}
     const r5 = await createRunner('codex-cli').run({ promptFile: prompt5, outFile: out5, timeoutMs: 30_000, cwd: ROOT, gate: 'spec', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: specFailOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
     expect([r5.status, r5.verdict?.verdict, r5.verdict?.score]).toEqual(['completed', 'findings', 4]);
     expect(fs.readFileSync(out5, 'utf8')).toBe(specFailText);
+
+    // (a) Autoplan: receipted empty-findings --out + receiptless .last-message VERDICT: NOT_REVIEWED -> unavailable
+    const emptyAutoplan = AUTOPLAN_REVIEW.replace(/\{"id":"F1".*\}\n/, '');
+    const cleanAutoOwn = path.join(TMP, 'own-autoplan-clean-notrev.md');
+    fs.writeFileSync(cleanAutoOwn, emptyAutoplan);
+    const out6 = path.join(TMP, 'own-autoplan-clean-notrev', 'ceo-outside.md');
+    const prompt6 = path.join(TMP, 'own-autoplan-clean-notrev-prompt.md');
+    fs.writeFileSync(prompt6, `You are the outside CEO reviewer.\n${RESULT_FORMAT('ceo', SHA, out6)}`);
+    const r6 = await createRunner('codex-cli').run({ promptFile: prompt6, outFile: out6, timeoutMs: 30_000, cwd: ROOT, gate: 'autoplan', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: cleanAutoOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect([r6.status, r6.reason, r6.verdict?.verdict]).toEqual(['unavailable', 'not_reviewed', 'unavailable']);
+    expect(fs.readFileSync(out6, 'utf8').trimEnd()).toBe(notRev);
+
+    // (b) --out with P1 finding (missing Recommendation:) + .last-message VERDICT: NOT_REVIEWED -> keeps --out P1
+    const unrecP1Text = '[P1] Session token accepted after logout.\n';
+    const unrecP1Own = path.join(TMP, 'own-p1-norec-notrev.md');
+    fs.writeFileSync(unrecP1Own, unrecP1Text);
+    const out7 = path.join(TMP, 'own-p1-norec-notrev', 'review.md');
+    const prompt7 = path.join(TMP, 'own-p1-norec-notrev-prompt.md');
+    fs.writeFileSync(prompt7, `You are the outside reviewer.\n3. Write the whole result to this file: ${out7}\n`);
+    const r7 = await createRunner('codex-cli').run({ promptFile: prompt7, outFile: out7, timeoutMs: 30_000, cwd: ROOT, gate: 'review', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: unrecP1Own, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect(r7.verdict?.findings.highest).toBe('P1');
+    expect(r7.reason).not.toBe('not_reviewed');
+    expect(fs.readFileSync(out7, 'utf8')).toBe(unrecP1Text);
+
+    // (c) --out VERDICT: NOT_REVIEWED + .last-message complete P1 finding -> keeps .last-message P1
+    const out8 = path.join(TMP, 'own-notrev-lastp1', 'review.md');
+    const prompt8 = path.join(TMP, 'own-notrev-lastp1-prompt.md');
+    fs.writeFileSync(prompt8, `You are the outside reviewer.\n3. Write the whole result to this file: ${out8}\n`);
+    const r8 = await createRunner('codex-cli').run({ promptFile: prompt8, outFile: out8, timeoutMs: 30_000, cwd: ROOT, gate: 'review', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: notRevOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: blockingText.trimEnd() }, binDir: gstackBin });
+    expect([r8.status, r8.verdict?.verdict, r8.verdict?.findings.highest]).toEqual(['completed', 'findings', 'P1']);
+    expect(fs.readFileSync(out8, 'utf8').trimEnd()).toBe(blockingText.trimEnd());
   });
 
   test('a reviewer file whose own verdict says it is not ready is kept over a clean closing message (GST-3188 review)', async () => {

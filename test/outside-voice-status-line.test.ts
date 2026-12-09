@@ -221,6 +221,8 @@ describe('gstack-outside-voice prints its own OUTSIDE_STATUS line on every outco
       expect(sent).toContain('VERDICT: CLEAN');
       expect(sent).toContain('VERDICT: FINDINGS');
       expect(sent).toContain('VERDICT: NOT_REVIEWED');
+      expect(sent).toContain('could not inspect the diff or complete the review');
+      expect(sent).not.toContain('run required checks');
       expect(fs.readFileSync(f.prompt, 'utf8')).toBe(original);
       const recorded = JSON.parse(fs.readFileSync(modeSink, 'utf8'));
       expect(recorded.dirs).toHaveLength(1);
