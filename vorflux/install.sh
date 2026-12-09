@@ -40,21 +40,20 @@ UPGRADE_BUN=1
 ENV_ONLY=0
 
 usage() {
-  cat <<'USAGE'
-Usage: sh vorflux/install.sh [options]
-
-Bootstrap or refresh gstack inside a Vorflux sandbox.
-
-Options:
-  --dry-run          Print planned git, Bun, and env actions without modifying disk
-  --check            Read-only status check (exits 1 if missing, dirty, diverged, stale, or Bun too old)
-  --dir <path>       Target gstack checkout directory (default: $HOME/.local/share/gstack)
-  --repo <url>       Repository URL to clone (default: https://github.com/garrytan/gstack.git)
-  --branch <name>    Branch to track (default: main)
-  --no-upgrade-bun   Skip automatic Bun upgrade when sandbox Bun is stale
-  --env              Print GSTACK_HOST, GSTACK_PREGATE_CI_CARRY, and any required Bun PATH export
-  -h, --help         Show this help message
-USAGE
+  printf '%s\n' \
+    'Usage: sh vorflux/install.sh [options]' \
+    '' \
+    'Bootstrap or refresh gstack inside a Vorflux sandbox.' \
+    '' \
+    'Options:' \
+    '  --dry-run          Print planned git, Bun, and env actions without modifying disk' \
+    '  --check            Read-only status check (exits 1 if missing, dirty, diverged, stale, or Bun too old)' \
+    '  --dir <path>       Target gstack checkout directory (default: $HOME/.local/share/gstack)' \
+    '  --repo <url>       Repository URL to clone (default: https://github.com/garrytan/gstack.git)' \
+    '  --branch <name>    Branch to track (default: main)' \
+    '  --no-upgrade-bun   Skip automatic Bun upgrade when sandbox Bun is stale' \
+    '  --env              Print GSTACK_HOST, GSTACK_PREGATE_CI_CARRY, and any required Bun PATH export' \
+    '  -h, --help         Show this help message'
 }
 
 die() {
