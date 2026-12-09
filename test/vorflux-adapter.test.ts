@@ -947,20 +947,25 @@ chmod +x "${fakeBin}"`;
     expect(check10.stdout).toContain(`BUN: ok (10.0.0 >= 1.4.2 at ${sysBun10})`);
     expect(check10.stdout).not.toContain('export PATH=');
 
-    // 8. Later PATH entry behind stale 1.3.14 is discovered offline and beats older managed 1.4.2.
-    const laterPathDir = path.join(fx.dir, 'opt-bun-144');
-    const laterPathBun = writeBun(laterPathDir, '1.4.4');
-    for (const storePath of [path.join(fx.dir, 'empty-store'), only142Root]) {
-      const laterEnv = {
-        ...keep142Env,
-        PATH: `${staleDir}:${laterPathDir}:${noBunPath}`,
-        GSTACK_BUN_TOOL_ROOT: storePath,
-      };
-      const checkLater = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], laterEnv);
-      expect(checkLater.status).toBe(0);
-      expect(checkLater.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${laterPathBun})`);
-      expect(checkLater.stdout).toContain(`export PATH='${laterPathDir}':"$PATH"`);
-    }
+    // 8. Relative/empty PATH segments are skipped during managed-store recovery so checkout-local binaries are never executed.
+    const untrustedDir = path.join(fx.dir, 'untrusted-cwd');
+    const markerFile = path.join(fx.dir, 'untrusted-executed');
+    fs.mkdirSync(untrustedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(untrustedDir, 'bun'),
+      `#!/usr/bin/env sh\ntouch "${markerFile}"\necho "9.9.9"\n`,
+      { mode: 0o755 },
+    );
+    const relUntrusted = path.relative(ROOT, untrustedDir);
+    const safeRecoveryEnv = {
+      ...keep142Env,
+      PATH: `${managed142Dir}::${relUntrusted}:${sysBun144Dir}:${noBunPath}`,
+      GSTACK_BUN_TOOL_ROOT: toolRoot,
+    };
+    const checkSafeRecovery = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], safeRecoveryEnv);
+    expect(checkSafeRecovery.status).toBe(0);
+    expect(checkSafeRecovery.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${sysBun144})`);
+    expect(fs.existsSync(markerFile)).toBe(false);
 
     // 9. Relative BUN_INSTALL exports an absolute PATH entry that survives cd.
     const relBunRoot = path.join(fx.dir, 'rel-bun-install');

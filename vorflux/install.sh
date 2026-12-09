@@ -230,7 +230,8 @@ is_managed_bun_path() {
   return 1
 }
 
-# Find the first executable bun on PATH outside the managed Bun store $1.
+# Find the first executable bun on PATH outside the managed Bun store $1,
+# skipping empty or relative PATH segments so checkout-local binaries are never probed.
 find_first_user_bun_on_path() {
   ffu_root="$1"
   ffu_rest="${PATH:-}"
@@ -245,7 +246,10 @@ find_first_user_bun_on_path() {
         ffu_rest=""
         ;;
     esac
-    [ -z "$ffu_dir" ] && ffu_dir="."
+    case "$ffu_dir" in
+      /*) ;;
+      *) continue ;;
+    esac
     ffu_cand="${ffu_dir%/}/bun"
     if [ -f "$ffu_cand" ] && [ -x "$ffu_cand" ]; then
       if ! is_managed_bun_path "$ffu_cand" "$ffu_root"; then
@@ -259,7 +263,7 @@ find_first_user_bun_on_path() {
 
 # Select the best Bun meeting $1 (required semver):
 #   0. Explicit GSTACK_BUN_BIN override.
-#   1. Existing user/system Bun (PATH outside managed store, $BUN_INSTALL/bin,
+#   1. Existing user/system Bun (active non-managed PATH binary, $BUN_INSTALL/bin,
 #      $HOME/.bun/bin, $HOME/.local/bin), picking the highest valid >= $1 and
 #      breaking ties in favor of the active PATH binary.
 #   2. Managed fallback store ($GSTACK_BUN_TOOL_ROOT or ~/.local/share/gstack-bun),
@@ -333,33 +337,7 @@ resolve_bun_bin() {
     fi
   done
 
-  # Also scan any remaining non-managed PATH entries so a compatible Bun behind
-  # a stale binary is still found (and beats an older managed fallback).
-  rb_path_rest="${PATH:-}"
-  while [ -n "$rb_path_rest" ]; do
-    case "$rb_path_rest" in
-      *:*)
-        rb_path_dir="${rb_path_rest%%:*}"
-        rb_path_rest="${rb_path_rest#*:}"
-        ;;
-      *)
-        rb_path_dir="$rb_path_rest"
-        rb_path_rest=""
-        ;;
-    esac
-    [ -z "$rb_path_dir" ] && rb_path_dir="."
-    rb_cand="${rb_path_dir%/}/bun"
-    [ -f "$rb_cand" ] && [ -x "$rb_cand" ] || continue
-    is_managed_bun_path "$rb_cand" "$rb_tool_root" && continue
-    [ -z "$rb_fallback" ] && rb_fallback="$rb_cand"
-    rb_ver=$(bun_version_of "$rb_cand" || true)
-    if [ -n "$rb_ver" ] && semver_gte "$rb_ver" "$rb_req"; then
-      if [ -z "$rb_best_bin" ] || semver_gt "$rb_ver" "$rb_best_ver"; then
-        rb_best_bin="$rb_cand"
-        rb_best_ver="$rb_ver"
-      fi
-    fi
-  done
+
 
   if [ -n "$rb_best_bin" ]; then
     printf '%s' "$rb_best_bin"
