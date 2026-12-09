@@ -3198,6 +3198,41 @@ describe('Suite E: root-cause hardening regressions', () => {
     }
   });
 
+  test('a longer unsampled workflow that runs long after CI never drops the sampled commit', () => {
+    const lintYaml = 'name: Lint\non: pull_request\njobs:\n  lint: { runs-on: ubuntu-24.04, timeout-minutes: 5, steps: [{ run: echo lint }] }\n';
+    const e2eYaml = 'name: E2E\non: pull_request\njobs:\n  e2e: { runs-on: ubuntu-24.04, timeout-minutes: 20, steps: [{ run: echo e2e }] }\n';
+    const repo = commitWorkflows({ '.github/workflows/lint.yml': lintYaml, '.github/workflows/e2e.yml': e2eYaml });
+    const lintWf = parseWorkflowYaml('.github/workflows/lint.yml', lintYaml);
+    const e2eWf = parseWorkflowYaml('.github/workflows/e2e.yml', e2eYaml);
+    const lintRuns: HistoryRun[] = [];
+    const e2eRuns: HistoryRun[] = [];
+    const jobs = new Map<string, HistoryJob[]>();
+    for (let i = 0; i < 6; i++) {
+      const b = eMs - i * 3600_000;
+      const c = 9900 + i * 2;
+      // Lint runs 0-60s and is sampled; the 300s e2e starts at 600s and is known from the run list only.
+      lintRuns.push(makeRun({ id: c, workflowId: 1, workflowPath: lintWf.file, name: 'Lint', headSha: repo.headShas[i]!, baseMs: b, elapsedS: 60 }));
+      e2eRuns.push(makeRun({ id: c + 1, workflowId: 2, workflowPath: e2eWf.file, name: 'E2E', headSha: repo.headShas[i]!, baseMs: b + 600_000, elapsedS: 300 }));
+      jobs.set(`${c}:1`, [makeJob({ id: c * 10, runId: c, name: 'lint', baseMs: b, startOffsetS: 0, endOffsetS: 60 })]);
+    }
+    const res = analyzeRepoSpeed({
+      repo: 'acme/app', repoRoot: repo.repoRoot, visibility: 'public',
+      windowStart: isoAt(eMs - 7 * 86_400_000, 0), windowEnd: isoAt(eMs, 0),
+      samplingBasis: 'focused_pr', workflows: [lintWf, e2eWf], phase1Runs: [...lintRuns, ...e2eRuns], selectedRuns: lintRuns, jobsByRunAttempt: jobs, thresholds: DEFAULT_THRESHOLDS,
+    });
+    expect(res.speed.wall_p50_s).toBe(60);
+    expect(res.speed.timing_only_runs).toBe(0);
+    expect(res.speed.long_pole_job).toBe('lint');
+  });
+
+  test('a job id that only contains a shard word is not a shard', () => {
+    for (const name of ['sync-s3-bucket', 'test-code-split', 'test-bucket-read', 'test-partition-pruning', 'deploy-bucket/validate-policy']) {
+      expect(parseShardIdentityLinear(name)).toBeNull();
+    }
+    expect(parseShardIdentityLinear('test-shard-1')).toMatchObject({ group: 'test', shardLabel: 'shard-1' });
+    expect(parseShardIdentityLinear('e2e_shard_2')).toMatchObject({ group: 'e2e', shardLabel: 'shard_2' });
+  });
+
   test('--workflow overrides speed.ignore_workflows, CI-04 rows are recounted from findings, and spaceless shard job ids are grouped', () => {
     const wf = parseWorkflowYaml('.github/workflows/weekly.yml', 'name: Weekly\non: pull_request\njobs:\n  audit: { runs-on: ubuntu-24.04, timeout-minutes: 10, steps: [{ run: echo audit }] }\n');
     const runs: HistoryRun[] = [];

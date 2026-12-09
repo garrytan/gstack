@@ -14,6 +14,7 @@ import {
   type HistoryTransport,
   type TransportResponse,
 } from '../lib/github-actions-history';
+import { summarizeSafeHttpErrorBody } from '../lib/github-actions-normalize';
 import { ciAuditMain } from '../lib/ci-audit/cli';
 import { CiAuditError, type AuditReport } from '../lib/ci-audit/types';
 import {
@@ -518,5 +519,15 @@ describe('Step 11 transport & preflight boundary hardening', () => {
     expect(pruned.removedFiles).toBeGreaterThanOrEqual(1);
     expect(cache2.has('acme/app', 'jobs:200:1', now)).toBe(false);
     expect(cache2.has('acme/app', jobAttemptCacheKey(200, 1), now)).toBe(true);
+  });
+
+  test('an API error message is masked before it is cut to 120 characters', () => {
+    const sample = ['ghp', 'a1B2'.repeat(9)].join('_');
+    const straddlingToken = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'x'.repeat(100)} ${sample} tail` }));
+    expect(straddlingToken).not.toContain('ghp_a1B2');
+    expect(straddlingToken.length).toBeLessThanOrEqual(120);
+    const straddlingUrl = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'y'.repeat(96)} https://user:${'hunter2'.repeat(4)}@proxy.example/x` }));
+    expect(straddlingUrl).not.toContain('hunter2');
+    expect(straddlingUrl.length).toBeLessThanOrEqual(120);
   });
 });

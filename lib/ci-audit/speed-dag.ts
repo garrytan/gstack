@@ -276,10 +276,11 @@ export function aggregateHeadWaves<T extends HeadWaveRunLike>(runs: T[]): Array<
     }
 
     for (const cluster of clusters) {
-      // Grow the wave from the cluster's longest run over every run that overlaps it. A cluster can
-      // also hold a different workflow that ran long after (a labeler on a later PR event): it is
+      // Grow the wave from the cluster's longest sampled run over every run that overlaps it. A cluster
+      // can also hold a different workflow that ran long after (a labeler on a later PR event): it is
       // outside the wave, so it neither stretches the wall time nor counts as the run the PR waited for.
-      const seed = [...cluster].sort((a, b) => b.wallS - a.wallS || compareControllingRun(a, b))[0]!;
+      const unsampled = (r: T) => ('timingOnly' in r ? 1 : 0);
+      const seed = [...cluster].sort((a, b) => unsampled(a) - unsampled(b) || b.wallS - a.wallS || compareControllingRun(a, b))[0]!;
       let ctrl = seed;
       let waveRuns = cluster;
       let spanS = seed.wallS;

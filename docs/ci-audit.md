@@ -134,6 +134,19 @@ CI_AUDIT_SPEED: wall_p50_s=<N|null> wall_p95_s=<N|null> waiting_p95_s=<N|null> r
 CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unverified=<N> coverage=<exact|lower_bound|static> rates_as_of=<YYYY-MM-DD>
 ```
 
+## Known limitations
+
+`speed` reports measured timings and advice, not proof. Check a finding against the cited runs before you act on it in these cases:
+
+- **Mixed outcomes on one commit.** A commit where one workflow passed and a sibling workflow failed still counts as a green sample; only the passed workflow's time is measured.
+- **Joins without queue timestamps.** When GitHub returns no queue time for a job, the critical path through a job with several `needs` can name the wrong prerequisite.
+- **Re-dispatched commits.** Sample floors count distinct commits, but percentiles count runs, so a commit dispatched many times weighs more than one dispatched once.
+- **`--workflow` on a remote repository.** Every workflow file is downloaded before the selector applies, so one malformed file that you did not select fails the profile.
+- **Jobs with no step data.** Setup time reads as about 0s and the sharding cost delta as $0; treat both as unknown.
+- **Cache step order (`CI-14`).** A cache restore anywhere in the job counts, even one placed after the install or guarded by a non-PR `if:`.
+- **`needs.*.result` (`CI-12`).** A job whose `if:` reads its prerequisites only through `needs.*.result` is reported as having a removable dependency.
+- **Workflow paths that differ only by case.** With both `Build.yml` and `build.yml` present, `--workflow` can select the other file.
+
 ## All 15 Checks (`CI-00`..`CI-14`)
 
 | Check | Mode | What it catches | Honesty & safety guard |

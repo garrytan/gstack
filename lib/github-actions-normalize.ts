@@ -192,9 +192,10 @@ export function summarizeSafeHttpErrorBody(bodyText: string): string {
   try {
     const parsed = JSON.parse(trimmed) as { message?: unknown };
     if (parsed && typeof parsed === 'object' && typeof parsed.message === 'string' && parsed.message.trim()) {
-      const cleaned = parsed.message.replace(/\s+/g, ' ').trim().slice(0, 120);
+      // Mask before cutting: a cut through the middle of a credential would leave its head unmasked.
+      const cleaned = parsed.message.slice(0, 4096).replace(/\s+/g, ' ').trim();
       const urlScrubbed = cleaned.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@]+@)/g, '$1[REDACTED]@');
-      return redactFindingSpans(urlScrubbed, { repoVisibility: 'public' }) ?? '[REDACTED]';
+      return (redactFindingSpans(urlScrubbed, { repoVisibility: 'public' }) ?? '[REDACTED]').slice(0, 120);
     }
   } catch {
     // Non-JSON body (HTML proxy/CDN page or untrusted text): never echo raw body text.

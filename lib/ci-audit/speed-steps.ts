@@ -43,6 +43,7 @@ const SETUP_NAME_RE = /(?:^|\b)(?:set\s*up\s+(?:node|bun|python|go|rust|ruby|jav
 
 const EXPLICIT_SHARD_KEYWORD_RE = /(?:^|[\s,:/_-])(?:shard|slice|chunk|partition|bucket|split)(?:[\s_#:-]*\d+|[\s_#:-]+[a-z0-9]+)?(?:$|\s|,|\/)/i;
 const FRACTION_SHARD_RE = /^\d{1,3}\s*\/\s*\d{1,3}$/;
+const NUMBERED_SHARD_SUFFIX_RE = /^(?:shard|slice|chunk|partition|bucket|split)[\s_#:-]{0,3}\d{1,4}(?:\s?(?:\/|of)\s?\d{1,4})?$/i;
 
 /** Nearest-rank percentile (1..100) returning null on empty input. */
 export function nearestRankPercentile(values: number[], p: number): number | null {
@@ -441,7 +442,8 @@ export function parseShardIdentityLinear(
       if (prefix) return { group: prefix, shardLabel: tail, classification: 'explicit_axis' };
     }
   }
-  // A job id has no spaces, so "test-shard-1" and "e2e_shard_2" are found by keyword alone.
+  // A job id has no spaces, so "test-shard-1" and "e2e_shard_2" are found by keyword alone. The
+  // keyword needs a number after it: "sync-s3-bucket" and "test-code-split" are ordinary job names.
   const lower = trimmed.toLowerCase();
   for (const kw of ['shard', 'slice', 'chunk', 'partition', 'bucket', 'split']) {
     const kwIdx = lower.lastIndexOf(kw);
@@ -449,7 +451,7 @@ export function parseShardIdentityLinear(
     const before = lower[kwIdx - 1]!;
     if (before !== ' ' && before !== '-' && before !== '_' && before !== '/') continue;
     const suffix = trimmed.slice(kwIdx);
-    if (suffix.length <= 32 && isExplicitPartitionToken(suffix)) {
+    if (suffix.length <= 32 && NUMBERED_SHARD_SUFFIX_RE.test(suffix)) {
       const prefix = trimmed.slice(0, kwIdx).replace(/[\s\-–—_/:]+$/, '').trim();
       if (prefix) return { group: prefix, shardLabel: suffix, classification: 'explicit_axis' };
     }
