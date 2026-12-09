@@ -279,9 +279,22 @@ class CodexCliRunner implements OutsideRunner {
     const ownMarked = forThisInput(own) && !['missing_markers', 'empty_response'].includes(ownRead.reason ?? '');
     const ownUndecided = !ownMarked || ownRead.reason === 'missing_verdict';
     const lastComplete = forThisInput(last) && ['clean', 'findings'].includes(lastRead.verdict);
+    const ownNotReviewed = ownRead.reason === 'not_reviewed';
+    const lastNotReviewed = lastRead.reason === 'not_reviewed';
     const ownBlocks = ownRead.findings.highest === 'P0' || ownRead.findings.highest === 'P1';
+    const lastBlocks = lastRead.findings.highest === 'P0' || lastRead.findings.highest === 'P1';
+    const ownFails = forThisInput(own) && (ownBlocks || ownRead.verdict === 'findings');
+    const lastFails = forThisInput(last) && (lastBlocks || lastRead.verdict === 'findings');
     const lastMarked = forThisInput(last) && !['missing_markers', 'empty_response'].includes(lastRead.reason ?? '');
-    const text = ownUndecided && lastComplete && (lastRead.verdict === 'findings' || !ownBlocks) ? last : !ownMarked && (lastMarked || !forThisInput(own)) ? last : own;
+    const text = ownNotReviewed
+      ? (lastFails ? last : own)
+      : lastNotReviewed
+        ? (ownFails ? own : last)
+        : ownUndecided && lastComplete && (lastRead.verdict === 'findings' || !ownBlocks)
+          ? last
+          : !ownMarked && (lastMarked || !forThisInput(own))
+            ? last
+            : own;
     if (text !== own) fs.writeFileSync(req.outFile, text);
     const events = fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, 'utf8') : '';
     const stderr = fs.existsSync(stderrFile) ? fs.readFileSync(stderrFile, 'utf8') : '';

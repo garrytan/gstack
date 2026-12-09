@@ -9,7 +9,8 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { classifyOutsideReview, type OutsideGate } from '../lib/outside-review-result';
+import { classifyOutsideReview, validateOutsideReview, type OutsideGate } from '../lib/outside-review-result';
+import { GATE_OUTCOMES, gateOutcomeLine } from '../lib/gate-outcomes';
 
 const check = (text: string, gate: OutsideGate = 'structured') => classifyOutsideReview({ text, gate });
 const REC = 'Recommendation: ship because the diff only renames a local variable.';
@@ -130,6 +131,107 @@ describe('findings and not-ready signals outrank the verdict line', () => {
   test('a refusal or an empty reply is unavailable whatever its last line says', () => {
     expect(check("I can't review this diff.\nVERDICT: CLEAN").verdict).toBe('unavailable');
     expect(check('').verdict).toBe('unavailable');
+  });
+});
+
+describe('language-independent VERDICT: NOT_REVIEWED classifies as unavailable (#5222)', () => {
+  test('Spanish, Japanese, Chinese, English and bare VERDICT: NOT_REVIEWED classify as unavailable across gates', () => {
+    const replies = [
+      'No pude leer el diff; los comandos fallaron.\n\nVERDICT: NOT_REVIEWED',
+      'diff を読み取れませんでした。コマンドが失敗しました。\n\nVERDICT: NOT_REVIEWED',
+      '无法读取 diff，所需检查未能执行。\n\nVERDICT: NOT_REVIEWED',
+      'Could not inspect the diff because git failed.\n\nVERDICT: NOT_REVIEWED',
+      'VERDICT: NOT_REVIEWED',
+    ];
+    for (const text of replies) {
+      for (const gate of ['review', 'structured', 'proposal', 'spec', 'execution', 'autoplan'] as const) {
+        const r = classifyOutsideReview({ text, gate });
+        expect({ text, gate, verdict: r.verdict, reason: r.reason, exec: r.execution.state })
+          .toEqual({ text, gate, verdict: 'unavailable', reason: 'not_reviewed', exec: 'unavailable' });
+      }
+    }
+  });
+
+  test('case-insensitive matching, trailing whitespace, backticks, and markdown wrappers work cleanly', () => {
+    const variants = [
+      'No pude leer el diff.\nVERDICT: not_reviewed',
+      'No pude leer el diff.\nVerdict: NOT_REVIEWED',
+      'No pude leer el diff.\nverdict: not_reviewed',
+      'No pude leer el diff.\nVERDICT: NOT_REVIEWED   \r\n\n',
+      'No pude leer el diff.\n**VERDICT: NOT_REVIEWED**',
+      'No pude leer el diff.\n__VERDICT: NOT_REVIEWED__',
+      'No pude leer el diff.\n_VERDICT: NOT_REVIEWED_',
+      'No pude leer el diff.\n`VERDICT: NOT_REVIEWED`',
+      'No pude leer el diff.\n**`VERDICT: NOT_REVIEWED`**',
+      'No pude leer el diff.\n- VERDICT: NOT_REVIEWED',
+      'No pude leer el diff.\n### VERDICT: NOT_REVIEWED',
+      'No pude leer el diff.\nVERDICT: `NOT_REVIEWED`',
+      'diff を読み取れませんでした。\nVERDICT：NOT_REVIEWED',
+      'No pude leer el diff.\nVERDICT: NOT_REVIEWED.',
+      'diff を読み取れませんでした。\nVERDICT：NOT_REVIEWED。',
+    ];
+    for (const text of variants) {
+      const r = classifyOutsideReview({ text, gate: 'review' });
+      expect({ text, verdict: r.verdict, reason: r.reason }).toEqual({ text, verdict: 'unavailable', reason: 'not_reviewed' });
+    }
+  });
+
+  test('VERDICT: NOT_REVIEWED stays unavailable even with Recommendation, succeeded command events, or quoted severity labels', () => {
+    const events = JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', status: 'completed', exit_code: 0 } }) + '\n';
+    const withRec = 'No pude leer el diff.\nRecommendation: re-run because git diff failed.\nVERDICT: NOT_REVIEWED';
+    const withSeverity = 'No pude revisar los problemas [P1] porque el diff no cargó.\n1. git diff falló\nVERDICT: NOT_REVIEWED';
+    const withNotReady = 'Verdict: not ready\nNo pude inspeccionar el diff.\nVERDICT: NOT_REVIEWED';
+    for (const text of [withRec, withSeverity, withNotReady]) {
+      for (const gate of ['review', 'structured'] as const) {
+        const r = classifyOutsideReview({ text, gate, events });
+        expect({ text, gate, verdict: r.verdict, reason: r.reason }).toEqual({ text, gate, verdict: 'unavailable', reason: 'not_reviewed' });
+      }
+    }
+  });
+
+  test('negative controls: quoted, fenced, mid-sentence, non-final, or misspelled tokens do not trigger not_reviewed', () => {
+    const cleanDiscussingToken = [
+      'Reviewed lib/outside-review-result.ts:',
+      '- `VERDICT: NOT_REVIEWED` is handled as unavailable.',
+      REC,
+      'VERDICT: CLEAN',
+    ].join('\n');
+    expect(classifyOutsideReview({ text: cleanDiscussingToken, gate: 'review' }).verdict).toBe('clean');
+
+    for (const text of [
+      'No issues.\n```\nVERDICT: NOT_REVIEWED\n```',
+      'The runner supports VERDICT: NOT_REVIEWED',
+    ]) {
+      const r = classifyOutsideReview({ text, gate: 'structured' });
+      expect({ text, verdict: r.verdict, reason: r.reason }).toEqual({ text, verdict: 'unverified', reason: 'missing_verdict' });
+    }
+
+    for (const text of [
+      'No issues.\n```\nVERDICT: NOT_REVIEWED',
+      'No issues.\nVERDICT: NOTREVIEWED',
+      'VERDICT: NOT_REVIEWED\nExtra text after the verdict.',
+      'No issues.\nVERDICT: NOT_REVIEWED (no diff)',
+    ]) {
+      const r = classifyOutsideReview({ text, gate: 'structured' });
+      expect({ text, verdict: r.verdict, reason: r.reason }).toEqual({ text, verdict: 'unverified', reason: 'unverified_verdict' });
+    }
+  });
+
+  test('CLI --verdict, validateOutsideReview, and GATE_OUTCOMES.not_reviewed align', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'verdict-not-reviewed-'));
+    try {
+      const reply = path.join(tmp, 'reply.txt');
+      fs.writeFileSync(reply, 'No pude leer el diff; los comandos fallaron.\n\nVERDICT: NOT_REVIEWED\n');
+      const lib = path.join(import.meta.dir, '..', 'lib', 'outside-review-result.ts');
+      const cli = spawnSync(process.execPath, [lib, '--verdict', 'review', reply], { encoding: 'utf8', timeout: 10_000 });
+      expect([cli.status, cli.stdout]).toEqual([1, 'VERDICT: unavailable\nFINDINGS: none\nREASON: not_reviewed\n']);
+      expect(cli.stderr).toContain(gateOutcomeLine('Outside review', 'not_reviewed'));
+      expect(GATE_OUTCOMES.not_reviewed).toMatchObject({ state: 'unavailable', anchor: 'outside-review-not-reviewed' });
+      expect(validateOutsideReview('No pude leer el diff.\n\nVERDICT: NOT_REVIEWED', 'review'))
+        .toEqual({ completed: false, reason: GATE_OUTCOMES.not_reviewed.summary });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 

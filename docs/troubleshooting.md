@@ -1934,7 +1934,12 @@ the readiness dashboard and the PR body, and never count it as a pass.
   from the reviewer's last line, exactly `VERDICT: CLEAN` or
   `VERDICT: FINDINGS`, alone on the reply's last non-empty line and outside a
   code fence (bold, inline code or a list marker around the whole line is
-  fine). Every outside-review prompt asks for it. Prose is never evidence for
+  fine). A closing `VERDICT: NOT_REVIEWED` line (case-insensitive) always marks
+  the run [`unavailable`](#outside-review-not-reviewed) regardless of the
+  explanation language. Every outside-review prompt asks for the closing verdict
+  line, and `gstack-outside-voice` appends an `OUTPUT CONTRACT` including
+  `VERDICT: NOT_REVIEWED` on `review` and `structured` runs for `codex-cli`
+  and `api`. Prose is never evidence for
   `clean`: a reply without that line is
   [`unverified`](#outside-review-missing-verdict) however plainly it says it
   found nothing ("No issues found in the diff."), because each prose rule
@@ -2073,6 +2078,23 @@ network.
 
 **Expected result.** `OUTSIDE_STATUS: completed`.
 
+<a id="outside-review-not-reviewed"></a>
+### `... outside review unavailable: the reviewer reported that it could not complete the review (VERDICT: NOT_REVIEWED)`
+
+**Meaning.** The reviewer ended with `VERDICT: NOT_REVIEWED` because it could
+not inspect the diff or complete the review. gstack treats this token as
+`unavailable` regardless of the language of the explanation above it, never as
+`clean` or `findings`.
+
+**What is kept.** The full explanation is shown above; it is not counted as
+review coverage.
+
+**Fix.** Read the reviewer explanation above, repair the environment or input it
+names, then re-run the review.
+
+**Expected result.** `OUTSIDE_STATUS: completed` with `VERDICT: CLEAN` or
+`VERDICT: FINDINGS`.
+
 <a id="outside-review-cyber-policy"></a>
 ### `... outside review unavailable: OpenAI declined the review under its cyber-security policy (cyber_policy) (...)`
 
@@ -2134,8 +2156,8 @@ before re-running it.
 <a id="outside-review-missing-verdict"></a>
 ### `... outside review: ran, verdict unverified (the review does not end with the required VERDICT line)`
 
-**Meaning.** The reviewer finished, but its last line is not exactly
-`VERDICT: CLEAN` or `VERDICT: FINDINGS`. gstack reads a pass only from that
+**Meaning.** The reviewer finished, but its last line is not
+`VERDICT: CLEAN`, `VERDICT: FINDINGS`, or `VERDICT: NOT_REVIEWED`. gstack reads a pass only from that
 line, never from prose such as "No issues found", so the review is
 `unverified` ([how the verdict is read](#outside-review-verdict)). Replies
 from skills rendered before the line existed land here too.

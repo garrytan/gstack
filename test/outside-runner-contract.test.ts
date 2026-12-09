@@ -224,6 +224,87 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1200,"output_tokens":340}
     expect(result.status).toBe('completed');
   });
 
+  test('a closing VERDICT: NOT_REVIEWED overrides a clean reviewer file, while a blocking P1 in the file is preserved', async () => {
+    const cleanOwn = path.join(TMP, 'own-clean-notrev.md');
+    fs.writeFileSync(cleanOwn, 'No issues found.\nRecommendation: ship because the change is small.\nVERDICT: CLEAN\n');
+    const out1 = path.join(TMP, 'own-clean-notrev', 'review.md');
+    const prompt1 = path.join(TMP, 'own-clean-notrev-prompt.md');
+    fs.writeFileSync(prompt1, `You are the outside reviewer.\n3. Write the whole result to this file: ${out1}\n`);
+    const notRev = 'No pude ejecutar las pruebas necesarias.\n\nVERDICT: NOT_REVIEWED';
+    const r1 = await createRunner('codex-cli').run({ promptFile: prompt1, outFile: out1, timeoutMs: 30_000, cwd: ROOT, gate: 'review', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: cleanOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect([r1.status, r1.reason, r1.verdict?.verdict]).toEqual(['unavailable', 'not_reviewed', 'unavailable']);
+    expect(fs.readFileSync(out1, 'utf8').trimEnd()).toBe(notRev);
+
+    const blockingOwn = path.join(TMP, 'own-p1-notrev.md');
+    const blockingText = '[P1] Auth check skipped on retry.\nRecommendation: restore check because unauthorized callers pass.\nVERDICT: FINDINGS\n';
+    fs.writeFileSync(blockingOwn, blockingText);
+    const out2 = path.join(TMP, 'own-p1-notrev', 'review.md');
+    const prompt2 = path.join(TMP, 'own-p1-notrev-prompt.md');
+    fs.writeFileSync(prompt2, `You are the outside reviewer.\n3. Write the whole result to this file: ${out2}\n`);
+    const r2 = await createRunner('codex-cli').run({ promptFile: prompt2, outFile: out2, timeoutMs: 30_000, cwd: ROOT, gate: 'review', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: blockingOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect([r2.status, r2.verdict?.verdict, r2.verdict?.findings.highest]).toEqual(['completed', 'findings', 'P1']);
+    expect(fs.readFileSync(out2, 'utf8')).toBe(blockingText);
+
+    const notRevOwn = path.join(TMP, 'own-notrev-clean.md');
+    fs.writeFileSync(notRevOwn, notRev + '\n');
+    const out3 = path.join(TMP, 'own-notrev-clean', 'review.md');
+    const prompt3 = path.join(TMP, 'own-notrev-clean-prompt.md');
+    fs.writeFileSync(prompt3, `You are the outside reviewer.\n3. Write the whole result to this file: ${out3}\n`);
+    const r3 = await createRunner('codex-cli').run({ promptFile: prompt3, outFile: out3, timeoutMs: 30_000, cwd: ROOT, gate: 'review', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: notRevOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: 'No issues.\nRecommendation: ship because clean.\nVERDICT: CLEAN' }, binDir: gstackBin });
+    expect([r3.status, r3.reason, r3.verdict?.verdict]).toEqual(['unavailable', 'not_reviewed', 'unavailable']);
+
+    const notReadyOwn = path.join(TMP, 'own-notready-notrev.md');
+    const notReadyText = '[P2] Missing rollback note.\nVerdict: not ready\nVERDICT: FINDINGS\n';
+    fs.writeFileSync(notReadyOwn, notReadyText);
+    const out4 = path.join(TMP, 'own-notready-notrev', 'review.md');
+    const prompt4 = path.join(TMP, 'own-notready-notrev-prompt.md');
+    fs.writeFileSync(prompt4, `You are the outside reviewer.\n3. Write the whole result to this file: ${out4}\n`);
+    const r4 = await createRunner('codex-cli').run({ promptFile: prompt4, outFile: out4, timeoutMs: 30_000, cwd: ROOT, gate: 'structured', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: notReadyOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect([r4.status, r4.verdict?.verdict]).toEqual(['completed', 'findings']);
+    expect(fs.readFileSync(out4, 'utf8')).toBe(notReadyText);
+
+    const specFailOwn = path.join(TMP, 'own-specfail-notrev.md');
+    const specFailText = 'SCORE: 4\nAMBIGUITIES: rollback is unspecified\n';
+    fs.writeFileSync(specFailOwn, specFailText);
+    const out5 = path.join(TMP, 'own-specfail-notrev', 'review.md');
+    const prompt5 = path.join(TMP, 'own-specfail-notrev-prompt.md');
+    fs.writeFileSync(prompt5, `You are the outside reviewer.\n3. Write the whole result to this file: ${out5}\n`);
+    const r5 = await createRunner('codex-cli').run({ promptFile: prompt5, outFile: out5, timeoutMs: 30_000, cwd: ROOT, gate: 'spec', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: specFailOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect([r5.status, r5.verdict?.verdict, r5.verdict?.score]).toEqual(['completed', 'findings', 4]);
+    expect(fs.readFileSync(out5, 'utf8')).toBe(specFailText);
+
+    // (a) Autoplan: receipted empty-findings --out + receiptless .last-message VERDICT: NOT_REVIEWED -> unavailable
+    const emptyAutoplan = AUTOPLAN_REVIEW.replace(/\{"id":"F1".*\}\n/, '');
+    const cleanAutoOwn = path.join(TMP, 'own-autoplan-clean-notrev.md');
+    fs.writeFileSync(cleanAutoOwn, emptyAutoplan);
+    const out6 = path.join(TMP, 'own-autoplan-clean-notrev', 'ceo-outside.md');
+    const prompt6 = path.join(TMP, 'own-autoplan-clean-notrev-prompt.md');
+    fs.writeFileSync(prompt6, `You are the outside CEO reviewer.\n${RESULT_FORMAT('ceo', SHA, out6)}`);
+    const r6 = await createRunner('codex-cli').run({ promptFile: prompt6, outFile: out6, timeoutMs: 30_000, cwd: ROOT, gate: 'autoplan', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: cleanAutoOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect([r6.status, r6.reason, r6.verdict?.verdict]).toEqual(['unavailable', 'not_reviewed', 'unavailable']);
+    expect(fs.readFileSync(out6, 'utf8').trimEnd()).toBe(notRev);
+
+    // (b) --out with P1 finding (missing Recommendation:) + .last-message VERDICT: NOT_REVIEWED -> keeps --out P1
+    const unrecP1Text = '[P1] Session token accepted after logout.\n';
+    const unrecP1Own = path.join(TMP, 'own-p1-norec-notrev.md');
+    fs.writeFileSync(unrecP1Own, unrecP1Text);
+    const out7 = path.join(TMP, 'own-p1-norec-notrev', 'review.md');
+    const prompt7 = path.join(TMP, 'own-p1-norec-notrev-prompt.md');
+    fs.writeFileSync(prompt7, `You are the outside reviewer.\n3. Write the whole result to this file: ${out7}\n`);
+    const r7 = await createRunner('codex-cli').run({ promptFile: prompt7, outFile: out7, timeoutMs: 30_000, cwd: ROOT, gate: 'review', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: unrecP1Own, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: notRev }, binDir: gstackBin });
+    expect(r7.verdict?.findings.highest).toBe('P1');
+    expect(r7.reason).not.toBe('not_reviewed');
+    expect(fs.readFileSync(out7, 'utf8')).toBe(unrecP1Text);
+
+    // (c) --out VERDICT: NOT_REVIEWED + .last-message complete P1 finding -> keeps .last-message P1
+    const out8 = path.join(TMP, 'own-notrev-lastp1', 'review.md');
+    const prompt8 = path.join(TMP, 'own-notrev-lastp1-prompt.md');
+    fs.writeFileSync(prompt8, `You are the outside reviewer.\n3. Write the whole result to this file: ${out8}\n`);
+    const r8 = await createRunner('codex-cli').run({ promptFile: prompt8, outFile: out8, timeoutMs: 30_000, cwd: ROOT, gate: 'review', env: { ...cleanEnv(fakeBin), FAKE_CODEX_REVIEW: notRevOwn, FAKE_CODEX_OWN: '1', FAKE_CODEX_LAST: blockingText.trimEnd() }, binDir: gstackBin });
+    expect([r8.status, r8.verdict?.verdict, r8.verdict?.findings.highest]).toEqual(['completed', 'findings', 'P1']);
+    expect(fs.readFileSync(out8, 'utf8').trimEnd()).toBe(blockingText.trimEnd());
+  });
+
   test('a reviewer file whose own verdict says it is not ready is kept over a clean closing message (GST-3188 review)', async () => {
     const own = path.join(TMP, 'own-unready.md');
     const ownText = 'Verdict: ready, but I could not run the test suite.\nRecommendation: run the suite because nothing was executed.\n';
@@ -360,7 +441,9 @@ describe('api runner (supplied-input review)', () => {
     expect(fs.readFileSync(out, 'utf8')).toBe(REVIEW);
     const call = seen.find(s => s.url === '/v1/chat/completions')!;
     expect(call.auth).toBe('Bearer sk-test');
-    expect(call.body.messages[0].content).toBe(fs.readFileSync(promptFile, 'utf8'));
+    expect(call.body.messages[0].content.startsWith(fs.readFileSync(promptFile, 'utf8'))).toBe(true);
+    expect(call.body.messages[0].content).toContain('OUTPUT CONTRACT');
+    expect(call.body.messages[0].content).toContain('VERDICT: NOT_REVIEWED');
     expect(call.body.model).toBe('gpt-6-astra');
     const plain = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'plain.md'), '--model', 'gpt-5.4'], env);
     expect(plain.stdout).toContain('OUTSIDE_STATUS: completed provider=api model=gpt-5.4-2026-10 family=openai label=supplied-input-review');
@@ -373,6 +456,27 @@ describe('api runner (supplied-input review)', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout)).toMatchObject({ status: 'completed', model: 'claude-sonnet-5', family: 'anthropic', usage: { input_tokens: 800, output_tokens: 150 } });
     expect(seen.find(s => s.url === '/v1/messages')!.auth).toBe('ak-test');
+    expect(seen.find(s => s.url === '/v1/messages')!.body.messages[0].content).toContain('OUTPUT CONTRACT');
+  });
+
+  test('api appends OUTPUT CONTRACT for review/structured only, leaving non-review gates and promptFile untouched', async () => {
+    const tmp = path.join(TMP, 'api-contract-tmp');
+    fs.mkdirSync(tmp, { recursive: true });
+    const env = { ...cleanEnv(emptyBin), OPENAI_API_KEY: 'sk-test', OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1`, TMPDIR: tmp };
+    const original = fs.readFileSync(promptFile, 'utf8');
+    const beforeLen = seen.length;
+    const structured = await runAsync(['run', '--runner', 'api', '--gate', 'structured', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'structured.md'), '--model', 'openai/gpt-6-astra', '--json'], env);
+    expect(structured.status, structured.stderr).toBe(0);
+    expect(seen[beforeLen]!.body.messages[0].content.startsWith(original)).toBe(true);
+    expect(seen[beforeLen]!.body.messages[0].content).toContain('OUTPUT CONTRACT');
+    const proposal = await runAsync(['run', '--runner', 'api', '--gate', 'proposal', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'proposal.md'), '--model', 'openai/gpt-6-astra', '--json'], env);
+    expect(proposal.status, proposal.stderr).toBe(0);
+    expect(seen[beforeLen + 1]!.body.messages[0].content).toBe(original);
+    const fb = await runAsync(['run', '--runner', 'codex-cli', '--fallback', 'api', '--gate', 'review', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'fb.md'), '--model', 'openai/gpt-6-astra', '--json'], env);
+    expect(fb.status, fb.stderr).toBe(0);
+    expect(seen[beforeLen + 2]!.body.messages[0].content).toContain('OUTPUT CONTRACT');
+    expect(fs.readFileSync(promptFile, 'utf8')).toBe(original);
+    expect(fs.readdirSync(tmp).filter(n => n.startsWith('gstack-outside-voice-'))).toEqual([]);
   });
 
   test('a provider error is a failed terminal result (exit 1), never a completed voice; a missing key is unavailable (exit 3)', async () => {
