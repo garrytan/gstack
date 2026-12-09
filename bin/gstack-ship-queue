@@ -43,6 +43,7 @@ import { resolveBaseBranch } from '../lib/ship-policy';
 import { loadBasePolicy, ready, refreshBase, stamp, verify, type QueueContext, type StepOutput } from '../lib/ship-queue';
 import { attemptFile, listAttempts, prepareGateAhead, recordGateAhead, type QueueFailure } from '../crew/lib/ship-queue-gate';
 import { logShipCall } from '../lib/ship-call-log';
+import { wrapShipQueueGh } from '../lib/vorflux-guard';
 
 logShipCall('gstack-ship-queue');
 
@@ -205,7 +206,19 @@ async function main(argv: string[]): Promise<number> {
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n' + (probe.status === 0 ? landFormLine(probe.stdout.trim()) : '')); return cmd ? EXIT.ok : EXIT.usage; }
   if (probe.status !== 0) return usage('not inside a git repository');
   const repoRoot = probe.stdout.trim();
-  const gh = (a: string[]) => { const r = ghSpawnSync(a, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }); return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? (r.error ? String(r.error.message) : '') }; };
+  const rawGh = (a: string[]) => { const r = ghSpawnSync(a, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }); return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? (r.error ? String(r.error.message) : '') }; };
+  const gh = wrapShipQueueGh(rawGh, {
+    resolveRepo: () => {
+      const v = rawGh(['repo', 'view', '--json', 'nameWithOwner,url']);
+      if (!v.ok) return null;
+      try {
+        const parsed = JSON.parse(v.out);
+        const repo = typeof parsed?.nameWithOwner === 'string' && parsed.nameWithOwner.trim() ? parsed.nameWithOwner.trim() : undefined;
+        const repoUrl = typeof parsed?.url === 'string' && parsed.url.trim() ? parsed.url.trim().replace(/\/+$/, '') : undefined;
+        return repo || repoUrl ? { repo, repoUrl } : null;
+      } catch { return null; }
+    },
+  });
   const pr = flag(args, '--pr');
   const explicitBase = flag(args, '--base');
   let prBase: string | undefined;
