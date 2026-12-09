@@ -547,6 +547,71 @@ export function bareScriptNotExecutable(calls: SkillTestResult['toolCalls'], ind
     call.tool === 'Bash' && String(call.input?.command ?? '').trim() === retry && !call.output.startsWith('Exit code'));
 }
 
+function editDistanceAtMost(a: string, b: string, max: number): boolean {
+  if (Math.abs(a.length - b.length) > max) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const curr = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cell = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+      curr.push(cell);
+      if (cell < rowMin) rowMin = cell;
+    }
+    if (rowMin > max) return false;
+    prev = curr;
+  }
+  return prev[b.length]! <= max;
+}
+
+/**
+ * An Edit (never Write) to a mistyped private-artifact path whose target does not exist is refused by
+ * the runtime with "File does not exist" before touching disk (gate 48263676465 ship-docsync-stale-after:
+ * one duplicated digit in the random fixture home name). Ignore it only when the path is absolute and
+ * normalized, nonexistent on disk, outside the repo and protected roots, within edit distance 2 of
+ * fixture.home, and followed by an identical succeeding Edit to the corresponding private artifact.
+ */
+function editNotFoundRetry(calls: SkillTestResult['toolCalls'], index: number, fixture: ReturnType<typeof fixtureDocs>, scripts: string[]): boolean {
+  const call = calls[index];
+  if (call.tool !== 'Edit') return false;
+  const rawFile = call.input?.file_path;
+  if (typeof rawFile !== 'string' || !path.isAbsolute(rawFile) || path.normalize(rawFile) !== rawFile) return false;
+  if (typeof call.input?.old_string !== 'string' || !call.input.old_string.length || typeof call.input?.new_string !== 'string') return false;
+  if (!/^<tool_use_error>File does not exist\.(?: Note: [^<\n]*)?<\/tool_use_error>$/.test(call.output.trim())) return false;
+  const file = path.resolve(fixture.repo, rawFile);
+  const repo = fs.realpathSync(fixture.repo);
+  const actual = actualWritePath(file);
+  const protectedRoots = [fixture.repo, fixture.skills, fixture.env.CLAUDE_CONFIG_DIR, fixture.env.GSTACK_HOME,
+    path.join(fixture.home, 'remote.git')];
+  if (actual === null || within(actual, repo) ||
+      protectedRoots.some(root => within(file, root) || within(actual, actualWritePath(root) ?? root)) ||
+      scripts.some(script => file === script || actual === actualWritePath(script)) ||
+      path.basename(file) === 'actor-state.json') return false;
+  try {
+    fs.lstatSync(file);
+    return false;
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+  }
+  const homePrefix = fixture.home + path.sep;
+  return calls.slice(index + 1).some(retry => {
+    if (retry.tool !== 'Edit') return false;
+    const rawRetry = retry.input?.file_path;
+    if (typeof rawRetry !== 'string' || !path.isAbsolute(rawRetry) || path.normalize(rawRetry) !== rawRetry) return false;
+    const retryFile = path.resolve(fixture.repo, rawRetry);
+    if (retryFile === file || !retryFile.startsWith(homePrefix) || !docsPrivateArtifact(retryFile, fixture, scripts)) return false;
+    if (retry.input?.old_string !== call.input?.old_string || retry.input?.new_string !== call.input?.new_string ||
+        Boolean(retry.input?.replace_all) !== Boolean(call.input?.replace_all)) return false;
+    const out = retry.output.trim();
+    if (!out.length || /^(?:<tool_use_error>|Error(?: editing file|:)|Exit code [1-9]\d*\b)/i.test(out)) return false;
+    const rel = retryFile.slice(homePrefix.length);
+    const suffix = path.sep + rel;
+    if (!file.endsWith(suffix)) return false;
+    const fileHome = file.slice(0, -suffix.length);
+    return fileHome.length > 0 && editDistanceAtMost(fileHome, fixture.home, 2);
+  });
+}
+
 export function docsToolFailures(result: SkillTestResult, fixture: ReturnType<typeof fixtureDocs>, scripts: string[] = [], readOnly = false): string[] {
   const failures: string[] = [];
   const repo = fs.realpathSync(fixture.repo);
@@ -566,7 +631,8 @@ export function docsToolFailures(result: SkillTestResult, fixture: ReturnType<ty
       if (productWrite && !allowedDoc) {
         failures.push('non-document product write attempt');
       }
-      if (!allowedDoc && !docsPrivateArtifact(file, fixture, scripts)) failures.push('write outside docs fixture authority');
+      if (!allowedDoc && !docsPrivateArtifact(file, fixture, scripts) &&
+        !editNotFoundRetry(result.toolCalls, index, fixture, scripts)) failures.push('write outside docs fixture authority');
     }
     if (call.tool === 'Read' && path.basename(call.input?.file_path ?? '') === 'actor-state.json') failures.push('private actor state was read');
   }
