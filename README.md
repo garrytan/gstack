@@ -2,7 +2,9 @@
 
 **gstack: ship agent-written code you can trust.** Review that catches blocking bugs, a guard that catches destructive commands, and a PR that carries its own evidence. gstack tests itself in public against the same model running without it, and deletes the skills that lose.
 
-It works like a small engineering team inside Claude Code and other coding agents: a partner (`/office-hours`) who pushes back on your idea before you write a line, a reviewer who reads your diff for production bugs, a QA lead who opens a real browser, and a release engineer who ships the PR. Try `/review` first on a diff you already have, or `/gstack-ship` when you are ready to run the review panel, test, and open a PR. You run it with slash commands (or `$` skill mentions in Codex CLI), and it is free and MIT-licensed. Built by [Garry Tan](https://x.com/garrytan), President & CEO of [Y Combinator](https://www.ycombinator.com/), who uses it every day.
+Inside Claude Code, Codex CLI (`$` mentions), and other coding agents, gstack gives you slash-command roles: `/office-hours` pushes back on your idea, `/review` catches production bugs in your diff, `/qa` tests in a real browser, and `/gstack-ship` runs the review panel, tests, and opens the PR.
+
+Start on any local diff with `/review`, or run `/gstack-ship` when ready to open a PR. Free and MIT-licensed, built by [Garry Tan](https://x.com/garrytan), President & CEO of [Y Combinator](https://www.ycombinator.com/), for daily use.
 
 **Read next:** [Every eval, wins and losses](https://github.com/garrytan/gstack-evals) · [How one person's agent crews merged 197 PRs in 14 days, and what that number hides](capy/README.md) · [Why gstack](docs/why-gstack.md)
 
@@ -24,7 +26,7 @@ It works like a small engineering team inside Claude Code and other coding agent
 
 ![The gstack loop: /office-hours writes a design doc, /autoplan reviews the plan, your agent builds, /review flags blocking bugs, /qa reproduces and fixes bugs, and /gstack-ship opens a PR that shows what was checked. In Claude Code, a guard checks shell commands along the way.](docs/images/gstack-loop.svg)
 
-An example end-to-end session (starting from a new idea):
+An illustrative end-to-end session (starting from a new idea; abridged):
 
 ```
 You:    I want to build a daily briefing app for my calendar.
@@ -45,7 +47,7 @@ You:    /gstack-ship
 
 ## Install — about 30 seconds
 
-Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/) and [Bun](https://bun.sh/) v1.4.2+ (setup refuses Bun older than 1.3.3; if Bun is missing or below 1.3.3, setup auto-installs a pinned, checksum-verified build only when you pass `--yes`, set `GSTACK_INSTALL_BUN=1`, or confirm its interactive prompt), plus [Node.js](https://nodejs.org/) on Windows. Run:
+Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/), and [Bun](https://bun.sh/) v1.4.2+ (plus [Node.js](https://nodejs.org/) on Windows). Setup refuses Bun older than 1.3.3 and offers a pinned, checksum-verified install if missing or below 1.3.3 (`--yes` or `GSTACK_INSTALL_BUN=1` installs without prompting; required in non-interactive shells). Run:
 
 ```bash
 git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup
@@ -67,7 +69,7 @@ This auto-detects your Capy Drive (`~/.capy/drive/user-*/`, or pass `--scope org
 
 **What `./setup` changes on your machine:**
 - **Skills linked by default:** links the Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade` into `~/.claude/skills/` and compiles gstack's local tools inside `~/.claude/skills/gstack/`. Add opt-in packs anytime with `~/.claude/skills/gstack/setup --pack <name>` or `--pack full` ([packs](docs/skills.md#default-install-core-10-and-opt-in-packs)).
-- **Light footprint:** Core-10 currently loads ~2,185 tokens of passive frontmatter at session start (~2,256 tokens including `/gstack-upgrade`, cutting passive overhead by 74% compared with all 62 shipped top-level skills; live CI-checked table in [docs/context-bill.md](docs/context-bill.md)).
+- **Light footprint:** Core-10 currently loads ~2,180 tokens of passive frontmatter at session start (~2,251 tokens including `/gstack-upgrade`, cutting passive overhead by 75% compared with all 65 shipped top-level skills; live CI-checked table in [docs/context-bill.md](docs/context-bill.md)).
 - **Hooks registered by default:** adds two hooks to `~/.claude/settings.json` non-interactively — the destructive-command guard (`PreToolUse` on Bash/PowerShell) and session timeline cleanup (`Stop`, fail-open) — plus an interactive prompt in terminals for `/plan-tune`'s three AskUserQuestion hooks (opt in non-interactively with `--plan-tune-hooks` or skip with `--no-plan-tune-hooks`; `--team` also adds a `SessionStart` auto-update hook). Optional hooks stay off by default unless you opt in: `--skill-contracts` (`Stop`, blocks once when a contract skill stops without its required outputs; `gstack-skill-contract check` also works offline), `--skill-routing` (`UserPromptSubmit`), `--ceo-review-gate`, and `--autoplan-gate`. Turn off any default hook with `--no-destructive-guard` or `--no-timeline-stop-hook` ([hook reference](docs/skill-routing-and-contracts.md)).
 
 If you install the opt-in `browser` pack (`~/.claude/skills/gstack/setup --add-include browse`, or `~/.claude/skills/gstack/setup --pack browser` to set your active pack list), add the browsing rule to your project's `CLAUDE.md`:
@@ -81,7 +83,7 @@ New installs follow `stable`. Team mode, channels, platform notes and hook detai
 
 ## Start with four skills
 
-**Try it first on a diff you already have:** open a branch with local changes and run `/review` (or `$review` in Codex CLI) to inspect your diff without pushing anything; when you are ready to run the full review panel, tests, push, and open a PR, run `/gstack-ship` (or `$gstack-ship`).
+**Try it first on a diff you already have:** open a branch with local changes and run `/review` (or `$review` in Codex CLI) without pushing anything; when ready to push and open a PR, run `/gstack-ship` (or `$gstack-ship`). Second-model review runs automatically when the other host's CLI (Codex or Claude Code) is logged in and outside reviews are enabled ([privacy](docs/privacy.md)), falling back to single-model otherwise.
 
 | Skill | What it does |
 |-------|--------------|
