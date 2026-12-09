@@ -35,7 +35,8 @@ describe('/document-release conditional readme-craft check', () => {
     const scope = read('document-release/sections/audit-scope.md');
     const section = scope.slice(scope.indexOf('## README quality check'));
     expect(section).toContain('Run ONLY at Step 6');
-    expect(section).toContain('When `README.md` is untouched in both the diff and Steps 3–4, skip this entire');
+    expect(section).toContain('edited by Steps 3–6');
+    expect(section).toContain('When `README.md` is untouched across the diff and Steps 3–6,');
     expect(section).toContain('never run external lint scripts or extra checks on non-README runs');
     expect(section).toContain('in ship-owned');
     expect(section).toContain('skip in ship-owned mode');
@@ -45,7 +46,8 @@ describe('/document-release conditional readme-craft check', () => {
     const step6 = releaseBody.slice(releaseBody.indexOf('## Step 6:'), releaseBody.indexOf('## Step 7:'));
     expect(step2).not.toContain('conditional README quality check');
     expect(step6).toContain('Conditional README quality check');
-    expect(step6).toContain('on the final `README.md` bytes');
+    expect(step6).toContain('Steps 3–6, including item 5 above');
+    expect(step6.replace(/\s+/g, ' ')).toContain('on the final `README.md` bytes');
     expect(step6).toContain('Skip completely when `README.md`');
   });
 
@@ -70,10 +72,14 @@ describe('/document-release conditional readme-craft check', () => {
   test('documents Stage 2 privacy/consent gate and advisory cross-family 4-axis rubric (>=7/10, max 2 passes)', () => {
     const scope = read('document-release/sections/audit-scope.md');
     expect(scope).toContain('Stage 2 — Cross-family cold-developer gate');
-    expect(scope).toContain('codex_reviews');
+    expect(scope).toContain('Pre-send leak gate (mandatory)');
+    expect(scope).toContain('credential-bearing bytes never leave the machine');
+    expect(scope).toContain('gstack-config get --stored codex_reviews');
+    expect(scope).toContain('GSTACK_NO_VOICE');
+    expect(scope).toContain('consent-checked,');
     expect(scope).toContain('docs/privacy.md');
     expect(scope).toContain('Stage 2: unavailable');
-    expect(scope).toContain('two independent configured');
+    expect(scope).toContain('two independent consent-checked');
     expect(scope).toContain('Above-the-Fold Clarity');
     expect(scope).toContain('Setup & First Win');
     expect(scope).toContain('Verified Accuracy & Honest Limits');
@@ -90,7 +96,8 @@ describe('/document-release conditional readme-craft check', () => {
     expect(floor).toContain('broken relative');
     expect(floor).toContain('nonexistent commands/flags');
     expect(floor).toContain('unverified/fabricated numbers');
-    expect(floor).toContain('scope `blockers` to defects introduced or touched');
+    expect(floor).toContain('secret or private-path leaks are always `blockers`');
+    expect(floor).toContain('to defects introduced or touched');
     expect(floor).toContain('as `decisions`');
     expect(floor).toContain('never stall a release over style');
   });

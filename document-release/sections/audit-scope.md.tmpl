@@ -50,11 +50,11 @@ in full and the source needed to verify changed contracts, not the entire reposi
 
 ## README quality check (conditional on README.md edits)
 
-**Trigger:** Run ONLY at Step 6 (on the final `README.md` bytes after Steps 3–4 edits, and
-re-check before Step 9 commits after any approved standalone rewrite) when `README.md` is
-modified in the branch/ship-candidate diff, edited by Steps 3–4, or updated for a public
-release. When `README.md` is untouched in both the diff and Steps 3–4, skip this entire
-section — never run external lint scripts or extra checks on non-README runs.
+**Trigger:** Run ONLY at Step 6 (on the final `README.md` bytes after all edits through
+Step 6 item 5, and re-check before Step 9 commits after any approved standalone rewrite)
+when `README.md` is modified in the branch/ship-candidate diff, edited by Steps 3–6, or
+updated for a public release. When `README.md` is untouched across the diff and Steps 3–6,
+skip this entire section — never run external lint scripts or extra checks on non-README runs.
 
 1. **Stage 1 — Zero-LLM pre-check (every modified README):**
    - In standalone mode, if `node` is available and the `readme-craft` skill's
@@ -82,16 +82,22 @@ section — never run external lint scripts or extra checks on non-README runs.
 
 2. **Stage 2 — Cross-family cold-developer gate (major README rewrites or public releases):**
    - Standalone mode only (skip in ship-owned mode and for minor factual line edits).
-   - **Privacy & consent gate:** Check `codex_reviews` (`gstack-config get codex_reviews`)
-     and follow `docs/privacy.md` before sending `README.md` to any external provider. Use
-     only configured, consent-permitted review providers; if outside reviews are disabled or
-     two independent configured model families are not reachable, skip Stage 2 and record
-     `Stage 2: unavailable` (never route to an unconfigured provider or silently downgrade to
-     a same-family judge).
-   - When two independent configured families are available (for example, Gemini 4 Carbon
-     plus Claude Opus 5.5 or GPT-6.2 Astra — never two judges from the same family), score
-     the final `README.md` as a cold developer seeing the repo for the first time on 4 axes
-     (1–10 each):
+   - **Pre-send leak gate (mandatory):** Stage 1's local secret and private-path leak check
+     MUST pass cleanly on the exact `README.md` bytes **before** either judge receives them.
+     If Stage 1 flags a secret or private-path leak, hard-block immediately and skip Stage 2
+     so credential-bearing bytes never leave the machine.
+   - **Privacy & consent gate:** Check stored consent fail-closed with
+     `gstack-config get --stored codex_reviews` (treat anything other than `enabled` or
+     `unset`, including unreadable/malformed config, as disabled) and honor `GSTACK_NO_VOICE`
+     per `docs/privacy.md`. Route each external judge strictly through a consent-checked,
+     receipted review sender; if outside reviews are disabled, `GSTACK_NO_VOICE` is set, or
+     two independent consent-checked model families are not reachable, skip Stage 2 and
+     record `Stage 2: unavailable` (never route to an unconfigured sender or silently
+     downgrade to a same-family judge).
+   - When two independent consent-checked families are available (for example, Gemini 4
+     Carbon plus Claude Opus 5.5 or GPT-6.2 Astra — never two judges from the same family),
+     score the final `README.md` as a cold developer seeing the repo for the first time on
+     4 axes (1–10 each):
      1. **Above-the-Fold Clarity:** Can a cold developer tell what it does, why it exists,
         and whether they need it in 10 seconds?
      2. **Setup & First Win:** Copy-pasteable install, real prerequisites/env vars, and one
@@ -101,11 +107,14 @@ section — never run external lint scripts or extra checks on non-README runs.
      4. **Zero Slop & Scannability:** Plain declarative English, short paragraphs, concrete
         proof over adjectives, heavy reference detail in `docs/`.
    - **Target:** `>=7/10` on all 4 axes across both judges (advisory quality bar, never a
-     stall gate); at most 3 surgical rewrite notes per pass and at most 2 fix passes. Never
-     silently alter verified counts, measurements, or CLI flags.
+     stall gate); at most 3 surgical rewrite notes per pass and at most 2 fix passes. Any
+     non-factual narrative rewrite still follows Step 4's approval gate (never auto-rewritten
+     silently in spawned mode), and never silently alter verified counts, measurements, or
+     CLI flags.
 
 3. **Blocking floor:** Hard-block **only** on secret or private-path leaks, broken relative
    links or nonexistent commands/flags, or unverified/fabricated numbers. In ship-owned mode,
-   scope `blockers` to defects introduced or touched by the branch/candidate diff and record
-   pre-existing README defects elsewhere in the file as `decisions`. Style, word-count, and
-   Stage 2 rubric scores are advisory — never stall a release over style.
+   secret or private-path leaks are always `blockers`; scope link, command/flag, and count
+   `blockers` to defects introduced or touched by the branch/candidate diff and record
+   pre-existing defects elsewhere in the file as `decisions`. Style, word-count, and Stage 2
+   rubric scores are advisory — never stall a release over style.

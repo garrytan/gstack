@@ -126,10 +126,10 @@ After auditing each file individually, do a cross-doc consistency pass:
 5. Flag any contradictions between documents. Auto-fix clear factual inconsistencies (e.g., a
    version mismatch). Use AskUserQuestion for narrative contradictions.
 6. **Conditional README quality check:** If `README.md` was modified in the incoming diff,
-   edited by Steps 3–4, or updated for a public release, run the conditional README quality
-   check from `sections/audit-scope.md` on the final `README.md` bytes (and re-check before
-   Step 9 commits after any approved standalone rewrite). Skip completely when `README.md`
-   is untouched in both the diff and Steps 3–4.
+   edited by any earlier step (Steps 3–6, including item 5 above), or updated for a public
+   release, run the conditional README quality check from `sections/audit-scope.md` on the
+   final `README.md` bytes (and re-check before Step 9 commits after any approved standalone
+   rewrite). Skip completely when `README.md` is untouched across the diff and Steps 3–6.
 
 In ship-owned mode, protected metadata/manifests stay untouched even for factual
 inconsistencies, and narrative contradictions return as blockers. This is the last
