@@ -429,6 +429,21 @@ describe('gstack-telemetry-log', () => {
     expect(events[2].error_message).not.toContain('/srv/app/.env');
     expect(events[2].failed_step).toBe('/review failed on <REDACTED-path> (pass/fail)');
     expect(events[2].failed_step).not.toContain('src/index.ts');
+
+    // Comma-adjacent sensitive filenames, quoted spaced paths, and URLs with redacted hostnames
+    run(
+      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'could not read credentials.json, keys/server.pem, .env, id_rsa, config.yml,.env and open "/mnt/reports/Project Sequoia.pdf"' --failed-step 'fetch http://localhost:8080/dl?ticket=secret99 and (C:\\Users\\bob\\x.txt), retry on 12/09/2026' --session-id path-edge-1`,
+    );
+    const edge = parseJsonl()[3];
+    expect(edge.error_message).not.toContain('credentials.json');
+    expect(edge.error_message).not.toContain('server.pem');
+    expect(edge.error_message).not.toContain('.env');
+    expect(edge.error_message).not.toContain('id_rsa');
+    expect(edge.error_message).not.toContain('Sequoia.pdf');
+    expect(edge.error_message).toContain('open "<REDACTED-path>"');
+    expect(edge.failed_step).not.toContain('secret99');
+    expect(edge.failed_step).not.toContain('bob');
+    expect(edge.failed_step).toContain('(<REDACTED-path>), retry on 12/09/2026');
   });
 
   test('creates analytics directory if missing', () => {

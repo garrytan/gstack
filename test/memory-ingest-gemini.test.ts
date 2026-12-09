@@ -672,6 +672,24 @@ describe("Gemini CLI transcript parser and root resolution (cross-platform)", ()
         startedAt: "2026-12-08T21:12:00.000Z",
       });
 
+      // 3b2. Oversized (>4MiB) legacy JSON whose "messages" key falls past 64 KiB still retains root startTime
+      // while failing closed on inline cwd when root depth cannot be JSON-parsed.
+      const fHugeWideHdr = join(chatsDir, "session-huge-widehdr.json");
+      writeFileSync(
+        fHugeWideHdr,
+        JSON.stringify({
+          sessionId: "hugewide1",
+          startTime: "2026-12-08T21:14:00.000Z",
+          summary: "w".repeat(70_000),
+          messages: [{ id: "m1", timestamp: "2026-12-08T21:14:01.000Z", type: "user", content: pad }],
+        }),
+        "utf-8",
+      );
+      expect(transcriptPrefix(fHugeWideHdr)).toEqual({
+        cwd: "",
+        startedAt: "2026-12-08T21:14:00.000Z",
+      });
+
       // 3c. JSONL with >256KiB first turn followed by $set.cwd (no sidecar) still finds $set.cwd in prefix
       const fLateSetCwd = join(chatsDir, "session-late-set-cwd.jsonl");
       writeFileSync(

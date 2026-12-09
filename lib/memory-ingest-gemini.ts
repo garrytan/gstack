@@ -715,8 +715,9 @@ function geminiLegacyJsonPrefix(
       }
     } catch {}
   }
-  // Header could not be parsed at root depth: fail closed on inline cwd; keep sidecar cwd only.
-  return { cwd: resolveGeminiProjectCwd(filePath), startedAt: "" };
+  const hasId = /"sessionId"\s*:/.test(head) || /"projectHash"\s*:/.test(head);
+  const startMatch = hasId ? head.match(/(?:^|[{,\s])"startTime"\s*:\s*"([^"\\]{1,64})"/) : null;
+  return { cwd: resolveGeminiProjectCwd(filePath), startedAt: startMatch ? sanitizeTimestamp(startMatch[1]) : "" };
 }
 
 function geminiJsonlPrefixState(
@@ -795,6 +796,5 @@ function geminiJsonlPrefixState(
 
 /** Extract `{ cwd, startedAt }` from already-read JSONL lines of a Gemini transcript. */
 export function geminiJsonlPrefixFromLines(filePath: string, lines: string[]): { cwd: string; startedAt: string } {
-  const { cwd, startedAt } = geminiJsonlPrefixState(filePath, lines);
-  return { cwd, startedAt };
+  const s = geminiJsonlPrefixState(filePath, lines); return { cwd: s.cwd, startedAt: s.startedAt };
 }
