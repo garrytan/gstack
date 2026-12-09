@@ -172,10 +172,13 @@ resolve_bun_bin() {
 
   fallback=""
   found_on_path=$(command -v bun 2>/dev/null || true)
+  bun_tool_root="${GSTACK_BUN_TOOL_ROOT:-$HOME/.local/share/gstack-bun}"
   for cand in \
     "$found_on_path" \
+    "$HOME/.local/bin/bun" \
     "$HOME/.bun/bin/bun" \
-    "$HOME"/.local/share/gstack-bun/*/bin/bun
+    "$bun_tool_root"/*/bun \
+    "$bun_tool_root"/*/bin/bun
   do
     [ -n "$cand" ] && [ -x "$cand" ] || continue
     [ -z "$fallback" ] && fallback="$cand"
@@ -493,7 +496,7 @@ fi
 if [ -n "${GSTACK_BUN_UPGRADE_CMD:-}" ]; then
   UPGRADE_CMD="$GSTACK_BUN_UPGRADE_CMD"
 elif [ -f "$DIR/setup" ]; then
-  UPGRADE_CMD="bash $(shell_quote "$DIR/setup") --yes"
+  UPGRADE_CMD="bash $(shell_quote "$DIR/setup") --yes --no-browser --no-harness-auto"
 else
   UPGRADE_CMD="curl -fsSL https://bun.sh/install | bash"
 fi

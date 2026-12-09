@@ -40,7 +40,7 @@ export type VorfluxGuardResult =
 
 const FALSY = /^(?:0|false|off|no)$/i;
 const FENCE_OPEN = /^[ \t]{0,3}(`{3,}|~{3,})/;
-const COORD_LINE = /^[ \t]{0,3}(?:(?:[-*>]|\d+\.)[ \t]+)*(?:\*\*|__|`)?(queue|hold|question)(?:\*\*|__|`)?[ \t]*:(?:\*\*|__|`)?[ \t]*(.*)$/i;
+const COORD_LINE = /^[ \t]{0,3}(?:(?:[-*>]|\d+\.|#{1,6})[ \t]+)*(?:\*\*|__|`)?(queue|hold|question)(?:\*\*|__|`)?[ \t]*:(?:\*\*|__|`)?[ \t]*(.*)$/i;
 
 function isTruthyEnv(value: string | undefined): boolean {
   const trimmed = value?.trim();

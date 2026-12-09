@@ -33,7 +33,7 @@ sh vorflux/install.sh --check
 | Concern | Behavior |
 |---|---|
 | Checkout freshness | Clones `garrytan/gstack` on `main` or fast-forwards clean checkouts (auto-refreshing checkouts >24h old). Refuses dirty, detached, or diverged checkouts cleanly without overwriting local work. |
-| Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Prefers `./setup --yes` (checksum-verified Bun) when present, or `GSTACK_BUN_UPGRADE_CMD`, and prepends the selected Bun directory to `PATH` in `--env` whenever a stale system Bun sits earlier on `PATH`. |
+| Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Prefers `./setup --yes --no-browser --no-harness-auto` (checksum-verified Bun into `~/.local/share/gstack-bun/<version>/bun` without Chromium or harness registration) when present, or `GSTACK_BUN_UPGRADE_CMD`, and prepends the selected Bun directory to `PATH` in `--env` whenever a stale system Bun sits earlier on `PATH`. |
 | Bun config isolation | Uses `--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}"` so audited repositories cannot inject `.env` or `bunfig.toml` preloads into `gstack`. |
 | Sandbox env defaults | Exports `GSTACK_HOST=vorflux` and `GSTACK_PREGATE_CI_CARRY=1`. |
 

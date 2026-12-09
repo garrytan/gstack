@@ -123,6 +123,8 @@ describe('lib/vorflux-guard: host detection and coordination parsing', () => {
       '> question: should we keep the legacy flag?',
       'queue:ready',
       'question:proceed?',
+      '## queue: land after CI',
+      '### hold: waiting on review',
       '```ts',
       'const cfg = {',
       '  queue: [],',
@@ -140,6 +142,8 @@ describe('lib/vorflux-guard: host detection and coordination parsing', () => {
       { kind: 'question', line: 4, text: '> question: should we keep the legacy flag?', detail: 'should we keep the legacy flag?' },
       { kind: 'queue', line: 5, text: 'queue:ready', detail: 'ready' },
       { kind: 'question', line: 6, text: 'question:proceed?', detail: 'proceed?' },
+      { kind: 'queue', line: 7, text: '## queue: land after CI', detail: 'land after CI' },
+      { kind: 'hold', line: 8, text: '### hold: waiting on review', detail: 'waiting on review' },
     ]);
   });
 
@@ -625,8 +629,8 @@ chmod +x "${fakeBin}"`;
     const upgradedDir = path.join(homeDir, '.bun', 'bin');
     fs.mkdirSync(staleDir, { recursive: true });
     fs.mkdirSync(upgradedDir, { recursive: true });
-    fs.writeFileSync(path.join(staleDir, 'bun'), '#!/usr/bin/env sh\necho "1.3.14"\n', { mode: 0o755 });
-    fs.writeFileSync(path.join(upgradedDir, 'bun'), '#!/usr/bin/env sh\necho "1.4.4"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(staleDir, 'bun'), '#!/usr/bin/env sh\n[ "$1" = "--version" ] && { echo "1.3.14"; exit 0; }\nexit 1\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(upgradedDir, 'bun'), '#!/usr/bin/env sh\n[ "$1" = "--version" ] && { echo "1.4.4"; exit 0; }\nexit 1\n', { mode: 0o755 });
 
     const envRes = runInstall(['--env', '--dir', fx.checkout], {
       HOME: homeDir,
@@ -637,6 +641,30 @@ chmod +x "${fakeBin}"`;
     expect(envRes.stdout).toContain(`export PATH='${upgradedDir}':"$PATH"`);
     expect(envRes.stdout).toContain('export GSTACK_HOST=vorflux');
     expect(envRes.stdout).toContain('export GSTACK_PREGATE_CI_CARRY=1');
+  });
+
+  test('resolves setup-installed gstack-bun/<version>/bun layout via GSTACK_BUN_TOOL_ROOT when stale Bun is earlier on PATH', () => {
+    const fx = initOriginAndClone({ packageBun: '>=1.4.2' });
+    const staleDir = path.join(fx.dir, 'sysbin');
+    const homeDir = path.join(fx.dir, 'home');
+    const toolRoot = path.join(fx.dir, 'custom-gstack-bun');
+    const versionDir = path.join(toolRoot, '1.4.4');
+    fs.mkdirSync(staleDir, { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(versionDir, { recursive: true });
+    fs.writeFileSync(path.join(staleDir, 'bun'), '#!/usr/bin/env sh\n[ "$1" = "--version" ] && { echo "1.3.14"; exit 0; }\nexit 1\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(versionDir, 'bun'), '#!/usr/bin/env sh\n[ "$1" = "--version" ] && { echo "1.4.4"; exit 0; }\nexit 1\n', { mode: 0o755 });
+
+    const checkRes = runInstall(['--check', '--dir', fx.checkout], {
+      HOME: homeDir,
+      PATH: `${staleDir}:${process.env.PATH ?? ''}`,
+      GSTACK_BUN_BIN: '',
+      GSTACK_BUN_TOOL_ROOT: toolRoot,
+      VORFLUX_NOW_EPOCH: String(1_700_000_000 + 100),
+    });
+    expect(checkRes.status).toBe(0);
+    expect(checkRes.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${path.join(versionDir, 'bun')})`);
+    expect(checkRes.stdout).toContain(`export PATH='${versionDir}':"$PATH"`);
   });
 });
 
