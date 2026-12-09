@@ -1,0 +1,1 @@
+- Fixed Markdown heading anchor generation in the docs link checker so headings with inline links, code spans, images, or non-Latin combining marks (such as Hindi and Bengali) match GitHub's section anchors without quadratic regex backtracking (thanks to @Barack-zero-to-one for reporting the bug).
