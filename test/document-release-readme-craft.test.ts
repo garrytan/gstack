@@ -31,12 +31,12 @@ describe('/document-release conditional readme-craft check', () => {
     expect(auditScope).toContain('## README quality check (conditional on README.md edits)');
   });
 
-  test('gates strictly on README.md edits at Step 6 (final bytes) and protects non-README / ship-owned runs', () => {
+  test('gates strictly on README.md edits at Step 6 and Step 9 (including post-Step-6 first edits)', () => {
     const scope = read('document-release/sections/audit-scope.md');
     const section = scope.slice(scope.indexOf('## README quality check'));
-    expect(section).toContain('Run ONLY at Step 6');
+    expect(section).toContain('Run ONLY when `README.md` is modified');
     expect(section).toContain('edited by Steps 3–6');
-    expect(section).toContain('When `README.md` is untouched across the diff and Steps 3–6,');
+    expect(section).toContain('When `README.md` is untouched, skip this entire section');
     expect(section).toContain('never run external lint scripts or extra checks on non-README runs');
     expect(section).toContain('in ship-owned');
     expect(section).toContain('skip in ship-owned mode');
@@ -44,11 +44,15 @@ describe('/document-release conditional readme-craft check', () => {
     const releaseBody = read('document-release/sections/release-body.md');
     const step2 = releaseBody.slice(releaseBody.indexOf('## Step 2:'), releaseBody.indexOf('## Step 3:'));
     const step6 = releaseBody.slice(releaseBody.indexOf('## Step 6:'), releaseBody.indexOf('## Step 7:'));
+    const step9 = releaseBody.slice(releaseBody.indexOf('## Step 9:'));
     expect(step2).not.toContain('conditional README quality check');
     expect(step6).toContain('Conditional README quality check');
     expect(step6).toContain('Steps 3–6, including item 5 above');
     expect(step6.replace(/\s+/g, ' ')).toContain('on the final `README.md` bytes');
     expect(step6).toContain('Skip completely when `README.md`');
+    expect(step9).toContain('**README check before staging:**');
+    expect(step9.replace(/\s+/g, ' ')).toContain('made the first edit');
+    expect(step9.indexOf('**README check before staging:**')).toBeLessThan(step9.indexOf('**Commit:**'));
   });
 
   test('documents Stage 1 trusted-path readme-lint.mjs (never repo-local) plus graceful 4-point inline fallback', () => {
@@ -69,27 +73,30 @@ describe('/document-release conditional readme-craft check', () => {
     expect(section).toContain('>3,000 words');
   });
 
-  test('documents Stage 2 privacy/consent gate and advisory cross-family 4-axis rubric (>=7/10, max 2 passes)', () => {
+  test('documents Stage 2 pre-send gstack-redact gate, host-resolved consent check, and advisory 4-axis rubric', () => {
     const scope = read('document-release/sections/audit-scope.md');
-    expect(scope).toContain('Stage 2 — Cross-family cold-developer gate');
-    expect(scope).toContain('Pre-send leak gate (mandatory)');
-    expect(scope).toContain('credential-bearing bytes never leave the machine');
-    expect(scope).toContain('gstack-config get --stored codex_reviews');
-    expect(scope).toContain('GSTACK_NO_VOICE');
-    expect(scope).toContain('consent-checked,');
-    expect(scope).toContain('docs/privacy.md');
-    expect(scope).toContain('Stage 2: unavailable');
-    expect(scope).toContain('two independent consent-checked');
-    expect(scope).toContain('Above-the-Fold Clarity');
-    expect(scope).toContain('Setup & First Win');
-    expect(scope).toContain('Verified Accuracy & Honest Limits');
-    expect(scope).toContain('Zero Slop & Scannability');
-    expect(scope).toContain('`>=7/10`');
-    expect(scope).toContain('at most 2 fix passes');
-    expect(scope).toContain('advisory quality bar, never a');
+    const section = scope.slice(scope.indexOf('## README quality check'));
+    expect(section).toContain('Stage 2 — Cross-family cold-developer gate');
+    expect(section).toContain('Pre-send leak gate (mandatory)');
+    expect(section).toContain('/bin/gstack-redact --from-file README.md --json');
+    expect(section).toContain('never sent to external judges');
+    expect(section).toContain('local leak scanner unavailable');
+    expect(section).toContain('/bin/gstack-config get --stored codex_reviews');
+    expect(section).not.toContain('`gstack-config get --stored codex_reviews`');
+    expect(section).toContain('GSTACK_NO_VOICE');
+    expect(section).toContain('CODEX_MODE=disabled');
+    expect(section).toContain('docs/privacy.md');
+    expect(section).toContain('Stage 2: unavailable');
+    expect(section).toContain('Above-the-Fold Clarity');
+    expect(section).toContain('Setup & First Win');
+    expect(section).toContain('Verified Accuracy & Honest Limits');
+    expect(section).toContain('Zero Slop & Scannability');
+    expect(section).toContain('`>=7/10`');
+    expect(section).toContain('at most 2 fix passes');
+    expect(section).toContain('advisory quality bar, never a');
   });
 
-  test('preserves the hard blocking floor and scopes ship-owned blockers to diff-touched defects', () => {
+  test('preserves the hard blocking floor and keeps secret leaks always blocking in ship-owned mode', () => {
     const scope = read('document-release/sections/audit-scope.md');
     const floor = scope.slice(scope.indexOf('3. **Blocking floor:**'));
     expect(floor).toContain('Hard-block **only** on secret or private-path leaks');
@@ -102,17 +109,19 @@ describe('/document-release conditional readme-craft check', () => {
     expect(floor).toContain('never stall a release over style');
   });
 
-  test('renders across Claude, Codex, and Factory hosts with zero internal codes or private paths', () => {
+  test('renders across Claude, Codex, and Factory hosts with host-resolved helper paths and zero internal codes', () => {
     // Claude carves audit-scope into sections/; Codex and Factory inline it into SKILL.md.
     const outputs = [
-      path.join(generated, 'document-release/sections/audit-scope.md'),
-      path.join(generated, '.agents/skills/gstack-document-release/SKILL.md'),
-      path.join(generated, '.factory/skills/gstack-document-release/SKILL.md'),
+      { file: path.join(generated, 'document-release/sections/audit-scope.md'), prefix: '~/.claude/skills/gstack/bin/' },
+      { file: path.join(generated, '.agents/skills/gstack-document-release/SKILL.md'), prefix: '$GSTACK_ROOT/bin/' },
+      { file: path.join(generated, '.factory/skills/gstack-document-release/SKILL.md'), prefix: '$GSTACK_ROOT/bin/' },
     ];
-    for (const file of outputs) {
+    for (const { file, prefix } of outputs) {
       expect(fs.existsSync(file)).toBe(true);
       const body = fs.readFileSync(file, 'utf8');
       expect(body).toContain('## README quality check (conditional on README.md edits)');
+      expect(body).toContain(`${prefix}gstack-config get --stored codex_reviews`);
+      expect(body).toContain(`${prefix}gstack-redact --from-file README.md --json`);
       expect(body).not.toMatch(/\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH)-\d+\b/);
       expect(body).not.toMatch(/\bR(?:[1-9]\d?|1[0-5]\d)\b/);
       expect(body).not.toMatch(/\/data\/|\/home\/user\//);

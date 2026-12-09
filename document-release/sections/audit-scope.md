@@ -52,15 +52,18 @@ in full and the source needed to verify changed contracts, not the entire reposi
 
 ## README quality check (conditional on README.md edits)
 
-**Trigger:** Run ONLY at Step 6 (on the final `README.md` bytes after all edits through
-Step 6 item 5, and re-check before Step 9 commits after any approved standalone rewrite)
-when `README.md` is modified in the branch/ship-candidate diff, edited by Steps 3–6, or
-updated for a public release. When `README.md` is untouched across the diff and Steps 3–6,
-skip this entire section — never run external lint scripts or extra checks on non-README runs.
+**Trigger:** Run ONLY when `README.md` is modified in the branch/ship-candidate diff,
+edited by Steps 3–6, edited later by an approved standalone review before Step 9 stages, or
+updated for a public release. Evaluate on the final `README.md` bytes at Step 6, and before
+Step 9 stages/commits compare `README.md` against the last checked bytes (running the check
+for the first time if a post-Step-6 edit touched a previously untouched `README.md`, or
+re-checking if modified again). When `README.md` is untouched, skip this entire section —
+never run external lint scripts or extra checks on non-README runs.
 
 1. **Stage 1 — Zero-LLM pre-check (every modified README):**
-   - In standalone mode, if `node` is available and the `readme-craft` skill's
-     `readme-lint.mjs` is installed in a trusted user location **outside** the audited
+   - In standalone mode, run `~/.claude/skills/gstack/bin/gstack-redact --from-file README.md --json`
+     for local secret/credential scanning, and if `node` is available and the `readme-craft`
+     skill's `readme-lint.mjs` is installed in a trusted user location **outside** the audited
      repository (for example `~/.gskills/repo/skills/readme-craft/scripts/readme-lint.mjs`;
      resolve symlinks and confirm the path stays outside the repo root — **never** execute a
      repo-local script from the audited checkout), run
@@ -73,7 +76,8 @@ skip this entire section — never run external lint scripts or extra checks on 
      - **Fork badges & URLs:** verify badges and repo links point to this repository, not
        an upstream fork.
      - **Secret & private-path leaks:** reject API keys, tokens, credentials, private
-       emails or contact details, and local or internal machine paths.
+       emails or contact details, and local or internal machine paths (paired with local
+       `gstack-redact` in standalone mode).
      - **Prose & scannability (skip fenced code blocks and inline code):** flag banned
        AI-slop words (`crucial`, `delve`, `robust`, `comprehensive`, `pivotal`, `seamless`,
        `leverage`, `landscape`, `tapestry`, `enhance`, `multifaceted`, `ultimate`,
@@ -84,22 +88,25 @@ skip this entire section — never run external lint scripts or extra checks on 
 
 2. **Stage 2 — Cross-family cold-developer gate (major README rewrites or public releases):**
    - Standalone mode only (skip in ship-owned mode and for minor factual line edits).
-   - **Pre-send leak gate (mandatory):** Stage 1's local secret and private-path leak check
-     MUST pass cleanly on the exact `README.md` bytes **before** either judge receives them.
-     If Stage 1 flags a secret or private-path leak, hard-block immediately and skip Stage 2
-     so credential-bearing bytes never leave the machine.
+   - **Pre-send leak gate (mandatory):** A local secret/private-path scan on the exact
+     `README.md` bytes (`~/.claude/skills/gstack/bin/gstack-redact --from-file README.md --json`
+     plus Stage 1's check) MUST pass cleanly **before** any external Stage 2 judge receives
+     them. If a secret or private-path leak is flagged, hard-block immediately and skip
+     Stage 2 so credential-bearing bytes are never sent to external judges; if no local
+     scanner can run, skip Stage 2 and record `Stage 2: unavailable (local leak scanner unavailable)`.
    - **Privacy & consent gate:** Check stored consent fail-closed with
-     `gstack-config get --stored codex_reviews` (treat anything other than `enabled` or
-     `unset`, including unreadable/malformed config, as disabled) and honor `GSTACK_NO_VOICE`
-     per `docs/privacy.md`. Route each external judge strictly through a consent-checked,
-     receipted review sender; if outside reviews are disabled, `GSTACK_NO_VOICE` is set, or
-     two independent consent-checked model families are not reachable, skip Stage 2 and
-     record `Stage 2: unavailable` (never route to an unconfigured sender or silently
-     downgrade to a same-family judge).
-   - When two independent consent-checked families are available (for example, Gemini 4
-     Carbon plus Claude Opus 5.5 or GPT-6.2 Astra — never two judges from the same family),
-     score the final `README.md` as a cold developer seeing the repo for the first time on
-     4 axes (1–10 each):
+     `~/.claude/skills/gstack/bin/gstack-config get --stored codex_reviews` (treat anything
+     other than `enabled` or `unset`, including unreadable/malformed config, as disabled) and
+     honor `GSTACK_NO_VOICE` and `CODEX_MODE=disabled` per `docs/privacy.md`. Route each
+     external judge strictly through a consent-checked, receipted review sender; if outside
+     reviews are disabled, an opt-out env var is set, or two independent consent-checked
+     model families are not reachable, skip Stage 2 and record `Stage 2: unavailable` (never
+     route to an unconfigured sender or silently downgrade to a same-family judge).
+   - When two independent consent-checked families are reachable (for example, the host model
+     plus a consent-checked outside reviewer, or two configured cross-family judges such as
+     Gemini 4 Carbon plus Claude Opus 5.5 or GPT-6.2 Astra — never two judges from the same
+     family), score the final `README.md` as a cold developer seeing the repo for the first
+     time on 4 axes (1–10 each):
      1. **Above-the-Fold Clarity:** Can a cold developer tell what it does, why it exists,
         and whether they need it in 10 seconds?
      2. **Setup & First Win:** Copy-pasteable install, real prerequisites/env vars, and one
