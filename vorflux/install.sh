@@ -4,7 +4,8 @@
 # Clones or fast-forwards garrytan/gstack on main (refusing dirty or diverged
 # checkouts cleanly; auto-fast-forwarding checkouts >24h old), verifies Bun
 # against .bun-version / package.json engines.bun (>=1.4.2) with safe upgrade
-# when stale, and prints the Vorflux environment exports.
+# when stale, and prints the Vorflux environment exports (including PATH when
+# the selected Bun lives ahead of a stale system binary).
 #
 # Usage:
 #   sh vorflux/install.sh [options]
@@ -16,7 +17,7 @@
 #   --repo <url>       Git remote URL (default: https://github.com/garrytan/gstack.git)
 #   --branch <name>    Branch to track (default: main)
 #   --no-upgrade-bun   Report stale Bun instead of running the Bun installer
-#   --env              Print export lines only and exit 0
+#   --env              Print Vorflux export lines (and PATH adjustment when needed) and exit 0
 #   -h, --help         Show this help text
 set -eu
 
@@ -51,7 +52,7 @@ Options:
   --repo <url>       Repository URL to clone (default: https://github.com/garrytan/gstack.git)
   --branch <name>    Branch to track (default: main)
   --no-upgrade-bun   Skip automatic Bun upgrade when sandbox Bun is stale
-  --env              Print GSTACK_HOST and GSTACK_PREGATE_CI_CARRY exports only
+  --env              Print GSTACK_HOST, GSTACK_PREGATE_CI_CARRY, and any required Bun PATH export
   -h, --help         Show this help message
 USAGE
 }
@@ -65,11 +66,6 @@ die_usage() {
   printf 'vorflux-install: %s\n' "$*" >&2
   printf 'Run with --help for usage.\n' >&2
   exit 2
-}
-
-print_exports() {
-  printf 'export GSTACK_HOST=vorflux\n'
-  printf 'export GSTACK_PREGATE_CI_CARRY=1\n'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -130,11 +126,6 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ "$ENV_ONLY" -eq 1 ]; then
-  print_exports
-  exit 0
-fi
-
 # Strip non-version prefix (>=, ^, ~, v, whitespace) to extract MAJOR.MINOR.PATCH.
 normalize_semver() {
   printf '%s' "$1" | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
@@ -160,7 +151,17 @@ semver_gte() {
   '
 }
 
+bun_version_of() {
+  cand="$1"
+  [ -x "$cand" ] || return 1
+  "$cand" --version 2>/dev/null | head -n 1 | tr -d '\r'
+}
+
+# Select the first Bun meeting $1 (required semver), checking GSTACK_BUN_BIN,
+# PATH, $HOME/.bun/bin/bun, and gstack's checksum-verified runtime store.
+# Falls back to the first executable Bun found if none meets $1 yet.
 resolve_bun_bin() {
+  req_min="${1:-$DEFAULT_MIN_BUN}"
   if [ -n "${GSTACK_BUN_BIN:-}" ]; then
     if [ -x "$GSTACK_BUN_BIN" ]; then
       printf '%s' "$GSTACK_BUN_BIN"
@@ -168,12 +169,25 @@ resolve_bun_bin() {
     fi
     return 1
   fi
-  if command -v bun >/dev/null 2>&1; then
-    command -v bun
-    return 0
-  fi
-  if [ -x "$HOME/.bun/bin/bun" ]; then
-    printf '%s' "$HOME/.bun/bin/bun"
+
+  fallback=""
+  found_on_path=$(command -v bun 2>/dev/null || true)
+  for cand in \
+    "$found_on_path" \
+    "$HOME/.bun/bin/bun" \
+    "$HOME"/.local/share/gstack-bun/*/bin/bun
+  do
+    [ -n "$cand" ] && [ -x "$cand" ] || continue
+    [ -z "$fallback" ] && fallback="$cand"
+    ver=$(bun_version_of "$cand" || true)
+    if [ -n "$ver" ] && semver_gte "$ver" "$req_min"; then
+      printf '%s' "$cand"
+      return 0
+    fi
+  done
+
+  if [ -n "$fallback" ]; then
+    printf '%s' "$fallback"
     return 0
   fi
   return 1
@@ -183,7 +197,7 @@ read_engines_bun() {
   pkg_file="$1"
   [ -f "$pkg_file" ] || return 0
   bun_probe=""
-  if bun_probe=$(resolve_bun_bin 2>/dev/null); then
+  if bun_probe=$(resolve_bun_bin "$DEFAULT_MIN_BUN" 2>/dev/null); then
     raw=$("$bun_probe" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); if (p.engines && p.engines.bun) process.stdout.write(String(p.engines.bun));' "$pkg_file" 2>/dev/null || true)
     if [ -n "$raw" ]; then
       normalize_semver "$raw"
@@ -226,6 +240,45 @@ detect_required_bun() {
   fi
   printf '%s' "$DEFAULT_MIN_BUN"
 }
+
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\''/g")"
+}
+
+# Print shell exports; prepend selected Bun's directory to PATH whenever the
+# caller's first `bun` on PATH differs from the selected healthy runtime.
+print_exports() {
+  selected_bun="${1:-}"
+  if [ -n "$selected_bun" ]; then
+    selected_dir=$(dirname -- "$selected_bun")
+    first_on_path=$(command -v bun 2>/dev/null || true)
+    first_dir=""
+    [ -n "$first_on_path" ] && first_dir=$(dirname -- "$first_on_path")
+    if [ "$selected_dir" != "$first_dir" ]; then
+      printf 'export PATH=%s:"$PATH"\n' "$(shell_quote "$selected_dir")"
+    fi
+  fi
+  printf 'export GSTACK_HOST=vorflux\n'
+  printf 'export GSTACK_PREGATE_CI_CARRY=1\n'
+}
+
+PIN_ROOT="$DIR"
+if [ ! -f "$PIN_ROOT/package.json" ] && [ ! -f "$PIN_ROOT/.bun-version" ] && [ -f "$SCRIPT_REPO/package.json" ]; then
+  PIN_ROOT="$SCRIPT_REPO"
+fi
+
+if [ "$ENV_ONLY" -eq 1 ]; then
+  env_req=$(detect_required_bun "$PIN_ROOT")
+  env_bun=$(resolve_bun_bin "$env_req" 2>/dev/null || true)
+  env_ver=""
+  [ -n "$env_bun" ] && env_ver=$(bun_version_of "$env_bun" || true)
+  if [ -n "$env_ver" ] && semver_gte "$env_ver" "$env_req"; then
+    print_exports "$env_bun"
+  else
+    print_exports ""
+  fi
+  exit 0
+fi
 
 now_epoch() {
   if [ -n "${VORFLUX_NOW_EPOCH:-}" ]; then
@@ -433,15 +486,23 @@ REQ_BUN=$(detect_required_bun "$PIN_ROOT")
 
 BUN_BIN=""
 BUN_VER=""
-if BUN_BIN=$(resolve_bun_bin 2>/dev/null); then
-  BUN_VER=$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)
+if BUN_BIN=$(resolve_bun_bin "$REQ_BUN" 2>/dev/null); then
+  BUN_VER=$(bun_version_of "$BUN_BIN" || true)
 fi
 
-UPGRADE_CMD="${GSTACK_BUN_UPGRADE_CMD:-curl -fsSL https://bun.sh/install | bash}"
+if [ -n "${GSTACK_BUN_UPGRADE_CMD:-}" ]; then
+  UPGRADE_CMD="$GSTACK_BUN_UPGRADE_CMD"
+elif [ -f "$DIR/setup" ]; then
+  UPGRADE_CMD="bash $(shell_quote "$DIR/setup") --yes"
+else
+  UPGRADE_CMD="curl -fsSL https://bun.sh/install | bash"
+fi
 
+SELECTED_BUN=""
 if [ -n "$BUN_VER" ] && semver_gte "$BUN_VER" "$REQ_BUN"; then
   printf 'BUN: ok (%s >= %s at %s)\n' "$BUN_VER" "$REQ_BUN" "$BUN_BIN"
   BUN_STATUS="ok"
+  SELECTED_BUN="$BUN_BIN"
 else
   got_label="${BUN_VER:-missing}"
   if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -456,25 +517,24 @@ else
   else
     printf 'BUN: upgrading %s -> >=%s\n' "$got_label" "$REQ_BUN"
     sh -c "$UPGRADE_CMD" || die "Bun upgrade command failed: $UPGRADE_CMD"
-    PATH="$HOME/.bun/bin:$PATH"
-    export PATH
-    BUN_BIN=$(resolve_bun_bin 2>/dev/null || true)
+    BUN_BIN=$(resolve_bun_bin "$REQ_BUN" 2>/dev/null || true)
     BUN_VER=""
     if [ -n "$BUN_BIN" ]; then
-      BUN_VER=$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)
+      BUN_VER=$(bun_version_of "$BUN_BIN" || true)
     fi
     if [ -z "$BUN_VER" ] || ! semver_gte "$BUN_VER" "$REQ_BUN"; then
       die "Bun after upgrade is '${BUN_VER:-missing}', still below required >=$REQ_BUN"
     fi
     printf 'BUN: upgraded (%s >= %s at %s)\n' "$BUN_VER" "$REQ_BUN" "$BUN_BIN"
     BUN_STATUS="upgraded"
+    SELECTED_BUN="$BUN_BIN"
   fi
 fi
 
 # --- Step 3: Vorflux environment exports ---
 export GSTACK_HOST=vorflux
 export GSTACK_PREGATE_CI_CARRY=1
-print_exports
+print_exports "$SELECTED_BUN"
 
 if [ "$FAIL_COUNT" -gt 0 ]; then
   printf 'VORFLUX_INSTALL: fail git=%s bun=%s\n' "$GIT_STATUS" "$BUN_STATUS"

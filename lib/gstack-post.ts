@@ -884,18 +884,43 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
       }
     }
     if (COMMENT_OPS.has(req.op) && remote.kind === "github" && body !== undefined && env.hostEnv) {
-      const blocked = guardVorfluxComment({
+      const probe = guardVorfluxComment({
         source: "gstack-post",
         op: req.op,
         target: n,
-        repo: env.ghRepo?.trim() || remote.segments.join("/"),
+        to: req.to,
         body,
         env: env.hostEnv,
       });
-      if (blocked.refused) {
-        env.out(blocked.stdout);
-        env.err(blocked.stderr);
-        return EXIT.refused;
+      if (probe.refused) {
+        const ghRepo = env.ghRepo?.trim();
+        const origin = remote.segments.join("/");
+        let destRepo = ghRepo || origin;
+        const view = env.run("gh", ["repo", "view", ...(ghRepo ? [ghRepo] : []), "--json", "nameWithOwner,url"]);
+        if (view.status === 0) {
+          try {
+            const v = JSON.parse(view.stdout);
+            if (v && typeof v.nameWithOwner === "string" && v.nameWithOwner.trim()) destRepo = v.nameWithOwner.trim();
+          } catch {}
+        }
+        if (req.target !== undefined && !/^[1-9][0-9]*$/.test(req.target) && origin.toLowerCase() !== destRepo.toLowerCase()) {
+          env.err(`gstack-post: target ${req.target} names ${origin}, but gh resolves ${destRepo} (gh repo set-default or GH_REPO); pass the number of the ${destRepo} pull request or issue; nothing was posted\n`);
+          return EXIT.usage;
+        }
+        const blocked = guardVorfluxComment({
+          source: "gstack-post",
+          op: req.op,
+          target: n,
+          to: req.to,
+          repo: destRepo,
+          body,
+          env: env.hostEnv,
+        });
+        if (blocked.refused) {
+          env.out(blocked.stdout);
+          env.err(blocked.stderr);
+          return EXIT.refused;
+        }
       }
     }
     if (env.hostPublish) {

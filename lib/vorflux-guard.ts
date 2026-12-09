@@ -26,6 +26,7 @@ export interface VorfluxCoordEvent {
   source: 'gstack-post' | 'gstack-ship-queue';
   op: string;
   target: string | null;
+  to?: string;
   repo?: string;
   kinds: Array<CoordinationKind | 'coordination'>;
   lines: Array<{ kind: CoordinationKind; line: number; detail: string }>;
@@ -39,7 +40,7 @@ export type VorfluxGuardResult =
 
 const FALSY = /^(?:0|false|off|no)$/i;
 const FENCE_OPEN = /^[ \t]{0,3}(`{3,}|~{3,})/;
-const COORD_LINE = /^[ \t]{0,3}(?:(?:[-*>]|\d+\.)[ \t]+)*(?:\*\*|__|`)?(queue|hold|question)(?:\*\*|__|`)?[ \t]*:(?:\*\*|__|`)?(?:[ \t]+(.*))?$/i;
+const COORD_LINE = /^[ \t]{0,3}(?:(?:[-*>]|\d+\.)[ \t]+)*(?:\*\*|__|`)?(queue|hold|question)(?:\*\*|__|`)?[ \t]*:(?:\*\*|__|`)?[ \t]*(.*)$/i;
 
 function isTruthyEnv(value: string | undefined): boolean {
   const trimmed = value?.trim();
@@ -114,6 +115,7 @@ export function guardVorfluxComment(opts: {
   source: 'gstack-post' | 'gstack-ship-queue';
   op: string;
   target?: string;
+  to?: string;
   repo?: string;
   body: string;
   env?: NodeJS.ProcessEnv;
@@ -131,6 +133,7 @@ export function guardVorfluxComment(opts: {
     source: opts.source,
     op: opts.op,
     target: opts.target ?? null,
+    ...(opts.to ? { to: opts.to } : {}),
     ...(opts.repo ? { repo: opts.repo } : {}),
     kinds,
     lines: coordLines.map(({ kind, line, detail }) => ({ kind, line, detail })),

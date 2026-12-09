@@ -406,6 +406,9 @@ function comments(ctx: QueueContext, pr: string): string[] | null {
 
 /** Post a comment once: a body carrying the marker is never posted twice. */
 function commentOnce(ctx: QueueContext, pr: string, mark: string, body: string): 'posted' | 'present' | 'failed' {
+  const seen = comments(ctx, pr);
+  if (seen === null) return 'failed';
+  if (seen.some(b => b.includes(mark))) return 'present';
   const fullBody = `${body}\n\n${mark}`;
   const guarded = guardVorfluxComment({ source: 'gstack-ship-queue', op: 'pr-comment', target: pr, body: fullBody, forceCoordination: true });
   if (guarded.refused) {
@@ -413,9 +416,6 @@ function commentOnce(ctx: QueueContext, pr: string, mark: string, body: string):
     process.stderr.write(guarded.stderr);
     return 'failed';
   }
-  const seen = comments(ctx, pr);
-  if (seen === null) return 'failed';
-  if (seen.some(b => b.includes(mark))) return 'present';
   return ctx.gh(['pr', 'comment', pr, '--body', fullBody]).ok ? 'posted' : 'failed';
 }
 

@@ -475,3 +475,24 @@ test('under GSTACK_HOST=vorflux, wave build refuses gh pr comment frozen notices
   const prs = fx.read().prs as Record<string, { comments?: Array<{ body: string }> }>;
   expect([prs['1']?.comments ?? [], prs['2']?.comments ?? [], prs['3']?.comments ?? []]).toEqual([[], [], []]);
 }, 120_000);
+
+test('under GSTACK_HOST=vorflux, wave settle completes once the host API has posted the landed marker comment', () => {
+  const fx = make();
+  const heads = threePrs(fx);
+  const nonce = nonceOf(queue(fx, ['wave', 'build', '--area', 'ship', '--prs', heads.map((h, i) => `${i + 1}@${h}`).join(',')]).out);
+  const head = waveAsPr(fx, nonce);
+  const mergeSha = fx.repo.git('commit-tree', `${head}^{tree}`, '-p', 'origin/main', '-m', 'wave (#10)');
+  fx.repo.git('push', '-q', 'origin', `${mergeSha}:refs/heads/main`);
+  fx.write(d => {
+    Object.assign(d.prs['10'] as any, { state: 'MERGED', baseRefName: 'main', mergeCommit: { oid: mergeSha } });
+    for (const pr of ['1', '2', '3']) {
+      (d.prs[pr] as any).comments = [{ body: `Landed via host API\n\n<!-- gstack-wave:${nonce}:landed -->` }];
+    }
+  });
+  const settled = queue(fx, ['wave', 'settle', '--wave', nonce], { GSTACK_HOST: 'vorflux' });
+  expect([settled.status, settled.err]).toEqual([EXIT.ok, '']);
+  expect(settled.out).toContain('SETTLED: #1 landed-closed (comment present)');
+  expect(settled.out).not.toContain('VORFLUX_COORD_EVENT:');
+  const prs = fx.read().prs as Record<string, { state?: string }>;
+  expect([prs['1']?.state, prs['2']?.state, prs['3']?.state]).toEqual(['CLOSED', 'CLOSED', 'CLOSED']);
+}, 120_000);

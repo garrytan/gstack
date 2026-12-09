@@ -14,7 +14,7 @@ Inside a Vorflux sandbox, `gh` authenticates as the account owner's personal Git
 
 Vorflux sandboxes typically lack local Postgres and heavy integration services, and full local test runs can burn over an hour while filling sandbox disks past 90%.
 
-- Export `GSTACK_PREGATE_CI_CARRY=1` by default so `gstack-pregate` reuses green remote CI at the exact pushed tree ([CI carry](../docs/pregate.md#ci-carry)).
+- Keep `GSTACK_PREGATE_CI_CARRY=1` exported as the sandbox convention and never pass `--no-ci-carry`, so `gstack-pregate` uses its default remote CI reuse at the exact pushed tree ([CI carry](../docs/pregate.md#ci-carry)).
 - Run targeted local unit tests and minimal repros during development; let CI execute the full suite.
 - Monitor sandbox disk usage before heavy builds. Whenever disk usage exceeds **80%**, clean up build artifacts and temporary directories (`target/`, build caches, temporary test dirs) before continuing.
 

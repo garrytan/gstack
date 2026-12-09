@@ -121,6 +121,8 @@ describe('lib/vorflux-guard: host detection and coordination parsing', () => {
       'queue: ready for slot 2',
       '- **hold:** waiting on database migration',
       '> question: should we keep the legacy flag?',
+      'queue:ready',
+      'question:proceed?',
       '```ts',
       'const cfg = {',
       '  queue: [],',
@@ -136,6 +138,8 @@ describe('lib/vorflux-guard: host detection and coordination parsing', () => {
       { kind: 'queue', line: 2, text: 'queue: ready for slot 2', detail: 'ready for slot 2' },
       { kind: 'hold', line: 3, text: '- **hold:** waiting on database migration', detail: 'waiting on database migration' },
       { kind: 'question', line: 4, text: '> question: should we keep the legacy flag?', detail: 'should we keep the legacy flag?' },
+      { kind: 'queue', line: 5, text: 'queue:ready', detail: 'ready' },
+      { kind: 'question', line: 6, text: 'question:proceed?', detail: 'proceed?' },
     ]);
   });
 
@@ -204,6 +208,39 @@ describe('gstack-post & gstack-ship-queue Vorflux coordination guard (in-process
     expect(rc).toBe(POST_EXIT.refused);
     expect(fx.ghCalls).toEqual([]);
     expect(parseVorfluxEvent(fx.getStdout())?.op).toBe('issue-comment');
+  });
+
+  test('runPost preserves reply --to comment id and resolves fork destination repo via gh repo view', () => {
+    const fx = makeFakePostEnv({
+      files: { 'r.md': 'question:proceed?\n' },
+      hostEnv: { GSTACK_HOST: 'vorflux' },
+    });
+    const origRun = fx.env.run;
+    fx.env.run = (cmd, args, input) => {
+      if (cmd === 'git' && args[0] === 'remote' && args[1] === 'get-url') {
+        return { status: 0, stdout: 'https://github.com/fork-user/widget.git\n', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'repo' && args[1] === 'view' && args.includes('nameWithOwner,url')) {
+        return {
+          status: 0,
+          stdout: JSON.stringify({ nameWithOwner: 'upstream-org/widget', url: 'https://github.com/upstream-org/widget' }),
+          stderr: '',
+        };
+      }
+      return origRun(cmd, args, input);
+    };
+    const rc = runPost(['reply', '42', '--to', '991', '--body-file', 'r.md'], fx.env);
+    expect(rc).toBe(POST_EXIT.refused);
+    expect(fx.ghCalls).toEqual([]);
+    expect(parseVorfluxEvent(fx.getStdout())).toMatchObject({
+      host: 'vorflux',
+      source: 'gstack-post',
+      op: 'reply',
+      target: '42',
+      to: '991',
+      repo: 'upstream-org/widget',
+      kinds: ['question'],
+    });
   });
 
   test('runPost refuses secrets BEFORE emitting VORFLUX_COORD_EVENT (no secret echo)', () => {
@@ -579,6 +616,27 @@ chmod +x "${fakeBin}"`;
     expect(upgraded.status).toBe(0);
     expect(upgraded.stdout).toContain('BUN: upgraded (1.4.4 >= 1.4.4');
     expect(upgraded.stdout).toContain('VORFLUX_INSTALL: ok');
+  });
+
+  test('--env prepends upgraded Bun directory to PATH when a stale Bun sits earlier on PATH', () => {
+    const fx = initOriginAndClone({ packageBun: '>=1.4.2' });
+    const staleDir = path.join(fx.dir, 'sysbin');
+    const homeDir = path.join(fx.dir, 'home');
+    const upgradedDir = path.join(homeDir, '.bun', 'bin');
+    fs.mkdirSync(staleDir, { recursive: true });
+    fs.mkdirSync(upgradedDir, { recursive: true });
+    fs.writeFileSync(path.join(staleDir, 'bun'), '#!/usr/bin/env sh\necho "1.3.14"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(upgradedDir, 'bun'), '#!/usr/bin/env sh\necho "1.4.4"\n', { mode: 0o755 });
+
+    const envRes = runInstall(['--env', '--dir', fx.checkout], {
+      HOME: homeDir,
+      PATH: `${staleDir}:${process.env.PATH ?? ''}`,
+      GSTACK_BUN_BIN: '',
+    });
+    expect(envRes.status).toBe(0);
+    expect(envRes.stdout).toContain(`export PATH='${upgradedDir}':"$PATH"`);
+    expect(envRes.stdout).toContain('export GSTACK_HOST=vorflux');
+    expect(envRes.stdout).toContain('export GSTACK_PREGATE_CI_CARRY=1');
   });
 });
 

@@ -1,7 +1,7 @@
 # gstack for Vorflux Sandboxes
 
 **Takeaways:**
-- Set `GSTACK_HOST=vorflux` and `GSTACK_PREGATE_CI_CARRY=1` in every Vorflux sandbox so `gstack` reuses green remote CI and never posts personal-login GitHub PR coordination comments.
+- Set `GSTACK_HOST=vorflux` and `GSTACK_PREGATE_CI_CARRY=1` in every Vorflux sandbox: `gstack-pregate` reuses green remote CI by default (disabled only via `--no-ci-carry`), and `GSTACK_HOST=vorflux` blocks personal-login GitHub PR coordination comments.
 - Run `sh vorflux/install.sh` at session start to keep `garrytan/gstack` on `main`, upgrade stale sandbox Bun runtimes (`>=1.4.2`), and refuse dirty or diverged checkouts cleanly.
 - Rotate long coding sessions at the next clean PR or push boundary once input:output ratio hits `>=250:1` or cumulative input reaches `>=500M` tokens.
 
@@ -33,7 +33,7 @@ sh vorflux/install.sh --check
 | Concern | Behavior |
 |---|---|
 | Checkout freshness | Clones `garrytan/gstack` on `main` or fast-forwards clean checkouts (auto-refreshing checkouts >24h old). Refuses dirty, detached, or diverged checkouts cleanly without overwriting local work. |
-| Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Upgrades stale sandbox Bun (such as `1.3.x`) unless `--no-upgrade-bun` is passed. |
+| Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Prefers `./setup --yes` (checksum-verified Bun) when present, or `GSTACK_BUN_UPGRADE_CMD`, and prepends the selected Bun directory to `PATH` in `--env` whenever a stale system Bun sits earlier on `PATH`. |
 | Bun config isolation | Uses `--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}"` so audited repositories cannot inject `.env` or `bunfig.toml` preloads into `gstack`. |
 | Sandbox env defaults | Exports `GSTACK_HOST=vorflux` and `GSTACK_PREGATE_CI_CARRY=1`. |
 
@@ -55,7 +55,7 @@ Callers parse `VORFLUX_COORD_EVENT:` and deliver coordination through the Vorflu
 
 ## CI-carry & disk hygiene
 
-Sandboxes without local Postgres or integration services should keep `GSTACK_PREGATE_CI_CARRY=1` set. Run targeted local repros and unit tests, then carry green remote CI through [`gstack-pregate`](../docs/pregate.md#ci-carry) rather than running full local test suites that consume hours and fill sandbox disks. When sandbox disk usage passes 80%, clear build/target caches before running another build.
+`gstack-pregate` reuses green remote CI by default (unless `--no-ci-carry` is passed), and `vorflux/install.sh` exports `GSTACK_PREGATE_CI_CARRY=1` to record that sandbox convention explicitly for wrapper scripts. Run targeted local repros and unit tests, then reuse green remote CI through [`gstack-pregate`](../docs/pregate.md#ci-carry) rather than running full local test suites that consume hours and fill sandbox disks. When sandbox disk usage passes 80%, clear build/target caches before running another build.
 
 ## Clean-boundary session rotation
 
