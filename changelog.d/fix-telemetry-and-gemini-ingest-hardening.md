@@ -1,0 +1,2 @@
+- Fix `--used-browse yes` boolean handling and scrub non-home absolute paths and sensitive relative file paths from `error_message` and `failed_step` before logging local telemetry.
+- Harden Gemini CLI transcript ingest to skip non-subagent subdirectories under `chats/`, open files non-blockingly so named pipes cannot hang sync, keep prefix inspection aligned with full parsing for `$set` updates and oversized legacy JSON files, and hash fallback session IDs so same-day sessions missing metadata never collide.

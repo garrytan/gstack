@@ -20,7 +20,11 @@ const PROJECTS_JSON_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_BODY_CHARS = 200_000;
 const MAX_CHATS_DEPTH = 1; // 0: chats/*.json[l], 1: chats/<parentId>/*.json[l]
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SUBAGENT_PARENT_DIR_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,64}|session-[A-Za-z0-9._-]+)$/i;
 const CONTROL_CHARS_RE = /[\u0000\r\n]/;
+const SAFE_OPEN_READ_FLAGS =
+  constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 export interface ParsedGeminiSession {
   agent: "gemini-cli";
@@ -75,10 +79,9 @@ function safeNonSymlinkWithin(targetPath: string, rootReal: string): string | nu
 function readBoundedRegularFile(filePath: string, rootReal: string, maxBytes: number): string | null {
   const real = safeNonSymlinkWithin(filePath, rootReal);
   if (!real) return null;
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
   let fd: number | undefined;
   try {
-    fd = openSync(real, flags);
+    fd = openSync(real, SAFE_OPEN_READ_FLAGS);
     const st = fstatSync(fd);
     if (!st.isFile() || st.size > maxBytes) return null;
     return readFileSync(fd, "utf-8");
@@ -108,13 +111,6 @@ function sanitizeSessionId(raw: unknown, filePath: string): string {
     const trimmed = raw.trim();
     if (SAFE_SESSION_ID_RE.test(trimmed) && !trimmed.includes("..")) return trimmed;
   }
-  const base = basename(filePath).replace(/\.jsonl$|\.json$/i, "");
-  const cleaned = base
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/\.{2,}/g, "-")
-    .replace(/^[.-]+/, "")
-    .slice(0, 128);
-  if (cleaned && SAFE_SESSION_ID_RE.test(cleaned) && !cleaned.includes("..")) return cleaned;
   return createHash("sha256").update(filePath).digest("hex").slice(0, 16);
 }
 
@@ -124,7 +120,7 @@ export function resolveGeminiChatAncestry(filePath: string): GeminiChatAncestry 
   const chatsDir =
     basename(parent) === "chats"
       ? parent
-      : basename(dirname(parent)) === "chats"
+      : basename(dirname(parent)) === "chats" && SUBAGENT_PARENT_DIR_RE.test(basename(parent))
         ? dirname(parent)
         : null;
   if (!chatsDir) return null;
@@ -174,10 +170,9 @@ export function readContainedGeminiFile(
 ): { bytes: Buffer; mtime_ns: number; canonicalPath: string } | null {
   const verified = verifyGeminiChatFilePath(filePath);
   if (!verified) return null;
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
   let fd: number | undefined;
   try {
-    fd = openSync(verified.canonicalFile, flags);
+    fd = openSync(verified.canonicalFile, SAFE_OPEN_READ_FLAGS);
     const st = fstatSync(fd);
     if (!st.isFile()) return null;
     const bytes = readFileSync(fd);
@@ -317,7 +312,7 @@ function* walkChatsDir(
       continue;
     }
     if (st.isDirectory()) {
-      if (depth < MAX_CHATS_DEPTH && !visitedDirs.has(canonicalPath)) {
+      if (depth < MAX_CHATS_DEPTH && SUBAGENT_PARENT_DIR_RE.test(entry) && !visitedDirs.has(canonicalPath)) {
         visitedDirs.add(canonicalPath);
         yield* walkChatsDir(canonicalPath, canonicalChatsDir, depth + 1, windowStartMs, visitedDirs, seenFiles);
       }
@@ -530,16 +525,23 @@ function mergeMetadata(meta: GeminiMetadataState, src: Record<string, unknown>):
  * Returns `null` if the file is unreadable, malformed, or not a Gemini session.
  */
 export function parseGeminiTranscript(filePath: string, raw?: string): ParsedGeminiSession | null {
+  let targetPath = filePath;
   if (raw === undefined) {
     if (isGeminiChatPath(filePath)) {
       const contained = readContainedGeminiFile(filePath);
       if (!contained) return null;
+      targetPath = contained.canonicalPath;
       raw = contained.bytes.toString("utf-8");
     } else {
+      let fd: number | undefined;
       try {
-        raw = readFileSync(filePath, "utf-8");
+        fd = openSync(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+        if (!fstatSync(fd).isFile()) return null;
+        raw = readFileSync(fd, "utf-8");
       } catch {
         return null;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
       }
     }
   }
@@ -560,7 +562,7 @@ export function parseGeminiTranscript(filePath: string, raw?: string): ParsedGem
       ? parsed.messages.filter(isGeminiMessageRecord)
       : [];
     if (!meta.sessionId && msgs.length === 0) return null;
-    return renderGeminiMessages(msgs, meta, filePath, false);
+    return renderGeminiMessages(msgs, meta, targetPath, false);
   }
 
   const lines = raw.split("\n").filter((l) => l.trim().length > 0);
@@ -618,7 +620,7 @@ export function parseGeminiTranscript(filePath: string, raw?: string): ParsedGem
   const msgList = [...messages.values()];
   const hasConvMsg = msgList.some((m) => m.type === "user" || m.type === "gemini");
   if (!meta.sessionId && !hasConvMsg) return null;
-  return renderGeminiMessages(msgList, meta, filePath, partial);
+  return renderGeminiMessages(msgList, meta, targetPath, partial);
 }
 
 /**
@@ -633,10 +635,9 @@ export function geminiTranscriptPrefix(filePath: string): { cwd: string; started
     if (!verified) return { cwd: "", startedAt: "" };
     targetPath = verified.canonicalFile;
   }
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
   let fd: number | undefined;
   try {
-    fd = openSync(targetPath, flags);
+    fd = openSync(targetPath, SAFE_OPEN_READ_FLAGS);
     if (!fstatSync(fd).isFile()) return { cwd: "", startedAt: "" };
     const isLegacyJson = filePath.endsWith(".json");
     const chunks: Buffer[] = [];
@@ -655,12 +656,12 @@ export function geminiTranscriptPrefix(filePath: string): { cwd: string; started
       }
       chunks.push(buf.subarray(0, n));
       offset += n;
-      if (!isLegacyJson && chunks[chunks.length - 1].includes(0x0a)) {
+      if (!isLegacyJson && offset >= PREFIX_CHUNK_BYTES && chunks[chunks.length - 1].includes(0x0a)) {
         const text = Buffer.concat(chunks).toString("utf-8");
         const lastNl = text.lastIndexOf("\n");
         const complete = text.slice(0, lastNl).split("\n").filter((l) => l.trim().length > 0);
         const probe = geminiJsonlPrefixFromLines(targetPath, complete);
-        if (probe.startedAt && (probe.cwd || offset >= PREFIX_CHUNK_BYTES)) return probe;
+        if (probe.startedAt) return probe;
       }
     }
 
@@ -679,6 +680,23 @@ export function geminiTranscriptPrefix(filePath: string): { cwd: string; started
   }
 }
 
+function firstMessageTimestamp(arr: unknown): string {
+  if (!Array.isArray(arr)) return "";
+  for (const m of arr) {
+    const ts = isGeminiMessageRecord(m) ? sanitizeTimestamp(m.timestamp) : "";
+    if (ts) return ts;
+  }
+  return "";
+}
+
+function extractHeaderInlineCwd(headerOnly: string): string {
+  const cwdMatch = headerOnly.match(/(?:^|[{,\s])"cwd"\s*:\s*("(?:[^"\\]|\\.){1,4096}")/);
+  if (cwdMatch) { try { const c = sanitizeCwd(JSON.parse(cwdMatch[1])); if (c) return c; } catch {} }
+  const dirsMatch = headerOnly.match(/(?:^|[{,\s])"directories"\s*:\s*(\[[^\]]{0,16384}\])/);
+  if (dirsMatch) { try { return extractInlineGeminiCwd({ directories: JSON.parse(dirsMatch[1]) }); } catch {} }
+  return "";
+}
+
 function geminiLegacyJsonPrefix(
   filePath: string,
   raw: string,
@@ -694,32 +712,36 @@ function geminiLegacyJsonPrefix(
       return { cwd: "", startedAt: "" };
     }
     if (!isGeminiMetadataRecord(parsed)) return { cwd: "", startedAt: "" };
-    let startedAt = sanitizeTimestamp(parsed.startTime);
-    if (!startedAt && Array.isArray(parsed.messages)) {
-      for (const m of parsed.messages) {
-        if (isGeminiMessageRecord(m)) {
-          const ts = sanitizeTimestamp(m.timestamp);
-          if (ts) {
-            startedAt = ts;
-            break;
-          }
-        }
-      }
-    }
+    const startedAt = sanitizeTimestamp(parsed.startTime) || firstMessageTimestamp(parsed.messages);
     const cwd = resolveGeminiProjectCwd(filePath) || extractInlineGeminiCwd(parsed);
     return { cwd, startedAt };
   }
   // Oversized (>4 MiB) legacy JSON: inspect only top-level header strictly before "messages"
-  // so nested tool arguments or message payloads can never spoof session startTime.
+  // so nested tool arguments or message payloads can never spoof startTime or cwd.
   const head = trimmed.slice(0, 65536);
   const msgIdx = head.search(/"messages"\s*:/);
   const headerOnly = msgIdx >= 0 ? head.slice(0, msgIdx) : head;
+  if (msgIdx >= 0) {
+    try {
+      const parsedHeader = JSON.parse(headerOnly.replace(/,\s*$/, "") + "}");
+      if (parsedHeader && typeof parsedHeader === "object" && !Array.isArray(parsedHeader)) {
+        const hdr = parsedHeader as Record<string, unknown>;
+        if (typeof hdr.sessionId !== "string" && typeof hdr.projectHash !== "string") {
+          return { cwd: "", startedAt: "" };
+        }
+        return {
+          cwd: resolveGeminiProjectCwd(filePath) || extractInlineGeminiCwd(hdr),
+          startedAt: sanitizeTimestamp(hdr.startTime),
+        };
+      }
+    } catch {}
+  }
   if (!/"sessionId"\s*:/.test(headerOnly) && !/"projectHash"\s*:/.test(headerOnly)) {
     return { cwd: "", startedAt: "" };
   }
   const startMatch = headerOnly.match(/(?:^|[{,\s])"startTime"\s*:\s*"([^"\\]{1,64})"/);
   const startedAt = startMatch ? sanitizeTimestamp(startMatch[1]) : "";
-  const cwd = resolveGeminiProjectCwd(filePath);
+  const cwd = resolveGeminiProjectCwd(filePath) || extractHeaderInlineCwd(headerOnly);
   return { cwd, startedAt };
 }
 
@@ -732,7 +754,13 @@ export function geminiJsonlPrefixFromLines(
   let metaStart = "";
   let firstMsgTs = "";
   let inlineCwd = "";
+  let inlineDir = "";
   const projectCwd = resolveGeminiProjectCwd(filePath);
+  const captureInline = (src: Record<string, unknown>) => {
+    if (projectCwd) return;
+    if (!inlineCwd) inlineCwd = sanitizeCwd(src.cwd);
+    if (!inlineDir) inlineDir = extractInlineGeminiCwd({ directories: src.directories });
+  };
 
   for (const line of lines) {
     let rec: unknown;
@@ -745,18 +773,8 @@ export function geminiJsonlPrefixFromLines(
     if (isGeminiMetadataRecord(rec)) {
       recognized = true;
       if (!metaStart) metaStart = sanitizeTimestamp(rec.startTime);
-      if (!projectCwd && !inlineCwd) inlineCwd = extractInlineGeminiCwd(rec);
-      if (!firstMsgTs && Array.isArray(rec.messages)) {
-        for (const m of rec.messages) {
-          if (isGeminiMessageRecord(m)) {
-            const ts = sanitizeTimestamp(m.timestamp);
-            if (ts) {
-              firstMsgTs = ts;
-              break;
-            }
-          }
-        }
-      }
+      captureInline(rec);
+      if (Array.isArray(rec.messages)) firstMsgTs = firstMessageTimestamp(rec.messages);
       if (recognized && metaStart && (projectCwd || inlineCwd)) break;
       continue;
     }
@@ -765,7 +783,8 @@ export function geminiJsonlPrefixFromLines(
       recognized = true;
       const setObj = obj.$set as Record<string, unknown>;
       if (!metaStart) metaStart = sanitizeTimestamp(setObj.startTime);
-      if (!projectCwd && !inlineCwd) inlineCwd = extractInlineGeminiCwd(setObj);
+      captureInline(setObj);
+      if (Array.isArray(setObj.messages)) firstMsgTs = firstMessageTimestamp(setObj.messages);
     } else if (isGeminiMessageRecord(obj)) {
       if (obj.type === "gemini") recognized = true;
       if (!firstMsgTs) firstMsgTs = sanitizeTimestamp(obj.timestamp);
@@ -776,5 +795,5 @@ export function geminiJsonlPrefixFromLines(
   }
 
   if (!recognized) return { cwd: "", startedAt: "" };
-  return { cwd: projectCwd || inlineCwd, startedAt: metaStart || firstMsgTs };
+  return { cwd: projectCwd || inlineCwd || inlineDir, startedAt: metaStart || firstMsgTs };
 }
