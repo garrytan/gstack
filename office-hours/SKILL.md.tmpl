@@ -90,7 +90,7 @@ Applies to every builder reply. If the user shifts toward customers/revenue/comp
 {{SECTION:phase-2b-builder-brainstorm}}
 
 ## Phases 2.5–3: Related Designs, Landscape & Premise Challenge
-- **2.5 Related designs:** After the first Phase 2 answer, run Phase 2.5 in `sections/preflight.md`; if found, summarize overlap and ask via AskUserQuestion whether to build on it or start fresh.
+- **2.5 Related designs:** After the first Phase 2 answer, `grep -li "<kw1>\|<kw2>\|<kw3>" "$GSTACK_STATE_ROOT"/projects/$SLUG/*-design-*.md 2>/dev/null`; if found, summarize overlap and ask via AskUserQuestion whether to build on it or start fresh.
 - **2.75 Privacy gate (search only):** Before landscape search, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private). Search consent never authorizes third-party web actions; if skipped, skip landscape search.
 {{SECTION:landscape}}
 - **Third-party web actions (independent gate):** Separate from search (runs no searches); before any vendor/dashboard action get explicit consent naming vendor, account action, and browser (never ask credentials):
