@@ -307,13 +307,14 @@ describe('checkContract on Codex with the real /review contract', () => {
     const t = parseTranscript(AT_FIRST_STOP.join('\n'));
     const item = (tr: Transcript) => checkContract(tr, 'gstack-review', realReview(t)).items.find(i => i.id === 'edge-case-audit');
     const want = 'defensive-security and chaos engineer';
+    // Lean default (inline_default: true) names inline first, then host-specific subagent fallback
     expect(item(t)).toMatchObject({
-      detail: `no spawn_agent call matches /${want}/`,
-      fix: `start the subagent pass with spawn_agent (task_name "edge-case-audit", its message matching /${want}/), then wait_agent for its result`,
+      detail: `no inline edge-case audit or spawn_agent call matches /${want}/`,
+      fix: `run the edge-case audit inline under an "EDGE-CASE AUDIT (inline):" header and log it with gstack-review-log (source: "in-host"), or start the subagent pass with spawn_agent (task_name "edge-case-audit", its message matching /${want}/), then wait_agent for its result`,
     });
     expect(item({ events: t.events, sessionId: t.sessionId })).toMatchObject({
-      detail: `no Agent dispatch matches /${want}/`,
-      fix: `dispatch the Agent pass matching /${want}/`,
+      detail: `no inline edge-case audit or Agent dispatch matches /${want}/`,
+      fix: `run the edge-case audit inline under an "EDGE-CASE AUDIT (inline):" header and log it with gstack-review-log (source: "in-host"), or dispatch the Agent pass matching /${want}/`,
     });
   });
 
@@ -419,7 +420,7 @@ describe('encrypted spawn messages: Codex multi-agent v2 with OpenAI models (GST
   test('on Codex the block text names the task name the check looks for', () => {
     const t = edit(p => (p.call_id === 'call_spawn_1' ? null : p));
     const item = checkContract(t, 'gstack-review', realReview(t)).items.find(i => i.id === 'edge-case-audit');
-    expect(item?.fix).toBe('start the subagent pass with spawn_agent (task_name "edge-case-audit", its message matching /defensive-security and chaos engineer/), then wait_agent for its result');
+    expect(item?.fix).toContain('start the subagent pass with spawn_agent (task_name "edge-case-audit", its message matching /defensive-security and chaos engineer/), then wait_agent for its result');
   });
 
   test('gstack-skill-contract check passes the encrypted run', () => {
@@ -511,11 +512,11 @@ describe('the Stop hook on Codex', () => {
     expect(unmet.stdout).toContain('missing review-report');
   });
 
-  test('Codex small low-risk diff satisfies edge-case-audit inline without spawn_agent, while high-risk still requires spawn_agent', () => {
+  test('Codex lean default satisfies edge-case-audit inline without spawn_agent, while --army requires spawn_agent', () => {
     const meta = lines('exec-read-met.jsonl')[0];
-    const codexRollout = (changedPath: string, diffLines: number, assistantText: string) => parseTranscript([
+    const codexRollout = (changedPath: string, diffLines: number, assistantText: string, prompt = 'review my changes') => parseTranscript([
       meta,
-      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'review my changes' }] } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] } }),
       JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: JSON.stringify({ cmd: 'cat ~/.codex/skills/gstack-review/SKILL.md' }) } }),
       JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'loaded' } }),
       JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c2', arguments: JSON.stringify({ cmd: 'git diff --numstat' }) } }),
@@ -527,10 +528,15 @@ describe('the Stop hook on Codex', () => {
     const inlineOk = status(codexRollout('src/utils/slug.ts', 35, 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'), reviewContract);
     expect(inlineOk).toEqual({ 'edge-case-audit': 'met', 'review-report': 'met' });
 
-    const highRiskNeedsSpawn = status(codexRollout('src/auth/jwt.ts', 35, 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'), reviewContract);
-    expect(highRiskNeedsSpawn).toEqual({ 'edge-case-audit': 'missing', 'review-report': 'met' });
+    // Lean default allows inline edge-case-audit even on auth paths or >100 lines
+    const highRiskInlineOk = status(codexRollout('src/auth/jwt.ts', 35, 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'), reviewContract);
+    expect(highRiskInlineOk).toEqual({ 'edge-case-audit': 'met', 'review-report': 'met' });
 
-    const largeNeedsSpawn = status(codexRollout('src/utils/slug.ts', 120, 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'), reviewContract);
-    expect(largeNeedsSpawn).toEqual({ 'edge-case-audit': 'missing', 'review-report': 'met' });
+    const largeInlineOk = status(codexRollout('src/utils/slug.ts', 120, 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'), reviewContract);
+    expect(largeInlineOk).toEqual({ 'edge-case-audit': 'met', 'review-report': 'met' });
+
+    // Explicit --army requires spawn_agent even with inline header
+    const armyNeedsSpawn = status(codexRollout('src/utils/slug.ts', 35, 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.', 'review my changes --army'), reviewContract);
+    expect(armyNeedsSpawn).toEqual({ 'edge-case-audit': 'missing', 'review-report': 'met' });
   });
 });

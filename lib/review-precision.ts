@@ -89,9 +89,28 @@ export interface PrecisionFilterResult {
   nonBlocking: CanonicalFinding[]; dropped: DroppedFinding[]; mergedDuplicates: MergedDuplicate[];
 }
 
-export type FocusedSpecialist =
-  | 'security' | 'data-migration' | 'api-contract' | 'design' | 'performance'
-  | 'state-machines' | 'testing' | 'maintainability' | 'simplification' | 'cross-cutting';
+export const FOCUSED_SPECIALISTS = [
+  'security',
+  'data-migration',
+  'api-contract',
+  'design',
+  'performance',
+  'state-machines',
+  'testing',
+  'maintainability',
+  'simplification',
+  'cross-cutting',
+] as const;
+
+export type FocusedSpecialist = (typeof FOCUSED_SPECIALISTS)[number];
+
+const FOCUSED_SPECIALIST_SET = new Set<string>(FOCUSED_SPECIALISTS);
+
+export function normalizeForcedSpecialist(raw: string): FocusedSpecialist | null {
+  const norm = raw.trim().toLowerCase().replace(/^--/, '').replace(/[\s_]+/g, '-');
+  const mapped = norm === 'red-team' ? 'cross-cutting' : norm;
+  return FOCUSED_SPECIALIST_SET.has(mapped) ? (mapped as FocusedSpecialist) : null;
+}
 
 export interface SpecialistSelection {
   name: FocusedSpecialist;
@@ -136,6 +155,7 @@ export interface SpecialistSelectionInput {
   forceSpecialists?: string[];
   allSpecialists?: boolean;
   deep?: boolean;
+  army?: boolean;
   gatedOut?: string[];
   hasVerifiedBlocker?: boolean;
 }
@@ -1309,14 +1329,18 @@ export function selectDiffTriggeredSpecialists(
   input: SpecialistSelectionInput,
 ): SpecialistSelectionResult {
   const paths = input.changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
-  const normalizeSpecialistAlias = (raw: string): string => {
-    const norm = raw.toLowerCase().replace(/^--/, '').replace(/[\s_]+/g, '-');
-    return norm === 'red-team' ? 'cross-cutting' : norm;
-  };
-  const forced = new Set((input.forceSpecialists ?? []).map(normalizeSpecialistAlias));
-  const gatedSet = new Set((input.gatedOut ?? []).map(normalizeSpecialistAlias));
+  const forced = new Set(
+    (input.forceSpecialists ?? [])
+      .map(normalizeForcedSpecialist)
+      .filter((s): s is FocusedSpecialist => s !== null),
+  );
+  const gatedSet = new Set(
+    (input.gatedOut ?? [])
+      .map(normalizeForcedSpecialist)
+      .filter((s): s is FocusedSpecialist => s !== null),
+  );
   const all = Boolean(input.allSpecialists);
-  const deep = Boolean(input.deep);
+  const deep = Boolean(input.deep || input.army);
 
   const selected: SpecialistSelection[] = [];
   const skipped: Array<{ name: FocusedSpecialist; reason: string }> = [];
@@ -1355,8 +1379,9 @@ export function selectDiffTriggeredSpecialists(
   const exceedsProdLimit = prodDiffLines >= SINGLE_PASS_LINE_LIMIT;
   const exceedsTotalLimit = totalDiffLines >= SINGLE_PASS_TOTAL_LINE_LIMIT;
   const smallLowRisk = paths.length > 0 && !exceedsProdLimit && !exceedsTotalLimit && !hasHighRisk && !hasOverride;
-  const reviewMode: ReviewExecutionMode = smallLowRisk ? 'single-pass-inline' : 'multi-agent';
-  const edgeCaseAuditMode: EdgeCaseAuditMode = smallLowRisk ? 'inline' : 'subagent';
+  const leanDefault = !hasOverride;
+  const reviewMode: ReviewExecutionMode = leanDefault ? 'single-pass-inline' : 'multi-agent';
+  const edgeCaseAuditMode: EdgeCaseAuditMode = leanDefault ? 'inline' : 'subagent';
 
   const rules: Array<{
     name: FocusedSpecialist;
@@ -1405,10 +1430,10 @@ export function selectDiffTriggeredSpecialists(
 
   for (const rule of rules) {
     const isForced = all || forced.has(rule.name);
-    if (!isForced && smallLowRisk) {
+    if (!isForced && leanDefault) {
       skipped.push({
         name: rule.name,
-        reason: 'small low-risk diff (' + String(prodDiffLines) + ' prod / ' + String(totalDiffLines) + ' total lines; single-pass inline)',
+        reason: 'lean default (single-pass inline; pass --army for multi-agent)',
       });
       continue;
     }
@@ -1437,12 +1462,17 @@ export function selectDiffTriggeredSpecialists(
   const gatePart = gated.length ? ' Gated: ' + gated.join(', ') + '.' : '';
   const dispatchLine = 'Dispatching ' + String(selected.length) + ' specialists: ' + names + '.' + skipPart + gatePart;
   const multiReasons: string[] = [];
+  if (input.army) multiReasons.push('--army');
+  else if (input.deep) multiReasons.push('--deep');
+  if (all) multiReasons.push('--all-specialists');
+  if (forced.size > 0) multiReasons.push('--force');
+  if (input.hasVerifiedBlocker) multiReasons.push('verified blocker');
   if (exceedsProdLimit) multiReasons.push('prod diff >= ' + String(SINGLE_PASS_LINE_LIMIT) + ' lines');
   if (exceedsTotalLimit) multiReasons.push('total diff >= ' + String(SINGLE_PASS_TOTAL_LINE_LIMIT) + ' lines');
   if (hasHighRisk) multiReasons.push('high-risk: ' + highRiskTriggers.join(', '));
-  if (hasOverride) multiReasons.push('explicit override');
-  const modeLine = smallLowRisk
-    ? 'REVIEW_MODE: single-pass-inline (small low-risk diff: ' + String(prodDiffLines) + ' prod / ' + String(totalDiffLines) + ' total lines; 0 specialists; inline edge-case-audit)'
+  const focusHints = highRiskTriggers.length ? highRiskTriggers.join(', ') : 'none';
+  const modeLine = leanDefault
+    ? 'REVIEW_MODE: single-pass-inline (lean default; pass --army for multi-agent; focus hints: ' + focusHints + ')'
     : 'REVIEW_MODE: multi-agent (' + multiReasons.join('; ') + ')';
 
   return {

@@ -101,6 +101,8 @@ export interface OutsideCommandOptions {
   role?: OutsideRole;
   /** /gstack-ship's dispatched voices: Codex's closing OUTSIDE_STATUS line names model= and family=, which collect needs to prove a second family (GST-4140). */
   provenance?: boolean;
+  /** Standalone /review (!isShip): enforce GSTACK_DEADLINE_EPOCH before diff prep and inside the runner. */
+  respectDeadline?: boolean;
 }
 
 /** One self-contained shell body. No shell functions/variables survive between blocks. */
@@ -128,13 +130,29 @@ _OUTSIDE_EXIT=0
 cat "$_OUTSIDE_TMP/text" 2>/dev/null || tail -n 20 "$_OUTSIDE_TMP/events"`
     : `_OUTSIDE_EXIT=0
 : >"$_OUTSIDE_TMP/stderr" || exit 1
-"${bin}/gstack-claude-code" --cwd "$_REPO_ROOT" --access ${opts.access ?? 'none'} --timeout-ms ${opts.timeoutMs}${opts.role ? ` --role ${opts.role}` : ''} <"$_OUTSIDE_INPUT" >"$_OUTSIDE_TMP/result.json" || _OUTSIDE_EXIT=$?
+"${bin}/gstack-claude-code" --cwd "$_REPO_ROOT" --access ${opts.access ?? 'none'} --timeout-ms ${opts.timeoutMs}${opts.role ? ` --role ${opts.role}` : ''}${opts.respectDeadline ? ' --respect-deadline' : ''} <"$_OUTSIDE_INPUT" >"$_OUTSIDE_TMP/result.json" || _OUTSIDE_EXIT=$?
 # Preserve session/usage/modelUsage from this JSON; multiple models have no invented primary.
 cat "$_OUTSIDE_TMP/result.json" || { [ "$_OUTSIDE_EXIT" -ne 0 ] || _OUTSIDE_EXIT=1; }
-bun --no-env-file --config=/dev/null -e 'const r=await Bun.file(process.argv[1]).json(); await Bun.write(process.argv[3],typeof r.stderr==="string"?r.stderr:""); if(r.status!=="completed" || typeof r.result!=="string" || !r.result.trim()) process.exit(1); await Bun.write(process.argv[2],r.result)' "$_OUTSIDE_TMP/result.json" "$_OUTSIDE_TMP/text" "$_OUTSIDE_TMP/stderr" || { [ "$_OUTSIDE_EXIT" -ne 0 ] || _OUTSIDE_EXIT=1; }`;
+${opts.respectDeadline ? `_OUTSIDE_SKIP=0
+bun --no-env-file --config=/dev/null -e 'const r=await Bun.file(process.argv[1]).json(); await Bun.write(process.argv[3],typeof r.stderr==="string"?r.stderr:""); if(r.status==="skipped") process.exit(42); if(r.status!=="completed" || typeof r.result!=="string" || !r.result.trim()) process.exit(1); await Bun.write(process.argv[2],r.result)' "$_OUTSIDE_TMP/result.json" "$_OUTSIDE_TMP/text" "$_OUTSIDE_TMP/stderr" || _OUTSIDE_SKIP=$?
+if [ "$_OUTSIDE_SKIP" -eq 42 ]; then echo 'OUTSIDE_STATUS: skipped reason=time_budget provider=claude-code host=${ctx.host}'; exit 0; fi
+[ "$_OUTSIDE_SKIP" -eq 0 ] || { [ "$_OUTSIDE_EXIT" -ne 0 ] || _OUTSIDE_EXIT=1; }` : `bun --no-env-file --config=/dev/null -e 'const r=await Bun.file(process.argv[1]).json(); await Bun.write(process.argv[3],typeof r.stderr==="string"?r.stderr:""); if(r.status!=="completed" || typeof r.result!=="string" || !r.result.trim()) process.exit(1); await Bun.write(process.argv[2],r.result)' "$_OUTSIDE_TMP/result.json" "$_OUTSIDE_TMP/text" "$_OUTSIDE_TMP/stderr" || { [ "$_OUTSIDE_EXIT" -ne 0 ] || _OUTSIDE_EXIT=1; }`}`;
+  const preDiffDeadline = v.id === 'claude-code' && opts.respectDeadline
+    ? `case "\${GSTACK_TIME_BUDGET:-}" in [oO][fF][fF]) ;; *)
+  if [[ "\${GSTACK_DEADLINE_EPOCH:-}" =~ ^[0-9]{9,11}$ ]]; then
+    _TB_REM=$(( 10#$GSTACK_DEADLINE_EPOCH - 10#$(date +%s) ))
+    if [ "$_TB_REM" -lt 240 ]; then
+      echo '{"status":"skipped","reason":"time_budget"}'
+      echo 'OUTSIDE_STATUS: skipped reason=time_budget provider=claude-code host=${ctx.host}'
+      exit 0
+    fi
+  fi ;;
+esac
+`
+    : '';
   return `${outsideVoiceGuard(ctx)}
 ${runtimeRootPrelude(ctx)}
-_REPO_ROOT=$(git rev-parse --show-toplevel) || { echo 'ERROR: not in a git repo' >&2; exit 1; }
+${preDiffDeadline}_REPO_ROOT=$(git rev-parse --show-toplevel) || { echo 'ERROR: not in a git repo' >&2; exit 1; }
 _OUTSIDE_TMP=$(mktemp -d "\${TMPDIR:-/tmp}/gstack-outside.XXXXXXXX") || exit 1
 trap 'rm -r "$_OUTSIDE_TMP"' EXIT
 _OUTSIDE_INPUT="$_OUTSIDE_TMP/prompt"
@@ -203,12 +221,12 @@ Use Bash \`timeout: ${gateMs}\`; show the full response in a \`tool-output\` fen
  * `OUTSIDE_STATUS: <status> ... pass=<pass>` on every outcome, so a model that rewrites the shell cannot drop the line
  * /review's Stop-hook contract (item outside-voice) reads from the Bash result.
  */
-export function outsideVoiceHelperInvocation(ctx: TemplateContext, opts: { pass: 'adversarial' | 'edge-case' | 'structured'; gate: 'review' | 'structured'; appendDiffBase?: string }): string {
+export function outsideVoiceHelperInvocation(ctx: TemplateContext, opts: { pass: 'adversarial' | 'edge-case' | 'structured'; gate: 'review' | 'structured'; appendDiffBase?: string; respectDeadline?: boolean }): string {
   const bin = toShellPath(ctx.paths.binDir);
   const completion = opts.gate === 'structured'
     ? `Put the filesystem boundary first. Request [P0]-[P3] severity tags and ${VERDICT_LAST_LINE}.`
     : `Request severity (Critical, High, Medium or Low) per finding, a Recommendation: <action> because <reason> line, and ${VERDICT_LAST_LINE}.`;
-  const run = `"${bin}/gstack-outside-voice" run --runner codex-cli --pass ${opts.pass} --gate ${opts.gate} --effort high --timeout-ms ${OUTSIDE_GATE_MAX_MS - OUTSIDE_CLEANUP_MS} --show${opts.appendDiffBase ? ` --append-diff ${opts.appendDiffBase}` : ''} --prompt '<prepared-prompt-file>' --out "$_OUTSIDE_TMP/review.md"`;
+  const run = `"${bin}/gstack-outside-voice" run --runner codex-cli --pass ${opts.pass} --gate ${opts.gate} --effort high --timeout-ms ${OUTSIDE_GATE_MAX_MS - OUTSIDE_CLEANUP_MS} --show${opts.appendDiffBase ? ` --append-diff ${opts.appendDiffBase}` : ''}${opts.respectDeadline ? ' --respect-deadline' : ''} --prompt '<prepared-prompt-file>' --out "$_OUTSIDE_TMP/review.md"`;
   return `Write the **complete prompt and context**, including actual plan/spec/source, to a private file. Substitute its shell-quoted path for \`<prepared-prompt-file>\`; never interpolate user text into shell source. ${completion}
 
 Run this block unchanged and never call \`codex\` yourself: \`gstack-outside-voice\` runs Codex, prints the review, \`VERDICT:\` and \`FINDINGS:\`, and on every outcome ends with its own \`OUTSIDE_STATUS: <status> ... pass=${opts.pass}\` line, the record the Stop check reads.

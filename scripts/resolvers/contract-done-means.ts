@@ -18,7 +18,7 @@ const code = (s: string) => '\u0060' + s + '\u0060';
 export type ContractItem =
   | { id: string; kind: 'report_labels'; heading: string; labels: string[]; precision_gate?: boolean }
   | { id: string; kind: 'selected_specialists_dispatched'; marker: string; large_diff?: { marker: string; over: number; names: string[] } }
-  | { id: string; kind: 'agent_dispatch'; match: string; task_name?: string; inline_under?: { marker: string; under: number; total_marker?: string; total_under?: number } }
+  | { id: string; kind: 'agent_dispatch'; match: string; task_name?: string; inline_default?: boolean; inline_under?: { marker: string; under: number; total_marker?: string; total_under?: number } }
   | { id: string; kind: 'outside_voice'; pass: string };
 
 export interface SkillContract {
@@ -32,7 +32,7 @@ const KIND_FIELDS: Record<ContractItem['kind'], string[]> = {
   agent_dispatch: ['match'],
   outside_voice: ['pass'],
 };
-const OPTIONAL_FIELDS: Partial<Record<ContractItem['kind'], string[]>> = { report_labels: ['precision_gate'], selected_specialists_dispatched: ['large_diff'], agent_dispatch: ['task_name', 'inline_under'] };
+const OPTIONAL_FIELDS: Partial<Record<ContractItem['kind'], string[]>> = { report_labels: ['precision_gate'], selected_specialists_dispatched: ['large_diff'], agent_dispatch: ['task_name', 'inline_default', 'inline_under'] };
 
 // The resolver and section that render the step each kind checks today. A host that suppresses the resolver, or a loadout that excludes the section, never shows that step, so its items are left out of the list there.
 export const BACKED_BY: Partial<Record<ContractItem['kind'], { resolver: string; section: string }>> = {
@@ -87,6 +87,9 @@ export function parseSkillContract(value: unknown, where: string): SkillContract
         fail(where, at + ' large_diff must be { marker: "<text with N>", over: <integer>, names: [<specialist>, ...] }');
       }
     }
+    if (raw.inline_default !== undefined && typeof raw.inline_default !== 'boolean') {
+      fail(where, at + ' inline_default must be a boolean');
+    }
     if (raw.inline_under !== undefined) {
       const iu = raw.inline_under;
       if (!isMap(iu) || !isText(iu.marker) || !/\bN\b/.test(iu.marker) || !Number.isInteger(iu.under) || (iu.under as number) <= 0) {
@@ -135,16 +138,24 @@ export function contractFromTemplate(tmplContent: string, where: string, opts: {
 const list = (xs: string[]) => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
 
 /** inlineBelow: a later item says when the review runs inline, which takes this one's place. */
-function plainWords(item: ContractItem, host: string, inlineBelow = false): string {
+function plainWords(item: ContractItem, host: string, inlineBelow: false | 'under' | 'default' = false): string {
   switch (item.kind) {
     case 'report_labels': return 'a ' + code(item.heading) + ' with ' + list(item.labels) + ' filled in (' + code('none: <why>') + ' where the skill\'s own stop rule leaves one empty)' + (item.precision_gate ? '; run ' + code('gstack-review-precision gate') + ' if CRITICAL >= 1' : '');
-    case 'selected_specialists_dispatched': return (inlineBelow ? 'unless inline (below), ' : '') + 'the specialist selection printed (' + code(item.marker) + ' ...), then one Agent dispatch per specialist it names (none when a small diff skips them)' +
-      (item.large_diff ? ', plus ' + list(item.large_diff.names.map(code)) + ' when ' + code(item.large_diff.marker) + ' > ' + item.large_diff.over : '');
+    case 'selected_specialists_dispatched': {
+      if (inlineBelow === 'default') {
+        return '0 specialists by default; on ' + code('--army') + '/' + code('--deep') + ', print ' + code(item.marker) + ' and dispatch one Agent per named specialist';
+      }
+      return (inlineBelow === 'under' ? 'unless inline (below), ' : '') + 'the specialist selection printed (' + code(item.marker) + ' ...), then one Agent dispatch per specialist it names (none when a small diff skips them)' +
+        (item.large_diff ? ', plus ' + list(item.large_diff.names.map(code)) + ' when ' + code(item.large_diff.marker) + ' > ' + item.large_diff.over : '');
+    }
     case 'outside_voice': return 'Step 4.8\'s ' + code('gstack-outside-voice --pass ' + item.pass) + ' status, or a non-ready ' + code('CODEX_MODE:');
     case 'agent_dispatch': {
       const base = host === 'codex' && item.task_name
         ? 'a ' + code('spawn_agent') + ' (' + code('task_name: ' + item.task_name) + ', ' + code('fork_turns: "none"') + '), its prompt including "' + item.match + '"'
         : 'an Agent dispatch for the ' + item.id.replace(/-/g, ' ') + ', its prompt including "' + item.match + '"';
+      if (item.inline_default) {
+        return 'inline ' + code('EDGE-CASE AUDIT (inline):') + ' by default, or ' + base + ' on ' + code('--army') + '/' + code('--deep');
+      }
       return item.inline_under
         ? base + ' (or inline single-pass when low-risk and ' + code(item.inline_under.marker) + ' < ' + item.inline_under.under + (item.inline_under.total_marker && item.inline_under.total_under !== undefined ? ', ' + code(item.inline_under.total_marker) + ' < ' + item.inline_under.total_under : '') + ')'
         : base;
@@ -158,7 +169,12 @@ export const CONTRACT_CHECKER_SHIPPED = true;
 /** The list; checker adds the check and waive commands (run through the host's binDir), which only a tree that ships the checker may mention. */
 export function renderDoneMeans(contract: SkillContract, binDir: string, checker = CONTRACT_CHECKER_SHIPPED, host = 'claude'): string {
   if (contract.items.length === 0) return '';
-  const inlineAfter = (at: number) => contract.items.slice(at + 1).some(item => item.kind === 'agent_dispatch' && !!item.inline_under);
+  const inlineAfter = (at: number): false | 'under' | 'default' => {
+    const rest = contract.items.slice(at + 1);
+    if (rest.some(item => item.kind === 'agent_dispatch' && item.inline_default === true)) return 'default';
+    if (rest.some(item => item.kind === 'agent_dispatch' && !!item.inline_under)) return 'under';
+    return false;
+  };
   return [
     '## Done means',
     '',
