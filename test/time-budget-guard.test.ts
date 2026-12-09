@@ -378,7 +378,7 @@ describe('outside-voice and claude-code deadline skip (pre-diff, zero spawn)', (
           env: {
             ...process.env,
             GSTACK_STATE_ROOT: state,
-            OPENAI_API_KEY: 'sk-test-deadline',
+            OPENAI_API_KEY: 'sk-test',
             OPENAI_BASE_URL: `http://127.0.0.1:${srv.port}/v1`,
             GSTACK_DEADLINE_EPOCH: String(nowSec + 180),
           },
