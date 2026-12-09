@@ -178,7 +178,7 @@ export async function generate(requested: GenerateOptions): Promise<string> {
       progress.end("Rasterizing diagrams for DOCX");
     }
     finalHtml = convertDiagnosticsForDocx(finalHtml);
-    finalHtml = guardDocxImages(finalHtml, warn);
+    finalHtml = guardDocxImages(finalHtml, warn, { strict: opts.strict === true });
   }
 
   // ─── --to html: write the self-contained document, no print round-trip ──

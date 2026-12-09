@@ -98,8 +98,65 @@ describe("make-pdf --to docx image sizing", () => {
     const cjs = fs.readFileSync(path.join(docxDir, "dist", "index.cjs"), "utf8");
     expect(esm).toMatch(/from ["']image-size["']/);
     expect(cjs).toMatch(/require\(["']image-size["']\)/);
-    const imgSizePkg = JSON.parse(fs.readFileSync(require.resolve("image-size/package.json", { paths: [docxDir] }), "utf8"));
+    const imgSizePkgPath = require.resolve("image-size/package.json", { paths: [docxDir] });
+    expect(imgSizePkgPath).toBe(require.resolve("image-size/package.json"));
+    const imgSizePkg = JSON.parse(fs.readFileSync(imgSizePkgPath, "utf8"));
     expect(Bun.semver.satisfies(imgSizePkg.version, ">=2.2.0")).toBe(true);
+  });
+
+  test("unreadable inline images never leak base64 bytes to stderr and fail closed under --strict", () => {
+    // Valid 8-byte PNG signature so signedExtensionMime accepts it as image/png,
+    // followed by corrupt non-IHDR payload carrying a private sentinel string.
+    const sentinel = "PRIVATE-SCREENSHOT-SENTINEL-DO-NOT-LOG";
+    const damagedPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from(sentinel, "utf8"),
+    ]);
+    const b64 = damagedPng.toString("base64");
+    const dataUri = `data:image/png;base64,${b64}`;
+
+    expect(() => guardDocxImages(`<p><img alt=">" src="${dataUri}"></p>`, () => {})).toThrow("hides an unreadable or unsupported inline image");
+
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-docx-damaged-"));
+    try {
+      fs.writeFileSync(path.join(workDir, "damaged.png"), damagedPng);
+      fs.writeFileSync(path.join(workDir, "doc.md"), `# Damaged\n\n![local](damaged.png)\n\n![inline](${dataUri})\n`);
+      const out = path.join(workDir, "out.docx");
+
+      // Default (non-strict, verbose): succeeds, warns without payload, drops damaged images.
+      const warnScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output: ${JSON.stringify(out)}, to: "docx" });`;
+      const warnRun = Bun.spawnSync([process.execPath, "-e", warnScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(warnRun.exitCode).toBe(0);
+      expect(warnRun.stderr.toString()).toContain("docx: dropped an unreadable or unsupported inline image");
+      expect(warnRun.stderr.toString()).not.toContain(b64);
+      expect(unzip(["-p", out, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+
+      // Default (non-strict, quiet): succeeds, drops damaged images, zero stderr output.
+      const quietScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output: ${JSON.stringify(out)}, to: "docx", quiet: true });`;
+      const quietRun = Bun.spawnSync([process.execPath, "-e", quietScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(quietRun.exitCode).toBe(0);
+      expect(quietRun.stderr.toString()).toBe("");
+      expect(unzip(["-p", out, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+
+      // Strict + quiet: fails with StrictModeError and never echoes base64 bytes to stderr or message.
+      const strictScript = `import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+try {
+  await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output: ${JSON.stringify(out)}, to: "docx", quiet: true, strict: true });
+  console.log("UNEXPECTED_OK");
+} catch (err) {
+  console.log(err.name + ":" + err.message);
+}`;
+      const strictRun = Bun.spawnSync([process.execPath, "-e", strictScript], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+      expect(strictRun.exitCode).toBe(0);
+      expect(strictRun.stdout.toString().trim()).toContain("StrictModeError:docx: dropped an unreadable or unsupported inline image");
+      expect(strictRun.stdout.toString()).not.toContain(b64);
+      expect(strictRun.stderr.toString()).toBe("");
+      expect(strictRun.stderr.toString()).not.toContain(b64);
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
   });
 
   test("an ICNS file named .png is dropped with a warning instead of hanging the conversion", () => {

@@ -12,6 +12,7 @@
         "diff": "^9.0.0",
         "html-to-docx": "2.0.0",
         "html-to-vdom": "0.7.0",
+        "image-size": "^2.2.0",
         "marked": "^18.4.0",
         "playwright": "^1.65.2",
         "sharp": "^0.35.6",
