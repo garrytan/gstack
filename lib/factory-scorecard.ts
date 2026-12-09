@@ -323,8 +323,8 @@ export function verdictCost(dirs: string[]): number | null {
   return null;
 }
 
-/** Reconcile surviving bisect-prefix.json artifacts against train-bisect-plan (bisect.json) when present, distinguishing complete, partial, and unknown bisect spend. */
-export function bisectCostAccounting(dirs: string[], planDirs: string[] = []): BisectCostSummary {
+/** Reconcile surviving bisect-prefix.json artifacts against train-bisect-plan (bisect.json), distinguishing complete, partial, and unknown bisect spend. */
+export function bisectCostAccounting(dirs: string[], planDirs: string[] = [], opts: { requirePlan?: boolean } = {}): BisectCostSummary {
   let expectedPrefixShas: Set<string> | null = null;
   let planUnreadable = false;
   if (planDirs.length > 0) {
@@ -347,36 +347,56 @@ export function bisectCostAccounting(dirs: string[], planDirs: string[] = []): B
       }
       if (shas.size > 0) expectedPrefixShas = shas;
     }
+  } else if (opts.requirePlan && dirs.length > 0) {
+    planUnreadable = true;
   }
   let total = 0;
   let sawKnown = false;
   let sawUnknown = false;
   let observedFiles = 0;
-  let knownFiles = 0;
-  const knownShas = new Set<string>();
-  const knownShortShas = new Set<string>();
-  const recordKnownSha = (rec: any, dirName: string) => {
-    if (typeof rec?.prefix_sha === 'string' && rec.prefix_sha.trim()) {
-      const norm = rec.prefix_sha.trim().toLowerCase();
-      knownShas.add(norm);
-      knownShortShas.add(norm.slice(0, 12));
+  const seenPlanned = new Set<string>();
+  const coveredPlanned = new Set<string>();
+  const seenIdentities = new Set<string>();
+  const matchPlannedSha = (recSha: string | null, dirShort: string | null): string | null => {
+    if (!expectedPrefixShas) return null;
+    if (recSha) {
+      if (expectedPrefixShas.has(recSha)) return recSha;
+      const byPrefix = [...expectedPrefixShas].filter(sha => sha.startsWith(recSha));
+      return byPrefix.length === 1 ? byPrefix[0]! : null;
     }
-    const dirMatch = /-bisect-([0-9a-f]{12})$/i.exec(dirName);
-    if (dirMatch) knownShortShas.add(dirMatch[1]!.toLowerCase());
+    if (dirShort) {
+      const byDir = [...expectedPrefixShas].filter(sha => sha.startsWith(dirShort));
+      return byDir.length === 1 ? byDir[0]! : null;
+    }
+    return null;
   };
   for (const dir of dirs) {
     const files = filesUnder(dir, base => base === 'bisect-prefix.json');
     if (files.length === 0) { sawUnknown = true; continue; }
-    const dirName = path.basename(dir);
+    const dirMatch = /-bisect-([0-9a-f]{12})$/i.exec(path.basename(dir));
+    const dirShort = dirMatch ? dirMatch[1]!.toLowerCase() : null;
     for (const file of files) {
       observedFiles++;
       try {
         const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const recSha = typeof rec?.prefix_sha === 'string' && rec.prefix_sha.trim() ? rec.prefix_sha.trim().toLowerCase() : null;
+        if (recSha && dirShort && !recSha.startsWith(dirShort)) { sawUnknown = true; continue; }
+        let matchedPlanned: string | null = null;
+        if (expectedPrefixShas) {
+          matchedPlanned = matchPlannedSha(recSha, dirShort);
+          if (!matchedPlanned || seenPlanned.has(matchedPlanned)) { sawUnknown = true; continue; }
+          seenPlanned.add(matchedPlanned);
+        } else {
+          const identity = recSha ?? dirShort;
+          if (identity) {
+            if (seenIdentities.has(identity)) { sawUnknown = true; continue; }
+            seenIdentities.add(identity);
+          }
+        }
         if (typeof rec?.cost_usd === 'number' && Number.isFinite(rec.cost_usd)) {
           total += rec.cost_usd;
           sawKnown = true;
-          knownFiles++;
-          recordKnownSha(rec, dirName);
+          if (matchedPlanned) coveredPlanned.add(matchedPlanned);
         } else if (rec && Object.prototype.hasOwnProperty.call(rec, 'cost_usd')) {
           sawUnknown = true;
           if (Array.isArray(rec?.panels)) {
@@ -398,10 +418,7 @@ export function bisectCostAccounting(dirs: string[], planDirs: string[] = []): B
               panelUnknown = true;
             }
           }
-          if (!panelUnknown) {
-            knownFiles++;
-            recordKnownSha(rec, dirName);
-          }
+          if (!panelUnknown && matchedPlanned) coveredPlanned.add(matchedPlanned);
         } else {
           sawUnknown = true;
         }
@@ -411,10 +428,7 @@ export function bisectCostAccounting(dirs: string[], planDirs: string[] = []): B
     }
   }
   if (planUnreadable) sawUnknown = true;
-  if (expectedPrefixShas) {
-    const allCovered = [...expectedPrefixShas].every(sha => knownShas.has(sha) || knownShortShas.has(sha.slice(0, 12)));
-    if (!allCovered || knownFiles < expectedPrefixShas.size) sawUnknown = true;
-  }
+  if (expectedPrefixShas && coveredPlanned.size !== expectedPrefixShas.size) sawUnknown = true;
   const rounded = Math.round(total * 100) / 100;
   const expectedPrefixes = expectedPrefixShas ? expectedPrefixShas.size : null;
   if (expectedPrefixes === null && !planUnreadable && dirs.length === 0 && observedFiles === 0) {
@@ -483,7 +497,7 @@ export function readGateRuns(source: ScorecardSource, o: ScorecardOptions, w: Sc
         const bisectDirs = [...dirs].filter(([name]) => /-bisect-[0-9a-f]{12}$/.test(name)).map(([, dir]) => dir);
         const bisectPlanDirs = dirs.has('train-bisect-plan') ? [dirs.get('train-bisect-plan')!] : [];
         const vCost = verdictCost(named('report-verdict-'));
-        const bisect = bisectCostAccounting(bisectDirs, bisectPlanDirs);
+        const bisect = bisectCostAccounting(bisectDirs, bisectPlanDirs, { requirePlan: true });
         if (bisect.status === 'partial' || bisect.status === 'unknown') {
           gate.costUsd = null;
           gate.costSource = null;

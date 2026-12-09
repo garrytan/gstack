@@ -395,6 +395,8 @@ describe('outside-voice and claude-code deadline skip (pre-diff, zero spawn)', (
       if (symlinkCreated) {
         expect(fs.lstatSync(outFile).isSymbolicLink()).toBe(false);
         expect(fs.lstatSync(`${outFile}.meta.json`).isSymbolicLink()).toBe(false);
+        expect(fs.statSync(outFile).mode & 0o777).toBe(0o600);
+        expect(fs.statSync(`${outFile}.meta.json`).mode & 0o777).toBe(0o600);
         expect(fs.readFileSync(victimOut, 'utf8')).toBe('DO_NOT_OVERWRITE_OUT');
         expect(fs.readFileSync(victimMeta, 'utf8')).toBe('{"keep":true}');
       }
