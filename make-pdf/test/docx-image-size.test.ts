@@ -1,10 +1,9 @@
 /**
- * DOCX image sizing (#2753). package.json overrides image-size to 2.x, which
- * fixes GHSA-5p2g-fcmc-qvqq and GHSA-w3rx-r6r6-pgpr in the lockfile, but
- * html-to-docx 1.8.0 never loads it: it runs its own bundled image-size 1.x.
- * The golden document.xml pins the Word output the change must not move. The
- * guard tests prove ICNS bytes, which hang that bundled copy, never reach it,
- * however the <img> tag is spelled.
+ * DOCX image sizing (#2753). html-to-docx 2.0.0 imports image-size ^2.2.0
+ * externally (fixing GHSA-5p2g-fcmc-qvqq and GHSA-w3rx-r6r6-pgpr at runtime
+ * as well as in the lockfile). The golden document.xml pins the Word output
+ * the upgrade must not move, and guardDocxImages stays in place as
+ * defense-in-depth so ICNS bytes never reach the converter.
  */
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -54,7 +53,7 @@ describe("make-pdf --to docx image sizing", () => {
         expect(unzip(["-p", out, media[i]]).equals(fs.readFileSync(path.join(FIXTURES, img.file)))).toBe(true);
       }
 
-      const normalized = xml.replace(/image-[A-Za-z0-9_-]{21}\.(png|jpeg|gif)/g, "image-ID.$1");
+      const normalized = xml.replace(/image-[0-9a-f]{32}\.(png|jpeg|gif)/g, "image-ID.$1");
       const golden = fs.readFileSync(path.join(FIXTURES, "document.golden.xml"), "utf8").replace(/\r\n/g, "\n");
       expect(normalized.trimEnd()).toBe(golden.trimEnd());
     } finally {
@@ -91,6 +90,16 @@ describe("make-pdf --to docx image sizing", () => {
   test("the re-parse uses the html-to-vdom copy html-to-docx loads", () => {
     const fromDocx = require.resolve("html-to-vdom/package.json", { paths: [path.dirname(require.resolve("html-to-docx/package.json"))] });
     expect(fromDocx).toBe(require.resolve("html-to-vdom/package.json"));
+  });
+
+  test("html-to-docx imports external image-size 2.x instead of bundling 1.x", () => {
+    const docxDir = path.dirname(require.resolve("html-to-docx/package.json"));
+    const esm = fs.readFileSync(path.join(docxDir, "dist", "index.mjs"), "utf8");
+    const cjs = fs.readFileSync(path.join(docxDir, "dist", "index.cjs"), "utf8");
+    expect(esm).toMatch(/from ["']image-size["']/);
+    expect(cjs).toMatch(/require\(["']image-size["']\)/);
+    const imgSizePkg = JSON.parse(fs.readFileSync(require.resolve("image-size/package.json", { paths: [docxDir] }), "utf8"));
+    expect(Bun.semver.satisfies(imgSizePkg.version, ">=2.2.0")).toBe(true);
   });
 
   test("an ICNS file named .png is dropped with a warning instead of hanging the conversion", () => {
