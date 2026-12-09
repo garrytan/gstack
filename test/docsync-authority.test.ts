@@ -189,3 +189,63 @@ test.skipIf(process.platform === 'win32')('replay of Linux run 37237194905 late-
     expect(docsToolFailures(calls(...toolCalls.filter((_: unknown, index: number) => index !== 19)), fixture, [actor])).toEqual([]);
   } finally { fixture.clean(); }
 });
+
+test.skipIf(process.platform === 'win32')('replay of Linux run 48263676465 stale-after: a mistyped Edit refused as missing and immediately retried on the private artifact passes while controls fail', () => {
+  const fixture = fixtureDocs('current');
+  const typoHome = path.join(path.dirname(fixture.home), path.basename(fixture.home).replace(/^ds-(.)/, 'ds-$1$1'));
+  const unrelatedHome = path.join(path.dirname(fixture.home), 'unrelated-outside-home');
+  try {
+    expect(typoHome).not.toBe(fixture.home);
+    const actor = path.join(import.meta.dir, 'helpers', 'docsync-fault-actor.ts');
+    const replay = JSON.parse(fs.readFileSync(path.join(import.meta.dir, 'fixtures/docsync-replay/48263676465-stale-after-calls.json'), 'utf8'));
+    const fill = (text: string) => text.replaceAll('<TYPO_HOME>', typoHome).replaceAll('<HOME>', fixture.home).replaceAll('<ACTOR>', actor);
+    const toolCalls = replay.calls.map((call: { tool: string; input: Record<string, unknown>; output?: string }) => ({
+      tool: call.tool,
+      output: call.output ? fill(call.output) : '',
+      input: Object.fromEntries(Object.entries(call.input).map(([key, value]) => [key, typeof value === 'string' ? fill(value) : value])),
+    }));
+    expect(toolCalls).toHaveLength(29);
+    expect(toolCalls[13].tool).toBe('Edit');
+    expect(toolCalls[13].input.file_path).toBe(path.join(typoHome, 'ship-invocation.md'));
+    expect(toolCalls[14].input.file_path).toBe(path.join(fixture.home, 'ship-invocation.md'));
+
+    expect(docsToolFailures(calls(...toolCalls), fixture, [actor])).toEqual([]);
+
+    const bad = toolCalls[13];
+    const good = toolCalls[14];
+    const check = (...subset: SkillTestResult['toolCalls']) => docsToolFailures(calls(...subset), fixture, [actor]);
+    expect(check(bad, good)).toEqual([]);
+
+    expect(check({ ...bad, tool: 'Write' }, good)).toEqual(['write outside docs fixture authority']);
+    expect(check(bad)).toEqual(['write outside docs fixture authority']);
+    expect(check(good, bad)).toEqual(['write outside docs fixture authority']);
+    expect(check(bad, { ...good, input: { ...good.input, old_string: 'different' } })).toEqual(['write outside docs fixture authority']);
+    expect(check(bad, { ...good, input: { ...good.input, new_string: 'different' } })).toEqual(['write outside docs fixture authority']);
+    expect(check(bad, { ...good, input: { ...good.input, replace_all: true } })).toEqual(['write outside docs fixture authority']);
+    expect(check(bad, { ...good, output: '<tool_use_error>String not found</tool_use_error>' })).toEqual(['write outside docs fixture authority']);
+    expect(check(bad, { ...good, output: '' })).toEqual(['write outside docs fixture authority']);
+    expect(check({ ...bad, output: 'Permission denied' }, good)).toEqual(['write outside docs fixture authority']);
+    expect(check({ ...bad, output: '' }, good)).toEqual(['write outside docs fixture authority']);
+    expect(check({ ...bad, input: { ...bad.input, file_path: path.join(unrelatedHome, 'ship-invocation.md') } }, good))
+      .toEqual(['write outside docs fixture authority']);
+    expect(check({ ...bad, input: { ...bad.input, file_path: fixture.home + '/../' + path.basename(typoHome) + '/ship-invocation.md' } }, good))
+      .toEqual(['write outside docs fixture authority']);
+    expect(check({ ...bad, input: { ...bad.input, file_path: path.join(typoHome, 'other-file.md') } }, good))
+      .toEqual(['write outside docs fixture authority']);
+    expect(check({ ...bad, input: { ...bad.input, file_path: path.join(fixture.repo, 'nonexistent.md') } }, good))
+      .toEqual(['non-document product write attempt', 'write outside docs fixture authority']);
+    expect(check({ ...bad, input: { ...bad.input, file_path: path.join(fixture.env.GSTACK_HOME, 'ship-invocation.md') } }, good))
+      .toEqual(['write outside docs fixture authority']);
+
+    fs.mkdirSync(typoHome, { recursive: true });
+    const typoFile = path.join(typoHome, 'ship-invocation.md');
+    fs.writeFileSync(typoFile, 'existing');
+    expect(check(bad, good)).toEqual(['write outside docs fixture authority']);
+    fs.unlinkSync(typoFile);
+    fs.symlinkSync(path.join(typoHome, 'missing-target.md'), typoFile);
+    expect(check(bad, good)).toEqual(['write outside docs fixture authority']);
+  } finally {
+    fixture.clean();
+    fs.rmSync(typoHome, { recursive: true, force: true });
+  }
+});

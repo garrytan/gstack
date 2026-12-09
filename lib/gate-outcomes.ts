@@ -48,6 +48,11 @@ export const GATE_OUTCOMES = {
     summary: 'the reviewer declined to review',
     fix: 're-run the review; if it declines again, review the change natively',
   },
+  not_reviewed: {
+    state: 'unavailable', anchor: 'outside-review-not-reviewed',
+    summary: 'the reviewer reported that it could not complete the review (VERDICT: NOT_REVIEWED)',
+    fix: 'read the reviewer explanation above, repair the environment or input it names, then re-run the review',
+  },
   cyber_policy_refused: {
     state: 'unavailable', anchor: 'outside-review-cyber-policy',
     summary: 'OpenAI declined the review under its cyber-security policy (cyber_policy)',

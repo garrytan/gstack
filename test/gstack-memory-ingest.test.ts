@@ -972,7 +972,7 @@ function runScript(args: string[], env: Record<string, string> = {}): { stdout: 
   const result = spawnSync("bun", [SCRIPT, ...args], {
     encoding: "utf-8",
     timeout: 30000,
-    env: { ...process.env, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", ...env },
+    env: { ...process.env, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", GEMINI_CLI_HOME: "", GEMINI_CONFIG_DIR: "", ...env },
   });
   return {
     stdout: result.stdout || "",

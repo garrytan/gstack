@@ -112,7 +112,7 @@ function stderrHead(stderr: string): string | undefined {
   return stderr.split(/\r?\n/).map(line => line.trim()).find(Boolean)?.slice(0, 240);
 }
 
-function execution(input: OutsideReviewInput): OutsideReviewClassification['execution'] {
+function execution(input: OutsideReviewInput, token?: VerdictToken): OutsideReviewClassification['execution'] {
   const stderr = input.stderr ?? '';
   const exit = input.exit ?? 0;
   const sandbox = (output: string) => output.match(SANDBOX_FAILURE)?.[0].trim().slice(0, 240);
@@ -147,6 +147,7 @@ function execution(input: OutsideReviewInput): OutsideReviewClassification['exec
     if (commands.attempted > 0) return { state: 'unavailable', reason: 'commands_failed', detail: `all ${commands.attempted} commands failed` };
   }
   if (!input.text.trim()) return { state: 'unavailable', reason: 'empty_response' };
+  if (token === 'NOT_REVIEWED') return { state: 'unavailable', reason: 'not_reviewed' };
   const phrase = executed ? undefined : input.text.match(EXECUTION_FAILURE_PHRASE)?.[0];
   if (phrase) return { state: 'unavailable', reason: 'commands_failed', detail: `the review says "${phrase}"` };
   if (REFUSAL.test(input.text)) return { state: 'unavailable', reason: 'review_refused' };
@@ -177,19 +178,39 @@ function severityWords(text: string): Severity[] {
 }
 /**
  * The reviewer's required last line (GST-1821) and the only evidence for clean
- * on the review and structured gates: `VERDICT: CLEAN` or `VERDICT: FINDINGS`,
- * alone on the reply's last non-empty line and outside code. Bold, inline code or
- * a list marker around the whole line is formatting. Prose never stands in for it:
- * every earlier form of a no-findings sentence leaked a false clean (GST-1808).
+ * on the review and structured gates: `VERDICT: CLEAN`, `VERDICT: FINDINGS`, or
+ * `VERDICT: NOT_REVIEWED`, alone on the reply's last non-empty line and outside
+ * code. Bold, inline code or a list marker around the whole line is formatting.
+ * `VERDICT: NOT_REVIEWED` (case-insensitive) classifies as `unavailable` in any
+ * language. Prose never stands in for `VERDICT: CLEAN`: every earlier form of a
+ * no-findings sentence leaked a false clean (GST-1808).
  */
 const VERDICT_LINE = /^VERDICT: (CLEAN|FINDINGS)$/;
-type VerdictToken = 'CLEAN' | 'FINDINGS';
+const NOT_REVIEWED_VERDICT_LINE = /^VERDICT[\t ]*[:\uFF1A][\t ]*NOT_REVIEWED[.\u3002]?$/i;
+type VerdictToken = 'CLEAN' | 'FINDINGS' | 'NOT_REVIEWED';
+
+/** Strip list/heading prefixes and emphasis/backtick wrappers without removing word-internal underscores like NOT_REVIEWED. */
+function unwrapVerdictLine(line: string): string {
+  return line
+    .replace(/^[\t ]*(?:#{1,6}[\t ]+|[-+*][\t ]+)?/, '')
+    .replace(/[*\x60]/g, '')
+    .replace(/(?<!\w)_+|_+(?!\w)/g, '')
+    .trim();
+}
+
+function parseVerdictToken(line: string): VerdictToken | undefined {
+  const exact = VERDICT_LINE.exec(line);
+  if (exact) return exact[1] as 'CLEAN' | 'FINDINGS';
+  if (NOT_REVIEWED_VERDICT_LINE.test(line)) return 'NOT_REVIEWED';
+  return undefined;
+}
+
 /** The verdict token and the reply without its line; the whole reply when it has none. */
 function verdictLine(text: string): { token?: VerdictToken; body: string } {
   const lines = text.trimEnd().split(/\r?\n/);
   const last = lines.length - 1;
   const outsideCode = withoutCode(text).split('\n')[last]?.trim();
-  const token = outsideCode ? VERDICT_LINE.exec(plainReview(lines[last]!).trim())?.[1] as VerdictToken | undefined : undefined;
+  const token = outsideCode ? parseVerdictToken(unwrapVerdictLine(lines[last]!)) : undefined;
   return token ? { token, body: lines.slice(0, last).join('\n') } : { body: text };
 }
 
@@ -414,8 +435,15 @@ function withoutFences(text: string, readUnclosed = false): string[] {
 
 function withoutCode(text: string, readUnclosed = false): string {
   return withoutFences(text, readUnclosed).map(line =>
-    line.replace(/`([^`]+)`/g, (span, inner: string, at: number) =>
-      inner.trim() === 'NO_FINDINGS' || VERDICT_LINE.test(inner.trim()) || /^\[?(?:P[0-3]|critical|high|medium|low)\]?$/i.test(inner.trim()) && CODE_LABEL_BEFORE.test(line.slice(0, at)) ? inner : ' '),
+    line.replace(/`([^`]+)`/g, (span, inner: string, at: number) => {
+      const trimmed = inner.trim();
+      const keepNotReviewed = NOT_REVIEWED_VERDICT_LINE.test(trimmed)
+        && /^[\t ]*(?:#{1,6}[\t ]+|[-+*][\t ]+)?[*_\t ]*$/.test(line.slice(0, at))
+        && /^[*_\t ]*$/.test(line.slice(at + span.length));
+      return trimmed === 'NO_FINDINGS' || VERDICT_LINE.test(trimmed) || keepNotReviewed
+        || /^\[?(?:P[0-3]|critical|high|medium|low)\]?$/i.test(trimmed) && CODE_LABEL_BEFORE.test(line.slice(0, at))
+        ? inner : ' ';
+    }),
   ).join('\n');
 }
 
@@ -465,7 +493,7 @@ export function classifyOutsideReview(input: OutsideReviewInput): OutsideReviewC
   const unlabeled = reviewed && (verdicts[1] !== undefined || token === 'CLEAN')
     ? [...read.matchAll(NUMBERED_ITEM)].filter(m => !levelsOf(m[0], plainReview(m[0])).length).length : 0;
   const findings = { highest: levels.length ? levels.sort()[0]! : null, ...(unlabeled ? { unlabeled } : {}) };
-  const ran = execution(input);
+  const ran = execution(input, token);
   if (ran.state === 'unavailable') return { execution: ran, findings, verdict: 'unavailable', reason: ran.reason, detail: ran.detail };
   const blocking = findings.highest === 'P0' || findings.highest === 'P1';
   const result = (verdict: OutsideVerdict, reason?: GateReason, detail?: string): OutsideReviewClassification =>

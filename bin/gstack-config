@@ -138,7 +138,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #
 # ─── Transcript ingest (gbrain memory) ───────────────────────────────
 # transcript_ingest_mode: off  # recent | all | off | new@<UTC> — consent for
-#                           #   /sync-gbrain to ingest Claude Code and Codex
+#                           #   /sync-gbrain to ingest Claude Code, Codex, and Gemini CLI
 #                           #   session transcripts (every project repo policy
 #                           #   allows) into your brain (local or Supabase).
 #                           #   recent — last 90 days

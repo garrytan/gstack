@@ -59,6 +59,8 @@ esac
     GSTACK_HOME: gstackHome,
     GBRAIN_HOME: '',
     GSTACK_MEMORY_INGEST_SOURCES: '',
+    GEMINI_CLI_HOME: '',
+    GEMINI_CONFIG_DIR: '',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: join(home, '.gitconfig'),
     PATH: `${bindir}:${process.env.PATH || ''}`,
