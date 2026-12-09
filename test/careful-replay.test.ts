@@ -542,3 +542,136 @@ describe('each new rule, with negative controls', () => {
     expect(Date.now() - started).toBeLessThan(6000);
   });
 });
+
+function decideWinCodex(command: string, tree: Tree = 'clean'): { decision: Decision; reason: string } {
+  const cwd = trees[tree];
+  const r = spawnSync('bash', ['-c', 'OSTYPE=msys; . "$1"', 'careful-win-codex', CHECK], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd, tool_input: { command } }),
+    cwd,
+    env: { ...process.env, HOME: path.join(base, 'home'), GIT_CEILING_DIRECTORIES: base, GSTACK_HOOK_HOST: 'codex' },
+    encoding: 'utf8',
+    timeout: 25_000,
+  });
+  if (r.error || r.signal || r.status !== 0) throw new Error(`check-careful.sh (win-codex) failed (${r.status ?? r.signal ?? r.error?.message}): ${r.stderr}`);
+  expect(r.stderr).toBe('');
+  const out = JSON.parse(r.stdout.trim() || '{}').hookSpecificOutput ?? {};
+  return { decision: out.permissionDecision ?? 'allow', reason: out.permissionDecisionReason ?? '' };
+}
+
+describe('additive careful hardening: comma build args, semicolon PowerShell flags, Unicode dashes and module prefixes', () => {
+  test.each([
+    ['comma-joined non-build target before /dist (Bash)', 'rm -r src,foo/dist', 'Bash', 'ask'],
+    ['comma-joined non-build target before /dist (PowerShell)', 'rm -r src,foo/dist', 'PowerShell', 'ask'],
+    ['quoted non-build target comma-joined before /dist', 'rm -r "src",foo/dist', 'Bash', 'ask'],
+    ['single-quoted non-build target comma-joined before /dist', "rm -r 'src',foo/dist", 'Bash', 'ask'],
+    ['double-quoted comma path before /dist', 'rm -r "src,foo/dist"', 'Bash', 'ask'],
+    ['brace-comma list before /dist', 'rm -rf {src,foo}/dist', 'Bash', 'ask'],
+    ['multi-flag rm with comma target before /dist', 'rm -r -f src,foo/dist', 'Bash', 'ask'],
+    ['trailing slash on comma target before /dist', 'rm -rf src,foo/dist/', 'Bash', 'ask'],
+    ['comma-joined non-build target before /node_modules', 'rm -r src,foo/node_modules', 'Bash', 'ask'],
+    ['control: plain build target stays allowed', 'rm -r dist', 'Bash', 'allow'],
+    ['control: quoted build target stays allowed', 'rm -rf "/home/me/app/dist"', 'Bash', 'allow'],
+    ['control: multiple space-separated build targets stay allowed', 'rm -rf .next dist', 'Bash', 'allow'],
+  ] as Array<[string, string, string, Decision]>)('%s: %s -> %s', (_label, command, tool, expected) => {
+    expect(decide(command, 'clean', tool).decision).toBe(expected);
+  });
+
+  test.each([
+    ['semicolon-terminated -Recurse (Bash)', 'Remove-Item C:\\proj -Recurse; echo done', 'Bash', 'ask'],
+    ['semicolon-terminated -Recurse (PowerShell)', 'Remove-Item C:\\proj -Recurse; echo done', 'PowerShell', 'ask'],
+    ['semicolon-terminated -Force (PowerShell)', 'Remove-Item C:\\proj -Force; echo done', 'PowerShell', 'ask'],
+    ['pipe-terminated -Recurse (Bash)', 'Remove-Item C:\\proj -Recurse|Out-Null', 'Bash', 'ask'],
+    ['and-terminated -Recurse (Bash)', 'Remove-Item C:\\proj -Recurse&&echo done', 'Bash', 'ask'],
+    ['redirect-terminated -Recurse (Bash)', 'Remove-Item C:\\proj -Recurse>$null', 'Bash', 'ask'],
+    ['parenthesis-terminated -Recurse (Bash)', 'echo (Remove-Item C:\\proj -Recurse)', 'Bash', 'ask'],
+    ['brace-terminated -Recurse (Bash)', 'Invoke-Command -ScriptBlock {Remove-Item C:\\proj -Recurse}', 'Bash', 'ask'],
+    ['double-quote-terminated -Recurse under pwsh -c', 'pwsh -c "Remove-Item C:\\proj -Recurse"', 'Bash', 'ask'],
+    ['single-quote-terminated -Force under pwsh -c', "pwsh -c 'Remove-Item C:\\proj -Force'", 'Bash', 'ask'],
+    ['semicolon-terminated Format-Volume (Bash)', 'Format-Volume; echo done', 'Bash', 'ask'],
+    ['semicolon-terminated Format-Volume (PowerShell)', 'Format-Volume; echo done', 'PowerShell', 'ask'],
+    ['semicolon-terminated Clear-Disk (Bash)', 'Clear-Disk; echo done', 'Bash', 'ask'],
+    ['semicolon-terminated Clear-Content (Bash)', 'Clear-Content; echo done', 'Bash', 'ask'],
+    ['semicolon-terminated Start-Process (Bash)', 'Start-Process bash; echo done', 'Bash', 'ask'],
+    ['en-dash U+2013 -Recurse (Bash)', 'Remove-Item \u2013Recurse C:\\proj', 'Bash', 'ask'],
+    ['em-dash U+2014 -Force (PowerShell)', 'Remove-Item \u2014Force C:\\proj', 'PowerShell', 'ask'],
+    ['horizontal bar U+2015 -r (PowerShell)', 'Remove-Item C:\\proj \u2015r', 'PowerShell', 'ask'],
+    ['en-dash + semicolon (Bash)', 'Remove-Item C:\\proj \u2013Recurse; echo done', 'Bash', 'ask'],
+    ['en-dash -enc on pwsh', 'pwsh \u2013enc ZQBjAGgAbwA=', 'Bash', 'ask'],
+    ['Unicode dashes on pwsh launcher switches + flag', 'pwsh \u2014NoProfile \u2013Command "Remove-Item \u2015Recurse C:\\proj"', 'Bash', 'ask'],
+    ['module-qualified Remove-Item (Bash)', 'Microsoft.PowerShell.Management\\Remove-Item -Recurse C:\\proj', 'Bash', 'ask'],
+    ['module-qualified Remove-Item (PowerShell)', 'Microsoft.PowerShell.Management\\Remove-Item -Recurse C:\\proj', 'PowerShell', 'ask'],
+    ['module-qualified Remove-Item with double backslash in pwsh -c', 'pwsh -c "Microsoft.PowerShell.Management\\\\Remove-Item C:\\proj \u2014Force"', 'Bash', 'ask'],
+    ['module-qualified Remove-Item unquoted after pwsh -c', 'pwsh -c Microsoft.PowerShell.Management\\Remove-Item C:\\proj -Recurse', 'Bash', 'ask'],
+    ['call-operator quoted module-qualified Remove-Item (PowerShell)', "& 'Microsoft.PowerShell.Management\\Remove-Item' -Recurse C:\\proj", 'PowerShell', 'ask'],
+    ['call-operator quoted module-qualified Remove-Item (Bash)', "& 'Microsoft.PowerShell.Management\\Remove-Item' -Recurse C:\\proj", 'Bash', 'ask'],
+    ['call-operator double-quoted module-qualified Remove-Item (Bash)', '& "Microsoft.PowerShell.Management\\Remove-Item" C:\\proj \u2013Recurse; echo done', 'Bash', 'ask'],
+    ['call-operator quoted Storage Clear-Disk (PowerShell)', "& 'Storage\\Clear-Disk'", 'PowerShell', 'ask'],
+    ['call-operator quoted Storage Clear-Disk (Bash)', "& 'Storage\\Clear-Disk'", 'Bash', 'ask'],
+    ['pwsh -c quoted Clear-Disk launcher invocation', 'pwsh -c "Clear-Disk"', 'Bash', 'ask'],
+    ['pwsh -c piped Format-Volume invocation', 'pwsh -c "Get-Volume D | Format-Volume"', 'Bash', 'ask'],
+    ['scriptblock::Create Remove-Item -Recurse (PowerShell)', 'Invoke-Command -ComputerName srv -ScriptBlock ([scriptblock]::Create("Remove-Item C:\\proj -Recurse"))', 'PowerShell', 'ask'],
+    ['scriptblock::Create Clear-Disk (PowerShell)', '[scriptblock]::Create("Clear-Disk")', 'PowerShell', 'ask'],
+    ['scriptblock::Create Format-Volume (PowerShell)', '[scriptblock]::Create("Format-Volume")', 'PowerShell', 'ask'],
+    ['nested pwsh scriptblock::Create Remove-Item -Recurse (Bash)', `pwsh -c "Invoke-Command -ScriptBlock ([scriptblock]::Create('Remove-Item C:\\proj -Recurse'))"`, 'Bash', 'ask'],
+    ['full-path pwsh.exe with closing quote after -Recurse (PowerShell)', '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -c "Remove-Item C:\\proj -Recurse"', 'PowerShell', 'ask'],
+    ['pwsh -WorkingDirectory unquoted path before -Command quoted Remove-Item (Bash)', 'pwsh -WorkingDirectory C:\\foo -Command "Remove-Item C:\\proj -Recurse"', 'Bash', 'ask'],
+    ['pwsh -WorkingDirectory quoted path before -Command unquoted Remove-Item (Bash)', 'pwsh -WorkingDirectory "C:\\Program Files\\app" -Command Remove-Item C:\\proj -Recurse', 'Bash', 'ask'],
+    ['dot-sourced single-quoted Remove-Item (PowerShell)', ". 'Remove-Item' C:\\proj -Recurse", 'PowerShell', 'ask'],
+    ['dot-sourced double-quoted Remove-Item (PowerShell)', '. "Remove-Item" C:\\proj -Recurse', 'PowerShell', 'ask'],
+    ['dot-sourced module-qualified Remove-Item (Bash)', ". 'Microsoft.PowerShell.Management\\Remove-Item' C:\\proj -Recurse", 'Bash', 'ask'],
+    ['quoted rm with -Recurse (PowerShell)', '"rm" -Recurse C:\\proj', 'PowerShell', 'ask'],
+    ['single-quoted Remove-Item with -Recurse (PowerShell)', "'Remove-Item' -Recurse C:\\proj", 'PowerShell', 'ask'],
+    ['quoted Start-Process cmd (PowerShell)', '"Start-Process" cmd', 'PowerShell', 'ask'],
+    ['assignment RHS module-qualified Remove-Item (PowerShell)', '$null = Microsoft.PowerShell.Management\\Remove-Item C:\\proj -Recurse; echo done', 'PowerShell', 'ask'],
+    ['module-qualified Format-Volume (Bash)', 'Storage\\Format-Volume -DriveLetter D', 'Bash', 'ask'],
+    ['module-qualified Clear-Disk (Bash)', 'Storage\\Clear-Disk -Number 1', 'Bash', 'ask'],
+    ['module-qualified Clear-Content (Bash)', 'Microsoft.PowerShell.Management\\Clear-Content app.log', 'Bash', 'ask'],
+    ['module-qualified Invoke-Expression (PowerShell)', 'Microsoft.PowerShell.Utility\\Invoke-Expression $x', 'PowerShell', 'ask'],
+    ['module-qualified Invoke-Expression (Bash)', 'Microsoft.PowerShell.Utility\\Invoke-Expression $x', 'Bash', 'ask'],
+    ['module-qualified Start-Process (Bash)', 'Microsoft.PowerShell.Management\\Start-Process bash -ArgumentList "-c ls"', 'Bash', 'ask'],
+    ['control: quoted semicolon-terminated Remove-Item in echo', 'echo "Remove-Item C:\\proj -Recurse; echo done"', 'Bash', 'allow'],
+    ['control: quoted semicolon-terminated Remove-Item in rg', "rg '; Remove-Item x -Recurse;' .", 'Bash', 'allow'],
+    ['control: quoted parenthesized Remove-Item in grep', "grep -E '(Remove-Item x -Recurse)' test/", 'Bash', 'allow'],
+    ['control: quoted module-qualified Remove-Item in echo', 'echo "Microsoft.PowerShell.Management\\Remove-Item -Recurse C:\\proj"', 'Bash', 'allow'],
+    ['control: quoted module-qualified Remove-Item in rg', "rg 'Microsoft.PowerShell.Management\\\\Remove-Item' test/", 'Bash', 'allow'],
+    ['control: semicolon-prefixed quoted module-qualified Remove-Item in rg', "rg '; Microsoft.PowerShell.Management\\Remove-Item -Recurse' .", 'Bash', 'allow'],
+    ['control: masked commit message with module prefix and en-dash', 'git commit -m "Handle Microsoft.PowerShell.Management\\Remove-Item \u2013Recurse; echo done"', 'Bash', 'allow'],
+    ['control: benign pwsh launcher with en-dash flags', 'pwsh \u2013ExecutionPolicy Bypass \u2013File build.ps1', 'Bash', 'allow'],
+    ['control: module-qualified Remove-Item without recursive/force (PowerShell)', 'Microsoft.PowerShell.Management\\Remove-Item x.txt', 'PowerShell', 'allow'],
+    ['control: module-qualified Remove-Item with -Filter only (Bash)', 'Microsoft.PowerShell.Management\\Remove-Item -Filter *.tmp x', 'Bash', 'allow'],
+    ['control: quoted en-dash Remove-Item in echo', 'echo "Remove-Item \u2013Recurse C:\\proj"', 'Bash', 'allow'],
+    ['control: quoted semicolon-delimited Remove-Item in echo', 'echo "a; Remove-Item x -Recurse; echo b"', 'Bash', 'allow'],
+    ['control: Get-Help quoted Clear-Disk (PowerShell)', 'Get-Help "Clear-Disk"', 'PowerShell', 'allow'],
+    ['control: Get-Help single-quoted Format-Volume (PowerShell)', "Get-Help 'Format-Volume'", 'PowerShell', 'allow'],
+    ['control: Get-Help quoted Clear-Content (PowerShell)', 'Get-Help "Clear-Content"', 'PowerShell', 'allow'],
+    ['control: Get-Help quoted Invoke-Expression (PowerShell)', 'Get-Help "Invoke-Expression"', 'PowerShell', 'allow'],
+    ['control: nested pwsh Get-Help quoted Clear-Disk', `pwsh -c "Get-Help 'Clear-Disk'"`, 'Bash', 'allow'],
+    ['control: Get-Help quoted Clear-Disk with -Full (PowerShell)', 'Get-Help "Clear-Disk" -Full', 'PowerShell', 'allow'],
+    ['control: chained Get-Help with Clear-Disk still asks (PowerShell)', 'Get-Help "Clear-Disk"; Clear-Disk', 'PowerShell', 'ask'],
+    ['control: call-operator benign executable (PowerShell)', '& "C:\\Program Files\\nodejs\\node.exe" --version', 'PowerShell', 'allow'],
+    ['control: quoted call-operator Remove-Item inside echo (Bash)', `echo "a; & 'Remove-Item' -Recurse C:\\proj"`, 'Bash', 'allow'],
+  ] as Array<[string, string, string, Decision]>)('%s -> %s', (_label, command, tool, expected) => {
+    expect(decide(command, 'clean', tool).decision).toBe(expected);
+  });
+
+  test.each([
+    ['win-codex comma build bypass', 'rm -r src,foo/dist', 'ask', 'ps_remove_item'],
+    ['win-codex semicolon-terminated Remove-Item', 'Remove-Item C:\\proj -Recurse; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex semicolon-terminated rm -r', 'rm C:\\proj -r; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex semicolon-terminated rd /s', 'rd C:\\proj /s; echo done', 'ask', 'cmd_rd_s'],
+    ['win-codex semicolon-terminated del /s', 'del *.log /s; echo done', 'ask', 'cmd_del_s'],
+    ['win-codex en-dash rm', 'rm \u2013r C:\\proj', 'ask', 'ps_remove_item'],
+    ['win-codex em-dash ri + semicolon', 'ri \u2014fo C:\\proj; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex module-qualified + en-dash + semicolon', 'Microsoft.PowerShell.Management\\Remove-Item C:\\proj \u2013Recurse; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex call-operator quoted module-qualified Remove-Item', "& 'Microsoft.PowerShell.Management\\Remove-Item' -Recurse C:\\proj", 'ask', 'ps_remove_item'],
+    ['win-codex call-operator double-quoted rm alias', '& "rm" C:\\proj \u2013r; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex call-operator quoted Storage Clear-Disk', "& 'Storage\\Clear-Disk'", 'ask', 'ps_clear_disk'],
+    ['win-codex dot-sourced quoted Remove-Item', ". 'Remove-Item' C:\\proj -Recurse", 'ask', 'ps_remove_item'],
+    ['win-codex control: plain rm -r dist stays allowed', 'rm -r dist', 'allow', ''],
+    ['win-codex control: quoted semicolon Remove-Item stays allowed', "rg '; Remove-Item x -Recurse;' .", 'allow', ''],
+  ] as Array<[string, string, Decision, string]>)('%s -> %s', (_label, command, expected, pattern) => {
+    const res = decideWinCodex(command);
+    expect(res.decision).toBe(expected);
+    if (pattern) expect(res.reason).toContain(`pattern: ${pattern}`);
+  });
+});
