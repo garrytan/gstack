@@ -135,6 +135,47 @@ function readWorkingTree(repoRoot: string, rel: string): { text: string | null; 
 /** Tracked files matching a registry entry's output globs. */
 function outputsOf(all: readonly string[], globs: readonly string[]): string[] { return all.filter(f => matchesAny(globs, f)); }
 
+const WORKFLOW_FILE = /^\.github\/workflows\/.+\.ya?ml$/i;
+
+function stemOf(file: string): string {
+  const base = path.posix.basename(file);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(0, dot) : base;
+}
+
+function mentionsStemForDir(text: string, stem: string, dir: string): boolean {
+  return text.split(stem).slice(0, -1).some(before => {
+    if (before.endsWith(`${dir}/`)) return true;
+    const q = /(?:^|[\s'"`=,(\[])((?:[\w.@-]+\/)+)$/.exec(before)?.[1];
+    return !q || q.startsWith('./') || q.startsWith('../') || `/${dir}/`.endsWith(`/${q}`) || `/${q}`.endsWith(`/${dir}/`);
+  });
+}
+
+function isMakefilePath(rel: string): boolean {
+  const base = path.posix.basename(rel).toLowerCase();
+  return base === 'makefile' || base === 'gnumakefile' || (base.length > 3 && base.endsWith('.mk'));
+}
+
+/**
+ * True when a non-Markdown file already matched by `namedBy` is a runner config that invokes tests directly: a `package.json`
+ * whose `scripts` object holds a string value mentioning `file` (or an unreadable/malformed `package.json`, failing closed),
+ * a Makefile (`Makefile`, `makefile`, `GNUmakefile`, `*.mk`), or a GitHub Actions workflow under `.github/workflows/`.
+ * Running that config's own tests (version, format or wiring checks) does not execute the stale script, target or step (#3537).
+ */
+function isRunnerConfigNamer(ctx: PregateContext, namer: string, file: string): boolean {
+  if (isMakefilePath(namer) || WORKFLOW_FILE.test(namer)) return true;
+  if (path.posix.basename(namer).toLowerCase() !== 'package.json') return false;
+  let parsed: unknown;
+  try { parsed = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, namer), 'utf8').replace(/^\uFEFF/, '')); }
+  catch { return true; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const scripts = (parsed as Record<string, unknown>).scripts;
+  if (!scripts || typeof scripts !== 'object' || Array.isArray(scripts)) return false;
+  const stem = stemOf(file);
+  const dir = path.posix.dirname(file);
+  return Object.values(scripts).some(v => typeof v === 'string' && mentionsStemForDir(v, stem, dir));
+}
+
 /**
  * Tracked files outside Markdown that mention `file`'s name without its final extension anywhere, where the import graph cannot
  * see: a curation list, a durations manifest, a script, a workflow, an extensionless path (`node test/alpha.test`), a dotted
@@ -143,8 +184,7 @@ function outputsOf(all: readonly string[], globs: readonly string[]): string[] {
  * listed tests beside another test that still exists, or another directory's listed test.
  */
 function namedBy(ctx: PregateContext, file: string): string[] {
-  const base = path.posix.basename(file);
-  const stem = base.includes('.') ? base.slice(0, base.lastIndexOf('.')) : base;
+  const stem = stemOf(file);
   const r = spawnSync('git', ['grep', '--untracked', '-l', '-F', '-e', stem, '--', '.', ...MARKDOWN_EXCLUDE_PATHSPECS], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env: ctx.env });
   if (r.status === 1) return [];
   if (r.status !== 0) return ['(git grep failed)'];
@@ -162,11 +202,7 @@ function namedBy(ctx: PregateContext, file: string): string[] {
         }
       } catch { return true; }
     }
-    return text.split(stem).slice(0, -1).some(before => {
-      if (before.endsWith(`${dir}/`)) return true;
-      const q = /(?:^|[\s'"`=,(\[])((?:[\w.@-]+\/)+)$/.exec(before)?.[1];
-      return !q || q.startsWith('./') || q.startsWith('../') || `/${dir}/`.endsWith(`/${q}`) || `/${q}`.endsWith(`/${dir}/`);
-    });
+    return mentionsStemForDir(text, stem, dir);
   });
 }
 
@@ -346,9 +382,7 @@ function specialMarkdownDocs(ctx: PregateContext, cache: MarkdownLinkCache): str
  * source-line suffixes (`:42`, `:10-20`) via `lib/doc-links.ts`, and reject paths that escape the repository root.
  */
 function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkCache): string[] {
-  const base = path.posix.basename(file);
-  const dot = base.lastIndexOf('.');
-  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const stem = stemOf(file);
   const byStem = gitGrepMarkdown(ctx, ['-e', stem]);
   if (byStem === null) return ['(git grep failed)'];
   const special = specialMarkdownDocs(ctx, cache);
@@ -362,17 +396,26 @@ function markdownLinkers(ctx: PregateContext, file: string, cache: MarkdownLinkC
 }
 
 /**
- * The tests of the remaining files that name a removed test, and why it is refused when one of them has no test. A non-Markdown
- * namer (a curation list, a durations manifest) needs a test. A Markdown file that links to it adds the tests that read that doc
- * (such as a link checker) and needs none, since an unchecked doc only leaves a dead link.
+ * The tests of the remaining files that name a removed test, and why it is refused when one of them has no test or is a runner
+ * config (`package.json` `scripts`, Makefile / `*.mk`, `.github/workflows/*.yml`). A non-Markdown namer (a curation list, a
+ * durations manifest) needs a test; a runner config always refuses because its own tests do not execute that script, target or
+ * step (#3537). A Markdown file that links to it adds the tests that read that doc (such as a link checker) and needs none, since
+ * an unchecked doc only leaves a dead link.
  */
 function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<string>, file: string, mdCache: MarkdownLinkCache): { suite: string[]; refused?: string } {
   const suite = new Set<string>();
-  const uncovered = namedBy(ctx, file).filter(f => !gone.has(f)).filter(n => {
+  const runnerConfigs: string[] = [];
+  const uncovered: string[] = [];
+  for (const n of namedBy(ctx, file).filter(f => !gone.has(f))) {
+    if (n === '(git grep failed)') {
+      uncovered.push(n);
+      continue;
+    }
     const m = testsFor(graph, n, ctx.config.dependencies);
     for (const t of m.tests) suite.add(t);
-    return !m.tests.length && !m.declaredNone;
-  });
+    if (isRunnerConfigNamer(ctx, n, file)) runnerConfigs.push(n);
+    else if (!m.tests.length && !m.declaredNone) uncovered.push(n);
+  }
   for (const doc of markdownLinkers(ctx, file, mdCache).filter(f => !gone.has(f))) {
     if (doc === '(git grep failed)') {
       if (!uncovered.includes(doc)) uncovered.push(doc);
@@ -380,7 +423,13 @@ function namerCoverage(ctx: PregateContext, graph: Graph, gone: ReadonlySet<stri
     }
     for (const t of testsFor(graph, doc, ctx.config.dependencies).tests) suite.add(t);
   }
-  return { suite: [...suite].sort(), ...(uncovered.length ? { refused: `removed, but still named by ${shown(uncovered)}, which no test covers` } : {}) };
+  runnerConfigs.sort();
+  uncovered.sort();
+  const reasons = [
+    runnerConfigs.length ? `still named by ${shown(runnerConfigs)}, ${runnerConfigs.length === 1 ? 'a runner config' : 'runner configs'}` : '',
+    uncovered.length ? `still named by ${shown(uncovered)}, which no test covers` : '',
+  ].filter(Boolean);
+  return { suite: [...suite].sort(), ...(reasons.length ? { refused: `removed, but ${reasons.join('; ')}` } : {}) };
 }
 
 /**
