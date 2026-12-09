@@ -28,7 +28,7 @@ import { resolveStateRoot } from './state-root';
 import { gbrainConfigDir } from './gbrain-exec';
 import { wtreeFingerprint } from './script-invocation';
 import type { PregateConfig } from './pregate/config';
-import { buildContext, defaultUserConfigPath, describeRefusal, withFingerprint } from './pregate/context';
+import { buildContext, defaultUserConfigPath, describeRefusal, withFingerprint, type ContextRefusal } from './pregate/context';
 import { selectLanes } from './pregate/lane-selection';
 import { lanesCheck } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
@@ -278,20 +278,74 @@ export interface RunOptions { root: string; only?: string[]; timeoutMs: number; 
 export interface Loaded { ctx: PregateContext; checks: Check[]; set: string }
 const basisOf = (ctx: PregateContext) => sha256(JSON.stringify([ctx.baseRef, ctx.baseSha, ctx.configLabel, ctx.configDigest ?? '']));
 
+/** True when GSTACK_OFFLINE requests offline mode (matches /review's `${GSTACK_OFFLINE:-0} != 0`, while treating explicit false/off/no as online). */
+export function isOfflineEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.GSTACK_OFFLINE ?? '').trim().toLowerCase();
+  return raw !== '' && raw !== '0' && raw !== 'false' && raw !== 'off' && raw !== 'no';
+}
+
+function readGit(root: string, args: string[], gitEnv: NodeJS.ProcessEnv): string {
+  const r = spawnSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+  return r.status === 0 ? (r.stdout ?? '').trim() : '';
+}
+
+function hasOriginRemote(root: string, gitEnv: NodeJS.ProcessEnv): boolean {
+  return readGit(root, ['remote', 'get-url', 'origin'], gitEnv).length > 0;
+}
+
+function offlineDefaultBase(root: string, gitEnv: NodeJS.ProcessEnv): { branch: string | null; skipped?: { remote: string; branch: string } } {
+  const current = readGit(root, ['symbolic-ref', '--quiet', 'HEAD'], gitEnv).replace(/^refs\/heads\//, '');
+  const upstream = current ? readGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], gitEnv) : '';
+  const headSha = readGit(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}'], gitEnv);
+  const prefix = 'refs/remotes/origin/';
+  const target = readGit(root, ['symbolic-ref', '--quiet', `${prefix}HEAD`], gitEnv);
+  let skipped: { remote: string; branch: string } | undefined;
+  if (target.startsWith(prefix)) {
+    const branch = target.slice(prefix.length);
+    const targetSha = readGit(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${target}^{commit}`], gitEnv);
+    if (branch !== current && upstream !== `origin/${branch}` && targetSha !== headSha) return { branch };
+    skipped = { remote: 'origin', branch };
+  }
+  for (const name of ['main', 'master']) {
+    if (readGit(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${name}^{commit}`], gitEnv)) {
+      return { branch: name, skipped };
+    }
+  }
+  return { branch: null, skipped };
+}
+
+function offlinePolicyFix(root: string, base: string, env: NodeJS.ProcessEnv, gitEnv: NodeJS.ProcessEnv): string | undefined {
+  if (isOfflineEnv(env)) {
+    return `GSTACK_OFFLINE is set, so remote sync is skipped and origin/${base} is unavailable locally; pass an existing origin/* branch with --base or run the repository's local build and test commands directly (the working-tree copy is never used silently)`;
+  }
+  if (!hasOriginRemote(root, gitEnv)) {
+    return `no origin remote is configured, so origin/${base} is unavailable; run the repository's local build and test commands directly, or configure an origin remote (the working-tree copy is never used silently)`;
+  }
+  return undefined;
+}
+
+function refuseChecks(root: string, base: string, refused: ContextRefusal, env: NodeJS.ProcessEnv, gitEnv: NodeJS.ProcessEnv): { refused: string } {
+  const needsOfflineFix = refused.code === 'POLICY_SOURCE_UNAVAILABLE' && (!refused.fix || /\bgit\s+fetch\b/i.test(refused.fix));
+  const fix = needsOfflineFix ? (offlinePolicyFix(root, base, env, gitEnv) ?? refused.fix) : refused.fix;
+  const effective: ContextRefusal = fix !== undefined ? { ...refused, fix } : refused;
+  return { refused: describeRefusal(effective, base, 'gstack-checks').line };
+}
+
 /**
  * Resolve the base branch for gstack-checks: explicit --base, else origin/HEAD, PR base,
- * origin/main, or origin/master via defaultBaseBranch, falling back to local main/master
- * when no remote base exists so master-only checkouts do not default to origin/main.
+ * origin/main, or origin/master via defaultBaseBranch (local-only when GSTACK_OFFLINE is set),
+ * falling back to local main/master when no remote base exists so master-only checkouts do
+ * not default to origin/main.
  */
 export function resolveChecksBase(root: string, explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
   if (explicit && explicit.trim()) return explicit.trim().replace(/^origin\//, '');
-  const found = defaultBaseBranch(root);
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const found = isOfflineEnv(env) ? offlineDefaultBase(root, gitEnv) : defaultBaseBranch(root);
   if (found.branch) return found.branch;
   if (found.skipped) {
     process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);
     return 'main';
   }
-  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   for (const name of ['main', 'master']) {
     if (spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${name}^{commit}`], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0) {
       return name;
@@ -312,13 +366,17 @@ export function load(root: string, base: string | undefined, timeoutMs: number, 
   const hasRef = (ref: string) => spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', ref], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0;
   const hasRemoteBase = hasRef(`refs/remotes/origin/${b}^{commit}`);
   if (!hasRemoteBase && (!base || hasRef(`origin/${b}^{commit}`))) {
-    return { refused: describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, b, 'gstack-checks').line };
+    return refuseChecks(root, b, { code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, env, gitEnv);
   }
   if (hasRemoteBase && (hasRef(`refs/tags/origin/${b}^{commit}`) || hasRef(`refs/heads/origin/${b}^{commit}`))) {
-    return { refused: describeRefusal({ code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is ambiguous with a local tag or branch` }, b, 'gstack-checks').line };
+    return refuseChecks(root, b, {
+      code: 'POLICY_SOURCE_UNAVAILABLE',
+      message: `origin/${b} is ambiguous with a local tag or branch`,
+      fix: `remove or rename the conflicting local tag or branch named origin/${b} so it resolves unambiguously to refs/remotes/origin/${b}`,
+    }, env, gitEnv);
   }
   const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
-  if ('refused' in loaded) return { refused: describeRefusal(loaded.refused, b, 'gstack-checks').line };
+  if ('refused' in loaded) return refuseChecks(root, b, loaded.refused, env, gitEnv);
   const checks = detectChecks(root);
   return { ctx: loaded.ctx, checks, set: commandSet(root, checks, loaded.ctx.config) };
 }
