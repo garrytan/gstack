@@ -105,7 +105,8 @@ export function renderSpeedMarkdownSection(speed: SpeedSection, publicSafe: bool
     `Window: ${speed.window_start.slice(0, 10)}..${speed.window_end.slice(0, 10)} | ` +
     `Basis: ${speed.sampling_basis} (${speed.gate_basis}) | Steps: ${speed.step_breakdown} | ` +
     `Green runs: ${speed.runs_analyzed} across ${speed.distinct_heads} head(s) ` +
-    `(excluded: ${speed.runs_excluded_cancelled} cancelled, ${speed.runs_excluded_failed} failed)`,
+    `(excluded: ${speed.runs_excluded_cancelled} cancelled, ${speed.runs_excluded_failed} failed)` +
+    (speed.timing_only_runs > 0 ? ` | ${speed.timing_only_runs} sibling run(s) counted from run-list timing only` : ''),
   );
   if (speed.api_calls) {
     lines.push(
@@ -134,14 +135,11 @@ export function renderSpeedMarkdownSection(speed: SpeedSection, publicSafe: bool
   if (speed.bottlenecks.length > 0) {
     lines.push('');
     lines.push('### Ranked Critical-Path Bottlenecks');
-    lines.push('| # | Job | Workflow | Active p50/p95 | Crit-Path Saved | Local Saved | Cost Delta | Lever |');
-    lines.push('| ---: | --- | --- | --- | ---: | ---: | --- | --- |');
+    lines.push('| # | Job | Workflow | Active p50/p95 | Setup p50 | On Critical Path | Lever |');
+    lines.push('| ---: | --- | --- | --- | ---: | ---: | --- |');
     for (const b of speed.bottlenecks) {
-      const costDelta = b.estimated_delta_runner_min !== null
-        ? `${b.estimated_delta_runner_min >= 0 ? '+' : ''}${b.estimated_delta_runner_min} min${b.estimated_delta_usd !== null ? ` ($${b.estimated_delta_usd.toFixed(3)})` : ''}`
-        : 'n/a';
       lines.push(
-        `| ${b.rank} | ${cell(b.job)} | ${cell(b.workflow)} | ${b.active_p50_s}s / ${b.active_p95_s}s | ${fmtSec(b.critical_path_saved_p50_s)} | ${fmtSec(b.job_local_saved_p50_s)} | ${cell(costDelta)} | ${cell(b.lever)} |`,
+        `| ${b.rank} | ${cell(b.job)} | ${cell(b.workflow)} | ${b.active_p50_s}s / ${b.active_p95_s}s | ${fmtSec(b.setup_p50_s)} | ${b.critical_path_share_pct}% of runs | ${cell(b.lever)} |`,
       );
     }
   }

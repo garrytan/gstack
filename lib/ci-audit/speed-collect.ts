@@ -31,19 +31,22 @@ function invalidRepo(): never {
   throw new CiAuditError(
     'CI_AUDIT_USAGE',
     2,
-    'Invalid --repo value (expected GitHub owner/name matching [A-Za-z0-9-]+/[A-Za-z0-9._-]+, with no "." or ".." segment).',
+    'Invalid --repo value (expected GitHub owner/name matching [A-Za-z0-9-]+/[A-Za-z0-9._-]+, with no "." or ".." segment and no "?", "#", "%", whitespace or control character).',
     '--repo',
     { side_effect: 'none', cache_reuse: false, retry_advice: 'Pass --repo owner/name with a valid GitHub repository slug.' },
   );
 }
 
 /**
- * Reject "." and ".." path segments before a repo name reaches a REST URL or cache key:
- * owner/.. would address /repos instead of a repository.
+ * Reject anything in a repo name that would change which REST URL it addresses: "." and ".."
+ * path segments (owner/.. would address /repos; a backslash is a path separator to URL parsers),
+ * and "?", "#", "%", whitespace or control characters (a query string, a fragment, an encoded
+ * dot segment). Runs before a repo name reaches a REST URL or cache key.
  */
 export function rejectRepoDotSegments(raw: string): string {
   const trimmed = raw.trim();
-  if (trimmed.split('/').some((seg) => seg === '.' || seg === '..')) invalidRepo();
+  if (/[\s\x00-\x1f\x7f?#%]/.test(trimmed)) invalidRepo();
+  if (trimmed.split(/[\\/]/).some((seg) => seg === '.' || seg === '..')) invalidRepo();
   return trimmed;
 }
 
@@ -238,10 +241,12 @@ export async function collectRecentRunsBounded(
     }
 
     if (aborted || reachedEndOfSlice || counted.size >= opts.targetRuns) break;
-    if (!Number.isFinite(oldestSeenSec) || oldestSeenSec <= startSec) break;
-    // Overlap the oldest seen second (deduped by run.id) so runs tied at the 1,000-run boundary are never dropped.
-    // If an entire 10-page slice collapsed into one second, record an honest uncovered range rather than silently skipping.
-    if (oldestSeenSec >= sliceEndSec) {
+    if (!Number.isFinite(oldestSeenSec)) break;
+    // Overlap the oldest seen second (deduped by run.id) so runs tied at the 1,000-run boundary are never dropped,
+    // down to and including the window's first second. If an entire 10-page slice collapsed into one second,
+    // record an honest uncovered range rather than silently skipping.
+    const nextSliceEndSec = Math.max(oldestSeenSec, startSec);
+    if (nextSliceEndSec >= sliceEndSec) {
       truncationFlags.add('--max-list-calls');
       uncoveredRanges.push({
         repo: opts.repo,
@@ -252,7 +257,7 @@ export async function collectRecentRunsBounded(
       });
       break;
     }
-    sliceEndSec = oldestSeenSec;
+    sliceEndSec = nextSliceEndSec;
   }
 
   const runs = [...deduped.values()].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
@@ -434,10 +439,7 @@ async function listPhase1Runs(p: {
 
   if (p.matchedWorkflow) {
     const wfIdOrFile = p.matchedWorkflow.id ?? path.posix.basename(p.matchedWorkflow.path);
-    const localWf = p.sources.workflows.find((w) => w.file === p.matchedWorkflow!.path);
-    const hasPrTrigger = localWf
-      ? ('pull_request' in localWf.triggers || 'pull_request_target' in localWf.triggers || 'merge_group' in localWf.triggers)
-      : true;
+    // --workflow narrows which workflow is profiled, never which events: a workflow with no PR runs has nothing to report.
     const isPrEvent = (r: HistoryRun) => r.event === 'pull_request' || r.event === 'pull_request_target' || r.event === 'merge_group';
     const listRes = await collectRecentRunsBounded(p.transport, {
       repo: p.repo,
@@ -448,7 +450,7 @@ async function listPhase1Runs(p: {
       targetRuns: p.targetRuns,
       maxListCalls: p.maxListCalls,
       deadlineMs: p.deadlineMs,
-      runFilter: hasPrTrigger ? isPrEvent : undefined,
+      runFilter: isPrEvent,
       countsTowardTarget: isCompletedRun,
       nowMs: p.nowMs,
     });

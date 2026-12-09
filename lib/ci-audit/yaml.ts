@@ -43,6 +43,8 @@ export interface WorkflowJob {
   matrix?: WorkflowJobMatrix;
   continueOnError?: boolean | string;
   runsOnRaw: unknown;
+  /** The job's parsed YAML mapping, for checks that must see every field (container, services, outputs). */
+  raw: Record<string, unknown>;
   runsOn: RunsOnClassification;
   timeoutMinutes?: number | string;
   concurrency?: { group?: string; cancelInProgress?: boolean | string };
@@ -706,6 +708,7 @@ export function parseWorkflowYaml(file: string, rawText: string): ParsedWorkflow
           ? j['continue-on-error']
           : undefined,
         runsOnRaw: j['runs-on'],
+        raw: j,
         runsOn: classifyRunsOn(j['runs-on'], matrix),
         timeoutMinutes: typeof j['timeout-minutes'] === 'number' || typeof j['timeout-minutes'] === 'string'
           ? j['timeout-minutes']

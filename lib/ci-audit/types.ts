@@ -95,7 +95,6 @@ export interface Finding {
   recommendation: string;
   savings_usd?: number;
   savings_minutes?: number;
-  savings_wall_s?: number;
   estimated_delta_runner_min?: number;
   estimated_delta_usd?: number;
   waiver?: WaiverInfo;
@@ -397,12 +396,7 @@ export interface SpeedBottleneck {
   active_p95_s: number;
   setup_p50_s: number | null;
   running_p50_s: number | null;
-  job_local_saved_p50_s: number | null;
-  estimated_saved_p50_s: number | null;
-  critical_path_saved_p50_s: number | null;
   on_critical_path: boolean;
-  estimated_delta_runner_min: number | null;
-  estimated_delta_usd: number | null;
   lever: string;
   check_id?: CheckId;
   top_steps: SpeedStepHotspot[];
@@ -446,8 +440,6 @@ export interface SpeedCacheLead {
   step: string;
   cache_p50_s: number;
   save_p50_s: number | null;
-  hit_rate_pct: number | null;
-  cold_evidence: boolean;
   note: string;
 }
 
@@ -469,6 +461,8 @@ export interface SpeedSection {
   workflows_profiled: string[];
   distinct_heads: number;
   runs_analyzed: number;
+  /** Sibling workflow runs on the sampled commits counted from run-list timing only (no job detail). */
+  timing_only_runs: number;
   runs_excluded_cancelled: number;
   runs_excluded_failed: number;
   jobs_skipped: number;
@@ -642,6 +636,7 @@ export const CI_AUDIT_SCHEMAS = {
           'workflows_profiled',
           'distinct_heads',
           'runs_analyzed',
+          'timing_only_runs',
           'runs_excluded_cancelled',
           'runs_excluded_failed',
           'jobs_skipped',

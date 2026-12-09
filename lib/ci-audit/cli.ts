@@ -15,6 +15,7 @@ import {
   writeReportOutput,
 } from './report';
 import { runLiveAudit } from './runtime';
+import { writeSnapshotHistoryFile } from './snapshot';
 import { runSpeedAudit } from './speed';
 import {
   CI_AUDIT_SCHEMAS,
@@ -22,6 +23,7 @@ import {
   CiAuditError,
   type AuditReport,
   type CiAuditRecoveryMeta,
+  type CiAuditWeeklySnapshot,
   type FailOnLevel,
 } from './types';
 
@@ -247,7 +249,8 @@ function parseArgs(argv: string[], defaultRoot: string): ParsedArgs {
     else if (arg === '--markdown-out') out.markdownOut = nextVal('--markdown-out');
     else if (arg === '--today') {
       const d = nextVal('--today');
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      const dayMs = /^\d{4}-\d{2}-\d{2}$/.test(d) ? Date.parse(`${d}T00:00:00Z`) : Number.NaN;
+      if (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== d) {
         throw new CiAuditError('CI_AUDIT_USAGE', 2, 'Invalid --today date (expected YYYY-MM-DD).', '--today', { side_effect: 'none' });
       }
       out.today = d;
@@ -358,30 +361,37 @@ function validateParsedCommand(args: ParsedArgs): void {
   }
 }
 
+/**
+ * Write every requested output file in a fixed order: --out, --markdown-out, then --snapshot-out
+ * last, so the rolling snapshot never advances without its report. A failure after an earlier
+ * file was written reports that file as a partial side effect.
+ */
 function writeReportFiles(
   args: ParsedArgs,
   output: string,
   mdOutput: string,
+  snapshots: CiAuditWeeklySnapshot[] | undefined,
 ): void {
-  let writtenOut: string | null = null;
-  if (args.out) {
-    writtenOut = writeReportOutput(args.out, output, { publicSafe: args.publicSafe });
+  const writes: Array<{ flag: string; write: () => string }> = [];
+  if (args.out) writes.push({ flag: '--out', write: () => writeReportOutput(args.out!, output, { publicSafe: args.publicSafe }) });
+  if (args.markdownOut) writes.push({ flag: '--markdown-out', write: () => writeReportOutput(args.markdownOut!, mdOutput, { publicSafe: args.publicSafe }) });
+  if (args.snapshotOut && snapshots) {
+    writes.push({ flag: '--snapshot-out', write: () => writeSnapshotHistoryFile(args.snapshotOut!, snapshots, { publicSafe: args.publicSafe, repoRoot: path.resolve(args.root) }) });
   }
-  if (args.markdownOut) {
+  const committed: Array<{ flag: string; file: string }> = [];
+  for (const w of writes) {
     try {
-      writeReportOutput(args.markdownOut, mdOutput, { publicSafe: args.publicSafe });
+      committed.push({ flag: w.flag, file: w.write() });
     } catch (err) {
-      if (writtenOut) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new CiAuditError(
-          'CI_AUDIT_UNSAFE_OUTPUT_PATH',
-          2,
-          `Partial write failure: --out committed to ${writtenOut}, but --markdown-out failed (${msg}).`,
-          '--markdown-out',
-          { side_effect: 'partial', committed_files: [writtenOut] },
-        );
-      }
-      throw err;
+      if (committed.length === 0) throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new CiAuditError(
+        'CI_AUDIT_UNSAFE_OUTPUT_PATH',
+        2,
+        `Partial write failure: ${committed.map((c) => `${c.flag} committed to ${c.file}`).join(' and ')}, but ${w.flag} failed (${msg}).`,
+        w.flag,
+        { side_effect: 'partial', committed_files: committed.map((c) => c.file) },
+      );
     }
   }
 }
@@ -473,7 +483,7 @@ async function executeSubcommand(args: ParsedArgs, io: CliIo): Promise<number> {
   const isTty = io.isStderrTty ?? Boolean(process.stderr.isTTY);
   const onProgress = isTty && !args.json ? (line: string) => io.stderr(redactStderrText(line, { publicSafe: args.publicSafe, repoRoot: args.root }) + '\n') : undefined;
 
-  let runRes: { report: AuditReport; exitCode: 0 | 1 | 4; incompleteCode?: 'CI_AUDIT_TRUNCATED' | 'CI_AUDIT_INCOMPLETE'; incompleteDetail?: string };
+  let runRes: { report: AuditReport; exitCode: 0 | 1 | 4; incompleteCode?: 'CI_AUDIT_TRUNCATED' | 'CI_AUDIT_INCOMPLETE'; incompleteDetail?: string; updatedSnapshots?: CiAuditWeeklySnapshot[] };
   if (args.command === 'speed') {
     runRes = await runSpeedAudit({
       repoRoot: args.root,
@@ -511,7 +521,6 @@ async function executeSubcommand(args: ParsedArgs, io: CliIo): Promise<number> {
       checkUbicloudVms: args.checkUbicloudVms,
       keepFilePath: args.keepFile,
       priorSnapshotsPath: args.priorSnapshots,
-      snapshotOutPath: args.snapshotOut,
       maxListCalls: args.maxListCalls,
       maxJobCalls: args.maxJobCalls,
       deadlineSeconds: args.deadlineSeconds,
@@ -540,7 +549,7 @@ async function executeSubcommand(args: ParsedArgs, io: CliIo): Promise<number> {
   const mdOutput = renderTextReport(runRes.report, args.publicSafe);
   const output = args.json ? JSON.stringify(finalReport, null, 2) + '\n' : mdOutput;
 
-  writeReportFiles(args, output, mdOutput);
+  writeReportFiles(args, output, mdOutput, runRes.updatedSnapshots);
   io.stdout(output);
 
   if (runRes.exitCode === 4) {
@@ -631,7 +640,7 @@ export async function ciAuditMain(argv: string[], customIo?: Partial<CliIo>): Pr
     emitDiagnosticStderr({
       io,
       jsonMode,
-      publicSafe: false, // detail is already redacted & path-scoped above
+      publicSafe, // the incident line is path-scoped above; public-safe mode still escapes the fallback summary
       rootDir,
       code: 'CI_AUDIT_INTERNAL',
       exitCode: 70,

@@ -18,6 +18,7 @@ import { RATES_AS_OF, classifyRunnerLabel } from './pricing';
 import { compareAscii } from './sources';
 import {
   buildRankedBottlenecks,
+  criticalLogicalKeysByRun,
   evaluateQueueWait,
   evaluateRuntimeCi14,
   evaluateShardGroupsAndCi13,
@@ -25,7 +26,17 @@ import {
   type AnalyzedRunRecord,
 } from './speed-checks';
 import { collectSpeedData, isWorkflowIgnored, validateRepoSlug } from './speed-collect';
-import { aggregateHeadWaves, buildDagPredecessors, identifyGatingYamlJobIds, solveDagCriticalPath, type DagJobNode } from './speed-dag';
+import {
+  buildDagPredecessors,
+  collectTimingOnlySiblings,
+  distinctHeadCount,
+  headWavesWithSiblings,
+  isAnalyzedWaveRun,
+  identifyGatingYamlJobIds,
+  solveDagCriticalPath,
+  type DagJobNode,
+  type TimingOnlyRun,
+} from './speed-dag';
 export { isWorkflowIgnored };
 import { compileSetupStepPattern, computeJobStepBreakdown, inferOsFamily, nearestRankPercentile, type StepNameMatcher } from './speed-steps';
 import {
@@ -161,7 +172,8 @@ function analyzeSingleAttemptRun(p: {
   for (const j of p.jobs) {
     if (j.conclusion === 'skipped') { jobsSkipped++; continue; }
     const matched = yamlUsable && p.wf ? matchRuntimeJobToYaml(j.name, p.wf) : null;
-    if (!matched || !matched.unique) allJobsUniqueYaml = false;
+    // A reusable-workflow caller hides its children's own job order, so its run has no verified DAG.
+    if (!matched || !matched.unique || matched.job.uses) allJobsUniqueYaml = false;
     const yamlJob = matched?.unique ? matched.job : undefined;
     const bd = computeJobStepBreakdown(j, yamlJob, p.extraSetupPatterns);
     clockSkewClamped += bd.clockSkewClamped;
@@ -232,9 +244,10 @@ function analyzeSingleAttemptRun(p: {
   const ends = basisJobs.map((j) => j.node.endMs).filter((x): x is number => x !== null);
   const runOriginMs = originTimes.length > 0 ? Math.min(...originTimes) : null;
   const runEndMs = ends.length > 0 ? Math.max(...ends) : null;
-  const wallS = yamlVerified
-    ? solveDagCriticalPath(gatingNodes, preds).spanS
-    : (runOriginMs !== null && runEndMs !== null ? Math.max(0, (runEndMs - runOriginMs) / 1000) : 0);
+  // Wall time is what was observed; the job graph only stands in when a timestamp is missing.
+  const wallS = runOriginMs !== null && runEndMs !== null
+    ? Math.max(0, (runEndMs - runOriginMs) / 1000)
+    : (yamlVerified ? solveDagCriticalPath(gatingNodes, preds).spanS : 0);
 
   // Attribute run-level setup/running/waiting from ONE realizable critical path (never summing parallel ties).
   const dagSolved = yamlVerified ? solveDagCriticalPath(gatingNodes, preds) : null;
@@ -276,7 +289,7 @@ function analyzeSingleAttemptRun(p: {
   };
 }
 
-function splitCohorts(runs: AnalyzedRunRecord[], minSamples: number): { primary: AnalyzedRunRecord[]; cohorts: SpeedCohort[] } {
+function splitCohorts(runs: AnalyzedRunRecord[], siblings: TimingOnlyRun[], minSamples: number): { primary: AnalyzedRunRecord[]; cohorts: SpeedCohort[] } {
   const maxJobsByWf = new Map<string, number>();
   for (const r of runs) maxJobsByWf.set(r.workflowPath, Math.max(maxJobsByWf.get(r.workflowPath) ?? 0, r.jobs.length));
   const fastHeads = new Set<string>();
@@ -291,16 +304,12 @@ function splitCohorts(runs: AnalyzedRunRecord[], minSamples: number): { primary:
     else fullSuite.push(r);
   }
   const cohorts: SpeedCohort[] = [];
-  if (fullSuite.length > 0) {
-    const fullWaves = aggregateHeadWaves(fullSuite);
-    cohorts.push({ name: 'full_suite', runs: fullSuite.length, wall_p50_s: nearestRankPercentile(fullWaves.map((w) => w.wallS), 50), wall_p95_s: nearestRankPercentile(fullWaves.map((w) => w.wallS), 95) });
+  for (const [name, cohortRuns] of [['full_suite', fullSuite], ['fast_path', fastPath]] as const) {
+    if (cohortRuns.length === 0) continue;
+    const walls = headWavesWithSiblings(cohortRuns, siblings).map((w) => w.wallS);
+    cohorts.push({ name, runs: cohortRuns.length, wall_p50_s: nearestRankPercentile(walls, 50), wall_p95_s: nearestRankPercentile(walls, 95) });
   }
-  if (fastPath.length > 0) {
-    const fastWaves = aggregateHeadWaves(fastPath);
-    cohorts.push({ name: 'fast_path', runs: fastPath.length, wall_p50_s: nearestRankPercentile(fastWaves.map((w) => w.wallS), 50), wall_p95_s: nearestRankPercentile(fastWaves.map((w) => w.wallS), 95) });
-  }
-  const fullWaveCount = aggregateHeadWaves(fullSuite).length;
-  return { primary: fullWaveCount >= minSamples ? fullSuite : runs, cohorts };
+  return { primary: distinctHeadCount(fullSuite) >= minSamples ? fullSuite : runs, cohorts };
 }
 
 function computeRerunMetrics(phase1Runs: HistoryRun[], completedOnlyList = false): { rerunRatePct: number | null; commitToGreenP95S: number | null } {
@@ -373,6 +382,7 @@ function buildEmptySpeedResult(p: {
     workflows_profiled: p.profiledWorkflows,
     distinct_heads: p.distinctHeads,
     runs_analyzed: 0,
+    timing_only_runs: 0,
     runs_excluded_cancelled: p.runsExcludedCancelled,
     runs_excluded_failed: p.runsExcludedFailed,
     jobs_skipped: p.jobsSkipped,
@@ -500,13 +510,15 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
     });
   }
 
-  const { primary, cohorts } = splitCohorts(greenAttempt1Runs, input.thresholds.min_speed_samples);
-  const primaryWaves = aggregateHeadWaves(primary);
-  const controllingRuns = primaryWaves.map((w) => w.controllingRun);
+  const siblings = collectTimingOnlySiblings(activePhase1Runs, greenAttempt1Runs);
+  const { primary, cohorts } = splitCohorts(greenAttempt1Runs, siblings, input.thresholds.min_speed_samples);
+  const primaryWaves = headWavesWithSiblings(primary, siblings);
+  // A commit whose last-finishing workflow has no job sample contributes wall time but no phase breakdown.
+  const controllingRuns = primaryWaves.map((w) => w.controllingRun).filter(isAnalyzedWaveRun);
   const classifiedRuns = controllingRuns.filter((r) => r.stepBreakdownComplete);
   const unclassifiedRuns = controllingRuns.filter((r) => !r.stepBreakdownComplete);
   const stepBreakdown: SpeedSection['step_breakdown'] =
-    classifiedRuns.length === controllingRuns.length
+    classifiedRuns.length === primaryWaves.length
       ? 'available'
       : classifiedRuns.length > 0
         ? 'partial'
@@ -515,6 +527,7 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
   const gateBasis: SpeedSection['gate_basis'] = primary.every((r) => r.yamlVerified && r.hasTerminalGate)
     ? 'verified_terminal_gate'
     : 'observed_workflow_elapsed';
+  const criticalByRun = criticalLogicalKeysByRun(primary, new Set(controllingRuns.map((r) => r.runId)));
 
   const ci13 = evaluateShardGroupsAndCi13({
     repo: input.repo,
@@ -523,6 +536,7 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
     configShardGroups: input.config?.speed?.shard_groups,
     samplingBasis: input.samplingBasis,
     scopeRepoInFp: Boolean(input.scopeRepoInFp),
+    criticalByRun,
   });
   const ci14Runtime = evaluateRuntimeCi14({
     repo: input.repo,
@@ -537,11 +551,12 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
     shardGroups: ci13.shardGroups,
     shardMembers: ci13.shardMembers,
     thresholds: input.thresholds,
+    criticalByRun,
   });
 
   const longPole = bottlenecks[0] ?? null;
   const speedStatus: SpeedSection['status'] =
-    primaryWaves.length < input.thresholds.min_speed_samples ? 'insufficient_samples' : 'ok';
+    distinctHeadCount(primary) < input.thresholds.min_speed_samples ? 'insufficient_samples' : 'ok';
 
   const speed: SpeedSection = {
     status: speedStatus,
@@ -554,6 +569,7 @@ export function analyzeRepoSpeed(input: AnalyzeRepoSpeedInput): AnalyzeRepoSpeed
     workflows_profiled: [...profiledWorkflows].sort(),
     distinct_heads: distinctHeads.size,
     runs_analyzed: primary.length,
+    timing_only_runs: new Set(primaryWaves.flatMap((w) => w.runs.filter((r) => !isAnalyzedWaveRun(r)).map((r) => r.runId))).size,
     runs_excluded_cancelled: runsExcludedCancelled,
     runs_excluded_failed: runsExcludedFailed,
     jobs_skipped: jobsSkipped,

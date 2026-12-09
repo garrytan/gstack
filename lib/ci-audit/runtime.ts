@@ -533,6 +533,7 @@ function evaluateFleetCollectedRepos(
           workflows_profiled: [...new Set(repoSpeeds.flatMap((s) => s.workflows_profiled))].sort(),
           distinct_heads: repoSpeeds.reduce((a, s) => a + s.distinct_heads, 0),
           runs_analyzed: repoSpeeds.reduce((a, s) => a + s.runs_analyzed, 0),
+          timing_only_runs: repoSpeeds.reduce((a, s) => a + s.timing_only_runs, 0),
           runs_excluded_cancelled: repoSpeeds.reduce((a, s) => a + s.runs_excluded_cancelled, 0),
           runs_excluded_failed: repoSpeeds.reduce((a, s) => a + s.runs_excluded_failed, 0),
           jobs_skipped: repoSpeeds.reduce((a, s) => a + s.jobs_skipped, 0),

@@ -103,11 +103,11 @@ Add `--json` for pure JSON on stdout (structured JSON errors on stderr), `--publ
   - **CI-11** — Missing/invalid `timeout-minutes` (`high` on paid/non-standard runners, `medium` on free runners).
   - **CI-12** — Pure lint/format/typecheck job serialized behind heavy build/test without outputs/result/artifacts (inspection lead noting implicit skip/failure gating).
   - **CI-13** — Runtime unsharded long-pole job (`p50 > 90s`) or explicit-axis shard skew (`>1.5x` and `>=15s` tail, same OS; abstains on version matrices).
-  - **CI-14** — Static uncached non-fast installs (exempts `bun`/`uv`/`RUNNER_TEMP`) + runtime PR cache-save tax (`>=15s`) and cold-evidence-gated net-negative caches (warm-only observations stay non-blocking leads).
+  - **CI-14** — Static uncached non-fast installs (exempts `bun`/`uv`/`RUNNER_TEMP`) + runtime PR cache-save tax (`>=15s`); a slow cache restore stays a non-blocking lead (no hit rate or pays-for-itself verdict is inferred).
 
 Full YAML recipes, API budgets, and templates (`ci-audit/templates/`) live in `docs/ci-audit.md`.
 
 ## 3. Exit Codes & Reporting
 
 - `0` pass | `1` findings `>= --fail-on` | `2` input/config/flag/workflow/base-ref error | `3` GitHub auth/rate-limit/API error | `4` incomplete/truncated (`--allow-partial` degrades to `0`/`1`) | `70` internal error (redacted trace + incident ID).
-- Always report verbatim `CI_AUDIT_SPEED:` (when present) and `CI_AUDIT:` summary lines, cite counterfactual critical-path headroom alongside cost deltas, state `estimated_minutes_only` / `lower_bound` / `unverified` caveats plainly, and wait for approval before editing files.
+- Always report verbatim `CI_AUDIT_SPEED:` (when present) and `CI_AUDIT:` summary lines, cite measured wall time and each bottleneck's critical-path share (the tool estimates no "seconds saved"), state `estimated_minutes_only` / `lower_bound` / `unverified` caveats plainly, and wait for approval before editing files.

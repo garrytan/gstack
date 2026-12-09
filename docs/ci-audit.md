@@ -59,7 +59,9 @@ Profiles why PR checks take time using a **two-phase `head_sha` PR collector**:
 - **Phase 2 (focused job budget):** Concentrates `--max-job-calls` on the top critical-path workflows so long-pole bottlenecks get deep p50/p95 coverage instead of diluting calls across trivial workflows. Passing `--workflow <name|path>` routes directly to the per-workflow runs endpoint.
 - **Rolling window ending now:** `--days N` (default `14`) ends at current time so recent CI fixes appear immediately.
 - **Compressed v2 disk cache:** Job attempts cache under `jobs:v2:<runId>:<attempt>` as gzipped JSON (16 MB gunzip cap), making repeat runs **0 job API calls** warm.
-- **Savings are PR-wide:** A PR waits for its slowest workflow, so every wall-clock saving is measured across all workflow runs on the same commit. Speeding up a 300s workflow that runs beside a 600s one reports `0s` saved. A saving is only reported when the workflow file matches the run's commit; otherwise the job order is unknown and the report says so.
+- **Measurements only, no predictions:** every number is a duration that was observed. v1 does not estimate how many seconds a fix would save, and it does not guess cache hits or misses from step timings.
+- **Wall time is PR-wide:** a PR waits for its slowest workflow, so wall time is measured across every workflow run on the same commit, from the first job queued to the last one finished. A sibling workflow that got no job sample still counts, timed from the run list (`timing_only_runs` says how many), so wall time is never understated. `--workflow` narrows the profile to that workflow's PR runs.
+- **Critical path:** a job is on the critical path when the commit's last-finishing workflow was waiting on it. This needs the job order, so it is reported only when the workflow file matches the run's commit and the workflow calls no reusable workflow; otherwise the share reads `0%` and only durations are shown. Bottlenecks rank by how often a job was on the critical path, then by active time.
 
 #### API Call Budget Reference (Typical vs Hard Cap)
 
@@ -89,9 +91,9 @@ API calls: list=3, jobs=49, remote_workflows=0, cache_hits=0
 Rerun rate: 7.1% | Effective commit-to-green p95: 312s
 
 ### Ranked Critical-Path Bottlenecks
-| # | Job | Workflow | Active p50/p95 | Crit-Path Saved | Local Saved | Cost Delta | Lever |
-| ---: | --- | --- | --- | ---: | ---: | --- | --- |
-| 1 | test-suite | .github/workflows/ci.yml | 162s / 228s | 48s | 67s | +0.47 min ($0.000) | shard job (2x) or split slow tests |
+| # | Job | Workflow | Active p50/p95 | Setup p50 | On Critical Path | Lever |
+| ---: | --- | --- | --- | ---: | ---: | --- |
+| 1 | test-suite | .github/workflows/ci.yml | 162s / 228s | 28s | 100% of runs | shard job (2x) or split slow tests |
 
 ### Slowest Steps (test-suite)
 | Step | Bucket | p50 | p95 | Share |
@@ -149,8 +151,8 @@ CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unv
 | **CI-10** | Static + Diff + Speed + Run | PR-gating `actions/checkout` using `fetch-depth: 0` without partial-clone filter | Detects offline full-blob readers (`gstack-ci-audit diff`, `gitleaks`, `GIT_NO_LAZY_FETCH=1`) and recommends shallow single-ref fetch instead of `filter: blob:none` |
 | **CI-11** | Static + Diff + Speed + Run | Non-reusable job missing `timeout-minutes` or setting `""` / `<= 0` | `high` on paid/non-standard runners, `medium` on standard free runners; accepts `${{ ... }}` expressions |
 | **CI-12** | Static + Diff + Speed + Run | PR-gating pure lint/format/typecheck job serialized behind heavy build/test via `needs:` | Scans `needs.*.outputs`, `needs.*.result`, `toJSON(needs)`, and `download-artifact`; notes GitHub's implicit `if: success()` skip/failure gating |
-| **CI-13** | Speed + Run | Unsharded PR long-pole job (`p50 > 90s`) or explicit-axis shard skew (`>1.5x` & `>=15s` tail) | Requires `>=5` green attempt-1 PR commits (one commit is one sample however many workflows ran on it); abstains on Node/Python version matrices unless explicit shard axis or `speed.shard_groups`, and only compares shards that share every other matrix value (Node 20 shards are never compared with Node 22 shards); never enters `SavingsAttributor` |
-| **CI-14** | Static + Diff + Speed + Run | Uncached non-fast PR installs, PR-blocking cache-save tax (`>=15s`), or proven net-negative caches | Statically exempts `bun`/`uv`/`RUNNER_TEMP`, and only counts a cache that holds that installer's own files (a browser cache does not cover `npm ci`); never recommends deleting a warm cache without cold-miss comparison (warm-only leads stay non-blocking `candidate`). A cache is net-negative only when the whole job is slower on every cache-hit run than on every cache-miss run, across at least 2 distinct runs of each |
+| **CI-13** | Speed + Run | Unsharded PR long-pole job (`p50 > 90s`) or explicit-axis shard skew (`>1.5x` & `>=15s` tail) | Requires `>=5` green attempt-1 PR commits (one commit is one sample however many workflows ran on it or how often it was re-run); `high` only for severe skew or a long pole measured on the critical path; abstains on Node/Python version matrices unless explicit shard axis or `speed.shard_groups`, and only compares shards that share every other matrix value (Node 20 shards are never compared with Node 22 shards); never enters `SavingsAttributor` |
+| **CI-14** | Static + Diff + Speed + Run | Uncached non-fast PR installs, or a PR-blocking cache-save tax (`>=15s`) | Statically exempts `bun`/`uv`/`RUNNER_TEMP`, and only counts a cache that holds that installer's own files (a browser cache does not cover `npm ci`); runtime reports measured restore and save durations only: step timings cannot show a cache hit or miss, so there is no hit rate and no verdict on whether a cache pays for itself, and a slow restore stays a non-blocking `candidate` lead |
 
 Every cost savings estimate uses single-cause per-`job_attempt_id` precedence so `deduplicated_savings <= observed_total`.
 
@@ -164,8 +166,15 @@ Every cost savings estimate uses single-cause per-`job_attempt_id` precedence so
     fetch-depth: 1
     persist-credentials: false
 - name: Fetch PR base ref
+  env:
+    GH_TOKEN: ${{ github.token }}
   run: |
-    git fetch --no-tags --depth=1 origin "refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+    # persist-credentials: false leaves no token in the checkout, so this one fetch carries its own.
+    # Without it the fetch fails on a private repository.
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+    GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" \
+      git fetch --no-tags --depth=1 origin "refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
 ```
 
 ### `CI-11`: Explicit job timeout

@@ -41,6 +41,17 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
 }
 
+function collectStringLeaves(value: unknown, out: string[]): void {
+  if (typeof value === 'string') out.push(value);
+  else if (Array.isArray(value)) for (const v of value) collectStringLeaves(v, out);
+  else if (value && typeof value === 'object') for (const v of Object.values(value)) collectStringLeaves(v, out);
+}
+
+/**
+ * True when the job reads the upstream job's outputs or result anywhere in its definition
+ * (if, env, runs-on, strategy, container, services, environment, outputs, concurrency, steps)
+ * or downloads an artifact. Every string in the job counts except its needs list itself.
+ */
 function hasDataOrResultDependency(job: WorkflowJob, needId: string): boolean {
   const esc = escapeRegExp(needId);
   const needsRefRe = new RegExp(
@@ -48,23 +59,17 @@ function hasDataOrResultDependency(job: WorkflowJob, needId: string): boolean {
     'i',
   );
 
-  const texts: string[] = [];
-  if (job.if) texts.push(job.if);
-  if (job.env) texts.push(JSON.stringify(job.env));
-  if (job.runsOnRaw !== undefined) texts.push(JSON.stringify(job.runsOnRaw));
-  if (job.strategyRaw !== undefined) texts.push(JSON.stringify(job.strategyRaw));
-
   for (const step of job.steps) {
     const usesLower = (step.uses ?? '').trim().split('@')[0]!.toLowerCase();
     if (usesLower === 'actions/download-artifact' || usesLower.includes('download-artifact')) {
       return true;
     }
-    if (step.if) texts.push(step.if);
-    if (step.run) texts.push(step.run);
-    if (step.env) texts.push(JSON.stringify(step.env));
-    if (step.with) texts.push(JSON.stringify(step.with));
   }
 
+  const texts: string[] = [];
+  for (const [key, value] of Object.entries(job.raw)) {
+    if (key !== 'needs') collectStringLeaves(value, texts);
+  }
   return texts.some((t) => needsRefRe.test(t));
 }
 

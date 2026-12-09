@@ -1,3 +1,5 @@
+import type { HistoryRun } from '../github-actions-history';
+import { parseEpochMs } from '../github-actions-normalize';
 import { isDeployOrReleaseJob } from './checks/pr-scope';
 import type { ParsedWorkflow, WorkflowJob } from './yaml';
 
@@ -110,7 +112,6 @@ export interface DagSolveResult {
 export function solveDagCriticalPath(
   gatingNodes: DagJobNode[],
   preds: Map<string, string[]>,
-  activeOverrides?: Map<string, number>,
 ): DagSolveResult {
   const nodeMap = new Map<string, DagJobNode>(gatingNodes.map((n) => [n.id, n]));
   const finishTimes = new Map<string, number>();
@@ -118,10 +119,7 @@ export function solveDagCriticalPath(
   const visiting = new Set<string>();
   let hasCycle = false;
 
-  const effDur = (n: DagJobNode): number => {
-    const act = activeOverrides?.has(n.id) ? activeOverrides.get(n.id)! : n.activeS;
-    return Math.max(0, act) + Math.max(0, n.waitingS);
-  };
+  const effDur = (n: DagJobNode): number => Math.max(0, n.activeS) + Math.max(0, n.waitingS);
 
   const dfs = (id: string): number => {
     const cached = finishTimes.get(id);
@@ -198,54 +196,6 @@ export function solveDagCriticalPath(
   return { spanS, criticalNodeIds, singleCriticalPathNodeIds, finishTimes, hasCycle };
 }
 
-/**
- * Evaluate exact per-run counterfactual critical-path savings for the nodes isTarget selects.
- * Supports either per-node local reductions or work-conserving shard rebalancing (averaging
- * total work across shards in the run so savings never exceed max_shard - mean_shard).
- */
-export function evaluateRunCounterfactual(
-  gatingNodes: DagJobNode[],
-  preds: Map<string, string[]>,
-  isTarget: (node: DagJobNode) => boolean,
-  localReductionFn: (node: DagJobNode) => number,
-  opts?: { rebalanceShards?: boolean },
-): { criticalPathSavedS: number; jobLocalSavedS: number; onCriticalPath: boolean } {
-  if (gatingNodes.length === 0) {
-    return { criticalPathSavedS: 0, jobLocalSavedS: 0, onCriticalPath: false };
-  }
-  const base = solveDagCriticalPath(gatingNodes, preds);
-  const matching = gatingNodes.filter(isTarget);
-  if (matching.length === 0) {
-    return { criticalPathSavedS: 0, jobLocalSavedS: 0, onCriticalPath: false };
-  }
-
-  const onCriticalPath = matching.some((n) => base.criticalNodeIds.has(n.id));
-  const overrides = new Map<string, number>();
-  let maxLocalSaved = 0;
-
-  if (opts?.rebalanceShards && matching.length >= 2) {
-    const totalWork = matching.reduce((s, n) => s + Math.max(0, n.activeS), 0);
-    const balancedS = totalWork / matching.length;
-    const maxShardS = Math.max(...matching.map((n) => Math.max(0, n.activeS)));
-    maxLocalSaved = Math.max(0, maxShardS - balancedS);
-    for (const n of matching) overrides.set(n.id, balancedS);
-  } else {
-    for (const n of matching) {
-      const red = Math.max(0, Math.min(n.activeS, localReductionFn(n)));
-      if (red > maxLocalSaved) maxLocalSaved = red;
-      overrides.set(n.id, Math.max(0, n.activeS - red));
-    }
-  }
-
-  const after = solveDagCriticalPath(gatingNodes, preds, overrides);
-  const criticalPathSavedS = Math.max(0, base.spanS - after.spanS);
-  return {
-    criticalPathSavedS: Number(criticalPathSavedS.toFixed(2)),
-    jobLocalSavedS: Number(maxLocalSaved.toFixed(2)),
-    onCriticalPath,
-  };
-}
-
 export interface HeadWaveRunLike {
   runId: number;
   workflowPath: string;
@@ -263,6 +213,14 @@ export interface AggregatedHeadWave<T extends HeadWaveRunLike> {
 }
 
 const WAVE_OVERLAP_TOLERANCE_MS = 60_000;
+
+/** The workflow run a PR head waited for: the one that finished last (the longest when no finish time is known). */
+function compareControllingRun(a: HeadWaveRunLike, b: HeadWaveRunLike): number {
+  const aEnd = a.endMs ?? Number.NEGATIVE_INFINITY;
+  const bEnd = b.endMs ?? Number.NEGATIVE_INFINITY;
+  if (aEnd !== bEnd) return bEnd > aEnd ? 1 : -1;
+  return b.wallS - a.wallS || a.workflowPath.localeCompare(b.workflowPath) || a.runId - b.runId;
+}
 
 /**
  * Aggregate PR workflow runs into per-head completion waves so PR wall-clock percentiles
@@ -318,13 +276,8 @@ export function aggregateHeadWaves<T extends HeadWaveRunLike>(runs: T[]): Array<
     }
 
     for (const cluster of clusters) {
-      const ctrl = cluster.reduce((best, cur) =>
-        cur.wallS > best.wallS
-          || (cur.wallS === best.wallS && (cur.workflowPath.localeCompare(best.workflowPath) < 0 || cur.runId < best.runId))
-          ? cur
-          : best,
-      );
-      let spanS = ctrl.wallS;
+      const ctrl = [...cluster].sort(compareControllingRun)[0]!;
+      let spanS = Math.max(...cluster.map((r) => r.wallS));
       if (ctrl.originMs !== null && ctrl.endMs !== null) {
         let waveStart = ctrl.originMs;
         let waveEnd = ctrl.endMs;
@@ -353,21 +306,42 @@ export function aggregateHeadWaves<T extends HeadWaveRunLike>(runs: T[]): Array<
   return waves;
 }
 
+/** Distinct PR commits in a run set; a run with no head SHA counts as its own commit. */
+export function distinctHeadCount(runs: Array<{ runId: number; headSha: string }>): number {
+  return new Set(runs.map((r) => (r.headSha ? r.headSha : `run:${r.runId}`))).size;
+}
+
+/** A sibling workflow run known only from the run list: it bounds a commit's wall time but has no job detail. */
+export type TimingOnlyRun = HeadWaveRunLike & { timingOnly: true };
+
+export function isAnalyzedWaveRun<T extends HeadWaveRunLike>(run: T | TimingOnlyRun): run is T {
+  return !('timingOnly' in run);
+}
+
 /**
- * Longest wall time among the other workflow runs in each run's PR head wave (0 when the run
- * is alone). A PR waits for its slowest workflow, so shortening a run only shortens the PR
- * down to this floor.
+ * Green sibling workflow runs on the analyzed commits that got no job sample. A PR waits for every
+ * workflow on its commit, so leaving these out would understate how long the commit took.
  */
-export function siblingWaveWallByRun<T extends HeadWaveRunLike>(runs: T[]): Map<number, number> {
-  const out = new Map<number, number>();
-  for (const wave of aggregateHeadWaves(runs)) {
-    for (const run of wave.runs) {
-      let sibling = 0;
-      for (const other of wave.runs) {
-        if (other !== run && other.wallS > sibling) sibling = other.wallS;
-      }
-      out.set(run.runId, sibling);
-    }
+export function collectTimingOnlySiblings(phase1Runs: HistoryRun[], analyzed: HeadWaveRunLike[]): TimingOnlyRun[] {
+  const analyzedIds = new Set(analyzed.map((r) => r.runId));
+  const analyzedHeads = new Set(analyzed.map((r) => r.headSha).filter(Boolean));
+  const out: TimingOnlyRun[] = [];
+  for (const r of phase1Runs) {
+    if (!r.head_sha || !analyzedHeads.has(r.head_sha) || analyzedIds.has(r.id)) continue;
+    // Attempt 1 only, like the analyzed runs: a re-run's list timing describes the re-run, not the first pass.
+    if ((r.status && r.status !== 'completed') || r.conclusion !== 'success' || r.run_attempt > 1) continue;
+    const originMs = parseEpochMs(r.run_started_at) ?? parseEpochMs(r.created_at);
+    const endMs = parseEpochMs(r.updated_at);
+    if (originMs === null || endMs === null || endMs < originMs) continue;
+    out.push({ timingOnly: true, runId: r.id, workflowPath: r.workflow_path, headSha: r.head_sha, wallS: Number(((endMs - originMs) / 1000).toFixed(2)), originMs, endMs });
   }
   return out;
+}
+
+/** Per-commit completion waves over the given analyzed runs plus their timing-only siblings. */
+export function headWavesWithSiblings<T extends HeadWaveRunLike>(runs: T[], siblings: TimingOnlyRun[]): Array<AggregatedHeadWave<T | TimingOnlyRun>> {
+  const heads = new Set(runs.map((r) => r.headSha).filter(Boolean));
+  const waveRuns: Array<T | TimingOnlyRun> = [...runs, ...siblings.filter((s) => heads.has(s.headSha))];
+  // A wave holding only timing-only runs (a later re-dispatch, say) is not a sampled commit.
+  return aggregateHeadWaves(waveRuns).filter((w) => w.runs.some((r) => isAnalyzedWaveRun<T>(r)));
 }

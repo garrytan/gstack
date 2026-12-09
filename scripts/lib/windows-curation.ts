@@ -601,7 +601,7 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
   },
   {
     file: 'test/ci-audit-speed.test.ts',
-    reason: 'exercises deterministic CI-10..CI-14 static/runtime speed checks, counterfactual DAG headroom, and git shallow-fetch controls in-process with os.tmpdir fixtures only',
+    reason: 'exercises deterministic CI-10..CI-14 static/runtime speed checks, measured critical-path ranking, and git shallow-fetch controls in-process with os.tmpdir fixtures only',
   },
   {
     file: 'test/qa-evidence-selection.test.ts',
