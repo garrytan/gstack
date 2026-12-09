@@ -600,6 +600,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     reason: 'exercises runtime CI-00..CI-09 checks, billing CSV reconciliation, and local Bun.serve smoke tests via Bun argv with os.tmpdir fixtures only',
   },
   {
+    file: 'test/ci-audit-speed.test.ts',
+    reason: 'exercises deterministic CI-10..CI-14 static/runtime speed checks, measured critical-path ranking, and git shallow-fetch controls in-process with os.tmpdir fixtures only',
+  },
+  {
     file: 'test/qa-evidence-selection.test.ts',
     reason: 'bin/ strings are literal dependency and Windows-selection assertions; no native actor or shebang command is launched',
   },
