@@ -12,9 +12,6 @@ Read each documentation file and cross-reference it against the diff. Use these 
 - Are install/setup instructions consistent with the changes?
 - Are examples, demos, and usage descriptions still valid?
 - Are troubleshooting steps still accurate?
-- If `README.md` is modified in the diff (or during a public release README update), apply
-  the conditional README quality check from `sections/audit-scope.md` (skip completely when
-  `README.md` is untouched).
 
 **ARCHITECTURE.md:**
 - Do ASCII diagrams and component descriptions match the current code?
@@ -126,6 +123,11 @@ After auditing each file individually, do a cross-doc consistency pass:
    should be discoverable from one of the two entry-point files.
 5. Flag any contradictions between documents. Auto-fix clear factual inconsistencies (e.g., a
    version mismatch). Use AskUserQuestion for narrative contradictions.
+6. **Conditional README quality check:** If `README.md` was modified in the incoming diff,
+   edited by Steps 3–4, or updated for a public release, run the conditional README quality
+   check from `sections/audit-scope.md` on the final `README.md` bytes (and re-check before
+   Step 9 commits after any approved standalone rewrite). Skip completely when `README.md`
+   is untouched in both the diff and Steps 3–4.
 
 In ship-owned mode, protected metadata/manifests stay untouched even for factual
 inconsistencies, and narrative contradictions return as blockers. This is the last

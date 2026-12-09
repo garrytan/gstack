@@ -47,7 +47,7 @@ You:    /gstack-ship
 
 ## Install — about 30 seconds
 
-Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/), and [Bun](https://bun.sh/) v1.4.2+ (plus [Node.js](https://nodejs.org/) on Windows). Setup refuses Bun older than 1.3.3 and offers a pinned, checksum-verified install if missing (`--yes` or `GSTACK_INSTALL_BUN=1` skips the prompt). Run:
+Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/), and [Bun](https://bun.sh/) v1.4.2+ (plus [Node.js](https://nodejs.org/) on Windows). Setup refuses Bun older than 1.3.3 and offers a pinned, checksum-verified install if missing or below 1.3.3 (`--yes` or `GSTACK_INSTALL_BUN=1` installs without prompting; required in non-interactive shells). Run:
 
 ```bash
 git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup
@@ -83,7 +83,7 @@ New installs follow `stable`. Team mode, channels, platform notes and hook detai
 
 ## Start with four skills
 
-**Try it first on a diff you already have:** open a branch with local changes and run `/review` (or `$review` in Codex CLI) without pushing anything. Second-model review runs automatically when a Codex or Claude login is present and falls back to single-model otherwise.
+**Try it first on a diff you already have:** open a branch with local changes and run `/review` (or `$review` in Codex CLI) without pushing anything; when ready to push and open a PR, run `/gstack-ship`. Second-model review runs automatically when the other host's CLI (Codex or Claude Code) is logged in and outside reviews are enabled ([privacy](docs/privacy.md)), falling back to single-model otherwise.
 
 | Skill | What it does |
 |-------|--------------|

@@ -52,24 +52,28 @@ in full and the source needed to verify changed contracts, not the entire reposi
 
 ## README quality check (conditional on README.md edits)
 
-**Trigger:** Run ONLY when `README.md` is modified in the branch or ship-candidate diff,
-or during a public release README update. When `README.md` is untouched, skip this entire
+**Trigger:** Run ONLY at Step 6 (on the final `README.md` bytes after Steps 3–4 edits, and
+re-check before Step 9 commits after any approved standalone rewrite) when `README.md` is
+modified in the branch/ship-candidate diff, edited by Steps 3–4, or updated for a public
+release. When `README.md` is untouched in both the diff and Steps 3–4, skip this entire
 section — never run external lint scripts or extra checks on non-README runs.
 
 1. **Stage 1 — Zero-LLM pre-check (every modified README):**
-   - In standalone mode, if the `readme-craft` skill's `readme-lint.mjs` script is
-     installed (for example under `~/.gskills/repo/skills/readme-craft/scripts/readme-lint.mjs`
-     or `skills/readme-craft/scripts/readme-lint.mjs`), run
-     `node <path>/readme-lint.mjs README.md --repo-root .` and review its output.
-   - **Graceful fallback** (when `readme-lint.mjs` is not installed, or in ship-owned mode
-     where external scripts are outside the declared interface): run this 4-point inline
-     check directly on `README.md`:
+   - In standalone mode, if `node` is available and the `readme-craft` skill's
+     `readme-lint.mjs` is installed in a trusted user location **outside** the audited
+     repository (for example `~/.gskills/repo/skills/readme-craft/scripts/readme-lint.mjs`;
+     resolve symlinks and confirm the path stays outside the repo root — **never** execute a
+     repo-local script from the audited checkout), run
+     `node <trusted-path>/readme-lint.mjs README.md --repo-root .` and review its output.
+   - **Graceful fallback** (when `readme-lint.mjs` or `node` is unavailable, or in ship-owned
+     mode where external scripts are outside the declared interface): run this 4-point inline
+     check directly on the final `README.md`:
      - **Links & commands:** verify every relative local file, doc, or image link resolves
        in the repository and every documented CLI command or flag matches the codebase.
      - **Fork badges & URLs:** verify badges and repo links point to this repository, not
        an upstream fork.
      - **Secret & private-path leaks:** reject API keys, tokens, credentials, private
-       handles, or local/internal machine paths.
+       emails or contact details, and local or internal machine paths.
      - **Prose & scannability (skip fenced code blocks and inline code):** flag banned
        AI-slop words (`crucial`, `delve`, `robust`, `comprehensive`, `pivotal`, `seamless`,
        `leverage`, `landscape`, `tapestry`, `enhance`, `multifaceted`, `ultimate`,
@@ -80,9 +84,16 @@ section — never run external lint scripts or extra checks on non-README runs.
 
 2. **Stage 2 — Cross-family cold-developer gate (major README rewrites or public releases):**
    - Standalone mode only (skip in ship-owned mode and for minor factual line edits).
-   - Score `README.md` with **two independent model families** (for example, Gemini 4
-     Carbon plus Claude Opus 5.5 or GPT-6.2 Astra — never two judges from the same family)
-     reading as a cold developer seeing the repo for the first time, on 4 axes (1–10 each):
+   - **Privacy & consent gate:** Check `codex_reviews` (`gstack-config get codex_reviews`)
+     and follow `docs/privacy.md` before sending `README.md` to any external provider. Use
+     only configured, consent-permitted review providers; if outside reviews are disabled or
+     two independent configured model families are not reachable, skip Stage 2 and record
+     `Stage 2: unavailable` (never route to an unconfigured provider or silently downgrade to
+     a same-family judge).
+   - When two independent configured families are available (for example, Gemini 4 Carbon
+     plus Claude Opus 5.5 or GPT-6.2 Astra — never two judges from the same family), score
+     the final `README.md` as a cold developer seeing the repo for the first time on 4 axes
+     (1–10 each):
      1. **Above-the-Fold Clarity:** Can a cold developer tell what it does, why it exists,
         and whether they need it in 10 seconds?
      2. **Setup & First Win:** Copy-pasteable install, real prerequisites/env vars, and one
@@ -96,5 +107,7 @@ section — never run external lint scripts or extra checks on non-README runs.
      silently alter verified counts, measurements, or CLI flags.
 
 3. **Blocking floor:** Hard-block **only** on secret or private-path leaks, broken relative
-   links or nonexistent commands/flags, or unverified/fabricated numbers. Style, word-count,
-   and Stage 2 rubric scores are advisory — never stall a release over style.
+   links or nonexistent commands/flags, or unverified/fabricated numbers. In ship-owned mode,
+   scope `blockers` to defects introduced or touched by the branch/candidate diff and record
+   pre-existing README defects elsewhere in the file as `decisions`. Style, word-count, and
+   Stage 2 rubric scores are advisory — never stall a release over style.

@@ -31,36 +31,49 @@ describe('/document-release conditional readme-craft check', () => {
     expect(auditScope).toContain('## README quality check (conditional on README.md edits)');
   });
 
-  test('gates strictly on README.md modifications and protects non-README / ship-owned runs', () => {
+  test('gates strictly on README.md edits at Step 6 (final bytes) and protects non-README / ship-owned runs', () => {
     const scope = read('document-release/sections/audit-scope.md');
     const section = scope.slice(scope.indexOf('## README quality check'));
-    expect(section).toContain('Run ONLY when `README.md` is modified');
-    expect(section).toContain('When `README.md` is untouched, skip this entire');
+    expect(section).toContain('Run ONLY at Step 6');
+    expect(section).toContain('When `README.md` is untouched in both the diff and Steps 3–4, skip this entire');
     expect(section).toContain('never run external lint scripts or extra checks on non-README runs');
-    expect(section).toContain('in ship-owned mode');
+    expect(section).toContain('in ship-owned');
     expect(section).toContain('skip in ship-owned mode');
 
     const releaseBody = read('document-release/sections/release-body.md');
-    expect(releaseBody).toContain('conditional README quality check from `sections/audit-scope.md`');
-    expect(releaseBody).toContain('skip completely when');
+    const step2 = releaseBody.slice(releaseBody.indexOf('## Step 2:'), releaseBody.indexOf('## Step 3:'));
+    const step6 = releaseBody.slice(releaseBody.indexOf('## Step 6:'), releaseBody.indexOf('## Step 7:'));
+    expect(step2).not.toContain('conditional README quality check');
+    expect(step6).toContain('Conditional README quality check');
+    expect(step6).toContain('on the final `README.md` bytes');
+    expect(step6).toContain('Skip completely when `README.md`');
   });
 
-  test('documents Stage 1 readme-lint.mjs plus graceful 4-point inline fallback', () => {
+  test('documents Stage 1 trusted-path readme-lint.mjs (never repo-local) plus graceful 4-point inline fallback', () => {
     const scope = read('document-release/sections/audit-scope.md');
-    expect(scope).toContain('readme-lint.mjs');
-    expect(scope).toContain('Graceful fallback');
-    expect(scope).toContain('Links & commands');
-    expect(scope).toContain('Fork badges & URLs');
-    expect(scope).toContain('Secret & private-path leaks');
-    expect(scope).toContain('Prose & scannability (skip fenced code blocks and inline code)');
-    expect(scope).toContain('>80 words');
-    expect(scope).toContain('>3,000 words');
+    const section = scope.slice(scope.indexOf('## README quality check'));
+    expect(section).toContain('readme-lint.mjs');
+    expect(section).toContain('outside** the audited');
+    expect(section).toContain('never** execute a');
+    expect(section).toContain('repo-local script from the audited checkout');
+    expect(section).not.toContain('or `skills/readme-craft/scripts/readme-lint.mjs`');
+    expect(section).toContain('when `readme-lint.mjs` or `node` is unavailable');
+    expect(section).toContain('Graceful fallback');
+    expect(section).toContain('Links & commands');
+    expect(section).toContain('Fork badges & URLs');
+    expect(section).toContain('Secret & private-path leaks');
+    expect(section).toContain('Prose & scannability (skip fenced code blocks and inline code)');
+    expect(section).toContain('>80 words');
+    expect(section).toContain('>3,000 words');
   });
 
-  test('documents Stage 2 cross-family cold-developer 4-axis gate as advisory (>=7/10, max 2 passes)', () => {
+  test('documents Stage 2 privacy/consent gate and advisory cross-family 4-axis rubric (>=7/10, max 2 passes)', () => {
     const scope = read('document-release/sections/audit-scope.md');
     expect(scope).toContain('Stage 2 — Cross-family cold-developer gate');
-    expect(scope).toContain('two independent model families');
+    expect(scope).toContain('codex_reviews');
+    expect(scope).toContain('docs/privacy.md');
+    expect(scope).toContain('Stage 2: unavailable');
+    expect(scope).toContain('two independent configured');
     expect(scope).toContain('Above-the-Fold Clarity');
     expect(scope).toContain('Setup & First Win');
     expect(scope).toContain('Verified Accuracy & Honest Limits');
@@ -70,13 +83,15 @@ describe('/document-release conditional readme-craft check', () => {
     expect(scope).toContain('advisory quality bar, never a');
   });
 
-  test('preserves the hard blocking floor (leaks, broken links/commands, unverified numbers only)', () => {
+  test('preserves the hard blocking floor and scopes ship-owned blockers to diff-touched defects', () => {
     const scope = read('document-release/sections/audit-scope.md');
     const floor = scope.slice(scope.indexOf('3. **Blocking floor:**'));
     expect(floor).toContain('Hard-block **only** on secret or private-path leaks');
     expect(floor).toContain('broken relative');
     expect(floor).toContain('nonexistent commands/flags');
     expect(floor).toContain('unverified/fabricated numbers');
+    expect(floor).toContain('scope `blockers` to defects introduced or touched');
+    expect(floor).toContain('as `decisions`');
     expect(floor).toContain('never stall a release over style');
   });
 
