@@ -173,7 +173,7 @@ describe('contract-done-means renderer', () => {
     expect(inline).toContain('(or inline single-pass when low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500).');
     expect(render([audit, specialists])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
     expect(render([specialists, { ...audit, inline_under: undefined }])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
-    expect(readFileSync(join(ROOT, 'review', 'SKILL.md'), 'utf8')).toContain('- ' + BT + 'specialists-dispatched' + BT + ': unless inline (below), ' + selection);
+    expect(readFileSync(join(ROOT, 'review', 'SKILL.md'), 'utf8')).toContain('- ' + BT + 'specialists-dispatched' + BT + ': 0 specialists by default; on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + ', print ' + BT + 'Dispatching N specialists:' + BT + ' and dispatch one Agent per named specialist.');
   });
 
   test('points to check and waive in the routing-and-contracts doc, never the off switch', () => {
@@ -242,8 +242,8 @@ describe('contract-done-means renderer', () => {
     expect(ids('claude')).toEqual(['specialists-dispatched', 'edge-case-audit', 'outside-voice', 'review-report']);
     expect(ids('codex')).toEqual(['edge-case-audit', 'review-report']);
     expect(ids('hermes')).toEqual(['review-report']);
-    expect(render('codex')).toContain('- ' + BT + 'edge-case-audit' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: edge-case-audit' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500).');
-    expect(render('claude')).toContain('- ' + BT + 'edge-case-audit' + BT + ': an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" (or inline single-pass when low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500).');
+    expect(render('codex')).toContain('- ' + BT + 'edge-case-audit' + BT + ': inline ' + BT + 'EDGE-CASE AUDIT (inline):' + BT + ' by default, or a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: edge-case-audit' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "defensive-security and chaos engineer" on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + '.');
+    expect(render('claude')).toContain('- ' + BT + 'edge-case-audit' + BT + ': inline ' + BT + 'EDGE-CASE AUDIT (inline):' + BT + ' by default, or an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + '.');
     expect(renderDoneMeans({ version: 1, items: [] }, HOST_PATHS.claude.binDir)).toBe('');
   });
 

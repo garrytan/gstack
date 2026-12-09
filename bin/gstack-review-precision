@@ -6,11 +6,13 @@ import { classifyScopePaths } from '../lib/diff-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import {
   detectStateMachineInDiff,
+  FOCUSED_SPECIALISTS,
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_HINT,
   isDocOnlyPath,
   isPureDocsDiff,
   measureDiffLineSplit,
+  normalizeForcedSpecialist,
   REVIEW_BODY_BYTE_BUDGET,
   REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
   REVIEW_SKILL_TOKEN_BUDGET,
@@ -24,7 +26,7 @@ function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
   stream.write(
     'Usage:\n' +
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json]\n' +
-      '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--deep] [--markers]\n' +
+      '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--army] [--deep] [--markers]\n' +
       '  gstack-review-precision preflight [--host claude|codex]\n' +
       '  gstack-review-precision budget [--root <dir>]\n' +
       'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n',
@@ -279,6 +281,7 @@ function runSelect(args: string[]): void {
   const forceSpecialists: string[] = [];
   let allSpecialists = false;
   let deep = false;
+  let army = false;
   let hasVerifiedBlocker = false;
   let emitMarkers = false;
   for (let i = 0; i < args.length; i++) {
@@ -320,11 +323,29 @@ function runSelect(args: string[]): void {
       const eq = pair.indexOf('=');
       scope[pair.slice(0, eq)] = pair.slice(eq + 1);
     } else if (arg === '--force' && args[i + 1]) {
-      forceSpecialists.push(args[++i]!);
+      const raw = args[++i]!;
+      const valid = normalizeForcedSpecialist(raw);
+      if (!valid) {
+        process.stderr.write(
+          `gstack-review-precision select: unknown specialist "${raw}" for --force. Valid specialists: ${FOCUSED_SPECIALISTS.join(', ')} (alias: red-team)\n`,
+        );
+        process.exit(2);
+      }
+      forceSpecialists.push(valid);
     } else if (arg.startsWith('--force=') && arg.length > '--force='.length) {
-      forceSpecialists.push(arg.slice('--force='.length));
+      const raw = arg.slice('--force='.length);
+      const valid = normalizeForcedSpecialist(raw);
+      if (!valid) {
+        process.stderr.write(
+          `gstack-review-precision select: unknown specialist "${raw}" for --force. Valid specialists: ${FOCUSED_SPECIALISTS.join(', ')} (alias: red-team)\n`,
+        );
+        process.exit(2);
+      }
+      forceSpecialists.push(valid);
     } else if (arg === '--all-specialists') {
       allSpecialists = true;
+    } else if (arg === '--army') {
+      army = true;
     } else if (arg === '--deep') {
       deep = true;
     } else if (arg === '--verified-blocker') {
@@ -383,6 +404,7 @@ function runSelect(args: string[]): void {
     forceSpecialists,
     allSpecialists,
     deep,
+    army,
     hasVerifiedBlocker,
   });
   if (emitMarkers) {

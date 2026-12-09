@@ -1032,6 +1032,20 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     return parsed.contract;
   };
   const checkRealReview = (lines: string[]) => checkContract(parseTranscript(lines.join('\n')), 'review', realReviewContract());
+  const legacyInlineUnderContract = (): Contract => {
+    const parsed = parseContract([
+      'contract:',
+      '  version: 1',
+      '  items:',
+      '    - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [cross-cutting] } }',
+      '    - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit, inline_under: { marker: "PROD_DIFF_LINES: N", under: 100, total_marker: "DIFF_LINES: N", total_under: 500 } }',
+      '    - { id: outside-voice, kind: outside_voice, pass: edge-case }',
+      '    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }',
+    ].join('\n'));
+    if (!parsed || !('contract' in parsed)) throw new Error('legacy inline_under contract invalid');
+    return parsed.contract;
+  };
+  const checkLegacyInlineReview = (lines: string[]) => checkContract(parseTranscript(lines.join('\n')), 'review', legacyInlineUnderContract());
   const selectJson = (smallLowRisk: boolean, edgeCaseAuditMode: 'inline' | 'subagent') =>
     JSON.stringify({ selected: [], skipped: [], gated: [], dispatchLine: 'Dispatching 0 specialists: none.', smallLowRisk, reviewMode: smallLowRisk ? 'single-pass-inline' : 'multi-subagent', edgeCaseAuditMode, highRiskTriggers: smallLowRisk ? [] : ['auth-security'], modeLine: '' });
 
@@ -1073,10 +1087,17 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       result('b2', 'CODEX_MODE: disabled'),
       say('Small diff (40 lines) — specialists skipped.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
     ];
-    const rTrue = checkRealReview(smTrueSmall);
-    expect(rTrue.met).toBe(false);
-    expect(rTrue.missing).toContain('specialists-dispatched');
-    expect(rTrue.missing).toContain('edge-case-audit');
+    // Lean default (real review/SKILL.md inline_default: true) passes inline even with SCOPE_STATE_MACHINE=true
+    expect(checkRealReview(smTrueSmall).met).toBe(true);
+    // Legacy inline_under contract AND real --army override still require state-machines + subagent edge-case-audit
+    const rTrueLegacy = checkLegacyInlineReview(smTrueSmall);
+    expect(rTrueLegacy.met).toBe(false);
+    expect(rTrueLegacy.missing).toContain('specialists-dispatched');
+    expect(rTrueLegacy.missing).toContain('edge-case-audit');
+    const rTrueArmy = checkRealReview([user('review my diff --army'), ...smTrueSmall.slice(1)]);
+    expect(rTrueArmy.met).toBe(false);
+    expect(rTrueArmy.missing).toContain('specialists-dispatched');
+    expect(rTrueArmy.missing).toContain('edge-case-audit');
 
     const smUnknownMediumDirect = [
       user('review my diff'),
@@ -1137,9 +1158,9 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(missingInline.missing).toContain('edge-case-audit');
 
-    // 3. Rejected on high-risk path (billing, auth, lock module, migration, api, perf)
+    // 3. Legacy inline_under rejects high-risk paths; real lean review/SKILL.md (inline_default: true) accepts them inline
     for (const highRiskPath of ['src/billing/charge.ts', 'src/auth/token.ts', 'src/lock.ts', 'bin/gstack-pregate', 'lib/ship-receipt.ts', 'careful/bin/check-careful.sh', 'lib/outside-consent.ts', 'db/migrations/001.sql', 'src/routes/users.ts', 'src/cache/pool.ts']) {
-      const r = checkRealReview([
+      const tx = [
         user('check my diff'),
         tool('s1', 'Skill', { skill: 'review' }),
         tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
@@ -1147,12 +1168,13 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
         tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
         result('b2', 'CODEX_MODE: disabled'),
         say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
-      ]);
-      expect(r.missing, highRiskPath).toContain('edge-case-audit');
+      ];
+      expect(checkLegacyInlineReview(tx).missing, highRiskPath).toContain('edge-case-audit');
+      expect(checkRealReview(tx).met, highRiskPath).toBe(true);
     }
 
-    // 4. Rejected at boundary DIFF_LINES: 100
-    const at100 = checkRealReview([
+    // 4. Legacy inline_under rejects at boundary DIFF_LINES: 100; real lean review/SKILL.md accepts inline
+    const at100Tx = [
       user('check my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
@@ -1160,11 +1182,12 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       tool('b2', 'Bash', { command: 'gstack-codex-probe' }),
       result('b2', 'CODEX_MODE: disabled'),
       say('Dispatching 0 specialists: none.\n\nEDGE-CASE AUDIT (inline): NO FINDINGS\n\nPre-Landing Review: No issues found.\nGate edits: none: clean.'),
-    ]);
-    expect(at100.missing).toContain('edge-case-audit');
+    ];
+    expect(checkLegacyInlineReview(at100Tx).missing).toContain('edge-case-audit');
+    expect(checkRealReview(at100Tx).met).toBe(true);
 
-    // 5. Rejected on explicit --deep or "full review" override
-    for (const promptText of ['review my diff --deep', 'run a full review on this PR', 'review --all-specialists']) {
+    // 5. Rejected on explicit --army, --deep, or "full review" override (even on real lean review/SKILL.md)
+    for (const promptText of ['review my diff --army', 'review my diff --deep', 'run a full review on this PR', 'review --all-specialists']) {
       const r = checkRealReview([
         user(promptText),
         tool('s1', 'Skill', { skill: 'review' }),
@@ -1177,8 +1200,8 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       expect(r.missing, promptText).toContain('edge-case-audit');
     }
 
-    // 6. Rejected when DIFF_LINES: 20 only appears inside a git diff hunk (anti-spoof)
-    const spoofedHunk = checkRealReview([
+    // 6. Legacy inline_under rejects when DIFF_LINES: 20 only appears inside a git diff hunk (anti-spoof)
+    const spoofedHunk = checkLegacyInlineReview([
       user('check my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'git diff origin/main' }),
@@ -1189,8 +1212,8 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(spoofedHunk.missing).toContain('edge-case-audit');
 
-    // 7. Rejected when only SCOPE_AUTH=false is printed with neither CHANGED_PATHS nor gstack-review-precision select
-    const noPathsNoSelect = checkRealReview([
+    // 7. Legacy inline_under rejects when only SCOPE_AUTH=false is printed with neither CHANGED_PATHS nor gstack-review-precision select
+    const noPathsNoSelect = checkLegacyInlineReview([
       user('check my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
@@ -1287,8 +1310,8 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(failedWithNoFindingsWord.missing).toContain('edge-case-audit');
 
-    // 12. Later DIFF_BASE: unavailable invalidates earlier Step 4.5 small-diff classification
-    const invalidatedLater = checkRealReview([
+    // 12. Later DIFF_BASE: unavailable invalidates earlier Step 4.5 small-diff classification (legacy inline_under)
+    const invalidatedLater = checkLegacyInlineReview([
       user('check my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
@@ -1344,8 +1367,8 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     expect(prodSmallOver200.met).toBe(true);
     expect(prodSmallOver200.missing).toEqual([]);
 
-    // 16. Total cap >= 500 disqualifies inline single-pass even when PROD_DIFF_LINES < 100
-    const over500Cap = checkRealReview([
+    // 16. Legacy inline_under: total cap >= 500 disqualifies inline single-pass even when PROD_DIFF_LINES < 100
+    const over500Cap = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: '_SEL=$(gstack-review-precision select --diff-base abc123)' }),
@@ -1357,8 +1380,8 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     expect(over500Cap.missing).toContain('edge-case-audit');
     expect(over500Cap.missing).toContain('specialists-dispatched');
 
-    // 17. Anti-spoof: PROD_DIFF_LINES < 100 is rejected when CHANGED_PATHS contains no test files
-    const spoofedProdCount = checkRealReview([
+    // 17. Legacy inline_under anti-spoof: PROD_DIFF_LINES < 100 is rejected when CHANGED_PATHS contains no test files
+    const spoofedProdCount = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-diff-scope main' }),
@@ -1417,7 +1440,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
       ...overrides,
     });
 
-    const qualifiedViaSelectOnly = checkRealReview([
+    const qualifiedViaSelectOnly = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: '~/.claude/skills/gstack/bin/gstack-review-precision select --diff-base abc123' }),
@@ -1431,7 +1454,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     expect(qualifiedViaSelectOnly.met).toBe(true);
     expect(qualifiedViaSelectOnly.items.find(i => i.id === 'edge-case-audit')?.detail).toContain('PROD_DIFF_LINES: 17 < 100, DIFF_LINES: 146 < 500');
 
-    const notSmall = checkRealReview([
+    const notSmall = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-base abc123' }),
@@ -1442,7 +1465,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(notSmall.missing).toContain('edge-case-audit');
 
-    const subagentMode = checkRealReview([
+    const subagentMode = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-base abc123' }),
@@ -1453,7 +1476,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(subagentMode.missing).toContain('edge-case-audit');
 
-    const overProd = checkRealReview([
+    const overProd = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-base abc123' }),
@@ -1464,7 +1487,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(overProd.missing).toContain('edge-case-audit');
 
-    const overTotal = checkRealReview([
+    const overTotal = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-base abc123' }),
@@ -1486,7 +1509,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(deepOver.missing).toContain('edge-case-audit');
 
-    const echoedSelectSpoof = checkRealReview([
+    const echoedSelectSpoof = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: `echo 'gstack-review-precision select' && echo '${selectOut()}'` }),
@@ -1497,8 +1520,8 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(echoedSelectSpoof.missing).toContain('edge-case-audit');
 
-    // Manual-mode select (--diff-lines / --paths without --diff-base) cannot qualify inline without independent shell markers
-    const manualSelectUnbacked = checkRealReview([
+    // Manual-mode select (--diff-lines / --paths without --diff-base) cannot qualify legacy inline_under without independent shell markers
+    const manualSelectUnbacked = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-lines 10 --paths src/utils/slug.ts' }),
@@ -1509,7 +1532,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(manualSelectUnbacked.missing).toContain('edge-case-audit');
 
-    const fallbackToManualSelect = checkRealReview([
+    const fallbackToManualSelect = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-base origin/main || gstack-review-precision select --diff-lines 10 --paths src/utils/slug.ts' }),
@@ -1520,7 +1543,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(fallbackToManualSelect.missing).toContain('edge-case-audit');
 
-    const invalidatedByUnavailable = checkRealReview([
+    const invalidatedByUnavailable = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'gstack-review-precision select --diff-base abc123' }),
@@ -1949,8 +1972,8 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
     ]);
     expect(shellSplicedLog.met).toBe(true);
 
-    // Auth-scoped file in CHANGED_PATHS never qualifies for inline mode
-    const authTokenInline = checkRealReview([
+    // Auth-scoped file in CHANGED_PATHS never qualifies for legacy inline_under mode (while lean inline_default allows it unless --army)
+    const authTokenInline = checkLegacyInlineReview([
       user('review my diff'),
       tool('s1', 'Skill', { skill: 'review' }),
       tool('b1', 'Bash', { command: 'echo "DIFF_LINES: 20\nCHANGED_PATHS: app/models/auth_token.rb"' }),

@@ -235,6 +235,33 @@ echo "TELEMETRY: ${_TEL:-off}"
 echo "TEL_PROMPTED: $_TEL_PROMPTED"
 echo "SESSION_ID: $_SESSION_ID"
 echo "TEL_START: $_TEL_START"
+_TB_STATE="inactive"
+_TB_REM=""
+case "${GSTACK_TIME_BUDGET:-}" in
+  [oO][fF][fF]) _TB_STATE="off" ;;
+  *)
+    if [ -n "${GSTACK_DEADLINE_EPOCH:-}" ]; then
+      if [[ "$GSTACK_DEADLINE_EPOCH" =~ ^[1-9][0-9]{8,10}$ ]]; then
+        _TB_NOW="${_TEL_START:-$(date +%s)}"
+        _TB_REM=$(( 10#$GSTACK_DEADLINE_EPOCH - 10#$_TB_NOW ))
+        [ "$_TB_REM" -lt 0 ] && _TB_REM=0
+        if [ "$_TB_REM" -le 120 ]; then
+          _TB_STATE="skip"
+          echo "TIME_BUDGET: skip remaining=${_TB_REM}s source=GSTACK_DEADLINE_EPOCH"
+        elif [ "$_TB_REM" -le 300 ]; then
+          _TB_STATE="low"
+          echo "TIME_BUDGET: low remaining=${_TB_REM}s source=GSTACK_DEADLINE_EPOCH"
+        else
+          _TB_STATE="normal"
+          echo "TIME_BUDGET: normal remaining=${_TB_REM}s source=GSTACK_DEADLINE_EPOCH"
+        fi
+      else
+        _TB_STATE="invalid"
+        echo 'TIME_BUDGET: off reason=invalid source=GSTACK_DEADLINE_EPOCH (expected Unix epoch seconds); fix: export GSTACK_DEADLINE_EPOCH=$(( $(date +%s) + 1200 ))'
+      fi
+    fi
+    ;;
+esac
 if [ "$_CFG_LOADED" != "1" ]; then
   _EXPLAIN_LEVEL=$("$_BIN/gstack-config" get explain_level 2>/dev/null || echo "default")
 else
@@ -280,7 +307,9 @@ if [ -s "$_GH/projects/${SLUG:-unknown}/.former-slugs" ]; then
   done
 fi
 _LEARN_FILE="$_GH/projects/${SLUG:-unknown}/learnings.jsonl"
-if [ -f "$_LEARN_FILE" ]; then
+if [ "$_TB_STATE" = "skip" ] && { [ "$SKILL_NAME" = "review" ] || [ "$SKILL_NAME" = "learn" ]; }; then
+  echo "LEARNINGS: skipped (time_budget)"
+elif [ -f "$_LEARN_FILE" ]; then
   _LEARN_COUNT=$(wc -l < "$_LEARN_FILE" 2>/dev/null | tr -d ' ')
   echo "LEARNINGS: $_LEARN_COUNT entries loaded"
   if [ "$_LEARN_COUNT" -gt 5 ] 2>/dev/null; then
@@ -758,6 +787,29 @@ EOI
     _emit_block operational-learnings-off <<'EOI'
 OPERATIONAL_LEARNINGS is off: do NOT run `gstack-learnings-log` or write operational learnings to `~/.gstack` unless the user explicitly invokes `/learn`.
 EOI
+  fi
+fi
+if [ "$SKILL_NAME" = "review" ] || [ "$SKILL_NAME" = "learn" ]; then
+  if [ "$_TB_STATE" = "skip" ]; then
+    if [ "$SKILL_NAME" = "learn" ]; then
+      _emit_block time-budget-guard <<EOI
+TIME_BUDGET is skip (${_TB_REM}s left before GSTACK_DEADLINE_EPOCH). Skip /learn immediately: do NOT read transcripts, search learnings, or log new entries. Return your completed task summary now.
+EOI
+    else
+      _emit_block time-budget-guard <<EOI
+TIME_BUDGET is skip (${_TB_REM}s left before GSTACK_DEADLINE_EPOCH). Skip all subagents, outside voice, and diff/gate scans. Run \`$_BIN/gstack-review-log --skip-record --skill review --reason time_budget\`, then print \`STATUS: INCOMPLETE\`, \`REVIEW_SKIPPED: code=time_budget remaining=${_TB_REM}s source=GSTACK_DEADLINE_EPOCH\`, and \`fix: rerun /review with a fresh deadline (unset GSTACK_DEADLINE_EPOCH or extend it)\`, then finish immediately without claiming the review passed.
+EOI
+    fi
+  elif [ "$_TB_STATE" = "low" ]; then
+    if [ "$SKILL_NAME" = "learn" ]; then
+      _emit_block time-budget-guard <<EOI
+TIME_BUDGET is low (${_TB_REM}s left before GSTACK_DEADLINE_EPOCH). Keep /learn to at most 1 fast \`gstack-learnings-log\` call or skip, then return your completed task summary.
+EOI
+    else
+      _emit_block time-budget-guard <<EOI
+TIME_BUDGET is low (${_TB_REM}s left before GSTACK_DEADLINE_EPOCH). Keep /review strictly single-pass inline with 0 subagents and skip outside voice (do NOT run \`gstack-outside-voice\` or \`gstack-claude-code\`).
+EOI
+    fi
   fi
 fi
 if [ "$_SESSION_KIND" = "interactive" ] && [ -n "${_ARTIFACTS_ATTENTION:-}" ]; then

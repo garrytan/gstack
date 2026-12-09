@@ -1017,10 +1017,11 @@ _gstack_codex_role_args() {
 }
 
 _gstack_codex_preflight() {
-  local _native_review=0 _cfg="" _cfg_rc=0 _mode="" _mp=0 _ps=""
+  local _native_review=0 _respect_deadline=0 _cfg="" _cfg_rc=0 _mode="" _mp=0 _ps=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --native-review) _native_review=1; shift ;;
+      --respect-deadline) _respect_deadline=1; shift ;;
       *) return 64 ;;
     esac
   done
@@ -1055,8 +1056,38 @@ _gstack_codex_preflight() {
   elif ! _gstack_codex_auth_probe >/dev/null 2>&1; then
     _mode="not_authed"; _gstack_codex_log_event codex_auth_failed >/dev/null 2>&1 || true
   else
+    # Standalone /review (--native-review) or explicit --respect-deadline: enforce GSTACK_DEADLINE_EPOCH
+    # (180s wrap-up reserve + 60s minimum call = 240s floor) before each probe and via _CODEX_DEADLINE.
+    local _tb_active=0 _tb_cutoff=0 _tb_now=0
+    if [ "$_native_review" -eq 1 ] || [ "$_respect_deadline" -eq 1 ]; then
+      case "${GSTACK_TIME_BUDGET:-}" in
+        [oO][fF][fF]) ;;
+        *)
+          case "${GSTACK_DEADLINE_EPOCH:-}" in
+            ''|0*|*[!0-9]*) ;;
+            *)
+              if [ "${#GSTACK_DEADLINE_EPOCH}" -ge 9 ] && [ "${#GSTACK_DEADLINE_EPOCH}" -le 11 ]; then
+                _tb_active=1
+                _tb_cutoff=$(( GSTACK_DEADLINE_EPOCH - 180 ))
+                case "${_CODEX_DEADLINE:-}" in
+                  ''|0*|*[!0-9]*) local _CODEX_DEADLINE="$_tb_cutoff" ;;
+                  *) if [ "$_tb_cutoff" -lt "$_CODEX_DEADLINE" ]; then local _CODEX_DEADLINE="$_tb_cutoff"; fi ;;
+                esac
+                _tb_now=$(date +%s)
+                if [ $(( GSTACK_DEADLINE_EPOCH - _tb_now )) -lt 240 ]; then
+                  _mode="time_budget"
+                fi
+              fi ;;
+          esac ;;
+      esac
+    fi
+    if [ -z "$_mode" ]; then
     _gstack_codex_sandbox_preflight >&2 || _mp=3
-    if [ "$_mp" -eq 0 ]; then
+    if [ "$_mp" -eq 0 ] && [ "$_tb_active" -eq 1 ]; then
+      _tb_now=$(date +%s)
+      [ $(( GSTACK_DEADLINE_EPOCH - _tb_now )) -lt 240 ] && _mode="time_budget"
+    fi
+    if [ -z "$_mode" ] && [ "$_mp" -eq 0 ]; then
       _GSTACK_CODEX_PROBE_STATE=""
       _gstack_codex_model_probe exec
       _mp=$?
@@ -1064,7 +1095,11 @@ _gstack_codex_preflight() {
         inconclusive) _ps=inconclusive ;;
         rate_limited) _ps=rate_limited ;;
       esac
-      if [ "$_mp" -eq 0 ] && [ "$_native_review" -eq 1 ]; then
+      if [ "$_mp" -eq 0 ] && [ "$_native_review" -eq 1 ] && [ "$_tb_active" -eq 1 ]; then
+        _tb_now=$(date +%s)
+        [ $(( GSTACK_DEADLINE_EPOCH - _tb_now )) -lt 240 ] && _mode="time_budget"
+      fi
+      if [ -z "$_mode" ] && [ "$_mp" -eq 0 ] && [ "$_native_review" -eq 1 ]; then
         _GSTACK_CODEX_PROBE_STATE=""
         _gstack_codex_model_probe review
         _mp=$?
@@ -1074,7 +1109,9 @@ _gstack_codex_preflight() {
         esac
       fi
     fi
-    if [ "$_mp" -eq 3 ]; then
+    if [ -n "$_mode" ]; then
+      :
+    elif [ "$_mp" -eq 3 ]; then
       _mode="sandbox_unavailable"
     elif [ "$_mp" -eq 2 ]; then
       _mode="broken_install"
@@ -1088,6 +1125,7 @@ _gstack_codex_preflight() {
       _mode="unverified (rate_limited)"
     else
       _mode="ready"; _gstack_codex_version_check >&2 || true
+    fi
     fi
   fi
   printf 'CODEX_MODE: %s\n' "$_mode"
