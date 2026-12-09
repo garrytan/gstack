@@ -6,6 +6,7 @@ import { ModelPolicyError, describeSelection, resolvePlanReviewModel, selectionR
 import { emitModelPolicyNotice } from './model-policy-notice';
 import { BUDGET_FAILURE, CLAUDE_CODE_BUDGET_STOP, QUOTA_FAILURE } from './outside-review-result';
 import { killProcessTree } from './process-tree';
+import { clampOutsideTimeoutMs } from './time-budget';
 
 export const CLAUDE_CODE_OUTPUT_LIMIT = 32 * 1024 * 1024;
 const DRAIN_TIMEOUT_MS = 500;
@@ -32,9 +33,10 @@ export interface ClaudeCodeSelectionSummary {
 }
 
 export interface ClaudeCodeResult {
-  status: 'completed' | 'unavailable' | 'error';
+  status: 'completed' | 'unavailable' | 'error' | 'skipped';
   provider: 'claude-code';
   result: string;
+  reason?: string;
   error?: { code: string; message: string };
   session_id?: string;
   usage?: Record<string, unknown>;
@@ -315,25 +317,71 @@ export async function claudeCodeMain(argv: string[]): Promise<number> {
   let result: ClaudeCodeResult;
   try {
     const values = new Map<string, string>();
-    for (let i = 0; i < argv.length; i += 2) {
+    let respectDeadline = false;
+    for (let i = 0; i < argv.length; ) {
+      if (argv[i] === '--respect-deadline') {
+        respectDeadline = true;
+        i += 1;
+        continue;
+      }
       if (!['--cwd', '--access', '--timeout-ms', '--resume', '--role'].includes(argv[i]) || values.has(argv[i]) || argv[i + 1] === undefined) {
-        throw new Error('Usage: gstack-claude-code --cwd <repo> --access none|read-only --timeout-ms <n> [--resume <session-id>] [--role plan-review] (prompt on stdin)');
+        throw new Error('Usage: gstack-claude-code --cwd <repo> --access none|read-only --timeout-ms <n> [--resume <session-id>] [--role plan-review] [--respect-deadline] (prompt on stdin)');
       }
       values.set(argv[i], argv[i + 1]);
+      i += 2;
     }
     const cwd = values.get('--cwd') ?? '';
     const access = values.get('--access') as ClaudeCodeOptions['access'];
-    const timeoutMs = Number(values.get('--timeout-ms'));
+    let timeoutMs = Number(values.get('--timeout-ms'));
     const role = values.get('--role');
     if (!cwd || !['none', 'read-only'].includes(access) || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647 ||
         (role !== undefined && role !== 'plan-review')) {
       throw new Error('Provide --cwd, --access none|read-only, a positive --timeout-ms, and optionally --role plan-review.');
     }
+    const writeDeadlineSkip = async (): Promise<number> => {
+      result = { status: 'skipped', reason: 'time_budget', provider: 'claude-code', result: '' };
+      await new Promise<void>((resolve, reject) => {
+        process.stdout.write(`${JSON.stringify(result)}\n`, (error) => error ? reject(error) : resolve());
+      });
+      return 0;
+    };
+    const requestedTimeoutMs = timeoutMs;
+    let stdinBudgetMs: number | null = null;
+    if (respectDeadline) {
+      const preClamp = clampOutsideTimeoutMs(requestedTimeoutMs);
+      if (preClamp.skip) return await writeDeadlineSkip();
+      timeoutMs = Math.max(1, preClamp.clampedTimeoutMs);
+      stdinBudgetMs = preClamp.remainingS !== undefined ? Math.max(1, (preClamp.remainingS - 240) * 1000) : null;
+    }
     // This entry runs in a dedicated process. Its Windows job owns the CLI and
     // descendants even after the immediate provider process exits; the final
     // process.exit happens only after the result below has flushed to stdout.
     await initializeWindowsReviewJob();
-    result = await runClaudeCode({ cwd, access, timeoutMs, resume: values.get('--resume'), role: role as ClaudeCodeOptions['role'], prompt: await Bun.stdin.text() });
+    let promptText: string;
+    if (respectDeadline && stdinBudgetMs !== null) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = Symbol('stdin-deadline');
+      try {
+        const readOrTimeout = await Promise.race([
+          Bun.stdin.text(),
+          new Promise<typeof timedOut>((resolve) => {
+            timer = setTimeout(() => resolve(timedOut), stdinBudgetMs!);
+          }),
+        ]);
+        if (readOrTimeout === timedOut) return await writeDeadlineSkip();
+        promptText = readOrTimeout;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    } else {
+      promptText = await Bun.stdin.text();
+    }
+    if (respectDeadline) {
+      const launchClamp = clampOutsideTimeoutMs(requestedTimeoutMs);
+      if (launchClamp.skip) return await writeDeadlineSkip();
+      timeoutMs = Math.max(1, launchClamp.clampedTimeoutMs);
+    }
+    result = await runClaudeCode({ cwd, access, timeoutMs, resume: values.get('--resume'), role: role as ClaudeCodeOptions['role'], prompt: promptText });
   } catch (error) {
     result = error instanceof WindowsReviewSupervisionError
       ? failure('supervision', error.message, true)
@@ -344,5 +392,5 @@ export async function claudeCodeMain(argv: string[]): Promise<number> {
   await new Promise<void>((resolve, reject) => {
     process.stdout.write(`${JSON.stringify(result)}\n`, (error) => error ? reject(error) : resolve());
   });
-  return result.status === 'completed' ? 0 : 1;
+  return result.status === 'completed' || result.status === 'skipped' ? 0 : 1;
 }

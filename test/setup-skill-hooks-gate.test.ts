@@ -168,31 +168,40 @@ describe('setup: skill hook gates', () => {
       env: { PATH: process.env.PATH ?? '', HOME: home, GSTACK_STATE_ROOT: state }, encoding: 'utf8', timeout: 10_000,
     });
     expect(run('').stdout).toBe('');
-    const first = run(' skill_contracts destructive_guard');
+    const first = run(' destructive_guard');
     expect(first.status).toBe(0);
-    expect(first.stdout).toContain("gstack's helper hooks are now on by default. This run turned on: skill_contracts destructive_guard");
+    expect(first.stdout).toContain("gstack's helper hooks are now on by default. This run turned on: destructive_guard");
     expect(first.stdout).toContain('Turn one off: gstack-config set <name> off');
-    expect(first.stdout).toContain('--no-skill-contracts, --no-destructive-guard');
-    expect(first.stdout).not.toContain('skill_routing');
+    expect(first.stdout).toContain('--no-destructive-guard');
+    expect(first.stdout).toContain('--skill-contracts');
+    expect(first.stdout).toContain('--skill-routing');
     expect(first.stdout).not.toContain('--no-skill-routing');
-    expect(run(' skill_contracts').stdout).toBe('');
+    expect(run(' destructive_guard').stdout).toBe('');
   });
 
-  test('upgrade with skill_routing unset removes previously default-installed tagged and untagged entries without touching user hooks or other gstack hooks', () => {
+  test('upgrade with skill_routing and skill_contracts unset removes previously default-installed tagged and untagged entries without touching user hooks or other gstack hooks, while explicit skill_contracts: on stays registered', () => {
     const userPrompt = { hooks: [{ type: 'command', command: '/usr/local/bin/my-prompt-hook', timeout: 5 }] };
     const userPre = { matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/local/bin/my-pre-hook', timeout: 5 }] };
+    const userStop = { hooks: [{ type: 'command', command: '/usr/local/bin/my-stop-hook', timeout: 5 }] };
     for (const tagged of [true, false]) {
       const routeEntry: Record<string, unknown> = {
         hooks: [{ type: 'command', command: path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-route-hook'), timeout: 5 }],
       };
-      if (tagged) routeEntry._gstack_source = 'gstack-skill-route';
+      const contractEntry: Record<string, unknown> = {
+        hooks: [{ type: 'command', command: path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-contract-stop-hook'), timeout: 10 }],
+      };
+      if (tagged) {
+        routeEntry._gstack_source = 'gstack-skill-route';
+        contractEntry._gstack_source = 'gstack-skill-contract';
+      }
       fs.writeFileSync(settingsFile(), JSON.stringify({
         hooks: {
           UserPromptSubmit: [userPrompt, routeEntry],
           PreToolUse: [userPre],
+          Stop: [userStop, contractEntry],
         },
       }, null, 2));
-      expect(gate('', {}, 0, ROOT, 'skill_contracts').code).toBe(0);
+      expect(gate('', {}, 0, ROOT, 'skill_contracts')).toEqual({ code: 0, out: '' });
       expect(gate('', {}, 0, ROOT, 'destructive_guard').code).toBe(0);
       expect(gate('', {}, 0, ROOT, 'skill_routing')).toEqual({ code: 0, out: '' });
       expect(registered('UserPromptSubmit')).toEqual([userPrompt]);
@@ -200,11 +209,53 @@ describe('setup: skill hook gates', () => {
       expect(pre).toHaveLength(2);
       expect(pre[0]).toEqual(userPre);
       expect(pre[1].hooks[0].command).toEndWith('hosts/claude/hooks/destructive-guard-hook');
-      const stop = settings().hooks?.Stop ?? [];
-      expect(stop).toHaveLength(1);
-      expect(stop[0].hooks[0].command).toEndWith('hosts/claude/hooks/skill-contract-stop-hook');
+      expect(settings().hooks?.Stop ?? []).toEqual([userStop]);
       expect(config()).not.toContain('skill_routing');
+      expect(config()).not.toContain('skill_contracts');
     }
+
+    // Explicit user opt-in (skill_contracts: on in config.yaml) stays registered on upgrade
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'skill_contracts: on\n');
+    const explicit = gate('', {}, 0, ROOT, 'skill_contracts');
+    expect(explicit.code).toBe(0);
+    expect(explicit.out).toContain('(on via config skill_contracts;');
+    const stopEntries = settings().hooks?.Stop ?? [];
+    expect(stopEntries).toHaveLength(2);
+    expect(stopEntries[1].hooks[0].command).toEndWith('hosts/claude/hooks/skill-contract-stop-hook');
+  });
+
+  test('one-time upgrade notice prints once when default-off removes a previously registered skill_contracts hook, and gstack-config set skill_contracts on reminds to run ./setup --skill-contracts when unregistered', () => {
+    const start = setupSrc.indexOf('_SKILL_CONTRACTS_OFF_MARKER=');
+    const block = setupSrc.slice(start, setupSrc.indexOf('\nfi\n', start) + 4);
+    const runNotice = (removed: string) => spawnSync('bash', ['-c', ['log() { printf "%s\\n" "$*"; }', 'QUIET=0', `_HOOKS_DEFAULT_OFF_REMOVED="${removed}"`, block].join('\n')], {
+      env: { PATH: process.env.PATH ?? '', HOME: home, GSTACK_STATE_ROOT: state }, encoding: 'utf8', timeout: 10_000,
+    });
+    expect(runNotice('').stdout).toBe('');
+    const first = runNotice(' skill_contracts');
+    expect(first.status).toBe(0);
+    expect(first.stdout).toContain('skill_contracts (Stop hook) is now off by default');
+    expect(first.stdout).toContain('./setup --skill-contracts');
+    expect(first.stdout).toContain('gstack-skill-contract check');
+    expect(runNotice(' skill_contracts').stdout).toBe('');
+
+    const cfgSetUnreg = spawnSync(path.join(ROOT, 'bin', 'gstack-config'), ['set', 'skill_contracts', 'on'], {
+      env: { PATH: process.env.PATH ?? '', HOME: home, GSTACK_STATE_ROOT: state, GSTACK_SETTINGS_FILE: settingsFile() },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cfgSetUnreg.status).toBe(0);
+    expect(cfgSetUnreg.stderr).toContain('note: run ./setup --skill-contracts to register the Stop hook');
+
+    fs.writeFileSync(settingsFile(), JSON.stringify({
+      hooks: { Stop: [{ hooks: [{ type: 'command', command: path.join(ROOT, 'hosts', 'claude', 'hooks', 'skill-contract-stop-hook'), timeout: 10 }] }] },
+    }));
+    const cfgSetReg = spawnSync(path.join(ROOT, 'bin', 'gstack-config'), ['set', 'skill_contracts', 'on'], {
+      env: { PATH: process.env.PATH ?? '', HOME: home, GSTACK_STATE_ROOT: state, GSTACK_SETTINGS_FILE: settingsFile() },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cfgSetReg.status).toBe(0);
+    expect(cfgSetReg.stderr).not.toContain('run ./setup --skill-contracts');
   });
 
   test('failed removal of a Claude hook warns with exit code and retry command without echoing raw settings text', () => {
@@ -294,9 +345,9 @@ describe('SWITCH_DEFAULT is the one default (a flip PR changes one line)', () =>
     expect(SWITCH_DEFAULT.skill_routing).toBe('off');
   });
 
-  test('pin: skill_contracts defaults to on today (a flip PR changes lib/skill-route.ts line 48 and this pin)', () => {
-    expect(original.split('\n')[47]).toBe("  skill_contracts: 'on',");
-    expect(SWITCH_DEFAULT.skill_contracts).toBe('on');
+  test('pin: skill_contracts defaults to off today (a flip PR changes lib/skill-route.ts line 48 and this pin)', () => {
+    expect(original.split('\n')[47]).toBe("  skill_contracts: 'off',");
+    expect(SWITCH_DEFAULT.skill_contracts).toBe('off');
   });
 
   test('pin: destructive_guard defaults to on today (a flip PR changes lib/skill-route.ts line 49 and this pin)', () => {

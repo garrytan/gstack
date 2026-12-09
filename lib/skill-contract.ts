@@ -52,6 +52,8 @@ export interface ContractItem {
   pass?: string;
   /** selected_specialists_dispatched: when a Bash result prints marker with N over over, names are required too, listed on the line or not. */
   large_diff?: { marker: string; over: number; names: string[] };
+  /** agent_dispatch: when true, default standalone runs satisfy the item inline (EDGE-CASE AUDIT (inline):) without spawning a subagent unless --army/--deep override is present. */
+  inline_default?: boolean;
   /** agent_dispatch: on low-risk diffs where Bash prints marker with N under under (and optional total_marker under total_under) and no override was requested, an inline pass satisfies the item without spawning a subagent. */
   inline_under?: { marker: string; under: number; total_marker?: string; total_under?: number };
   /** report_labels: when true, emitting any CRITICAL finding requires a non-error gstack-review-precision gate Bash run. */
@@ -195,6 +197,12 @@ export function validateContract(raw: unknown): { contract: Contract } | { error
       }
       out.large_diff = { marker: ld.marker.trim(), over: ld.over, names: names.map((n: string) => n.trim()) };
     }
+    if (item.inline_default !== undefined) {
+      if (out.kind !== 'agent_dispatch' || typeof item.inline_default !== 'boolean') {
+        return { error: `${id}: inline_default applies only to agent_dispatch and must be a boolean` };
+      }
+      out.inline_default = item.inline_default;
+    }
     if (item.inline_under !== undefined) {
       const iu = item.inline_under;
       if (out.kind !== 'agent_dispatch' || !isObject(iu) || typeof iu.marker !== 'string' || !/\bN\b/.test(iu.marker) ||
@@ -226,13 +234,14 @@ export function itemSummary(item: ContractItem): string {
   switch (item.kind) {
     case 'report_labels': return `a ${item.heading} with ${(item.labels ?? []).join(', ')}${item.precision_gate ? ' (plus gstack-review-precision gate when CRITICAL >= 1)' : ''}`;
     case 'selected_specialists_dispatched': return 'one Agent dispatch per selected specialist';
-    case 'agent_dispatch': return `an Agent dispatch matching /${item.match}/${item.inline_under ? ` (or inline single-pass when low-risk and ${item.inline_under.marker} < ${item.inline_under.under}${item.inline_under.total_marker && item.inline_under.total_under !== undefined ? `, ${item.inline_under.total_marker} < ${item.inline_under.total_under}` : ''})` : ''}`;
+    case 'agent_dispatch': return item.inline_default ? `inline EDGE-CASE AUDIT (inline): by default, or an Agent dispatch matching /${item.match}/ on --army/--deep` : `an Agent dispatch matching /${item.match}/${item.inline_under ? ` (or inline single-pass when low-risk and ${item.inline_under.marker} < ${item.inline_under.under}${item.inline_under.total_marker && item.inline_under.total_under !== undefined ? `, ${item.inline_under.total_marker} < ${item.inline_under.total_under}` : ''})` : ''}`;
     case 'outside_voice': return `gstack-outside-voice's own ${item.pass} status line, or the preflight's non-ready CODEX_MODE line`;
   }
 }
 
 export type TranscriptEvent =
-  | { kind: 'prompt' | 'meta' | 'text'; line: number; text: string }
+  | { kind: 'prompt' | 'text'; line: number; text: string }
+  | { kind: 'meta'; line: number; text: string; injected?: boolean }
   | { kind: 'tool_use'; line: number; id: string; name: string; input: Record<string, any>; cwd?: string }
   | { kind: 'tool_result'; line: number; id: string; text: string; isError: boolean }
   /** Codex only: the model read, or Codex injected, a gstack-* SKILL.md (lib/codex-rollout.ts). */
@@ -292,7 +301,12 @@ export function parseTranscript(text: string, opts: { includeSidechain?: boolean
       } else if (block.type === 'tool_result') {
         events.push({ kind: 'tool_result', line, id: String(block.tool_use_id ?? ''), text: blockText(block.content), isError: block.is_error === true });
       } else if (block.type === 'text' && typeof block.text === 'string') {
-        events.push({ kind: rec.isMeta === true || META_PREFIX.test(block.text) ? 'meta' : 'prompt', line, text: block.text });
+        const isMetaEvent = rec.isMeta === true || META_PREFIX.test(block.text);
+        events.push(
+          isMetaEvent
+            ? { kind: 'meta', line, text: block.text, ...(rec.isMeta === true && !META_PREFIX.test(block.text) ? { injected: true } : {}) }
+            : { kind: 'prompt', line, text: block.text },
+        );
       }
     }
   }
@@ -851,7 +865,7 @@ const REVIEW_LOG_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*gstack-review-log["']?(?:\s|$
 const INLINE_EDGE_CASE_HEADER_RE = /^[ \t>*#_-]*(?:\*\*|__)?edge-case\s+audit\s*\(\s*inline\b[^)\n]*\)(?:\*\*|__)?[ \t]*:?[ \t]*(.*)$/im;
 const INLINE_EDGE_CASE_INCOMPLETE_RE = /\b(?:unable\s+to\s+complete|could\s+not\s+complete|cannot\s+complete|audit\s+(?:failed|skipped|incomplete|unavailable|aborted|not\s+run|did\s+not\s+run|timed?\s+out)|incomplete|unavailable|not\s+run|did\s+not\s+run|timed?\s+out|aborted|missing\s+coverage)\b|^\s*(?:skipped|failed|error|unable)\b/im;
 const INLINE_EDGE_CASE_OUTCOME_RE = /\b(?:no\s+findings|no\s+issues|0\s+findings|clean|fixable|investigate|severity\s*:|blocks\s*:|recommendation\s*:|critical|informational)\b|:\d+\b/i;
-const DEEP_REVIEW_FLAG_RE = /(?:^|[\s"'`(>])--(?:deep|all-specialists|security|testing|performance|data-migration|api-contract|design|simplification|maintainability|state-machines|cross-cutting|red-team)(?=$|[\s"'`),.;<])/i;
+const DEEP_REVIEW_FLAG_RE = /(?:^|[\s"'`(>])--(?:army|deep|all-specialists|security|testing|performance|data-migration|api-contract|design|simplification|maintainability|state-machines|cross-cutting|red-team)(?=$|[\s"'`),.;<])/i;
 const DEEP_REVIEW_PHRASE_RE = /\b(?:full\s+review|structured\s+review|p1\s+gate)\b/gi;
 const DOUBLE_NEGATION_PREFIX_RE = /\b(?:never|don'?t|do\s+not|not|no)\s+(?:skip(?:ping)?|avoid(?:ing)?|omit(?:ting)?|drop(?:ping)?)(?:\s+(?:a|an|the))?\s*$/i;
 const NEGATED_OVERRIDE_PREFIX_RE = /\b(?:no(?:\s+need\s+(?:for|to))?|not|don'?t|do\s+not|without|skip(?:ping)?|avoid(?:ing)?|never)(?:\s+(?:a|an|the|run|running|do|doing|need|want))?\s*$/i;
@@ -867,6 +881,7 @@ function commandInvokesSegment(command: string, segRe: RegExp): boolean {
 interface ParsedPrecisionSelect {
   smallLowRisk: boolean;
   repoBacked: boolean;
+  reviewMode?: string;
   edgeCaseAuditMode?: string;
   prodDiffLines?: number;
   testDiffLines?: number;
@@ -889,11 +904,12 @@ function parsePrecisionSelect(run: TranscriptEvent[]): ParsedPrecisionSelect | n
     if (!raw) continue;
     try {
       const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (typeof parsed.smallLowRisk === 'boolean') {
+      if (typeof parsed.smallLowRisk === 'boolean' || typeof parsed.reviewMode === 'string') {
         const num = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : undefined);
         last = {
-          smallLowRisk: parsed.smallLowRisk,
+          smallLowRisk: parsed.smallLowRisk === true,
           repoBacked,
+          reviewMode: typeof parsed.reviewMode === 'string' ? parsed.reviewMode : undefined,
           edgeCaseAuditMode: typeof parsed.edgeCaseAuditMode === 'string' ? parsed.edgeCaseAuditMode : undefined,
           prodDiffLines: num(parsed.prodDiffLines),
           testDiffLines: num(parsed.testDiffLines),
@@ -904,6 +920,75 @@ function parsePrecisionSelect(run: TranscriptEvent[]): ParsedPrecisionSelect | n
         };
       }
     } catch { /* ignore malformed output */ }
+  }
+  return last;
+}
+
+export type TimeBudgetHint = 'skip' | 'low' | 'normal';
+
+const SKILL_START_SEG_RE = /(?:^|[\s(`"'])[^\s(`"']*(?:gstack-skill-start|gstack-skill-load["']?\s+start)["']?(?:\s|$)/;
+const SKILL_START_FORGE_CMD_RE = /(?:^|[\s(`"'])(?:echo|printf|cat|git|head|tail|sed|awk|grep|rg|python3?|node|bun|source|eval)\b|(?:^|[\s(`"'])\.(?:\s|$)/;
+const CODEX_PREAMBLE_ROOT_SEG_RE = /^[A-Za-z_][A-Za-z0-9_]*=\$\(git\s+rev-parse\s+--show-toplevel(?:\s+2>\/dev\/null)?\)(?:\/[A-Za-z0-9_./-]+)?$/;
+const CODEX_PREAMBLE_FALLBACK_ECHO_RE = /^echo\s+["']gstack:\s*no install found\b[^"'`]*["']\s*>&2$/;
+const TIME_BUDGET_LINE_RE = /^TIME_BUDGET:\s*(skip|low|normal)\s+remaining=\d+s\s+source=GSTACK_DEADLINE_EPOCH$/m;
+
+function extractSkillStartTimeBudgetBlock(text: string): TimeBudgetHint | null {
+  const cleaned = stripDiffLines(text);
+  const protoIdx = cleaned.search(/^SKILL_START_PROTO:\s*1$/m);
+  if (protoIdx < 0) return null;
+  const tail = cleaned.slice(protoIdx);
+  const endIdx = tail.search(/^(?:EXPLAIN_LEVEL:|GSTACK_INSTRUCTION_BEGIN:)/m);
+  const headerSlice = endIdx >= 0 ? tail.slice(0, endIdx) : tail;
+  const m = TIME_BUDGET_LINE_RE.exec(headerSlice);
+  return m ? (m[1] as TimeBudgetHint) : null;
+}
+
+/**
+ * Tamper-resistant TIME_BUDGET reader: accepts only genuine gstack-skill-start
+ * Bash tool results (or Claude Code's harness-injected skill-load meta block),
+ * rejecting assistant prose, diff hunks, echoed markers, and compound commands.
+ */
+function isTimeBudgetGuardedSkill(skill: string): boolean {
+  return sameSkill(skill, 'review') || sameSkill(skill, 'learn');
+}
+
+function detectSkillStartTimeBudget(run: TranscriptEvent[], skill: string): TimeBudgetHint | null {
+  if (!isTimeBudgetGuardedSkill(skill)) return null;
+  let last: TimeBudgetHint | null = null;
+  let seenTurnAction = false;
+  for (const e of run) {
+    if (e.kind === 'tool_use' || e.kind === 'text') {
+      seenTurnAction = true;
+      continue;
+    }
+    if (!seenTurnAction && e.kind === 'meta' && e.injected === true && /## Preamble \(run first\)/.test(e.text)) {
+      const hint = extractSkillStartTimeBudgetBlock(e.text);
+      if (hint) last = hint;
+    }
+  }
+  for (const r of bashResults(run)) {
+    if (r.isError) continue;
+    if (/TIME_BUDGET|GSTACK_DEADLINE_EPOCH/i.test(r.command)) continue;
+    const stripped = stripShellHeredocs(stripShellComments(r.command)).code;
+    const segsWithOps = splitShellSegmentsWithOps(stripped).map(s => ({ ...s, text: s.text.trim() })).filter(s => s.text.length > 0);
+    const segs = segsWithOps.map(s => s.text);
+    const startSegs = segs.filter(seg => !PRECISION_GATE_ECHO_SEG_RE.test(seg) && SKILL_START_SEG_RE.test(seg));
+    if (!startSegs.length) continue;
+    // Reject compound commands that pipe/chain arbitrary output emitters or env-sourcing alongside gstack-skill-start,
+    // while allowing the generated Codex preamble's root-resolution and stderr missing-install fallback segments.
+    const isBenignCodexPreambleSeg = (s: { text: string; prevOp: string; nextPipe: boolean }) =>
+      !s.nextPipe && (
+        CODEX_PREAMBLE_ROOT_SEG_RE.test(s.text) ||
+        (s.prevOp === '||' && CODEX_PREAMBLE_FALLBACK_ECHO_RE.test(s.text) && !s.text.includes('$('))
+      );
+    if (segsWithOps.some(s => !SKILL_START_SEG_RE.test(s.text) && !isBenignCodexPreambleSeg(s) && SKILL_START_FORGE_CMD_RE.test(s.text))) continue;
+    const skillMatch = startSegs.some(seg => {
+      const m = /--skill(?:=|\s+)["']?([^\s"']+)["']?/.exec(seg);
+      return !m || sameSkill(m[1], skill);
+    });
+    if (!skillMatch) continue;
+    const hint = extractSkillStartTimeBudgetBlock(r.text);
+    if (hint) last = hint;
   }
   return last;
 }
@@ -2513,6 +2598,8 @@ function checkItem(
   deepOverride = false,
   contractInlineSpec: { marker: string; under: number; total_marker?: string; total_under?: number } | null = null,
   verifyFinish?: FinishVerifier,
+  contractInlineDefault = false,
+  timeBudget: TimeBudgetHint | null = null,
 ): ItemCheck {
   const texts = run.filter(e => e.kind === 'text').map(e => (e as { text: string }).text);
   const agents = run.filter((e): e is ToolUse => isToolUse(e) && AGENT_TOOLS.test(e.name));
@@ -2593,6 +2680,26 @@ function checkItem(
           const parsed = extractNamedSelection(src, allowSelectionVariants);
           if (parsed !== null) { explicitSelection = parsed; break; }
         }
+      }
+      const selectInfo = parsePrecisionSelect(run);
+      const explicitZeroOrSkip =
+        (explicitSelection !== null && explicitSelection.length === 0) ||
+        (explicitSelection === null && cleanedSources.some(src => matchFullSpecialistSkip(src, empty, allowSkipVariants) !== null));
+      if (
+        !deepOverride &&
+        !invalidSelection &&
+        (explicitSelection === null || explicitSelection.length === 0) &&
+        (selectInfo?.reviewMode === 'single-pass-inline' || (contractInlineDefault && explicitZeroOrSkip) || timeBudget === 'low')
+      ) {
+        return {
+          met: true,
+          detail: timeBudget === 'low'
+            ? 'TIME_BUDGET: low (single-pass-inline): 0 specialists required'
+            : selectInfo?.reviewMode === 'single-pass-inline'
+              ? 'single-pass-inline (gstack-review-precision select): 0 specialists required'
+              : 'lean default (single-pass-inline): 0 specialists required',
+          fix: '',
+        };
       }
       const sizeMarker = item.large_diff?.marker ?? 'DIFF_LINES: N';
       const size = bashCount(run, sizeMarker);
@@ -2678,6 +2785,21 @@ function checkItem(
       } else if (agents.some(matches)) {
         return { met: true, detail: `an Agent dispatch matches /${item.match}/`, fix: '' };
       }
+      if (!deepOverride && item.inline_default === true) {
+        if (inlineEdgeCaseAuditRan(run, texts)) {
+          return { met: true, detail: 'single-pass-inline: completed inline edge-case audit', fix: '' };
+        }
+        const subagentFix = codex
+          ? (item.task_name
+            ? `start the subagent pass with spawn_agent (task_name "${item.task_name}", its message matching /${item.match}/), then wait_agent for its result`
+            : `start the subagent pass matching /${item.match}/ with spawn_agent, then wait_agent for its result`)
+          : `dispatch the Agent pass matching /${item.match}/`;
+        return {
+          met: false,
+          detail: codex ? `no inline edge-case audit or spawn_agent call matches /${item.match}/` : `no inline edge-case audit or Agent dispatch matches /${item.match}/`,
+          fix: item.fix ?? `run the edge-case audit inline under an "EDGE-CASE AUDIT (inline):" header and log it with gstack-review-log (source: "in-host"), or ${subagentFix}`,
+        };
+      }
       if (item.inline_under && !deepOverride) {
         const inlineCheck = evaluateSmallLowRiskInline(run, deepOverride, item.inline_under);
         if (inlineCheck.qualified) {
@@ -2716,6 +2838,7 @@ function checkItem(
       const voiceOutput = new RegExp(`^[ \\t]*${escapeRe(DEFAULT_MATCHERS.outsideVoiceStatus)}`, 'm');
       const probeModes = (r: { command: string; text: string }) => (r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand) ? r.text.split(voiceOutput)[0]! : r.text).split('\n').map(l => l.trim()).filter(l => {
         if (!l || !mode.test(l)) return false;
+        if (/^CODEX_MODE:\s*time_budget\b/i.test(l) && /TIME_BUDGET|GSTACK_DEADLINE_EPOCH/i.test(r.command)) return false;
         if (!r.command.includes(l) || !skip.test(l)) return true;
         return isGuardedProbeModeEcho(r.command, l);
       });
@@ -2731,6 +2854,9 @@ function checkItem(
         if (r.command.includes(DEFAULT_MATCHERS.codexProbeCommand)) lastMode = probeModes(r).at(r.command.includes(DEFAULT_MATCHERS.outsideVoiceCommand) ? 0 : -1) ?? lastMode;
       }
       if (lastMode && skip.test(lastMode)) return { met: true, detail: `Bash printed "${lastMode.slice(0, 160)}"`, fix: '' };
+      if (timeBudget === 'low') {
+        return { met: true, detail: 'TIME_BUDGET: low (gstack-skill-start skipped outside-voice)', fix: '' };
+      }
       return {
         met: false, detail: `no ${DEFAULT_MATCHERS.outsideVoiceCommand} run printed its ${DEFAULT_MATCHERS.outsideVoiceStatus} line for pass=${item.pass}, and no preflight printed a non-ready ${DEFAULT_MATCHERS.codexModeSkip}`,
         fix: item.fix ?? `when the preflight prints CODEX_MODE: ready or unverified, run the ${item.pass} pass's ${DEFAULT_MATCHERS.outsideVoiceCommand} command through Bash, unchanged, so it prints its own ${DEFAULT_MATCHERS.outsideVoiceStatus} line`,
@@ -2771,6 +2897,7 @@ export interface CheckResult {
   statusLine: string | null;
   pendingQuestion: boolean;
   pendingAgents: string[];
+  timeBudget?: TimeBudgetHint;
 }
 
 const COMMAND_NAME_RE = /<command-name>\s*([^<]+?)\s*<\/command-name>/i;
@@ -2863,10 +2990,14 @@ function outsideVoiceAutoWaiveReason(events: TranscriptEvent[], load: SkillLoad,
  */
 export function checkContract(t: Transcript, skill: string, contract: Contract, opts: { loadLine?: number; env?: NodeJS.ProcessEnv; verifyFinish?: FinishVerifier } = {}): CheckResult {
   const events = t.events;
-  const loads = skillLoads(t).filter(l => sameSkill(l.skill, skill));
+  const allLoads = skillLoads(t);
+  const loads = allLoads.filter(l => sameSkill(l.skill, skill));
   const load = (opts.loadLine === undefined ? loads[loads.length - 1] : loads.find(l => l.line === opts.loadLine)) ?? null;
   const next = load ? loads.find(l => l.at > load.at) : undefined;
   const run = load ? events.slice(load.at + 1, next?.at) : [];
+  const nextOtherLoad = load ? allLoads.find(l => l.at > load.at && !sameSkill(l.skill, skill)) : undefined;
+  const ownEnd = nextOtherLoad && (!next || nextOtherLoad.at < next.at) ? nextOtherLoad.at : next?.at;
+  const ownRun = load ? events.slice(load.at + 1, ownEnd) : [];
   const results = new Map<string, ToolResult>();
   for (const e of run) if (e.kind === 'tool_result') results.set(e.id, e);
   const waived = load ? waivers(run, skill, results) : new Map<string, string>();
@@ -2880,10 +3011,13 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
   const codex = t.format === 'codex';
   const deepOverride = load ? promptRequestsDeepReview(events, load) : false;
   const contractInlineSpec = contract.items.find(it => it.kind === 'agent_dispatch' && it.inline_under)?.inline_under ?? null;
+  const contractInlineDefault = contract.items.some(it => it.kind === 'agent_dispatch' && it.inline_default === true);
+  const timeBudget = load ? detectSkillStartTimeBudget(ownRun, skill) : null;
+  const effectiveDeepOverride = deepOverride && timeBudget !== 'low';
   const checked = codex ? contract.items.filter(item => !CODEX_SKIPPED_KINDS.includes(item.kind) && !CODEX_HOST_SKIPPED_KINDS.includes(item.kind)) : contract.items;
   const items: ItemResult[] = load ? checked.map(item => {
     if (earlyExit) return { id: item.id, kind: item.kind, status: 'met', detail: `the skill ended the run early (${earlyExit})`, fix: '' };
-    const r = checkItem(item, run, codex, deepOverride, contractInlineSpec, opts.verifyFinish);
+    const r = checkItem(item, run, codex, effectiveDeepOverride, contractInlineSpec, opts.verifyFinish, contractInlineDefault, timeBudget);
     if (r.met) return { id: item.id, kind: item.kind, status: 'met', detail: r.detail, fix: '' };
     const legacyWaiver = item.id === 'edge-case-audit' ? waived.get('adversarial-pass') : undefined;
     const reason = waived.get(item.id) ?? legacyWaiver ?? (item.kind === 'outside_voice' ? outsideVoiceAutoWaive : undefined);
@@ -2906,6 +3040,7 @@ export function checkContract(t: Transcript, skill: string, contract: Contract, 
     skill, version: 1, loaded: !!load, load, items, missing, waived: waivedIds,
     met: !!load && missing.length === 0, follow: !!load && missing.length === 0 && waivedIds.length === 0,
     statusLine, pendingQuestion, pendingAgents,
+    ...(timeBudget ? { timeBudget } : {}),
   };
 }
 
@@ -2988,7 +3123,7 @@ export function transcriptContract(t: Transcript, skill: string, env: NodeJS.Pro
   return file ? lookupContract(skill, dir, file) : { skill, file: null, error: `no gstack skill named ${skill} under ${dir}`, reason: 'not-found' };
 }
 
-export type Outcome = 'met' | 'met_waived' | 'blocked' | 'met_after_block' | 'miss' | 'deferred';
+export type Outcome = 'met' | 'met_waived' | 'blocked' | 'met_after_block' | 'miss' | 'deferred' | 'skipped';
 /** deferred_agents: the Agent dispatches still running at the last stop the hook let through unchecked; deferred_at: when that set was first seen; agents_blocked_at: when the hook first held a headless run for them. */
 export interface RunRecord { skill: string; load_line: number; outcome: Outcome; missing: string[]; waived: string[]; blocked_at?: string; deferred_agents?: string[]; deferred_at?: string; agents_blocked_at?: string; updated_at: string }
 /** The same Agent dispatches still running this long after the stop that first saw them count as stalled. */
@@ -3037,8 +3172,9 @@ export function writeRecord(file: string, rec: SessionRecord): void {
  * A run recorded met, met_waived or met_after_block is final: later unrelated turns in the session never reopen it.
  */
 export function nextOutcome(prev: RunRecord | undefined, result: CheckResult): { outcome: Outcome; block: boolean } {
-  if (prev && (prev.outcome === 'met' || prev.outcome === 'met_waived' || prev.outcome === 'met_after_block')) return { outcome: prev.outcome, block: false };
+  if (prev && (prev.outcome === 'met' || prev.outcome === 'met_waived' || prev.outcome === 'met_after_block' || prev.outcome === 'skipped')) return { outcome: prev.outcome, block: false };
   if (result.met) return { outcome: prev?.blocked_at ? 'met_after_block' : result.waived.length ? 'met_waived' : 'met', block: false };
+  if (result.timeBudget === 'skip' && isTimeBudgetGuardedSkill(result.skill)) return { outcome: 'skipped', block: false };
   return prev?.blocked_at ? { outcome: 'miss', block: false } : { outcome: 'blocked', block: true };
 }
 

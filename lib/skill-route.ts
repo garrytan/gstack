@@ -45,7 +45,7 @@ export const SWITCH_ENV: Record<SwitchName, string> = {
 /** Each switch's one default. setup, gstack-config and gstack-skill-route read it through `gstack-skill-route --default <switch>`; the hooks read it here. */
 export const SWITCH_DEFAULT: Record<SwitchName, 'on' | 'off'> = {
   skill_routing: 'off',
-  skill_contracts: 'on',
+  skill_contracts: 'off',
   destructive_guard: 'on',
   ceo_review_gate: 'off',
   autoplan_gate: 'off',

@@ -1248,3 +1248,15 @@ and `status: "pending"`, named in the handoff, never taken.
 
 `/gstack-ship`'s handoff section (`ship/sections/handoff.md`) points here, so a lane
 reads the grant where it reports done.
+
+## Time-budget guard for bounded runners
+
+Export an explicit Unix epoch deadline so standalone `/review`, `/learn`, and standalone outside-voice calls stop cleanly before a container wall-clock kill (inactive when unset; `/gstack-ship` is never clamped):
+
+```bash
+export GSTACK_DEADLINE_EPOCH=$(( $(date +%s) + 1200 ))
+# Optional escape hatch for a single run:
+export GSTACK_TIME_BUDGET=off
+```
+
+`bin/gstack-skill-start` prints one of three states: `TIME_BUDGET: skip` (`<= 120s`, skips `/learn` or logs an incomplete `--skip-record` for `/review`), `TIME_BUDGET: low` (`121..300s`, inline-only `/review` with outside voice skipped and `<= 1` fast `/learn` log), or `TIME_BUDGET: normal` (`> 300s`). Standalone outside-voice launchers reserve `180s` for wrap-up and skip below `240s` remaining.

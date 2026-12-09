@@ -1463,9 +1463,9 @@ eight eMudhra intermediate CAs by CRLSet on 2026-10-17, the day their key
 compromise was reported, and removed their root, emSign ECC Root CA - G3, from
 the Chrome Root Store. Playwright 1.64.1 (Chromium 156) still trusted that root,
 so gstack's headless browser accepted certificates those intermediates issued.
-gstack now pins Playwright 1.65.0, whose Chromium 158.0.8127.18 no longer
-carries the root, so the headless shell and the full Chromium both refuse those
-certificates. `./setup` downloads that Chromium on an upgraded install. A
+gstack moved to Playwright 1.65.0 (Chromium 158.0.8127.18) and now pins
+Playwright 1.65.2 (Chromium 159.0.8154.6), neither of which carries the root,
+so the headless shell and the full Chromium both refuse those certificates. `./setup` downloads that Chromium on an upgraded install. A
 `GSTACK_CHROMIUM_PATH` build older than 158.0.8115.0, the first Chrome for
 Testing build measured to refuse them, still trusts the root.
 
