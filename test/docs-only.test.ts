@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { classifyDocsOnly, classifyEntries, DOCS_READER_EXEMPT, DOCS_READER_TESTS, DocsOnlyError, referencesTo } from '../lib/docs-only';
-import { addedLines, brokenLinks } from '../lib/doc-links';
+import { addedLines, brokenLinks, githubSlug } from '../lib/doc-links';
 import { mergedChecksFor } from '../lib/land-docs-only';
 import { landPolicyErrors } from '../lib/land-merged-checks';
 import { docsOnlyLane } from '../lib/pregate/docs-only-lane';
@@ -173,6 +173,66 @@ describe('link check', () => {
       expect(brokenLinks(repo, ['docs/a.md']).map(b => b.target)).toEqual(['missing.md', '#nope']);
       expect(brokenLinks(repo, ['docs/a.md'], new Map([['docs/a.md', new Set([4])]]))).toEqual([]);
     } finally { fs.rmSync(path.join(repo, 'docs/a.md')); }
+  });
+
+  test('githubSlug matches GitHub anchors for links, inline code spans, images, combining marks, and nested brackets', () => {
+    expect(githubSlug('Install with [NuGet](https://www.nuget.org/packages/AlertifyJS/)')).toBe('install-with-nuget');
+    expect(githubSlug('Read [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) and [Bar](https://example.com "title")')).toBe('read-foo-and-bar');
+    expect(githubSlug('See [**bold** and `code`](https://example.com)')).toBe('see-bold-and-code');
+
+    expect(githubSlug('Check `[foo](bar)` today')).toBe('check-foobar-today');
+    expect(githubSlug('Double `` `[a](b)` `` span')).toBe('double-ab-span');
+    expect(githubSlug('`![alt](img.png)` code')).toBe('altimgpng-code');
+    expect(githubSlug('Use `<path>` and <em>tag</em>')).toBe('use-path-and-tag');
+
+    expect(githubSlug('Hello ![alt text](img.png) world')).toBe('hello--world');
+    expect(githubSlug('Buy ![Icon](buy.png)')).toBe('buy-');
+    expect(githubSlug('[![badge](badge.svg)](https://example.com) Title')).toBe('-title');
+
+    expect(githubSlug('हिन्दी')).toBe('हिन्दी');
+    expect(githubSlug('বাংলা ভাষায় শিরোনাম')).toBe('বাংলা-ভাষায়-শিরোনাম');
+    expect(githubSlug('हिन्दी में [लिंक](https://example.com)')).toBe('हिन्दी-में-लिंक');
+    expect(githubSlug('cafe\u0301')).toBe('cafe\u0301');
+
+    expect(githubSlug('[a [b] c](https://example.com/x_(y))')).toBe('a-b-c');
+    expect(githubSlug('[outer [inner](u1)](u2)')).toBe('outer-inneru2');
+    expect(githubSlug('[[[unclosed')).toBe('unclosed');
+  });
+
+  test('githubSlug stays linear-time on adversarial repeated brackets and backticks', () => {
+    const start = performance.now();
+    expect(githubSlug('['.repeat(20_000))).toBe('');
+    expect(githubSlug('`'.repeat(20_000))).toBe('');
+    expect(githubSlug('` '.repeat(10_000))).toBe('-'.repeat(9_999));
+    expect(githubSlug('[a](b'.repeat(4_000))).toBe('ab'.repeat(4_000));
+    expect(githubSlug('![a](b'.repeat(3_500))).toBe('ab'.repeat(3_500));
+    expect(githubSlug('[a '.repeat(5_000) + ']'.repeat(5_000))).toBe('a-'.repeat(5_000));
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
+  test('brokenLinks resolves anchors for headings with links, code spans, images, and Indic scripts', () => {
+    put('docs/slugs.md', [
+      '## Install with [NuGet](https://www.nuget.org/packages/AlertifyJS/)',
+      '',
+      '## Check `[foo](bar)` today',
+      '',
+      '## Hello ![alt text](https://example.com/img.png) world',
+      '',
+      '## हिन्दी',
+      '',
+      '## বাংলা',
+      '',
+      '[nuget](#install-with-nuget) [code](#check-foobar-today) [img](#hello--world)',
+      '[hi](#हिन्दी) [hi-enc](#%E0%A4%B9%E0%A4%BF%E0%A4%A8%E0%A5%8D%E0%A4%A6%E0%A5%80) [bn](#বাংলা)',
+      '[old-link](#install-with-nugethttpswwwnugetorgpackagesalertifyjs) [old-hindi](#हनद)',
+      '',
+    ].join('\n'));
+    try {
+      expect(brokenLinks(repo, ['docs/slugs.md']).map(b => b.target)).toEqual([
+        '#install-with-nugethttpswwwnugetorgpackagesalertifyjs',
+        '#हनद',
+      ]);
+    } finally { fs.rmSync(path.join(repo, 'docs/slugs.md')); }
   });
 
   // Value: protects=fence detection follows CommonMark, so a line that opens with an inline code span (as

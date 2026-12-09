@@ -15,8 +15,33 @@ export function stripDocLinkLineSuffix(rel: string): string {
   return /\.md$/i.test(rel) ? rel : rel.replace(/:\d+(?:-\d+)?$/, '');
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  '&lt;': '<',
+  '&gt;': '>',
+  '&amp;': '&',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&apos;': "'",
+};
+
+/**
+ * GitHub-style heading anchor slug: render the heading through CommonMark/GFM (keeping link text, dropping image
+ * nodes, keeping inline code literal, and stripping HTML tags), then retain Unicode letters, numbers, combining marks,
+ * ASCII spaces, underscores, and hyphens.
+ */
 export function githubSlug(heading: string): string {
-  return heading.trim().toLowerCase().replace(/<[^>]+>/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+  const trimmed = heading.trim();
+  if (!trimmed) return '';
+  const html = Bun.markdown
+    .html(`# ${trimmed.replace(/[\r\n]+/g, ' ')}`, { strikethrough: true, tagFilter: true })
+    .replace(/\n$/, '');
+  let text = '';
+  new HTMLRewriter().onDocument({ text(chunk) { text += chunk.text; } }).transform(html);
+  return text
+    .replace(/&(?:lt|gt|amp|quot|#39|apos);/g, m => HTML_ENTITIES[m]!)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M} _-]/gu, '')
+    .replace(/ /g, '-');
 }
 
 /**
