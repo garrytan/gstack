@@ -12,8 +12,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fragmentSlug } from './changelog-fragments';
 import { laneMapping, recordCiResult, type ShipLaneMapping } from './ci-carry';
-import { isConfigUnavailable, loadConfigFromBase } from './pregate/config';
-import { groupAlive, killTree } from './pregate/supervise';
+import { isConfigUnavailable, loadConfigFromBase, loadConfigFromUser } from './pregate/config';
+import { defaultUserConfigPath } from './pregate/context';
+import { groupAlive, killGroup, killTree } from './pregate/supervise';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides, stampOnlyLine } from './stamp-only';
 import { DEFAULT_POLICY, matchesAny } from './ship-policy';
@@ -44,53 +45,100 @@ export function gh(cwd: string, args: string[], timeout = 60_000): Run {
 export function sh(cwd: string, command: string, timeout = 1_800_000): Run {
   return done(runBashSync(command, { cwd, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 }));
 }
-const ACTIVE_SHIP_PIDS = new Set<number>();
+/** Active async children: pid -> whether it runs in its own detached process group. */
+const ACTIVE_SHIP_PIDS = new Map<number, boolean>();
+const PENDING_SHIP_GROUPS = new Set<number>();
 let SHIP_SHUTTING_DOWN = false;
-let SHIP_SIGNALS_INSTALLED = false;
+let SHIP_HANDLERS_ATTACHED = false;
+let SHIP_SIGNAL_SHUTTING = false;
+
+function signalShipChild(pid: number, detached: boolean, signal: NodeJS.Signals): Set<number> {
+  if (process.platform === 'win32') {
+    killTree(pid, signal);
+    return new Set([pid]);
+  }
+  if (detached) return killTree(pid, signal);
+  try { process.kill(pid, signal); } catch { /* already gone */ }
+  return killTree(pid, signal);
+}
+
+function pidOrGroupAlive(pid: number, detached: boolean, groups: Set<number>): boolean {
+  if (process.platform === 'win32') return false;
+  if (detached) return [...groups].some(g => g > 1 && groupAlive(g));
+  try { process.kill(pid, 0); return true; } catch (e: any) { if (e?.code === 'EPERM') return true; }
+  return [...groups].some(g => g > 1 && g !== pid && groupAlive(g));
+}
 
 export function cancelActiveShipChildren(): number {
-  const pids = [...ACTIVE_SHIP_PIDS];
-  for (const pid of pids) killTree(pid, 'SIGKILL');
+  const entries = [...ACTIVE_SHIP_PIDS.entries()];
+  for (const [pid, detached] of entries) signalShipChild(pid, detached, 'SIGKILL');
+  for (const g of PENDING_SHIP_GROUPS) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
   ACTIVE_SHIP_PIDS.clear();
-  return pids.length;
+  PENDING_SHIP_GROUPS.clear();
+  return entries.length;
 }
 
 export async function cancelActiveShipChildrenGraceful(graceMs = 2500): Promise<number> {
   SHIP_SHUTTING_DOWN = true;
-  const pids = [...ACTIVE_SHIP_PIDS];
-  if (!pids.length) return 0;
+  const entries = [...ACTIVE_SHIP_PIDS.entries()];
+  if (!entries.length) return 0;
   if (process.platform === 'win32') return cancelActiveShipChildren();
-  const targets = pids.map(pid => ({ pid, groups: killTree(pid, 'SIGTERM') }));
+  const targets = entries.map(([pid, detached]) => {
+    const groups = signalShipChild(pid, detached, 'SIGTERM');
+    if (detached) for (const g of groups) if (g > 1) PENDING_SHIP_GROUPS.add(g);
+    return { pid, detached, groups };
+  });
   const deadline = Date.now() + graceMs;
   while (Date.now() < deadline) {
-    const anyAlive = targets.some(t => [...t.groups].some(g => g > 1 && groupAlive(g)));
+    const anyAlive = targets.some(t => pidOrGroupAlive(t.pid, t.detached, t.groups));
     if (!anyAlive) break;
     await new Promise(res => setTimeout(res, 50));
   }
   for (const t of targets) {
-    killTree(t.pid, 'SIGKILL', t.groups);
+    if (t.detached) {
+      for (const g of t.groups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
+      if (ACTIVE_SHIP_PIDS.has(t.pid)) killTree(t.pid, 'SIGKILL', t.groups);
+      for (const g of t.groups) PENDING_SHIP_GROUPS.delete(g);
+    } else {
+      if (ACTIVE_SHIP_PIDS.has(t.pid)) signalShipChild(t.pid, false, 'SIGKILL');
+    }
     ACTIVE_SHIP_PIDS.delete(t.pid);
   }
-  return pids.length;
+  return entries.length;
 }
 
-/** Reap every detached child process tree when a ship helper CLI is cancelled or exits. */
-export function installShipSignalHandlers(): void {
-  if (SHIP_SIGNALS_INSTALLED) return;
-  SHIP_SIGNALS_INSTALLED = true;
-  let shutting = false;
-  const handle = (code: number) => () => {
-    if (shutting) {
-      cancelActiveShipChildren();
-      process.exit(code);
-    }
-    shutting = true;
-    void cancelActiveShipChildrenGraceful(2500).then(() => process.exit(code));
-  };
-  process.on('SIGINT', handle(130));
-  process.on('SIGTERM', handle(143));
-  process.on('SIGHUP', handle(129));
-  process.on('exit', () => { cancelActiveShipChildren(); });
+const onShipSignal = (code: number) => () => {
+  if (SHIP_SIGNAL_SHUTTING) {
+    cancelActiveShipChildren();
+    process.exit(code);
+  }
+  SHIP_SIGNAL_SHUTTING = true;
+  void cancelActiveShipChildrenGraceful(2500).then(() => process.exit(code));
+};
+const SHIP_SIG_HANDLERS: Array<['SIGINT' | 'SIGTERM' | 'SIGHUP', () => void]> = [
+  ['SIGINT', onShipSignal(130)],
+  ['SIGTERM', onShipSignal(143)],
+  ['SIGHUP', onShipSignal(129)],
+];
+const onShipExit = () => { cancelActiveShipChildren(); };
+
+/** Attach signal cleanup handlers ONLY while async children are live, so synchronous git/push steps keep default OS termination. */
+function trackShipChild(pid: number, detached: boolean): void {
+  ACTIVE_SHIP_PIDS.set(pid, detached);
+  if (!SHIP_HANDLERS_ATTACHED) {
+    SHIP_HANDLERS_ATTACHED = true;
+    for (const [sig, fn] of SHIP_SIG_HANDLERS) process.on(sig, fn);
+    process.on('exit', onShipExit);
+  }
+}
+
+function untrackShipChild(pid: number): void {
+  ACTIVE_SHIP_PIDS.delete(pid);
+  if (ACTIVE_SHIP_PIDS.size === 0 && SHIP_HANDLERS_ATTACHED && !SHIP_SHUTTING_DOWN) {
+    SHIP_HANDLERS_ATTACHED = false;
+    for (const [sig, fn] of SHIP_SIG_HANDLERS) process.off(sig, fn);
+    process.off('exit', onShipExit);
+  }
 }
 
 function tailBuffer(maxBytes: number) {
@@ -127,16 +175,17 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
   if (SHIP_SHUTTING_DOWN) return new Promise(() => {});
   const maxBytes = opts.maxBytes ?? 200_000;
   const graceMs = opts.graceMs ?? 2500;
+  const detached = !!opts.parentGuard && process.platform !== 'win32';
   return new Promise(resolve => {
     const child = spawn(inv.cmd, inv.argv, {
       cwd,
       env: opts.parentGuard ? { ...process.env, GSTACK_PARENT_GUARD: String(process.pid) } : process.env,
       stdio: [opts.parentGuard ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
+      detached,
       windowsHide: true,
     });
     child.stdin?.on('error', () => {});
-    if (child.pid) ACTIVE_SHIP_PIDS.add(child.pid);
+    if (child.pid) trackShipChild(child.pid, detached);
     const out = tailBuffer(maxBytes);
     const err = tailBuffer(maxBytes);
     child.stdout?.on('data', d => out.push(d));
@@ -151,10 +200,10 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
       clearTimeout(timer);
       if (escalate) clearTimeout(escalate);
       child.stdin?.destroy();
+      if (child.pid) untrackShipChild(child.pid);
       if (SHIP_SHUTTING_DOWN) return;
-      if (child.pid) {
-        ACTIVE_SHIP_PIDS.delete(child.pid);
-        if (timedOut && process.platform !== 'win32') killTree(child.pid, 'SIGKILL', killedGroups);
+      if (child.pid && timedOut && detached) {
+        for (const g of killedGroups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
       }
       const stderrText = errorMsg ? [errorMsg, err.text()].filter(Boolean).join('\n') : err.text();
       resolve({ status, stdout: out.text(), stderr: stderrText, ...(timedOut ? { timedOut: true } : {}) });
@@ -162,9 +211,9 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
     const timer = setTimeout(() => {
       timedOut = true;
       if (!child.pid) return;
-      killedGroups = killTree(child.pid, 'SIGTERM');
+      killedGroups = signalShipChild(child.pid, detached, 'SIGTERM');
       escalate = setTimeout(() => {
-        if (child.pid) killedGroups = killTree(child.pid, 'SIGKILL', killedGroups);
+        if (child.pid) killedGroups = signalShipChild(child.pid, detached, 'SIGKILL');
       }, graceMs);
     }, timeout);
     child.on('error', e => finish(null, e.message));
@@ -316,27 +365,22 @@ export async function carryLane(cwd: string, base: string, l: { label: string; c
   const inv = scriptInvocation(path.join(BIN_DIR, 'gstack-evidence'), ['record-ci', '--label', l.label, '--base', base, '--remote-gate-stands-in', '--', l.command]);
   if (!inv.ok) return { label: l.label, exit: null, testsRan: 'unknown', log: '-', carryNone: `record_failed: ${inv.error}` };
   const rec = await new Promise<{ status: number | null; stderr: string; bound: boolean }>(resolve => {
-    const child = spawn(inv.cmd, inv.argv, { cwd, stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
-    if (child.pid) ACTIVE_SHIP_PIDS.add(child.pid);
-    let stderr = '', local = false, bound = false, killed = false, settled = false;
-    let killedGroups = new Set<number>();
+    const child = spawn(inv.cmd, inv.argv, { cwd, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    if (child.pid) trackShipChild(child.pid, false);
+    let stderr = '', local = false, bound = false, settled = false;
     let escalate: ReturnType<typeof setTimeout> | null = null;
     const stopChild = () => {
-      killed = true;
       if (!child.pid) return;
-      killedGroups = killTree(child.pid, 'SIGTERM');
-      escalate = setTimeout(() => { if (child.pid) killedGroups = killTree(child.pid, 'SIGKILL', killedGroups); }, 2500);
+      signalShipChild(child.pid, false, 'SIGTERM');
+      escalate = setTimeout(() => { if (child.pid) signalShipChild(child.pid, false, 'SIGKILL'); }, 2500);
     };
     const finish = (status: number | null, errMsg?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (escalate) clearTimeout(escalate);
+      if (child.pid) untrackShipChild(child.pid);
       if (SHIP_SHUTTING_DOWN) return;
-      if (child.pid) {
-        ACTIVE_SHIP_PIDS.delete(child.pid);
-        if (killed && process.platform !== 'win32') killTree(child.pid, 'SIGKILL', killedGroups);
-      }
       resolve({ status, stderr: errMsg ? [errMsg, stderr].filter(Boolean).join('\n') : stderr, bound });
     };
     let timer = setTimeout(() => { bound = true; stopChild(); }, timeoutS * 1000);
@@ -384,15 +428,23 @@ export function stepBudget(cwd: string, base: string | undefined, flagValue: str
   return { seconds: 3600, source: 'the default; set --step-timeout or step_timeout_s' };
 }
 
-/** Forward --timeout or a larger explicit --step-timeout to gstack-pregate so runners are not cut off by a shorter default. */
+/** Forward --timeout or a larger explicit --step-timeout to gstack-pregate so runners are not cut off by a shorter base or user-policy timeout. */
 export function pregateStepTimeoutArgs(cwd: string, base: string | undefined, step: StepBudget, explicitStepTimeout: string | undefined, explicitTimeout?: string): string[] {
   if (explicitTimeout) return ['--timeout', explicitTimeout];
   if (explicitStepTimeout === undefined) return [];
   const loaded = base ? loadConfigFromBase(cwd, base) : null;
-  const baseRunnerS = loaded && !isConfigUnavailable(loaded) && !loaded.errors.length && loaded.config.timeout_s
+  let configuredRunnerS: number | null = loaded && !isConfigUnavailable(loaded) && !loaded.errors.length && loaded.present
     ? loaded.config.timeout_s
-    : 600;
-  return step.seconds > baseRunnerS ? ['--step-timeout', explicitStepTimeout] : [];
+    : null;
+  if (configuredRunnerS === null && (!loaded || (!isConfigUnavailable(loaded) && !loaded.present))) {
+    const userPath = defaultUserConfigPath(cwd);
+    const userLoaded = userPath ? loadConfigFromUser(userPath) : null;
+    if (userLoaded && !isConfigUnavailable(userLoaded) && !userLoaded.errors.length && userLoaded.present) {
+      configuredRunnerS = userLoaded.config.timeout_s;
+    }
+  }
+  const effectiveRunnerS = configuredRunnerS ?? 600;
+  return step.seconds > effectiveRunnerS ? ['--step-timeout', explicitStepTimeout] : [];
 }
 
 /** A pregate the step budget stopped: a verdict-free line and the way out, never `unreadable (exit 143)`. */

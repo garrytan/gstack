@@ -72,6 +72,7 @@ export interface Supervised {
 }
 
 const ACTIVE = new Set<number>();
+const PENDING_GROUPS = new Set<number>();
 let SHUTTING_DOWN = false;
 const USER_HZ = 100;
 const CPU_SAMPLE_MS = 1_000;
@@ -84,26 +85,33 @@ export function groupAlive(pgid: number): boolean {
   try { process.kill(-pgid, 0); return true; } catch (e: any) { return e?.code === 'EPERM'; }
 }
 
-/** SIGKILL every supervised process tree still running (synchronous exit safety net and second-signal escalation). */
+/** SIGKILL every supervised process tree and any saved shutdown groups (synchronous exit safety net and second-signal escalation). */
 export function cancelActive(): number {
   const pids = [...ACTIVE];
   for (const pid of pids) killTree(pid, 'SIGKILL');
+  for (const g of PENDING_GROUPS) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
   ACTIVE.clear();
+  PENDING_GROUPS.clear();
   return pids.length;
 }
 
 /**
  * Reap every active supervised process tree cleanly: send SIGTERM to each group
  * in the tree, wait up to `graceMs` (returning early once every group exits),
- * then escalate surviving groups to SIGKILL. Keeps ACTIVE populated during the
- * grace window so a synchronous `exit` handler still reaps them on abrupt stop.
+ * then escalate surviving groups to SIGKILL. Retains discovered groups in
+ * PENDING_GROUPS so a second signal or `exit` fallback never loses a detached
+ * descendant whose immediate parent already exited.
  */
 export async function cancelActiveGraceful(graceMs = 1000, opts: { keepShutdown?: boolean } = {}): Promise<number> {
   if (opts.keepShutdown) SHUTTING_DOWN = true;
   const pids = [...ACTIVE];
   if (!pids.length) return 0;
   if (process.platform === 'win32') return cancelActive();
-  const targets = pids.map(pid => ({ pid, groups: killTree(pid, 'SIGTERM') }));
+  const targets = pids.map(pid => {
+    const groups = killTree(pid, 'SIGTERM');
+    for (const g of groups) if (g > 1) PENDING_GROUPS.add(g);
+    return { pid, groups };
+  });
   const deadline = Date.now() + graceMs;
   while (Date.now() < deadline) {
     const anyAlive = targets.some(t => [...t.groups].some(g => g > 1 && groupAlive(g)));
@@ -111,8 +119,10 @@ export async function cancelActiveGraceful(graceMs = 1000, opts: { keepShutdown?
     await new Promise(res => setTimeout(res, 50));
   }
   for (const t of targets) {
-    killTree(t.pid, 'SIGKILL', t.groups);
+    for (const g of t.groups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
+    if (ACTIVE.has(t.pid)) killTree(t.pid, 'SIGKILL', t.groups);
     ACTIVE.delete(t.pid);
+    for (const g of t.groups) PENDING_GROUPS.delete(g);
   }
   return pids.length;
 }
@@ -582,8 +592,9 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
       settled = true;
       clearInterval(timer);
       if (escalate) clearTimeout(escalate);
+      if (child.pid) ACTIVE.delete(child.pid);
       if (SHUTTING_DOWN) return;
-      if (child.pid) { ACTIVE.delete(child.pid); if (process.platform !== 'win32') { if (outcome) killTree(child.pid, 'SIGKILL', killed); else killGroup(child.pid, 'SIGKILL'); } }
+      if (child.pid && process.platform !== 'win32') { if (outcome) killTree(child.pid, 'SIGKILL', killed); else killGroup(child.pid, 'SIGKILL'); }
       try { size = fs.statSync(o.log).size; } catch { /* log removed */ }
       readNew();
       const done: Supervised['outcome'] = error ? 'spawn-failed' : (outcome ?? 'exited');

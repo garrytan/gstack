@@ -250,7 +250,7 @@ export function buildContext(o: BuildContextOptions): ContextLoad {
   // A lane that exists but is not platform-tier on this host already runs here, so only an unknown id is worth a line.
   for (const id of config.local) if (!lanes.some(l => l.id === id)) explain.push(`local: ${id} matches no workflow lane; ignored`);
   const defaultTimeoutMs = (config.timeout_s ?? 600) * 1000;
-  const stepFromConfigMs = !config.timeout_s && config.step_timeout_s && config.step_timeout_s * 1000 > defaultTimeoutMs ? config.step_timeout_s * 1000 : undefined;
+  const stepFromConfigMs = configLoad.kind === 'base' && !o.remote && !config.timeout_s && config.step_timeout_s && config.step_timeout_s * 1000 > defaultTimeoutMs ? config.step_timeout_s * 1000 : undefined;
   const timeoutMs = o.timeoutMs ?? o.stepTimeoutMs ?? stepFromConfigMs ?? defaultTimeoutMs;
   const timeoutSource = o.timeoutMs !== undefined ? '--timeout' : o.stepTimeoutMs !== undefined ? '--step-timeout' : stepFromConfigMs !== undefined ? `step_timeout_s from ${configLoad.label}` : config.timeout_s ? `timeout_s from ${configLoad.label}` : 'the 600 s default';
   return {

@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { buildContext } from '../lib/pregate/context';
-import { pregateStepTimeoutArgs } from '../lib/ship-bin-common';
+import { binAsync, pregateStepTimeoutArgs } from '../lib/ship-bin-common';
 import { formatPregateDetail } from '../lib/ship-preflight';
 import { BASE_PREGATE, BIN, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 import { lineOf, PREFLIGHT, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
@@ -100,6 +100,20 @@ describe('bug 1: --step-timeout propagates into per-runner timeout (no 600s sile
       expect(fromCfg.ctx.timeoutMs).toBe(7_200_000);
       expect(fromCfg.ctx.timeoutSource).toContain('step_timeout_s from ');
     }
+
+    const fromHead = buildContext({ repoRoot: repoWithStepCfg.work, base: 'main', policyFrom: 'head', allowRepoCommands: true, env: { ...process.env, ...repoWithStepCfg.env } });
+    expect('ctx' in fromHead).toBe(true);
+    if ('ctx' in fromHead) {
+      expect(fromHead.ctx.timeoutMs).toBe(600_000);
+      expect(fromHead.ctx.timeoutSource).toBe('the 600 s default');
+    }
+
+    const fromRemote = buildContext({ repoRoot: repoWithStepCfg.work, base: 'main', policyFrom: 'base', allowRepoCommands: true, remote: { spendCapUsd: 10 }, env: { ...process.env, ...repoWithStepCfg.env } });
+    expect('ctx' in fromRemote).toBe(true);
+    if ('ctx' in fromRemote) {
+      expect(fromRemote.ctx.timeoutMs).toBe(600_000);
+      expect(fromRemote.ctx.timeoutSource).toBe('the 600 s default');
+    }
   });
 
   test('gstack-pregate accepts --step-timeout directly and applies it to the runner process', () => {
@@ -128,6 +142,21 @@ describe('bug 1: --step-timeout propagates into per-runner timeout (no 600s sile
     expect(pregateStepTimeoutArgs(repo.work, 'main', { seconds: 3, source: '--step-timeout' }, '3')).toEqual([]);
     expect(pregateStepTimeoutArgs(repo.work, 'main', { seconds: 3600, source: 'the default; set --step-timeout or step_timeout_s' }, undefined)).toEqual([]);
     expect(pregateStepTimeoutArgs(repo.work, 'main', { seconds: 7200, source: '--step-timeout' }, '7200', '1200')).toEqual(['--timeout', '1200']);
+
+    const noBase = makeFixtureRepo({ pregate: null });
+    repos.push(noBase);
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    try {
+      process.env.GSTACK_STATE_ROOT = noBase.env.GSTACK_STATE_ROOT;
+      const { defaultUserConfigPath } = require('../lib/pregate/context');
+      const userCfg = defaultUserConfigPath(noBase.work);
+      fs.mkdirSync(path.dirname(userCfg), { recursive: true });
+      fs.writeFileSync(userCfg, JSON.stringify({ ...BASE_PREGATE, timeout_s: 1 }) + '\n');
+      expect(pregateStepTimeoutArgs(noBase.work, 'main', { seconds: 15, source: '--step-timeout' }, '15')).toEqual(['--step-timeout', '15']);
+    } finally {
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevState;
+    }
   });
 
   test('gstack-ship-preflight --tests-only --step-timeout forwards the budget so runners are not cut off by a shorter default timeout', () => {
@@ -297,9 +326,34 @@ test('spawns graceful, SIGTERM-ignoring, and detached grandchildren', async () =
 
     const pids = await waitPids(path.join(f.root, 'tree.pids'), 4);
     strayPids.push(...pids);
+    const readyAt = Date.now() + 10_000;
+    while (!fs.existsSync(path.join(f.root, 'graceful-ready.txt')) && Date.now() < readyAt) await Bun.sleep(25);
     child.kill('SIGKILL');
     await exited;
 
     for (const pid of pids) expect(await goneSoon(pid, 6000), `pid ${pid} should be reaped after parent SIGKILL`).toBe(true);
+    expect(fs.existsSync(path.join(f.root, 'graceful-term.txt'))).toBe(true);
+  });
+
+  test.skipIf(process.platform === 'win32')('GSTACK_PARENT_GUARD exits 143 immediately when the named parent died before startup', async () => {
+    const repo = makeFixtureRepo();
+    repos.push(repo);
+    const shortLived = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    const deadPid = shortLived.pid!;
+    await new Promise<void>(resolve => shortLived.on('exit', () => resolve()));
+
+    const r = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'tests'], {
+      GSTACK_PARENT_GUARD: String(deadPid),
+    });
+    expect(r.status).toBe(143);
+    expect(r.err).toContain('cancelled by parent-exit');
+    expect(fs.existsSync(path.join(repo.work, '.gstack/tmp/pregate.json'))).toBe(false);
+  });
+
+  test('binAsync detaches signal cleanup handlers after the child exits', async () => {
+    const before = process.listenerCount('SIGTERM');
+    const res = await binAsync(process.cwd(), 'gstack-pregate', ['--help'], 10_000);
+    expect(res.status).toBe(0);
+    expect(process.listenerCount('SIGTERM')).toBe(before);
   });
 });
