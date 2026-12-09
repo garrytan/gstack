@@ -135,7 +135,7 @@ Applies to every builder reply. If the user shifts toward customers/revenue/comp
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Phases 2.5–3: Related Designs, Landscape & Premise Challenge
-- **2.5 Related designs:** After the first Phase 2 answer, `grep -li "<kw1>\|<kw2>\|<kw3>" "$GSTACK_STATE_ROOT"/projects/$SLUG/*-design-*.md 2>/dev/null`; if found, summarize overlap and ask via AskUserQuestion whether to build on it or start fresh.
+- **2.5 Related designs:** After the first Phase 2 answer, run Phase 2.5 in `sections/preflight.md`; if found, summarize overlap and ask via AskUserQuestion whether to build on it or start fresh.
 - **2.75 Privacy gate (search only):** Before landscape search, ask via AskUserQuestion: **A)** Search generalized category terms **B)** Skip (stay private). Search consent never authorizes third-party web actions; if skipped, skip landscape search.
 > **STOP.** Before Phase 2.75 search (after privacy gate), Read `~/.claude/skills/gstack/office-hours/sections/landscape.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.

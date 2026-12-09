@@ -67,8 +67,8 @@ BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
 USER=$(whoami)
 DATETIME=$(date +%Y%m%d-%H%M%S)
 setopt +o nomatch 2>/dev/null || true  # zsh compat
-PRIOR=$(ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-$BRANCH-design-*.md 2>/dev/null | head -1)
-[ -n "$PRIOR" ] && echo "PRIOR=$PRIOR"
+PRIOR=$(ls -t "$GSTACK_STATE_ROOT/projects/$SLUG/$USER-$BRANCH-design-"[0-9]*.md 2>/dev/null | head -1)
+if [ -n "$PRIOR" ]; then echo "PRIOR=$PRIOR"; fi
 ```
 
 **Design lineage:** If `$PRIOR` was printed above, add a `Supersedes:` field referencing it so design revisions chain across office hours sessions.
