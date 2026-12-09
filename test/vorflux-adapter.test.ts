@@ -946,6 +946,164 @@ chmod +x "${fakeBin}"`;
     expect(check10.status).toBe(0);
     expect(check10.stdout).toContain(`BUN: ok (10.0.0 >= 1.4.2 at ${sysBun10})`);
     expect(check10.stdout).not.toContain('export PATH=');
+
+    // 8. Later PATH entry behind stale 1.3.14 is discovered offline and beats older managed 1.4.2.
+    const laterPathDir = path.join(fx.dir, 'opt-bun-144');
+    const laterPathBun = writeBun(laterPathDir, '1.4.4');
+    for (const storePath of [path.join(fx.dir, 'empty-store'), only142Root]) {
+      const laterEnv = {
+        ...keep142Env,
+        PATH: `${staleDir}:${laterPathDir}:${noBunPath}`,
+        GSTACK_BUN_TOOL_ROOT: storePath,
+      };
+      const checkLater = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], laterEnv);
+      expect(checkLater.status).toBe(0);
+      expect(checkLater.stdout).toContain(`BUN: ok (1.4.4 >= 1.4.2 at ${laterPathBun})`);
+      expect(checkLater.stdout).toContain(`export PATH='${laterPathDir}':"$PATH"`);
+    }
+
+    // 9. Relative BUN_INSTALL exports an absolute PATH entry that survives cd.
+    const relBunRoot = path.join(fx.dir, 'rel-bun-install');
+    const relBunBin = path.join(relBunRoot, 'bin');
+    writeBun(relBunBin, '1.4.4');
+    const relFromRoot = path.relative(ROOT, relBunRoot);
+    const relEnv = {
+      ...keep142Env,
+      PATH: `${staleDir}:${noBunPath}`,
+      BUN_INSTALL: relFromRoot,
+      GSTACK_BUN_TOOL_ROOT: path.join(fx.dir, 'empty-store'),
+    };
+    const relOut = runInstall(['--env', '--dir', fx.checkout], relEnv);
+    expect(relOut.status).toBe(0);
+    const relBinReal = fs.realpathSync(relBunBin);
+    expect(relOut.stdout).toContain(`export PATH='${relBinReal}':"$PATH"`);
+    const relRoundTrip = spawnSync(
+      'sh',
+      ['-c', `eval "$(sh "${INSTALL_SH}" --env --dir "${fx.checkout}")" && cd / && bun --version`],
+      { cwd: ROOT, encoding: 'utf8', timeout: 20_000, env: { ...process.env, ...relEnv } },
+    );
+    expect(relRoundTrip.status).toBe(0);
+    expect(relRoundTrip.stdout.trim()).toBe('1.4.4');
+
+    // 10. SemVer prerelease identifiers compare numerically/lexically (canary.10 > canary.2).
+    const canaryHome = path.join(fx.dir, 'canary-home');
+    writeBun(path.join(canaryHome, '.local', 'bin'), '1.4.4-canary.2');
+    const canary10 = writeBun(path.join(canaryHome, '.bun', 'bin'), '1.4.4-canary.10');
+    const canaryCheck = runInstall(['--check', '--dir', fx.checkout, '--repo', fx.origin], {
+      ...keep142Env,
+      HOME: canaryHome,
+      PATH: noBunPath,
+      GSTACK_BUN_TOOL_ROOT: path.join(fx.dir, 'empty-store'),
+    });
+    expect(canaryCheck.status).toBe(0);
+    expect(canaryCheck.stdout).toContain(`BUN: ok (1.4.4-canary.10 >= 1.4.2 at ${canary10})`);
+  });
+
+  test('upgrade_bun_verified prefers verified GSTACK_BUN_DEFAULT >= REQ_BUN and falls back to exact REQ_BUN', () => {
+    const noBunPath = (process.env.PATH ?? '/usr/bin:/bin')
+      .split(path.delimiter)
+      .filter((d) => d && !fs.existsSync(path.join(d, 'bun')))
+      .join(path.delimiter) || '/usr/bin:/bin';
+    const freshEpoch = String(1_700_000_000 + 100);
+
+    const runVerifiedUpgradeCase = (verScriptBody: string, expectedVer: string) => {
+      const fx = initOriginAndClone({ packageBun: '>=1.4.2' });
+      const binDir = path.join(fx.checkout, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'gstack-bun-version.sh'), verScriptBody, { mode: 0o644 });
+      spawnSync('git', ['add', 'bin/gstack-bun-version.sh'], { cwd: fx.checkout, env: fx.gitEnv, timeout: 15_000 });
+      spawnSync('git', ['commit', '-q', '-m', 'add fake ver script'], { cwd: fx.checkout, env: fx.gitEnv, timeout: 15_000 });
+      spawnSync('git', ['push', '--quiet', 'origin', 'main'], { cwd: fx.checkout, env: fx.gitEnv, timeout: 15_000 });
+
+      const stubs = path.join(fx.dir, 'stubs');
+      const toolRoot = path.join(fx.dir, 'tool-root');
+      const homeDir = path.join(fx.dir, 'home');
+      const urlLog = path.join(fx.dir, 'curl-url.txt');
+      fs.mkdirSync(stubs, { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(stubs, 'curl'),
+        `#!/usr/bin/env sh
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    https://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' "$url" > "${urlLog}"
+printf 'fake-zip' > "$out"
+`,
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(
+        path.join(stubs, 'sha256sum'),
+        '#!/usr/bin/env sh\nprintf "deadbeef  %s\n" "$1"\n',
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(
+        path.join(stubs, 'unzip'),
+        `#!/usr/bin/env sh
+dest=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -d) dest="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$dest/bun-linux-x64"
+cat > "$dest/bun-linux-x64/bun" <<'EOF'
+#!/usr/bin/env sh
+[ "$1" = "--version" ] && { echo "${expectedVer}"; exit 0; }
+exit 0
+EOF
+chmod 755 "$dest/bun-linux-x64/bun"
+`,
+        { mode: 0o755 },
+      );
+
+      const res = runInstall(['--dir', fx.checkout, '--repo', fx.origin], {
+        HOME: homeDir,
+        PATH: `${stubs}:${noBunPath}`,
+        GSTACK_BUN_BIN: '',
+        GSTACK_BUN_TOOL_ROOT: toolRoot,
+        BUN_INSTALL: '',
+        VORFLUX_NOW_EPOCH: freshEpoch,
+      });
+      expect(res.status, res.stderr + res.stdout).toBe(0);
+      expect(res.stdout).toContain(`BUN: upgraded (${expectedVer} >= 1.4.2 at ${path.join(toolRoot, expectedVer, 'bun')})`);
+      expect(fs.readFileSync(urlLog, 'utf8')).toContain(`bun-v${expectedVer}/bun-linux-x64.zip`);
+    };
+
+    // Prefers verified GSTACK_BUN_DEFAULT (1.4.4) when >= REQ_BUN (1.4.2)
+    runVerifiedUpgradeCase(
+      `GSTACK_BUN_DEFAULT="1.4.4"
+gstack_bun_target() { echo linux-x64; }
+gstack_bun_archive_sha256() { case "$2" in 1.4.4|1.4.2) echo deadbeef ;; *) return 1 ;; esac; }
+`,
+      '1.4.4',
+    );
+
+    // Falls back to exact REQ_BUN (1.4.2) when GSTACK_BUN_DEFAULT is below floor
+    runVerifiedUpgradeCase(
+      `GSTACK_BUN_DEFAULT="1.4.1"
+gstack_bun_target() { echo linux-x64; }
+gstack_bun_archive_sha256() { case "$2" in 1.4.2) echo deadbeef ;; *) return 1 ;; esac; }
+`,
+      '1.4.2',
+    );
+
+    // Falls back to exact REQ_BUN (1.4.2) when GSTACK_BUN_DEFAULT lacks a checksum
+    runVerifiedUpgradeCase(
+      `GSTACK_BUN_DEFAULT="1.4.4"
+gstack_bun_target() { echo linux-x64; }
+gstack_bun_archive_sha256() { case "$2" in 1.4.2) echo deadbeef ;; *) return 1 ;; esac; }
+`,
+      '1.4.2',
+    );
   });
 });
 

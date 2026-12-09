@@ -150,10 +150,39 @@ semver_cmp() {
         if (ai > bi) { print 1; exit 0; }
         if (ai < bi) { print -1; exit 0; }
       }
-      pre_a = (match(raw_a, /[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+/) > 0 ? 1 : 0);
-      pre_b = (match(raw_b, /[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+/) > 0 ? 1 : 0);
-      if (pre_a != pre_b) {
-        print (pre_a ? -1 : 1);
+      pre_a = "";
+      pre_b = "";
+      if (match(raw_a, /[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+/)) {
+        t = substr(raw_a, RSTART, RLENGTH);
+        sub(/^[0-9]+\.[0-9]+\.[0-9]+-/, "", t);
+        pre_a = t;
+      }
+      if (match(raw_b, /[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+/)) {
+        t = substr(raw_b, RSTART, RLENGTH);
+        sub(/^[0-9]+\.[0-9]+\.[0-9]+-/, "", t);
+        pre_b = t;
+      }
+      if (pre_a == "" && pre_b == "") { print 0; exit 0; }
+      if (pre_a == "") { print 1; exit 0; }
+      if (pre_b == "") { print -1; exit 0; }
+      na = split(pre_a, pa, ".");
+      nb = split(pre_b, pb, ".");
+      n = (na > nb ? na : nb);
+      for (i = 1; i <= n; i++) {
+        if (i > na) { print -1; exit 0; }
+        if (i > nb) { print 1; exit 0; }
+        if (pa[i] == pb[i]) continue;
+        a_num = (pa[i] ~ /^[0-9]+$/);
+        b_num = (pb[i] ~ /^[0-9]+$/);
+        if (a_num && b_num) {
+          print ((pa[i] + 0) > (pb[i] + 0) ? 1 : -1);
+          exit 0;
+        }
+        if (a_num != b_num) {
+          print (a_num ? -1 : 1);
+          exit 0;
+        }
+        print (pa[i] > pb[i] ? 1 : -1);
         exit 0;
       }
       print 0;
@@ -304,6 +333,34 @@ resolve_bun_bin() {
     fi
   done
 
+  # Also scan any remaining non-managed PATH entries so a compatible Bun behind
+  # a stale binary is still found (and beats an older managed fallback).
+  rb_path_rest="${PATH:-}"
+  while [ -n "$rb_path_rest" ]; do
+    case "$rb_path_rest" in
+      *:*)
+        rb_path_dir="${rb_path_rest%%:*}"
+        rb_path_rest="${rb_path_rest#*:}"
+        ;;
+      *)
+        rb_path_dir="$rb_path_rest"
+        rb_path_rest=""
+        ;;
+    esac
+    [ -z "$rb_path_dir" ] && rb_path_dir="."
+    rb_cand="${rb_path_dir%/}/bun"
+    [ -f "$rb_cand" ] && [ -x "$rb_cand" ] || continue
+    is_managed_bun_path "$rb_cand" "$rb_tool_root" && continue
+    [ -z "$rb_fallback" ] && rb_fallback="$rb_cand"
+    rb_ver=$(bun_version_of "$rb_cand" || true)
+    if [ -n "$rb_ver" ] && semver_gte "$rb_ver" "$rb_req"; then
+      if [ -z "$rb_best_bin" ] || semver_gt "$rb_ver" "$rb_best_ver"; then
+        rb_best_bin="$rb_cand"
+        rb_best_ver="$rb_ver"
+      fi
+    fi
+  done
+
   if [ -n "$rb_best_bin" ]; then
     printf '%s' "$rb_best_bin"
     return 0
@@ -411,7 +468,11 @@ print_exports() {
       fi
     fi
     if [ "$pe_need_path" -eq 1 ]; then
-      printf 'export PATH=%s:"$PATH"\n' "$(shell_quote "$pe_selected_dir")"
+      case "$pe_selected_dir" in
+        /*) pe_export_dir="$pe_selected_dir" ;;
+        *) pe_export_dir="$pe_selected_dir_real" ;;
+      esac
+      printf 'export PATH=%s:"$PATH"\n' "$(shell_quote "$pe_export_dir")"
     fi
   fi
   printf 'export GSTACK_HOST=vorflux\n'
