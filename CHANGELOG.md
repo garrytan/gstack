@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.109.3.0] - 2026-12-09
+
+- Added Principle 10 (*Clear Thinking, Fewer Moving Parts*) to `ETHOS.md` alongside a harmonizing edit to Principle 1 (*Boil the Ocean*), added a plain-prose thesis and subtraction check across both interactive and unattended `/autoplan` prompts plus a fixed `Scope challenge` rule and sharper simplicity tiebreakers, added a non-blocking `INFORMATIONAL` simplification lens to `/review` without changing the merge blocking floor, and added the matching clear-writing and fewer-moving-parts workflow guidance to `capy/skill/gstack/factory.md`.
+
+- Added a `bun` JSON-parsing and JSON-encoding fallback to `careful/bin/hook-extract.sh` (using `--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}"`) so catastrophic commands such as `rm -rf /` still hard-deny on Bun-only machines without `python3` or `node` on `PATH` instead of degrading to an ask or headless warning.
+- Extended `careful/bin/check-careful.sh` to match destructive PowerShell commands (`Remove-Item -Recurse/-Force`, `Format-Volume`, `Clear-Disk`, `Clear-Content`, `.NET` `IO.Directory`/`IO.File::Delete`, `Invoke-Expression`, `Start-Process` launching a shell, plus Windows PowerShell short aliases and `cmd /s` switches under native Windows Codex) when hooks report `tool_name=Bash` while keeping ordinary non-destructive commands and simple quoted mentions in `echo`/`printf`/`grep`/`rg` allowed.
+
+- Fixed two test flakes in the documentation-audit authority check and the plan-permission fake-CLI worker tests. A mistyped `Edit` to a nonexistent private artifact path that the runtime refuses before touching disk and that is retried identically on the owned artifact now passes without loosening repo or protected-root guards, and the fake-CLI permission tests now use bounded worker teardown, PTY command framing, cross-platform PID verification before cleanup, and safe handling of empty or truncated event logs.
+
+- Memory ingest now discovers and parses Gemini CLI session transcripts under `~/.gemini/tmp` (streaming JSONL, legacy JSON, and subagent chats), honoring `GEMINI_CONFIG_DIR`/`GEMINI_CLI_HOME`/`HOME`, canonical non-symlink containment, `new@` cutoff timestamps, and `--scan-secrets` rendered-page scanning. Existing `transcript_ingest_mode` consent (`recent`, `all`, `new@<UTC>`, and `transcript_repos` allowlists) now covers Gemini CLI sessions alongside Claude Code and Codex.
+
+- Carved `/learn`'s on-demand `taste.md` section across Gemini CLI and all external hosts so `gstack-learn/SKILL.md` matches Claude's lean footprint (~6.3k chars instead of ~16.7k), and guarded `/review` Step 1's `git fetch` to skip remote fetches when `GSTACK_OFFLINE=1` or when no `origin` remote is configured while still reporting stale base coverage.
+
+- Fixed Markdown heading anchor generation in the docs link checker so headings with inline links, code spans, images, or non-Latin combining marks (such as Hindi and Bengali) match GitHub's section anchors without quadratic regex backtracking (thanks to @Barack-zero-to-one for reporting the bug).
+
+- `gstack-outside-voice run` now appends a trailing `OUTPUT CONTRACT` to a private `0o600` copy of the prompt on `review` and `structured` gates for prompt-sending runners (`codex-cli` and `api`, leaving `host-subagent`, non-review gates, and the caller's prompt file untouched) so reviews are no longer discarded when a host prompt omits the `Recommendation:` or `VERDICT:` instruction (reported by Jason Reichl / @jasonLayer in #5214; Co-authored-by: Jason Reichl <139579317+jasonLayer@users.noreply.github.com>).
+- `classifyOutsideReview` now recognizes a closing `VERDICT: NOT_REVIEWED` line (case-insensitive, with markdown/backtick wrappers or fullwidth colon) as `unavailable` (`not_reviewed`) regardless of the language of the explanation above it, fixing non-English "could not review" replies being misclassified as `clean` (Fixes #5222, reported by @rotor54; Co-authored-by: rotor54 <65095028+rotor54@users.noreply.github.com>).
+
+- Pre-merge checks now block deleting or renaming a test file that is still referenced by a `package.json` `scripts` entry (or an unreadable/malformed `package.json`), a `Makefile`/`GNUmakefile`/`*.mk` file, or a `.github/workflows/*.yml`/`.yaml` workflow, even when format or wiring tests cover that config file, unless an explicit `[]` entry in `dependencies` waives the removed test path (part of #3537, reported by M RAGHAVENDRA / @RagavRida; Co-authored-by: M RAGHAVENDRA <168271832+RagavRida@users.noreply.github.com>).
+
+- Raised the Windows free-suite duration-recording job timeout from 60 to 120 minutes so the weekly duration seed refresh completes reliably as the curated Windows-safe test suite grows (#5186).
+
+- Refreshed the Linux and Windows free-suite test duration seeds and long-test allowlist from a full timing pass (#5186).
+
 ## [1.109.2.0] - 2026-12-08
 
 - Removed the unused Trunk flaky-test JUnit uploader workflow (`.github/workflows/trunk-flaky-tests.yml`) and its per-shard JUnit artifact uploads in `.github/workflows/free-tests.yml`, and added a workflow regression guard preventing `trunk-io/analytics-uploader` or `TRUNK_ORG_API_TOKEN` from being reintroduced while keeping the learning-only `trunk-io/dynamic-ci` observers and local flake tracking intact.
