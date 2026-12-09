@@ -1,17 +1,21 @@
 /**
- * DOCX image guard. Filters inline <img> sources before handing HTML to
- * html-to-docx:
+ * DOCX image guard and remote-image inliner. Filters and normalizes <img>
+ * sources before handing HTML to html-to-docx:
  *   1. Defense-in-depth ICNS drop (kept additively from #2753 even though
  *      html-to-docx 2.0.0 now imports fixed external image-size >= 2.2.0).
  *   2. Unreadable/unsupported inline image filtering: when html-to-docx 2.0.0
- *      cannot measure an inline image, its console.warn prints the full raw
- *      data-URI src to stderr (bypassing --quiet and --strict). Dropping or
- *      rejecting unmeasurable inline images here prevents private base64 image
- *      bytes from ever reaching stderr.
+ *      cannot measure an image, its console.warn prints the full raw src
+ *      (data URI or signed remote URL) to stderr, bypassing --quiet and
+ *      silently skipping under --strict.
+ *   3. Bounded remote-image inlining (--allow-network): fetches permitted
+ *      http(s) images with timeout, status check, byte cap, redacted warnings,
+ *      and --strict enforcement so html-to-docx never performs unbounded bare
+ *      fetch() calls or logs raw signed URLs. Offline mode blocks all http(s)
+ *      sources (including unquoted attributes) before html-to-docx runs.
  *
- * After the regex pass, guardDocxImages re-parses the HTML with the same
+ * After the tag pass, guardDocxImages re-parses the HTML with the same
  * html-to-vdom and minifyHTMLString logic html-to-docx 2.0.0 uses and fails
- * closed if any surviving <img> hides an ICNS or unreadable inline image.
+ * closed if any surviving <img> hides an ICNS, unreadable, or remote image.
  */
 import HTMLToVDOM from "html-to-vdom";
 import { imageSize } from "image-size";
@@ -19,8 +23,9 @@ import { StrictModeError } from "./diagram-prepass";
 
 /** html-to-docx's base64 data-URI pattern, shared by prepareImage and buildImage. */
 const DATA_URI = /^data:([A-Za-z-+\/]+);base64,(.+)$/;
-const IMG_TAG = /<img\b[^>]*>/gi;
-const SRC_ATTR = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+/** Matches comments, style/script blocks (skipped), or an <img> tag (group 1). */
+const HTML_IMG_SCAN = /<!--[\s\S]*?-->|<style\b[\s\S]*?<\/style>|<script\b[\s\S]*?<\/script>|(<img\b[^>]*>)/gi;
+const MAX_CONCURRENT_REMOTE_FETCHES = 6;
 
 const INLINE_TAGS = new Set([
   "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn",
@@ -28,7 +33,35 @@ const INLINE_TAGS = new Set([
   "span", "strike", "strong", "sub", "sup", "time", "u", "var",
 ]);
 
+/** Matches html-to-docx 2.0.0's IMAGE_MIME_TYPES table. */
+const IMAGE_MIME_TYPES: Record<string, string> = {
+  bmp: "image/bmp",
+  dds: "image/vnd.ms-dds",
+  gif: "image/gif",
+  heif: "image/heif",
+  ico: "image/vnd.microsoft.icon",
+  jp2: "image/jp2",
+  jpg: "image/jpeg",
+  jxl: "image/jxl",
+  ktx: "image/ktx",
+  png: "image/png",
+  pnm: "image/x-portable-anymap",
+  psd: "image/vnd.adobe.photoshop",
+  svg: "image/svg+xml",
+  tga: "image/x-tga",
+  tiff: "image/tiff",
+  webp: "image/webp",
+};
+
+const REMOTE_IMAGE_TIMEOUT_MS = 15_000;
+const MAX_REMOTE_IMAGE_BYTES = 25 * 1024 * 1024;
+
 interface ImgNode { tagName?: string; properties?: { src?: unknown }; children?: ImgNode[] }
+
+interface AttrSpan {
+  fullStart: number;
+  fullEnd: number;
+}
 
 const toVdom = HTMLToVDOM({
   VNode: function (this: ImgNode, tagName: string, properties: ImgNode["properties"], children: ImgNode[]) {
@@ -51,6 +84,15 @@ function isHttpUrl(src: string): boolean {
     return protocol === "http:" || protocol === "https:";
   } catch {
     return false;
+  }
+}
+
+function redactUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return "<invalid-url>";
   }
 }
 
@@ -105,37 +147,92 @@ function measureSafely(base64: string | null | undefined): boolean {
   }
 }
 
-function hasUnclosedQuote(tag: string): boolean {
-  let quote: string | null = null;
-  for (let i = 0; i < tag.length; i += 1) {
-    const ch = tag[i];
-    if (quote === null) {
-      if (ch === "\"" || ch === "'") quote = ch;
-    } else if (ch === quote) {
-      quote = null;
+/**
+ * Quote-aware attribute scanner for a single <img ...> tag matched by IMG_TAG.
+ * Detects tags truncated mid-quote (e.g. alt=">") so the caller defers them to
+ * the whole-document html-to-vdom pass, and collects exact spans of real src
+ * attributes without ever matching "src=" inside another attribute's value.
+ */
+function scanImgAttrs(tag: string): { unclosed: boolean; srcSpans: AttrSpan[] } {
+  const srcSpans: AttrSpan[] = [];
+  let i = 4; // skip "<img"
+  const len = tag.length;
+  while (i < len) {
+    while (i < len && /\s/.test(tag[i])) i += 1;
+    if (i >= len || tag[i] === ">") break;
+    if (tag[i] === "/" && tag[i + 1] === ">") break;
+
+    const fullStart = i;
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/.test(tag[i])) i += 1;
+    const name = tag.slice(nameStart, i).toLowerCase();
+    if (!name) {
+      i += 1;
+      continue;
     }
+
+    let j = i;
+    while (j < len && /\s/.test(tag[j])) j += 1;
+    if (tag[j] === "=") {
+      j += 1;
+      while (j < len && /\s/.test(tag[j])) j += 1;
+      if (tag[j] === '"' || tag[j] === "'") {
+        const quote = tag[j];
+        const close = tag.indexOf(quote, j + 1);
+        if (close === -1) return { unclosed: true, srcSpans: [] };
+        i = close + 1;
+      } else {
+        while (j < len && !/[\s>]/.test(tag[j])) j += 1;
+        i = j;
+      }
+    } else {
+      i = j;
+    }
+
+    if (name === "src") srcSpans.push({ fullStart, fullEnd: i });
   }
-  return quote !== null;
+  return { unclosed: false, srcSpans };
 }
 
-type ImageVerdict = "ok" | "icns" | "unreadable";
+function replaceImgSrc(tag: string, srcSpans: AttrSpan[], newSrc: string): string {
+  if (srcSpans.length === 0) return tag;
+  let out = "";
+  let cursor = 0;
+  for (let idx = 0; idx < srcSpans.length; idx += 1) {
+    const span = srcSpans[idx];
+    out += tag.slice(cursor, span.fullStart);
+    if (idx === 0) out += `src="${newSrc}"`;
+    cursor = span.fullEnd;
+  }
+  out += tag.slice(cursor);
+  return out;
+}
+
+function parsedTagSrc(tag: string): unknown {
+  for (const src of imgSources(toVdom(minify(tag)))) return src;
+  return undefined;
+}
+
+type ImageVerdict = "ok" | "icns" | "unreadable" | "remote-blocked";
 
 /**
  * Classifies an <img> src across html-to-docx 2.0.0's image call sites:
  * prepareImage matches raw src and URI-decodes the payload; buildImage
  * URI-decodes the whole src, matches that, and sizes the payload as is;
- * createMediaFile requires a slash in the MIME type and decodes once more.
+ * buildLeafRun/createMediaFile URI-decodes once more and requires a MIME slash.
  */
-function classifyImageSrc(src: unknown): ImageVerdict {
+function classifyImageSrc(src: unknown, allowNetwork: boolean): ImageVerdict {
   if (typeof src !== "string") return "unreadable";
   const raw = src.match(DATA_URI);
   const rawPayload = raw ? tryDecode(raw[2]) : null;
   const decodedSrc = tryDecode(src);
   const decodedMatch = decodedSrc?.match(DATA_URI) ?? null;
   const decodedPayload = decodedMatch?.[2] ?? null;
+  const doubleDecoded = decodedSrc ? tryDecode(decodedSrc) : null;
+  const doubleMatch = doubleDecoded?.match(DATA_URI) ?? null;
 
   if ((raw && isIcns(rawPayload)) || isIcns(decodedPayload)) return "icns";
-  if (isHttpUrl(src)) return "ok";
+  if (isHttpUrl(src)) return allowNetwork ? "ok" : "remote-blocked";
 
   if (
     !raw ||
@@ -145,7 +242,8 @@ function classifyImageSrc(src: unknown): ImageVerdict {
     !decodedMatch ||
     !decodedMatch[1].includes("/") ||
     !measureSafely(decodedPayload) ||
-    tryDecode(decodedSrc) === null
+    !doubleMatch ||
+    !doubleMatch[1].includes("/")
   ) {
     return "unreadable";
   }
@@ -181,21 +279,143 @@ function* imgSources(nodes: ImgNode | ImgNode[]): Generator<unknown> {
   }
 }
 
-export function guardDocxImages(
+async function readBoundedBytes(response: Response): Promise<Uint8Array | null> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_REMOTE_IMAGE_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!response.body) {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    return buf.byteLength <= MAX_REMOTE_IMAGE_BYTES ? buf : null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_REMOTE_IMAGE_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function fetchRemoteImageDataUri(url: string): Promise<string | null> {
+  try {
+    const fetchUrl = url.replace(/&amp;/g, "&");
+    const response = await fetch(fetchUrl, { signal: AbortSignal.timeout(REMOTE_IMAGE_TIMEOUT_MS) });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    if (response.url && !isHttpUrl(response.url)) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const bytes = await readBoundedBytes(response);
+    if (!bytes || bytes.byteLength === 0 || isIcnsBytes(bytes)) return null;
+    const { width, height, type } = imageSize(bytes);
+    const mime = type ? IMAGE_MIME_TYPES[type] : undefined;
+    if (!mime || typeof width !== "number" || typeof height !== "number") return null;
+    return `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches and inlines permitted http(s) <img> tags before DOCX conversion so
+ * html-to-docx never runs bare fetch() or writes signed URLs to stderr.
+ */
+export async function inlineRemoteDocxImages(
   html: string,
   warn: (msg: string) => void,
   opts?: { strict?: boolean },
+): Promise<string> {
+  const strict = opts?.strict === true;
+  const matches: Array<{ start: number; end: number; tag: string; src: string; spans: AttrSpan[] }> = [];
+  const urls = new Set<string>();
+
+  for (const match of html.matchAll(HTML_IMG_SCAN)) {
+    const tag = match[1];
+    if (!tag) continue;
+    const start = match.index ?? 0;
+    const scan = scanImgAttrs(tag);
+    if (scan.unclosed || scan.srcSpans.length === 0) continue;
+    const src = parsedTagSrc(tag);
+    if (typeof src === "string" && isHttpUrl(src)) {
+      matches.push({ start, end: start + tag.length, tag, src, spans: scan.srcSpans });
+      urls.add(src);
+    }
+  }
+  if (matches.length === 0) return html;
+
+  const queue = [...urls];
+  const fetched = new Map<string, string | null>();
+  const workers = Array.from({ length: Math.min(MAX_CONCURRENT_REMOTE_FETCHES, queue.length) }, async () => {
+    while (queue.length > 0) {
+      const url = queue.shift();
+      if (url !== undefined) fetched.set(url, await fetchRemoteImageDataUri(url));
+    }
+  });
+  await Promise.all(workers);
+
+  let out = "";
+  let cursor = 0;
+  for (const item of matches) {
+    out += html.slice(cursor, item.start);
+    const dataUri = fetched.get(item.src);
+    if (dataUri) {
+      out += replaceImgSrc(item.tag, item.spans, dataUri);
+    } else {
+      const redacted = redactUrl(item.src);
+      const msg = `docx: skipped remote image that could not be loaded (${redacted})`;
+      if (strict) throw new StrictModeError(msg + " — re-run without --strict or fix the URL");
+      warn(msg);
+    }
+    cursor = item.end;
+  }
+  out += html.slice(cursor);
+  return out;
+}
+
+export function guardDocxImages(
+  html: string,
+  warn: (msg: string) => void,
+  opts?: { strict?: boolean; allowNetwork?: boolean },
 ): string {
   const strict = opts?.strict === true;
-  const guarded = html.replace(IMG_TAG, (tag) => {
-    if (hasUnclosedQuote(tag)) return tag;
-    const src = tag.match(SRC_ATTR);
-    const rawAttr = src?.[1] ?? src?.[2] ?? src?.[3];
-    const verdict = classifyImageSrc(rawAttr?.replace(/[\r\n]/g, " "));
+  const allowNetwork = opts?.allowNetwork === true;
+  const guarded = html.replace(HTML_IMG_SCAN, (full, tag: string | undefined) => {
+    if (!tag) return full;
+    const scan = scanImgAttrs(tag);
+    if (scan.unclosed) return tag;
+    const verdict = classifyImageSrc(parsedTagSrc(tag), allowNetwork);
     if (verdict === "ok") return tag;
     if (verdict === "icns") {
       const msg = "docx: dropped an ICNS image (unsupported format blocked by guard)";
       if (strict) throw new StrictModeError(msg + " — re-run without --strict or remove it");
+      warn(msg);
+      return "";
+    }
+    if (verdict === "remote-blocked") {
+      const msg = "docx: blocked a remote image (offline posture)";
+      if (strict) throw new StrictModeError(msg + " — re-run without --strict or pass --allow-network");
       warn(msg);
       return "";
     }
@@ -205,9 +425,13 @@ export function guardDocxImages(
     return "";
   });
   for (const src of imgSources(toVdom(minify(guarded)))) {
-    const verdict = classifyImageSrc(src);
+    const verdict = classifyImageSrc(src, allowNetwork);
     if (verdict === "icns") {
       const msg = "docx: an <img> tag hides an ICNS image; convert or remove it";
+      throw strict ? new StrictModeError(msg) : new Error(msg);
+    }
+    if (verdict === "remote-blocked") {
+      const msg = "docx: an <img> tag hides a remote image; simplify its attributes or remove it";
       throw strict ? new StrictModeError(msg) : new Error(msg);
     }
     if (verdict === "unreadable") {

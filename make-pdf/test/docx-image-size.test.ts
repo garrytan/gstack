@@ -209,6 +209,120 @@ await generate({ input: ${JSON.stringify(path.join(workDir, "bad.md"))}, output:
     }
   });
 
+  test("attribute scanner ignores src= inside other attributes and enforces offline posture on unquoted remote URLs", async () => {
+    const validPng = fs.readFileSync(path.join(FIXTURES, "wide.png"));
+    const pngUri = "data:image/png;base64," + validPng.toString("base64");
+
+    // alt="Set src=auto" before the real src must keep the valid image unchanged.
+    const altHtml = `<p><img alt="Set src=auto" src="${pngUri}"></p>`;
+    const altWarnings: string[] = [];
+    expect(guardDocxImages(altHtml, msg => altWarnings.push(msg), { strict: true })).toBe(altHtml);
+    expect(altWarnings).toEqual([]);
+
+    // Double-encoded newline (%250A) in raw data URI fails createMediaFile after second decode; guard drops it.
+    const doubleEnc = `<p><img src="data:image/png;base64,%250A${validPng.toString("base64")}"></p>`;
+    const dblWarnings: string[] = [];
+    expect(guardDocxImages(doubleEnc, msg => dblWarnings.push(msg))).toBe("<p></p>");
+    expect(dblWarnings).toHaveLength(1);
+
+    // HTML comments containing <img> tags are ignored untouched.
+    const commented = `<!-- <img src="http://127.0.0.1:1/nope.png"> --><p>ok</p>`;
+    const commentWarnings: string[] = [];
+    expect(guardDocxImages(commented, msg => commentWarnings.push(msg), { strict: true })).toBe(commented);
+    expect(commentWarnings).toEqual([]);
+
+    // Spin up a loopback server to verify offline mode makes zero requests even for unquoted http(s) src,
+    // and --allow-network redacts signed query params on error pages and fails closed under --strict.
+    let hits = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        hits += 1;
+        const url = new URL(req.url);
+        if (url.pathname === "/good.png") {
+          return new Response(validPng, { status: 200, headers: { "content-type": "image/png" } });
+        }
+        return new Response("<html><body>403 Expired</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      },
+    });
+
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-docx-remote-"));
+    try {
+      const baseUrl = `http://127.0.0.1:${server.port}`;
+
+      // 1. Offline mode (default): unquoted remote <img src=...> must be blocked with ZERO requests.
+      const unquotedMd = path.join(workDir, "offline.md");
+      fs.writeFileSync(unquotedMd, `# Offline\n\n<img src=${baseUrl}/good.png?sig=OFFLINE-SECRET>\n`);
+      const offlineOut = path.join(workDir, "offline.docx");
+      await generate({ input: unquotedMd, output: offlineOut, to: "docx", quiet: true });
+      expect(hits).toBe(0);
+      expect(unzip(["-p", offlineOut, "word/document.xml"]).toString("utf8")).not.toContain("<w:drawing>");
+
+      // Obfuscated unquoted remote <img> with '>' in alt fails closed in offline mode with ZERO requests.
+      expect(() => guardDocxImages(`<p><img alt=">" src=${baseUrl}/good.png></p>`, () => {})).toThrow("hides a remote image");
+      expect(hits).toBe(0);
+
+      const runScript = async (script: string) => {
+        const proc = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        return { exitCode, stdout, stderr };
+      };
+
+      // 2. --allow-network with a valid remote PNG (and alt="Set src=auto" + signed query): embeds cleanly.
+      const goodMd = path.join(workDir, "good.md");
+      fs.writeFileSync(goodMd, `# Good\n\n<img alt="Set src=auto" src="${baseUrl}/good.png?a=1&amp;sig=KEEP-SECRET">\n`);
+      const goodOut = path.join(workDir, "good.docx");
+      const goodRun = await runScript(`import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(goodMd)}, output: ${JSON.stringify(goodOut)}, to: "docx", allowNetwork: true, quiet: true, strict: true });`);
+      expect(goodRun.exitCode).toBe(0);
+      expect(goodRun.stderr).toBe("");
+      expect(unzip(["-p", goodOut, "word/document.xml"]).toString("utf8")).toContain("<w:drawing>");
+
+      // 3. --allow-network with a signed URL returning an HTML error page:
+      //    - verbose warns with redacted URL (no signing query!)
+      //    - quiet emits ZERO stderr
+      //    - strict throws StrictModeError with redacted URL (no signing query!)
+      const secretQuery = "SIG-TOKEN-DO-NOT-LEAK-98765";
+      const errMd = path.join(workDir, "err.md");
+      fs.writeFileSync(errMd, `# Err\n\n<img src="${baseUrl}/signed.png?sig=${secretQuery}">\n`);
+      const errOut = path.join(workDir, "err.docx");
+
+      const warnRun = await runScript(`import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(errMd)}, output: ${JSON.stringify(errOut)}, to: "docx", allowNetwork: true });`);
+      expect(warnRun.exitCode).toBe(0);
+      expect(warnRun.stderr).toContain(`docx: skipped remote image that could not be loaded (${baseUrl}/signed.png)`);
+      expect(warnRun.stderr).not.toContain(secretQuery);
+
+      const quietRun = await runScript(`import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+await generate({ input: ${JSON.stringify(errMd)}, output: ${JSON.stringify(errOut)}, to: "docx", allowNetwork: true, quiet: true });`);
+      expect(quietRun.exitCode).toBe(0);
+      expect(quietRun.stderr).toBe("");
+
+      const strictRun = await runScript(`import { generate } from ${JSON.stringify(path.join(import.meta.dir, "..", "src", "orchestrator.ts"))};
+try {
+  await generate({ input: ${JSON.stringify(errMd)}, output: ${JSON.stringify(errOut)}, to: "docx", allowNetwork: true, quiet: true, strict: true });
+  console.log("UNEXPECTED_OK");
+} catch (err) {
+  console.log(err.name + ":" + err.message);
+}`);
+      expect(strictRun.exitCode).toBe(0);
+      expect(strictRun.stdout.trim()).toContain(`StrictModeError:docx: skipped remote image that could not be loaded (${baseUrl}/signed.png)`);
+      expect(strictRun.stdout).not.toContain(secretQuery);
+      expect(strictRun.stderr).toBe("");
+    } finally {
+      server.stop(true);
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
   test("an ICNS file named .png is dropped with a warning instead of hanging the conversion", () => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "make-pdf-docx-icns-"));
     try {
