@@ -195,9 +195,10 @@ const path = require('node:path');
 test('spawns graceful, SIGTERM-ignoring, and detached grandchildren', async () => {
   const root = path.join(__dirname, '..', '..');
   const pidFile = path.join(root, 'tree.pids');
+  const gracefulReady = path.join(root, 'graceful-ready.txt');
   const gracefulMarker = path.join(root, 'graceful-term.txt');
   // Grandchild 1: handles SIGTERM cleanly and records cleanup before exiting.
-  const graceful = spawn(process.execPath, ['-e', "const fs = require('node:fs'); process.on('SIGTERM', () => { fs.writeFileSync(process.argv[1], 'cleaned'); process.exit(0); }); setInterval(() => {}, 1000);", gracefulMarker], { stdio: 'ignore' });
+  const graceful = spawn(process.execPath, ['-e', "const fs = require('node:fs'); process.on('SIGTERM', () => { fs.writeFileSync(process.argv[2], 'cleaned'); process.exit(0); }); fs.writeFileSync(process.argv[1], 'ready'); setInterval(() => {}, 1000);", gracefulReady, gracefulMarker], { stdio: 'ignore' });
   // Grandchild 2: stays in runner process group and ignores SIGTERM (must be escalated to SIGKILL).
   const stubborn = spawn('sh', ['-c', "trap '' TERM; sleep 60"], { stdio: 'ignore' });
   // Grandchild 3: starts its own session/process group.
@@ -223,7 +224,8 @@ test('spawns graceful, SIGTERM-ignoring, and detached grandchildren', async () =
 
     const pids = await waitPids(path.join(repo.root, 'tree.pids'), 4);
     strayPids.push(...pids);
-    await Bun.sleep(150);
+    const readyAt = Date.now() + 10_000;
+    while (!fs.existsSync(path.join(repo.root, 'graceful-ready.txt')) && Date.now() < readyAt) await Bun.sleep(25);
     child.kill('SIGTERM');
 
     expect(await exited).toBe(143);
