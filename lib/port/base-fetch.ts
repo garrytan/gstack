@@ -23,7 +23,7 @@ import {
 } from './types';
 
 const RAW_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
-const NON_BRANCH_EXPR_RE = /[~^:@{]/;
+const NON_BRANCH_EXPR_RE = /[~^:]|@\{/;
 const DEFAULT_CONFIG_REL = '.gstack/port.json';
 
 export interface ResolvedApprovedRange {
@@ -78,7 +78,12 @@ function diffTouchedStates(
     timeout: 30_000,
     env: { GIT_NO_LAZY_FETCH: '1' },
   });
-  if (!r.ok || !r.stdoutBuf) return out;
+  if (!r.ok || !r.stdoutBuf) {
+    throw new PortError(
+      'PORT_SHALLOW_CLONE',
+      `failed to diff approval range ${fromSha.slice(0, 12)}..${toSha.slice(0, 12)}: ${r.stderr.trim() || 'exit ' + String(r.status)}`,
+    );
+  }
   for (const [filePath, rec] of parseRawDiffZBuffer(r.stdoutBuf)) {
     if (!targetPaths.has(filePath)) continue;
     out.set(filePath, rec.status === 'D' ? 'DELETED' : rec.newOid);
@@ -87,8 +92,17 @@ function diffTouchedStates(
 }
 
 function pathStateAtCommit(repoRoot: string, commitSha: string, filePath: string): string {
-  const ls = runGit(repoRoot, ['ls-tree', commitSha, '--', filePath], { timeout: 10_000 });
-  if (!ls.ok || !ls.stdout.trim()) return 'DELETED';
+  const ls = runGit(repoRoot, ['ls-tree', commitSha, '--', filePath], {
+    timeout: 10_000,
+    env: { GIT_NO_LAZY_FETCH: '1' },
+  });
+  if (!ls.ok) {
+    throw new PortError(
+      'PORT_SHALLOW_CLONE',
+      `failed to read ${filePath} at ${commitSha.slice(0, 12)}: ${ls.stderr.trim() || 'exit ' + String(ls.status)}`,
+    );
+  }
+  if (!ls.stdout.trim()) return 'DELETED';
   const meta = ls.stdout.trim().split('\t')[0]?.trim().split(/\s+/) ?? [];
   return meta[2] ?? 'DELETED';
 }
@@ -113,10 +127,20 @@ export function resolveRangeScopedRevertApprovals(opts: {
   if (ranges.length === 0) return approved;
 
   const headStateOf = (p: string): string => headTree.get(p)?.oid ?? 'DELETED';
-  const revList = isAncestor(repoRoot, baseSha, headSha)
-    ? runGit(repoRoot, ['rev-list', '--reverse', '--first-parent', `${baseSha}..${headSha}`], { timeout: 15_000 })
+  const baseIsAnc = isAncestor(repoRoot, baseSha, headSha);
+  const revList = baseIsAnc
+    ? runGit(repoRoot, ['rev-list', '--reverse', '--first-parent', `${baseSha}..${headSha}`], {
+        timeout: 15_000,
+        env: { GIT_NO_LAZY_FETCH: '1' },
+      })
     : null;
-  const chain = revList?.ok ? revList.stdout.trim().split('\n').filter(Boolean) : [];
+  if (revList && !revList.ok) {
+    throw new PortError(
+      'PORT_SHALLOW_CLONE',
+      `failed to walk approval chain ${baseSha.slice(0, 12)}..${headSha.slice(0, 12)}: ${revList.stderr.trim() || 'exit ' + String(revList.status)}`,
+    );
+  }
+  const chain = revList ? revList.stdout.trim().split('\n').filter(Boolean) : [];
 
   if (chain.length === 0) {
     for (const r of ranges) {
@@ -276,7 +300,7 @@ export function maybeFetchBaseBeforeConfig(opts: PreConfigFetchOpts): PreConfigF
 
   // Raw commit SHAs (e.g. merge_group --base <QUEUE_BASE_SHA> --override-base) and rev expressions do not fetch a branch refspec.
   if (RAW_SHA_RE.test(candidateRef)) return { fetched: false };
-  if (candidateRef === 'HEAD' || NON_BRANCH_EXPR_RE.test(candidateRef)) return { fetched: false };
+  if (candidateRef === 'HEAD' || candidateRef === '@' || NON_BRANCH_EXPR_RE.test(candidateRef)) return { fetched: false };
 
   const { remote, branch } = parseRemoteAndBranch(opts.repoRoot, candidateRef, opts.remote);
   if (!hasRemoteUrl(opts.repoRoot, remote)) {

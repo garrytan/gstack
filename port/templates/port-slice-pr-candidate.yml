@@ -120,6 +120,9 @@ jobs:
                       fetched_q=1
                     fi
                     q_mb="$(git merge-base "$q_base" "$q_head" 2>/dev/null || printf '%s' "$q_base")"
+                    q_expected_tree="$(git merge-tree --write-tree --merge-base="$q_mb" "$parent" "$q_head" 2>/dev/null || true)"
+                    q_actual_tree="$(git rev-parse "${sha}^{tree}" 2>/dev/null || true)"
+                    [ -n "$q_expected_tree" ] && [ "$q_expected_tree" = "$q_actual_tree" ] || continue
                     set -- "$@" --approved-label "${q_lbl}=${q_mb}..${q_head}@${sha}"
                   done <<< "$q_lines"
                 fi

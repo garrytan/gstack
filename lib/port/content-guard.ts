@@ -129,9 +129,14 @@ function firstParentWindow(repoRoot: string, baseSha: string, maxSteps: number):
     timeout: 30_000,
     env: NO_LAZY_ENV,
   });
-  if (!r.ok) return [baseSha];
+  if (!r.ok) {
+    throw new PortError('PORT_SHALLOW_CLONE', `failed to walk base history from ${baseSha.slice(0, 12)}: ${r.stderr.trim() || 'exit ' + String(r.status)}`);
+  }
   const commits = r.stdout.trim().split('\n').filter(Boolean);
-  return commits.length > 0 ? commits : [baseSha];
+  if (commits.length === 0) {
+    throw new PortError('PORT_SHALLOW_CLONE', `empty first-parent history from ${baseSha.slice(0, 12)}`);
+  }
+  return commits;
 }
 
 function collectDivergedMergeSources(
@@ -144,7 +149,10 @@ function collectDivergedMergeSources(
     timeout: 15_000,
     env: NO_LAZY_ENV,
   });
-  if (!r.ok || !r.stdout.trim()) return [];
+  if (!r.ok) {
+    throw new PortError('PORT_SHALLOW_CLONE', `failed to scan merge parents in ${mergeBase.slice(0, 12)}..${headSha.slice(0, 12)}: ${r.stderr.trim() || 'exit ' + String(r.status)}`);
+  }
+  if (!r.stdout.trim()) return [];
   const seen = new Set<string>();
   const out: MergeSourceInfo[] = [];
   for (const line of r.stdout.trim().split('\n')) {
@@ -178,6 +186,9 @@ function computeHistoryFloors(
     divergeCandidates.push(planMergeBase);
   }
   if (!planMergeBase) {
+    if (mergeBase !== baseSha && isAncestor(repoRoot, mergeBase, baseSha)) {
+      divergeCandidates.push(mergeBase);
+    }
     if (trunkMb && trunkMb !== baseSha && isAncestor(repoRoot, trunkMb, baseSha)) {
       divergeCandidates.push(trunkMb);
     }
@@ -214,9 +225,7 @@ interface BaseHistoryIndex {
   blobsByPath: Map<string, Set<string>>;
   supersedingCommitByPathBlob: Map<string, Map<string, string>>;
   latestCommitByPath: Map<string, string>;
-  modifiedInWindow: Map<string, string>;
   modifiedAfterDiverge: Map<string, string>;
-  addedInWindow: Map<string, string>;
   addedAfterDiverge: Map<string, string>;
 }
 
@@ -230,9 +239,7 @@ function scanBaseHistory(
     blobsByPath: new Map(),
     supersedingCommitByPathBlob: new Map(),
     latestCommitByPath: new Map(),
-    modifiedInWindow: new Map(),
     modifiedAfterDiverge: new Map(),
-    addedInWindow: new Map(),
     addedAfterDiverge: new Map(),
   };
   if (watchedPaths.size === 0 || floors.historyFloor === baseSha) return idx;
@@ -243,31 +250,50 @@ function scanBaseHistory(
       timeout: 30_000,
       env: NO_LAZY_ENV,
     });
-    return new Set(r.ok ? r.stdout.trim().split('\n').filter(Boolean) : []);
+    if (!r.ok) {
+      throw new PortError('PORT_SHALLOW_CLONE', `failed to list base commits ${fromSha.slice(0, 12)}..${baseSha.slice(0, 12)}: ${r.stderr.trim() || 'exit ' + String(r.status)}`);
+    }
+    return new Set(r.stdout.trim().split('\n').filter(Boolean));
   };
-  const windowCommits = floors.windowFloor === floors.historyFloor ? null : listRangeSet(floors.windowFloor);
   const divergeCommits = floors.divergeFloor ? listRangeSet(floors.divergeFloor) : null;
 
-  const logRes = runGitBuffer(
-    repoRoot,
-    [
-      'log',
-      '--first-parent',
-      '--diff-merges=first-parent',
-      '--raw',
-      '--no-abbrev',
-      '-z',
-      '--no-renames',
-      '--format=COMMIT:%H',
-      `${floors.historyFloor}..${baseSha}`,
-    ],
-    { timeout: 60_000, env: NO_LAZY_ENV },
-  );
-  if (!logRes.ok || !logRes.stdoutBuf) {
-    throw new PortError('PORT_SHALLOW_CLONE', `failed to scan base history ${floors.historyFloor.slice(0, 12)}..${baseSha.slice(0, 12)}: ${logRes.stderr.trim()}`);
+  const allPaths = [...watchedPaths];
+  const CHUNK_SIZE = 200;
+  for (let start = 0; start < allPaths.length; start += CHUNK_SIZE) {
+    const chunk = allPaths.slice(start, start + CHUNK_SIZE);
+    const logRes = runGitBuffer(
+      repoRoot,
+      [
+        '--literal-pathspecs',
+        'log',
+        '--first-parent',
+        '--diff-merges=first-parent',
+        '--raw',
+        '--no-abbrev',
+        '-z',
+        '--no-renames',
+        '--format=COMMIT:%H',
+        `${floors.historyFloor}..${baseSha}`,
+        '--',
+        ...chunk,
+      ],
+      { timeout: 60_000, env: NO_LAZY_ENV },
+    );
+    if (!logRes.ok || !logRes.stdoutBuf) {
+      throw new PortError('PORT_SHALLOW_CLONE', `failed to scan base history ${floors.historyFloor.slice(0, 12)}..${baseSha.slice(0, 12)}: ${logRes.stderr.trim()}`);
+    }
+    parseBaseHistoryTokens(logRes.stdoutBuf, watchedPaths, divergeCommits, idx);
   }
+  return idx;
+}
 
-  const tokens = splitBufferOnNul(logRes.stdoutBuf);
+function parseBaseHistoryTokens(
+  buf: Buffer,
+  watchedPaths: ReadonlySet<string>,
+  divergeCommits: ReadonlySet<string> | null,
+  idx: BaseHistoryIndex,
+): void {
+  const tokens = splitBufferOnNul(buf);
   let curCommit = '';
   let i = 0;
   while (i < tokens.length) {
@@ -305,14 +331,11 @@ function scanBaseHistory(
       if (!isZeroOid(newOid) && isRegularFileMode(newMode)) blobSet.add(newOid);
       if (blobSet.size > 0) idx.blobsByPath.set(filePath, blobSet);
 
-      const inWin = windowCommits === null || windowCommits.has(curCommit);
       const inDiv = divergeCommits !== null && divergeCommits.has(curCommit);
-      if (status === 'M') {
-        if (inWin && !idx.modifiedInWindow.has(filePath)) idx.modifiedInWindow.set(filePath, curCommit);
-        if (inDiv && !idx.modifiedAfterDiverge.has(filePath)) idx.modifiedAfterDiverge.set(filePath, curCommit);
-      } else if (status === 'A') {
-        if (inWin && !idx.addedInWindow.has(filePath)) idx.addedInWindow.set(filePath, curCommit);
-        if (inDiv && !idx.addedAfterDiverge.has(filePath)) idx.addedAfterDiverge.set(filePath, curCommit);
+      if (inDiv && status === 'M' && !idx.modifiedAfterDiverge.has(filePath)) {
+        idx.modifiedAfterDiverge.set(filePath, curCommit);
+      } else if (inDiv && status === 'A' && !idx.addedAfterDiverge.has(filePath)) {
+        idx.addedAfterDiverge.set(filePath, curCommit);
       }
       continue;
     }
@@ -320,8 +343,6 @@ function scanBaseHistory(
     if (str.startsWith('COMMIT:')) curCommit = str.slice('COMMIT:'.length).trim();
     i += 1;
   }
-
-  return idx;
 }
 
 function isCleanReplayCoincidence(opts: {
@@ -358,9 +379,8 @@ function checkBlobReverts(opts: {
   history: BaseHistoryIndex;
   trunkSha: string | null;
   trunkTree: ReadonlyMap<string, TreeEntry> | null;
-  planMergeBase?: string;
 }): BlobRevertFinding[] {
-  const { repoRoot, loaded, baseSha, diffEntries, liveBaseTree, headTree, floors, history, trunkSha, trunkTree, planMergeBase } = opts;
+  const { repoRoot, loaded, baseSha, diffEntries, liveBaseTree, headTree, floors, history, trunkSha, trunkTree } = opts;
   const findings: BlobRevertFinding[] = [];
   const flaggedPaths = new Set<string>();
   const floorTree =
@@ -369,46 +389,57 @@ function checkBlobReverts(opts: {
       : null;
   const trunkMbTree = trunkSha && floors.trunkMb ? listTreeEntries(repoRoot, floors.trunkMb) : null;
 
-  // Check 1: superseded base-history blobs (with clean 3-way replay exemption)
+  const lookupPathsFor = (entry: GitDiffEntry): string[] => {
+    if (entry.status.startsWith('R') && entry.oldPath && entry.oldPath !== entry.path) {
+      return [entry.oldPath, entry.path];
+    }
+    return [entry.path];
+  };
+
+  // Check 1: superseded base-history blobs (with clean 3-way replay exemption; handles R* via oldPath)
   for (const entry of diffEntries) {
     if (entry.status === 'D') continue;
-    const baseEntry = liveBaseTree.get(entry.path);
     const headEntry = headTree.get(entry.path);
-    if (!baseEntry || !headEntry || !isRegularFileMode(baseEntry.mode) || !isRegularFileMode(headEntry.mode)) continue;
-    if (headEntry.oid === baseEntry.oid) continue;
-    const histBlobs = new Set(history.blobsByPath.get(entry.path) ?? []);
-    const floorEntry = floorTree?.get(entry.path);
-    if (floorEntry && isRegularFileMode(floorEntry.mode)) histBlobs.add(floorEntry.oid);
-    histBlobs.delete(baseEntry.oid);
-    if (!histBlobs.has(headEntry.oid)) continue;
+    if (!headEntry || !isRegularFileMode(headEntry.mode)) continue;
+    for (const basePath of lookupPathsFor(entry)) {
+      if (flaggedPaths.has(entry.path)) break;
+      const baseEntry = liveBaseTree.get(basePath);
+      if (!baseEntry || !isRegularFileMode(baseEntry.mode) || headEntry.oid === baseEntry.oid) continue;
+      const histBlobs = new Set(history.blobsByPath.get(basePath) ?? []);
+      const floorEntry = floorTree?.get(basePath);
+      if (floorEntry && isRegularFileMode(floorEntry.mode)) histBlobs.add(floorEntry.oid);
+      histBlobs.delete(baseEntry.oid);
+      if (!histBlobs.has(headEntry.oid)) continue;
 
-    if (
-      isCleanReplayCoincidence({
-        repoRoot,
-        filePath: entry.path,
-        baseOid: baseEntry.oid,
-        headOid: headEntry.oid,
-        trunkTree,
-        trunkMbTree,
-      })
-    ) {
-      continue;
+      if (
+        isCleanReplayCoincidence({
+          repoRoot,
+          filePath: basePath,
+          baseOid: baseEntry.oid,
+          headOid: headEntry.oid,
+          trunkTree,
+          trunkMbTree,
+        })
+      ) {
+        continue;
+      }
+      const supCommit =
+        history.supersedingCommitByPathBlob.get(basePath)?.get(headEntry.oid) ??
+        history.latestCommitByPath.get(basePath);
+      const viaNote = basePath !== entry.path ? ` via rename from ${basePath}` : '';
+      flaggedPaths.add(entry.path);
+      findings.push({
+        path: entry.path,
+        kind: 'superseded_base_blob',
+        reverted_to_oid: headEntry.oid,
+        base_oid: baseEntry.oid,
+        ...(supCommit ? { superseding_commit: supCommit } : {}),
+        detail: `reverts to superseded base blob ${headEntry.oid.slice(0, 12)}${viaNote} (current base ${baseEntry.oid.slice(0, 12)}${supCommit ? `, superseded by ${supCommit.slice(0, 12)}` : ''})`,
+      });
     }
-    const supCommit =
-      history.supersedingCommitByPathBlob.get(entry.path)?.get(headEntry.oid) ??
-      history.latestCommitByPath.get(entry.path);
-    flaggedPaths.add(entry.path);
-    findings.push({
-      path: entry.path,
-      kind: 'superseded_base_blob',
-      reverted_to_oid: headEntry.oid,
-      base_oid: baseEntry.oid,
-      ...(supCommit ? { superseding_commit: supCommit } : {}),
-      detail: `reverts to superseded base blob ${headEntry.oid.slice(0, 12)} (current base ${baseEntry.oid.slice(0, 12)}${supCommit ? `, superseded by ${supCommit.slice(0, 12)}` : ''})`,
-    });
   }
 
-  // Check 2: unsynced-trunk / evil-merge overwrite (3-way subset verified)
+  // Check 2: unsynced-trunk / evil-merge overwrite (3-way subset verified; handles R* via oldPath)
   const sources: MergeSourceInfo[] = [];
   const seenSrc = new Set<string>();
   if (trunkSha && floors.trunkMb && !isAncestor(repoRoot, baseSha, trunkSha)) {
@@ -422,7 +453,7 @@ function checkBlobReverts(opts: {
     }
   }
   const modEntries = diffEntries.filter(
-    (d) => d.status !== 'D' && !flaggedPaths.has(d.path) && liveBaseTree.has(d.path) && headTree.has(d.path),
+    (d) => d.status !== 'D' && !flaggedPaths.has(d.path) && headTree.has(d.path) && lookupPathsFor(d).some((p) => liveBaseTree.has(p)),
   );
   if (modEntries.length > 0 && sources.length > 0) {
     for (const src of sources) {
@@ -430,42 +461,42 @@ function checkBlobReverts(opts: {
       const msTree = src.mergeBase === floors.trunkMb && trunkMbTree ? trunkMbTree : listTreeEntries(repoRoot, src.mergeBase);
       for (const entry of modEntries) {
         if (flaggedPaths.has(entry.path)) continue;
-        const baseEntry = liveBaseTree.get(entry.path)!;
         const headEntry = headTree.get(entry.path)!;
-        const sEntry = sTree.get(entry.path);
-        const msEntry = msTree.get(entry.path);
-        if (!sEntry || !isRegularFileMode(baseEntry.mode) || !isRegularFileMode(headEntry.mode) || !isRegularFileMode(sEntry.mode)) continue;
-        if (baseEntry.oid === (msEntry?.oid ?? '')) continue;
-        if (sEntry.oid === baseEntry.oid || headEntry.oid !== sEntry.oid) continue;
+        if (!isRegularFileMode(headEntry.mode)) continue;
+        for (const basePath of lookupPathsFor(entry)) {
+          if (flaggedPaths.has(entry.path)) break;
+          const baseEntry = liveBaseTree.get(basePath);
+          const sEntry = sTree.get(basePath);
+          const msEntry = msTree.get(basePath);
+          if (!baseEntry || !sEntry || !isRegularFileMode(baseEntry.mode) || !isRegularFileMode(sEntry.mode)) continue;
+          if (baseEntry.oid === (msEntry?.oid ?? '')) continue;
+          if (sEntry.oid === baseEntry.oid || headEntry.oid !== sEntry.oid) continue;
 
-        const sBuf = readBlobStrict(repoRoot, sEntry.oid);
-        const msBuf = msEntry && isRegularFileMode(msEntry.mode) ? readBlobStrict(repoRoot, msEntry.oid) : Buffer.alloc(0);
-        const baseBuf = readBlobStrict(repoRoot, baseEntry.oid);
-        const merged = runMergeFile3Way(repoRoot, sBuf, msBuf, baseBuf);
-        if (merged.clean && merged.output.equals(sBuf)) continue;
+          const sBuf = readBlobStrict(repoRoot, sEntry.oid);
+          const msBuf = msEntry && isRegularFileMode(msEntry.mode) ? readBlobStrict(repoRoot, msEntry.oid) : Buffer.alloc(0);
+          const baseBuf = readBlobStrict(repoRoot, baseEntry.oid);
+          const merged = runMergeFile3Way(repoRoot, sBuf, msBuf, baseBuf);
+          if (merged.clean && merged.output.equals(sBuf)) continue;
 
-        flaggedPaths.add(entry.path);
-        findings.push({
-          path: entry.path,
-          kind: 'unsynced_trunk_overwrite',
-          reverted_to_oid: headEntry.oid,
-          base_oid: baseEntry.oid,
-          source_ref: src.ref,
-          detail: `overwrites concurrent base edits with whole blob from ${src.ref} (${sEntry.oid.slice(0, 12)}, base ${baseEntry.oid.slice(0, 12)})`,
-        });
+          const viaNote = basePath !== entry.path ? ` via rename from ${basePath}` : '';
+          flaggedPaths.add(entry.path);
+          findings.push({
+            path: entry.path,
+            kind: 'unsynced_trunk_overwrite',
+            reverted_to_oid: headEntry.oid,
+            base_oid: baseEntry.oid,
+            source_ref: src.ref,
+            detail: `overwrites concurrent base edits${viaNote} with whole blob from ${src.ref} (${sEntry.oid.slice(0, 12)}, base ${baseEntry.oid.slice(0, 12)})`,
+          });
+        }
       }
     }
   }
 
-  // Check 3: base-changed file deleted by candidate (Priority 1 over Guard 2)
+  // Check 3: base-changed file deleted by candidate (only changes after genuine divergence floor; Priority 1 over Guard 2)
   for (const entry of diffEntries) {
     if (entry.status !== 'D') continue;
-    const commit = planMergeBase
-      ? (history.addedAfterDiverge.get(entry.path) ?? history.modifiedAfterDiverge.get(entry.path))
-      : (history.addedAfterDiverge.get(entry.path) ??
-          history.modifiedAfterDiverge.get(entry.path) ??
-          history.modifiedInWindow.get(entry.path) ??
-          (trunkTree?.has(entry.path) ? history.addedInWindow.get(entry.path) : undefined));
+    const commit = history.addedAfterDiverge.get(entry.path) ?? history.modifiedAfterDiverge.get(entry.path);
     if (!commit) continue;
     const baseEntry = liveBaseTree.get(entry.path);
     findings.push({
@@ -667,6 +698,7 @@ export function runContentGuards(opts: RunContentGuardsOpts): ContentGuardResult
   const watchedPaths = new Set<string>();
   for (const e of diffEntries) {
     watchedPaths.add(e.path);
+    if (e.oldPath) watchedPaths.add(e.oldPath);
   }
   const history = scanBaseHistory(repoRoot, floors, baseSha, watchedPaths);
   const rawReverts = checkBlobReverts({
@@ -680,7 +712,6 @@ export function runContentGuards(opts: RunContentGuardsOpts): ContentGuardResult
     history,
     trunkSha,
     trunkTree,
-    planMergeBase: opts.planMergeBase,
   });
 
   const deleteReasons = parseCommitTrailers(repoRoot, mergeBase, headSha, 'Port-Delete-Reason');

@@ -771,7 +771,8 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
         guards: { accept_revert_label: 'port-accept-revert' },
       }),
     );
-    commitAll(repo, 'base root');
+    const baseRoot = commitAll(repo, 'base root');
+    git(repo, ['branch', 'port/main', baseRoot]);
 
     // 7a: Delete guard file without trailer -> PORT_SLICE_UNEXPLAINED_DELETE
     git(repo, ['checkout', '-q', '-b', 'del-guard', 'main']);
@@ -963,6 +964,160 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
       expect(yml).toContain('--label');
       expect(yml).toContain('--approved-label');
       expect(yml).toContain('persist-credentials: false');
+      expect(yml).toContain('git merge-tree --write-tree --merge-base="$q_mb" "$parent" "$q_head"');
     }
   }, 30_000);
+
+  test('8. CI deletion without concurrent base edits, rename-with-edits revert, @-branch fetch, exec predecessor mode, and cut error detail/dry-run identity', () => {
+    // 8a: File edited 3 times on main BEFORE branch forked (synced trunk, behind=0, default null accept_revert_label) -> deleting passes CI!
+    const { repo, stateRoot, root } = initRepo();
+    writeFileRel(repo, 'src/old.ts', 'export const old = 1;\n');
+    writeFileRel(repo, 'src/auth.ts', 'export const auth = "v0";\nexport const pad1 = 1;\nexport const pad2 = 2;\nexport const pad3 = 3;\nexport const pad4 = 4;\n');
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+    }));
+    commitAll(repo, 'initial');
+    writeFileRel(repo, 'src/old.ts', 'export const old = 2;\n');
+    commitAll(repo, 'base edit old 1');
+    writeFileRel(repo, 'src/old.ts', 'export const old = 3;\n');
+    commitAll(repo, 'base edit old 2');
+    writeFileRel(repo, 'src/auth.ts', 'export const auth = "v1-fixed";\nexport const pad1 = 1;\nexport const pad2 = 2;\nexport const pad3 = 3;\nexport const pad4 = 4;\n');
+    const tip = commitAll(repo, 'base fixes auth.ts');
+    git(repo, ['branch', 'port/main', tip]);
+
+    git(repo, ['checkout', '-q', '-b', 'legit-delete', tip]);
+    git(repo, ['rm', '-q', 'src/old.ts']);
+    commitAll(repo, 'retire src/old.ts');
+    const delOk = runPort(['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: repo, stateRoot });
+    expect(delOk.status).toBe(0);
+    expect(delOk.json().result.blob_reverts).toEqual([]);
+
+    // 8b: Rename-with-edits (R* src/auth.ts -> src/auth_new.ts) carrying superseded v0 blob is CAUGHT!
+    git(repo, ['checkout', '-q', '-b', 'rename-revert', tip]);
+    git(repo, ['rm', '-q', 'src/auth.ts']);
+    writeFileRel(repo, 'src/auth_new.ts', 'export const auth = "v0";\nexport const pad1 = 1;\nexport const pad2 = 2;\nexport const pad3 = 3;\nexport const pad4 = 4;\n');
+    commitAll(repo, 'rename auth.ts with stale v0 content');
+    const renFail = runPort(['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: repo, stateRoot });
+    expect(renFail.status).toBe(1);
+    expect(renFail.json().error.code).toBe('PORT_SLICE_BLOB_REVERT');
+    expect(renFail.json().result.blob_reverts[0].kind).toBe('superseded_base_blob');
+    expect(renFail.json().result.blob_reverts[0].detail).toContain('via rename from src/auth.ts');
+
+    // 8c: Remote branch containing '@' (release@2026) is fetched rather than skipped as rev-expression
+    const bare = path.join(root, 'at-origin.git');
+    git(root, ['init', '-q', '--bare', '-b', 'release@2026', bare]);
+    const rAt = initRepo('release@2026');
+    writeFileRel(rAt.repo, 'src/a.ts', 'export const a = 1;\n');
+    writeFileRel(rAt.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'release@2026',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+    }));
+    const atBase = commitAll(rAt.repo, 'at base');
+    git(rAt.repo, ['remote', 'add', 'origin', bare]);
+    git(rAt.repo, ['push', '-q', '-u', 'origin', 'release@2026']);
+    git(rAt.repo, ['branch', 'port/main', atBase]);
+    // Advance remote release@2026 via a second clone so local origin/release@2026 is stale
+    const rAt2 = path.join(root, 'at-clone2');
+    git(root, ['clone', '-q', bare, rAt2]);
+    writeFileRel(rAt2, 'README.md', 'remote advance on release@2026\n');
+    const atRemoteNew = commitAll(rAt2, 'advance release@2026 on origin');
+    git(rAt2, ['push', '-q', 'origin', 'release@2026']);
+
+    git(rAt.repo, ['checkout', '-q', '-b', 'feat-at', atBase]);
+    writeFileRel(rAt.repo, 'src/a.ts', 'export const a = 2;\n');
+    commitAll(rAt.repo, 'feat edit');
+    const atFetch = runPort(['check-slice', '--base', 'origin/release@2026', '--head', 'HEAD', '--fetch', '--json'], {
+      cwd: rAt.repo,
+      stateRoot: rAt.stateRoot,
+    });
+    expect(atFetch.status).toBe(1);
+    expect(atFetch.json().error.code).toBe('PORT_BASE_STALE');
+    expect(git(rAt.repo, ['rev-parse', 'origin/release@2026'])).toBe(atRemoteNew);
+    expect(atFetch.json().result.behind_base).toBe(1);
+
+    // 8d: Predecessor slice adding executable file (0755) is NOT considered landed if base has 0644
+    const rExec = initRepo();
+    writeFileRel(rExec.repo, 'src/base.ts', 'export const b = 1;\n');
+    writeFileRel(rExec.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/trunk',
+      paths: { port_paths: ['src/**'], test_globs: ['tests/**/*.test.ts'] },
+      commands: { verify_cmd: { argv: ['true'] }, verify_skips_tests: true },
+    }));
+    const execMb = commitAll(rExec.repo, 'exec base');
+    git(rExec.repo, ['checkout', '-q', '-b', 'port/trunk', execMb]);
+    writeFileRel(rExec.repo, 'src/a/tool.sh', '#!/bin/sh\necho ok\n');
+    fs.chmodSync(path.join(rExec.repo, 'src/a/tool.sh'), 0o755);
+    writeFileRel(rExec.repo, 'src/b/use.ts', 'export const use = 1;\n');
+    const execTrunk = commitAll(rExec.repo, 'add exec tool and consumer');
+    git(rExec.repo, ['checkout', '-q', 'main']);
+    const execPlanPath = path.join(rExec.root, 'exec-plan.json');
+    fs.writeFileSync(execPlanPath, JSON.stringify({
+      plan_status: 'verified',
+      merge_base: execMb,
+      trunk_sha: execTrunk,
+      cap_source_lines: 5000,
+      line_count_mode: 'changed',
+      slices: [
+        { id: 'slice-01', files: ['src/a/tool.sh'], deleted_files: [], depends_on_slices: [], verification: 'verified', ready_to_cut: true },
+        { id: 'slice-02', files: ['src/b/use.ts'], deleted_files: [], depends_on_slices: ['slice-01'], verification: 'verified', ready_to_cut: true },
+      ],
+    }));
+    // Put same bytes on main with mode 0644 (non-executable) -> slice-02 cut must fail PORT_CUT_PREDECESSOR_UNLANDED
+    writeFileRel(rExec.repo, 'src/a/tool.sh', '#!/bin/sh\necho ok\n');
+    fs.chmodSync(path.join(rExec.repo, 'src/a/tool.sh'), 0o644);
+    commitAll(rExec.repo, 'land tool.sh without exec bit');
+    const execCutFail = runPort(['cut', '--plan', execPlanPath, '--slice', 'slice-02', '--branch', 'cut/s2', '--allow-unverified', '--json'], {
+      cwd: rExec.repo,
+      stateRoot: rExec.stateRoot,
+    });
+    expect(execCutFail.status).toBe(1);
+    expect(execCutFail.json().error.code).toBe('PORT_CUT_PREDECESSOR_UNLANDED');
+
+    // Fix mode to 0755 on main -> dry-run cut succeeds EVEN WITH NO GIT IDENTITY configured!
+    fs.chmodSync(path.join(rExec.repo, 'src/a/tool.sh'), 0o755);
+    commitAll(rExec.repo, 'fix exec bit on tool.sh');
+    const dryNoId = runPort(['cut', '--plan', execPlanPath, '--slice', 'slice-02', '--branch', 'cut/s2-dry', '--dry-run', '--allow-unverified', '--json'], {
+      cwd: rExec.repo,
+      stateRoot: rExec.stateRoot,
+      env: {
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: undefined,
+        GIT_AUTHOR_EMAIL: undefined,
+        GIT_COMMITTER_NAME: undefined,
+        GIT_COMMITTER_EMAIL: undefined,
+      },
+    });
+    expect(dryNoId.status).toBe(0);
+    expect(dryNoId.json().result.ref_state).toBe('dry_run');
+
+    // 8e: Cut self-check PortError detail is not double-wrapped with summary
+    const rWrap = initRepo();
+    writeFileRel(rWrap.repo, 'tests/guard.test.ts', 'export const g = 1;\n');
+    writeFileRel(rWrap.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/trunk',
+      paths: { port_paths: ['tests/**'], test_globs: ['tests/**/*.test.ts'] },
+      commands: { verify_cmd: { argv: ['true'] }, verify_skips_tests: true },
+    }));
+    commitAll(rWrap.repo, 'wrap base');
+    git(rWrap.repo, ['checkout', '-q', '-b', 'port/trunk']);
+    git(rWrap.repo, ['rm', '-q', 'tests/guard.test.ts']);
+    commitAll(rWrap.repo, 'drop guard test');
+    git(rWrap.repo, ['checkout', '-q', 'main']);
+    const wrapPlan = path.join(rWrap.root, 'wrap-plan.json');
+    expect(runPort(['plan', '--base', 'main', '--verify', '--allow-repo-commands', '--write', wrapPlan, '--json'], { cwd: rWrap.repo, stateRoot: rWrap.stateRoot }).status).toBe(0);
+    const wrapFail = runPort(['cut', '--plan', wrapPlan, '--slice', 'slice-01', '--branch', 'cut/wrap', '--json'], { cwd: rWrap.repo, stateRoot: rWrap.stateRoot });
+    expect(wrapFail.status).toBe(1);
+    expect(wrapFail.json().error.code).toBe('PORT_SLICE_UNEXPLAINED_DELETE');
+    expect(wrapFail.json().error.detail).not.toContain(wrapFail.json().error.summary);
+  }, 60_000);
 });

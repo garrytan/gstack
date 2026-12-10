@@ -170,7 +170,7 @@ function isPredecessorPathContained(
   if (!preEntry) return !baseEntry;
   if (!baseEntry) return false;
   if (baseEntry.oid === preEntry.oid && baseEntry.mode === preEntry.mode) return true;
-  if (mbEntry && preEntry.mode !== mbEntry.mode && baseEntry.mode !== preEntry.mode) return false;
+  if ((!mbEntry || preEntry.mode !== mbEntry.mode) && baseEntry.mode !== preEntry.mode) return false;
   if (!isRegularFileMode(preEntry.mode) || !isRegularFileMode(baseEntry.mode)) return false;
   const baseBuf = readBlobStrict(repoRoot, baseEntry.oid);
   const mbBuf = mbEntry && isRegularFileMode(mbEntry.mode) ? readBlobStrict(repoRoot, mbEntry.oid) : Buffer.alloc(0);
@@ -287,7 +287,20 @@ export async function runCut(opts: RunCutOpts): Promise<CutResult> {
 
   requireGitVersion(repoRoot, 2, 40, 'cut');
   assertFullHistory(repoRoot, 'cut');
-  if (!opts.dryRun) getCommitterIdentity(repoRoot);
+  let dryRunFallbackIdentity = false;
+  if (!opts.dryRun) {
+    getCommitterIdentity(repoRoot);
+  } else {
+    try {
+      getCommitterIdentity(repoRoot);
+    } catch {
+      dryRunFallbackIdentity = true;
+    }
+  }
+  const expectedOldOid = opts.dryRun ? null : revParseOptional(repoRoot, `refs/heads/${branch}`);
+  if (expectedOldOid && !opts.force) {
+    throw new PortError('PORT_USAGE', `branch "${branch}" already exists at ${expectedOldOid.slice(0, 12)} (pass --force to overwrite)`);
+  }
 
   const cap = opts.capOverride ?? loaded.limits.cap_source_lines;
   const lineMode = opts.lineCountModeOverride ?? loaded.limits.line_count_mode;
@@ -300,6 +313,11 @@ export async function runCut(opts: RunCutOpts): Promise<CutResult> {
     verifyConfigSha,
     lineMode,
   });
+  if (!saved.refsCurrent) {
+    loaded.warnings.push(
+      `plan ${opts.planPath} was generated for ${saved.info.merge_base.slice(0, 12)}..${saved.info.trunk_sha.slice(0, 12)}, which differs from current refs`,
+    );
+  }
   const sliceIdx = saved.slices.findIndex((s) => s.id === opts.sliceId);
   if (sliceIdx < 0) {
     throw new PortError('PORT_USAGE', `slice "${opts.sliceId}" not found in ${opts.planPath}`);
@@ -380,11 +398,52 @@ export async function runCut(opts: RunCutOpts): Promise<CutResult> {
     );
   }
 
+  const candidateSha = await commitAndSelfCheckCut({
+    repoRoot,
+    loaded,
+    mergedTree: merged.mergedTree,
+    planMergeBase,
+    planTrunkSha,
+    targetSlice,
+    ontoRef,
+    ontoSha,
+    cap,
+    lineMode,
+    dryRunFallbackIdentity,
+    result,
+  });
+
+  return publishCutBranch(repoRoot, branch, candidateSha, expectedOldOid, Boolean(opts.dryRun), Boolean(opts.force), result);
+}
+
+async function commitAndSelfCheckCut(opts: {
+  repoRoot: string;
+  loaded: LoadedPortConfig;
+  mergedTree: string;
+  planMergeBase: string;
+  planTrunkSha: string;
+  targetSlice: SliceSpec;
+  ontoRef: string;
+  ontoSha: string;
+  cap: number;
+  lineMode: LineCountMode;
+  dryRunFallbackIdentity: boolean;
+  result: CutResult;
+}): Promise<string> {
+  const { repoRoot, loaded, mergedTree, planMergeBase, planTrunkSha, targetSlice, ontoRef, ontoSha, cap, lineMode, dryRunFallbackIdentity, result } = opts;
   const commitMsg = buildCutCommitMessage(repoRoot, planMergeBase, planTrunkSha, targetSlice, ontoRef, ontoSha);
+  const ctEnv = dryRunFallbackIdentity
+    ? {
+        GIT_AUTHOR_NAME: 'gstack-port',
+        GIT_AUTHOR_EMAIL: 'port@gstack.local',
+        GIT_COMMITTER_NAME: 'gstack-port',
+        GIT_COMMITTER_EMAIL: 'port@gstack.local',
+      }
+    : undefined;
   const ct = runGit(
     repoRoot,
-    ['-c', 'commit.gpgsign=false', 'commit-tree', merged.mergedTree, '-p', ontoSha, '-m', commitMsg],
-    { timeout: 15_000 },
+    ['-c', 'commit.gpgsign=false', 'commit-tree', mergedTree, '-p', ontoSha, '-m', commitMsg],
+    { timeout: 15_000, ...(ctEnv ? { env: ctEnv } : {}) },
   );
   if (!ct.ok || !ct.stdout.trim()) {
     throw new PortError('PORT_ADAPTER_FAILED', `git commit-tree failed: ${ct.stderr.trim()}`, { gateResult: result });
@@ -410,12 +469,14 @@ export async function runCut(opts: RunCutOpts): Promise<CutResult> {
       if (err.gateResult && typeof err.gateResult === 'object' && 'head_ref' in err.gateResult) {
         result.slice_check = err.gateResult as CheckSliceResult;
       }
-      throw new PortError(err.code, err.message, { gateResult: result });
+      throw new PortError(err.code, err.detail, {
+        gateResult: result,
+        ...(err.fixOverride ? { fixOverride: err.fixOverride } : {}),
+      });
     }
     throw err;
   }
-
-  return publishCutBranch(repoRoot, branch, candidateSha, Boolean(opts.dryRun), Boolean(opts.force), result);
+  return candidateSha;
 }
 
 function buildCutCommitMessage(
@@ -427,7 +488,11 @@ function buildCutCommitMessage(
   ontoSha: string,
 ): string {
   const subject = `port: cut ${slice.id} onto ${ontoRef} (${ontoSha.slice(0, 12)})`;
-  const slicePaths = new Set<string>([...slice.files, ...slice.deleted_files]);
+  const slicePaths = new Set<string>([
+    ...slice.files,
+    ...(slice.file_parts ?? []).map((fp) => fp.path),
+    ...slice.deleted_files,
+  ]);
   const delTrailers = parseCommitTrailers(repoRoot, planMergeBase, planTrunkSha, 'Port-Delete-Reason');
   const revTrailers = parseCommitTrailers(repoRoot, planMergeBase, planTrunkSha, 'Port-Revert-Reason');
   const lines: string[] = [];
@@ -444,6 +509,7 @@ function publishCutBranch(
   repoRoot: string,
   branch: string,
   candidateSha: string,
+  expectedOldOid: string | null,
   dryRun: boolean,
   force: boolean,
   result: CutResult,
@@ -457,11 +523,10 @@ function publishCutBranch(
     throw new PortError('PORT_TRUNK_CHECKED_OUT', `refusing to update checked-out branch "${branch}" at ${checkedOut[0]!.path}`, { gateResult: result });
   }
   const fullRef = `refs/heads/${branch}`;
-  const existing = revParseOptional(repoRoot, fullRef);
-  if (existing && !force) {
-    throw new PortError('PORT_USAGE', `branch "${branch}" already exists at ${existing.slice(0, 12)} (pass --force to overwrite)`, { gateResult: result });
+  if (expectedOldOid && !force) {
+    throw new PortError('PORT_USAGE', `branch "${branch}" already exists at ${expectedOldOid.slice(0, 12)} (pass --force to overwrite)`, { gateResult: result });
   }
-  const oldOid = existing ?? '0'.repeat(candidateSha.length);
+  const oldOid = expectedOldOid ?? '0'.repeat(candidateSha.length);
   const cas = runGit(repoRoot, ['update-ref', fullRef, candidateSha, oldOid], { timeout: 10_000 });
   if (!cas.ok) {
     throw new PortError('PORT_SYNC_RACED', `compare-and-swap update of ${fullRef} failed: ${cas.stderr.trim()}`, { gateResult: result });
