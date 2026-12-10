@@ -1041,13 +1041,38 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       reason: 'no_escalation_trigger',
     });
 
-    // Verified empty --git-diff does not falsely trigger multi-file code review escalation
-    const emptyDiff = classifyCli(['--model', 'particle-1', '--tag', 'review', '--git-diff', '--base', 'HEAD', '--providers', 'anthropic,openai'], env);
-    expect(emptyDiff.code).toBe(0);
-    expect(emptyDiff.out).toMatchObject({
+    // Verified empty paths / empty --git-diff does not falsely trigger multi-file code review escalation
+    const emptyPaths = classifyEscalation(
+      { model: 'particle-1', tags: ['review'], paths: [], providers: ['anthropic', 'openai'] },
+      { env },
+    );
+    expect(emptyPaths).toMatchObject({
       escalate: false,
       reason: 'no_escalation_trigger',
     });
+    const cleanRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-empty-diff-'));
+    try {
+      const runGit = (args: string[]) => Bun.spawnSync(['git', ...args], { cwd: cleanRepo, timeout: 30_000 });
+      runGit(['init']);
+      runGit(['config', 'user.email', 'test@example.com']);
+      runGit(['config', 'user.name', 'Test']);
+      fs.writeFileSync(path.join(cleanRepo, 'a.ts'), 'export const a = 1;\n');
+      runGit(['add', 'a.ts']);
+      runGit(['commit', '-m', 'init']);
+      const emptyDiff = modelsMain(
+        ['classify', '--model', 'particle-1', '--tag', 'review', '--git-diff', '--base', 'HEAD', '--providers', 'anthropic,openai'],
+        env,
+        process.platform,
+        cleanRepo,
+      );
+      expect(emptyDiff.code).toBe(0);
+      expect(JSON.parse(emptyDiff.stdout)).toMatchObject({
+        escalate: false,
+        reason: 'no_escalation_trigger',
+      });
+    } finally {
+      fs.rmSync(cleanRepo, { recursive: true, force: true });
+    }
 
     // Unrecognized particle-* or particle-ai/<other> string never triggers particle split routing
     for (const bogus of ['particle-not-a-model', 'particle-ai/other-model']) {

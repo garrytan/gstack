@@ -921,7 +921,7 @@ export function classifyModel(rawInput: string, opts: { root?: string } = {}): M
 
   const family = matchedFamily?.family ?? (overlay === 'particle' ? 'particle' : null);
   const provider = explicitProvider ?? matchedFamily?.provider ?? (overlay === 'particle' ? 'particle' : null);
-  const providerFamily = authorProviderFamily(provider, model);
+  const providerFamily = authorProviderFamily(provider, providerMismatch ? null : model);
   const overlayPath = overlay && overlays.has(overlay) ? `model-overlays/${overlay}.md` : null;
   const { rung, loadout } = providerMismatch ? { rung: 'unknown' as ModelRung, loadout: 'lean' } : classifyLoadoutAndRung(model, root);
 
