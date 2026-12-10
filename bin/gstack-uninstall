@@ -566,10 +566,16 @@ fi
 _PROJ_ROOTS=("$STATE_DIR")
 [ "$RESOLVED_ROOT" != "$STATE_DIR" ] && _PROJ_ROOTS+=("$RESOLVED_ROOT")
 for _PROJ_ROOT in "${_PROJ_ROOTS[@]}"; do
-  [ -d "$_PROJ_ROOT/projects" ] || continue
-  while IFS= read -r _BJ; do
-    stop_browse_daemon "$_BJ"
-  done < <(find "$_PROJ_ROOT/projects" -name browse.json -path '*/.gstack/*' 2>/dev/null || true)
+  if [ -d "$_PROJ_ROOT/projects" ]; then
+    while IFS= read -r _BJ; do
+      stop_browse_daemon "$_BJ"
+    done < <(find "$_PROJ_ROOT/projects" -name browse.json -path '*/.gstack/*' 2>/dev/null || true)
+  fi
+  if [ -d "$_PROJ_ROOT/browse-state" ]; then
+    while IFS= read -r _BJ; do
+      stop_browse_daemon "$_BJ"
+    done < <(find "$_PROJ_ROOT/browse-state" -maxdepth 2 -name browse.json 2>/dev/null || true)
+  fi
 done
 
 # ─── Remove gstack hooks from Claude Code settings ──────────

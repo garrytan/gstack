@@ -31,7 +31,9 @@
  * Zero side effects on import. Safe to import from tests or plain scripts.
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as cp from 'child_process';
 
@@ -103,15 +105,88 @@ export function resolveBrowseAuth(opts: BrowseClientOptions = {}): ResolvedAuth 
   );
 }
 
+function safeRealpathLocal(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const tail: string[] = [];
+    let current = resolved;
+    while (true) {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      tail.unshift(path.basename(current));
+      current = parent;
+      try {
+        return path.join(fs.realpathSync(current), ...tail);
+      } catch {
+        // Keep walking up.
+      }
+    }
+  }
+}
+
+function relocatedStateFileCandidates(projectDir: string): string[] {
+  const canonical = safeRealpathLocal(projectDir);
+  let normalized = path.normalize(canonical).replace(/\\/g, '/').normalize('NFC');
+  while (normalized.length > 1 && normalized.endsWith('/')) {
+    if (process.platform === 'win32' && /^[A-Za-z]:\/$/.test(normalized)) break;
+    normalized = normalized.slice(0, -1);
+  }
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    normalized = normalized.toLowerCase();
+  }
+  const rawBase = path
+    .basename(canonical)
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24);
+  const safeBase = !rawBase || rawBase === '.' || rawBase === '..' ? 'project' : rawBase;
+  const hash = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 12);
+  const projectKey = `${safeBase}-${hash}`;
+
+  const candidates: string[] = [];
+  const env = process.env;
+  const home = env.HOME || (process.platform === 'win32' ? env.USERPROFILE || '' : '');
+  const stateRoot =
+    env.GSTACK_STATE_ROOT ||
+    env.GSTACK_HOME ||
+    env.GSTACK_STATE_DIR ||
+    (env.CLAUDE_PLUGIN_DATA && (env.CLAUDE_PLUGIN_ROOT || '').toLowerCase().includes('gstack')
+      ? env.CLAUDE_PLUGIN_DATA
+      : home ? `${home}/.gstack` : '');
+  if (stateRoot && path.isAbsolute(stateRoot)) {
+    candidates.push(path.join(stateRoot, 'browse-state', projectKey, 'browse.json'));
+  }
+
+  let uidTag = 'user';
+  if (typeof process.getuid === 'function') {
+    uidTag = String(process.getuid());
+  } else {
+    try {
+      const name = os.userInfo().username.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 24);
+      if (name && name !== '.' && name !== '..') uidTag = name;
+    } catch {}
+  }
+  candidates.push(path.join(os.tmpdir(), `gstack-browse-state-${uidTag}`, projectKey, 'browse.json'));
+  return candidates;
+}
+
 function defaultStateFile(): string | null {
+  let base: string;
   try {
     const proc = cp.spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf-8', timeout: 2000, windowsHide: true });
     const root = proc.status === 0 ? proc.stdout.trim() : null;
-    const base = root || process.cwd();
-    return path.join(base, '.gstack', 'browse.json');
+    base = root || process.cwd();
   } catch {
-    return path.join(process.cwd(), '.gstack', 'browse.json');
+    base = process.cwd();
   }
+  const local = path.join(base, '.gstack', 'browse.json');
+  if (fs.existsSync(local)) return local;
+  for (const candidate of relocatedStateFileCandidates(base)) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return local;
 }
 
 export class BrowseClientError extends Error {

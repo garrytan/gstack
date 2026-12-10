@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { bunIsolationArgs } from '../../lib/bun-isolation';
 import {
   detectCloudSyncDir,
   computeRelocatedProjectKey,
@@ -492,7 +493,7 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     delete cleanEnv.GSTACK_STATE_DIR;
     delete cleanEnv.CLAUDE_PLUGIN_DATA;
 
-    const run1 = Bun.spawnSync([process.execPath, '--no-env-file', '--config=/dev/null', '-e', snippet], {
+    const run1 = Bun.spawnSync([process.execPath, ...bunIsolationArgs(), '-e', snippet], {
       cwd: cloudCwd,
       env: cleanEnv,
       stdout: 'pipe',
@@ -511,7 +512,7 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     expect(run1.stderr.toString()).toContain(out1.stateDir);
 
     // Second run in same cloud-synced folder: stdout stays valid JSON, stderr stays silent
-    const run2 = Bun.spawnSync([process.execPath, '--no-env-file', '--config=/dev/null', '-e', snippet], {
+    const run2 = Bun.spawnSync([process.execPath, ...bunIsolationArgs(), '-e', snippet], {
       cwd: cloudCwd,
       env: cleanEnv,
       stdout: 'pipe',
@@ -523,6 +524,50 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     expect(out2.stateDir).toBe(out1.stateDir);
     expect(out2.profile).toBe(out1.profile);
     expect(run2.stderr.toString().trim()).toBe('');
+
+    // Verify standalone browse-client discovers the relocated browse.json in the cloud-synced cwd
+    fs.writeFileSync(
+      path.join(out1.stateDir, 'browse.json'),
+      JSON.stringify({ port: 43210, token: 'relocated-test-token' }),
+    );
+    const clientPath = path.resolve(import.meta.dir, '../src/browse-client.ts');
+    const clientSnippet = `
+      import { resolveBrowseAuth } from ${JSON.stringify(clientPath)};
+      console.log(JSON.stringify(resolveBrowseAuth()));
+    `;
+    const runClient = Bun.spawnSync([process.execPath, ...bunIsolationArgs(), '-e', clientSnippet], {
+      cwd: cloudCwd,
+      env: cleanEnv,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 30_000,
+    });
+    expect(runClient.exitCode).toBe(0);
+    expect(JSON.parse(runClient.stdout.toString().trim())).toEqual({
+      port: 43210,
+      token: 'relocated-test-token',
+      source: 'state-file',
+    });
+  });
+
+  test('relocation notice mentions pre-existing legacy .gstack directory in cloud folder', () => {
+    const cloudProject = path.join(fakeHome, 'Dropbox', 'upgraded-app');
+    const legacyDir = path.join(cloudProject, '.gstack');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const cfg = resolveConfig(
+      { HOME: fakeHome, GSTACK_STATE_ROOT: fakeStateRoot },
+      { projectDir: cloudProject },
+    );
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      ensureStateDir(cfg);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      const notice = String(errSpy.mock.calls[0]?.[0] ?? '');
+      expect(notice).toContain(legacyDir);
+      expect(notice).toContain('left untouched');
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   test('resolveChromiumProfile respects relocated stateDir via BROWSE_STATE_FILE + BROWSE_PROJECT_DIR handoff', () => {

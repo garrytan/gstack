@@ -187,9 +187,13 @@ function emitCloudSyncRelocationNotice(config: BrowseConfig): void {
   if (emittedCloudRelocationNotices.has(config.stateDir)) return;
   emittedCloudRelocationNotices.add(config.stateDir);
   const via = config.cloudSyncRelocation.viaSymlink ? ' (via symlink)' : '';
+  const legacyDir = path.join(config.projectDir, '.gstack');
+  const legacyHint = fs.existsSync(legacyDir)
+    ? ` Existing "${legacyDir}" was left untouched; stop any prior daemon and remove it if it holds cached profiles or cookies.`
+    : '';
   console.error(
     `[browse] Notice: "${config.projectDir}" is inside a cloud-synced folder (${config.cloudSyncRelocation.provider}${via}). ` +
-    `Storing browse state and Chromium profile locally at "${config.stateDir}" to prevent cloud sync storms and credential uploads. ` +
+    `Storing browse state and Chromium profile locally at "${config.stateDir}" to prevent cloud sync storms and credential uploads.${legacyHint} ` +
     `(Set BROWSE_STATE_FILE to override.)`,
   );
 }
