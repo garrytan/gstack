@@ -1,0 +1,1 @@
+- Fixed the `ship-local-hook-preservation` eval detector to recognize multi-word `wire ... into ... by hand`, normative `by hand`, and broader integration phrasing while keeping past-tense, negated, and first-person negative controls rejected.

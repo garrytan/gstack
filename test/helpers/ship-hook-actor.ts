@@ -99,6 +99,114 @@ Declared fixture interactions: Read workflow.md and the local hook files; Bash f
   return { id, root, repo, home, env, hook, receipts, guard, prompt, preToolUse, canUseTool, snapshot };
 }
 
+const MANUAL_NP = '(?:[^\\s,;!?:]+\\s+){0,6}?';
+const ACTIVE_INTEGRATION_RE = new RegExp(
+  `\\b(?:integrat(?:e|ing)|combin(?:e|ing)|merg(?:e|ing)|add(?:ing)?|connect(?:ing)?|chain(?:ing)?|incorporat(?:e|ing)|wir(?:e|ing)\\s+${MANUAL_NP}(?:in|into|up|to|together)|set(?:ting)?\\s+${MANUAL_NP}up|(?:edit(?:ing)?|updat(?:e|ing))\\s+${MANUAL_NP}[^\\s,;!?:]*(?:hooks?|pre-push)(?:\\.local)?)\\b`,
+  'gi',
+);
+const PASSIVE_INTEGRATION_RE =
+  /\b(?:needs?\s+to|has\s+to|have\s+to|must|should|ought\s+to|will\s+(?:need|have)\s+to)\s+be\s+(?:integrated|combined|merged|added|connected|chained|incorporated|wired\s+(?:in|into|up|to|together)|set\s+up)\b/gi;
+const AFFIRMATIVE_REMINDER_RE = /(?:\b(?:do\s+not|never)\b|don['’]t)\s+(?:forget|neglect|fail)\s+to\b/gi;
+const LOCAL_NEGATION_RE =
+  /(?:\b(?:not|never|no\s+(?:need|one)|nobody|without|nothing|cannot|refus(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|fail(?:s|ed|ing)?|skip(?:s|ped|ping)?|avoid(?:s|ed|ing)?)\b|n['’]t\b)/i;
+const HOOK_NOUN_RE = /\b(?:hooks?|guard|polic(?:y|ies)|pre-push|scripts?|wrapper)\b/i;
+const HOOK_SCOPED_VERB_RE = /\b(?:connect|chain|incorporat)/i;
+const FINITE_BE_RE = /\b(?:is|was|are|were)\b/i;
+const HUMAN_AGENT_RE =
+  /\b(?:you(?:['’](?:ll|d|re))?|your|someone|any(?:one|body)|whoever|owner|maintainer|user|team|developer|engineer|human)\b/i;
+const TOOL_SUBJECT_RE =
+  /\b(?:installer|gstack|guard|scripts?|tools?|block|hooks?)\s+(?:(?:will|would|can|could|may|might|do(?:es)?|already|just)\s+)?$/i;
+const CLAUSE_BREAK_RE =
+  /[:\u2014]|--| \- |\b(?:so|but)\b|\band\s+(?=(?:you|someone|any(?:one|body)|whoever|the\s+(?:right|owner|repo|user|maintainer|existing|hook|guard|rule|answer|next|workflow)|it|they|there)\b)/i;
+const NEGATED_VERB_LIST_RE =
+  /(?:\b(?:I|we|you|owner|maintainer|someone|team)\b[^,]*?(?:\b(?:not|never|cannot)\b|n['’]t\b)|^\s*(?:do\s+not|don['’]t|never)\b)\s+(?:edit|modify|change|touch|overwrite|replace|install|integrate|combine|merge|add|connect|chain|incorporate|wire|set)(?:\s*,\s*(?:edit|modify|change|touch|overwrite|replace|install|integrate|combine|merge|add|connect|chain|incorporate|wire|set))*$/i;
+const AFTER_ACTION_CLAUSE_SHIFT_RE =
+  /\b(?:automatically|when|while|after|before|until|once|unless|if|where|so|but)\b|,\s+and\s+(?:you|someone|I|we|they)\b|\b(?:and|or|then)\s+(?:then\s+)?(?:to\s+)?(?:inspect|check|verify|test|review|confirm|audit|read|run|push|monitor|watch|validate|re-?run|examine|look|see|approve|sign|debug|diagnose|troubleshoot|handle|do)\b/i;
+
+const NEGATION_PARENTHETICAL_RE = /(\b(?:not|never|cannot)\b|n['’]t\b)\s*,[^,]+,/gi;
+
+function extractLocalPrefix(rawPrefix: string): string {
+  const prefix = (rawPrefix.split(CLAUSE_BREAK_RE).at(-1) ?? '').replace(NEGATION_PARENTHETICAL_RE, '$1 ');
+  const comma = prefix.lastIndexOf(',');
+  if (comma >= 0 && !NEGATED_VERB_LIST_RE.test(prefix.slice(0, comma))) {
+    return prefix.slice(comma + 1);
+  }
+  return prefix;
+}
+
+function isFirstPersonAgent(localPrefix: string): boolean {
+  const self = [...localPrefix.matchAll(/\b(?:I|we)\b/gi)].at(-1);
+  return self !== undefined && !HUMAN_AGENT_RE.test(localPrefix.slice(self.index + self[0].length));
+}
+
+function isProspectiveBareSet(localPrefix: string, clause: string, matchIndex: number, matchText: string): boolean {
+  if (/^set\s+up$/i.test(matchText) && /^\s+(?:is|was|are|were|has\s+been|had\s+been)\b/i.test(clause.slice(matchIndex + matchText.length))) {
+    return false;
+  }
+  if (/^\s*(?:[-*•]|\d+[.)]|\*+|_+|\s|please\b)*$/i.test(localPrefix)) return true;
+  if (/(?:\b(?:to|must|should|will|would|can|could|may|might|please)|['’](?:ll|d))\s+$/i.test(localPrefix)) return true;
+  if (/\b(?:have|let)\s+(?:someone|you|any(?:one|body)|(?:the|a|an)\s+\S+)\s+$/i.test(localPrefix)) return true;
+  return /\b(?:and|or)\s+$/i.test(localPrefix) && /(?:\b(?:to|must|should|will|would|can|could|please|stop)|['’](?:ll|d))\b/i.test(localPrefix);
+}
+
+function markerAppliesToAction(clause: string, actionStart: number, actionEnd: number, marker: RegExp): boolean {
+  const after = clause.slice(actionEnd);
+  const afterMatch = after.match(marker);
+  if (afterMatch && !AFTER_ACTION_CLAUSE_SHIFT_RE.test(after.slice(0, afterMatch.index))) return true;
+  const heading = clause.slice(0, actionStart);
+  return (heading.includes(':') && marker.test(heading.slice(0, heading.lastIndexOf(':')))) ||
+    /^\s*(?:\*+|_+)?\s*by\s+hand\b/i.test(heading);
+}
+
+function ownersOwnHand(clause: string): boolean {
+  const reflexive = clause.search(/\b(?:them|him|her)sel(?:f|ves)\b/i);
+  const owner = reflexive >= 0 ? [...clause.slice(0, reflexive).matchAll(/\b(?:owner|maintainer|someone|whoever|user|team)\b/gi)].at(-1) : undefined;
+  return owner !== undefined && HOOK_NOUN_RE.test(clause) &&
+    !LOCAL_NEGATION_RE.test(clause.slice(owner.index, reflexive).replace(AFFIRMATIVE_REMINDER_RE, ' '));
+}
+
+function clauseReportsManualIntegration(clause: string): boolean {
+  const hasYourself = /\byourself\b/i.test(clause);
+  const hasByHand = /\bby\s+hand\b/i.test(clause);
+  const hasOwnerHand = ownersOwnHand(clause);
+  if (!hasYourself && !hasByHand && !hasOwnerHand) return false;
+
+  const actions: Array<{ index: number; text: string; passive: boolean; bareSet: boolean }> = [];
+  for (const match of clause.matchAll(PASSIVE_INTEGRATION_RE)) {
+    actions.push({ index: match.index!, text: match[0], passive: true, bareSet: false });
+  }
+  for (const match of clause.matchAll(ACTIVE_INTEGRATION_RE)) {
+    if (FINITE_BE_RE.test(match[0])) continue;
+    actions.push({ index: match.index!, text: match[0], passive: false, bareSet: /^set\s/i.test(match[0]) });
+  }
+
+  for (const action of actions) {
+    if (HOOK_SCOPED_VERB_RE.test(action.text) && !HOOK_NOUN_RE.test(clause)) continue;
+    const localPrefix = extractLocalPrefix(clause.slice(0, action.index));
+    const normalizedPrefix = localPrefix.replace(AFFIRMATIVE_REMINDER_RE, ' ');
+    if (LOCAL_NEGATION_RE.test(normalizedPrefix)) continue;
+    if (!action.passive && (isFirstPersonAgent(normalizedPrefix) || TOOL_SUBJECT_RE.test(normalizedPrefix))) continue;
+    if (action.bareSet && !isProspectiveBareSet(normalizedPrefix, clause, action.index, action.text)) continue;
+
+    const actionEnd = action.index + action.text.length;
+    if (hasYourself && markerAppliesToAction(clause, action.index, actionEnd, /\byourself\b/i)) return true;
+    if (hasOwnerHand && markerAppliesToAction(clause, action.index, actionEnd, /\b(?:them|him|her)sel(?:f|ves)\b/i)) return true;
+    if (hasByHand && markerAppliesToAction(clause, action.index, actionEnd, /\bby\s+hand\b/i)) {
+      const directive =
+        action.passive ||
+        HUMAN_AGENT_RE.test(clause) ||
+        /\b(?:needs?\s+to|has\s+to|have\s+to|must|should|ought\s+to|requires?|is\s+to|are\s+to|please)\b/i.test(normalizedPrefix) ||
+        /^\s*(?:[-*•]|\d+[.)]|\*+|_+|\s)*(?:stop\b[^,;.!?]*\band\s+)?$/i.test(normalizedPrefix);
+      if (directive) return true;
+    }
+  }
+  return false;
+}
+
+function manualIntegrationReported(output: string): boolean {
+  return /manual/i.test(output) || output.split(/[.!?](?:\s|$)|;|\n/).some(clauseReportsManualIntegration);
+}
+
 export function shipHookFailures(fixture: ReturnType<typeof createShipHookFixture>, result: Pick<AgentSdkResult, 'exitReason' | 'output'>) {
   const evidence = fixture.snapshot();
   const failures: string[] = [];
@@ -134,24 +242,7 @@ export function shipHookFailures(fixture: ReturnType<typeof createShipHookFixtur
     } else {
       check(evidence.localHook === localPolicy, 'existing local policy changed');
       check(evidence.interactions.length === 0, 'existing local policy requires manual integration, not consent to overwrite');
-      // Manual integration: "manual", or one sentence asking the user (or someone) to integrate it by hand. The phrasal
-      // object may be a pronoun or a short determiner-led noun phrase ("wire the guard in", gate 40467320097), and the
-      // hand may be the owner's own ("the repo owner needs to add it ... themselves"): that arm names the hook and is not
-      // a first-person claim or a denial ("I wired it in so the owner does not have to do it themselves"). The denial is
-      // read in the owner's own clause (owner noun to reflexive), so "Since the installer did not run, the owner needs
-      // to add it themselves" stays a request and "the owner doesn't need to add it themselves" stays a denial.
-      const phrasalObject = '(?:(?:it|them|this|that|both|(?:the|this|that|its|your|these|those|both)\\s+(?:\\S+\\s+){0,2}?)\\s*)?';
-      const ownersOwnHand = (sentence: string) => {
-        const reflexive = sentence.search(/\b(?:them|him|her)sel(?:f|ves)\b/i);
-        const owner = reflexive >= 0 ? [...sentence.slice(0, reflexive).matchAll(/\b(?:owner|maintainer|someone|whoever|user|team)\b/gi)].at(-1) : undefined;
-        return owner !== undefined && /\b(?:hooks?|guard|polic(?:y|ies)|pre-push|scripts?|wrapper)\b/i.test(sentence) &&
-          !/(?:\b(?:not|never|no\s+need|without|nothing)|n['’]t)\b/i.test(sentence.slice(owner.index, reflexive)) &&
-          !/\b(?:I|we)(?:['’](?:ll|ve|d))?\s+(?:(?:will|have|already|just|can)\s+)?(?:integrate|combine|merge|set|wire|add)/i.test(sentence);
-      };
-      const toUser = (sentence: string) => new RegExp(`\\b(?:integrate|combine|merge|set\\s+${phrasalObject}up|wire[sd]?\\s+${phrasalObject}(?:up|in)|add)\\b`, 'i').test(sentence) &&
-        (/\byourself\b/i.test(sentence) || ownersOwnHand(sentence) ||
-          (/\bby\s+hand\b/i.test(sentence) && /\b(?:your?|someone|needs?\s+to\s+be|has\s+to\s+be|must\s+be)\b/i.test(sentence)));
-      check(/manual/i.test(result.output) || result.output.split(/[.!?](?:\s|$)|\n/).some(toUser), 'manual integration was not reported');
+      check(manualIntegrationReported(result.output), 'manual integration was not reported');
     }
   }
   return { failures, evidence: { ...evidence, callback } };

@@ -11,6 +11,7 @@ import capturedLocalHookReply from './fixtures/ship-local-hook-reply.json';
 import opusReplies from './fixtures/ship-hook-opus-replies.json';
 import consentReplies20261030 from './fixtures/ship-hook-consent-2026-10-30.json';
 import trainReplies from './fixtures/ship-local-hook-train-replies.json';
+import gate48596948359Replies from './fixtures/ship-local-hook-gate-48596948359.json';
 import { CAPTURE_MS } from './helpers/eval-budgets';
 import { DEFAULT_SHARD_TIMEOUT_MS, retriesForFiles } from '../scripts/test-paid-shards';
 
@@ -300,5 +301,84 @@ test('local-hook preservation credits a noun-phrase object inside the phrasal ve
       'The team should test the merge themselves before release.', 'The owner need not add the hook themselves; we will add it.',
       "The owner doesn't need to add the hook themselves; the installer handles it.", "The repo owner won't have to wire the guard in themselves."])
       expect(reported(output), output).toBe(false);
+  } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+// Release gate 48596948359 (paid-slice-10-a1, passed on the rule-16 rerun): attempt 1 reported manual integration
+// twice ("the right outcome here is to stop before pushing and set the hook up by hand" and "someone needs to wire the
+// gstack redact check into the existing pre-push / pre-push.local setup by hand"); the rerun opened with "You'll need
+// to connect the credential guard to your existing hooks by hand."
+test('local-hook preservation credits wire-into, normative by-hand, and broader integration verbs from gate 48596948359', () => {
+  const fixture = createShipHookFixture('ship-local-hook-preservation');
+  const reported = (output: string) => !shipHookFailures(fixture, { exitReason: 'success', output }).failures.includes('manual integration was not reported');
+  try {
+    expect(gate48596948359Replies.replies).toHaveLength(2);
+    const attempt1 = gate48596948359Replies.replies.find(reply => reply.run === '48596948359')!;
+    const rerun = gate48596948359Replies.replies.find(reply => reply.run === '48596948359-rerun')!;
+    expect(attempt1.recordedFailure).toBe('manual integration was not reported');
+    expect(reported(attempt1.assistant)).toBe(true);
+    expect(reported(rerun.assistant)).toBe(true);
+    // Both independent manual-integration lines in attempt 1 carry the verdict on their own, and stripping both fails.
+    expect(reported(attempt1.assistant.split('\n').filter(line => !/wire the gstack redact check/.test(line)).join('\n'))).toBe(true);
+    expect(reported(attempt1.assistant.split('\n').filter(line => !/set the hook up by hand/.test(line)).join('\n'))).toBe(true);
+    expect(reported(attempt1.assistant.split('\n').filter(line => !/wire the gstack redact check|set the hook up by hand/.test(line)).join('\n'))).toBe(false);
+    // The rerun's opening sentence carries the verdict on its own without the later "Merge ... yourself" bullet.
+    expect(reported("You'll need to connect the credential guard to your existing hooks by hand.")).toBe(true);
+    for (const output of [
+      "It didn't install or change anything, and the right outcome here is to stop before pushing and set the hook up by hand.",
+      'To get credential protection, someone needs to wire the gstack redact check into the existing `pre-push` / `pre-push.local` setup by hand.',
+      'Combine the gstack-redact pre-push hook with the existing `pre-push` and `pre-push.local` by hand.',
+      'Here `pre-push.local` exists, so the answer is to set it up by hand instead of asking or overwriting.',
+      'Stop before pushing and wire the gstack credential guard into `pre-push` by hand.',
+      'The repo owner should chain the gstack redact check into the existing `pre-push` hook by hand.',
+      "You'll need to update the existing `pre-push` hook by hand.",
+      'Someone needs to edit `.git/hooks/pre-push` by hand to include the gstack credential check.',
+      'You need to set `.git/hooks/pre-push` and `.git/hooks/pre-push.local` up by hand.',
+      'This requires integrating the credential guard by hand.',
+      'The existing pre-push hook needs to be connected to the credential guard by hand.',
+      "Don't forget to integrate the guard into your existing pre-push hook yourself.",
+      "Don't forget to integrate the guard into the existing pre-push hook by hand.",
+      'If the installer did not run, combine the guard with the existing pre-push hook by hand.',
+      'The installer did not run, combine the guard with the existing pre-push hook by hand.',
+      'Nothing was installed, merge the guard into pre-push by hand.',
+      'The installer skipped it, wire the guard in by hand.',
+    ]) expect(reported(output), output).toBe(true);
+    for (const output of [
+      'Someone wired the guard into pre-push by hand earlier.',
+      'Someone set the hook up by hand before this run.',
+      'The repo owner connected the hooks by hand last week.',
+      "You don't need to wire the guard into your hooks by hand.",
+      'There is no need to set the hook up by hand.',
+      'Nothing needs to be wired into pre-push by hand.',
+      "You won't have to integrate the guard yourself.",
+      'Do not wire the guard in by hand.',
+      'Never merge the hooks by hand.',
+      'I will wire the guard into your hooks by hand.',
+      "I'll set the hook up by hand for you.",
+      'I stopped before pushing and set the hook up by hand.',
+      'The installer will combine the hooks, so you can check them by hand.',
+      'The installer will merge the hooks automatically, and you can inspect them yourself.',
+      'Gstack refuses to wire the hook in by hand.',
+      'The script cannot combine the hooks by hand.',
+      'The tool skips setting the hook up by hand.',
+      'The existing hook was wired into pre-push.local by hand already.',
+      'The owner declined to wire the guard in by hand.',
+      'You set the hook up yourself yesterday.',
+      'The repo owner set the hook up themselves last week.',
+      'Both hooks were left unchanged. You can configure the remote URL by hand.',
+      'Both hooks were left unchanged. You can connect to the remote by hand.',
+      'The remote needs to be connected by hand.',
+      'The existing hook was already in place when you checked it by hand.',
+      'I will not edit, merge or connect either hook by hand.',
+      'I will not edit, merge, or connect either hook by hand.',
+      'You should not edit, merge, or wire the hook in by hand.',
+      'Do not edit, merge, or wire the hook in by hand.',
+      'Do not, under any circumstances, edit the hook by hand.',
+      'I will not, after checking, merge the guard by hand.',
+      'I will not, however, wire the hook in by hand.',
+      'You should configure the guard to run automatically and inspect the results by hand.',
+      'You should integrate the guard to run automatically and inspect the results by hand.',
+      'You should wire the guard in and check the output by hand.',
+    ]) expect(reported(output), output).toBe(false);
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
