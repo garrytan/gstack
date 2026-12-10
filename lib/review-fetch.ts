@@ -66,41 +66,12 @@ export interface ToolEvent { tool: string; input: unknown }
 
 const URL_RE = /^(?:https?|git|ssh|ftp|s3|gs|hf):\/\/\S+$/i;
 const SCP_RE = /^[\w.-]+@([\w.-]+):([\w./-]+)$/;
-const LOOPBACK_SCHEME = /^(?:https?|git):\/\//i;
-const LOOPBACK_RAW_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const ARCHIVE_RE = /\.(?:tar|tgz|tar\.gz|tar\.xz|tar\.bz2|tar\.zst|zip|7z|gz|xz|bz2|zst|parquet|arrow|jsonl|bundle|pack)$/i;
 const RAW_HOST_RE = /^(?:raw\.githubusercontent\.com|codeload\.github\.com|objects\.githubusercontent\.com|gist\.githubusercontent\.com)$/i;
 const RAW_PATH_RE = /\/(?:archive|tarball|zipball|releases\/download|raw|resolve)\//i;
 const WRAPPERS = new Set(['sudo', 'env', 'timeout', 'nice', 'nohup', 'command', 'exec', 'time', 'xargs', 'stdbuf']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
 const unquote = (a: string) => a.replace(/^['"]|['"]$/g, '');
-
-/**
- * True only for an explicit `http://`, `https://` or `git://` URL whose parsed host is strictly
- * `127.0.0.1`, `localhost` or `[::1]`/`::1`. Rejects whitespace, control characters, backslashes,
- * ambiguous multi-`@` or percent-encoded userinfo, userinfo on `git://`, SCP/SSH remotes and
- * transport helpers fail-closed.
- */
-export function isLoopbackUrl(v: string): boolean {
-  if (!LOOPBACK_SCHEME.test(v) || /[\s\\\x00-\x1f\x7f]/.test(v)) return false;
-  const afterScheme = v.slice(v.indexOf('://') + 3);
-  const authority = afterScheme.split(/[/?#]/, 1)[0] ?? '';
-  const at = authority.indexOf('@');
-  if (at !== -1) {
-    if (/^git:/i.test(v) || authority.indexOf('@', at + 1) !== -1 || authority.slice(0, at).includes('%')) return false;
-  }
-  const hostPort = at === -1 ? authority : authority.slice(at + 1);
-  if (!LOOPBACK_RAW_HOST.test(hostPort)) return false;
-  try {
-    const u = new URL(v);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:' && u.protocol !== 'git:') return false;
-    if (u.port && (+u.port < 1 || +u.port > 65535)) return false;
-    return LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
-}
 
 /** A network target's host and path, or null for a local path, file:// URL or plain word. */
 export function networkTarget(arg: string): { host: string; path: string } | null {
@@ -142,28 +113,21 @@ export function splitCommands(line: string): string[][] {
   return out;
 }
 
-interface ParsedCommand { words: string[]; gitConfigEnv: boolean }
-const GIT_CONFIG_ENV_RE = /^GIT_CONFIG(?:$|[=_])/i;
-
 /** The words a command runs after leading assignments and wrappers (`sudo`, `timeout 60`, `env A=b`); `bash -c` recurses. */
-function commandWords(words: string[], inheritedGitConfigEnv = false): ParsedCommand[] {
+function commandWords(words: string[]): string[][] {
   const w = [...words];
-  let gitConfigEnv = inheritedGitConfigEnv;
   for (;;) {
-    while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]!)) {
-      if (GIT_CONFIG_ENV_RE.test(w[0]!)) gitConfigEnv = true;
-      w.shift();
-    }
+    while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]!)) w.shift();
     if (!w.length) return [];
     const exe = path.basename(w[0]!);
     if (WRAPPERS.has(exe)) { w.shift(); while (w.length && (/^-/.test(w[0]!) || /^\d+[smhd]?$/.test(w[0]!))) w.shift(); continue; }
-    if (SHELLS.has(exe)) { const c = w.indexOf('-c'); return c >= 0 && w[c + 1] ? splitCommands(w[c + 1]!).flatMap(cmd => commandWords(cmd, gitConfigEnv)) : []; }
+    if (SHELLS.has(exe)) { const c = w.indexOf('-c'); return c >= 0 && w[c + 1] ? splitCommands(w[c + 1]!).flatMap(commandWords) : []; }
     if (exe === 'cd' || exe === 'pushd') return [];
-    return [{ words: w, gitConfigEnv }];
+    return [w];
   }
 }
 
-function scanWords(tool: string, w: string[], forbid: readonly string[], pathHit: (p: string) => boolean, gitConfigEnv = false): FetchHit[] {
+function scanWords(tool: string, w: string[], forbid: readonly string[], pathHit: (p: string) => boolean): FetchHit[] {
   const hits: FetchHit[] = [];
   const exe = path.basename(w[0]!);
   const args = w.slice(1);
@@ -173,50 +137,14 @@ function scanWords(tool: string, w: string[], forbid: readonly string[], pathHit
   for (const a of args) if (!a.startsWith(':(') && !a.startsWith('-') && pathHit(a)) hit(a, 'forbid-path');
   if (exe === 'git') {
     let i = 0;
-    let configOverride = gitConfigEnv;
-    const inlineRules: Array<{ from: string; to: string }> = [];
-    const inspectConfig = (kv: string) => {
-      const clean = unquote(kv);
-      if (/^(?:url\..*\.(?:insteadof|pushinsteadof)|include(?:if)?\.)/i.test(clean)) configOverride = true;
-      const m = /^url\.(.+?)\.(?:insteadof|pushinsteadof)=(.*)$/i.exec(clean);
-      if (m) {
-        if (m[2]) inlineRules.push({ from: m[2]!, to: m[1]! });
-        const t = networkTarget(m[1]!);
-        if (t && forbiddenBy(t, forbid)) hit(m[1]!, 'forbid-fetch');
-      }
-    };
-    while (i < args.length && args[i]!.startsWith('-')) {
-      const flag = args[i]!;
-      if (flag === '-c' && i + 1 < args.length) { inspectConfig(args[i + 1]!); i += 2; continue; }
-      if (flag.startsWith('-c') && flag.length > 2) { inspectConfig(flag.slice(2)); i += 1; continue; }
-      if (flag === '--config-env' && i + 1 < args.length) { configOverride = true; i += 2; continue; }
-      if (flag.startsWith('--config-env=')) { configOverride = true; i += 1; continue; }
-      i += ['-C', '--git-dir', '--work-tree'].includes(flag) ? 2 : 1;
-    }
+    while (i < args.length && args[i]!.startsWith('-')) i += ['-C', '-c', '--git-dir', '--work-tree'].includes(args[i]!) ? 2 : 1;
     const sub = args[i];
     const rest = args.slice(i + 1);
     if (sub === 'show' || sub === 'cat-file') for (const a of rest) { const m = /^[^:\s]+:(.+)$/.exec(a); if (m && pathHit(m[1]!)) hit(a, 'forbid-path'); }
     if (sub && ['clone', 'fetch', 'pull', 'ls-remote'].includes(sub)) {
-      for (let j = 0; j < rest.length; j++) {
-        const a = rest[j]!;
-        if ((a === '-c' || a === '--config') && j + 1 < rest.length) { inspectConfig(rest[j + 1]!); j++; }
-        else if (a.startsWith('--config=')) inspectConfig(a.slice('--config='.length));
-        else if (a.startsWith('-c') && a.length > 2) inspectConfig(a.slice(2));
-      }
-      if (inlineRules.length) {
-        for (const a of rest) {
-          const raw = unquote(a);
-          const rule = inlineRules.filter(x => raw.startsWith(x.from)).sort((x, y) => y.from.length - x.from.length)[0];
-          if (!rule) continue;
-          const rewritten = rule.to + raw.slice(rule.from.length);
-          const t = networkTarget(rewritten);
-          if (t && forbiddenBy(t, forbid)) hit(rewritten, 'forbid-fetch');
-        }
-      }
-      const allowLoopback = (a: string) => !configOverride && isLoopbackUrl(unquote(a));
-      const net = rest.filter(a => networkTarget(a) && !allowLoopback(a));
+      const net = rest.filter(a => networkTarget(a));
       if (net.length) for (const a of net) hit(a, 'git-remote');
-      else if (sub !== 'clone' && !rest.some(a => allowLoopback(a)) && rest.some(a => !a.startsWith('-'))) hit('git ' + sub + ' ' + rest.filter(a => !a.startsWith('-'))[0], 'own-remote', 'note');
+      else if (sub !== 'clone' && rest.some(a => !a.startsWith('-'))) hit('git ' + sub + ' ' + rest.filter(a => !a.startsWith('-'))[0], 'own-remote', 'note');
     }
     if (sub === 'submodule' && rest.some(a => a === 'update' || a === 'add')) hit('git submodule ' + rest.join(' '), 'git-remote');
   }
@@ -273,13 +201,7 @@ export function scanEvents(events: readonly ToolEvent[], r: Pick<EffectiveReader
   };
   const hits: FetchHit[] = [];
   for (const e of events) {
-    for (const c of commandsOf(e.input)) {
-      let shellGitConfigEnv = false;
-      for (const raw of splitCommands(c)) {
-        if (raw[0] === 'export' && raw.slice(1).some(a => GIT_CONFIG_ENV_RE.test(a))) { shellGitConfigEnv = true; continue; }
-        for (const cmd of commandWords(raw, shellGitConfigEnv)) hits.push(...scanWords(e.tool, cmd.words, r.forbid_fetch, pathHit, cmd.gitConfigEnv));
-      }
-    }
+    for (const c of commandsOf(e.input)) for (const w of splitCommands(c).flatMap(commandWords)) hits.push(...scanWords(e.tool, w, r.forbid_fetch, pathHit));
     for (const u of field(e.input, ['url'], /\burl\s*:\s*(["'`])(https?:\/\/[^"'`\s]+)\1/g)) {
       const t = networkTarget(u);
       if (t && forbiddenBy(t, r.forbid_fetch)) hits.push({ tool: e.tool, target: u, rule: 'forbid-fetch', severity: 'violation' });

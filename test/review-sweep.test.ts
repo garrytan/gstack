@@ -509,12 +509,33 @@ describe('review-sweep and Capy platform state (GST-3359)', () => {
     });
     expect(globalRewrite).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'global-rewrite-clone')}' remote=https://github.com/org/repo.git`);
     expect(globalRewrite).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
+    const incFile = path.join(real, 'included-remote.gitconfig');
+    fs.writeFileSync(incFile, '[remote "upstream"]\n\turl = https://github.com/org/included.git\n');
+    const incHit = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'include-clone');
+      repoAt(d, 'http://127.0.0.1:41234/test/repo.git');
+      fs.appendFileSync(path.join(d, '.git', 'config'), `\n[include]\n\tpath = ${incFile}\n`);
+    });
+    expect(incHit).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'include-clone')}' remote=https://github.com/org/included.git`);
+    const incIfHit = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'includeif-clone');
+      repoAt(d, 'http://127.0.0.1:41234/test/repo.git');
+      fs.appendFileSync(path.join(d, '.git', 'config'), `\n[includeIf "gitdir:${real}/"]\n\tpath = ${incFile}\n`);
+    });
+    expect(incIfHit).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'includeif-clone')}' remote=https://github.com/org/included.git`);
+    const loopToLocal = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'loop-to-local');
+      repoAt(d, 'http://127.0.0.1:41234/test/repo.git');
+      expect(spawnSync('git', ['config', `url.${path.join(real, 'mirror')}/.insteadOf`, 'http://127.0.0.1:41234/'], { cwd: d, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    });
+    expect(loopToLocal).toContain('FETCH_SWEEP: clean stage=specialists attempt=1 found=0');
+    expect(loopToLocal).toContain(`FETCH_IGNORED: stage=specialists attempt=1 path='${path.join(real, 'loop-to-local')}' reason=local-remote remote=http://127.0.0.1:41234/test/repo.git`);
     const brokenCfg = path.join(real, 'broken.gitconfig');
     fs.writeFileSync(brokenCfg, '[broken\n');
     const failClosed = sweepStage(real, { ...runEnv, GIT_CONFIG_GLOBAL: brokenCfg }, () => {
       repoAt(path.join(real, 'broken-cfg-clone'), 'http://127.0.0.1:41234/test/repo.git');
     });
-    expect(failClosed).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'broken-cfg-clone')}'`);
+    expect(failClosed).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'broken-cfg-clone')}' remote=<config-unreadable>`);
     expect(failClosed).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
   });
 });

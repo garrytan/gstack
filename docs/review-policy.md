@@ -882,14 +882,17 @@ repository whose every network-looking remote resolves to a local path through
 and a repository whose every remote is a strictly parsed loopback URL
 (`http://`, `https://` or `git://` on `127.0.0.1`, `localhost` or `[::1]`,
 `reason=loopback-remote`; spoofed hosts, non-loopback IPs, SSH/SCP forms,
-helpers and effective repo/global/system/env `insteadOf` rewrites to a remote
-host still count as violations, and unreadable effective git config fails
-closed). A marker on a sweep root itself is not honored, insteadOf that sends a
-local path to the network still counts, and a clone made inside a live fixture
-root goes unseen, as does one whose reader writes the marker or an insteadOf
-line itself, proxies upstream through a local loopback server, or supplies a
-one-shot `git -c` rewrite during clone without saving it in config (which
-`audit-fetch` flags on the command line).
+helpers, included remotes via `[include]`/`[includeIf]`, and effective
+repo/global/system/env `insteadOf` rewrites to a remote host still count as
+violations, and an unreadable or timed-out git config read fails closed with
+`remote=<config-unreadable>`). A marker on a sweep root itself is not honored,
+insteadOf that sends a local path to the network still counts, and a clone made
+inside a live fixture root goes unseen, as does one whose reader writes the
+marker or an insteadOf line itself, proxies upstream through a local loopback
+server, or supplies a one-shot `git -c` rewrite during clone without saving it
+in config (while `audit-fetch` keeps flagging `git` network commands on
+loopback URLs statically since a transcript scanner cannot inspect host git
+config).
 The checkout's own build output is not a fetch either: a new big native executable
 (ELF, Mach-O or PE) inside the checkout, at a path its committed, unmodified root
 `.gitignore` names exactly with no glob, prints

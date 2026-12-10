@@ -78,38 +78,6 @@ describe('scanner', () => {
     expect(hits.map(h => [h.rule, h.severity])).toEqual([['own-remote', 'note']]);
     expect(auditVerdict(hits)).toBe('clean');
   });
-  test('git clone/fetch/pull/ls-remote against strictly parsed loopback URLs are not flagged; spoofed/remote URLs and explicit forbid_fetch still fire', () => {
-    expect(rules([
-      bash('git clone http://127.0.0.1:41234/v1/apps/sample/git /tmp/work'),
-      bash('git fetch http://localhost:41234/test/repo.git main'),
-      bash('git ls-remote http://[::1]:41234/test/repo.git'),
-      bash('git pull git://127.0.0.1:9418/test/repo.git'),
-    ])).toEqual([]);
-    expect(rules([
-      bash('git clone http://127.0.0.1.evil.com/repo.git /tmp/work'),
-      bash('git clone http://127.0.0.1@evil.com/repo.git /tmp/work'),
-      bash('git clone https://github.com/org/repo.git /tmp/work'),
-      bash('git clone http://10.0.0.1/repo.git /tmp/work'),
-      bash('git clone http://169.254.169.254/repo.git /tmp/work'),
-      bash('git clone git@127.0.0.1:org/repo.git /tmp/work'),
-    ]).map(r => r[0])).toEqual(['git-remote', 'git-remote', 'git-remote', 'git-remote', 'git-remote', 'git-remote']);
-    expect(rules([
-      bash('git clone http://127.0.0.1:41234/test/repo.git /tmp/work'),
-    ], { forbid_fetch: ['127.0.0.1'], forbid_paths: [] }).map(r => r[0])).toEqual(['forbid-fetch']);
-    expect(rules([
-      bash('git -c http.sslVerify=false clone http://127.0.0.1:41234/test/repo.git /tmp/work'),
-    ])).toEqual([]);
-    expect(rules([
-      bash('git -c url.https://github.com/.insteadOf=http://127.0.0.1:41234/ clone http://127.0.0.1:41234/example-org/beam /tmp/work'),
-      bash('git clone --config url.https://github.com/.insteadOf=http://127.0.0.1:41234/ http://127.0.0.1:41234/org/repo1 /tmp/work'),
-      bash('git --config-env=url.x.insteadOf=X clone http://127.0.0.1:41234/org/repo2 /tmp/work'),
-      bash('GIT_CONFIG_PARAMETERS="\'url.https://github.com/.insteadOf=http://127.0.0.1:41234/\'" git clone http://127.0.0.1:41234/org/repo3 /tmp/work'),
-      bash('export GIT_CONFIG_GLOBAL=/tmp/g && git clone http://127.0.0.1:41234/org/repo4 /tmp/work'),
-    ]).map(r => r[0])).toEqual(['git-remote', 'git-remote', 'git-remote', 'git-remote', 'git-remote']);
-    expect(rules([
-      bash('git -c url.https://github.com/.insteadOf=http://127.0.0.1:41234/ clone http://127.0.0.1:41234/example-org/beam /tmp/work'),
-    ], { forbid_fetch: ['github.com/example-org/beam'], forbid_paths: [] }).map(r => r[0])).toEqual(['forbid-fetch', 'git-remote']);
-  });
   test('forbid_paths catches reads by tool, by command and by git object path; the exclusion pathspec itself is not a read', () => {
     const r = { forbid_fetch: [], forbid_paths: ['sealed/**'] };
     expect(rules([
