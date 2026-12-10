@@ -92,9 +92,18 @@ export interface MergedPr {
 }
 export type GateKind = 'train' | 'screen' | 'backstop' | 'other';
 export type GateOutcome = 'green' | 'red' | 'cancelled';
+export type BisectCostStatus = 'none' | 'known' | 'partial' | 'unknown';
+export interface BisectCostSummary {
+  status: BisectCostStatus;
+  costUsd: number | null;
+  knownUsd: number;
+  expectedPrefixes: number | null;
+  observedPrefixes: number;
+}
 export interface GateRun {
   id: number; kind: GateKind; outcome: GateOutcome; createdAt: string; branch: string; title: string; pr: number | null;
   costUsd: number | null; costSource: 'artifact' | 'comment' | null; flakes: number; flakeRerunUsd: number;
+  bisectCostStatus?: 'partial' | 'unknown'; bisectKnownUsd?: number;
 }
 /** retries is null when the run's artifacts could not be read. */
 export interface FreeRetryRun { id: number; conclusion: string | null; retries: number | null }
@@ -314,32 +323,129 @@ export function verdictCost(dirs: string[]): number | null {
   return null;
 }
 
-/** Cost summed across bisect prefix artifacts (bisect-prefix.json .cost_usd, or legacy panel .cost_usd when .cost_usd is omitted); null when absent or any prefix/panel cost is unknown. */
-export function bisectCost(dirs: string[]): number | null {
+/** Reconcile surviving bisect-prefix.json artifacts against train-bisect-plan (bisect.json), distinguishing complete, partial, and unknown bisect spend. */
+export function bisectCostAccounting(dirs: string[], planDirs: string[] = [], opts: { requirePlan?: boolean } = {}): BisectCostSummary {
+  let expectedPrefixShas: Set<string> | null = null;
+  let planUnreadable = false;
+  if (planDirs.length > 0) {
+    const planFiles = planDirs.flatMap(dir => filesUnder(dir, base => base === 'bisect.json'));
+    if (planFiles.length === 0) {
+      planUnreadable = true;
+    } else {
+      const shas = new Set<string>();
+      for (const file of planFiles) {
+        try {
+          const plan = JSON.parse(fs.readFileSync(file, 'utf8'));
+          if (Array.isArray(plan?.prefixes) && plan.prefixes.length > 0 && plan.prefixes.every((p: unknown) => typeof p === 'string' && p.trim().length > 0)) {
+            for (const sha of plan.prefixes as string[]) shas.add(sha.trim().toLowerCase());
+          } else {
+            planUnreadable = true;
+          }
+        } catch {
+          planUnreadable = true;
+        }
+      }
+      if (shas.size > 0) expectedPrefixShas = shas;
+    }
+  } else if (opts.requirePlan && dirs.length > 0) {
+    planUnreadable = true;
+  }
   let total = 0;
   let sawKnown = false;
   let sawUnknown = false;
-  for (const file of dirs.flatMap(dir => filesUnder(dir, base => base === 'bisect-prefix.json'))) {
-    try {
-      const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (typeof rec?.cost_usd === 'number' && Number.isFinite(rec.cost_usd)) {
-        total += rec.cost_usd;
-        sawKnown = true;
-      } else if (rec && Object.prototype.hasOwnProperty.call(rec, 'cost_usd')) {
-        sawUnknown = true;
-      } else if (Array.isArray(rec?.panels) && rec.panels.length > 0) {
-        for (const panel of rec.panels) {
-          if (typeof panel?.cost_usd === 'number' && Number.isFinite(panel.cost_usd)) {
-            total += panel.cost_usd;
-            sawKnown = true;
-          } else {
-            sawUnknown = true;
+  let observedFiles = 0;
+  const seenPlanned = new Set<string>();
+  const coveredPlanned = new Set<string>();
+  const seenIdentities = new Set<string>();
+  const matchPlannedSha = (recSha: string | null, dirShort: string | null): string | null => {
+    if (!expectedPrefixShas) return null;
+    if (recSha) {
+      if (expectedPrefixShas.has(recSha)) return recSha;
+      const byPrefix = [...expectedPrefixShas].filter(sha => sha.startsWith(recSha));
+      return byPrefix.length === 1 ? byPrefix[0]! : null;
+    }
+    if (dirShort) {
+      const byDir = [...expectedPrefixShas].filter(sha => sha.startsWith(dirShort));
+      return byDir.length === 1 ? byDir[0]! : null;
+    }
+    return null;
+  };
+  for (const dir of dirs) {
+    const files = filesUnder(dir, base => base === 'bisect-prefix.json');
+    if (files.length === 0) { sawUnknown = true; continue; }
+    const dirMatch = /-bisect-([0-9a-f]{12})$/i.exec(path.basename(dir));
+    const dirShort = dirMatch ? dirMatch[1]!.toLowerCase() : null;
+    for (const file of files) {
+      observedFiles++;
+      try {
+        const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const recSha = typeof rec?.prefix_sha === 'string' && rec.prefix_sha.trim() ? rec.prefix_sha.trim().toLowerCase() : null;
+        if (recSha && dirShort && !recSha.startsWith(dirShort)) { sawUnknown = true; continue; }
+        let matchedPlanned: string | null = null;
+        if (expectedPrefixShas) {
+          matchedPlanned = matchPlannedSha(recSha, dirShort);
+          if (!matchedPlanned || seenPlanned.has(matchedPlanned)) { sawUnknown = true; continue; }
+          seenPlanned.add(matchedPlanned);
+        } else {
+          const identity = recSha ?? dirShort;
+          if (identity) {
+            if (seenIdentities.has(identity)) { sawUnknown = true; continue; }
+            seenIdentities.add(identity);
           }
         }
+        if (typeof rec?.cost_usd === 'number' && Number.isFinite(rec.cost_usd)) {
+          total += rec.cost_usd;
+          sawKnown = true;
+          if (matchedPlanned) coveredPlanned.add(matchedPlanned);
+        } else if (rec && Object.prototype.hasOwnProperty.call(rec, 'cost_usd')) {
+          sawUnknown = true;
+          if (Array.isArray(rec?.panels)) {
+            for (const panel of rec.panels) {
+              if (typeof panel?.cost_usd === 'number' && Number.isFinite(panel.cost_usd)) {
+                total += panel.cost_usd;
+                sawKnown = true;
+              }
+            }
+          }
+        } else if (Array.isArray(rec?.panels) && rec.panels.length > 0) {
+          let panelUnknown = false;
+          for (const panel of rec.panels) {
+            if (typeof panel?.cost_usd === 'number' && Number.isFinite(panel.cost_usd)) {
+              total += panel.cost_usd;
+              sawKnown = true;
+            } else {
+              sawUnknown = true;
+              panelUnknown = true;
+            }
+          }
+          if (!panelUnknown && matchedPlanned) coveredPlanned.add(matchedPlanned);
+        } else {
+          sawUnknown = true;
+        }
+      } catch {
+        sawUnknown = true;
       }
-    } catch { /* unreadable: no cost from this file */ }
+    }
   }
-  return sawKnown && !sawUnknown ? Math.round(total * 100) / 100 : null;
+  if (planUnreadable) sawUnknown = true;
+  if (expectedPrefixShas && coveredPlanned.size !== expectedPrefixShas.size) sawUnknown = true;
+  const rounded = Math.round(total * 100) / 100;
+  const expectedPrefixes = expectedPrefixShas ? expectedPrefixShas.size : null;
+  if (expectedPrefixes === null && !planUnreadable && dirs.length === 0 && observedFiles === 0) {
+    return { status: 'none', costUsd: null, knownUsd: 0, expectedPrefixes: null, observedPrefixes: 0 };
+  }
+  if (sawKnown && !sawUnknown) {
+    return { status: 'known', costUsd: rounded, knownUsd: rounded, expectedPrefixes, observedPrefixes: observedFiles };
+  }
+  if (sawKnown) {
+    return { status: 'partial', costUsd: null, knownUsd: rounded, expectedPrefixes, observedPrefixes: observedFiles };
+  }
+  return { status: 'unknown', costUsd: null, knownUsd: 0, expectedPrefixes, observedPrefixes: observedFiles };
+}
+
+/** Cost summed across bisect prefix artifacts (bisect-prefix.json .cost_usd, or legacy panel .cost_usd when .cost_usd is omitted); null when absent or any prefix/panel cost is unknown. */
+export function bisectCost(dirs: string[], planDirs: string[] = []): number | null {
+  return bisectCostAccounting(dirs, planDirs).costUsd;
 }
 
 /** gate-flake records (one per case that failed once and passed its rerun) and their known rerun spend. */
@@ -386,19 +492,30 @@ export function readGateRuns(source: ScorecardSource, o: ScorecardOptions, w: Sc
   gates.forEach((gate, index) => {
     if (index < artifactRunsRead) {
       try {
-        const dirs = source.artifactDirs(gate.id, name => /^(report-verdict|flake-records)-a\d+$/.test(name) || /-bisect-[0-9a-f]{12}$/.test(name));
+        const dirs = source.artifactDirs(gate.id, name => /^(report-verdict|flake-records)-a\d+$/.test(name) || /-bisect-[0-9a-f]{12}$/.test(name) || name === 'train-bisect-plan');
         const named = (prefix: string) => [...dirs].filter(([name]) => name.startsWith(prefix)).map(([, dir]) => dir);
         const bisectDirs = [...dirs].filter(([name]) => /-bisect-[0-9a-f]{12}$/.test(name)).map(([, dir]) => dir);
+        const bisectPlanDirs = dirs.has('train-bisect-plan') ? [dirs.get('train-bisect-plan')!] : [];
         const vCost = verdictCost(named('report-verdict-'));
-        const bCost = bisectCost(bisectDirs);
-        gate.costUsd = vCost !== null && bCost !== null ? Math.round((vCost + bCost) * 100) / 100 : vCost ?? bCost;
-        if (gate.costUsd !== null) gate.costSource = 'artifact';
+        const bisect = bisectCostAccounting(bisectDirs, bisectPlanDirs, { requirePlan: true });
+        if (bisect.status === 'partial' || bisect.status === 'unknown') {
+          gate.costUsd = null;
+          gate.costSource = null;
+          gate.bisectCostStatus = bisect.status;
+          if (bisect.status === 'partial') gate.bisectKnownUsd = bisect.knownUsd;
+        } else if (bisect.status === 'known') {
+          gate.costUsd = vCost !== null ? Math.round((vCost + bisect.costUsd!) * 100) / 100 : bisect.costUsd;
+          if (gate.costUsd !== null) gate.costSource = 'artifact';
+        } else {
+          gate.costUsd = vCost;
+          if (gate.costUsd !== null) gate.costSource = 'artifact';
+        }
         const flakes = flakeRecords(named('flake-records-'));
         gate.flakes = flakes.flakes;
         gate.flakeRerunUsd = flakes.rerunUsd;
       } catch { artifactErrors++; }
     }
-    if (gate.costUsd === null && gate.pr !== null && prCost.has(gate.pr) && !commentCostUsed.has(gate.pr)) {
+    if (gate.costUsd === null && !gate.bisectCostStatus && gate.pr !== null && prCost.has(gate.pr) && !commentCostUsed.has(gate.pr)) {
       gate.costUsd = prCost.get(gate.pr)!; gate.costSource = 'comment'; commentCostUsed.add(gate.pr);
     }
   });
@@ -516,6 +633,14 @@ export function scorecardRows(card: Scorecard): ScorecardRow[] {
   const by = (outcome: GateOutcome, kind?: GateKind) => gates.filter(g => g.outcome === outcome && (!kind || g.kind === kind)).length;
   const known = gates.filter(g => g.costUsd !== null);
   const knownUsd = known.reduce((s, g) => s + g.costUsd!, 0);
+  const partialBisect = gates.filter(g => g.bisectCostStatus === 'partial');
+  const unknownBisect = gates.filter(g => g.bisectCostStatus === 'unknown');
+  const partialBisectUsd = partialBisect.reduce((s, g) => s + (g.bisectKnownUsd ?? 0), 0);
+  const bisectParts = [
+    ...(partialBisect.length ? [`${partialBisect.length} partial (${usd(partialBisectUsd)} observed)`] : []),
+    ...(unknownBisect.length ? [`${unknownBisect.length} unknown`] : []),
+  ];
+  const bisectNote = bisectParts.length ? `; bisect cost incomplete: ${bisectParts.join(', ')}` : '';
   const trainRed = new Map<string, boolean>();
   for (const g of gates) if (g.kind === 'train' && g.outcome !== 'cancelled') trainRed.set(g.branch, trainRed.get(g.branch) || g.outcome === 'red');
   const redTrains = [...trainRed.values()].filter(Boolean).length;
@@ -544,9 +669,9 @@ export function scorecardRows(card: Scorecard): ScorecardRow[] {
       'first PR comment matching the READY marker, at or before merged_at; PRs without one are left out'),
     row('review_passes', 'Review passes per PR', 'merged PRs', () => `median ${percentile(passes, 0.5) ?? 'n/a'}, p90 ${percentile(passes, 0.9) ?? 'n/a'} (${passes.length} of ${card.prs.length} PRs report a pass count; ${passes.filter(n => n >= card.passCap).length} at the cap of ${card.passCap})`,
       'largest count matching the pass marker in the PR body (the ship receipt\'s "passes") or a PR comment; PRs without one are left out'),
-    row('gates', 'Gate runs green / red / cancelled', 'gate runs', () => `${by('green')} / ${by('red')} / ${by('cancelled')}; known cost ${usd(knownUsd)} on ${known.length} of ${gates.length} runs${unavailable('merged PRs') ? ' (comment costs unavailable: merged PRs unreadable)' : ''}`,
+    row('gates', 'Gate runs green / red / cancelled', 'gate runs', () => `${by('green')} / ${by('red')} / ${by('cancelled')}; known cost ${usd(knownUsd)} on ${known.length} of ${gates.length} runs${bisectNote}${unavailable('merged PRs') ? ' (comment costs unavailable: merged PRs unreadable)' : ''}`,
       'completed runs of the gate workflow in the window; cost from the verdict artifact, else the PR verdict comment (one run per PR)'),
-    row('cost_per_merge', 'Known gate cost per merged PR', ['gate runs', 'merged PRs'], () => (card.prs.length ? `${usd(knownUsd / card.prs.length)} (${gates.length - known.length} runs without a known cost)` : 'n/a (no merges)'),
+    row('cost_per_merge', 'Known gate cost per merged PR', ['gate runs', 'merged PRs'], () => (card.prs.length ? `${usd(knownUsd / card.prs.length)} (${gates.length - known.length} runs without a known cost${bisectNote})` : 'n/a (no merges)'),
       'known gate cost divided by merged PRs; unknown-cost runs make this a floor'),
     row('red_train', 'Red-train rate', 'gate runs', () => `${pct(redTrains, trainRed.size)} (${redTrains} red of ${trainRed.size} trains; ${by('red', 'backstop')} red backstop, ${by('red', 'screen')} red screens)`,
       'distinct head branches starting with the train prefix, each counted once; cancelled runs excluded, and a branch with only cancelled runs left out; a train is red when any of its non-cancelled runs did not succeed, even if a later rebuild did'),

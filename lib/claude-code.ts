@@ -351,7 +351,7 @@ export async function claudeCodeMain(argv: string[]): Promise<number> {
       const preClamp = clampOutsideTimeoutMs(requestedTimeoutMs);
       if (preClamp.skip) return await writeDeadlineSkip();
       timeoutMs = Math.max(1, preClamp.clampedTimeoutMs);
-      stdinBudgetMs = preClamp.remainingS !== undefined ? Math.max(1, (preClamp.remainingS - 240) * 1000) : null;
+      stdinBudgetMs = preClamp.remainingS !== undefined ? Math.min(0x7fffffff, Math.max(1, (preClamp.remainingS - 240) * 1000)) : null;
     }
     // This entry runs in a dedicated process. Its Windows job owns the CLI and
     // descendants even after the immediate provider process exits; the final

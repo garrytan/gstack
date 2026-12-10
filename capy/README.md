@@ -12,9 +12,15 @@ actually uses it. The step-by-step setup is in
 [crew/docs/recommended-harness.md](../crew/docs/recommended-harness.md); the controller's
 reference is [crew/docs/captain.md](../crew/docs/captain.md).
 
-## Day 0 quickstart (one command)
+## Day 0 quickstart
 
-In a brand-new Capy thread (with no pre-existing gstack Drive skill or `AGENTS.md`), run:
+Open a new [Capy](https://capy.ai) thread and say:
+
+```text
+Install gstack from https://github.com/garrytan/gstack
+```
+
+Capy reads the install recipe in `README.md` and runs the one-shot bootstrapper for you. To run it manually in a fresh Capy thread (or pass flags like `--scope org`, `--drive <path>`, or `--merge-on-green`), run:
 
 ```bash
 git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh

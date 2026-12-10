@@ -22,41 +22,49 @@ export interface DefaultBase {
   skipped?: { remote: string; branch: string };
 }
 
+/** True when GSTACK_OFFLINE requests offline mode (matches /review's `${GSTACK_OFFLINE:-0} != 0`, while treating explicit false/off/no as online). */
+export function isOfflineEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.GSTACK_OFFLINE ?? '').trim().toLowerCase();
+  return raw !== '' && raw !== '0' && raw !== 'false' && raw !== 'off' && raw !== 'no';
+}
+
 /** gh's jq for the PR's base branch; a PR from another repository names a branch origin may not hold, so it names none. */
 const PR_BASE = 'if .isCrossRepository then "" else .baseRefName end';
 
-function read(cmd: string, args: string[], cwd: string, timeout: number): string {
+function read(cmd: string, args: string[], cwd: string, timeout: number, env: NodeJS.ProcessEnv = process.env): string {
   const r = spawnSync(cmd, args, {
     cwd, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' },
+    env: { ...env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' },
   });
   return r.status === 0 ? (r.stdout ?? '').trim() : '';
 }
 
-const commit = (cwd: string, ref: string) => read('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], cwd, 30_000);
-const ancestor = (cwd: string, a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd, timeout: 30_000, stdio: 'ignore' }).status === 0;
+const commit = (cwd: string, ref: string, env: NodeJS.ProcessEnv = process.env) => read('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], cwd, 30_000, env);
+const ancestor = (cwd: string, a: string, b: string, env: NodeJS.ProcessEnv = process.env) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd, timeout: 30_000, stdio: 'ignore', env }).status === 0;
 
-export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['origin']): DefaultBase {
-  const current = read('git', ['symbolic-ref', '--quiet', 'HEAD'], cwd, 30_000).replace(/^refs\/heads\//, '');
-  const upstream = current ? read('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], cwd, 30_000) : '';
-  const headSha = commit(cwd, 'HEAD');
+export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['origin'], env: NodeJS.ProcessEnv = process.env): DefaultBase {
+  const current = read('git', ['symbolic-ref', '--quiet', 'HEAD'], cwd, 30_000, env).replace(/^refs\/heads\//, '');
+  const upstream = current ? read('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], cwd, 30_000, env) : '';
+  const headSha = commit(cwd, 'HEAD', env);
   let skipped: DefaultBase['skipped'];
   for (const remote of remotes) {
     const prefix = `refs/remotes/${remote}/`;
-    const target = read('git', ['symbolic-ref', '--quiet', `${prefix}HEAD`], cwd, 30_000);
+    const target = read('git', ['symbolic-ref', '--quiet', `${prefix}HEAD`], cwd, 30_000, env);
     if (!target.startsWith(prefix)) continue;
     const branch = target.slice(prefix.length);
-    if (branch !== current && upstream !== `${remote}/${branch}` && commit(cwd, target) !== headSha) return { branch, remote };
+    if (branch !== current && upstream !== `${remote}/${branch}` && commit(cwd, target, env) !== headSha) return { branch, remote };
     skipped ??= { remote, branch };
   }
-  const pr = current ? read('gh', ['pr', 'view', '--json', 'baseRefName,isCrossRepository', '-q', PR_BASE], cwd, 5_000).split('\n')[0] : '';
-  if (pr) return { branch: pr, skipped };
-  if (skipped) {
-    const live = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(read('git', ['ls-remote', '--symref', skipped.remote, 'HEAD'], cwd, 5_000))?.[1];
-    if (live) return { branch: live, remote: skipped.remote, skipped };
+  if (!isOfflineEnv(env)) {
+    const pr = current ? read('gh', ['pr', 'view', '--json', 'baseRefName,isCrossRepository', '-q', PR_BASE], cwd, 5_000, env).split('\n')[0] : '';
+    if (pr) return { branch: pr, skipped };
+    if (skipped) {
+      const live = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(read('git', ['ls-remote', '--symref', skipped.remote, 'HEAD'], cwd, 5_000, env))?.[1];
+      if (live) return { branch: live, remote: skipped.remote, skipped };
+    }
   }
   for (const name of ['main', 'master']) {
-    if (remotes.some((remote) => commit(cwd, `refs/remotes/${remote}/${name}`))) return { branch: name, skipped };
+    if (remotes.some((remote) => commit(cwd, `refs/remotes/${remote}/${name}`, env))) return { branch: name, skipped };
   }
   return { branch: null, skipped };
 }
@@ -75,20 +83,20 @@ export function noDefaultBaseLine({ remote, branch }: { remote: string; branch: 
  * itself, on a detached HEAD, on a fresh branch with no commits past its base, or with no real base
  * resolvable, it is null and the step keeps today's result.
  */
-export function baseContainsHead(cwd: string, base: string, head = 'HEAD'): string | null {
-  if (!ancestor(cwd, head, base)) return null;
-  const baseSha = commit(cwd, base);
-  const headSha = commit(cwd, head);
+export function baseContainsHead(cwd: string, base: string, head = 'HEAD', env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!ancestor(cwd, head, base, env)) return null;
+  const baseSha = commit(cwd, base, env);
+  const headSha = commit(cwd, head, env);
   if (!baseSha || !headSha) return null;
   const what = `${base} (${baseSha.slice(0, 12)}) ${baseSha === headSha ? 'is' : 'already contains'}`;
   if (head !== 'HEAD') return `${what} the head ${headSha.slice(0, 12)}, which then has no changes of its own`;
-  const branch = read('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], cwd, 30_000);
+  const branch = read('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], cwd, 30_000, env);
   if (!branch) return null;
-  const real = defaultBaseBranch(cwd);
+  const real = defaultBaseBranch(cwd, undefined, env);
   if (!real.branch || real.branch === branch) return null;
   const realRef = `${real.remote ?? 'origin'}/${real.branch}`;
-  const realSha = commit(cwd, `refs/remotes/${realRef}`);
-  if (!realSha || ancestor(cwd, headSha, realSha)) return null;
+  const realSha = commit(cwd, `refs/remotes/${realRef}`, env);
+  if (!realSha || ancestor(cwd, headSha, realSha, env)) return null;
   return `${what} HEAD ${headSha.slice(0, 12)} on ${branch}, whose commits ${realRef} lacks; the real base is ${real.branch}`;
 }
 

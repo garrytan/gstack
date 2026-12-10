@@ -22,7 +22,14 @@ import { homedir, tmpdir } from "os";
 import { join } from "path";
 import { spawnSync } from "child_process";
 import { installFakeBrain } from "./helpers/fake-gbrain-brain";
-import { resolveGeminiProjectCwd, readContainedGeminiFile } from "../lib/memory-ingest-gemini";
+import {
+  resolveGeminiProjectCwd,
+  readContainedGeminiFile,
+  resolveGeminiChatAncestry,
+  walkGeminiSessionFiles,
+  geminiTranscriptPrefix,
+  parseGeminiTranscript,
+} from "../lib/memory-ingest-gemini";
 
 const ROOT = join(import.meta.dir, "..");
 const INGEST = join(ROOT, "bin", "gstack-memory-ingest.ts");
@@ -545,6 +552,203 @@ describe("Gemini CLI transcript parser and root resolution (cross-platform)", ()
       });
       writeFileSync(fHugeLegacy, hugePayload, "utf-8");
       expect(transcriptPrefix(fHugeLegacy).startedAt).toBe("");
+      expect(transcriptPrefix(fHugeLegacy).cwd).toBe("/workspace/canonical-root");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("hardening parity: $set.messages timestamp fallback, directories+$set.cwd precedence, oversized legacy inline cwd, and hashed fallback sessionId", async () => {
+    const { parseTranscriptJsonl, transcriptPrefix, buildTranscriptPage } = await import(
+      "../bin/gstack-memory-ingest"
+    );
+    const dir = mkdtempSync(join(tmpdir(), "gstack-gemini-harden-"));
+    try {
+      const chatsDir = join(dir, ".gemini", "tmp", "harden-proj", "chats");
+      mkdirSync(chatsDir, { recursive: true });
+
+      // 1. $set.messages supplies firstMsgTs when startTime is absent (matching parseGeminiTranscript)
+      const fSetMsgs = join(chatsDir, "session-set-msgs.jsonl");
+      writeFileSync(
+        fSetMsgs,
+        [
+          { sessionId: "setm0001", projectHash: "h", kind: "main" },
+          {
+            $set: {
+              messages: [
+                { id: "m1", timestamp: "2026-12-08T22:10:00.000Z", type: "user", content: "from $set.messages" },
+              ],
+            },
+          },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      );
+      expect(transcriptPrefix(fSetMsgs).startedAt).toBe("2026-12-08T22:10:00.000Z");
+      expect(parseTranscriptJsonl(fSetMsgs)!.start_time).toBe("2026-12-08T22:10:00.000Z");
+
+      // 2. Header directories:[A] followed by $set.cwd:B without sidecar (even without trailing newline)
+      const fDirThenCwd = join(chatsDir, "session-dir-then-cwd.jsonl");
+      writeFileSync(
+        fDirThenCwd,
+        [
+          { sessionId: "dirc0001", startTime: "2026-12-08T21:00:00.000Z", directories: ["/workspace/dir-a"] },
+          { id: "u1", timestamp: "2026-12-08T21:00:01.000Z", type: "user", content: "hi" },
+          { $set: { cwd: "/workspace/explicit-b" } },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join("\n"),
+      );
+      expect(transcriptPrefix(fDirThenCwd).cwd).toBe("/workspace/explicit-b");
+      expect(parseTranscriptJsonl(fDirThenCwd)!.cwd).toBe("/workspace/explicit-b");
+
+      // 3. Oversized (>4MiB) legacy JSON without sidecar: top-level inline cwd/directories extracted, nested payload ignored
+      const pad = "a".repeat(4 * 1024 * 1024 + 4096);
+      const fHugeCwd = join(chatsDir, "session-huge-cwd.json");
+      writeFileSync(
+        fHugeCwd,
+        JSON.stringify({
+          sessionId: "hugecwd1",
+          projectHash: "h",
+          startTime: "2026-12-08T21:05:00.000Z",
+          cwd: "/workspace/huge-inline",
+          directories: ["/workspace/huge-fallback"],
+          messages: [{ id: "m1", timestamp: "2026-12-08T21:05:01.000Z", type: "user", content: pad }],
+        }),
+        "utf-8",
+      );
+      expect(transcriptPrefix(fHugeCwd)).toEqual({
+        cwd: "/workspace/huge-inline",
+        startedAt: "2026-12-08T21:05:00.000Z",
+      });
+      expect(parseTranscriptJsonl(fHugeCwd)!.cwd).toBe("/workspace/huge-inline");
+
+      const fHugeDir = join(chatsDir, "session-huge-dir.json");
+      writeFileSync(
+        fHugeDir,
+        JSON.stringify({
+          sessionId: "hugedir1",
+          projectHash: "h",
+          directories: ["/workspace/huge-dir-only"],
+          messages: [{ id: "m1", timestamp: "2026-12-08T21:05:01.000Z", type: "user", content: pad }],
+        }),
+        "utf-8",
+      );
+      expect(transcriptPrefix(fHugeDir).cwd).toBe("/workspace/huge-dir-only");
+      expect(parseTranscriptJsonl(fHugeDir)!.cwd).toBe("/workspace/huge-dir-only");
+
+      const fHugeSpoof = join(chatsDir, "session-huge-spoof.json");
+      writeFileSync(
+        fHugeSpoof,
+        JSON.stringify({
+          sessionId: "hugespf1",
+          projectHash: "h",
+          messages: [
+            {
+              id: "m1",
+              timestamp: "2026-12-08T21:05:01.000Z",
+              type: "user",
+              content: '{"cwd":"/workspace/spoofed"} ' + pad,
+            },
+          ],
+        }),
+        "utf-8",
+      );
+      expect(transcriptPrefix(fHugeSpoof).cwd).toBe("");
+
+      // 3b. Oversized (>4MiB) legacy JSON with top-level startTime + messages but no sessionId/projectHash
+      const fHugeNoId = join(chatsDir, "session-huge-noid.json");
+      writeFileSync(
+        fHugeNoId,
+        JSON.stringify({
+          startTime: "2026-12-08T21:12:00.000Z",
+          cwd: "/workspace/huge-noid",
+          messages: [{ id: "m1", timestamp: "2026-12-08T21:12:01.000Z", type: "user", content: pad }],
+        }),
+        "utf-8",
+      );
+      expect(transcriptPrefix(fHugeNoId)).toEqual({
+        cwd: "/workspace/huge-noid",
+        startedAt: "2026-12-08T21:12:00.000Z",
+      });
+
+      // 3b2. Oversized (>4MiB) legacy JSON whose "messages" key falls past 64 KiB still retains root startTime
+      // while failing closed on inline cwd when root depth cannot be JSON-parsed.
+      const fHugeWideHdr = join(chatsDir, "session-huge-widehdr.json");
+      writeFileSync(
+        fHugeWideHdr,
+        JSON.stringify({
+          sessionId: "hugewide1",
+          startTime: "2026-12-08T21:14:00.000Z",
+          summary: "w".repeat(70_000),
+          messages: [{ id: "m1", timestamp: "2026-12-08T21:14:01.000Z", type: "user", content: pad }],
+        }),
+        "utf-8",
+      );
+      expect(transcriptPrefix(fHugeWideHdr)).toEqual({
+        cwd: "",
+        startedAt: "2026-12-08T21:14:00.000Z",
+      });
+
+      // 3c. JSONL with >256KiB first turn followed by $set.cwd (no sidecar) still finds $set.cwd in prefix
+      const fLateSetCwd = join(chatsDir, "session-late-set-cwd.jsonl");
+      writeFileSync(
+        fLateSetCwd,
+        [
+          { sessionId: "late0001", startTime: "2026-12-08T21:20:00.000Z", directories: ["/workspace/early-dir"] },
+          { id: "m1", timestamp: "2026-12-08T21:20:01.000Z", type: "user", content: "x".repeat(300 * 1024) },
+          { $set: { cwd: "/workspace/late-explicit" } },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      );
+      expect(transcriptPrefix(fLateSetCwd).cwd).toBe("/workspace/late-explicit");
+      expect(parseTranscriptJsonl(fLateSetCwd)!.cwd).toBe("/workspace/late-explicit");
+
+      // 3d. $set.messages followed by $patch.removeIds or $rewindTo keeps prefix firstMsgTs in lockstep
+      const fRewindTs = join(chatsDir, "session-rewind-ts.jsonl");
+      writeFileSync(
+        fRewindTs,
+        [
+          { sessionId: "rwts0001", projectHash: "h", kind: "main" },
+          {
+            $set: {
+              messages: [
+                { id: "m1", timestamp: "2026-12-08T20:00:00.000Z", type: "user", content: "removed" },
+                { id: "m2", timestamp: "2026-12-08T22:30:00.000Z", type: "user", content: "kept" },
+              ],
+            },
+          },
+          { $patch: { removeIds: ["m1"] } },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join("\n") + "\n",
+      );
+      expect(transcriptPrefix(fRewindTs).startedAt).toBe("2026-12-08T22:30:00.000Z");
+      expect(parseTranscriptJsonl(fRewindTs)!.start_time).toBe("2026-12-08T22:30:00.000Z");
+
+      // 4. Same-day sessions missing metadata sessionId never collide in the 12-char page slug slice
+      const fNoId1 = join(chatsDir, "session-2026-12-08T10-00-aaaa1111.jsonl");
+      const fNoId2 = join(chatsDir, "session-2026-12-08T14-30-bbbb2222.jsonl");
+      for (const [fp, ts] of [
+        [fNoId1, "2026-12-08T10:00:00.000Z"],
+        [fNoId2, "2026-12-08T14:30:00.000Z"],
+      ] as const) {
+        writeFileSync(
+          fp,
+          JSON.stringify({ id: "u1", timestamp: ts, type: "user", content: "hi" }) +
+            "\n" +
+            JSON.stringify({ id: "g1", timestamp: ts, type: "gemini", content: "hello" }) +
+            "\n",
+        );
+      }
+      const p1 = parseTranscriptJsonl(fNoId1)!;
+      const p2 = parseTranscriptJsonl(fNoId2)!;
+      expect(p1.session_id).not.toBe(p2.session_id);
+      expect(p1.session_id.slice(0, 12)).not.toBe(p2.session_id.slice(0, 12));
+      expect(buildTranscriptPage(fNoId1, p1).slug).not.toBe(buildTranscriptPage(fNoId2, p2).slug);
+      // Deterministic across repeated parses
+      expect(parseTranscriptJsonl(fNoId1)!.session_id).toBe(p1.session_id);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -971,6 +1175,98 @@ describe.skipIf(process.platform === "win32")(
         expect(pages[0].slug).toContain("clen0001");
       } finally {
         b.cleanup();
+      }
+    });
+
+    test("walkChatsDir skips non-subagent subdirectories (e.g. chats/archive) while keeping valid subagent dirs", () => {
+      const b = makeBox("transcript_ingest_mode: recent\n");
+      try {
+        const app = b.repo("acme/layout-app");
+        const ts = new Date().toISOString();
+        const parentUuid = "aaaa1111-0000-0000-0000-000000000001";
+
+        b.writeGeminiJsonl(
+          "layout-proj",
+          "session-2026-12-08T21-00-aaaa1111.jsonl",
+          [
+            { sessionId: parentUuid, startTime: ts, kind: "main" },
+            { id: "m1", timestamp: ts, type: "user", content: "main session" },
+          ],
+          { projectRoot: app },
+        );
+        b.writeGeminiJsonl(
+          "layout-proj",
+          "subagent-cccc3333.jsonl",
+          [
+            { sessionId: "cccc3333-0000-0000-0000-000000000003", startTime: ts, kind: "subagent" },
+            { id: "s1", timestamp: ts, type: "user", content: "subagent session" },
+          ],
+          { subagentParent: parentUuid },
+        );
+
+        // Non-subagent subdirs under chats/ must be skipped during walk and ancestry check
+        const chatsDir = join(b.home, ".gemini", "tmp", "layout-proj", "chats");
+        for (const bogus of ["archive", "backup"]) {
+          const bogusDir = join(chatsDir, bogus);
+          mkdirSync(bogusDir, { recursive: true });
+          const bogusFile = join(bogusDir, `session-${bogus}.jsonl`);
+          writeFileSync(
+            bogusFile,
+            JSON.stringify({ sessionId: `${bogus}001`, startTime: ts, kind: "main" }) +
+              "\n" +
+              JSON.stringify({ id: "m1", timestamp: ts, type: "user", content: "archived noise" }) +
+              "\n",
+          );
+          expect(resolveGeminiChatAncestry(bogusFile)).toBeNull();
+        }
+        expect(resolveGeminiChatAncestry(join(chatsDir, parentUuid, "subagent-cccc3333.jsonl"))).not.toBeNull();
+
+        const walked = [...walkGeminiSessionFiles(0, { HOME: b.home })];
+        expect(walked).toHaveLength(2);
+        expect(walked.some((p) => p.includes("/archive/") || p.includes("/backup/"))).toBe(false);
+
+        const probe = b.run(["--probe"]);
+        expect(probe.status).toBe(0);
+        expect(probe.stdout).toContain("Total files in window: 2");
+      } finally {
+        b.cleanup();
+      }
+    });
+
+    test("O_NONBLOCK prevents FIFOs at .project_root, projects.json, or chat files from blocking sync", () => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "gstack-gemini-fifo-")));
+      try {
+        const geminiRoot = join(dir, ".gemini");
+        const projDir = join(geminiRoot, "tmp", "fifo-proj");
+        const chatsDir = join(projDir, "chats");
+        mkdirSync(chatsDir, { recursive: true });
+
+        const fifoRoot = join(projDir, ".project_root");
+        const fifoRegistry = join(geminiRoot, "projects.json");
+        const fifoChat = join(chatsDir, "session-fifo.jsonl");
+        for (const p of [fifoRoot, fifoRegistry, fifoChat]) {
+          const r = spawnSync("mkfifo", [p], { encoding: "utf-8", timeout: 5_000 });
+          expect(r.status).toBe(0);
+        }
+
+        const realChat = join(chatsDir, "session-real.jsonl");
+        writeFileSync(
+          realChat,
+          JSON.stringify({ sessionId: "fifo0001", startTime: "2026-12-08T21:00:00.000Z", kind: "main" }) +
+            "\n" +
+            JSON.stringify({ id: "m1", timestamp: "2026-12-08T21:00:01.000Z", type: "user", content: "hi" }) +
+            "\n",
+        );
+
+        // None of these may block; all must fail closed on FIFOs.
+        expect(resolveGeminiProjectCwd(realChat)).toBe("");
+        expect(readContainedGeminiFile(fifoChat)).toBeNull();
+        expect(geminiTranscriptPrefix(fifoChat)).toEqual({ cwd: "", startedAt: "" });
+        expect(parseGeminiTranscript(fifoChat)).toBeNull();
+        // Regular chat file still parses cleanly despite FIFO sidecars
+        expect(parseGeminiTranscript(realChat)?.session_id).toBe("fifo0001");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
     });
   },

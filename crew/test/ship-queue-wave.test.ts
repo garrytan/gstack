@@ -461,3 +461,61 @@ test('wave with no subcommand prints the wave help and exits usage', () => {
   const r = queue(fx, ['wave']);
   expect([r.status, r.out]).toEqual([EXIT.usage, WAVE_HELP + '\n']);
 }, 60_000);
+
+test('under GSTACK_HOST=vorflux, wave build refuses gh pr comment frozen notices until host API posts them and rerun confirms delivery', () => {
+  const fx = make();
+  const heads = threePrs(fx);
+  const r = queue(fx, ['wave', 'build', '--area', 'ship', '--prs', heads.map((h, i) => `${i + 1}@${h}`).join(',')], { GSTACK_HOST: 'vorflux' });
+  expect(r.status).toBe(EXIT.refused);
+  expect(r.out).toContain('FROZEN_NOTICE: #1 routed #2 routed #3 routed');
+  const nonce = nonceOf(r.out);
+  const events = r.out.split('\n').filter(l => l.startsWith('VORFLUX_COORD_EVENT: ')).map(l => JSON.parse(l.slice('VORFLUX_COORD_EVENT: '.length)));
+  expect(events.map((e: { target: string }) => e.target)).toEqual(['1', '2', '3']);
+  expect(events.every((e: { host: string; source: string; op: string; repo?: string; repo_url?: string; action: string }) => e.host === 'vorflux' && e.source === 'gstack-ship-queue' && e.op === 'pr-comment' && e.repo === 'fixture/repo' && e.repo_url === 'https://github.com/fixture/repo' && e.action === 'route_via_host_api')).toBe(true);
+  expect(r.err).toContain('GSTACK_HOST=vorflux');
+  const prs = fx.read().prs as Record<string, { comments?: Array<{ body: string }> }>;
+  expect([prs['1']?.comments ?? [], prs['2']?.comments ?? [], prs['3']?.comments ?? []]).toEqual([[], [], []]);
+
+  // Rerunning before the host API delivers notices still refuses and re-emits only missing notices
+  fx.write(d => {
+    (d.prs['1'] as any).comments = [{ body: `Frozen via host API\n\n<!-- gstack-wave:${nonce}:frozen -->` }];
+  });
+  const partial = queue(fx, ['wave', 'build', '--wave', nonce], { GSTACK_HOST: 'vorflux' });
+  expect(partial.status).toBe(EXIT.refused);
+  expect(partial.out).toContain('FROZEN_NOTICE: #1 present #2 routed #3 routed');
+  const partialEvents = partial.out.split('\n').filter(l => l.startsWith('VORFLUX_COORD_EVENT: ')).map(l => JSON.parse(l.slice('VORFLUX_COORD_EVENT: '.length)));
+  expect(partialEvents.map((e: { target: string }) => e.target)).toEqual(['2', '3']);
+
+  // Once all frozen markers are present, rerun completes and prints the wave PR create step
+  fx.write(d => {
+    for (const pr of ['2', '3']) {
+      (d.prs[pr] as any).comments = [{ body: `Frozen via host API\n\n<!-- gstack-wave:${nonce}:frozen -->` }];
+    }
+  });
+  const confirmed = queue(fx, ['wave', 'build', '--wave', nonce], { GSTACK_HOST: 'vorflux' });
+  expect([confirmed.status, confirmed.err]).toEqual([EXIT.ok, '']);
+  expect(confirmed.out).toContain('FROZEN_NOTICE: #1 present #2 present #3 present');
+  expect(confirmed.out).toContain('open the wave PR (gh pr create');
+  expect(confirmed.out).not.toContain('VORFLUX_COORD_EVENT:');
+}, 120_000);
+
+test('under GSTACK_HOST=vorflux, wave settle completes once the host API has posted the landed marker comment', () => {
+  const fx = make();
+  const heads = threePrs(fx);
+  const nonce = nonceOf(queue(fx, ['wave', 'build', '--area', 'ship', '--prs', heads.map((h, i) => `${i + 1}@${h}`).join(',')]).out);
+  const head = waveAsPr(fx, nonce);
+  const mergeSha = fx.repo.git('commit-tree', `${head}^{tree}`, '-p', 'origin/main', '-m', 'wave (#10)');
+  fx.repo.git('push', '-q', 'origin', `${mergeSha}:refs/heads/main`);
+  fx.write(d => {
+    Object.assign(d.prs['10'] as any, { state: 'MERGED', baseRefName: 'main', mergeCommit: { oid: mergeSha } });
+    for (const pr of ['1', '2', '3']) {
+      (d.prs[pr] as any).comments = [{ body: `Landed via host API\n\n<!-- gstack-wave:${nonce}:landed -->` }];
+    }
+  });
+  const settled = queue(fx, ['wave', 'settle', '--wave', nonce], { GSTACK_HOST: 'vorflux' });
+  expect([settled.status, settled.err]).toEqual([EXIT.ok, '']);
+  expect(settled.out).toContain('SETTLED: #1 landed-closed (comment present)');
+  expect(settled.out).not.toContain('VORFLUX_COORD_EVENT:');
+  const prs = fx.read().prs as Record<string, { state?: string }>;
+  expect([prs['1']?.state, prs['2']?.state, prs['3']?.state]).toEqual(['CLOSED', 'CLOSED', 'CLOSED']);
+}, 120_000);

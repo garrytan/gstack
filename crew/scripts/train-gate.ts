@@ -300,36 +300,40 @@ export function sumKnownCosts(costs: Array<number | null | undefined>): number |
 
 /** Sum API cost left by a bisect trial under its isolated evalDir (finalized/partial eval JSON + session ledger); null when unknown. */
 export function evalDirCostUsd(evalDir: string, caseId: string): number | null {
-  if (!fs.existsSync(evalDir)) return null;
-  const dirs: string[] = [];
-  const walk = (dir: string) => {
-    let hasFiles = false;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) walk(path.join(dir, entry.name));
-      else if (entry.isFile()) hasFiles = true;
+  try {
+    if (!fs.existsSync(evalDir)) return null;
+    const dirs: string[] = [];
+    const walk = (dir: string) => {
+      let hasFiles = false;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) walk(path.join(dir, entry.name));
+        else if (entry.isFile()) hasFiles = true;
+      }
+      if (hasFiles) dirs.push(dir);
+    };
+    walk(evalDir);
+    let total = 0;
+    let sawKnown = false;
+    let sawUnknown = false;
+    for (const dir of dirs) {
+      const names = fs.readdirSync(dir);
+      const parse = (name: string) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; } };
+      const finalized = names.filter(name => isFinalizedEvalResultFile(name) && !name.startsWith('e2e-reused-')).map(parse).filter(Boolean);
+      const source = finalized.length ? finalized : names.filter(name => name.startsWith('_partial') && name.endsWith('.json')).map(parse).filter(Boolean);
+      const records = source.flatMap((result: any) => Array.isArray(result?.tests) ? result.tests.filter((t: any) => t && typeof t === 'object') : []);
+      const sessions = readSessionLedger(dir);
+      if (!records.length && !sessions.length) continue;
+      const cost = caseCost(caseId, records, sessions);
+      if (cost.cost_known === false) sawUnknown = true;
+      else sawKnown = true;
+      total += cost.cost_usd;
     }
-    if (hasFiles) dirs.push(dir);
-  };
-  walk(evalDir);
-  let total = 0;
-  let sawKnown = false;
-  let sawUnknown = false;
-  for (const dir of dirs) {
-    const names = fs.readdirSync(dir);
-    const parse = (name: string) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; } };
-    const finalized = names.filter(name => isFinalizedEvalResultFile(name) && !name.startsWith('e2e-reused-')).map(parse).filter(Boolean);
-    const source = finalized.length ? finalized : names.filter(name => name.startsWith('_partial') && name.endsWith('.json')).map(parse).filter(Boolean);
-    const records = source.flatMap((result: any) => Array.isArray(result?.tests) ? result.tests.filter((t: any) => t && typeof t === 'object') : []);
-    const sessions = readSessionLedger(dir);
-    if (!records.length && !sessions.length) continue;
-    const cost = caseCost(caseId, records, sessions);
-    if (cost.cost_known === false) sawUnknown = true;
-    else sawKnown = true;
-    total += cost.cost_usd;
+    if (!sawKnown && !sawUnknown) return MODEL_FREE_CASES.has(caseId) ? 0 : null;
+    if (sawUnknown) return null;
+    return Math.round(total * 100) / 100;
+  } catch {
+    return null;
   }
-  if (!sawKnown && !sawUnknown) return MODEL_FREE_CASES.has(caseId) ? 0 : null;
-  if (sawUnknown) return null;
-  return Math.round(total * 100) / 100;
 }
 
 /**
