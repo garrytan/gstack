@@ -398,13 +398,15 @@ describe('headlessAudioArgs', () => {
     const origAudio = process.env.GSTACK_BROWSE_AUDIO;
     const origExt = process.env.BROWSE_EXTENSIONS_DIR;
     const origChromium = process.env.GSTACK_CHROMIUM_PATH;
+    const origArgvOut = process.env.GSTACK_TEST_ARGV_OUT;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-audio-argv-'));
     const outFile = path.join(dir, 'argv.txt');
     const stub = path.join(dir, 'fake-chromium.sh');
-    fs.writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(outFile)}\nexit 1\n`, { mode: 0o755 });
+    fs.writeFileSync(stub, '#!/bin/sh\nprintf "%s\\n" "$@" > "$GSTACK_TEST_ARGV_OUT"\nexit 1\n', { mode: 0o755 });
     try {
       delete process.env.BROWSE_EXTENSIONS_DIR;
       process.env.GSTACK_CHROMIUM_PATH = stub;
+      process.env.GSTACK_TEST_ARGV_OUT = outFile;
 
       delete process.env.GSTACK_BROWSE_AUDIO;
       await expect(new BrowserManager().launch()).rejects.toThrow(/failed to launch/i);
@@ -423,6 +425,8 @@ describe('headlessAudioArgs', () => {
       else process.env.BROWSE_EXTENSIONS_DIR = origExt;
       if (origChromium === undefined) delete process.env.GSTACK_CHROMIUM_PATH;
       else process.env.GSTACK_CHROMIUM_PATH = origChromium;
+      if (origArgvOut === undefined) delete process.env.GSTACK_TEST_ARGV_OUT;
+      else process.env.GSTACK_TEST_ARGV_OUT = origArgvOut;
     }
   }, 15_000);
 

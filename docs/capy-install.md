@@ -30,7 +30,9 @@ the root they checked.
 ## Reviewer machines: `--for review-voice`
 
 A dispatched reviewer (an /autoplan voice, a second opinion) reads a plan and
-reports; it runs no workflow. `--for review-voice` gives its machine a real
+reports; it runs no workflow (`--for first-use` and `--for gstack-first-use`
+are aliases for this profile in the bootstrapper, `bin/gstack-capy-install`
+and `bin/gstack-capy-session`). `--for review-voice` gives its machine a real
 trailer in seconds: a clone when absent (an existing checkout is used as it
 is, unless it is below the supported minimum), Bun at gstack's own supported
 minimum (the project's pins are not applied, since no repo tests run there; the
