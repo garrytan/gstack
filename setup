@@ -3817,6 +3817,15 @@ create_agents_sidecar() {
 
   _link_runtime_dists "$SOURCE_GSTACK_DIR" "$agents_gstack"
 
+  local s
+  for s in gstack-upgrade office-hours plan-design-review document-release; do
+    [ -f "$SOURCE_GSTACK_DIR/.agents/skills/gstack-${s#gstack-}/SKILL.md" ] || continue
+    mkdir -p "$agents_gstack/$s"
+    if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$agents_gstack/$s/SKILL.md" ] || [ ! -e "$agents_gstack/$s/SKILL.md" ]; then
+      _link_or_copy "$SOURCE_GSTACK_DIR/.agents/skills/gstack-${s#gstack-}/SKILL.md" "$agents_gstack/$s/SKILL.md"
+    fi
+  done
+
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   # (file-level on purpose: migrations/ and functions/ are dev-only)
   if [ -f "$SOURCE_GSTACK_DIR/supabase/config.sh" ]; then

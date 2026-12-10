@@ -169,8 +169,8 @@ export function defineHost<const N extends string>(overrides: HostOverrides<N>):
   }
 
   const resolvedPathRewrites: PathRewrite[] = pathRewrites ?? [
-    { from: 'if [ -d "$HOME/.claude/skills/gstack/.git" ]', to: `if _SRC=$(cat "$HOME/${globalRoot}/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -d "$_SRC/.git" ]` },
-    { from: 'elif [ -d "$HOME/.claude/skills/gstack" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$HOME/.claude/skills/gstack"', to: `elif _SRC=$(cat "$HOME/${globalRoot}/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -d "$_SRC" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$_SRC"` },
+    { from: 'if [ -d "$HOME/.claude/skills/gstack/.git" ]', to: `if _SRC=$(cat "$HOME/${globalRoot}/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -e "$_SRC/.git" ]` },
+    { from: 'elif [ -d "$HOME/.claude/skills/gstack" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$HOME/.claude/skills/gstack"', to: `elif _SRC=$(cat "$HOME/${globalRoot}/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -d "$_SRC" ] && [ ! -e "$_SRC/.git" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$_SRC"` },
     { from: 'INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'INSTALL_DIR="$_SRC"' },
     { from: '${HOME}/.claude/skills/gstack', to: `\${HOME}/${globalRoot}` },
     { from: '$HOME/.claude/skills/gstack', to: `$HOME/${globalRoot}` },

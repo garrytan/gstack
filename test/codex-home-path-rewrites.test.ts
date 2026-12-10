@@ -4,6 +4,7 @@
  * ./setup --status resolution of section-file SKILL.md pointers.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -113,17 +114,54 @@ describe('#5260: Codex and external host $HOME/${HOME} path rewrites', () => {
     expect(codexDoc).not.toContain('.agents/skills/gstack/document-release');
   });
 
-  test('external host gstack-upgrade resolves source checkouts via .source-path, never a runtime root', () => {
+  test('external host gstack-upgrade resolves source checkouts via .source-path, including linked git worktrees', () => {
     for (const [hostSubdir, expectedSourcePath] of [
       ['.agents', '$GSTACK_ROOT/.source-path'],
       ['.factory', '$GSTACK_ROOT/.source-path'],
       ['.opencode', '$HOME/.config/opencode/skills/gstack/.source-path'],
+      ['.gemini-cli', '$HOME/.gemini/skills/gstack/.source-path'],
+      ['.agy', '$HOME/.gemini/antigravity-cli/skills/gstack/.source-path'],
+      ['.copilot', '$HOME/.copilot/skills/gstack/.source-path'],
     ] as const) {
       const md = fs.readFileSync(path.join(allRenderDir, hostSubdir, 'skills', 'gstack-upgrade', 'SKILL.md'), 'utf8');
-      expect(md, hostSubdir).toContain(`cat "${expectedSourcePath}" 2>/dev/null`);
+      expect(md, hostSubdir).toContain(`if _SRC=$(cat "${expectedSourcePath}" 2>/dev/null) && [ -n "$_SRC" ] && [ -e "$_SRC/.git" ]`);
+      expect(md, hostSubdir).toContain(`elif _SRC=$(cat "${expectedSourcePath}" 2>/dev/null) && [ -n "$_SRC" ] && [ -d "$_SRC" ] && [ ! -e "$_SRC/.git" ]; then`);
       expect(md, hostSubdir).toContain('INSTALL_DIR="$_SRC"');
       expect(md, hostSubdir).not.toContain('elif [ -d "$GSTACK_ROOT" ]');
       expect(md, hostSubdir).not.toContain('INSTALL_DIR="$HOME/.config/opencode/skills/gstack"');
+    }
+
+    if (process.platform !== 'win32') {
+      const worktreeSrc = path.join(tmp, 'linked-worktree');
+      const vendoredSrc = path.join(tmp, 'vendored-copy');
+      const fakeRoot = path.join(tmp, 'fake-codex-root');
+      const fakeHome = path.join(tmp, 'fake-home');
+      fs.mkdirSync(worktreeSrc, { recursive: true });
+      fs.writeFileSync(path.join(worktreeSrc, '.git'), 'gitdir: /tmp/main/.git/worktrees/linked\n');
+      fs.mkdirSync(vendoredSrc, { recursive: true });
+      fs.mkdirSync(fakeRoot, { recursive: true });
+      fs.mkdirSync(fakeHome, { recursive: true });
+
+      const codexMd = fs.readFileSync(path.join(allRenderDir, '.agents', 'skills', 'gstack-upgrade', 'SKILL.md'), 'utf8');
+      const step2Match = codexMd.match(/### Step 2: Detect install type[\s\S]*?```bash\n([\s\S]*?)\n```/);
+      expect(step2Match).not.toBeNull();
+      const step2Body = step2Match![1].split('\n').filter(l => !l.includes('gstack: no install found')).join('\n');
+
+      fs.writeFileSync(path.join(fakeRoot, '.source-path'), worktreeSrc + '\n');
+      const wtRes = spawnSync('bash', ['-c', step2Body], {
+        cwd: fakeHome, encoding: 'utf8', timeout: 15_000,
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: fakeHome, GSTACK_ROOT: fakeRoot },
+      });
+      expect(wtRes.status, wtRes.stderr).toBe(0);
+      expect(wtRes.stdout).toContain(`Install type: global-git at ${fs.realpathSync(worktreeSrc)}`);
+
+      fs.writeFileSync(path.join(fakeRoot, '.source-path'), vendoredSrc + '\n');
+      const vRes = spawnSync('bash', ['-c', step2Body], {
+        cwd: fakeHome, encoding: 'utf8', timeout: 15_000,
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: fakeHome, GSTACK_ROOT: fakeRoot },
+      });
+      expect(vRes.status, vRes.stderr).toBe(0);
+      expect(vRes.stdout).toContain(`Install type: vendored-global at ${fs.realpathSync(vendoredSrc)}`);
     }
   });
 });
@@ -138,6 +176,13 @@ describe.skipIf(process.platform === 'win32')('#5260: ./setup --status verifies 
     const okStatus = runSetup(f, path.join(src, 'setup'), ['--status']);
     expect(okStatus.status, okStatus.stdout + okStatus.stderr).toBe(0);
     expect(okStatus.stdout).toMatch(/codex global: router is a real file; section links: \d+ checked, all resolve/);
+
+    // In-checkout Codex runs select <src>/.agents/skills/gstack via runtime-root.ts;
+    // verify the sidecar has document-release/SKILL.md and extension/ too.
+    const sidecarDoc = path.join(src, '.agents', 'skills', 'gstack', 'document-release', 'SKILL.md');
+    expect(fs.existsSync(sidecarDoc)).toBe(true);
+    expect(fs.readFileSync(sidecarDoc, 'utf8')).toContain('document-release');
+    expect(fs.existsSync(path.join(src, '.agents', 'skills', 'gstack', 'extension'))).toBe(true);
 
     const docSection = path.join(f.home, '.codex', 'skills', 'gstack-ship', 'sections', 'documentation.md');
     const orig = fs.readFileSync(docSection, 'utf8');
