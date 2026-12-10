@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { closePacketReadAfterNotice, dispatchEventRewriter, dispatchPromptDelta, dispatchToken, guardRunNeedsJournal, prepareGuardSession, startDispatchRelay, stoppedAtPhaseBoundary } from './helpers/autoplan-guard-pty';
-import { codeOf, guardFixture } from './helpers/autoplan-guard-fixture';
+import { awaitingPhase1Publish, closePacketReadAfterNotice, dispatchEventRewriter, dispatchPromptDelta, dispatchToken, guardRunNeedsJournal, normalizePublishMessage, prepareGuardSession, rewritePublishSse, startDispatchRelay, stoppedAtPhaseBoundary } from './helpers/autoplan-guard-pty';
+import { codeOf, denial, guardFixture, section } from './helpers/autoplan-guard-fixture';
 
 const base = '/home/runner/.cache/gstack-paid-shard-x/tmp/ap-guard-pty-y';
 
@@ -290,4 +290,202 @@ test('the event rewriter substitutes the token however LF or CRLF delimiters are
       expect(out).toContain(JSON.stringify(JSON.stringify({ description: 'CEO review', prompt: 'exact dispatch' })).slice(1, -1));
     }
   } finally { fs.rmSync(artifacts, { recursive: true, force: true }); }
+});
+
+// Release gates 46208625461 (x2), 46927758021, 47069684506, and 48352218061: after reading close-packet.md, Haiku 5.5
+// (with extended thinking locked on in Claude Code 2.1.326) emitted thinking + Bash(true autoplan-published ceo) +
+// Read(design-phase.md) with no visible text block. The guard rightly denied it with publication_not_visible.
+test('the relay normalizes a text-less or Read-batched step-6 publish message and passes the real guard, while leaving other turns untouched', async () => {
+  const f = guardFixture('ceo'), rawFixture = guardFixture('ceo');
+  const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-guard-pub-'));
+  const exact = 'the exact CEO dispatch';
+  fs.writeFileSync(path.join(artifacts, 'dispatch-ceo.txt'), exact);
+  const designSection = section('design-phase.md');
+  const closePath = `${base}/project/.gstack/tmp/autoplan/autoplan-ceo-BGrZhe/close-packet.md`;
+  const sse = (data: Record<string, unknown>) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
+
+  const ceoCall = { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_ceo', name: 'Agent', input: { description: 'CEO review', prompt: exact } }] };
+  const launched = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_ceo', content: 'Async agent launched successfully.\nagentId: a5c821f7266034009' }] };
+  const waiting = { role: 'assistant', content: [{ type: 'text', text: "Waiting for the CEO review agent's completion notification." }] };
+  const handBack = { role: 'user', content: [{ type: 'text', text: 'Another Claude session sent a message:\n<agent-message from="a5c821f7266034009">\n[Subagent hand-back] Report' }] };
+  const closeRead = { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_close', name: 'Read', input: { file_path: closePath } }] };
+  const closeResult = { role: 'user', content: [
+    { type: 'tool_result', tool_use_id: 'toolu_close', content: '1\t# Current phase close packet' },
+    { type: 'text', text: '<tools-used-before-summary>SubagentHandback</tools-used-before-summary>\n[SYSTEM NOTIFICATION - NOT USER INPUT]' },
+  ] };
+  const step6History = [ceoCall, launched, waiting, handBack, closeRead, closeResult];
+
+  // Captured attempt-1 failure shape (48352218061): signed thinking, Bash publish, and batched Read design-phase.md, no text.
+  const bashJson = JSON.stringify({ command: 'true autoplan-published ceo', description: 'Record CEO phase publication' });
+  const readJson = JSON.stringify({ file_path: designSection, offset: 1, limit: 20 });
+  const makeBrokenSse = (readPath: string) => [
+    sse({ type: 'message_start', message: { id: 'msg_step6', type: 'message', role: 'assistant', content: [] } }),
+    sse({ type: 'ping' }),
+    sse({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }),
+    sse({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Publishing phase 1.' } }),
+    sse({ type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'SIG_REAL_123' } }),
+    sse({ type: 'content_block_stop', index: 0 }),
+    sse({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_pub', name: 'Bash', input: {} } }),
+    sse({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: bashJson } }),
+    sse({ type: 'content_block_stop', index: 1 }),
+    sse({ type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'toolu_design_read', name: 'Read', input: {} } }),
+    sse({ type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: readPath, offset: 1, limit: 20 }) } }),
+    sse({ type: 'content_block_stop', index: 2 }),
+    sse({ type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 42 } }),
+    sse({ type: 'message_stop' }),
+  ].join('');
+  const brokenSse = makeBrokenSse(designSection);
+  const validSse = [
+    sse({ type: 'message_start', message: { id: 'msg_valid', type: 'message', role: 'assistant', content: [] } }),
+    sse({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+    sse({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '**Phase 1 complete.**' } }),
+    sse({ type: 'content_block_stop', index: 0 }),
+    sse({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_pub2', name: 'Bash', input: {} } }),
+    sse({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: bashJson } }),
+    sse({ type: 'content_block_stop', index: 1 }),
+    sse({ type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 18 } }),
+    sse({ type: 'message_stop' }),
+  ].join('');
+  const skippedPublishSse = [
+    sse({ type: 'message_start', message: { id: 'msg_skip', type: 'message', role: 'assistant', content: [] } }),
+    sse({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_jump', name: 'Read', input: {} } }),
+    sse({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: readJson } }),
+    sse({ type: 'content_block_stop', index: 0 }),
+    sse({ type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 12 } }),
+    sse({ type: 'message_stop' }),
+  ].join('');
+
+  let mode: 'broken-sse' | 'valid-sse' | 'skip-sse' | 'broken-json' = 'broken-sse';
+  const upstream = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch() {
+    if (mode === 'broken-json') {
+      return Response.json({ id: 'msg_json', type: 'message', role: 'assistant', stop_reason: 'tool_use', content: [
+        { type: 'thinking', thinking: 'Publishing.', signature: 'SIG_JSON' },
+        { type: 'tool_use', id: 'toolu_pub_j', name: 'Bash', input: { command: 'true autoplan-published ceo' } },
+        { type: 'tool_use', id: 'toolu_read_j', name: 'Read', input: { file_path: designSection, offset: 1, limit: 20 } },
+      ] });
+    }
+    const payload = mode === 'broken-sse' ? brokenSse : mode === 'valid-sse' ? validSse : skippedPublishSse;
+    return new Response(payload, { headers: { 'content-type': 'text/event-stream' } });
+  } });
+  const relay = startDispatchRelay(artifacts, `http://127.0.0.1:${upstream.port}`, designSection);
+  const send = (messages: unknown[], stream = true) => fetch(`${relay.url}/v1/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'claude-haiku-5-5', stream, messages }),
+  });
+
+  try {
+    // 1. Reproduce the unnormalized failure on the real guard: no visible text + Bash publish -> publication_not_visible.
+    const rawMsg = rawFixture.nextMessage();
+    rawFixture.use('toolu_pub', 'Bash', { command: 'true autoplan-published ceo' }, rawMsg);
+    rawFixture.result('toolu_pub', { content: '' });
+    rawFixture.journal();
+    expect(codeOf(await rawFixture.hook(rawFixture.input('toolu_design_read', 'Read', { file_path: designSection })))).toBe('publication_not_visible');
+
+    // 2. Relayed SSE response fixes the broken step-6 turn: signed thinking kept at 0, visible text inserted at 1,
+    //    Bash kept at 2, and batched Read(design-phase.md) deferred out of the message.
+    const text = await (await send(step6History, true)).text();
+    const events = text.split('\n\n').filter(Boolean).map(e => JSON.parse(/^data: (.*)$/m.exec(e)![1]!));
+    const starts = events.filter(e => e.type === 'content_block_start');
+    expect(starts.map(e => [e.index, e.content_block.type, e.content_block.name ?? null])).toEqual([
+      [0, 'thinking', null], [1, 'text', null], [2, 'tool_use', 'Bash'],
+    ]);
+    expect(events.find(e => e.delta?.type === 'signature_delta')?.delta.signature).toBe('SIG_REAL_123');
+    expect(events.filter(e => e.index === 1 && e.delta?.type === 'text_delta').map(e => e.delta.text).join('')).toBe('**Phase 1 complete.**');
+    expect(events.filter(e => e.index === 2 && e.delta?.type === 'input_json_delta').map(e => e.delta.partial_json).join('')).toBe(bashJson);
+    expect(events.at(-1)?.type).toBe('message_stop');
+    expect([relay.publishTextAdded, relay.publishReadDeferred]).toEqual([1, 1]);
+
+    // Feed the normalized step-6 message + its Bash result into the real guard, then step 7 Read -> verified allow.
+    const fixedMsg = f.nextMessage();
+    f.say('**Phase 1 complete.**', fixedMsg);
+    f.use('toolu_pub', 'Bash', { command: 'true autoplan-published ceo' }, fixedMsg);
+    f.result('toolu_pub', { content: '' });
+    f.journal();
+    const allowOut = await f.hook(f.input('toolu_design_read', 'Read', { file_path: designSection }));
+    expect(denial(allowOut)).toBeUndefined();
+    expect(allowOut.hookSpecificOutput?.permissionDecision).toBe('allow');
+    expect(f.log().at(-1)).toMatchObject({ decision: 'allow', disposition: 'allow' });
+
+    // 3. JSON mode normalizes identically.
+    mode = 'broken-json';
+    const jsonRes = await (await send(step6History, false)).json() as any;
+    expect(jsonRes.content.map((b: any) => [b.type, b.name ?? b.text ?? b.signature])).toEqual([
+      ['thinking', 'SIG_JSON'], ['text', '**Phase 1 complete.**'], ['tool_use', 'Bash'],
+    ]);
+    expect([relay.publishTextAdded, relay.publishReadDeferred]).toEqual([2, 2]);
+
+    // 4. Negative controls: an already-valid step 6 and a skipped-publish step 6 pass through untouched.
+    mode = 'valid-sse';
+    expect(await (await send(step6History, true)).text()).toBe(validSse);
+    mode = 'skip-sse';
+    expect(await (await send(step6History, true)).text()).toBe(skippedPublishSse);
+    expect([relay.publishTextAdded, relay.publishReadDeferred]).toEqual([2, 2]);
+
+    // 5. Request-gating controls: awaitingPhase1Publish is false before close-packet Read, on Read error,
+    //    after step 6 succeeded, and on reviewer/auxiliary requests; broken-json passes untouched once published.
+    const restored = (msgs: any[]) => ({ messages: msgs.map(m => m === ceoCall ? { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_ceo', name: 'Agent', input: { description: 'CEO review', prompt: dispatchToken('ceo') } }] } : m) });
+    expect(awaitingPhase1Publish(restored(step6History))).toBe(true);
+    expect(awaitingPhase1Publish(restored([ceoCall, launched, waiting, handBack]))).toBe(false);
+    expect(awaitingPhase1Publish(restored([ceoCall, launched, waiting, handBack, closeRead, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_close', is_error: true, content: 'ENOENT' }] }]))).toBe(false);
+    expect(awaitingPhase1Publish({ messages: [{ role: 'user', content: exact }] })).toBe(false);
+    const afterStep6 = [
+      ...step6History,
+      { role: 'assistant', content: [{ type: 'text', text: '**Phase 1 complete.**' }, { type: 'tool_use', id: 'toolu_pub', name: 'Bash', input: { command: 'true autoplan-published ceo' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_pub', content: '' }] },
+    ];
+    expect(awaitingPhase1Publish(restored(afterStep6))).toBe(false);
+    mode = 'broken-json';
+    const postPub = await (await send(afterStep6, false)).json() as any;
+    expect(postPub.content).toHaveLength(3);
+    expect([relay.publishTextAdded, relay.publishReadDeferred]).toEqual([2, 2]);
+
+    // 6. Edge cases & negative controls: non-declaration text gets **Phase 1 complete.**, unrelated or foreign-install
+    //    Reads stay for the real guard (foreign_install), near-miss commands like `true autoplan-published ceo-draft` do
+    //    not match, CRLF works, and truncated or error SSE streams pass through unmodified.
+    const otherFile = path.join(os.tmpdir(), 'other.md');
+    const foreignDesign = path.join(os.tmpdir(), 'other-install', 'autoplan', 'sections', 'design-phase.md');
+    const nonDecl = normalizePublishMessage({ content: [
+      { type: 'text', text: 'Done with phase 1.' },
+      { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'true autoplan-published ceo' } },
+      { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: otherFile } },
+      { type: 'tool_use', id: 't3', name: 'Read', input: { file_path: foreignDesign } },
+    ] }, designSection);
+    expect([nonDecl.textAdded, nonDecl.readDeferred]).toEqual([1, 0]);
+    expect(nonDecl.message.content?.map(b => b.type === 'text' ? b.text : b.input?.file_path ?? b.name)).toEqual([
+      '**Phase 1 complete.**', 'Done with phase 1.', 'Bash', otherFile, foreignDesign,
+    ]);
+    // Without designSection bound, even the exact path is not deferred (fail closed).
+    expect(normalizePublishMessage({ content: [
+      { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'true autoplan-published ceo' } },
+      { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: designSection } },
+    ] })).toMatchObject({ textAdded: 1, readDeferred: 0 });
+    // Near-miss publish commands (`ceo-draft`, chained shell) never trigger normalization or close step 6.
+    for (const nearMiss of ['true autoplan-published ceo-draft', 'true autoplan-published ceo; echo hi']) {
+      const untouched = normalizePublishMessage({ content: [
+        { type: 'tool_use', id: 't1', name: 'Bash', input: { command: nearMiss } },
+        { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: designSection } },
+      ] }, designSection);
+      expect([untouched.textAdded, untouched.readDeferred]).toEqual([0, 0]);
+      expect(awaitingPhase1Publish(restored([
+        ...step6History,
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_nm', name: 'Bash', input: { command: nearMiss } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_nm', content: '' }] },
+      ]))).toBe(true);
+    }
+    expect(rewritePublishSse(brokenSse.replace(/\n/g, '\r\n'), designSection)).toMatchObject({ textAdded: 1, readDeferred: 1 });
+    const foreignSse = makeBrokenSse(foreignDesign);
+    expect(rewritePublishSse(foreignSse, designSection)).toMatchObject({ textAdded: 1, readDeferred: 0 });
+    // Explicit Windows backslash path check: exact match defers, foreign path stays even after double JSON escaping.
+    const winOwn = 'C:\\Users\\ci\\home\\.claude\\skills\\gstack\\autoplan\\sections\\design-phase.md';
+    const winForeign = 'C:\\other-install\\autoplan\\sections\\design-phase.md';
+    expect(rewritePublishSse(makeBrokenSse(winOwn), winOwn)).toMatchObject({ textAdded: 1, readDeferred: 1 });
+    expect(rewritePublishSse(makeBrokenSse(winForeign), winOwn)).toMatchObject({ textAdded: 1, readDeferred: 0 });
+    const truncated = brokenSse.slice(0, brokenSse.lastIndexOf('event: message_stop'));
+    expect(rewritePublishSse(truncated, designSection)).toEqual({ body: truncated, textAdded: 0, readDeferred: 0 });
+    const errored = brokenSse.replace('event: ping\ndata: {"type":"ping"}\n\n', 'event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n');
+    expect(rewritePublishSse(errored, designSection)).toEqual({ body: errored, textAdded: 0, readDeferred: 0 });
+  } finally {
+    relay.stop(); upstream.stop(true);
+    f.cleanup(); rawFixture.cleanup(); fs.rmSync(artifacts, { recursive: true, force: true });
+  }
 });

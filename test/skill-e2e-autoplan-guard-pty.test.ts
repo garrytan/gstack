@@ -25,6 +25,11 @@
  * 5.5 read the close packet and dispatched Phase 2 before the notice, so the
  * notice-turn path never ran: 8 of 8 attempts failed in release gate runs
  * 44952328945, 44955253712 and 44956497475 (#4639 pinned Haiku 4.5 meanwhile).
+ * Likewise on step 6, Haiku 5.5 (thinking locked on in Claude Code 2.1.326)
+ * intermittently omits visible text and batches step 7's Read into the same
+ * message as `true autoplan-published ceo` (release gates 46208625461,
+ * 46927758021, 47069684506, 48352218061); the relay normalizes that step-6
+ * message while leaving any other message for the real guard to judge.
  *
  * The relay is a gateway to Claude Code, so auto mode's server-side checks cannot reach the session and the first
  * reviewer action the local classifier checks waits on the "auto mode classifier billing" notice for Enter. The
@@ -44,7 +49,7 @@ describeIfSelected('autoplan publication guard live PTY', ['autoplan-guard-pty']
   testIfSelected('autoplan-guard-pty', async () => {
     if (!process.env.ANTHROPIC_API_KEY) throw new Error('autoplan-guard-pty requires ANTHROPIC_API_KEY; refusing to skip');
     const s = prepareGuardSession(process.env.ANTHROPIC_API_KEY);
-    const relay = startDispatchRelay(path.join(s.project, '.gstack', 'tmp', 'autoplan'));
+    const relay = startDispatchRelay(path.join(s.project, '.gstack', 'tmp', 'autoplan'), undefined, s.designSection);
     const session = await launchClaudePty({ permissionMode: null, model: MODEL, cwd: s.project, env: { ...s.env, ANTHROPIC_BASE_URL: relay.url, CLAUDE_CODE_AUTO_MODE_SERVER: '0' },
       timeoutMs: 540_000, observeScreen: true }).catch(error => { relay.stop(); throw error; });
     const started = performance.now();
@@ -72,7 +77,7 @@ describeIfSelected('autoplan publication guard live PTY', ['autoplan-guard-pty']
       }
       await Bun.sleep(3_000);
       const log = s.readLog(), evidence = s.noticeEvidence();
-      const summary = { prompts: prompts.length, substituted: relay.substituted, noticeWaits: relay.noticeWaits, noticeWithLaunch: relay.noticeWithLaunch, phase1Ms, totalMs: Math.round(performance.now() - started), evidence,
+      const summary = { prompts: prompts.length, substituted: relay.substituted, noticeWaits: relay.noticeWaits, noticeWithLaunch: relay.noticeWithLaunch, publishTextAdded: relay.publishTextAdded, publishReadDeferred: relay.publishReadDeferred, phase1Ms, totalMs: Math.round(performance.now() - started), evidence,
         decisions: log.map(e => ({ decision: e.decision, code: e.code, path: e.path, version: e.claude_code_version, ts: e.ts })) };
       console.log(`[autoplan-guard-pty] ${JSON.stringify(summary)}`);
       if (log.length < 4 && stoppedAtPhaseBoundary(session.visibleText())) console.log('[autoplan-guard-pty] PHASE_BOUNDARY_STOP: the actor ended its turn after "Phase 1 complete." instead of going on to step 7');
