@@ -2496,5 +2496,90 @@ describe('run mode keeps checks[] and findings[] consistent for runtime speed fi
     expect(waived.checks.find((c) => c.id === 'CI-14')?.findings_count).toBe(0);
     expect(waived.checks.find((c) => c.id === 'CI-14')?.status).not.toBe('findings');
   });
+
+  test('multi-repo run scopes local unscoped waivers to the checkout origin repo and disables unscoped fallback for explicit --config', async () => {
+    const dir = makeDir('ci-audit-fleet-waiver-scope-');
+    const git = (args: string[]) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 15_000 });
+    expect(git(['init', '-b', 'main']).status).toBe(0);
+    expect(git(['remote', 'add', 'origin', 'https://github.com/acme/beta.git']).status).toBe(0);
+
+    const wfYaml = [
+      'name: CI',
+      'on: pull_request',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-24.04',
+      '    timeout-minutes: 10',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:',
+      '          fetch-depth: 0',
+      '      - run: echo ok',
+      '',
+    ].join('\n');
+    const unscopedWaiverFp = 'CI-10:.github/workflows/ci.yml:jobs.build:uses-actions-checkout';
+    writeFiles(dir, {
+      '.github/workflows/ci.yml': wfYaml,
+      '.gstack/ci-audit.json': JSON.stringify({
+        schema_version: 1,
+        waivers: [{ fingerprint: unscopedWaiverFp, reason: 'legacy beta checkout waiver', expires: '2099-01-01', approved_by: 'maintainer' }],
+      }),
+    });
+
+    const mkRepo = () => ({
+      visibility: 'public' as const,
+      workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: wfYaml }],
+      runs: [],
+      mergedPrs: [],
+      caches: [],
+    });
+    const transport = makeReplayTransport({ 'acme/alpha': mkRepo(), 'acme/beta': mkRepo() });
+
+    // Multi-repo run from acme/beta checkout: acme/beta's unscoped waiver waives only acme/beta, never acme/alpha
+    let outWorktree = '';
+    expect(await ciAuditMain(
+      ['run', '--root', dir, '--repo', 'acme/alpha', '--repo', 'acme/beta', '--today', '2026-11-09', '--no-cache', '--no-speed', '--json'],
+      { stdout: (s) => { outWorktree += s; }, stderr: () => {}, cwd: () => dir, transport },
+    )).toBe(0);
+    const repWorktree = JSON.parse(outWorktree) as AuditReport;
+    expect(repWorktree.findings.filter((f) => f.id === 'CI-10').map((f) => f.fingerprint)).toEqual([
+      'CI-10:acme/alpha:.github/workflows/ci.yml:jobs.build:uses-actions-checkout',
+    ]);
+    expect(repWorktree.waived_findings.filter((f) => f.id === 'CI-10').map((f) => f.fingerprint)).toEqual([
+      'CI-10:acme/beta:.github/workflows/ci.yml:jobs.build:uses-actions-checkout',
+    ]);
+
+    // Multi-repo run with explicit --config: unscoped waiver never applies; explicit repo-scoped waiver applies only to named repo
+    const fleetCfgPath = path.join(dir, 'fleet-config.json');
+    fs.writeFileSync(fleetCfgPath, JSON.stringify({
+      schema_version: 1,
+      waivers: [
+        { fingerprint: unscopedWaiverFp, reason: 'ambiguous unscoped', expires: '2099-01-01', approved_by: 'maintainer' },
+        { fingerprint: 'CI-10:acme/alpha:.github/workflows/ci.yml:jobs.build:uses-actions-checkout', reason: 'explicit alpha', expires: '2099-01-01', approved_by: 'maintainer' },
+      ],
+    }));
+    let outExplicit = '';
+    expect(await ciAuditMain(
+      ['run', '--root', dir, '--config', fleetCfgPath, '--repo', 'acme/alpha', '--repo', 'acme/beta', '--today', '2026-11-09', '--no-cache', '--no-speed', '--json'],
+      { stdout: (s) => { outExplicit += s; }, stderr: () => {}, cwd: () => dir, transport },
+    )).toBe(0);
+    const repExplicit = JSON.parse(outExplicit) as AuditReport;
+    expect(repExplicit.findings.filter((f) => f.id === 'CI-10').map((f) => f.fingerprint)).toEqual([
+      'CI-10:acme/beta:.github/workflows/ci.yml:jobs.build:uses-actions-checkout',
+    ]);
+    expect(repExplicit.waived_findings.filter((f) => f.id === 'CI-10').map((f) => f.fingerprint)).toEqual([
+      'CI-10:acme/alpha:.github/workflows/ci.yml:jobs.build:uses-actions-checkout',
+    ]);
+
+    // Backward-compatible single-repo run still applies the worktree's unscoped waiver directly
+    let outSingle = '';
+    expect(await ciAuditMain(
+      ['run', '--root', dir, '--repo', 'acme/beta', '--today', '2026-11-09', '--no-cache', '--no-speed', '--json'],
+      { stdout: (s) => { outSingle += s; }, stderr: () => {}, cwd: () => dir, transport },
+    )).toBe(0);
+    const repSingle = JSON.parse(outSingle) as AuditReport;
+    expect(repSingle.findings.filter((f) => f.id === 'CI-10')).toEqual([]);
+    expect(repSingle.waived_findings.filter((f) => f.id === 'CI-10').map((f) => f.fingerprint)).toEqual([unscopedWaiverFp]);
+  });
 });
 

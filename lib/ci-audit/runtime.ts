@@ -651,7 +651,17 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
   }
 
   allFindings.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || compareAscii(a.fingerprint, b.fingerprint));
-  const { active, waived, expired } = applyWaivers(allFindings, config, todayIsoDate, opts.noWaivers);
+  const multiRepo = collectedRepos.length > 1;
+  const unscopedWaiverRepo = multiRepo
+    ? (configSource === 'worktree' ? inferLocalOriginRepo(opts.repoRoot) : null)
+    : undefined;
+  const { active, waived, expired } = applyWaivers(
+    allFindings,
+    config,
+    todayIsoDate,
+    opts.noWaivers,
+    multiRepo ? { unscopedWaiverRepo } : undefined,
+  );
   const counts = computeCounts(active, waived, expired.length);
 
   const perRepo = buildPerRepoBreakdowns(collectedRepos, billing, attrSummary);

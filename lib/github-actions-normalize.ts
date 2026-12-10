@@ -185,6 +185,22 @@ export function assertEnvelopeArrayField(
   return val;
 }
 
+const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@]+@)/g;
+const EXPLICIT_AUTH_HEADER_RE =
+  /\b((?:Proxy-)?Authorization[ \t]*:[ \t]*(?:Bearer|Basic)[ \t]+)(?!\[REDACTED\](?:[\s,;'"`\)\]}]|$))['"]?[^\s,;'"`\)\]}]+['"]?/gi;
+const BARE_AUTH_TOKEN_RE = /\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=%-]{8,}/gi;
+
+/** Scrub secret spans, URL userinfo, and Bearer/Basic auth credentials from diagnostic text. */
+export function redactHttpCredentials(text: string): string {
+  // Run redactFindingSpans first so marker-only secrets (e.g. PEM private keys) still fail closed to '[REDACTED]'.
+  const spanRedacted = redactFindingSpans(text, { repoVisibility: 'public' });
+  if (spanRedacted === null) return '[REDACTED]';
+  return spanRedacted
+    .replace(URL_CREDENTIALS_RE, '$1[REDACTED]@')
+    .replace(EXPLICIT_AUTH_HEADER_RE, '$1[REDACTED]')
+    .replace(BARE_AUTH_TOKEN_RE, '$1 [REDACTED]');
+}
+
 /** Extract a safe, redacted GitHub API error summary without echoing arbitrary raw response bodies or credentials. */
 export function summarizeSafeHttpErrorBody(bodyText: string): string {
   const trimmed = bodyText.trim();
@@ -192,10 +208,9 @@ export function summarizeSafeHttpErrorBody(bodyText: string): string {
   try {
     const parsed = JSON.parse(trimmed) as { message?: unknown };
     if (parsed && typeof parsed === 'object' && typeof parsed.message === 'string' && parsed.message.trim()) {
-      // Mask before cutting: a cut through the middle of a credential would leave its head unmasked.
-      const cleaned = parsed.message.slice(0, 4096).replace(/\s+/g, ' ').trim();
-      const urlScrubbed = cleaned.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@]+@)/g, '$1[REDACTED]@');
-      return (redactFindingSpans(urlScrubbed, { repoVisibility: 'public' }) ?? '[REDACTED]').slice(0, 120);
+      // Collapse whitespace and mask before cutting: a cut through the middle of a credential would leave its head unmasked.
+      const cleaned = parsed.message.trim().replace(/\s+/g, ' ').slice(0, 4096).trim();
+      return redactHttpCredentials(cleaned).slice(0, 120);
     }
   } catch {
     // Non-JSON body (HTML proxy/CDN page or untrusted text): never echo raw body text.

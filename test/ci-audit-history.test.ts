@@ -14,7 +14,8 @@ import {
   type HistoryTransport,
   type TransportResponse,
 } from '../lib/github-actions-history';
-import { summarizeSafeHttpErrorBody } from '../lib/github-actions-normalize';
+import { redactHttpCredentials, summarizeSafeHttpErrorBody } from '../lib/github-actions-normalize';
+import { redactStderrText } from '../lib/ci-audit/report';
 import { ciAuditMain } from '../lib/ci-audit/cli';
 import { CiAuditError, type AuditReport } from '../lib/ci-audit/types';
 import {
@@ -529,5 +530,59 @@ describe('Step 11 transport & preflight boundary hardening', () => {
     const straddlingUrl = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'y'.repeat(96)} https://user:${'hunter2'.repeat(4)}@proxy.example/x` }));
     expect(straddlingUrl).not.toContain('hunter2');
     expect(straddlingUrl.length).toBeLessThanOrEqual(120);
+  });
+
+  test('redacts Authorization Bearer/Basic headers and bare Bearer/Basic tokens case-insensitively before slicing', () => {
+    const basicB64 = Buffer.from('deploy:s3cr3tPass!').toString('base64');
+    const shortBasic = Buffer.from('a:b').toString('base64'); // 4 chars: YTpi
+    const opaqueBearer = ['tok', 'alpha', '987654321'].join('_');
+
+    // Explicit Authorization / Proxy-Authorization headers (mixed case, short & long, quoted)
+    const cases: Array<[string, string]> = [
+      [`Authorization: Bearer ${opaqueBearer} rejected`, opaqueBearer],
+      [`authorization: bearer short1 rejected`, 'short1'],
+      [`AUTHORIZATION: BASIC ${basicB64} denied`, basicB64],
+      [`authorization: basic ${shortBasic} denied`, shortBasic],
+      [`Proxy-Authorization: Basic "${basicB64}" failed`, basicB64],
+      [`Proxy-Authorization: Bearer 'short2' failed`, 'short2'],
+      // Bare Bearer/Basic patterns without an Authorization prefix
+      [`upstream rejected Bearer ${opaqueBearer} at edge`, opaqueBearer],
+      [`upstream rejected bearer ${opaqueBearer} at edge`, opaqueBearer],
+      [`upstream rejected Basic ${basicB64} at edge`, basicB64],
+      [`upstream rejected basic ${basicB64} at edge`, basicB64],
+    ];
+    for (const [msg, secret] of cases) {
+      const out = summarizeSafeHttpErrorBody(JSON.stringify({ message: msg }));
+      expect(out).not.toContain(secret);
+      expect(out).toContain('[REDACTED]');
+      // Double-redaction via CLI stderr scrubber stays idempotent (never turns [REDACTED] into [REDACTED]])
+      const twice = redactStderrText(out);
+      expect(twice).not.toContain(secret);
+      expect(twice).not.toContain('[REDACTED]]');
+    }
+
+    // Straddling the 120-character output cut and leading whitespace padding
+    const straddlingBearer = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'z'.repeat(108)} Bearer ${opaqueBearer}` }));
+    expect(straddlingBearer).not.toContain('tok_');
+    expect(straddlingBearer.length).toBeLessThanOrEqual(120);
+
+    const straddlingBasic = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'z'.repeat(108)} Basic ${basicB64}` }));
+    expect(straddlingBasic).not.toContain(basicB64.slice(0, 4));
+    expect(straddlingBasic.length).toBeLessThanOrEqual(120);
+
+    const paddedBearer = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${' '.repeat(4090)}Bearer ${opaqueBearer}` }));
+    expect(paddedBearer).not.toContain(opaqueBearer);
+    expect(paddedBearer).toBe('Bearer [REDACTED]');
+
+    // Marker-only PEM secret following Authorization: Bearer still fails closed to [REDACTED]
+    const pemMarker = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
+    const pemOut = summarizeSafeHttpErrorBody(JSON.stringify({ message: `Authorization: Bearer ${pemMarker} body` }));
+    expect(pemOut).toBe('[REDACTED]');
+
+    // Benign diagnostic text without credentials stays readable; multiline traces never cross newlines
+    expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: 'Basic auth failed: repository not found' }))).toBe(
+      'Basic auth failed: repository not found',
+    );
+    expect(redactHttpCredentials('Check Basic\nsomeLongSymbolName')).toBe('Check Basic\nsomeLongSymbolName');
   });
 });
