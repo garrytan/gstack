@@ -1948,12 +1948,16 @@ construction:
    continues to Step 10: the loop ships with its deferred and noted items named in
    the PR body. A blocking finding still open after the last allowed step stops
    the run and names the finding (path, severity, problem) instead of a third round:
-   the PR either parks or ships with its open notes once each open blocker has a
-   [ruled note](#ruled-notes) (`gstack-approvals rule`). Under crew policy
+   the PR either parks or ships with its open notes once each open non-gate blocker
+   has a [ruled note](#ruled-notes) (`gstack-approvals rule`) and any open gate
+   finding has a [gate disposition](#gate-dispositions) (`gstack-approvals gate`,
+   since `rule` never closes a gate finding). Under crew policy
    ([captain.md](../crew/docs/captain.md#roles)), the lane's Captain decides whether
-   to park or rerun and may rule directly only where the repository's or crew's
-   policy delegates that ruling; shipping past a genuine blocking finding is
-   otherwise a cited owner approval relayed in the owner's words with `--owner-ref`.
+   to park or rerun and may record a ruled note directly only where the repository's
+   or crew's policy delegates that ruling; shipping past a genuine blocking finding
+   is otherwise a cited owner approval relayed in the owner's words with
+   `--owner-ref` (and a gate finding always requires the owner's words via
+   `gstack-approvals gate`).
    A fix applied in the last allowed round gets one read-only full review of the
    final head with no fix round (GST-3562 A); a fix after it stops for a
    [ruled edit](#ruled-edits) or another read-only full review. There are no
@@ -1961,13 +1965,16 @@ construction:
 
 <a id="what-ends-a-run"></a>
 **What ends a /gstack-ship run (GST-3260).** Preflight opens the run in the checkout's
-run record (`git rev-parse --git-path gstack-ship-run`), and while it is open
-(state `open`, `stopped`, `legacy` or `unreadable`) a
-full preflight, gate dispositions, lane exceptions and rulings
-without `--owner-ref` stop. Only gstack's commands end it: `finish` removes the
+run record (`git rev-parse --git-path gstack-ship-run`). While it is open
+(state `open`, `legacy` or `unreadable`), a full preflight stops (a `stopped`
+record still blocks reusing the same `--run` id, but a full preflight with a
+fresh `--run` id replaces it), and while it is `open`, `stopped`, `legacy` or
+`unreadable`, gate dispositions, lane exceptions and rulings without
+`--owner-ref` stop. Only gstack's commands end it: `finish` removes the
 record (only when the open PR's body names that run), `gstack-ship-receipt stop`
-marks it `stopped` (which still counts as open for `gstack-approvals rule` until a
-new run's preflight replaces it or an ending command closes it), `gstack-skill-end` marks it finished on any
+marks it `stopped` (which still counts as open for `gstack-approvals rule`,
+`gate` and `lane-exception` until a new run's preflight replaces it or an ending
+command closes it), `gstack-skill-end` marks it finished on any
 outcome, the run's own Step 22 `gstack-ship-budget close` marks its open record finished (the next
 preflight does the same for an open record whose run's budget ledger already closed, GST-4109; that ledger is the one
 the run's preflight bound to its run id, so an earlier run's late close never ends a later run, GST-4132), and `gstack-ship-run abandon` ends a run that stopped working, never

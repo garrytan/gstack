@@ -40,9 +40,11 @@ by a daily pass; nothing is retried into green.
   spend over cap or a cited approval. At the review cap, a ruling to ship past a genuine
   blocking finding (or anything touching owner-only boundaries) is a **cited approval** that
   the controller relays from the owner (`gstack-approvals rule` with `--words`, `--by` and
-  `--owner-ref`), not a controller call; the controller rules in its own voice only where
-  the repository's or crew's policy explicitly delegates that ruling
-  ([ship-policy.md](../../docs/ship-policy.md#ruled-notes)). It
+  `--owner-ref` for ordinary findings, or `gstack-approvals gate` for a gate finding carrying
+  a `gate_id`, which `rule` never closes), not a controller call; the controller records a
+  ruled note in its own voice only where the repository's or crew's policy explicitly
+  delegates that ruling ([ship-policy.md](../../docs/ship-policy.md#ruled-notes),
+  [gate dispositions](../../docs/ship-policy.md#gate-dispositions)). It
   archives only its own crew threads, each when its plan for that thread says the work is
   done and never while it still owns open work ([No orphaned work](#no-orphaned-work)); it
   knows each thread's next step, so nobody else archives them. A thread outside
@@ -861,9 +863,11 @@ After a PR's two review rounds (`PR_ROUND_CAP`), there are no round or fix-check
 (GST-3562 part 4) and never an owner ask for another review round: a PR past the cap whose
 code changed gets one read-only full review of its final head, and otherwise it parks or
 ships with its open notes listed
-([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)). Any open
+([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)). Any open non-gate
 blocking finding still needs a ruled note via `gstack-approvals rule`
-([ship-policy.md](../../docs/ship-policy.md#ruled-notes)): under policy, the controller may
+([ship-policy.md](../../docs/ship-policy.md#ruled-notes); a gate finding carrying a `gate_id`
+is never closed by `rule` and requires the owner's words via `gstack-approvals gate`,
+[gate dispositions](../../docs/ship-policy.md#gate-dispositions)): under policy, the controller may
 rule directly only where the repository's or crew's policy explicitly delegates that ruling
 without crossing owner-only boundaries, whereas shipping past a genuine blocking finding is
 a cited owner approval relayed with `--words`, `--by` and `--owner-ref`. In the CLI today,

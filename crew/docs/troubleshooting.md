@@ -4351,12 +4351,15 @@ fix-check because findings no owner had ruled on still held it open. Fix-checks
 and their grants were removed in GST-3562 part 4, so finish no longer prints this.
 
 **Fix.** Run /gstack-ship again on the current head. A blocker the review leaves
-open goes to the lane's Captain to park or record as a ruled note with
+open goes to the lane's Captain to park or close via the approval record: an
+ordinary (non-gate) blocker takes a ruled note with
 `gstack-approvals rule --finding <fingerprint> --head <commit> --reason '<why>'
 --words '<exact words>' --by '<who ruled>' [--owner-ref <thread code>:<message id or timestamp>]`
 (relaying the owner's cited approval with `--owner-ref` for a genuine blocker or
 anything outside delegated crew policy, or ruling under the Captain's own `--by`
-only where crew policy delegates it; [ruled notes](../../docs/ship-policy.md#ruled-notes)). A stopped final review or native reader row lists each finding still waiting
+only where crew policy delegates it; [ruled notes](../../docs/ship-policy.md#ruled-notes)),
+while a gate finding carrying a `gate_id` requires a gate disposition via
+`gstack-approvals gate` instead ([gate dispositions](../../docs/ship-policy.md#gate-dispositions)). A stopped final review or native reader row lists each finding still waiting
 for a ruling in its `gstack-review-read` reason, a `noted` CRITICAL included, so
 rule each listed fingerprint at the head it names.
 
@@ -4374,12 +4377,14 @@ their own path (an `open` gate finding makes the PR a draft) and are not
 counted here.
 
 **Fix.** Fix the finding, commit, and run /gstack-ship again on the new head; that
-run's Step 9 row records it `fixed`. If it should ship unfixed, record a ruled note (`gstack-approvals rule`): relay
-the owner's cited approval with `--owner-ref` for a genuine blocker or anything
-outside delegated crew policy (enforced while a /gstack-ship run is open and
-expected even after it ends), or record under the Captain's own `--by` only
-where the repository's or crew's policy explicitly delegates that ruling
-([ruled notes](../../docs/ship-policy.md#ruled-notes)). There are no
+run's Step 9 row records it `fixed`. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note
+(`gstack-approvals rule`): relay the owner's cited approval with `--owner-ref`
+for a genuine blocker or anything outside delegated crew policy (enforced while
+a /gstack-ship run is open and expected even after it ends), or record under the
+Captain's own `--by` only where the repository's or crew's policy explicitly
+delegates that ruling ([ruled notes](../../docs/ship-policy.md#ruled-notes)).
+(Gate findings keep their own path via `gstack-approvals gate`,
+[gate dispositions](../../docs/ship-policy.md#gate-dispositions).) There are no
 fix-check grants (GST-3562 part 4). Never edit the review-log row or the loop file to
 drop the finding, and never write the receipt by hand
 ([ship-policy.md](../../docs/ship-policy.md#ship-receipt)).
@@ -4588,9 +4593,11 @@ Captain (GST-3562 A).
 /gstack-ship again for one more read-only full review of the final head, or ship
 with the open notes listed. There are no round grants (GST-3562 part 4), so this
 never triggers an owner ask for another review round
-([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)). An open
-blocking finding still needs a ruled note via `gstack-approvals rule` to ship:
-the Captain may rule directly only where the repository's or crew's policy
+([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)). An open non-gate blocking finding still needs a ruled note via
+`gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never
+closed by `rule` and requires `gstack-approvals gate` with the owner's words,
+[gate dispositions](../../docs/ship-policy.md#gate-dispositions)): the Captain
+may record a ruled note directly only where the repository's or crew's policy
 explicitly delegates that ruling, while shipping past a genuine blocker (or
 anything touching owner-only boundaries) requires a cited owner approval relayed
 with `--words`, `--by` and `--owner-ref`
