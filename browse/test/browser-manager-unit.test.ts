@@ -353,19 +353,21 @@ describe('headlessAudioArgs', () => {
     }
   });
 
-  it('launch() passes --mute-audio to chromium.launch by default and omits it when GSTACK_BROWSE_AUDIO=1', async () => {
+  it('launch() passes --mute-audio by default and filters Playwright defaults when GSTACK_BROWSE_AUDIO=1', async () => {
     const { chromium } = await import('playwright');
     const { BrowserManager } = await import('../src/browser-manager');
     const origAudio = process.env.GSTACK_BROWSE_AUDIO;
     const origExt = process.env.BROWSE_EXTENSIONS_DIR;
-    const captured: Array<string[] | undefined> = [];
+    const origChromium = process.env.GSTACK_CHROMIUM_PATH;
+    const captured: Array<{ args?: string[]; ignoreDefaultArgs?: boolean | string[] }> = [];
     const sentinel = new Error('stub-stop-after-capture');
-    const spy = spyOn(chromium, 'launch').mockImplementation((async (opts?: { args?: string[] }) => {
-      captured.push(opts?.args);
+    const spy = spyOn(chromium, 'launch').mockImplementation((async (opts?: { args?: string[]; ignoreDefaultArgs?: boolean | string[] }) => {
+      captured.push({ args: opts?.args, ignoreDefaultArgs: opts?.ignoreDefaultArgs });
       throw sentinel;
     }) as typeof chromium.launch);
     try {
       delete process.env.BROWSE_EXTENSIONS_DIR;
+      delete process.env.GSTACK_CHROMIUM_PATH;
       delete process.env.GSTACK_BROWSE_AUDIO;
       await expect(new BrowserManager().launch()).rejects.toBe(sentinel);
 
@@ -373,16 +375,56 @@ describe('headlessAudioArgs', () => {
       await expect(new BrowserManager().launch()).rejects.toBe(sentinel);
 
       expect(captured).toHaveLength(2);
-      expect(captured[0]).toContain('--mute-audio');
-      expect(captured[1]).not.toContain('--mute-audio');
+      expect(captured[0].args).toContain('--mute-audio');
+      expect(captured[0].ignoreDefaultArgs).toBeUndefined();
+      expect(captured[1].args).not.toContain('--mute-audio');
+      expect(captured[1].ignoreDefaultArgs).toEqual(['--mute-audio']);
     } finally {
       spy.mockRestore();
       if (origAudio === undefined) delete process.env.GSTACK_BROWSE_AUDIO;
       else process.env.GSTACK_BROWSE_AUDIO = origAudio;
       if (origExt === undefined) delete process.env.BROWSE_EXTENSIONS_DIR;
       else process.env.BROWSE_EXTENSIONS_DIR = origExt;
+      if (origChromium === undefined) delete process.env.GSTACK_CHROMIUM_PATH;
+      else process.env.GSTACK_CHROMIUM_PATH = origChromium;
     }
   });
+
+  it.skipIf(process.platform === 'win32')('effective Playwright launch argv includes --mute-audio by default and strips it when GSTACK_BROWSE_AUDIO=1', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { BrowserManager } = await import('../src/browser-manager');
+    const origAudio = process.env.GSTACK_BROWSE_AUDIO;
+    const origExt = process.env.BROWSE_EXTENSIONS_DIR;
+    const origChromium = process.env.GSTACK_CHROMIUM_PATH;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'browse-audio-argv-'));
+    const outFile = path.join(dir, 'argv.txt');
+    const stub = path.join(dir, 'fake-chromium.sh');
+    fs.writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(outFile)}\nexit 1\n`, { mode: 0o755 });
+    try {
+      delete process.env.BROWSE_EXTENSIONS_DIR;
+      process.env.GSTACK_CHROMIUM_PATH = stub;
+
+      delete process.env.GSTACK_BROWSE_AUDIO;
+      await expect(new BrowserManager().launch()).rejects.toThrow(/failed to launch/i);
+      const mutedArgv = fs.readFileSync(outFile, 'utf-8').trim().split('\n');
+      expect(mutedArgv).toContain('--mute-audio');
+
+      process.env.GSTACK_BROWSE_AUDIO = '1';
+      await expect(new BrowserManager().launch()).rejects.toThrow(/failed to launch/i);
+      const unmutedArgv = fs.readFileSync(outFile, 'utf-8').trim().split('\n');
+      expect(unmutedArgv).not.toContain('--mute-audio');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      if (origAudio === undefined) delete process.env.GSTACK_BROWSE_AUDIO;
+      else process.env.GSTACK_BROWSE_AUDIO = origAudio;
+      if (origExt === undefined) delete process.env.BROWSE_EXTENSIONS_DIR;
+      else process.env.BROWSE_EXTENSIONS_DIR = origExt;
+      if (origChromium === undefined) delete process.env.GSTACK_CHROMIUM_PATH;
+      else process.env.GSTACK_CHROMIUM_PATH = origChromium;
+    }
+  }, 15_000);
 
   it('browser-manager.ts wires headlessAudioArgs in headless launch() only (before extensions branch)', async () => {
     const { readFileSync } = await import('node:fs');

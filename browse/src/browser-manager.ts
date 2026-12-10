@@ -68,10 +68,13 @@ export function headlessGpuArgs(platform: string, env: NodeJS.ProcessEnv): strin
  * `buildGStackLaunchArgs`: interactive headed / GStack Browser sessions keep
  * audio enabled.
  */
-export function headlessAudioArgs(env: NodeJS.ProcessEnv = process.env): string[] {
+export function headlessAudioEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const v = (env.GSTACK_BROWSE_AUDIO || '').trim().toLowerCase();
-  if (v === '1' || v === 'true' || v === 'on') return [];
-  return ['--mute-audio'];
+  return v === '1' || v === 'true' || v === 'on';
+}
+
+export function headlessAudioArgs(env: NodeJS.ProcessEnv = process.env): string[] {
+  return headlessAudioEnabled(env) ? [] : ['--mute-audio'];
 }
 
 /**
@@ -712,6 +715,7 @@ export class BrowserManager {
     // #2709: headless-only GPU flags; headed/GBrowser sessions keep the GPU.
     launchArgs.push(...headlessGpuArgs(process.platform, process.env));
     // Keep automated headless runs silent by default (GSTACK_BROWSE_AUDIO=1 opts out).
+    const audioEnabled = headlessAudioEnabled(process.env);
     launchArgs.push(...headlessAudioArgs(process.env));
 
     const contextOptions: BrowserContextOptions = {
@@ -777,6 +781,9 @@ export class BrowserManager {
       // namespaces that aren't available.
       chromiumSandbox: shouldEnableChromiumSandbox(),
       ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
+      // Playwright injects --mute-audio into its headless defaults, so opt-in
+      // playback must filter it out in addition to omitting gstack's own flag.
+      ...(audioEnabled ? { ignoreDefaultArgs: ['--mute-audio'] } : {}),
       ...(executablePath ? { executablePath } : {}),
       ...(this.proxyConfig ? { proxy: this.proxyConfig } : {}),
     }), { usesCustomExecutable: Boolean(executablePath) }).catch(nameCustomChromium).catch(explainSandboxFailure);
