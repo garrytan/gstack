@@ -1,0 +1,1 @@
+- `$D serve --no-daemon` now checks `--timeout` like `$D compare --serve` does: a value such as `abc`, `0` or `10m` stops with an error before the server starts, instead of starting it and shutting it down at once (or, for `10m`, after 10 seconds). Contributed by @Barack-zero-to-one
