@@ -101,7 +101,7 @@ export function resolveBrowseAuth(opts: BrowseClientOptions = {}): ResolvedAuth 
   throw new Error(
     'browse-client: cannot find daemon port + token. Either spawn via `$B skill run` ' +
     '(sets GSTACK_PORT + GSTACK_SKILL_TOKEN) or run from a project with a live daemon ' +
-    '(.gstack/browse.json must exist).'
+    '(.gstack/browse.json or relocated browse-state must exist).'
   );
 }
 
@@ -153,9 +153,27 @@ function isTrustedRelocatedStateFile(filePath: string, verifyParentContainer: bo
   return true;
 }
 
+function isLiveBrowseStateFile(filePath: string): boolean {
+  try {
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (typeof data?.pid !== 'number' || !Number.isInteger(data.pid) || data.pid <= 0) return false;
+    try {
+      process.kill(data.pid, 0);
+      return true;
+    } catch (err: any) {
+      return err?.code === 'EPERM';
+    }
+  } catch {
+    return false;
+  }
+}
+
 function relocatedStateFileCandidates(projectDir: string): Array<{ file: string; verifyParentContainer: boolean }> {
   const canonical = safeRealpathLocal(projectDir);
-  let normalized = path.normalize(canonical).replace(/\\/g, '/').normalize('NFC');
+  let normalized = path.normalize(canonical).replace(/\\/g, '/');
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    normalized = normalized.normalize('NFC');
+  }
   while (normalized.length > 1 && normalized.endsWith('/')) {
     if (process.platform === 'win32' && /^[A-Za-z]:\/$/.test(normalized)) break;
     normalized = normalized.slice(0, -1);
@@ -214,12 +232,17 @@ function defaultStateFile(): string | null {
   } catch {
     base = process.cwd();
   }
-  // Check relocated state first so a stale legacy <cloud-folder>/.gstack/browse.json
-  // never shadows a live relocated daemon.
-  for (const { file, verifyParentContainer } of relocatedStateFileCandidates(base)) {
-    if (isTrustedRelocatedStateFile(file, verifyParentContainer)) return file;
+  const trustedRelocated = relocatedStateFileCandidates(base)
+    .filter(({ file, verifyParentContainer }) => isTrustedRelocatedStateFile(file, verifyParentContainer))
+    .map(({ file }) => file);
+  // A live relocated daemon always wins over a stale legacy <cloud-folder>/.gstack/browse.json.
+  for (const file of trustedRelocated) {
+    if (isLiveBrowseStateFile(file)) return file;
   }
-  return path.join(base, '.gstack', 'browse.json');
+  // Otherwise prefer an existing local file so a stale dead relocated file never shadows a live local daemon.
+  const local = path.join(base, '.gstack', 'browse.json');
+  if (fs.existsSync(local)) return local;
+  return trustedRelocated[0] ?? local;
 }
 
 export class BrowseClientError extends Error {

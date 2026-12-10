@@ -12,6 +12,8 @@ import {
 import {
   resolveConfig,
   ensureStateDir,
+  assertTrustedRelocatedStateFile,
+  assertSafeTempContainer,
   resolveChromiumProfile,
   __resetCloudSyncNoticeForTest,
 } from '../src/config';
@@ -534,7 +536,7 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     );
     fs.writeFileSync(
       path.join(out1.stateDir, 'browse.json'),
-      JSON.stringify({ port: 43210, token: 'relocated-test-token' }),
+      JSON.stringify({ pid: process.pid, port: 43210, token: 'relocated-test-token' }),
       { mode: 0o600 },
     );
     const clientPath = path.resolve(import.meta.dir, '../src/browse-client.ts');
@@ -557,24 +559,184 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     });
   });
 
-  test('relocation notice mentions pre-existing legacy .gstack directory in cloud folder', () => {
-    const cloudProject = path.join(fakeHome, 'Dropbox', 'upgraded-app');
-    const legacyDir = path.join(cloudProject, '.gstack');
-    fs.mkdirSync(legacyDir, { recursive: true });
+  test('relocation notice names only legacy browser files and ignores non-browser .gstack config', () => {
+    const cloudWithPolicy = path.join(fakeHome, 'Dropbox', 'policy-only-app');
+    fs.mkdirSync(path.join(cloudWithPolicy, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(cloudWithPolicy, '.gstack', 'ship-policy.json'), '{}');
+
+    const cloudWithLegacyBrowser = path.join(fakeHome, 'Dropbox', 'upgraded-app');
+    const legacyDir = path.join(cloudWithLegacyBrowser, '.gstack');
+    fs.mkdirSync(path.join(legacyDir, 'chromium-profile'), { recursive: true });
+
+    const env = { HOME: fakeHome, GSTACK_STATE_ROOT: fakeStateRoot };
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      ensureStateDir(resolveConfig(env, { projectDir: cloudWithPolicy }));
+      const policyNotice = String(errSpy.mock.calls[0]?.[0] ?? '');
+      expect(policyNotice).not.toContain('left untouched');
+
+      ensureStateDir(resolveConfig(env, { projectDir: cloudWithLegacyBrowser }));
+      const legacyNotice = String(errSpy.mock.calls[1]?.[0] ?? '');
+      expect(legacyNotice).toContain(legacyDir);
+      expect(legacyNotice).toContain('chromium-profile');
+      expect(legacyNotice).toContain('BROWSE_STATE_FILE=');
+      expect(legacyNotice).toContain('keep non-browser files');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  test('detects physical path when ~/Dropbox itself is a symlink to an external volume', () => {
+    const extVol = path.join(tmpRoot, 'external-drive', 'DropboxData');
+    const extProj = path.join(extVol, 'client-site');
+    fs.mkdirSync(extProj, { recursive: true });
+    fs.symlinkSync(extVol, path.join(fakeHome, 'Dropbox'), SYMLINK_TYPE);
+
+    const match = detectCloudSyncDir(extProj, { home: fakeHome, env: {} });
+    expect(match).not.toBeNull();
+    expect(match!.provider).toBe('Dropbox');
+    expect(match!.viaSymlink).toBe(true);
+  });
+
+  test('catches symlinked browse-state subdir and cloud-synced TMPDIR on relocation', () => {
+    const cloudProject = path.join(fakeHome, 'Dropbox', 'app');
+    const syncedBrowseState = path.join(fakeHome, 'Dropbox', 'synced-browse-state');
+    fs.mkdirSync(cloudProject, { recursive: true });
+    fs.mkdirSync(syncedBrowseState, { recursive: true });
+    fs.mkdirSync(fakeStateRoot, { recursive: true });
+    fs.symlinkSync(syncedBrowseState, path.join(fakeStateRoot, 'browse-state'), SYMLINK_TYPE);
+
+    const safeTmp = path.join(tmpRoot, 'safe-tmp');
+    fs.mkdirSync(safeTmp, { recursive: true });
+    const relocated = resolveRelocatedBrowseStateDir(
+      cloudProject,
+      { HOME: fakeHome, GSTACK_STATE_ROOT: fakeStateRoot },
+      { tmpdir: safeTmp },
+    );
+    expect(relocated.startsWith(safeTmp + path.sep)).toBe(true);
+
+    // If tmpdir is ALSO inside Dropbox, falls back to system /tmp instead of Dropbox
+    const cloudTmp = path.join(fakeHome, 'Dropbox', 'bad-tmp');
+    fs.mkdirSync(cloudTmp, { recursive: true });
+    const relocatedSys = resolveRelocatedBrowseStateDir(
+      cloudProject,
+      { HOME: fakeHome, GSTACK_STATE_ROOT: fakeStateRoot },
+      { tmpdir: cloudTmp },
+    );
+    expect(relocatedSys.startsWith(cloudTmp)).toBe(false);
+    expect(detectCloudSyncDir(relocatedSys, { home: fakeHome, env: {} })).toBeNull();
+  });
+
+  test('preserves distinct Linux NFC/NFD project keys while folding on macOS', () => {
+    const nfc = '/home/alice/Dropbox/caf\u00e9/app';
+    const nfd = '/home/alice/Dropbox/cafe\u0301/app';
+    expect(computeRelocatedProjectKey(nfc, 'linux', (p) => p)).not.toBe(
+      computeRelocatedProjectKey(nfd, 'linux', (p) => p),
+    );
+    expect(computeRelocatedProjectKey(nfc, 'darwin', (p) => p)).toBe(
+      computeRelocatedProjectKey(nfd, 'darwin', (p) => p),
+    );
+  });
+
+  test('assertTrustedRelocatedStateFile fails closed on symlinked or group-writable browse.json before read', () => {
+    if (process.platform === 'win32') return;
+    const cloudProject = path.join(fakeHome, 'Dropbox', 'trust-app');
     const cfg = resolveConfig(
       { HOME: fakeHome, GSTACK_STATE_ROOT: fakeStateRoot },
       { projectDir: cloudProject },
     );
-    const errSpy = spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      ensureStateDir(cfg);
-      expect(errSpy).toHaveBeenCalledTimes(1);
-      const notice = String(errSpy.mock.calls[0]?.[0] ?? '');
-      expect(notice).toContain(legacyDir);
-      expect(notice).toContain('left untouched');
-    } finally {
-      errSpy.mockRestore();
-    }
+    // Does not throw when dir/file do not exist yet
+    expect(() => assertTrustedRelocatedStateFile(cfg)).not.toThrow();
+
+    ensureStateDir(cfg);
+    // Group-writable browse.json refused
+    fs.writeFileSync(cfg.stateFile, JSON.stringify({ pid: process.pid, port: 12345, token: 't' }));
+    fs.chmodSync(cfg.stateFile, 0o660);
+    expect(() => assertTrustedRelocatedStateFile(cfg)).toThrow(/Refusing to use untrusted relocated state file/);
+
+    // Symlinked browse.json refused
+    fs.unlinkSync(cfg.stateFile);
+    const attackerFile = path.join(tmpRoot, 'attacker.json');
+    fs.writeFileSync(attackerFile, '{}');
+    fs.symlinkSync(attackerFile, cfg.stateFile);
+    expect(() => assertTrustedRelocatedStateFile(cfg)).toThrow(/Refusing to use untrusted relocated state file/);
+
+    // assertSafeTempContainer fails closed when parent cannot be statted
+    expect(() => assertSafeTempContainer(path.join(tmpRoot, 'nonexistent-parent', 'container'))).toThrow(
+      /Refusing to use untrusted temp state directory/,
+    );
+  });
+
+  test('browse-client ignores dead stale relocated state when local browse.json exists and ignores untrusted symlinked relocated state', () => {
+    if (process.platform === 'win32') return;
+    const localProj = path.join(fakeHome, 'projects', 'moved-out-of-cloud');
+    fs.mkdirSync(path.join(localProj, '.gstack'), { recursive: true });
+    fs.writeFileSync(
+      path.join(localProj, '.gstack', 'browse.json'),
+      JSON.stringify({ pid: process.pid, port: 51111, token: 'local-live-token' }),
+      { mode: 0o600 },
+    );
+
+    // Plant a dead stale relocated browse.json for this project key
+    const key = computeRelocatedProjectKey(localProj);
+    const staleRelocDir = path.join(fakeStateRoot, 'browse-state', key);
+    fs.mkdirSync(staleRelocDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(staleRelocDir, 'browse.json'),
+      JSON.stringify({ pid: 99999999, port: 19999, token: 'dead-reloc-token' }),
+      { mode: 0o600 },
+    );
+
+    const clientPath = path.resolve(import.meta.dir, '../src/browse-client.ts');
+    const snippet = `
+      import { resolveBrowseAuth } from ${JSON.stringify(clientPath)};
+      console.log(JSON.stringify(resolveBrowseAuth()));
+    `;
+    const cleanEnv: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: fakeHome,
+      GSTACK_STATE_ROOT: fakeStateRoot,
+    };
+    delete cleanEnv.BROWSE_STATE_FILE;
+    delete cleanEnv.GSTACK_PORT;
+    delete cleanEnv.GSTACK_SKILL_TOKEN;
+    delete cleanEnv.GSTACK_HOME;
+    delete cleanEnv.GSTACK_STATE_DIR;
+    delete cleanEnv.CLAUDE_PLUGIN_DATA;
+
+    const r1 = Bun.spawnSync([process.execPath, ...bunIsolationArgs(), '-e', snippet], {
+      cwd: localProj,
+      env: cleanEnv,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 30_000,
+    });
+    expect(r1.exitCode).toBe(0);
+    expect(JSON.parse(r1.stdout.toString().trim())).toEqual({
+      port: 51111,
+      token: 'local-live-token',
+      source: 'state-file',
+    });
+
+    // Now replace relocated browse.json with a symlink to a live-PID attacker file -> MUST be ignored!
+    fs.unlinkSync(path.join(staleRelocDir, 'browse.json'));
+    const attackerFile = path.join(tmpRoot, 'attacker-live.json');
+    fs.writeFileSync(attackerFile, JSON.stringify({ pid: process.pid, port: 6666, token: 'evil' }), { mode: 0o600 });
+    fs.symlinkSync(attackerFile, path.join(staleRelocDir, 'browse.json'));
+
+    const r2 = Bun.spawnSync([process.execPath, ...bunIsolationArgs(), '-e', snippet], {
+      cwd: localProj,
+      env: cleanEnv,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 30_000,
+    });
+    expect(r2.exitCode).toBe(0);
+    expect(JSON.parse(r2.stdout.toString().trim())).toEqual({
+      port: 51111,
+      token: 'local-live-token',
+      source: 'state-file',
+    });
   });
 
   test('resolveChromiumProfile respects relocated stateDir via BROWSE_STATE_FILE + BROWSE_PROJECT_DIR handoff', () => {

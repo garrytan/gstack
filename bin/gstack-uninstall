@@ -542,6 +542,12 @@ stop_browse_daemon() {
   local pid
   pid="$(awk -F'[:,]' '/"pid"/ { for(i=1;i<=NF;i++) if($i ~ /"pid"/) { gsub(/[^0-9]/, "", $(i+1)); print $(i+1); exit } }' "$state_file" 2>/dev/null || true)"
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    local cmdline=""
+    cmdline="$(ps -p "$pid" -o args= 2>/dev/null || ps -p "$pid" -o command= 2>/dev/null || true)"
+    case "$cmdline" in
+      *browse/src/server*|*browse/dist/server*|*server-node.mjs*|*gstack*browse*) ;;
+      *) return ;;
+    esac
     kill "$pid" 2>/dev/null || true
     # Wait up to 2s for graceful shutdown
     local waited=0
@@ -577,6 +583,13 @@ for _PROJ_ROOT in "${_PROJ_ROOTS[@]}"; do
     done < <(find "$_PROJ_ROOT/browse-state" -maxdepth 2 -name browse.json 2>/dev/null || true)
   fi
 done
+
+_TMP_BROWSE_STATE="${TMPDIR:-/tmp}/gstack-browse-state-$(id -u 2>/dev/null || echo user)"
+if [ -d "$_TMP_BROWSE_STATE" ] && [ ! -L "$_TMP_BROWSE_STATE" ] && [ -O "$_TMP_BROWSE_STATE" ]; then
+  while IFS= read -r _BJ; do
+    stop_browse_daemon "$_BJ"
+  done < <(find "$_TMP_BROWSE_STATE" -maxdepth 2 -name browse.json 2>/dev/null || true)
+fi
 
 # ─── Remove gstack hooks from Claude Code settings ──────────
 # MUST run BEFORE any install-root deletion: SETTINGS_HOOK resolves inside the
@@ -844,6 +857,10 @@ fi
 if [ "$KEEP_STATE" -eq 0 ] && [ -d "$STATE_DIR" ]; then
   rm -rf "$STATE_DIR"
   REMOVED+=("$STATE_DIR")
+fi
+if [ "$KEEP_STATE" -eq 0 ] && [ -d "$_TMP_BROWSE_STATE" ] && [ ! -L "$_TMP_BROWSE_STATE" ] && [ -O "$_TMP_BROWSE_STATE" ]; then
+  rm -rf "$_TMP_BROWSE_STATE"
+  REMOVED+=("$_TMP_BROWSE_STATE")
 fi
 
 # ─── Clean up temp files ────────────────────────────────────

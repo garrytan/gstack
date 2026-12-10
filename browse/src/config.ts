@@ -182,14 +182,29 @@ export function __resetCloudSyncNoticeForTest(): void {
   emittedCloudRelocationNotices.clear();
 }
 
+const LEGACY_BROWSE_ARTIFACTS = [
+  'chromium-profile',
+  'browse.json',
+  'session-state.json',
+  'browse-console.log',
+  'browse-network.log',
+  'browse-dialog.log',
+  'browse-audit.jsonl',
+] as const;
+
+function hasLegacyBrowseArtifacts(legacyDir: string): boolean {
+  return LEGACY_BROWSE_ARTIFACTS.some((name) => fs.existsSync(path.join(legacyDir, name)));
+}
+
 function emitCloudSyncRelocationNotice(config: BrowseConfig): void {
   if (!config.cloudSyncRelocation) return;
   if (emittedCloudRelocationNotices.has(config.stateDir)) return;
   emittedCloudRelocationNotices.add(config.stateDir);
   const via = config.cloudSyncRelocation.viaSymlink ? ' (via symlink)' : '';
   const legacyDir = path.join(config.projectDir, '.gstack');
-  const legacyHint = fs.existsSync(legacyDir)
-    ? ` Existing "${legacyDir}" was left untouched; stop any prior daemon and remove it if it holds cached profiles or cookies.`
+  const legacyStateFile = path.join(legacyDir, 'browse.json');
+  const legacyHint = hasLegacyBrowseArtifacts(legacyDir)
+    ? ` Existing browser files in "${legacyDir}" (chromium-profile, browse.json, session-state.json, browse-*.log, browse-audit.jsonl) were left untouched; stop any prior daemon with BROWSE_STATE_FILE="${legacyStateFile}" and remove only those browser files (keep non-browser files in .gstack/).`
     : '';
   console.error(
     `[browse] Notice: "${config.projectDir}" is inside a cloud-synced folder (${config.cloudSyncRelocation.provider}${via}). ` +
@@ -198,21 +213,64 @@ function emitCloudSyncRelocationNotice(config: BrowseConfig): void {
   );
 }
 
-function assertSafeTempContainer(dirPath: string): void {
+function assertOwnedPrivateEntry(targetPath: string, kind: 'file' | 'dir', label: string): void {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(targetPath);
+  } catch (err: any) {
+    throw new Error(`Refusing to use untrusted ${label} ${targetPath}: cannot verify (${err?.code || err?.message})`);
+  }
+  const uid = process.geteuid?.() ?? process.getuid?.();
+  if (
+    st.isSymbolicLink() ||
+    (kind === 'file' ? !st.isFile() : !st.isDirectory()) ||
+    (uid !== undefined && st.uid !== uid) ||
+    (st.mode & 0o022) !== 0
+  ) {
+    throw new Error(`Refusing to use untrusted ${label} ${targetPath}: must be an owned non-symlink ${kind} without group/world write bits`);
+  }
+}
+
+export function assertSafeTempContainer(dirPath: string): void {
   if (process.platform === 'win32') return;
   const grandParent = path.dirname(dirPath);
+  let gpStat: fs.Stats;
   try {
-    const gpStat = fs.statSync(grandParent);
-    // Only enforce pre-squat ownership checks inside shared world-writable dirs (e.g. /tmp).
-    if ((gpStat.mode & 0o002) === 0) return;
-    const st = fs.lstatSync(dirPath);
-    const uid = process.geteuid?.() ?? process.getuid?.();
-    if (st.isSymbolicLink() || !st.isDirectory() || (uid !== undefined && st.uid !== uid)) {
-      throw new Error(`Refusing to use untrusted temp state directory ${dirPath}: must be an owned non-symlink directory`);
-    }
+    gpStat = fs.statSync(grandParent);
   } catch (err: any) {
-    if (err?.message?.startsWith('Refusing to use untrusted temp state directory')) throw err;
+    throw new Error(`Refusing to use untrusted temp state directory ${dirPath}: cannot verify parent (${err?.code || err?.message})`);
   }
+  // Only enforce pre-squat ownership checks inside shared world-writable dirs (e.g. /tmp).
+  if ((gpStat.mode & 0o002) === 0) return;
+  assertOwnedPrivateEntry(dirPath, 'dir', 'temp state directory');
+}
+
+/**
+ * Validate a relocated state file and its containing directories before reading
+ * browse.json on reuse/status/stop paths (#5258). Fails closed on symlinks,
+ * foreign ownership, or group/world-writable permissions; returns silently when
+ * the relocated directory or state file does not exist yet.
+ */
+export function assertTrustedRelocatedStateFile(config: BrowseConfig): void {
+  if (!config.cloudSyncRelocation || process.platform === 'win32') return;
+  const parentDir = path.dirname(config.stateDir);
+  if (fs.existsSync(parentDir)) {
+    assertSafeTempContainer(parentDir);
+  }
+  try {
+    fs.lstatSync(config.stateDir);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return;
+    throw new Error(`Refusing to use untrusted relocated state directory ${config.stateDir}: cannot verify (${err?.code || err?.message})`);
+  }
+  assertOwnedPrivateEntry(config.stateDir, 'dir', 'relocated state directory');
+  try {
+    fs.lstatSync(config.stateFile);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return;
+    throw new Error(`Refusing to use untrusted relocated state file ${config.stateFile}: cannot verify (${err?.code || err?.message})`);
+  }
+  assertOwnedPrivateEntry(config.stateFile, 'file', 'relocated state file');
 }
 
 export function ensureStateDir(config: BrowseConfig): void {

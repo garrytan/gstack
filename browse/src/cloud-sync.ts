@@ -111,7 +111,10 @@ function defaultRealpathForPlatform(platform: NodeJS.Platform): (p: string) => s
 
 export function normalizeCloudPath(inputPath: string, platform: NodeJS.Platform = process.platform): string {
   const pathApi = getPathApi(platform);
-  let normalized = pathApi.normalize(inputPath).replace(/\\/g, '/').normalize('NFC');
+  let normalized = pathApi.normalize(inputPath).replace(/\\/g, '/');
+  if (platform === 'darwin' || platform === 'win32') {
+    normalized = normalized.normalize('NFC');
+  }
   while (normalized.length > 1 && normalized.endsWith('/')) {
     if (platform === 'win32' && /^[A-Za-z]:\/$/.test(normalized)) break;
     normalized = normalized.slice(0, -1);
@@ -286,6 +289,45 @@ export function detectCloudSyncDir(
     }
   }
 
+  // Collect canonical targets of symlinked provider directories under home
+  // (e.g. ~/Dropbox -> /mnt/data/Dropbox where cwd/git reports the physical path).
+  const canonicalProviderRoots: Array<{ raw: string; norm: string; provider: string }> = [];
+  const seenProvNorms = new Set<string>();
+  const canInspectHostFs = (platform === 'win32') === (process.platform === 'win32');
+  const addProviderAlias = (provPath: string, provider: string) => {
+    const provNorm = normalizeCloudPath(provPath, platform);
+    const realProv = resolveReal(provPath);
+    const realProvNorm = normalizeCloudPath(realProv, platform);
+    if (realProvNorm === provNorm || isFilesystemRoot(realProvNorm, platform) || seenProvNorms.has(realProvNorm)) {
+      return;
+    }
+    seenProvNorms.add(realProvNorm);
+    canonicalProviderRoots.push({ raw: realProv, norm: realProvNorm, provider });
+  };
+  const ci = platform === 'darwin' || platform === 'win32';
+  for (const home of homes) {
+    addProviderAlias(pathApi.join(home.raw, 'Library', 'CloudStorage'), 'macOS CloudStorage');
+    addProviderAlias(pathApi.join(home.raw, 'Library', 'Mobile Documents'), 'iCloud Drive');
+    for (const entry of HOME_EXACT_PROVIDERS) {
+      addProviderAlias(pathApi.join(home.raw, entry.name), entry.provider);
+    }
+    if (canInspectHostFs) {
+      try {
+        for (const dirent of fs.readdirSync(home.raw)) {
+          const nameCmp = ci ? dirent.normalize('NFC').toLowerCase() : dirent;
+          for (const pat of HOME_PATTERN_PROVIDERS) {
+            if ((ci ? pat.insensitive : pat.sensitive).test(nameCmp)) {
+              addProviderAlias(pathApi.join(home.raw, dirent), pat.provider);
+              break;
+            }
+          }
+        }
+      } catch {
+        // Home directory may not exist in synthetic unit tests.
+      }
+    }
+  }
+
   for (const cand of candidates) {
     for (const root of envRoots) {
       if (isPathInside(cand.norm, root.norm, platform)) {
@@ -295,6 +337,11 @@ export function detectCloudSyncDir(
     for (const home of homes) {
       const hit = matchHomeRelative(cand.norm, home.raw, home.norm, platform, cand.viaSymlink);
       if (hit) return hit;
+    }
+    for (const root of canonicalProviderRoots) {
+      if (isPathInside(cand.norm, root.norm, platform)) {
+        return { provider: root.provider, root: root.raw, viaSymlink: true };
+      }
     }
     const sysHit = matchMacSystemCloudRoot(cand.norm, platform, cand.viaSymlink);
     if (sysHit) return sysHit;
@@ -363,17 +410,38 @@ export function resolveRelocatedBrowseStateDir(
 
   const candidateRoot = resolveStateRoot(env, platform);
   const isAbs = isAbsoluteForPlatform(candidateRoot, platform);
-  const stateRootCloud = isAbs ? detectCloudSyncDir(candidateRoot, detectOpts) : null;
-  const insideProject = isAbs && isPathInside(
-    normalizeCloudPath(candidateRoot, platform),
-    normalizeCloudPath(projectDir, platform),
-    platform,
-  );
-
-  if (isAbs && !stateRootCloud && !insideProject) {
-    return pathApi.join(candidateRoot, 'browse-state', projectKey);
+  if (isAbs) {
+    const candidateDest = pathApi.join(candidateRoot, 'browse-state', projectKey);
+    const stateRootCloud =
+      detectCloudSyncDir(candidateRoot, detectOpts) ??
+      detectCloudSyncDir(candidateDest, detectOpts);
+    const insideProject = isPathInside(
+      normalizeCloudPath(candidateRoot, platform),
+      normalizeCloudPath(projectDir, platform),
+      platform,
+    );
+    if (!stateRootCloud && !insideProject) {
+      return candidateDest;
+    }
   }
 
-  const tmpBase = opts.tmpdir ?? os.tmpdir();
-  return pathApi.join(tmpBase, `gstack-browse-state-${currentUserDirTag()}`, projectKey);
+  const uidTag = currentUserDirTag();
+  const tmpBases = [opts.tmpdir ?? os.tmpdir()];
+  const sysFallbackTmp = platform === 'win32'
+    ? pathApi.join(env.SystemRoot || env.WINDIR || 'C:\\Windows', 'Temp')
+    : '/tmp';
+  if (!tmpBases.includes(sysFallbackTmp)) {
+    tmpBases.push(sysFallbackTmp);
+  }
+  for (const tmpBase of tmpBases) {
+    if (!tmpBase || !isAbsoluteForPlatform(tmpBase, platform)) continue;
+    const tmpDest = pathApi.join(tmpBase, `gstack-browse-state-${uidTag}`, projectKey);
+    if (!detectCloudSyncDir(tmpBase, detectOpts) && !detectCloudSyncDir(tmpDest, detectOpts)) {
+      return tmpDest;
+    }
+  }
+
+  throw new Error(
+    'Cannot locate a non-cloud-synced local directory for browse state; set BROWSE_STATE_FILE to a local path.',
+  );
 }
