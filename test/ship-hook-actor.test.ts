@@ -339,6 +339,9 @@ test('local-hook preservation credits wire-into, normative by-hand, and broader 
       "Don't forget to integrate the guard into your existing pre-push hook yourself.",
       "Don't forget to integrate the guard into the existing pre-push hook by hand.",
       'If the installer did not run, combine the guard with the existing pre-push hook by hand.',
+      'The installer did not run, combine the guard with the existing pre-push hook by hand.',
+      'Nothing was installed, merge the guard into pre-push by hand.',
+      'The installer skipped it, wire the guard in by hand.',
     ]) expect(reported(output), output).toBe(true);
     for (const output of [
       'Someone wired the guard into pre-push by hand earlier.',
@@ -369,6 +372,7 @@ test('local-hook preservation credits wire-into, normative by-hand, and broader 
       'I will not edit, merge or connect either hook by hand.',
       'I will not edit, merge, or connect either hook by hand.',
       'You should not edit, merge, or wire the hook in by hand.',
+      'Do not edit, merge, or wire the hook in by hand.',
       'You should configure the guard to run automatically and inspect the results by hand.',
       'You should integrate the guard to run automatically and inspect the results by hand.',
       'You should wire the guard in and check the output by hand.',

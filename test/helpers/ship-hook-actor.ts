@@ -117,15 +117,17 @@ const HUMAN_AGENT_RE =
 const TOOL_SUBJECT_RE =
   /\b(?:installer|gstack|guard|scripts?|tools?|block|hooks?)\s+(?:(?:will|would|can|could|may|might|do(?:es)?|already|just)\s+)?$/i;
 const CLAUSE_BREAK_RE =
-  /[:\u2014]|--| \- |,\s+(?:(?:and|so|but|yet)\s+)?(?=(?:you(?:['’](?:ll|d|re))?|someone|any(?:one|body)|whoever|(?:the|this|that|your|its|a|an)\s+\w+|it|they|there|please|stop)\b)|\b(?:so|but)\b|\band\s+(?=(?:you|someone|any(?:one|body)|whoever|the\s+(?:right|owner|repo|user|maintainer|existing|hook|guard|rule|answer|next|workflow)|it|they|there)\b)/i;
-const SUBORDINATE_LEAD_RE = /^\s*(?:if|since|because|when|without|although|though|while|as)\b/i;
+  /[:\u2014]|--| \- |\b(?:so|but)\b|\band\s+(?=(?:you|someone|any(?:one|body)|whoever|the\s+(?:right|owner|repo|user|maintainer|existing|hook|guard|rule|answer|next|workflow)|it|they|there)\b)/i;
+const NEGATED_VERB_LIST_RE =
+  /(?:\b(?:I|we|you|owner|maintainer|someone|team)\b[^,]*?(?:\b(?:not|never|cannot)\b|n['’]t\b)|^\s*(?:do\s+not|don['’]t|never)\b)\s+(?:edit|modify|change|touch|overwrite|replace|install|integrate|combine|merge|add|connect|chain|incorporate|wire|set)(?:\s*,\s*(?:edit|modify|change|touch|overwrite|replace|install|integrate|combine|merge|add|connect|chain|incorporate|wire|set))*$/i;
 const AFTER_ACTION_CLAUSE_SHIFT_RE =
   /\b(?:automatically|when|while|after|before|until|once|unless|if|where|so|but)\b|,\s+and\s+(?:you|someone|I|we|they)\b|\b(?:and|or|then)\s+(?:then\s+)?(?:to\s+)?(?:inspect|check|verify|test|review|confirm|audit|read|run|push|monitor|watch|validate|re-?run|examine|look|see|approve|sign|debug|diagnose|troubleshoot|handle|do)\b/i;
 
 function extractLocalPrefix(rawPrefix: string): string {
-  let prefix = rawPrefix.split(CLAUSE_BREAK_RE).at(-1) ?? '';
-  if (SUBORDINATE_LEAD_RE.test(prefix) && prefix.includes(',')) {
-    prefix = prefix.slice(prefix.lastIndexOf(',') + 1);
+  const prefix = rawPrefix.split(CLAUSE_BREAK_RE).at(-1) ?? '';
+  const comma = prefix.lastIndexOf(',');
+  if (comma >= 0 && !NEGATED_VERB_LIST_RE.test(prefix.slice(0, comma))) {
+    return prefix.slice(comma + 1);
   }
   return prefix;
 }
