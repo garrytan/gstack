@@ -203,7 +203,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<new|resume>': { grammar: oneOf('new', 'resume'), what: 'Codex consult session mode' },
   '<prompt-path>': { grammar: QUOTED, what: 'benchmark prompt file path', quoted: true },
   '<user-args>': {
-    grammar: /^(?:(?:--(?:incremental|full|dry-run|quiet|no-code|no-memory|no-brain-sync|code-only|dream|no-dream|allow-reclone|prune-gone-worktrees)|--sources [a-z][a-z0-9_,-]*)(?: (?=-)|$))*$/,
+    grammar: /^(?:(?:--(?:incremental|full|dry-run|quiet|no-code|no-memory|no-brain-sync|code-only|embed|no-embed|dream|no-dream|allow-reclone|prune-gone-worktrees)|--sources [a-z][a-z0-9_,-]*)(?: (?=-)|$))*$/,
     what: 'gstack-gbrain-sync flags (space-separated; --sources takes one comma-separated type list)',
     list: true,
   },
