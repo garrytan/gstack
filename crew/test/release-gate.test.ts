@@ -471,6 +471,7 @@ describe('release gate: verdict, range and policy units', () => {
     expect(releaseGateErrors({ ...GATE, cadence_hours: RELEASE_GATE_SCHEDULE_HOURS - 1, on_red: 'freeze', stable_ref: 'main', extra: 1 }).map(e => e.path).sort())
       .toEqual(['release_gate.cadence_hours', 'release_gate.extra', 'release_gate.on_red', 'release_gate.stable_ref']);
     expect(releaseGateErrors({ ...GATE, gate_workflow: 'evals(nightly).yml' })).toEqual([]);
+    expect(releaseGateErrors({ ...GATE, gate_workflow: '-x.yml' }).length).toBe(1);
     expect(releaseGateErrors({ cadence_hours: 8 }).filter(e => e.message.startsWith('missing'))).toHaveLength(6);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-policy-'));
     roots.push(dir);
