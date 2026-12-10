@@ -46,8 +46,8 @@ export function usesLazySections(host: Host, skill: string): boolean {
  */
 export function rewriteCarvedSectionRefs(content: string, ctx: TemplateContext): string {
   if (ctx.host === 'claude') return content;
-  // The root arrives as $GSTACK_ROOT or as the host's literal ~/<globalRoot> (path rewrites).
-  return content.replace(/`(?:\$GSTACK_ROOT|~\/[\w./-]*?skills\/gstack)\/([a-z0-9-]+)\/sections\/([A-Za-z0-9._-]+)`/g, (match, skill: string, file: string) => {
+  // The root arrives as $GSTACK_ROOT or as the host's literal ~/$HOME/${HOME}/<globalRoot> (path rewrites).
+  return content.replace(/`(?:\$GSTACK_ROOT|(?:~|\$HOME|\$\{HOME\})\/[\w./-]*?skills\/gstack)\/([a-z0-9-]+)\/sections\/([A-Za-z0-9._-]+)`/g, (match, skill: string, file: string) => {
     if (!fs.existsSync(path.join(ROOT, skill, 'sections', `${file}.tmpl`))) return match;
     if (usesLazySections(ctx.host, skill) && !(ctx.forceInlineSections && skill === ctx.skillName)) return `\`sections/${file}\` relative to the installed \`gstack-${skill}\` SKILL.md directory`;
     const entry = loadManifest(skill).sections.find(e => e.file === file);

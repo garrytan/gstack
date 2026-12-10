@@ -167,20 +167,26 @@ _status_install_checks() {
     elif [ -f "$router" ]; then router="router is a real file"
     else router="router missing at $router. $fix"; fi
     checked=0 broken=0 first=""
-    for md in "$dest"/*/SKILL.md; do
+    for md in "$dest"/*/SKILL.md "$dest"/*/sections/*.md; do
       [ -f "$md" ] || continue
-      dir="${md%/SKILL.md}"
+      case "$md" in
+        */sections/*.md) dir="${md%/sections/*.md}" ;;
+        *) dir="${md%/SKILL.md}" ;;
+      esac
       while IFS='|' read -r stop tok names; do
         [ -n "$tok" ] || continue
         path=""
         case "$tok" in
           sections/*)
+            case "$md" in */sections/*.md) continue ;; esac
             if [ -n "$names" ]; then
               for n in $names; do path="$dest/$n/$tok"; [ -r "$path" ] && break; done
             elif [ -n "$(find "$dir/sections/" -maxdepth 1 -name '*.md' ! -name preamble.md -print -quit 2>/dev/null)" ] || [ "$stop" = 1 ]; then path="$dir/$tok"
             else continue; fi ;;
           '$GSTACK_ROOT/'*) path="$root/${tok#\$GSTACK_ROOT/}" ;;
           '~/'*) path="$HOME/${tok#\~/}" ;;
+          '$HOME/'*) path="$HOME/${tok#\$HOME/}" ;;
+          '${HOME}/'*) path="$HOME/${tok#\$\{HOME\}/}" ;;
           /*) path="$tok" ;;
           ../*) path="$dir/$tok"; case "${dir##*/}" in gstack-*) [ -r "$path" ] || path="$dir/../gstack-${tok#../}" ;; esac ;;
           *) continue ;;
@@ -192,7 +198,7 @@ _status_install_checks() {
       done <<EOF
 $(awk '{
   line = $0; stop = index(line, "**STOP.**") ? 1 : 0
-  while (match(line, /Read `[^` ]*sections\/[A-Za-z0-9._-]+\.md`( relative to the installed (`[^`]+`\/?)+)?/)) {
+  while (match(line, /Read `[^` ]*(sections\/[A-Za-z0-9._-]+\.md|\/SKILL\.md)`( relative to the installed (`[^`]+`\/?)+)?/)) {
     m = substr(line, RSTART + 6, RLENGTH - 6); line = substr(line, RSTART + RLENGTH)
     tok = m; sub(/`.*/, "", tok); names = ""
     if (index(m, " relative to the installed ")) { names = substr(m, index(m, " relative to the installed ") + 27); gsub(/[`\/]+/, " ", names) }
@@ -1527,10 +1533,10 @@ _link_runtime_dists() {
   else
     printf '%s\n' "$1" > "$2/.source-path"
   fi
-  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists design-html/vendor crew/lib digital-twin/references; do
+  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists design-html/vendor extension crew/lib digital-twin/references; do
     [ -d "$1/$d" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$d" ] || [ ! -e "$2/$d" ]; then
-      mkdir -p "$2/${d%/*}"
+      case "$d" in */*) mkdir -p "$2/${d%/*}" ;; esac
       _link_or_copy "$1/$d" "$2/$d"
     fi
   done
@@ -1556,7 +1562,7 @@ _link_runtime_dists() {
 # runtime root, and only the SKILL.md, never the skill's source directory.
 _copy_runtime_skill_refs() {
   local s
-  for s in office-hours plan-design-review; do
+  for s in office-hours plan-design-review document-release; do
     [ -f "$1/gstack-$s/SKILL.md" ] || continue
     mkdir -p "$2/$s"
     _copy_skill_md "$1/gstack-$s/SKILL.md" "$2/$s/SKILL.md"
@@ -1571,7 +1577,7 @@ _copy_runtime_skill_refs() {
 # links: each skill is listed once and the paths other skills read still resolve.
 _link_codex_skill_refs() {
   local s
-  for s in gstack-upgrade office-hours plan-design-review; do
+  for s in gstack-upgrade office-hours plan-design-review document-release; do
     [ -f "$1/gstack-${s#gstack-}/SKILL.md" ] || continue
     mkdir -p "$2/$s"
     _link_or_copy "$1/gstack-${s#gstack-}/SKILL.md" "$2/$s/SKILL.md"
@@ -3810,6 +3816,15 @@ create_agents_sidecar() {
   fi
 
   _link_runtime_dists "$SOURCE_GSTACK_DIR" "$agents_gstack"
+
+  local s
+  for s in gstack-upgrade office-hours plan-design-review document-release; do
+    [ -f "$SOURCE_GSTACK_DIR/.agents/skills/gstack-${s#gstack-}/SKILL.md" ] || continue
+    mkdir -p "$agents_gstack/$s"
+    if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$agents_gstack/$s/SKILL.md" ] || [ ! -e "$agents_gstack/$s/SKILL.md" ]; then
+      _link_or_copy "$SOURCE_GSTACK_DIR/.agents/skills/gstack-${s#gstack-}/SKILL.md" "$agents_gstack/$s/SKILL.md"
+    fi
+  done
 
   # supabase/config.sh — required by gstack-telemetry-sync to resolve GSTACK_SUPABASE_URL
   # (file-level on purpose: migrations/ and functions/ are dev-only)
