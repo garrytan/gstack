@@ -66,7 +66,7 @@ describe('pregate.json local', () => {
     const lane = 'demo_clinical-quality-dashboard(demo).yml/build';
     expect(parseWorkflow('demo_clinical-quality-dashboard(demo).yml', 'jobs:\n  build:\n    runs-on: ubuntu-latest\n').map(l => l.id)).toEqual([lane]);
     expect(validateConfig({ local: [lane], selection: { [lane]: 'true' } })).toEqual([]);
-    expect(validateConfig({ local: ['test.yml/build(x)', 'my test.yml/build', 'a/b(demo).yml/build'] }).map(e => e.path)).toEqual(['local[0]', 'local[1]', 'local[2]']);
+    expect(validateConfig({ local: ['test.yml/build(x)', 'my test.yml/build', 'a/b(demo).yml/build', '-x.yml/build'] }).map(e => e.path)).toEqual(['local[0]', 'local[1]', 'local[2]', 'local[3]']);
     expect(clearHint(lane)).toBe("gstack-pregate clear --remote '" + lane + "' --run-url <url>");
   });
 });

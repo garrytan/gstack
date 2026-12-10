@@ -66,10 +66,10 @@ export async function dispatchCi(ctx: QueueContext, o: DispatchCiOptions): Promi
     for (;;) {
       run = run && slug ? runView(ctx, slug, run.databaseId) ?? run : runsAt(ctx, wf, branch, head)[0];
       if (run?.status === 'completed') break;
-      if (Date.now() >= deadline) return { lines: [...lines, `CI_DISPATCH: ${wf} --ref ${branch} ${run ? `run ${run.databaseId} ${run.url} ${run.status}` : 'no run appeared'}`], failure: { code: 'QUEUE_TRAIN_PENDING', message: `${wf} ${run ? `run ${run.databaseId} is still ${run.status}` : 'has no workflow_dispatch run at this head yet'} at the --dispatch-ci timeout; rerun ready --dispatch-ci to continue waiting` } };
+      if (Date.now() >= deadline) return { lines: [...lines, `CI_DISPATCH: ${shellArg(wf)} --ref ${shellArg(branch)} ${run ? `run ${run.databaseId} ${run.url} ${run.status}` : 'no run appeared'}`], failure: { code: 'QUEUE_TRAIN_PENDING', message: `${wf} ${run ? `run ${run.databaseId} is still ${run.status}` : 'has no workflow_dispatch run at this head yet'} at the --dispatch-ci timeout; rerun ready --dispatch-ci to continue waiting` } };
       await sleep(pollDelayMs(o.pollMs));
     }
-    lines.push(`CI_DISPATCH: ${wf} --ref ${branch} run ${run.databaseId} ${run.url} ${run.conclusion ?? 'unknown'}`);
+    lines.push(`CI_DISPATCH: ${shellArg(wf)} --ref ${shellArg(branch)} run ${run.databaseId} ${run.url} ${run.conclusion ?? 'unknown'}`);
     concluded.set(wf, run);
   }
   const red = [...concluded.entries()].filter(([, r]) => r.conclusion !== 'success');

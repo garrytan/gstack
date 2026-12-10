@@ -173,6 +173,7 @@ describe('profiles, coverage and receipts', () => {
   test('workflow file names with parentheses are accepted and shell-quoted in hints', () => {
     expect(runProfileErrors({ demo: { ...PROFILE, workflow: 'deploy_app(demo).yml' } }, undefined)).toEqual([]);
     expect(runProfileErrors({ bad: { ...PROFILE, workflow: 'a/b(demo).yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["bad"].workflow']);
+    expect(runProfileErrors({ bad: { ...PROFILE, workflow: '-x.yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["bad"].workflow']);
     expect(shellArg('ci.yml/test')).toBe('ci.yml/test');
     expect([shellArg('=foo'), shellArg('-x.yml')]).toEqual(["'=foo'", "'-x.yml'"]);
     expect(shellArg('deploy_app(demo).yml/build')).toBe("'deploy_app(demo).yml/build'");
