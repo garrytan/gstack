@@ -56,6 +56,7 @@ import {
 } from "../lib/gbrain-sources";
 import { detectAutopilot, decideSourceRemove, decideCodeSync } from "../lib/gbrain-guards";
 import { writeReceipt } from "../lib/egress-receipt";
+import { redactFindingSpans } from "../lib/redact-engine";
 import { bunIsolationArgs } from "../lib/bun-isolation";
 import { dbUnreachableReason, localEngineStatus, localEngineStatusDetail, type LocalEngineStatus } from "../lib/gbrain-local-status";
 import { buildGbrainEnv, spawnGbrain, spawnGbrainAsync, execGbrainJson, NEEDS_SHELL_ON_WINDOWS, bashScriptInvocation } from "../lib/gbrain-exec";
@@ -126,6 +127,9 @@ export interface EmbedStageDetail {
     | "skipped-locked"
     | "warn"
     | "failed";
+  /** Scope of `gbrain embed --stale --yes`: embeds all stale pages across the active gbrain DB. */
+  scope: "corpus-wide-stale";
+  /** Synced pages written/updated in this run that gated the embed stage. */
   pages_written: number;
   embedded_pages?: number | null;
   exit_code?: number | null;
@@ -596,12 +600,14 @@ Options:
   --no-memory          Skip the gstack-memory-ingest stage (transcripts + artifacts).
   --no-brain-sync      Skip the gstack-brain-sync git pipeline stage.
   --code-only          Only run the code-import stage (alias for --no-memory --no-brain-sync).
-  --embed              Run incremental gbrain embed --stale --yes after sync
-                       when >0 pages were written or updated so imported pages
-                       are immediately vector-searchable. Skips on 0 changes
-                       and under --dry-run; fail-soft if gbrain or embedding
-                       API keys are unavailable. Default timeout 10min,
-                       override GSTACK_SYNC_EMBED_TIMEOUT_MS.
+  --embed              Run gbrain embed --stale --yes after sync when >0 pages
+                       were written or updated in this run so imported pages are
+                       immediately vector-searchable. Scope is corpus-wide:
+                       gbrain embed --stale --yes embeds all stale pages in the
+                       active brain database, even when --sources narrows sync.
+                       Skips on 0 changes and under --dry-run; fail-soft if
+                       gbrain or embedding API keys are unavailable. Default
+                       timeout 10min, override GSTACK_SYNC_EMBED_TIMEOUT_MS.
   --no-embed           Disable incremental embedding (default; overrides an
                        earlier --embed flag).
   --dream              Force the source-scoped dream cycle that builds this
@@ -2213,17 +2219,30 @@ export function classifyEmbedOutcome(
           /embed(?:ding)?\s+phase\s+failed/i.test(l),
       );
     if (keyLine) {
-      return { kind: "warn", reason: keyLine.slice(0, 240) };
+      return { kind: "warn", reason: sanitizeEmbedReason(keyLine) || "embedding phase failed" };
     }
   }
   return { kind: "ok" };
+}
+
+export function sanitizeEmbedReason(raw: string): string {
+  const collapsed = raw.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  const scrubbed = collapsed
+    .replace(/(https?:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@")
+    .replace(/([?&](?:api[_-]?key|token|secret|key|auth|password|access_token)=)[^&\s"'<>]+/gi, "$1[REDACTED]")
+    .replace(/((?:authorization|x-api-key|api-key)\s*[:=]\s*(?:bearer\s+|basic\s+)?)[^\s"',;]+/gi, "$1[REDACTED]")
+    .replace(/\b(Bearer\s+)\S+/gi, "$1[REDACTED]");
+  const redacted = redactFindingSpans(scrubbed);
+  if (redacted === null) return "[redacted provider error]";
+  return redacted.slice(0, 240);
 }
 
 function summarizeEmbedError(stderrTail: string, stdoutTail: string): string {
   const combined = [stderrTail, stdoutTail].filter(Boolean).join("\n");
   const lines = combined.split("\n").map((l) => l.trim()).filter(Boolean);
   const prioritized = lines.find((l) => /API_KEY|error|failed|unavailable/i.test(l));
-  return (prioritized ?? lines[lines.length - 1] ?? "").slice(0, 240);
+  return sanitizeEmbedReason(prioritized ?? lines[lines.length - 1] ?? "");
 }
 
 /**
@@ -2247,7 +2266,7 @@ export async function runEmbed(
         ok: true,
         duration_ms: 0,
         summary: "skipped (--embed not enabled)",
-        embed_detail: { status: "skipped-disabled", pages_written: Math.max(0, Math.floor(Number.isFinite(pagesWritten) ? pagesWritten : 0)) },
+        embed_detail: { status: "skipped-disabled", scope: "corpus-wide-stale", pages_written: Math.max(0, Math.floor(Number.isFinite(pagesWritten) ? pagesWritten : 0)) },
       };
     }
     if (gate.reason === "dry-run") {
@@ -2256,8 +2275,8 @@ export async function runEmbed(
         ran: false,
         ok: true,
         duration_ms: 0,
-        summary: "would: gbrain embed --stale --yes (if sync writes/updates >0 pages)",
-        embed_detail: { status: "dry-run", pages_written: 0 },
+        summary: "would: gbrain embed --stale --yes (corpus-wide stale pages, if sync writes/updates >0 pages)",
+        embed_detail: { status: "dry-run", scope: "corpus-wide-stale", pages_written: 0 },
       };
     }
     return {
@@ -2266,7 +2285,7 @@ export async function runEmbed(
       ok: true,
       duration_ms: 0,
       summary: "skipped (0 pages written/updated)",
-      embed_detail: { status: "skipped-no-changes", pages_written: 0 },
+      embed_detail: { status: "skipped-no-changes", scope: "corpus-wide-stale", pages_written: 0 },
     };
   }
 
@@ -2279,6 +2298,7 @@ export async function runEmbed(
       ...skipped,
       embed_detail: {
         status: "skipped-unavailable",
+        scope: "corpus-wide-stale",
         pages_written: gate.pagesWritten,
         reason: localStatus,
       },
@@ -2300,13 +2320,15 @@ export async function runEmbed(
     writeReceipt({
       sink: "gbrain-sync",
       host: "gbrain-embed (user-configured embedding provider)",
-      payloadClass: `stale-page-embeddings pages_written=${gate.pagesWritten} (sent by gbrain subprocess)`,
+      payloadClass: `stale-page-embeddings scope=corpus-wide trigger_pages_written=${gate.pagesWritten} (all stale pages in gbrain db; sent by gbrain subprocess)`,
       bytes: 0,
       sha256: null,
-      consent: "explicit --embed flag + gbrain embedding provider config",
+      consent: "explicit --embed flag (corpus-wide stale embed) + gbrain embedding provider config",
     });
   } catch (err) {
-    const reason = `EGRESS_RECEIPT_FAILED: ${err instanceof Error ? err.message : String(err)}`;
+    const reason =
+      sanitizeEmbedReason(`EGRESS_RECEIPT_FAILED: ${err instanceof Error ? err.message : String(err)}`) ||
+      "EGRESS_RECEIPT_FAILED";
     return {
       name: "embed",
       ran: true,
@@ -2316,6 +2338,7 @@ export async function runEmbed(
       summary: `${reason} — gbrain embed --stale --yes skipped; synced pages preserved (keyword-searchable until embedded)`,
       embed_detail: {
         status: "failed",
+        scope: "corpus-wide-stale",
         pages_written: gate.pagesWritten,
         exit_code: null,
         reason,
@@ -2325,7 +2348,7 @@ export async function runEmbed(
 
   if (!args.quiet) {
     process.stderr.write(
-      `[sync:embed] running gbrain embed --stale --yes (${gate.pagesWritten} synced page${gate.pagesWritten === 1 ? "" : "s"})...\n`,
+      `[sync:embed] running gbrain embed --stale --yes (corpus-wide stale pages; triggered by ${gate.pagesWritten} synced page${gate.pagesWritten === 1 ? "" : "s"})...\n`,
     );
   }
 
@@ -2339,18 +2362,20 @@ export async function runEmbed(
   const out = [run.stdoutTail, run.stderrTail].filter(Boolean).join("\n");
 
   if (run.spawnError) {
+    const safeSpawnError = sanitizeEmbedReason(run.spawnError) || "spawn failed";
     return {
       name: "embed",
       ran: true,
       ok: true,
       warn: true,
       duration_ms: Date.now() - t0,
-      summary: `gbrain embed --stale --yes failed to start (${run.spawnError}); synced pages preserved (keyword-searchable until embedded)`,
+      summary: `gbrain embed --stale --yes failed to start (${safeSpawnError}); synced pages preserved (keyword-searchable until embedded)`,
       embed_detail: {
         status: "failed",
+        scope: "corpus-wide-stale",
         pages_written: gate.pagesWritten,
         exit_code: null,
-        reason: run.spawnError,
+        reason: safeSpawnError,
       },
     };
   }
@@ -2365,6 +2390,7 @@ export async function runEmbed(
       summary: "gbrain embed --stale --yes timed out; synced pages preserved (keyword-searchable until embedded)",
       embed_detail: {
         status: "failed",
+        scope: "corpus-wide-stale",
         pages_written: gate.pagesWritten,
         exit_code: null,
         reason: "timeout",
@@ -2385,6 +2411,7 @@ export async function runEmbed(
       summary: `gbrain embed --stale --yes exited ${exitLabel}${detail ? ` (${detail})` : ""}; synced pages preserved (keyword-searchable until embedded)`,
       embed_detail: {
         status: "failed",
+        scope: "corpus-wide-stale",
         pages_written: gate.pagesWritten,
         exit_code: run.status,
         reason,
@@ -2403,6 +2430,7 @@ export async function runEmbed(
       summary: "skipped — another gbrain operation holds the lock; synced pages preserved (keyword-searchable until embedded)",
       embed_detail: {
         status: "skipped-locked",
+        scope: "corpus-wide-stale",
         pages_written: gate.pagesWritten,
         reason: "locked",
       },
@@ -2419,6 +2447,7 @@ export async function runEmbed(
       summary: `gbrain embed --stale --yes did not embed (${outcome.reason}); synced pages preserved (keyword-searchable until embedded)`,
       embed_detail: {
         status: "warn",
+        scope: "corpus-wide-stale",
         pages_written: gate.pagesWritten,
         embedded_pages: 0,
         reason: outcome.reason,
@@ -2438,6 +2467,7 @@ export async function runEmbed(
     summary: `${countText} (${gate.pagesWritten} synced)`,
     embed_detail: {
       status: "ok",
+      scope: "corpus-wide-stale",
       pages_written: gate.pagesWritten,
       embedded_pages: embeddedPages,
     },

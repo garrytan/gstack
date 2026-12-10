@@ -2373,6 +2373,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     refused: 0,
     quarantined: 0,
     importedThisRun: new Set(),
+    importBatches: [],
   };
   // D6: one batch import per gbrain source, sequentially (PGLite is a single
   // writer). `--no-embed` matches the prior per-file behavior; `--json` gives
@@ -2408,7 +2409,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   // its recorded source before stamping it ingested. Bounded per run.
   const check = verifyImported(state, run.importedThisRun);
   run.written -= check.requeuedThisRun;
-  const netImported = Math.max(0, run.imported - check.requeuedThisRun);
+  const netImported = computeNetImported(run.importBatches, check.requeuedPaths);
   run.refused += check.requeued;
   run.failed += check.requeued;
 
@@ -2439,6 +2440,28 @@ interface PreStaged {
   expected?: number;
 }
 
+export interface ImportBatchRecord {
+  imported: number;
+  paths: ReadonlySet<string>;
+}
+
+export function computeNetImported(
+  batches: ReadonlyArray<ImportBatchRecord>,
+  requeuedPaths: ReadonlySet<string>,
+): number {
+  let total = 0;
+  for (const batch of batches) {
+    if (!Number.isFinite(batch.imported) || batch.imported <= 0) continue;
+    let requeuedInBatch = 0;
+    for (const p of batch.paths) {
+      if (requeuedPaths.has(p)) requeuedInBatch++;
+    }
+    const surviving = Math.max(0, batch.paths.size - requeuedInBatch);
+    total += Math.min(Math.floor(batch.imported), surviving);
+  }
+  return total;
+}
+
 interface RunContext {
   args: CliArgs;
   state: IngestState;
@@ -2449,6 +2472,7 @@ interface RunContext {
   refused: number;
   quarantined: number;
   importedThisRun: Set<string>;
+  importBatches: ImportBatchRecord[];
   systemError?: string;
   /** A timed-out import may have left a gbrain checkpoint; no later import may overwrite it. */
   stopImports?: boolean;
@@ -2861,16 +2885,20 @@ async function importAndApply(run: RunContext, pages: PreparedPage[], sourceId: 
     reportPage(`FAILED ${rel}: ${error.slice(0, 300)} (left un-stamped; retried next run)`);
   }
   let stamped = 0;
+  const batchPaths = new Set<string>();
   for (const [rel, p] of r.staged) {
     if (verdict.named.has(rel)) continue;
     if (!stampEntry(run, p, { status: "imported_unverified", source_id: recordedSource, ingested_at: run.nowIso, reason: undefined })) continue;
     run.written++;
     stamped++;
     run.importedThisRun.add(p.source_path);
+    batchPaths.add(p.source_path);
     if (!args.quiet) console.log(`[${run.written}] ${p.page_slug}${p.partial ? " [partial]" : ""}`);
   }
   if (typeof report.imported === "number" && Number.isFinite(report.imported) && report.imported > 0) {
-    run.imported += Math.floor(report.imported);
+    const batchImported = Math.floor(report.imported);
+    run.imported += batchImported;
+    run.importBatches.push({ imported: batchImported, paths: batchPaths });
   }
   // A scanned or policy-checked resume keeps its saved stage until every
   // saved page landed and was stamped.
@@ -3120,8 +3148,8 @@ function verifyResumeDir(
  * is gone becomes unrecoverable. Lookup errors leave the entry unverified.
  * Returns how many entries remain unverified and how many were re-queued.
  */
-function verifyImported(state: IngestState, importedThisRun: Set<string>): { unverified: number; requeued: number; requeuedThisRun: number } {
-  const out = { unverified: 0, requeued: 0, requeuedThisRun: 0 };
+function verifyImported(state: IngestState, importedThisRun: Set<string>): { unverified: number; requeued: number; requeuedThisRun: number; requeuedPaths: Set<string> } {
+  const out = { unverified: 0, requeued: 0, requeuedThisRun: 0, requeuedPaths: new Set<string>() };
   const nowIso = new Date().toISOString();
   const paths = Object.keys(state.sessions)
     .filter((p) => state.sessions[p].status === "imported_unverified")
@@ -3153,7 +3181,10 @@ function verifyImported(state: IngestState, importedThisRun: Set<string>): { unv
     }
     setEntry(state, path, { ...entry, status: "refused", reason: why });
     out.requeued++;
-    if (importedThisRun.has(path)) out.requeuedThisRun++;
+    if (importedThisRun.has(path)) {
+      out.requeuedThisRun++;
+      out.requeuedPaths.add(path);
+    }
     reportPage(`re-queued ${entry.page_slug}: ${why} (retried next run)`);
   }
   return out;

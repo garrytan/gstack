@@ -17,8 +17,31 @@ import {
   parseCodeSyncChanges,
   parseEmbeddedCount,
   runEmbed,
+  sanitizeEmbedReason,
   type CliArgs,
 } from "../bin/gstack-gbrain-sync";
+import { computeNetImported } from "../bin/gstack-memory-ingest";
+
+async function withRestoredEnv(
+  overrides: Record<string, string | undefined>,
+  fn: () => Promise<void> | void,
+): Promise<void> {
+  const prev = new Map<string, string | undefined>();
+  for (const key of Object.keys(overrides)) {
+    prev.set(key, process.env[key]);
+    const next = overrides[key];
+    if (next === undefined) delete process.env[key];
+    else process.env[key] = next;
+  }
+  try {
+    await fn();
+  } finally {
+    for (const [key, val] of prev.entries()) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  }
+}
 
 const ROOT = join(import.meta.dir, "..");
 const SCRIPT = join(ROOT, "bin", "gstack-gbrain-sync.ts");
@@ -132,19 +155,19 @@ describe("incremental --embed pure helpers", () => {
     const disabled = await runEmbed(makeArgs({ embed: false }), 2);
     expect(disabled.ran).toBe(false);
     expect(disabled.ok).toBe(true);
-    expect(disabled.embed_detail).toEqual({ status: "skipped-disabled", pages_written: 2 });
+    expect(disabled.embed_detail).toEqual({ status: "skipped-disabled", scope: "corpus-wide-stale", pages_written: 2 });
 
     const dry = await runEmbed(makeArgs({ embed: true, mode: "dry-run" }), 2);
     expect(dry.ran).toBe(false);
     expect(dry.ok).toBe(true);
     expect(dry.summary).toContain("would: gbrain embed --stale --yes");
-    expect(dry.embed_detail).toEqual({ status: "dry-run", pages_written: 0 });
+    expect(dry.embed_detail).toEqual({ status: "dry-run", scope: "corpus-wide-stale", pages_written: 0 });
 
     const zero = await runEmbed(makeArgs({ embed: true }), 0);
     expect(zero.ran).toBe(false);
     expect(zero.ok).toBe(true);
     expect(zero.summary).toContain("0 pages written/updated");
-    expect(zero.embed_detail).toEqual({ status: "skipped-no-changes", pages_written: 0 });
+    expect(zero.embed_detail).toEqual({ status: "skipped-no-changes", scope: "corpus-wide-stale", pages_written: 0 });
   });
 });
 
@@ -544,33 +567,33 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
     const sb = makeEmbedSandbox({ withLearning: false });
     // Put a regular file at security/ so mkdirSync(security/) throws EEXIST/ENOTDIR.
     writeFileSync(join(sb.gstackHome, "security"), "not-a-directory");
-    const prevHome = process.env.HOME;
-    const prevGstack = process.env.GSTACK_HOME;
-    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
-    const prevGbrain = process.env.GBRAIN_HOME;
-    const prevPath = process.env.PATH;
+    const hadStateRoot = "GSTACK_STATE_ROOT" in process.env;
     try {
-      process.env.HOME = sb.home;
-      process.env.GSTACK_HOME = sb.gstackHome;
-      process.env.GSTACK_STATE_ROOT = sb.gstackHome;
-      process.env.GBRAIN_HOME = "";
-      process.env.PATH = sb.env.PATH;
-      const stage = await runEmbed(makeArgs({ embed: true, quiet: true }), 2, { env: { ...process.env } });
-      expect(stage).toMatchObject({
-        name: "embed",
-        ran: true,
-        ok: true,
-        warn: true,
-        embed_detail: { status: "failed", pages_written: 2, exit_code: null },
-      });
-      expect(stage.embed_detail?.reason).toContain("EGRESS_RECEIPT_FAILED");
-      expect(readCalls(sb.callsLog).filter((c) => c.startsWith("embed"))).toEqual([]);
+      await withRestoredEnv(
+        {
+          HOME: sb.home,
+          GSTACK_HOME: sb.gstackHome,
+          GSTACK_STATE_ROOT: sb.gstackHome,
+          GBRAIN_HOME: "",
+          PATH: sb.env.PATH,
+        },
+        async () => {
+          const stage = await runEmbed(makeArgs({ embed: true, quiet: true }), 2, { env: { ...process.env } });
+          expect(stage).toMatchObject({
+            name: "embed",
+            ran: true,
+            ok: true,
+            warn: true,
+            embed_detail: { status: "failed", scope: "corpus-wide-stale", pages_written: 2, exit_code: null },
+          });
+          expect(stage.embed_detail?.reason).toContain("EGRESS_RECEIPT_FAILED");
+          expect(readCalls(sb.callsLog).filter((c) => c.startsWith("embed"))).toEqual([]);
+        },
+      );
+      if (!hadStateRoot) {
+        expect(process.env.GSTACK_STATE_ROOT).toBeUndefined();
+      }
     } finally {
-      process.env.HOME = prevHome;
-      process.env.GSTACK_HOME = prevGstack;
-      process.env.GSTACK_STATE_ROOT = prevStateRoot;
-      process.env.GBRAIN_HOME = prevGbrain;
-      process.env.PATH = prevPath;
       sb.cleanup();
     }
   });
@@ -605,44 +628,42 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
       ].join("\n") + "\n",
     );
     chmodSync(join(slowBin, "gbrain"), 0o755);
-    const prevHome = process.env.HOME;
-    const prevGstack = process.env.GSTACK_HOME;
-    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
-    const prevGbrain = process.env.GBRAIN_HOME;
-    const prevPath = process.env.PATH;
+    const prevPath = process.env.PATH || "";
     try {
-      process.env.HOME = sb.home;
-      process.env.GSTACK_HOME = sb.gstackHome;
-      process.env.GSTACK_STATE_ROOT = sb.gstackHome;
-      process.env.GBRAIN_HOME = "";
-      process.env.PATH = `${slowBin}:${prevPath || ""}`;
-      const t0 = Date.now();
-      const stage = await runEmbed(makeArgs({ embed: true, quiet: true }), 2, {
-        timeoutMs: 120,
-        killGraceMs: 100,
-        env: { ...process.env },
-      });
-      expect(Date.now() - t0).toBeLessThan(3_000);
-      expect(stage).toMatchObject({
-        name: "embed",
-        ran: true,
-        ok: true,
-        warn: true,
-        embed_detail: {
-          status: "failed",
-          pages_written: 2,
-          exit_code: null,
-          reason: "timeout",
+      await withRestoredEnv(
+        {
+          HOME: sb.home,
+          GSTACK_HOME: sb.gstackHome,
+          GSTACK_STATE_ROOT: sb.gstackHome,
+          GBRAIN_HOME: "",
+          PATH: `${slowBin}:${prevPath}`,
         },
-      });
-      expect(stage.summary).toContain("timed out");
-      expect(stage.summary).toContain("synced pages preserved");
+        async () => {
+          const t0 = Date.now();
+          const stage = await runEmbed(makeArgs({ embed: true, quiet: true }), 2, {
+            timeoutMs: 120,
+            killGraceMs: 100,
+            env: { ...process.env },
+          });
+          expect(Date.now() - t0).toBeLessThan(3_000);
+          expect(stage).toMatchObject({
+            name: "embed",
+            ran: true,
+            ok: true,
+            warn: true,
+            embed_detail: {
+              status: "failed",
+              scope: "corpus-wide-stale",
+              pages_written: 2,
+              exit_code: null,
+              reason: "timeout",
+            },
+          });
+          expect(stage.summary).toContain("timed out");
+          expect(stage.summary).toContain("synced pages preserved");
+        },
+      );
     } finally {
-      process.env.HOME = prevHome;
-      process.env.GSTACK_HOME = prevGstack;
-      process.env.GSTACK_STATE_ROOT = prevStateRoot;
-      process.env.GBRAIN_HOME = prevGbrain;
-      process.env.PATH = prevPath;
       sb.cleanup();
     }
   });
@@ -749,11 +770,123 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
       const state3 = readState(gstackHome);
       expect(state3.last_stages.find((s: { name: string }) => s.name === "embed")?.embed_detail).toMatchObject({
         status: "ok",
+        scope: "corpus-wide-stale",
         pages_written: 2,
         embedded_pages: 5,
       });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  test("sanitizeEmbedReason redacts credentials in URLs, headers, query params, and secret spans", () => {
+    const fakeKey = ["sk", "proj", "AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTt"].join("-");
+    const raw =
+      "Error: POST https://svc:pw123@embed.example.test/v1?api_key=demo9876 failed " +
+      "Authorization: Bearer topSecretVal x-api-key=headerSecret token=" +
+      fakeKey;
+    const clean = sanitizeEmbedReason(raw);
+    expect(clean).not.toContain("svc:pw123");
+    expect(clean).not.toContain("demo9876");
+    expect(clean).not.toContain("topSecretVal");
+    expect(clean).not.toContain("headerSecret");
+    expect(clean).not.toContain(fakeKey);
+    expect(clean).toContain("[REDACTED]");
+  });
+
+  test("runEmbed redacts provider credentials in persisted reason and records corpus-wide scope in receipt", async () => {
+    const sb = makeEmbedSandbox({ withLearning: false });
+    const fakeTok = ["ghp", "1234567890abcdef1234567890abcdef1234"].join("_");
+    const errBin = join(sb.home, "err-bin");
+    mkdirSync(errBin, { recursive: true });
+    writeFileSync(
+      join(errBin, "gbrain"),
+      [
+        `#!${process.execPath}`,
+        'const args = process.argv.slice(2);',
+        'if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }',
+        'if (args[0] === "sources") { console.log(JSON.stringify({ sources: [] })); process.exit(0); }',
+        `if (args[0] === "embed") { console.error("Error: https://u:pass99@api.example.test/embed?api_key=leak42 Bearer " + ${JSON.stringify(fakeTok)}); process.exit(1); }`,
+      ].join("\n") + "\n",
+    );
+    chmodSync(join(errBin, "gbrain"), 0o755);
+    const prevPath = process.env.PATH || "";
+    try {
+      await withRestoredEnv(
+        {
+          HOME: sb.home,
+          GSTACK_HOME: sb.gstackHome,
+          GSTACK_STATE_ROOT: sb.gstackHome,
+          GBRAIN_HOME: "",
+          PATH: `${errBin}:${prevPath}`,
+        },
+        async () => {
+          const stage = await runEmbed(makeArgs({ embed: true, quiet: true }), 3, { env: { ...process.env } });
+          expect(stage.embed_detail).toMatchObject({
+            status: "failed",
+            scope: "corpus-wide-stale",
+            pages_written: 3,
+            exit_code: 1,
+          });
+          expect(stage.embed_detail?.reason).not.toContain("pass99");
+          expect(stage.embed_detail?.reason).not.toContain("leak42");
+          expect(stage.embed_detail?.reason).not.toContain(fakeTok);
+          expect(stage.embed_detail?.reason).toContain("[REDACTED]");
+
+          const ledgerPath = join(sb.gstackHome, "security", "egress.jsonl");
+          expect(existsSync(ledgerPath)).toBe(true);
+          const receiptLine = readFileSync(ledgerPath, "utf8").trim().split("\n").pop() || "";
+          expect(receiptLine).toContain("scope=corpus-wide");
+          expect(receiptLine).toContain("trigger_pages_written=3");
+        },
+      );
+    } finally {
+      sb.cleanup();
+    }
+  });
+
+  test("--help documents corpus-wide scope of --embed", () => {
+    const r = runSyncCli(["--help"]);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain("--embed");
+    expect(r.stderr).toContain("corpus-wide");
+    expect(r.stderr).toContain("--sources");
+  });
+
+  test("computeNetImported keeps imported and requeued populations distinct per batch", () => {
+    // 1 newly imported + 2 unchanged in one batch; 1 unchanged page requeued -> 1 survives (not 0).
+    expect(
+      computeNetImported(
+        [{ imported: 1, paths: new Set(["/a.md", "/b.md", "/c.md"]) }],
+        new Set(["/b.md"]),
+      ),
+    ).toBe(1);
+    // Single imported page fails landing -> 0 survives.
+    expect(
+      computeNetImported(
+        [{ imported: 1, paths: new Set(["/a.md"]) }],
+        new Set(["/a.md"]),
+      ),
+    ).toBe(0);
+    // Batch A's sole imported page fails landing while Batch B has 2 unchanged pages -> 0 total.
+    expect(
+      computeNetImported(
+        [
+          { imported: 1, paths: new Set(["/a.md"]) },
+          { imported: 0, paths: new Set(["/b.md", "/c.md"]) },
+        ],
+        new Set(["/a.md"]),
+      ),
+    ).toBe(0);
+    // Multi-batch partial requeue sums per-batch bounds cleanly.
+    expect(
+      computeNetImported(
+        [
+          { imported: 2, paths: new Set(["/a1.md", "/a2.md"]) },
+          { imported: 1, paths: new Set(["/b1.md", "/b2.md", "/b3.md"]) },
+        ],
+        new Set(["/a1.md", "/b2.md"]),
+      ),
+    ).toBe(2);
   });
 });
