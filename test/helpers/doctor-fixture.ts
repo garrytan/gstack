@@ -55,8 +55,8 @@ function hostPath(base: string): string {
 
 export interface Fixture { base: string; root: string; state: string; home: string; work: string; stub: string; probeLog: string; env: Record<string, string> }
 
-export function makeFixture(): Fixture {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-doctor-')));
+export function makeFixture(prefix = 'gstack-doctor-'): Fixture {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   bases.push(base);
   const root = path.join(base, 'gstack');
   const state = path.join(base, 'state');

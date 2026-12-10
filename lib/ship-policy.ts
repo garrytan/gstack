@@ -352,8 +352,8 @@ function migrationErrors(value: unknown, out: PolicyError[]): void {
 }
 
 const TRAIN_FIELDS: Record<Exclude<keyof TrainPolicy, 'gates' | 'land'>, (v: unknown) => string | null> = {
-  gate_workflow: v => (typeof v === 'string' && /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]{1,64}\.ya?ml$/.test(v) ? null : 'must be a workflow file name such as evals.yml'),
-  free_workflow: v => (typeof v === 'string' && /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]{1,64}\.ya?ml$/.test(v) ? null : 'must be a workflow file name such as free-tests.yml'),
+  gate_workflow: v => (typeof v === 'string' && WORKFLOW_FILE.test(v) ? null : 'must be a workflow file name such as evals.yml'),
+  free_workflow: v => (typeof v === 'string' && WORKFLOW_FILE.test(v) ? null : 'must be a workflow file name such as free-tests.yml'),
   full_gate_check: v => (typeof v === 'string' && v.length <= 64 && CHECK_NAME.test(v) ? null : 'must be a check-run name (1-64 characters, no controls)'),
   record_artifact: v => (typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v) ? null : 'must be an artifact name ([A-Za-z0-9_.-]{1,64})'),
   max_size: v => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 6 ? null : 'must be an integer from 1 to 6'),

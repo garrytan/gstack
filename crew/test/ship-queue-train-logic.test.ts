@@ -246,6 +246,8 @@ describe('the train policy block', () => {
     expect(codes({ ...ok, train: { ...TRAIN_BLOCK, free_workflow: '' } })).toEqual(['POLICY_INVALID@train.free_workflow']);
     expect(codes({ ...ok, changelog_fragments: { dir: 'changelog.d', required_checks: ['evil\u0001check'] } })).toContain('POLICY_INVALID@changelog_fragments.required_checks');
     expect(codes({ ...ok, train: { ...TRAIN_BLOCK, gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/test'], post_merge_checks: ['evil\u0001check'] }] } })).toContain('POLICY_INVALID@train.gates[0].post_merge_checks');
+    expect(codes({ ...ok, train: { ...TRAIN_BLOCK, gate_workflow: 'evals(x).yaml' } })).toEqual([]);
+    expect(codes({ ...ok, train: { ...TRAIN_BLOCK, gate_workflow: 'a'.repeat(65) + '.yml' } })).toEqual(['POLICY_INVALID@train.gate_workflow']);
     expect(codes({ ...ok, train: [] })).toEqual(['POLICY_INVALID@train']);
   });
 });

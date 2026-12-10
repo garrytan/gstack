@@ -113,6 +113,11 @@ describe('gstack-doctor --check', () => {
     expect(r.required).toContain('claude');
     expect(r.rows.claude.status).toBe('FAIL');
     expect(r.rows.claude.rest).toContain(`fix: cd ${bashPath(f.root)} && ./setup --host claude --no-prefix`);
+    const spaced = makeFixture('gstack doctor-');
+    write(path.join(spaced.state, 'installs.tsv'), '');
+    const sr = row(spaced, []);
+    expect(sr.rows.claude.status).toBe('FAIL');
+    expect(sr.rows.claude.rest).toContain(`fix: cd ${spaced.root.replaceAll(' ', '\\ ')} && ./setup --host claude --no-prefix`);
     expect(r.trailer).toBe('gstack: fail claude');
     expect(JSON.parse(doctor(f, ['--json']).out).for).toBe('installed-hosts:none(claude required)');
   });

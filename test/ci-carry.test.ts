@@ -65,7 +65,7 @@ describe('findCarry', () => {
     expect(why(carry(src, { inventory: () => [] }))).toBe('inventory_empty');
   });
 
-  // Value: protects=fork runs, newer red or running runs, stale runs and empty runs never carry; fails_when=any of them is accepted
+  // Value: protects=fork runs, newer red or running runs, stale runs and empty runs never carry; fails_when=any of them is accepted; why_new=the paren-workflow hint rows joined this test; seam=findCarry rows; no_claim=commit-window carry verdicts (covered in pregate tests)
   test('no run, a fork run, a newer red or running run, a stale run and a run with no tests are refused', () => {
     expect(why(carry(source([])))).toBe('no_run');
     expect(why(carry(source([run(4, { head_repository: { full_name: 'evil/gstack' } })], { 4: record(4) })))).toBe('no_verified_run');

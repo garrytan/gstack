@@ -115,7 +115,7 @@ describe('the fixture is the reported checkout', () => {
 
 describe('resolveBaseBranch skips an origin/HEAD that names the checked-out branch', () => {
   // Value: protects=ship-queue, pregate and the receipt writer default to the PR's real base, never the branch itself; fails_when=
-  //   origin/HEAD naming the PR branch is taken as the base; seam=lib/default-base.ts
+  //   origin/HEAD naming the PR branch is taken as the base; why_new=usable-base refusal shipped with one explicit-dash row; seam=lib/default-base.ts
   test('origin/main on the bug checkout, the PR base when gh names one, explicit --base as given; the control is unchanged', () => {
     withEnv(fx.env, () => {
       expect(resolveBaseBranch(fx.clone)).toBe('main');
@@ -124,6 +124,8 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
       expect(resolveBaseBranch(fx.control, '-evil')).toBe('main');
       expect(resolveBaseBranch(fx.control, 'a b')).toBe('main');
       expect(resolveBaseBranch(fx.control, 'origin/-evil')).toBe('main');
+      expect(resolveBaseBranch(fx.control, 'a:b')).toBe('main');
+      expect(resolveBaseBranch(fx.control, 'a..b')).toBe('main');
       git(fx.control, 'checkout', '-q', 'main');
       try { expect(resolveBaseBranch(fx.control)).toBe('main'); } finally { git(fx.control, 'checkout', '-q', 'pr-branch'); }
     });

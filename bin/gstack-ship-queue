@@ -109,7 +109,6 @@ function usage(message: string): number {
 
 function gateAhead(ctx: QueueContext, args: string[]): number {
   const pr = flag(args, '--pr');
-  if (pr !== undefined && !/^\d+$/.test(pr)) return usage('--pr needs a PR number');
   if (!pr) return usage('gate-ahead needs --pr <n> (records are keyed by PR)');
   if (args.includes('--list')) {
     const all = listAttempts(ctx.repoRoot, pr);
