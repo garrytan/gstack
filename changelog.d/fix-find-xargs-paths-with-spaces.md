@@ -1,0 +1,1 @@
+- Context recovery at skill start lists your recent plans and latest checkpoint again when the gstack state folder path holds a space or a backslash (for example `C:\Users\Barack Zero\.gstack`), and `gstack-codex-session-import` finds the latest Codex session under such a path instead of reporting `NO_SESSIONS`. Contributed by @Barack-zero-to-one
