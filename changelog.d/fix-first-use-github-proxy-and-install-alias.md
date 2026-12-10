@@ -1,0 +1,1 @@
+- Fall back from `gh api --hostname github.com` to the configured default `gh` host when probing private `github.com` links in `gstack-first-use`, and accept `--for first-use` / `--for gstack-first-use` in `capy/skill/gstack/scripts/install.sh`.

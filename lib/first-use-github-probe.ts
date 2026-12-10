@@ -5,8 +5,10 @@
  * on private repositories and their releases, commits, issues, pull requests, and files. When a
  * play link is explicitly marked `login_gated: true` and an unauthenticated GET gets 404 on an
  * `https://github.com/...` URL, this module verifies the specific target through authenticated
- * `gh api` pinned to `github.com` (allowing a local `github.com` proxy only when `--hostname
- * github.com` is unauthenticated and the returned `html_url` still belongs to `https://github.com`,
+ * `gh api` pinned to `github.com` (falling back to the configured default `gh` host when
+ * `--hostname github.com` returns 401, 404, or 403—such as unauthenticated requests against a
+ * proxy-authenticated environment—while still requiring the returned `html_url` to belong to
+ * `https://github.com`,
  * with `git ls-remote` fallback for repository roots and `.git` URLs when `gh` is unavailable or
  * unauthenticated). Missing targets, unfinished release assets, unknown subpaths, spoofed hosts,
  * non-HTTPS URLs, and unauthenticated environments all fail closed with static, non-secret error
@@ -193,8 +195,23 @@ function runGhApi(argsAfterApi: string[], runner: ProbeCommandRunner, timeoutMs:
     const pinned = runner('gh', ['api', '--hostname', 'github.com', '--method', 'GET', ...argsAfterApi], timeoutMs);
     if (pinned.status === 0) return { ok: true, stdout: pinned.stdout };
     const failure = classifyGhFailure(pinned);
-    if (failure.kind !== 'unauthenticated') return { ok: false, kind: failure.kind, error: failure.error };
-    hostState.preferProxy = true;
+    if (failure.kind !== 'unauthenticated' && failure.kind !== 'not-found' && failure.kind !== 'forbidden') {
+      return { ok: false, kind: failure.kind, error: failure.error };
+    }
+    const proxied = runner('gh', ['api', '--method', 'GET', ...argsAfterApi], timeoutMs);
+    if (proxied.status === 0) {
+      hostState.preferProxy = true;
+      return { ok: true, stdout: proxied.stdout };
+    }
+    const proxyFailure = classifyGhFailure(proxied);
+    if (failure.kind === 'unauthenticated') {
+      hostState.preferProxy = true;
+      return { ok: false, kind: proxyFailure.kind, error: proxyFailure.error };
+    }
+    if (failure.kind === 'forbidden' && proxyFailure.kind === 'not-found') {
+      return { ok: false, kind: 'not-found', error: proxyFailure.error };
+    }
+    return { ok: false, kind: failure.kind, error: failure.error };
   }
   const proxied = runner('gh', ['api', '--method', 'GET', ...argsAfterApi], timeoutMs);
   if (proxied.status === 0) return { ok: true, stdout: proxied.stdout };
