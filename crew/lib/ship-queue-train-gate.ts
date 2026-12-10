@@ -544,15 +544,15 @@ export function genericVerdict(env: TrainEnv, t: TrainRecord): TrainOut {
 export function genericNext(t: TrainRecord): string {
   const n = t.nonce;
   const merged = (pr: string) => t.merged.some(m => m.pr === pr);
-  if (t.state === 'built' || t.state === 'pushed') return `${Q} train build --train ${n}`;
-  if (!t.verdict) return `${Q} train verdict --train ${n}`;
+  if (t.state === 'built' || t.state === 'pushed') return `${Q} train build --train ${shellArg(n)}`;
+  if (!t.verdict) return `${Q} train verdict --train ${shellArg(n)}`;
   const v = t.verdict;
   const next = t.slots.slice(0, v.landable).find(s => !merged(s.pr));
-  if (next) return `${Q} train land --train ${n} --pr ${next.pr}`;
+  if (next) return `${Q} train land --train ${shellArg(n)} --pr ${shellArg(next.pr)}`;
   const rest = t.slots.filter(s => !merged(s.pr) && s.pr !== v.culprit);
-  if (v.kind === 'green' || v.kind === 'attributed') return rest.length ? `${Q} train build ${prsArgs(rest, t.explicit_order)}` : `${Q} train prune --train ${n}`;
+  if (v.kind === 'green' || v.kind === 'attributed') return rest.length ? `${Q} train build ${prsArgs(rest, t.explicit_order)}` : `${Q} train prune --train ${shellArg(n)}`;
   if (v.kind === 'red-on-main') return `fix forward on main first, then ${Q} train build ${prsArgs(t.slots, t.explicit_order)}`;
-  if (v.kind === 'unattributed') return `repair the red cases, or seat the PRs in another order (never this train unchanged): ${Q} train build --prs ${t.slots.map(s => `${s.pr}@${s.head}`).join(',')} --order <new order>`;
+  if (v.kind === 'unattributed') return `repair the red cases, or seat the PRs in another order (never this train unchanged): ${Q} train build --prs ${shellArg(t.slots.map(s => `${s.pr}@${s.head}`).join(','))} --order <new order>`;
   return `diagnose the incomplete prefix run, then ${Q} train build ${prsArgs(t.slots, t.explicit_order)} (a new train)`;
 }
 

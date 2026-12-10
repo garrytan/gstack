@@ -266,6 +266,7 @@ describe.skipIf(process.platform === 'win32')('clear --run: Actions runs as remo
     const discovered = await pregateAt(repo);
     expect((discovered.requires_remote ?? []).map(l => l.workflow)).not.toContain('-dash.yml');
     expect((discovered.requires_remote ?? []).map(l => l.workflow)).not.toContain('.hidden.yml');
+    expect((discovered.requires_remote ?? []).map(l => l.workflow)).toContain('r.yml');
     // Value: protects=clearDecision hints quote a paren caller workflow file in the workflow_mismatch and caller_job_skipped fix lines;
     //   fails_when=a fix line prints the bare caller name; why_new=tests covered only plain caller names (c.yml); seam=clearDecision rows over a tree with call(x).yml; no_claim=real GitHub dispatch
     wf('call(x).yml', 'name: Paren Caller\non:\n  pull_request:\n  workflow_dispatch:\njobs:\n  native:\n    uses: ./.github/workflows/r.yml\n    with:\n      scope: full\n');

@@ -272,7 +272,7 @@ _dc_launch_note() {
   [ "$_gb_bin" != "$(gstack_realpath "$(command -v bun 2>/dev/null || echo /nonexistent)" 2>/dev/null)" ] || return 1
   _dc_ln_dir=$(dirname "$_gb_bin") _dc_ln_ver="$_gb_ver"
   _dc_ln_note="; verified bun $_dc_ln_ver found at $_dc_ln_dir (not on PATH)"
-  _dc_ln_fix="export PATH=$(printf %q "$_dc_ln_dir"):\$PATH or prefix commands with the GSTACK_LAUNCH line"
+  _dc_ln_fix="export PATH=$(printf %q "$_dc_ln_dir" | sed 's/:/\\:/g'):\$PATH or prefix commands with the GSTACK_LAUNCH line"
 }
 
 # _dc_shim_note — the per-directory bun shim in ~/.local/bin: gstack's (the

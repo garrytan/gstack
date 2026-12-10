@@ -172,7 +172,7 @@ export function ledgerPath(cwd: string): string | null {
 export function readLedger(file: string | null): NoStopRecord[] {
   if (!file || !fs.existsSync(file)) return [];
   let rows: unknown;
-  try { rows = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; }
+  try { rows = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Error(`no-stop ledger at ${file} is unreadable (${e instanceof Error ? e.message : String(e)}); restore it or remove it, then retry`); }
   return Array.isArray(rows) ? rows.filter(r => r && typeof r.class === 'string' && typeof r.reason === 'string' && typeof r.evidence === 'string') : [];
 }
 

@@ -482,6 +482,8 @@ describe('release gate: verdict, range and policy units', () => {
     expect(releaseGateErrors({ ...GATE, branch: 'foo.lock' }).length).toBe(1);
     expect(releaseGateErrors({ ...GATE, branch: 'a.lock/b' }).length).toBe(1);
     expect(releaseGateErrors({ ...GATE, branch: 'a./b' })).toEqual([]);
+    expect(releaseGateErrors({ ...GATE, check_name: 'main (backstop)' })).toEqual([]);
+    expect(releaseGateErrors({ ...GATE, check_name: 'evil\u0001check' }).length).toBe(1);
     for (const b of ['a..b', '/main', 'main/', '.hidden', 'main.', 'a@{b}', 'a b', 'a'.repeat(101)]) expect(releaseGateErrors({ ...GATE, branch: b }).length).toBe(1);
     expect(releaseGateErrors({ ...GATE, branch: 'a'.repeat(100) })).toEqual([]);
     expect(releaseGateErrors({ ...GATE, gate_workflow: 'evals(x).yaml' })).toEqual([]);

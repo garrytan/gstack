@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { validateReceipt } from '../lib/ship-receipt';
 import { lineDiff } from '../lib/autoplan-confirm';
-import { appendLedger, checkNoStop, ledgerPath, notEli5Only, notStampOnly, parseDiff, type NoStopRecord } from '../lib/no-stop';
+import { appendLedger, checkNoStop, ledgerPath, notEli5Only, notStampOnly, parseDiff, readLedger, type NoStopRecord } from '../lib/no-stop';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-no-stop');
@@ -25,7 +25,16 @@ const TIMEOUT = diff('test/worker.test.ts', ["  test('drains', async () => { awa
 const check = (cls: string, d?: string, prior: NoStopRecord[] = []) => checkNoStop({ cls, reason: 'r', evidence: 'run 41715705702', prior, diff: d, root: ROOT });
 
 describe('lib/no-stop: what qualifies', () => {
-  test('scoped-fix-check: a docs-only or timeout-only round-2 fix qualifies once; code, skill prose or a second one stops', () => {
+  test('readLedger refuses a torn ledger and drops malformed rows', () => {
+    const torn = path.join(tmp, 'torn-ledger.json');
+    fs.writeFileSync(torn, '[{"class":"autoplan-regate",');
+    expect(() => readLedger(torn)).toThrow(/unreadable/);
+    const mixed = path.join(tmp, 'mixed-ledger.json');
+    fs.writeFileSync(mixed, JSON.stringify([null, { class: 7, reason: 'r', evidence: 'e' }, { class: 'autoplan-regate', reason: 9, evidence: 'e' }, { class: 'autoplan-regate', reason: 'r', evidence: 'autoplan:run-9@gate_rev=1' }]));
+    expect(readLedger(mixed).map(r => r.evidence)).toEqual(['autoplan:run-9@gate_rev=1']);
+  });
+
+  test('scoped-fix-check: a docs-only or timeout-only round-2 fix qualifies once; code, skill prose or a second one stops autoplan evidence qualifies', () => {
     expect(check('scoped-fix-check', diff('docs/review-policy-notes.md', ['old wording'], ['new wording']))).toMatchObject({ ok: true, detail: expect.stringContaining('docs-only') });
     expect(check('scoped-fix-check', TIMEOUT)).toMatchObject({ ok: true, detail: expect.stringContaining('timeout-only') });
     expect(check('scoped-fix-check', diff('lib/worker.ts', ['return a;'], ['return b;']))).toMatchObject({ ok: false, reason: expect.stringContaining('neither docs-only') });

@@ -115,7 +115,7 @@ describe('generic train policy', () => {
     expect(errs(policyWith(GENERIC, { min_gstack_version: '1.91.336.0' })).join('\n')).toContain('gates and land were introduced in gstack ' + TRAIN_GATES_KEY_VERSION);
   });
   // Value: protects=workflow-name fields accept parentheses and refuse leading-dash, slash, empty and control names across train gates, required jobs and check names;
-  //   fails_when=a paren gate_workflow/free_workflow validates refused, or a dash/control name validates accepted; why_new=the loosened charsets shipped without free_workflow/generic negative rows; seam=errs()/bad() policy rows; no_claim=real GitHub dispatch
+  //   fails_when=a paren workflow validates refused, or a dash/slash/control/format name validates accepted in any gate, land or check field; why_new=the loosened charsets shipped without free_workflow/generic negative rows; seam=errs()/bad() policy rows; no_claim=real GitHub dispatch
   test('gate and land shapes are checked strictly', () => {
     const bad = (train: Record<string, unknown>, extra: Record<string, unknown> = {}) => errs(policyWith({ ...GENERIC, ...train }, extra)).join('\n');
     expect(bad({ gate_workflow: 'evals.yml' })).toContain('train.gate_workflow: belongs to the gstack-evals gate');

@@ -126,6 +126,13 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
       expect(() => resolveBaseBranch(fx.control, 'origin/-evil')).toThrow('unusable --base');
       expect(() => resolveBaseBranch(fx.control, 'a:b')).toThrow('unusable --base');
       expect(() => resolveBaseBranch(fx.control, 'a..b')).toThrow('unusable --base');
+      expect(() => resolveBaseBranch(fx.control, '   ')).toThrow('unusable --base');
+      expect(() => resolveBaseBranch(fx.control, 'origin/')).toThrow('unusable --base');
+      expect(resolveBaseBranch(fx.control, '')).toBe('main');
+      expect(usableBase('+main')).toBe(false);
+      expect(usableBase('=main')).toBe(false);
+      expect(usableBase('~main')).toBe(false);
+      expect(usableBase('^main')).toBe(false);
       expect(usableBase('main~1')).toBe(false);
       expect(usableBase('*')).toBe(false);
       expect(usableBase('a?b')).toBe(false);
