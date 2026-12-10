@@ -461,9 +461,6 @@ describe('release gate: verdict, range and policy units', () => {
     expect(narrow({ good: 'g', bad: 'b' }, t(['G', '?']), ['a'])).toHaveProperty('unknown');
   });
 
-  // Value: protects=the release_gate key is read only with min_gstack_version at its introducing version, validates every field (cadence at least the
-  // workflow schedule, a workflow file, branch names, hold-release), and --policy runs the same validation; fails_when=an older gstack reads the block
-  // silently, a bad field passes, or the command-line policy skips validation; why_new=new key; seam=none; no_claim=the json adoption (a follow-up PR)
   // Value: protects=gate_workflow accepts parentheses and REF matches git ref-format component rules (no empty, dot-led, dot-trailed or .lock components);
   //   fails_when=a paren workflow or a git-valid ref validates refused, or an invalid ref validates accepted; why_new=REF gained component lookaheads without boundary rows; seam=releaseGateErrors rows; no_claim=release dispatch itself
   test('policy: the release_gate key needs its min_gstack_version and every field; --policy is validated the same way', () => {

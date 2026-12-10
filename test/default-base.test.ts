@@ -114,7 +114,7 @@ describe('the fixture is the reported checkout', () => {
 });
 
 describe('resolveBaseBranch skips an origin/HEAD that names the checked-out branch', () => {
-  // Value: protects=ship-queue, pregate and the receipt writer default to the PR's real base, never the branch itself; fails_when=
+  // Value: protects=ship-queue, pregate and the receipt writer default to the PR's real base, never the branch itself, and refuse an explicit base that is dash-leading or carries whitespace/controls; fails_when=
   //   origin/HEAD naming the PR branch is taken as the base; why_new=usable-base refusal shipped with one explicit-dash row; seam=lib/default-base.ts
   test('origin/main on the bug checkout, the PR base when gh names one, explicit --base as given; the control is unchanged', () => {
     withEnv(fx.env, () => {
@@ -137,6 +137,13 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
       expect(usableBase('a b')).toBe(false);
       expect(usableBase('a:b')).toBe(false);
       expect(usableBase('a..b')).toBe(false);
+      expect(usableBase('+main')).toBe(false);
+      expect(usableBase('a\\b')).toBe(false);
+      expect(usableBase('@')).toBe(false);
+      expect(usableBase('main.')).toBe(false);
+      expect(usableBase('a\u200bb')).toBe(false);
+      expect(usableBase('a\u2028b')).toBe(false);
+      expect(usableBase('a/./b')).toBe(false);
       expect(usableBase('a//b')).toBe(false);
       expect(usableBase('a@{1}')).toBe(false);
       expect(usableBase('/main')).toBe(false);
@@ -149,6 +156,8 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
     });
     withEnv({ ...fx.env, PATH: `${fx.releaseGh}${path.delimiter}${process.env.PATH}` }, () => expect(resolveBaseBranch(fx.clone)).toBe('release'));
     withEnv({ ...fx.env, PATH: `${fx.dashGh}${path.delimiter}${process.env.PATH}` }, () => expect(resolveBaseBranch(fx.clone)).toBe('main'));
+    git(fx.origin, 'symbolic-ref', 'HEAD', 'refs/heads/-evil');
+    try { expect(resolveBaseBranch(fx.clone)).toBe('main'); } finally { git(fx.origin, 'symbolic-ref', 'HEAD', 'refs/heads/main'); }
     git(fx.clone, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/-evil');
     try { expect(resolveBaseBranch(fx.clone)).toBe('main'); } finally { git(fx.clone, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'); }
   });

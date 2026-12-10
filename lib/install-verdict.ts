@@ -186,7 +186,7 @@ function verdictFileProblem(file: string, skill: string, src: string, project: s
   if (missing) return problem(`the install verdict certified for=${v.for}, which does not cover ${missing} that ${skill} needs`);
   if (v.bun_path && bunPath && bunPath !== v.bun_path) {
     return { detail: `bun ${bunVersion} at ${bunPath} is running, but the install verdict recorded bun ${v.bun_version} at ${v.bun_path}`, code: 'BUN_RESOLUTION_DRIFT',
-      fix: `launch with the GSTACK_LAUNCH line (PATH=${path.dirname(v.bun_path)}:$PATH), or re-run the Capy skill installer with --check (scripts/install.sh --check --for ${skill}) to see what changed` };
+      fix: `launch with the GSTACK_LAUNCH line (PATH=${shellArg(path.dirname(v.bun_path))}:$PATH), or re-run the Capy skill installer with --check (scripts/install.sh --check --for ${shellArg(skill)}) to see what changed` };
   }
   return null;
 }

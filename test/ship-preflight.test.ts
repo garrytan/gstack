@@ -158,13 +158,13 @@ describe('gstack-ship-preflight', () => {
     stub(3, head);
     const r = f.run(PREFLIGHT, ['--base', 'main']);
     expect(r.status).toBe(3);
-    expect(r.stdout).toContain('STOP: the diff against origin/main lists 60 files but PR #7 changes 3 (its base is release): origin/main is not the PR\'s base; rerun with --base release after git fetch origin +refs/heads/release:refs/remotes/origin/release');
+    expect(r.stdout).toContain('STOP: the diff against origin/main lists 60 files but PR #7 changes 3 (its base is release): origin/main is not the PR\'s base; rerun with --base release after git fetch origin \'+refs/heads/release:refs/remotes/origin/release\'');
     stub(3, head, 'main');
     const fork = f.run(PREFLIGHT, ['--base', 'main']);
     expect(fork.stdout).toContain('(its base is main): origin is not the PR\'s base repository (a fork) or its main has moved');
     expect(fork.stdout).not.toContain('rerun with --base');
     stub(3, head, 'x;rm');
-    expect(f.run(PREFLIGHT, ['--base', 'main']).stdout).toContain("rerun with --base 'x;rm' after git fetch origin +refs/heads/'x;rm':refs/remotes/origin/'x;rm'");
+    expect(f.run(PREFLIGHT, ['--base', 'main']).stdout).toContain("rerun with --base 'x;rm' after git fetch origin '+refs/heads/x;rm:refs/remotes/origin/x;rm'");
     stub(61, head, 'main');
     const fewer = f.run(PREFLIGHT, ['--base', 'main']);
     expect(fewer.status).toBe(3);

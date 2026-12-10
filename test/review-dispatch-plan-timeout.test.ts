@@ -16,6 +16,8 @@ describe('pass names the plan step and its limit when the plan does not finish (
   // Value: protects=a plan past the pass's limit ends in a line naming the step, the reason and the limit, with no manifest;
   //   fails_when=the pass treats the killed plan like any failed plan and exits 1 with empty output (the #279 silent kill);
   //   why_new=GST-1442; seam=gstack-review-dispatch pass with GSTACK_REVIEW_PLAN_TIMEOUT_MS=1; no_claim=the 180 s default
+  // Value: protects=the bounded plan/dispatch step fragments escape dollar, quote, backtick and controls in the printed REVIEW_PLAN_STOPPED line;
+  //   fails_when=a metacharacter base prints bare inside the double-quoted fragment; why_new=the escaping shipped identity-tested with main only; seam=GSTACK_REVIEW_PLAN_TIMEOUT_MS=1 spawns; no_claim=the 180 s default
   test('a plan that runs past the limit prints REVIEW_PLAN_STOPPED with reason=timeout and writes no manifest', () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rd-plan-timeout-')));
     dirs.push(root);
