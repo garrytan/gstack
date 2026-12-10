@@ -207,6 +207,7 @@ describe('model families and build fingerprints', () => {
     expect(modelFamily('particle-1')).toBe('deepseek');
     expect(modelFamily('particle/particle-1')).toBe('deepseek');
     expect(modelFamily('particle-ai/particle-1')).toBe('deepseek');
+    expect(modelFamily('particle-ai/particle-1[1m]')).toBe('deepseek');
     expect(modelFamily('zai/glm-5.3')).toBe('zai');
   });
 

@@ -914,6 +914,21 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       },
     });
 
+    expect(classifyModel('openrouter/particle-1-latest')).toMatchObject({
+      family: 'particle',
+      provider: 'particle',
+      provider_family: 'deepseek',
+      overlay: 'particle',
+      rung: 'light',
+    });
+
+    expect(classifyModel('deepseek/particle-1')).toMatchObject({
+      family: null,
+      overlay: null,
+      overlay_path: null,
+      rung: 'unknown',
+    });
+
     expect(classifyModel('openai/particle-1')).toMatchObject({
       provider: 'openai',
       family: null,
@@ -951,6 +966,8 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
 
     // Fail closed on missing/duplicate --model and stray positional arguments (never hide a path)
     expect(modelsMain(['classify', '--model'], env).code).toBe(2);
+    expect(modelsMain(['classify', '--model', '--json'], env).code).toBe(2);
+    expect(modelsMain(['classify', '--model=a\tb'], env).code).toBe(2);
     expect(modelsMain(['classify', '--model', 'particle-1', '--model', 'opus'], env).code).toBe(2);
     expect(modelsMain(['classify', 'particle-1'], env).code).toBe(2);
     expect(modelsMain(['classify', '--paths', 'README.md', 'src/auth/jwt.ts'], env).code).toBe(2);
@@ -1024,13 +1041,31 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       reason: 'no_escalation_trigger',
     });
 
-    // Unrecognized particle-* string never triggers particle split routing
-    const particleBogus = classifyCli(['--model', 'particle-not-a-model', '--tag', 'review', '--providers', 'anthropic,openai,google'], env);
-    expect(particleBogus.code).toBe(0);
-    expect(particleBogus.out).toMatchObject({
+    // Verified empty --git-diff does not falsely trigger multi-file code review escalation
+    const emptyDiff = classifyCli(['--model', 'particle-1', '--tag', 'review', '--git-diff', '--base', 'HEAD', '--providers', 'anthropic,openai'], env);
+    expect(emptyDiff.code).toBe(0);
+    expect(emptyDiff.out).toMatchObject({
       escalate: false,
       reason: 'no_escalation_trigger',
     });
+
+    // Unrecognized particle-* or particle-ai/<other> string never triggers particle split routing
+    for (const bogus of ['particle-not-a-model', 'particle-ai/other-model']) {
+      const particleBogus = classifyCli(['--model', bogus, '--tag', 'review', '--providers', 'anthropic,openai,google'], env);
+      expect(particleBogus.code, bogus).toBe(0);
+      expect(particleBogus.out, bogus).toMatchObject({
+        escalate: false,
+        reason: 'no_escalation_trigger',
+      });
+    }
+
+    // Bare GSTACK_MODEL excludes its own provider just like slash-qualified GSTACK_MODEL
+    const bareAstra = classifyCli(['--paths', 'src/auth/jwt.ts', '--providers', 'anthropic,openai,google'], { ...env, GSTACK_MODEL: 'gpt-6.2-astra' });
+    const slashAstra = classifyCli(['--paths', 'src/auth/jwt.ts', '--providers', 'anthropic,openai,google'], { ...env, GSTACK_MODEL: 'openai/gpt-6.2-astra' });
+    expect(bareAstra.code).toBe(0);
+    expect(slashAstra.code).toBe(0);
+    expect(bareAstra.out.review_model_id).toBe(slashAstra.out.review_model_id);
+    expect(bareAstra.out.review_model_id).not.toMatch(/^openai\//);
 
     // Bare model IDs and aliases (e.g. gemini-4-neon, neon) preserve Google cross-family guard
     for (const bareGoogle of ['gemini-4-neon', 'neon', 'google/gemini-4-neon']) {

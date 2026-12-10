@@ -83,6 +83,7 @@ export interface OwnerScore { schema_version: 1; kind: 'first-use-owner-score'; 
 
 const SHORT_FAMILY_ALIASES: ReadonlyMap<string, string> = new Map<string, string>([
   ...MODEL_FAMILIES.map(entry => [entry.family, entry.provider === 'particle' ? 'deepseek' : entry.provider] as const),
+  ['particle-ai', 'deepseek'],
   ['argon', 'google'],
   ['hydrogen', 'google'],
 ]);
@@ -103,7 +104,7 @@ const FAMILY_WORDS: Array<[string, RegExp]> = [
  * provider before the slash, or undefined.
  */
 export function modelFamily(model: string): string | undefined {
-  const s = model.trim().toLowerCase();
+  const s = model.trim().toLowerCase().replace(/\[[^\]\s]*\]$/, '').trim();
   if (!s) return undefined;
   const alias = SHORT_FAMILY_ALIASES.get(s);
   if (alias) return alias;
@@ -111,7 +112,7 @@ export function modelFamily(model: string): string | undefined {
   const slash = s.indexOf('/');
   const prefix = slash > 0 ? s.slice(0, slash) : s;
   if (FAMILY_WORDS.some(([f]) => f === prefix)) return prefix;
-  return FAMILY_WORDS.find(([, re]) => re.test(s))?.[0] ?? (slash > 0 ? prefix : undefined);
+  return FAMILY_WORDS.find(([, re]) => re.test(s))?.[0] ?? (slash > 0 ? (SHORT_FAMILY_ALIASES.get(prefix) ?? prefix) : undefined);
 }
 
 /** Checker free text as one plain line: Markdown links keep their text, HTML tags and line breaks go, at most NOTE_MAX characters. */

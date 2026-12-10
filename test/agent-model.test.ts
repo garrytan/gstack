@@ -54,6 +54,9 @@ describe('value grammar', () => {
     expect(parseAgentModel('particle')).toEqual({ kind: 'model', provider: 'particle', model: 'particle-1', family: 'particle' });
     expect(parseAgentModel('particle/particle-1')).toEqual({ kind: 'model', provider: 'particle', model: 'particle-1', family: null });
     expect(authorProviderFamily('particle', 'particle-1')).toBe('deepseek');
+    expect(authorProviderFamily(null, 'particle-1')).toBe('deepseek');
+    expect(isCrossFamilyReviewer('particle-1', 'anthropic/claude-opus-5-5')).toBe(true);
+    expect(isCrossFamilyReviewer('particle-1', 'deepseek/deepseek-v4-pro')).toBe(false);
     for (const bad of ['', 'opux', 'claude-opus-5-5', 'Anthropic/x', 'anthropic/', '/x', 'anthropic/a b', 'anthropic/x\u001b[31m']) expect(parseAgentModel(bad)).toBeNull();
   });
 

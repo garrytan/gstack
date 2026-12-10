@@ -438,10 +438,11 @@ function collectTriggers(input: EscalationInput, isParticleBuilder: boolean): Tr
     }
   }
 
+  const hasPathEvidence = input.paths !== undefined;
   const normalizedPaths = [...new Set((input.paths ?? []).map(normalizePath).filter(Boolean))];
   const codePaths = normalizedPaths.filter(isProductionCodePath);
 
-  if (isParticleBuilder && hasReviewTag && (normalizedPaths.length === 0 || codePaths.length >= 2)) {
+  if (isParticleBuilder && hasReviewTag && (!hasPathEvidence || codePaths.length >= 2)) {
     add('tier1_preflight', 'hard', 'split_routing:multi_file_code_review');
   }
 
@@ -509,11 +510,16 @@ function inferProviderFromModel(rawModel: string | undefined): BuilderProvider |
   return undefined;
 }
 
+function isParticleModelId(rawModel: string | undefined): boolean {
+  const cleaned = rawModel?.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').trim();
+  return Boolean(cleaned && PARTICLE_MODEL_RE.test(cleaned));
+}
+
 function isParticleBuilderModel(input: EscalationInput, env: StateRootEnv): boolean {
+  if (input.model !== undefined) return isParticleModelId(input.model);
   if (input.builderProvider === 'particle') return true;
-  if (input.model !== undefined) return inferProviderFromModel(input.model) === 'particle';
   if (input.builderProvider !== undefined && input.builderProvider !== 'deepseek') return false;
-  return inferProviderFromModel(env.GSTACK_MODEL) === 'particle';
+  return isParticleModelId(env.GSTACK_MODEL);
 }
 
 function inferBuilderProvider(input: EscalationInput, env: StateRootEnv): BuilderProvider | undefined {
@@ -841,6 +847,7 @@ function resolveOverlayName(cleaned: string, model: string, explicitProvider: st
   }
 
   if (!candidate) return null;
+  if (candidate === 'particle' && !PARTICLE_MODEL_RE.test(cleaned)) return null;
   if (explicitFamily && explicitFamily !== overlayProviderFamily(candidate)) return null;
   return candidate;
 }
@@ -898,14 +905,15 @@ export function classifyModel(rawInput: string, opts: { root?: string } = {}): M
     if (candidateFamily && prev !== 'openrouter') {
       const explicitLab = authorProviderFamily(prev, null);
       const candidateLab = authorProviderFamily(candidateFamily.provider, candidateFamily.model);
-      if (explicitLab && candidateLab && explicitLab !== candidateLab) {
+      const particlePrefixMismatch = candidateFamily.family === 'particle' && prev !== 'particle' && prev !== 'particle-ai';
+      if (particlePrefixMismatch || (explicitLab && candidateLab && explicitLab !== candidateLab)) {
         candidateFamily = undefined;
         providerMismatch = true;
       }
     }
     matchedFamily = candidateFamily;
     model = byAlias ? byAlias.model : rawModel;
-    explicitProvider = prev === 'openrouter' ? (matchedFamily?.provider ?? 'openrouter') : prev;
+    explicitProvider = prev === 'openrouter' ? (matchedFamily?.provider ?? null) : prev;
   }
 
   const overlays = readOverlayNames(root);

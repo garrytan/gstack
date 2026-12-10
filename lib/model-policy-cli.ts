@@ -632,11 +632,12 @@ function runClassify(args: string[], env: StateRootEnv, platform: NodeJS.Platfor
     }
   }
 
+  const hasPathEvidence = paths.length > 0 || useGitDiff || baseInput.paths !== undefined;
   const merged: EscalationInput = {
     ...baseInput,
     ...cliOverrides,
     ...(modelArg !== undefined ? { model: modelArg } : {}),
-    paths: [...(baseInput.paths ?? []), ...gitPaths, ...paths],
+    ...(hasPathEvidence ? { paths: [...(baseInput.paths ?? []), ...gitPaths, ...paths] } : {}),
     tags: [...(baseInput.tags ?? []), ...tags],
   };
 
