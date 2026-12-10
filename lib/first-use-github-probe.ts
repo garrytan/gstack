@@ -208,9 +208,6 @@ function runGhApi(argsAfterApi: string[], runner: ProbeCommandRunner, timeoutMs:
       hostState.preferProxy = true;
       return { ok: false, kind: proxyFailure.kind, error: proxyFailure.error };
     }
-    if (proxyFailure.kind === 'unauthenticated') {
-      return { ok: false, kind: 'unauthenticated', error: proxyFailure.error };
-    }
     if (failure.kind === 'forbidden' && proxyFailure.kind === 'not-found') {
       return { ok: false, kind: 'not-found', error: proxyFailure.error };
     }

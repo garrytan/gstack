@@ -806,16 +806,31 @@ describe('private GitHub links (authenticated probe on login_gated 404)', () => 
     expect(notFoundCalls[1]!.args.includes('--hostname')).toBe(false);
     expect(notFoundCalls.some(c => c.cmd === 'git')).toBe(false);
 
-    // When --hostname github.com returns 404 (unauthenticated) and default gh api has no auth at all, repo root still falls back to git ls-remote.
-    const gitFallbackCalls: Array<{ cmd: string; args: string[] }> = [];
-    const gitFallbackRes = probePrivateGitHubLink('https://github.com/acme/private-skills', (cmd, args) => {
-      gitFallbackCalls.push({ cmd, args });
-      if (cmd === 'gh' && args.includes('--hostname')) return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
-      if (cmd === 'gh') return { status: 1, stdout: '', stderr: 'To get started with GitHub CLI, please run: gh auth login' };
-      return { status: 0, stdout: '322312e5630d20cacd126a6c53b7297b943e08c9\tHEAD\n', stderr: '' };
+    // When --hostname github.com returns 404 on the first segment of a slash-ref branch and default gh host returns 401,
+    // slash-ref resolution still proceeds on --hostname github.com instead of aborting as unauthenticated.
+    const slashRefRes = probePrivateGitHubLink('https://github.com/acme/private-skills/blob/feat/private/docs/guide.md', (_cmd, args) => {
+      if (!args.includes('--hostname')) return { status: 1, stdout: '', stderr: 'gh: Bad credentials (HTTP 401)' };
+      const endpoint = args.find(a => a.startsWith('repos/')) ?? '';
+      if (endpoint === 'repos/acme/private-skills/git/matching-refs/heads/feat/private') {
+        return { status: 0, stdout: JSON.stringify(['feat/private']), stderr: '' };
+      }
+      if (endpoint === 'repos/acme/private-skills/contents/docs/guide.md?ref=feat%2Fprivate') {
+        return { status: 0, stdout: JSON.stringify({ type: 'file', html_url: 'https://github.com/acme/private-skills/blob/feat/private/docs/guide.md' }), stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
     });
-    expect(gitFallbackRes).toEqual({ live: true, status: 200, via: 'git-ls-remote' });
-    expect(gitFallbackCalls.filter(c => c.cmd === 'git')).toHaveLength(1);
+    expect(slashRefRes).toEqual({ live: true, status: 200, via: 'gh-api' });
+
+    // Pinned 403 (e.g., unauthenticated rate limit) followed by default-host 404 maps to not-found after 2 calls.
+    const forbiddenNotFoundCalls: string[][] = [];
+    const forbiddenNotFoundRes = probePrivateGitHubLink('https://github.com/acme/missing', (_cmd, args) => {
+      forbiddenNotFoundCalls.push(args);
+      return args.includes('--hostname')
+        ? { status: 1, stdout: '', stderr: 'gh: API rate limit exceeded (HTTP 403)' }
+        : { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+    });
+    expect(forbiddenNotFoundRes).toEqual({ live: false, status: 404, error: 'private GitHub target not found' });
+    expect(forbiddenNotFoundCalls).toHaveLength(2);
   });
 
   test('repo root and .git fall back to git ls-remote when gh is unavailable or unauthenticated', async () => {
