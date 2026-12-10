@@ -12,6 +12,7 @@
  * commit pending, a failed one makes it red (named as a commit status when no
  * check run failed). Rerun it after an interruption and it continues.
  */
+import { shellArg } from '../../lib/run-evidence';
 import { pollDelayMs } from '../../lib/gh-poll';
 import { ciAtHead, type QueueContext } from '../../lib/ship-queue';
 import { outFailed, outOk, outPending, type TrainOut } from './ship-queue-train';
@@ -25,7 +26,7 @@ export async function verifyPostMerge(ctx: QueueContext, o: PostMergeOptions): P
   const deadline = Date.now() + o.timeoutSec * 1000;
   const at = o.sha.slice(0, 12);
   const named = o.checks ?? [];
-  const again = `${Q} verify --post-merge ${o.sha} --timeout ${o.timeoutSec}${named.length ? ` --checks ${JSON.stringify(named.join(','))}` : ''}`;
+  const again = `${Q} verify --post-merge ${o.sha} --timeout ${o.timeoutSec}${named.length ? ` --checks ${shellArg(named.join(','))}` : ''}`;
   for (;;) {
     const ci = ciAtHead(ctx, o.sha);
     const lines = [`POST_MERGE: ${ci.line.replace(/^(\S+) at ([0-9a-f]+)/, '$2 $1')}`, ...ci.checks.map(c => `CHECK: ${c.name} ${c.status === 'completed' ? c.conclusion ?? 'unknown' : c.status}`)];

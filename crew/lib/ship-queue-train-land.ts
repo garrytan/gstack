@@ -24,6 +24,7 @@
  * that freezes the queue leaves it in a `freeze` phase only the admitted repair train takes over. The release is
  * decided once, at the trainLand boundary (settleLock).
  */
+import { shellArg } from '../../lib/run-evidence';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -166,7 +167,7 @@ function confirmed(s: Slot, mainSha: string, line: string): TrainOut {
   const out = confirmMerged(s.env, s.t, s.t.slots[s.i]!.pr, mainSha, s.target.index, [...s.lines, line]);
   const post = postMergeChecks(s.env);
   if (!post.length || out.exit !== 0) return out;
-  return { ...out, lines: [...out.lines, `POST_MERGE_CHECKS: ${post.join(', ')} at ${mainSha.slice(0, 12)}`], next: `${Q} verify --post-merge ${mainSha} --checks ${JSON.stringify(post.join(','))} && ${out.next}` };
+  return { ...out, lines: [...out.lines, `POST_MERGE_CHECKS: ${post.join(', ')} at ${mainSha.slice(0, 12)}`], next: `${Q} verify --post-merge ${mainSha} --checks ${shellArg(post.join(','))} && ${out.next}` };
 }
 
 /** The slot's READY receipt must carry the PR body's current Plan line (docs/ship-policy.md#plan-record); null lets land go on. */

@@ -27,6 +27,7 @@
  * GSTACK_ALLOW_UNSUPPORTED_RUNTIME=1 admits and sets `overridden` (the caller
  * records it as a run deviation).
  */
+import { shellArg } from './run-evidence';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -180,7 +181,7 @@ function verdictFileProblem(file: string, skill: string, src: string, project: s
   const missing = (SKILL_REQUIREMENTS[skill]?.requires ?? []).find(id => !v.required.includes(id));
   if (missing && INSTALL_PROFILES.includes(v.for)) {
     return { ...problem(`the install verdict certified for=${v.for}, which does not cover ${missing} that ${skill} needs (${v.for} certifies only the read-only helpers)`),
-      fix: `run GSTACK_CAPY_ROOT=${src} bash ${src}/capy/skill/gstack/scripts/install.sh --for ${skill} (upgrades this checkout in place: ./setup and host profiles, no second clone), then launch with the GSTACK_LAUNCH line it prints` };
+      fix: `run GSTACK_CAPY_ROOT=${shellArg(src)} bash ${shellArg(src + '/capy/skill/gstack/scripts/install.sh')} --for ${shellArg(skill)} (upgrades this checkout in place: ./setup and host profiles, no second clone), then launch with the GSTACK_LAUNCH line it prints` };
   }
   if (missing) return problem(`the install verdict certified for=${v.for}, which does not cover ${missing} that ${skill} needs`);
   if (v.bun_path && bunPath && bunPath !== v.bun_path) {
