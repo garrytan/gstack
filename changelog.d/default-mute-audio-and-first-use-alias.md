@@ -1,0 +1,2 @@
+- **Headless browse audio default (`browse/src/browser-manager.ts`):** Launch automated headless Chromium with `--mute-audio` by default so unattended QA and visual checks stay silent; set `GSTACK_BROWSE_AUDIO=1` (or `true`/`on`) to opt in to audio playback.
+- **Capy installer alias parity (`bin/gstack-capy-install`, `bin/gstack-capy-session`):** Mirror `--for first-use` and `--for gstack-first-use` to the `review-voice` install profile inside the checkout scripts so older cached wrappers pass through cleanly without unknown-skill errors.
