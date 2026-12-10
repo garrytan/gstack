@@ -1,1 +1,0 @@
-- Suppress `git fetch` fix hints and skip network base lookups in `gstack-checks` when `GSTACK_OFFLINE=1` is set or no `origin` remote is configured, keeping online `git fetch` hints unchanged.
