@@ -882,9 +882,10 @@ repository whose every network-looking remote resolves to a local path through
 and a repository whose every remote is a strictly parsed loopback URL
 (`http://`, `https://` or `git://` on `127.0.0.1`, `localhost` or `[::1]`,
 `reason=loopback-remote`; spoofed hosts, non-loopback IPs, SSH/SCP forms,
-helpers, included remotes via `[include]`/`[includeIf]`, and effective
-repo/global/system/env `insteadOf` rewrites to a remote host still count as
-violations, and an unreadable or timed-out git config read fails closed with
+helpers, and effective repo/global/system/env `insteadOf` rewrites to a remote
+host still count as violations, remotes pulled in via `[include]`/`[includeIf]`
+are judged by the same rules as direct ones, and an unreadable or timed-out git
+config read on a repository with remotes fails closed with
 `remote=<config-unreadable>`). A marker on a sweep root itself is not honored,
 insteadOf that sends a local path to the network still counts, and a clone made
 inside a live fixture root goes unseen, as does one whose reader writes the

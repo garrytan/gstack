@@ -538,4 +538,48 @@ describe('review-sweep and Capy platform state (GST-3359)', () => {
     expect(failClosed).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'broken-cfg-clone')}' remote=<config-unreadable>`);
     expect(failClosed).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
   });
+
+  // Value: protects=remotes() stays immune to inherited GIT_CONFIG, ignores linked worktrees without config.worktree, never falsely flags remote-less scratch repos on broken global config, fails closed on tied equal-length insteadOf rules, and still reads v99 format repos;
+  //   fails_when=GIT_CONFIG hides a clone, git worktree add triggers a false FETCH_VIOLATION, a broken ~/.gitconfig flags git init, tied insteadOf picks a local rewrite over network, or v99 config skips remotes;
+  //   why_new=regression proofs for remotes() config isolation and tie-breaking; seam=gstack-review-dispatch sweep --phase start/end; no_claim=that other git config keys are evaluated
+  test('remotes() isolates GIT_CONFIG, ignores linked worktrees, tolerates broken global config on remote-less repos, fails closed on tied insteadOf and reads v99 repos', () => {
+    const { dir, env } = repo();
+    made.push(dir);
+    const real = fs.realpathSync(dir);
+    const h = home(real);
+    const runEnv = { ...env, HOME: h, GSTACK_SWEEP_ROOTS: real };
+    const brokenCfg = path.join(real, 'broken.gitconfig');
+    fs.writeFileSync(brokenCfg, '[broken\n');
+    const scratchUnderBroken = sweepStage(real, { ...runEnv, GIT_CONFIG_GLOBAL: brokenCfg }, () => {
+      repoAt(path.join(real, 'scratch-no-remote'));
+    });
+    expect(scratchUnderBroken).toContain('FETCH_SWEEP: clean stage=specialists attempt=1 found=0');
+    const emptyCfg = path.join(real, 'empty.gitconfig');
+    fs.writeFileSync(emptyCfg, '');
+    const gitConfigEnvBypass = sweepStage(real, { ...runEnv, GIT_CONFIG: emptyCfg }, () => {
+      repoAt(path.join(real, 'env-override-clone'), 'https://github.com/org/repo.git');
+    });
+    expect(gitConfigEnvBypass).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'env-override-clone')}' remote=https://github.com/org/repo.git`);
+    const worktreeClean = sweepStage(real, runEnv, () => {
+      expect(spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/org/existing.git'], { cwd: real, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+      expect(spawnSync('git', ['worktree', 'add', '-q', '-b', 'wt-check', path.join(real, 'linked-wt')], { cwd: real, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    });
+    expect(worktreeClean).toContain('FETCH_SWEEP: clean stage=specialists attempt=1 found=0');
+    const tiedInsteadOf = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'tied-insteadof');
+      repoAt(d, 'http://127.0.0.1:41234/org/repo.git');
+      fs.appendFileSync(
+        path.join(d, '.git', 'config'),
+        `\n[url "${path.join(real, 'mirror')}/"]\n\tinsteadOf = http://127.0.0.1:41234/\n[url "https://github.com/"]\n\tinsteadOf = http://127.0.0.1:41234/\n`,
+      );
+    });
+    expect(tiedInsteadOf).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'tied-insteadof')}' remote=https://github.com/org/repo.git`);
+    const v99 = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'v99-clone');
+      repoAt(d, 'https://github.com/org/v99.git');
+      const cfgPath = path.join(d, '.git', 'config');
+      fs.writeFileSync(cfgPath, fs.readFileSync(cfgPath, 'utf8').replace(/repositoryformatversion = \d+/, 'repositoryformatversion = 99'));
+    });
+    expect(v99).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'v99-clone')}' remote=https://github.com/org/v99.git`);
+  });
 });

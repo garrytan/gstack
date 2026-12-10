@@ -108,48 +108,81 @@ export function networkRemote(v: string): boolean {
   return networkTarget(v) !== null || /^[a-z][a-z0-9+.-]*:(?::|\/\/)/i.test(v) || /^(?:[^@/]+@)?(?:\[[^\]/]+\]|[^/:@[]{2,}):(?!\/\/)/.test(v);
 }
 
-interface ScopedConfigEntry { scope: string; key: string; value: string }
-const parseScopedConfigNull = (stdout: string): ScopedConfigEntry[] => {
-  const parts = stdout.split('\0');
-  const out: ScopedConfigEntry[] = [];
-  for (let i = 0; i + 1 < parts.length; i += 2) {
-    const scope = parts[i]!;
-    const kv = parts[i + 1]!;
-    const nl = kv.indexOf('\n');
-    if (scope && nl >= 0) out.push({ scope, key: kv.slice(0, nl), value: kv.slice(nl + 1) });
-  }
-  return out;
-};
-const insteadOfRules = (entries: ReadonlyArray<ScopedConfigEntry>) =>
+interface ConfigEntry { key: string; value: string }
+const NULL_DEV = process.platform === 'win32' ? 'NUL' : '/dev/null';
+const parseConfigNull = (stdout: string): ConfigEntry[] =>
+  stdout.split('\0').flatMap(e => { const i = e.indexOf('\n'); return i >= 0 ? [{ key: e.slice(0, i), value: e.slice(i + 1) }] : []; });
+const insteadOfRules = (entries: ReadonlyArray<ConfigEntry>) =>
   entries.filter(e => /^url\..*\.insteadof$/.test(e.key) && e.value).map(e => ({ from: e.value, to: e.key.slice(4, -'.insteadof'.length) }));
-const applyInsteadOf = (value: string, rules: ReadonlyArray<{ from: string; to: string }>) => {
-  const rule = rules.filter(x => value.startsWith(x.from)).sort((a, b) => b.from.length - a.from.length)[0];
-  return rule ? rule.to + value.slice(rule.from.length) : value;
+
+/**
+ * Apply the longest matching url.<base>.insteadOf rule to `value`. When multiple rules tie at the longest prefix
+ * length and disagree on network classification, fail closed and pick the network destination (immune to Git's
+ * destination-base grouping order).
+ */
+function applyInsteadOf(value: string, rules: ReadonlyArray<{ from: string; to: string }>): string {
+  const hits = rules.filter(x => value.startsWith(x.from));
+  if (!hits.length) return value;
+  const maxLen = Math.max(...hits.map(x => x.from.length));
+  const tied = hits.filter(x => x.from.length === maxLen).map(x => x.to + value.slice(x.from.length));
+  return tied.find(u => networkRemote(u)) ?? tied[0]!;
+}
+
+const stripGitConfig = (): NodeJS.ProcessEnv => {
+  if (!('GIT_CONFIG' in process.env)) return process.env;
+  const env = { ...process.env };
+  delete env.GIT_CONFIG;
+  return env;
+};
+
+const localOnlyGitEnv = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: NULL_DEV, GIT_CONFIG_NOSYSTEM: '1' };
+  delete env.GIT_CONFIG;
+  delete env.GIT_CONFIG_PARAMETERS;
+  delete env.GIT_CONFIG_COUNT;
+  return env;
 };
 
 /**
- * A repository's effective remotes as git itself reads its config (following `[include]`, `[includeIf]`, global, system
- * and env config in one query, quoted values, escapes and `#` included), each rewritten by the longest matching
- * url.<base>.insteadOf as git fetch does (failing closed with `<config-unreadable>` if config cannot be read) and
- * classified on the rewritten raw value: `network` holds the ones git would fetch over the network, `loopback` strictly
- * parsed loopback URLs, and `local` the network- or loopback-looking ones insteadOf sends to a local path. Recorded only
- * through redactUrl.
+ * A repository's remotes as git itself reads its config (following `[include]` and `[includeIf]` for standalone
+ * repositories without walking a linked worktree's `commondir`, stripping `GIT_CONFIG`, and evaluating effective
+ * global/system/env `url.<base>.insteadOf` rules before granting any local or loopback exemption, failing closed with
+ * `<config-unreadable>` if config cannot be read): `network` holds the ones git would fetch over the network,
+ * `loopback` strictly parsed loopback URLs, and `local` the network- or loopback-looking ones insteadOf sends to a
+ * local path. Recorded only through redactUrl.
  */
 function remotes(gitDir: string): { network: string[]; local: string[]; loopback: string[] } {
-  const r = spawnSync('git', ['--git-dir', gitDir, 'config', '--includes', '--show-scope', '--null', '--get-regexp', '\\.url$|^url\\..*\\.insteadof$'], { encoding: 'utf8', timeout: 5_000 });
   const out = { network: [] as string[], local: [] as string[], loopback: [] as string[] };
+  const isWorktree = fs.existsSync(path.join(gitDir, 'commondir'));
+  const cfg = path.join(gitDir, isWorktree ? 'config.worktree' : 'config');
+  if (!fs.existsSync(cfg)) return out;
+  const localEnv = localOnlyGitEnv();
+  const pattern = '\\.url$|^url\\..*\\.insteadof$';
+  let r = isWorktree
+    ? spawnSync('git', ['config', '--file', cfg, '--includes', '--null', '--get-regexp', pattern], { encoding: 'utf8', env: localEnv, timeout: 5_000 })
+    : spawnSync('git', ['--git-dir', gitDir, 'config', '--local', '--includes', '--null', '--get-regexp', pattern], { encoding: 'utf8', env: localEnv, timeout: 5_000 });
+  if (!isWorktree && r.status !== 0 && r.status !== 1) {
+    r = spawnSync('git', ['config', '--file', cfg, '--includes', '--null', '--get-regexp', pattern], { encoding: 'utf8', env: localEnv, timeout: 5_000 });
+  }
   if (r.status === 1) return out;
   if (r.status !== 0) { out.network.push('<config-unreadable>'); return out; }
   if (!r.stdout) return out;
-  const entries = parseScopedConfigNull(r.stdout);
-  const isLocalScope = (s: string) => s === 'local' || s === 'worktree';
-  const localRules = insteadOfRules(entries.filter(e => isLocalScope(e.scope)));
-  const allRules = insteadOfRules(entries);
-  for (const { scope, key, value } of entries) {
-    if (isLocalScope(scope) ? !/\.url$/.test(key) : !/^(?:remote|submodule)\..*\.url$/.test(key)) continue;
+  const entries = parseConfigNull(r.stdout);
+  const localRules = insteadOfRules(entries);
+  let effCache: { ok: true; rules: Array<{ from: string; to: string }> } | { ok: false } | null = null;
+  const effectiveRules = () => {
+    if (effCache) return effCache;
+    const e = spawnSync('git', ['--git-dir', gitDir, 'config', '--includes', '--null', '--get-regexp', '^url\\..*\\.insteadof$'], { encoding: 'utf8', env: stripGitConfig(), timeout: 5_000 });
+    effCache = e.status === 0 ? { ok: true, rules: insteadOfRules(parseConfigNull(e.stdout ?? '')) } : e.status === 1 ? { ok: true, rules: [] } : { ok: false };
+    return effCache;
+  };
+  for (const { key, value } of entries) {
+    if (!/\.url$/.test(key)) continue;
     const url = applyInsteadOf(value, localRules);
     if (networkRemote(url)) { out.network.push(redactUrl(url)); continue; }
-    const effUrl = applyInsteadOf(value, allRules);
+    const eff = effectiveRules();
+    if (!eff.ok) { out.network.push('<config-unreadable>'); continue; }
+    const effUrl = applyInsteadOf(value, eff.rules);
     if (networkRemote(effUrl)) out.network.push(redactUrl(effUrl));
     else if (isLoopbackUrl(effUrl)) out.loopback.push(redactUrl(effUrl));
     else if (networkRemote(value) || isLoopbackUrl(value)) out.local.push(redactUrl(value));
