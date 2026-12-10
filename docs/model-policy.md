@@ -334,8 +334,8 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 "$GSTACK_ROOT/bin/gstack-models" resolve --role escalation --json
 ```
 
-Pass `--model <id>` alone (or a single model id such as `particle-1` or
-`particle/particle-1`) to inspect a model's deterministic family, overlay
+Pass `--model <id>` alone (such as `--model particle-1` or
+`--model particle/particle-1`) to inspect a model's deterministic family, overlay
 (`model-overlays/particle.md`), loadout rung (`light`), and split-routing
 profile: `particle-1` stays on bounded bug fixes with local repro/tests,
 structural refactors, and structured spec/RFC ambiguity checks, while deep

@@ -447,8 +447,12 @@ describe('model-overlay-particle', () => {
   test.each([
     'particles',
     'particle-',
+    'particle-not-a-model',
+    'particle-2',
+    'particle-1-beta',
     'particle/other-model',
     'openai/particle-1',
+    'anthropic/particle-1',
     'my-particle-1',
   ])('non-particle id %s does not resolve to particle', (input) => {
     expect(resolveModel(input)).toBeNull();

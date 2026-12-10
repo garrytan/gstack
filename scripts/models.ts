@@ -15,7 +15,7 @@
  * --model.
  */
 
-import { newestModel } from '../lib/model-families';
+import { newestModel, PARTICLE_MODEL_RE } from '../lib/model-families';
 
 export const ALL_MODEL_NAMES = [
   'claude',
@@ -96,7 +96,7 @@ export function resolveModel(input: string): Model | null {
   if (/^claude-fable-5(-|$)/.test(s)) return 'fable-5';
   if (/^claude(-|$)/.test(s)) return 'claude';
   if (/^gemini(-|$)/.test(s)) return 'gemini';
-  if (/^(?:openrouter\/)?(?:particle(?:-ai)?\/)?particle(?:-[a-z0-9._-]+)?$/.test(s)) return 'particle';
+  if (PARTICLE_MODEL_RE.test(s)) return 'particle';
 
   return null;
 }

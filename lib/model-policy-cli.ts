@@ -511,13 +511,7 @@ function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult
     if (arg === '--green-repro') { cliOverrides.greenRepro = true; continue; }
     if (arg === '--no-green-repro') { cliOverrides.greenRepro = false; continue; }
     if (arg === '--eval-subject') { cliOverrides.evalSubject = true; continue; }
-
-    if (!arg.startsWith('-')) {
-      if (modelArg !== undefined) return usage(`unknown argument '${arg}' for classify`, jsonFlag);
-      if (/[\x00-\x1f\x7f\s]/.test(arg)) return usage(`invalid model id '${arg}'`, jsonFlag);
-      modelArg = arg;
-      continue;
-    }
+    if (!arg.startsWith('-')) return usage(`unknown argument '${arg}' for classify`, jsonFlag);
 
     const eq = arg.indexOf('=');
     const name = eq >= 0 ? arg.slice(0, eq) : arg;

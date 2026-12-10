@@ -91,6 +91,8 @@ describe('modules/loadouts.json', () => {
     expect(rungFor(manifest, 'particle-1')).toBe('light');
     expect(rungFor(manifest, 'particle/particle-1')).toBe('light');
     expect(rungFor(manifest, 'particle-ai/particle-1')).toBe('light');
+    expect(rungFor(manifest, 'openrouter/particle-ai/particle-1')).toBe('light');
+    expect(normalizeModelId('openrouter/particle-ai/particle-1')).toBe('particle-1');
     expect(rungFor(manifest, 'particle')).toBe('light');
     expect(rungFor(manifest, 'zai/glm-5.3')).toBe('mid');
     expect(rungFor(manifest, 'haiku')).toBe('mid');

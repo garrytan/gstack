@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseReceipt, RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { CODEX_EFFORT_LEVELS } from './model-catalog';
-import { MODEL_FAMILIES } from './model-families';
+import { MODEL_FAMILIES, PARTICLE_MODEL_RE } from './model-families';
 import { classifyOutsideReview, usageFromEvents, type OutsideGate, type OutsideReviewClassification, type TokenUsage } from './outside-review-result';
 import { killProcessTree } from './process-tree';
 import { runScriptSync } from './script-invocation';
@@ -75,7 +75,7 @@ const FAMILY_RULES: Array<[ModelFamily, RegExp]> = [
   ['google', /^(google\/|gemini|gemma)/],
   ['xai', /^(xai\/|grok)/],
   ['deepseek', /^(deepseek\/|deepseek)/],
-  ['deepseek', /^(?:openrouter\/)?(?:particle-ai\/|particle\/)?particle-1(?:-[a-z0-9._-]+)?$/],
+  ['deepseek', PARTICLE_MODEL_RE],
   ['qwen', /^(qwen\/|qwen|alibaba\/)/],
   ['zai', /^(zai\/|glm)/],
   ['moonshot', /^(moonshotai\/|moonshot\/|kimi)/],

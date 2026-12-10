@@ -1,14 +1,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ESCALATION_PROVIDERS, escalationCatalogEntry, isReadOnlyAuditOnlyModel, type EscalationProvider } from './model-catalog';
-import { MODEL_FAMILIES } from './model-families';
+import { MODEL_FAMILIES, PARTICLE_MODEL_RE } from './model-families';
 import { authorProviderFamily } from './agent-model';
 import { spawnSync } from './spawn-sync';
 import { detectCustomProvider, resolveAutoEscalate, type ModelPolicyConfig } from './model-policy';
 import type { StateRootEnv } from './state-root';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
-const PARTICLE_MODEL_RE = /^(?:openrouter\/)?(?:particle(?:-ai)?\/)?particle(?:-[a-z0-9._-]+)?$/;
 
 export type EscalationTier = 'none' | 'tier1_preflight' | 'tier2_midflight';
 export type EscalationTag = null | 'escalated:hard' | 'escalated:broken' | 'escalated:mission-critical';
@@ -393,7 +392,7 @@ interface TriggerMatch {
   name: string;
 }
 
-function collectTriggers(input: EscalationInput, builderProvider?: BuilderProvider): TriggerMatch[] {
+function collectTriggers(input: EscalationInput, isParticleBuilder: boolean): TriggerMatch[] {
   const matches: TriggerMatch[] = [];
   const seen = new Set<string>();
   const add = (tier: TriggerMatch['tier'], severity: TriggerMatch['severity'], name: string) => {
@@ -424,6 +423,7 @@ function collectTriggers(input: EscalationInput, builderProvider?: BuilderProvid
     add('tier1_preflight', 'mission-critical', 'risk_surface:prod_p0_red_main');
   }
 
+  let hasReviewTag = false;
   for (const rawTag of input.tags ?? []) {
     const tag = rawTag.trim().toLowerCase();
     if (!tag) continue;
@@ -433,13 +433,17 @@ function collectTriggers(input: EscalationInput, builderProvider?: BuilderProvid
       add('tier2_midflight', 'broken', `explicit_tag:${tag}`);
     } else if (HARD_TAGS.has(tag)) {
       add('tier1_preflight', 'hard', `explicit_tag:${tag}`);
-    } else if (builderProvider === 'particle' && REVIEW_TAGS.has(tag)) {
-      add('tier1_preflight', 'hard', 'split_routing:multi_file_code_review');
+    } else if (REVIEW_TAGS.has(tag)) {
+      hasReviewTag = true;
     }
   }
 
   const normalizedPaths = [...new Set((input.paths ?? []).map(normalizePath).filter(Boolean))];
   const codePaths = normalizedPaths.filter(isProductionCodePath);
+
+  if (isParticleBuilder && hasReviewTag && (normalizedPaths.length === 0 || codePaths.length >= 2)) {
+    add('tier1_preflight', 'hard', 'split_routing:multi_file_code_review');
+  }
 
   for (const file of codePaths) {
     const tokenized = file.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
@@ -489,9 +493,27 @@ function inferProviderFromModel(rawModel: string | undefined): BuilderProvider |
     const normalized = normalizeBuilderProviderName(prefix);
     if (normalized) return normalized;
   }
+  const bare = parts.length > 0 ? parts[parts.length - 1] : cleaned;
+  const familyEntry = MODEL_FAMILIES.find(f => f.family === bare || f.model === bare);
+  if (familyEntry) {
+    const normalized = normalizeBuilderProviderName(familyEntry.provider);
+    if (normalized) return normalized;
+  }
+  const byModelName = authorProviderFamily(null, bare);
+  if (byModelName) {
+    const normalized = normalizeBuilderProviderName(byModelName);
+    if (normalized) return normalized;
+  }
   const direct = normalizeBuilderProviderName(cleaned);
   if (direct) return direct;
   return undefined;
+}
+
+function isParticleBuilderModel(input: EscalationInput, env: StateRootEnv): boolean {
+  if (input.builderProvider === 'particle') return true;
+  if (input.model !== undefined) return inferProviderFromModel(input.model) === 'particle';
+  if (input.builderProvider !== undefined && input.builderProvider !== 'deepseek') return false;
+  return inferProviderFromModel(env.GSTACK_MODEL) === 'particle';
 }
 
 function inferBuilderProvider(input: EscalationInput, env: StateRootEnv): BuilderProvider | undefined {
@@ -577,7 +599,7 @@ export function classifyEscalation(
     return noEscalation('no_inputs', hops, rolePlan);
   }
 
-  const matches = collectTriggers(input, builderProvider);
+  const matches = collectTriggers(input, isParticleBuilderModel(input, env));
   if (matches.length === 0) {
     return noEscalation('no_escalation_trigger', hops, rolePlan);
   }
@@ -860,6 +882,7 @@ export function classifyModel(rawInput: string, opts: { root?: string } = {}): M
 
   let explicitProvider: string | null = null;
   let model = cleaned;
+  let providerMismatch = false;
   let matchedFamily = MODEL_FAMILIES.find(f => f.family === cleaned || f.model === cleaned);
 
   if (segments.length === 1) {
@@ -871,19 +894,28 @@ export function classifyModel(rawInput: string, opts: { root?: string } = {}): M
     const prev = segments[segments.length - 2];
     const byAlias = MODEL_FAMILIES.find(f => f.family === rawModel && f.provider === prev);
     const byModel = MODEL_FAMILIES.find(f => f.model === rawModel);
-    matchedFamily = byAlias ?? byModel;
+    let candidateFamily = byAlias ?? byModel;
+    if (candidateFamily && prev !== 'openrouter') {
+      const explicitLab = authorProviderFamily(prev, null);
+      const candidateLab = authorProviderFamily(candidateFamily.provider, candidateFamily.model);
+      if (explicitLab && candidateLab && explicitLab !== candidateLab) {
+        candidateFamily = undefined;
+        providerMismatch = true;
+      }
+    }
+    matchedFamily = candidateFamily;
     model = byAlias ? byAlias.model : rawModel;
     explicitProvider = prev === 'openrouter' ? (matchedFamily?.provider ?? 'openrouter') : prev;
   }
 
   const overlays = readOverlayNames(root);
-  const overlay = resolveOverlayName(cleaned, model, explicitProvider, overlays);
+  const overlay = providerMismatch ? null : resolveOverlayName(cleaned, model, explicitProvider, overlays);
 
   const family = matchedFamily?.family ?? (overlay === 'particle' ? 'particle' : null);
   const provider = explicitProvider ?? matchedFamily?.provider ?? (overlay === 'particle' ? 'particle' : null);
   const providerFamily = authorProviderFamily(provider, model);
   const overlayPath = overlay && overlays.has(overlay) ? `model-overlays/${overlay}.md` : null;
-  const { rung, loadout } = classifyLoadoutAndRung(model, root);
+  const { rung, loadout } = providerMismatch ? { rung: 'unknown' as ModelRung, loadout: 'lean' } : classifyLoadoutAndRung(model, root);
 
   let routing: ModelRoutingGuidance;
   if (matchedFamily?.readOnlyAuditOnly) {

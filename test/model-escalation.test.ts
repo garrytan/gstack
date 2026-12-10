@@ -857,8 +857,6 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       ['classify', '--model', 'particle-1'],
       ['classify', '--model', 'particle/particle-1'],
       ['classify', '--model=particle/particle-1', '--json'],
-      ['classify', 'particle/particle-1'],
-      ['classify', 'particle-1'],
       ['classify', '--model', 'particle'],
     ]) {
       const res = runModelsCli(args, env);
@@ -918,8 +916,26 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
 
     expect(classifyModel('openai/particle-1')).toMatchObject({
       provider: 'openai',
+      family: null,
       overlay: null,
       overlay_path: null,
+      routing: { recommended_for: [], escalate_to_frontier_for: [] },
+    });
+
+    expect(classifyModel('anthropic/particle-1')).toMatchObject({
+      provider: 'anthropic',
+      provider_family: 'anthropic',
+      family: null,
+      overlay: null,
+      overlay_path: null,
+      routing: { recommended_for: [], escalate_to_frontier_for: [] },
+    });
+
+    expect(classifyModel('particle-not-a-model')).toMatchObject({
+      family: null,
+      overlay: null,
+      overlay_path: null,
+      rung: 'unknown',
     });
 
     expect(classifyModel('custom-vendor/unknown-9')).toMatchObject({
@@ -933,9 +949,12 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       loadout: 'lean',
     });
 
+    // Fail closed on missing/duplicate --model and stray positional arguments (never hide a path)
     expect(modelsMain(['classify', '--model'], env).code).toBe(2);
     expect(modelsMain(['classify', '--model', 'particle-1', '--model', 'opus'], env).code).toBe(2);
-    expect(modelsMain(['classify', 'particle-1', 'extra-arg'], env).code).toBe(2);
+    expect(modelsMain(['classify', 'particle-1'], env).code).toBe(2);
+    expect(modelsMain(['classify', '--paths', 'README.md', 'src/auth/jwt.ts'], env).code).toBe(2);
+    expect(modelsMain(['classify', 'src/auth/jwt.ts', '--providers', 'anthropic,openai'], env).code).toBe(2);
   });
 
   test('particle-1 split routing keeps routine fixes local and escalates code review and risk surfaces to frontier', () => {
@@ -977,6 +996,54 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       escalate: false,
       reason: 'no_escalation_trigger',
     });
+
+    // Multi-file code review escalates; single doc/code file does not falsely fire multi-file review trigger
+    const particleMultiFileReview = classifyCli(
+      ['--model', 'particle-ai/particle-1', '--builder-provider', 'deepseek', '--tag', 'code-review', '--paths', 'src/a.ts,src/b.ts', '--providers', 'anthropic,openai,google'],
+      env,
+    );
+    expect(particleMultiFileReview.code).toBe(0);
+    expect(particleMultiFileReview.out).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      trigger: 'split_routing:multi_file_code_review',
+      tag: 'escalated:hard',
+    });
+
+    const particleSingleDocReview = classifyCli(['--model', 'particle-1', '--tag', 'review', '--path', 'README.md', '--providers', 'anthropic,openai,google'], env);
+    expect(particleSingleDocReview.code).toBe(0);
+    expect(particleSingleDocReview.out).toMatchObject({
+      escalate: false,
+      reason: 'no_escalation_trigger',
+    });
+
+    const particleSingleCodeReview = classifyCli(['--model', 'particle-1', '--tag', 'review', '--path', 'src/a.ts', '--providers', 'anthropic,openai,google'], env);
+    expect(particleSingleCodeReview.code).toBe(0);
+    expect(particleSingleCodeReview.out).toMatchObject({
+      escalate: false,
+      reason: 'no_escalation_trigger',
+    });
+
+    // Unrecognized particle-* string never triggers particle split routing
+    const particleBogus = classifyCli(['--model', 'particle-not-a-model', '--tag', 'review', '--providers', 'anthropic,openai,google'], env);
+    expect(particleBogus.code).toBe(0);
+    expect(particleBogus.out).toMatchObject({
+      escalate: false,
+      reason: 'no_escalation_trigger',
+    });
+
+    // Bare model IDs and aliases (e.g. gemini-4-neon, neon) preserve Google cross-family guard
+    for (const bareGoogle of ['gemini-4-neon', 'neon', 'google/gemini-4-neon']) {
+      const res = classifyCli(['--model', bareGoogle, '--tag', 'hard', '--providers', 'anthropic,google'], env);
+      expect(res.code, bareGoogle).toBe(0);
+      expect(res.out, bareGoogle).toMatchObject({
+        escalate: true,
+        provider_mode: 'anthropic_google',
+        build_model_id: 'anthropic/claude-fable-5-2',
+        review_model_id: 'anthropic/claude-fable-5-2',
+        review_cross_family: false,
+      });
+    }
 
     const particleAuth = classifyCli(['--builder-provider', 'particle', '--paths', 'src/auth/jwt.ts', '--providers', 'anthropic,openai,google'], env);
     expect(particleAuth.code).toBe(0);
