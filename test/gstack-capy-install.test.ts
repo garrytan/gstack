@@ -178,6 +178,29 @@ describe('gstack-capy-install', () => {
     expect(f.calls().filter(l => l.startsWith('doctor '))).toEqual(['doctor --check --for ship GSTACK_EPHEMERAL=1']);
   });
 
+  // Value: protects=older cached wrappers passing --for first-use or --for gstack-first-use directly to
+  //   bin/gstack-capy-install certify the review-voice profile without hitting unknown-skill errors;
+  //   fails_when=bin/gstack-capy-install passes first-use or gstack-first-use unmapped to gstack-doctor;
+  //   seam=bin/gstack-capy-install --for/--only parsing
+  test('--for first-use and --for gstack-first-use map to --for review-voice (install and --check)', () => {
+    for (const flag of ['--for', '--only'] as const) {
+      for (const alias of ['first-use', 'gstack-first-use'] as const) {
+        const f = fixture();
+        const r = run(f, [flag, alias]);
+        expect(r.status, flag + ' ' + alias + ': ' + r.stdout + r.stderr).toBe(0);
+        expect(r.stdout).toContain('review-voice: no ./setup and no host profiles');
+        expect(f.calls().filter(l => l.startsWith('setup '))).toEqual([]);
+        expect(f.calls().filter(l => l.startsWith('doctor '))).toEqual(['doctor --check --for review-voice GSTACK_EPHEMERAL=1']);
+        const check = run(f, ['--check', flag, alias]);
+        expect(check.status, '--check ' + flag + ' ' + alias + ': ' + check.stdout + check.stderr).toBe(0);
+        expect(f.calls().filter(l => l.startsWith('doctor '))).toEqual([
+          'doctor --check --for review-voice GSTACK_EPHEMERAL=1',
+          'doctor --check --for review-voice GSTACK_EPHEMERAL=1',
+        ]);
+      }
+    }
+  }, 30_000);
+
   test('a FAIL from the doctor is exit 1 with its trailer last and no launch file; usage errors exit 2', () => {
     const f = fixture();
     const r = run(f, [], { STUB_DOCTOR_FAIL: '1' });

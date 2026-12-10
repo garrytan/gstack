@@ -82,6 +82,10 @@ for a in "$@"; do
   [ "$a" = --check ] && CHECK=1
   prev="$a"
 done
+case "$SKILL" in
+  gstack-ship) SKILL=ship ;;
+  first-use|gstack-first-use) SKILL=review-voice ;;
+esac
 [ "$SKILL" = none ] && CHECK=1
 # Capy crews follow every merge (docs/releases.md#channels): main for all this
 # session runs (the self-upgrade, ./setup's first-install record, the
