@@ -137,6 +137,24 @@ describe('capy skill bootstrapper (capy/skill/gstack/scripts/install.sh)', () =>
     expect(install.status, install.stdout + install.stderr).toBe(0);
     expect(f.calls()).toEqual([`installer --root ${f.root} --for ship lock=1 rev=5 min=1.0.1 from=1.0.0`]);
   });
+
+  // Value: protects=headless verification sessions can run install.sh --check/--for first-use (and gstack-first-use)
+  //   without gstack-doctor exiting 2 (unknown skill); fails_when=the wrapper passes first-use directly to gstack-doctor;
+  //   seam=capy/skill/gstack/scripts/install.sh argument parsing + bin/gstack-doctor-components.sh
+  test('--for first-use and --for gstack-first-use map to --for review-voice and never exit 2 (unknown skill)', () => {
+    for (const alias of ['first-use', 'gstack-first-use']) {
+      const f = fixture();
+      const check = f.run(['--check', '--for', alias]);
+      expect(check.status, `${alias} check`).toBe(1);
+      expect(check.stderr).not.toContain('unknown skill');
+      expect(check.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (fast-forward available); fix: bash ${BOOT} --for review-voice (fast-forwards) (REVISION_BELOW_MINIMUM)`);
+      const install = f.run(['--for', alias]);
+      expect(install.status, `${alias}: ${install.stdout}${install.stderr}`).toBe(0);
+      expect(f.calls()).toEqual([`installer --root ${f.root} --for review-voice lock=1 rev=5 min=1.0.1 from=1.0.0`]);
+      const doctorAccept = spawnSync('bash', ['-c', `. "${path.join(REPO, 'bin/gstack-doctor-components.sh')}" && gstack_doctor_skill_requires review-voice`], { encoding: 'utf8', timeout: 20_000 });
+      expect(doctorAccept.status, doctorAccept.stderr).toBe(0);
+    }
+  });
   test('the first line names the wrapper revision and path; bash -n passes for the bootstrapper and the full wrapper', () => {
     for (const file of [BOOT, path.join(REPO, 'bin/gstack-capy-session')]) {
       expect(fs.existsSync(file), file).toBe(true);

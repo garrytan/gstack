@@ -624,7 +624,9 @@ describe('private GitHub links (authenticated probe on login_gated 404)', () => 
       calls.push({ cmd, args, timeoutMs });
       expect(cmd).toBe('gh');
       expect(timeoutMs).toBeGreaterThan(0);
-      expect(args.slice(0, 5)).toEqual(['api', '--hostname', 'github.com', '--method', 'GET']);
+      expect(args[0]).toBe('api');
+      expect(args).toContain('--method');
+      expect(args).toContain('GET');
       const endpoint = args.find(a => a.startsWith('repos/')) ?? '';
       const jq = jqExpr(args);
       if (endpoint === 'repos/acme/private-skills') return { status: 0, stdout: 'https://github.com/acme/private-skills\n', stderr: '' };
@@ -709,9 +711,18 @@ describe('private GitHub links (authenticated probe on login_gated 404)', () => 
     }
     expect(decide(r.dir, BUILD, T0)).toMatchObject({ ok: true, passed: STEPS });
     expect(calls.every(c => c.args.includes('--method') && c.args.includes('GET'))).toBe(true);
+    // Every endpoint is tried with --hostname github.com first.
+    const firstByEndpoint = new Map<string, string[]>();
+    for (const c of calls) {
+      const ep = c.args.find(a => a.startsWith('repos/')) ?? '';
+      if (!firstByEndpoint.has(ep)) firstByEndpoint.set(ep, c.args);
+    }
+    for (const args of firstByEndpoint.values()) {
+      expect(args.slice(0, 5)).toEqual(['api', '--hostname', 'github.com', '--method', 'GET']);
+    }
   });
 
-  test('host pinning rejects GHE html_url mismatch and supports authenticated github.com proxy fallback only on 401', () => {
+  test('host pinning rejects GHE html_url mismatch and falls back to default gh host on 401, 404, or 403 while failing closed when both fail', async () => {
     const gheCalls: string[][] = [];
     const gheRes = probePrivateGitHubLink('https://github.com/acme/private-skills', (_cmd, args) => {
       gheCalls.push(args);
@@ -723,25 +734,88 @@ describe('private GitHub links (authenticated probe on login_gated 404)', () => 
     expect(gheCalls[0]!.slice(0, 3)).toEqual(['api', '--hostname', 'github.com']);
     expect(gheCalls[1]!.includes('--hostname')).toBe(false);
 
-    // Local github.com proxy succeeds when --hostname github.com returns 401 and proxy returns github.com html_url.
-    const proxyCalls: string[][] = [];
-    const proxyRes = probePrivateGitHubLink('https://github.com/acme/private-skills', (_cmd, args) => {
-      proxyCalls.push(args);
-      if (args.includes('--hostname')) return { status: 1, stdout: '', stderr: 'gh: HTTP 401' };
-      return { status: 0, stdout: 'https://github.com/acme/private-skills\n', stderr: '' };
+    // GHE html_url mismatch is also rejected when --hostname github.com returns 404.
+    const ghe404Res = probePrivateGitHubLink('https://github.com/acme/private-skills/tree/322312e5630d', (_cmd, args) => {
+      if (args.includes('--hostname')) return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+      return { status: 0, stdout: JSON.stringify({ type: 'dir', html_url: 'https://ghe.corp.example/acme/private-skills/tree/322312e5630d' }), stderr: '' };
     });
-    expect(proxyRes).toEqual({ live: true, status: 200, via: 'gh-api' });
-    expect(proxyCalls).toHaveLength(2);
+    expect(ghe404Res).toEqual({ live: false, status: 404, error: 'authenticated GitHub probe host mismatch' });
 
-    // A 404 from --hostname github.com never retries through an unpinned host.
-    const notFoundCalls: string[][] = [];
-    const notFoundRes = probePrivateGitHubLink('https://github.com/acme/missing', (_cmd, args) => {
-      notFoundCalls.push(args);
+    // Local github.com proxy succeeds when --hostname github.com returns 401, 404, or 403 and default gh api returns github.com html_url.
+    for (const pinnedErr of [
+      'gh: HTTP 401',
+      'gh: Not Found (HTTP 404)',
+      'gh: API rate limit exceeded (HTTP 403)',
+    ]) {
+      const proxyCalls: string[][] = [];
+      const proxyRes = probePrivateGitHubLink('https://github.com/acme/private-skills', (_cmd, args) => {
+        proxyCalls.push(args);
+        if (args.includes('--hostname')) return { status: 1, stdout: '', stderr: pinnedErr };
+        return { status: 0, stdout: 'https://github.com/acme/private-skills\n', stderr: '' };
+      });
+      expect(proxyRes, pinnedErr).toEqual({ live: true, status: 200, via: 'gh-api' });
+      expect(proxyCalls).toHaveLength(2);
+      expect(proxyCalls[0]!.slice(0, 3)).toEqual(['api', '--hostname', 'github.com']);
+      expect(proxyCalls[1]!.includes('--hostname')).toBe(false);
+    }
+
+    // Tree, blob, slash-ref, and repo URLs succeed end-to-end when --hostname github.com returns 404 (unauthenticated) and default gh host returns 200.
+    const proxyRunnerCalls: string[][] = [];
+    const proxyRunner: ProbeCommandRunner = (_cmd, args) => {
+      proxyRunnerCalls.push(args);
+      if (args.includes('--hostname')) return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+      const endpoint = args.find(a => a.startsWith('repos/')) ?? '';
+      if (endpoint === 'repos/acme/private-skills') return { status: 0, stdout: 'https://github.com/acme/private-skills\n', stderr: '' };
+      if (endpoint === 'repos/acme/private-skills/contents?ref=322312e5630d') {
+        return { status: 0, stdout: JSON.stringify({ type: 'dir', html_url: 'https://github.com/acme/private-skills/tree/322312e5630d/' }), stderr: '' };
+      }
+      if (endpoint === 'repos/acme/private-skills/contents/README.md?ref=322312e5630d') {
+        return { status: 0, stdout: JSON.stringify({ type: 'file', html_url: 'https://github.com/acme/private-skills/blob/322312e5630d/README.md' }), stderr: '' };
+      }
+      if (endpoint === 'repos/acme/private-skills/git/matching-refs/heads/feat/private') {
+        return { status: 0, stdout: JSON.stringify(['feat/private']), stderr: '' };
+      }
+      if (endpoint === 'repos/acme/private-skills/contents/docs/guide.md?ref=feat%2Fprivate') {
+        return { status: 0, stdout: JSON.stringify({ type: 'file', html_url: 'https://github.com/acme/private-skills/blob/feat/private/docs/guide.md' }), stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+    };
+    const proxyRun = mkLinksRun([
+      { label: 'Private tree', url: 'https://github.com/acme/private-skills/tree/322312e5630d', login_gated: true, install: true },
+      { label: 'Private blob', url: 'https://github.com/acme/private-skills/blob/322312e5630d/README.md', login_gated: true },
+      { label: 'Private slash ref', url: 'https://github.com/acme/private-skills/blob/feat/private/docs/guide.md', login_gated: true },
+      { label: 'Private repo root', url: 'https://github.com/acme/private-skills', login_gated: true },
+    ]);
+    passVisualGate(proxyRun, T0);
+    for (let s = 1; s <= STEPS; s++) rec(proxyRun, s);
+    predict({ dir: proxyRun.dir, score: '8', why: 'private proxy check works', by: CHECKER, now: T0 });
+    const proxyOut = await checkLinks(proxyRun.dir, AS, async () => ({ status: 404 }), () => T0, url => probePrivateGitHubLink(url, proxyRunner));
+    if ('error' in proxyOut) throw new Error(proxyOut.error.detail);
+    expect(proxyOut.receipts.every(r => r.verdict === 'live' && r.status === 200 && r.probe === 'gh-api')).toBe(true);
+    expect(decide(proxyRun.dir, BUILD, T0)).toMatchObject({ ok: true, passed: STEPS });
+
+    // Real 404 when both --hostname github.com and default gh api return 404 stays strictly fail-closed.
+    const notFoundCalls: Array<{ cmd: string; args: string[] }> = [];
+    const notFoundRes = probePrivateGitHubLink('https://github.com/acme/missing', (cmd, args) => {
+      notFoundCalls.push({ cmd, args });
       return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
     });
     expect(notFoundRes).toEqual({ live: false, status: 404, error: 'private GitHub target not found' });
-    expect(notFoundCalls).toHaveLength(1);
-    expect(notFoundCalls[0]!.slice(0, 3)).toEqual(['api', '--hostname', 'github.com']);
+    expect(notFoundCalls).toHaveLength(2);
+    expect(notFoundCalls[0]!.args.slice(0, 3)).toEqual(['api', '--hostname', 'github.com']);
+    expect(notFoundCalls[1]!.args.includes('--hostname')).toBe(false);
+    expect(notFoundCalls.some(c => c.cmd === 'git')).toBe(false);
+
+    // When --hostname github.com returns 404 (unauthenticated) and default gh api has no auth at all, repo root still falls back to git ls-remote.
+    const gitFallbackCalls: Array<{ cmd: string; args: string[] }> = [];
+    const gitFallbackRes = probePrivateGitHubLink('https://github.com/acme/private-skills', (cmd, args) => {
+      gitFallbackCalls.push({ cmd, args });
+      if (cmd === 'gh' && args.includes('--hostname')) return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+      if (cmd === 'gh') return { status: 1, stdout: '', stderr: 'To get started with GitHub CLI, please run: gh auth login' };
+      return { status: 0, stdout: '322312e5630d20cacd126a6c53b7297b943e08c9\tHEAD\n', stderr: '' };
+    });
+    expect(gitFallbackRes).toEqual({ live: true, status: 200, via: 'git-ls-remote' });
+    expect(gitFallbackCalls.filter(c => c.cmd === 'git')).toHaveLength(1);
   });
 
   test('repo root and .git fall back to git ls-remote when gh is unavailable or unauthenticated', async () => {
