@@ -8,6 +8,7 @@ import { AgentModelError, parseAgentModel, resolveAgentModel } from '../lib/agen
 import { FRONTIER_MODELS, MODEL_FAMILIES, newestModel } from '../lib/model-families';
 import {
   classifyEscalation,
+  classifyModel,
   detectAvailableProviders,
   ESCALATION_CAP_MAX_USD,
   ESCALATION_CAP_MIN_USD,
@@ -86,6 +87,8 @@ describe('Google families and escalation catalog', () => {
     expect(FRONTIER_MODELS).toEqual(['claude-opus-5-5', 'gemini-4-neon']);
     expect(MODEL_FAMILIES.find(f => f.family === 'neon')).toEqual({ family: 'neon', provider: 'google', model: 'gemini-4-neon' });
     expect(MODEL_FAMILIES.find(f => f.family === 'carbon')).toEqual({ family: 'carbon', provider: 'google', model: 'gemini-4-carbon', readOnlyAuditOnly: true });
+    expect(MODEL_FAMILIES.find(f => f.family === 'particle')).toEqual({ family: 'particle', provider: 'particle', model: 'particle-1' });
+    expect(newestModel('particle')).toBe('particle-1');
     expect(parseAgentModel('neon')).toEqual({ kind: 'model', provider: 'google', model: 'gemini-4-neon', family: 'neon' });
     expect(parseAgentModel('carbon')).toBeNull();
   });
@@ -846,5 +849,143 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       const plan = selectEscalationModels(providers, 'google');
       expect(plan.review_model_id?.startsWith('google/'), providers.join(',')).not.toBe(true);
     }
+  });
+
+  test('gstack-models classify --model classifies particle-1 variants with overlay, rung, and split routing', () => {
+    const { env } = fixture();
+    for (const args of [
+      ['classify', '--model', 'particle-1'],
+      ['classify', '--model', 'particle/particle-1'],
+      ['classify', '--model=particle/particle-1', '--json'],
+      ['classify', 'particle/particle-1'],
+      ['classify', 'particle-1'],
+      ['classify', '--model', 'particle'],
+    ]) {
+      const res = runModelsCli(args, env);
+      expect(res.code, args.join(' ') + res.stderr).toBe(0);
+      expect(res.stderr).toBe('');
+      expect(JSON.parse(res.stdout)).toMatchObject({
+        schemaVersion: 1,
+        command: 'classify',
+        offline: true,
+        model: 'particle-1',
+        provider: 'particle',
+        family: 'particle',
+        provider_family: 'deepseek',
+        overlay: 'particle',
+        overlay_path: 'model-overlays/particle.md',
+        rung: 'light',
+        loadout: 'lean',
+        routing: {
+          recommended_for: ['bounded_bug_fix', 'structural_refactor', 'rfc_ambiguity_check'],
+          escalate_to_frontier_for: ['multi_file_code_review'],
+        },
+      });
+    }
+
+    expect(classifyModel('particle-ai/particle-1')).toMatchObject({
+      model: 'particle-1',
+      provider: 'particle-ai',
+      family: 'particle',
+      provider_family: 'deepseek',
+      overlay: 'particle',
+      overlay_path: 'model-overlays/particle.md',
+      rung: 'light',
+    });
+
+    expect(classifyModel('openrouter/particle-ai/particle-1')).toMatchObject({
+      model: 'particle-1',
+      provider: 'particle-ai',
+      family: 'particle',
+      provider_family: 'deepseek',
+      overlay: 'particle',
+      rung: 'light',
+    });
+
+    expect(classifyModel('anthropic/claude-opus-5-5')).toMatchObject({
+      model: 'claude-opus-5-5',
+      provider: 'anthropic',
+      family: 'opus',
+      provider_family: 'anthropic',
+      overlay: 'claude',
+      overlay_path: 'model-overlays/claude.md',
+      rung: 'strong',
+      routing: {
+        recommended_for: ['general_engineering', 'multi_file_code_review'],
+        escalate_to_frontier_for: [],
+      },
+    });
+
+    expect(classifyModel('openai/particle-1')).toMatchObject({
+      provider: 'openai',
+      overlay: null,
+      overlay_path: null,
+    });
+
+    expect(classifyModel('custom-vendor/unknown-9')).toMatchObject({
+      model: 'unknown-9',
+      provider: 'custom-vendor',
+      family: null,
+      provider_family: null,
+      overlay: null,
+      overlay_path: null,
+      rung: 'unknown',
+      loadout: 'lean',
+    });
+
+    expect(modelsMain(['classify', '--model'], env).code).toBe(2);
+    expect(modelsMain(['classify', '--model', 'particle-1', '--model', 'opus'], env).code).toBe(2);
+    expect(modelsMain(['classify', 'particle-1', 'extra-arg'], env).code).toBe(2);
+  });
+
+  test('particle-1 split routing keeps routine fixes local and escalates code review and risk surfaces to frontier', () => {
+    const { env } = enabledFixture();
+
+    const boundedFix = classifyCli(['--model', 'particle/particle-1', '--paths', 'src/utils/format.ts', '--tag', 'bug-fix'], env);
+    expect(boundedFix.code).toBe(0);
+    expect(boundedFix.out).toMatchObject({
+      escalate: false,
+      tier: 'none',
+      reason: 'no_escalation_trigger',
+    });
+
+    const particleReview = classifyCli(['--model', 'particle/particle-1', '--tag', 'review', '--providers', 'anthropic,openai,google'], env);
+    expect(particleReview.code).toBe(0);
+    expect(particleReview.out).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      trigger: 'split_routing:multi_file_code_review',
+      tag: 'escalated:hard',
+      build_model_id: 'anthropic/claude-fable-5-2',
+      review_model_id: 'openai/gpt-6.2-astra',
+      review_cross_family: true,
+    });
+
+    const envParticleReview = classifyEscalation(
+      { tags: ['code-review'], providers: ['anthropic', 'openai', 'google'] },
+      { env: { ...env, GSTACK_MODEL: 'particle/particle-1' } },
+    );
+    expect(envParticleReview).toMatchObject({
+      escalate: true,
+      trigger: 'split_routing:multi_file_code_review',
+      tag: 'escalated:hard',
+    });
+
+    const frontierReview = classifyCli(['--builder-provider', 'anthropic', '--tag', 'review', '--providers', 'anthropic,openai,google'], env);
+    expect(frontierReview.code).toBe(0);
+    expect(frontierReview.out).toMatchObject({
+      escalate: false,
+      reason: 'no_escalation_trigger',
+    });
+
+    const particleAuth = classifyCli(['--builder-provider', 'particle', '--paths', 'src/auth/jwt.ts', '--providers', 'anthropic,openai,google'], env);
+    expect(particleAuth.code).toBe(0);
+    expect(particleAuth.out).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      trigger: 'risk_surface:auth_security',
+      tag: 'escalated:mission-critical',
+      review_cross_family: true,
+    });
   });
 });

@@ -33,7 +33,6 @@ const HISTORY: readonly RegExp[] = [
 
 const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'lib/pricing.ts': { ids: '*', why: 'prices runs on every model, older ones included; pricing is outside this rule' },
-  'scripts/typecheck-test-baseline.json': { ids: '*', why: 'recorded test-code type diagnostics, not a model choice' },
   'scripts/models.ts': { ids: ['gpt-5.6-sol', 'gpt-6-astra', 'claude-opus-4-7', 'claude-fable-5'], why: 'prompt-overlay names for the model a user runs, recognized, never picked' },
   'scripts/resolvers/model-overlay.ts': { ids: ['gpt-5.6-sol'], why: 'the Sol overlay, selected only when the user runs exactly that model' },
   'scripts/resolvers/preamble/generate-completeness-section.ts': { ids: ['gpt-5.6-sol'], why: 'the Sol overlay, selected only when the user runs exactly that model' },

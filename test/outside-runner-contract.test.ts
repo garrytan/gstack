@@ -499,6 +499,11 @@ describe('api runner (supplied-input review)', () => {
       expect(expandModelAlias(`${entry.provider}/${entry.family}`)).toBe(`${entry.provider}/${entry.model}`);
     }
     expect(expandModelAlias('anthropic/astra')).toBe('anthropic/astra');
+    expect(expandModelAlias('particle')).toBe('particle-1');
+    expect(expandModelAlias('particle/particle')).toBe('particle/particle-1');
+    expect(modelFamily('particle')).toBe('deepseek');
+    expect(modelFamily('particle/particle-1')).toBe('deepseek');
+    expect(modelFamily('openrouter/particle-ai/particle-1')).toBe('deepseek');
     expect(expandModelAlias(`openai/${newestModel('astra')}`)).toBe(`openai/${newestModel('astra')}`);
 
     const openaiEnv = { ...cleanEnv(emptyBin), OPENAI_API_KEY: 'sk-test', OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1` };

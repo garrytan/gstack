@@ -75,7 +75,7 @@ const FAMILY_RULES: Array<[ModelFamily, RegExp]> = [
   ['google', /^(google\/|gemini|gemma)/],
   ['xai', /^(xai\/|grok)/],
   ['deepseek', /^(deepseek\/|deepseek)/],
-  ['deepseek', /^(particle-ai\/|particle\/)?particle-1$/],
+  ['deepseek', /^(?:openrouter\/)?(?:particle-ai\/|particle\/)?particle-1(?:-[a-z0-9._-]+)?$/],
   ['qwen', /^(qwen\/|qwen|alibaba\/)/],
   ['zai', /^(zai\/|glm)/],
   ['moonshot', /^(moonshotai\/|moonshot\/|kimi)/],
@@ -83,11 +83,15 @@ const FAMILY_RULES: Array<[ModelFamily, RegExp]> = [
   ['mistral', /^(mistral(ai)?\/|mistral|mixtral|codestral)/],
   ['minimax', /^(minimax\/|minimax)/],
 ];
-const SHORT_ALIAS_ENTRIES: ReadonlyMap<string, { provider: ModelFamily; model: string }> = new Map(
-  MODEL_FAMILIES.map(entry => [entry.family, { provider: entry.provider as ModelFamily, model: entry.model }] as const),
+const PROVIDER_FAMILY_MAP: Readonly<Record<string, ModelFamily>> = {
+  particle: 'deepseek',
+  'particle-ai': 'deepseek',
+};
+const SHORT_ALIAS_ENTRIES: ReadonlyMap<string, { provider: string; model: string }> = new Map(
+  MODEL_FAMILIES.map(entry => [entry.family, { provider: entry.provider, model: entry.model }] as const),
 );
 const SHORT_FAMILY_ALIASES: ReadonlyMap<string, ModelFamily> = new Map<string, ModelFamily>([
-  ...MODEL_FAMILIES.map(entry => [entry.family, entry.provider as ModelFamily] as const),
+  ...MODEL_FAMILIES.map(entry => [entry.family, (PROVIDER_FAMILY_MAP[entry.provider] ?? entry.provider) as ModelFamily] as const),
   ['argon', 'google'],
   ['hydrogen', 'google'],
 ]);
