@@ -43,9 +43,7 @@ _dc_url() { printf '(%s; %s#%s)' "$1" "$DOCS" "$(gstack_result_anchor "$1")"; }
 # itself says `fix: ...` (the floor, a skipped upgrade, a Node pin).
 _dc_row() {
   local status="$1" id="$2" detail="$3" fix="${4:-}" code="${5:-}"
-  detail=$(printf %s "$detail" | tr '	
-' '   '); fix=$(printf %s "$fix" | tr '	
-' '   ')
+  detail=$(printf %s "$detail" | tr '\t\r\n' '   '); fix=$(printf %s "$fix" | tr '\t\r\n' '   ')
   _dc_rows="$_dc_rows$status	$id	$detail	$fix	$code
 "
   [ "$status" = FAIL ] && _dc_failed="${_dc_failed:+$_dc_failed,}$id"
