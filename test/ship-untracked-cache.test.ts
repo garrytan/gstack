@@ -1,13 +1,17 @@
 /**
  * Issue #5161: pre-existing or mid-run untracked pure-cache artifacts
- * (__pycache__/, *.pyc, *.pyo, .pytest_cache/, .mypy_cache/, .ruff_cache/,
- * .DS_Store, Thumbs.db, root .bun/) must not create an expensive dead end
- * between gstack-wtree, commitRelease, and Step 16 route().
+ * (__pycache__/, .pytest_cache/, .mypy_cache/, .ruff_cache/, .DS_Store,
+ * Thumbs.db, root .bun/) must not create an expensive dead end between
+ * gstack-wtree, commitRelease, and Step 16 route().
  *
- * Also proves strict tree-integrity negative controls: untracked source files
- * and tracked files under cache directories still count and never bypass review.
+ * Also proves strict tree-integrity negative controls: loose sourceless *.pyc
+ * outside __pycache__/, untracked source files, POSIX backslash filenames,
+ * staged renames into release metadata, subdirectory preflight calls, nested
+ * repos named __pycache__, and tracked files under cache directories still
+ * count and never bypass review.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { collectLive } from '../lib/review-collect';
@@ -48,29 +52,30 @@ const snapshot = (f: ShipFx, name = 'post') => {
 };
 
 describe('isWtreeCachePath predicate', () => {
-  test('matches deterministic tool/OS cache paths and rejects source, nested .bun, and lookalikes', () => {
+  test('matches deterministic tool/OS cache paths and rejects sourceless .pyc, backslash filenames, nested .bun, and lookalikes', () => {
     const yes = [
       '.bun',
       '.bun/cache/x',
       '__pycache__/a.cpython-312.pyc',
       'scripts/__pycache__/bench_v1_summary.cpython-310.pyc',
-      'scripts\\__pycache__\\bench.pyc',
       '.pytest_cache/v/cache/nodeids',
       'sub/.pytest_cache/README.md',
       '.mypy_cache/3.12/mod.data.json',
       'pkg/.mypy_cache/x',
       '.ruff_cache/0.8/cache',
       'pkg/.ruff_cache/x',
-      'root.pyc',
-      'scripts/mod.pyc',
-      'scripts/mod.pyo',
       '.DS_Store',
       'scripts/.DS_Store',
       'Thumbs.db',
       'scripts/Thumbs.db',
     ];
     const no = [
+      'root.pyc',
+      'scripts/sourceless.pyc',
+      'scripts/sourceless.pyo',
+      'notes\\__pycache__\\draft.ts',
       'pkg/.bun/x',
+      'pkg/__pycache__/',
       'scripts/__pycache__',
       '__pycache__',
       'x__pycache__y/code.py',
@@ -100,7 +105,6 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
       const cacheFile = 'scripts/__pycache__/bench_v1_summary.cpython-310.pyc';
       f.write({ [cacheFile]: 'bytecode\n' });
 
-      // Step 5 evidence, Step 11.5 reviewed tree, Step 12 version, Step 14.5 docs snapshot all run with the cache file present.
       const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
       const reviewed = wtree(f);
       const ev = f.run(EVIDENCE, ['run', '--label', 'tests', '--', 'printf " 3 pass\n 0 fail\nRan 3 tests across 1 file. [5.00ms]\n"']);
@@ -114,7 +118,7 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
       expect(blocked.stdout).toContain('uncommitted cache artifacts outside release metadata');
       expect(blocked.stdout).toContain(cacheFile);
       expect(blocked.stdout).toContain('.git/info/exclude');
-      expect(blocked.stdout).toContain('no new review is needed');
+      expect(blocked.stdout).toContain('no new /gstack-ship review is needed');
 
       if (cleanupMode === 'exclude') {
         fs.appendFileSync(path.join(f.work, '.git', 'info', 'exclude'), '/scripts/__pycache__/\n');
@@ -147,6 +151,21 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(r.stdout).toContain('.git/info/exclude');
   });
 
+  test('commitRelease stops on a staged rename of a non-release file into release metadata (git mv README.md TODOS.md)', () => {
+    const f = fx();
+    const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
+    const reviewed = wtree(f);
+    const post = snapshot(f);
+    const headBefore = f.git('rev-parse', 'HEAD').stdout.trim();
+
+    expect(f.git('mv', 'README.md', 'TODOS.md').status).toBe(0);
+
+    const r = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--reviewed-base', reviewedBase, '--docs-post', post, '--lane', LANE]);
+    expect(r.status).toBe(3);
+    expect(r.stdout).toContain('STOP: uncommitted changes outside release metadata: README.md');
+    expect(f.git('rev-parse', 'HEAD').stdout.trim()).toBe(headBefore);
+  });
+
   test('preflight stops early on pre-existing untracked cache artifacts before review binds', () => {
     const f = fx({ 'scripts/bench.py': 'print("v1")\n' }, { 'scripts/bench.py': 'print("v2")\n' });
     f.write({ 'scripts/__pycache__/bench_v1_summary.cpython-310.pyc': 'bytecode\n' });
@@ -163,6 +182,30 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     const ok = f.run(PREFLIGHT, ['--base', 'main']);
     expect(ok.status, ok.stdout + ok.stderr).toBe(0);
     expect(ok.stdout).not.toContain('UNTRACKED_CACHE:');
+  });
+
+  test('preflight invoked from a subdirectory scans from repo root (nested .bun kept, sibling __pycache__ caught)', () => {
+    const f = fx({ 'packages/api/index.ts': 'export const api = 1;\n' }, { 'packages/api/index.ts': 'export const api = 2;\n' });
+    const subDir = path.join(f.work, 'packages', 'api');
+    const runInSub = (args: string[]) => spawnSync(PREFLIGHT, args, {
+      cwd: subDir,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { ...process.env, HOME: f.root, GSTACK_HOME: f.state, GSTACK_STATE_ROOT: f.state, PATH: `${path.join(f.root, 'stub')}:${process.env.PATH}` },
+    });
+
+    // Nested packages/api/.bun/x must NOT be misclassified as root .bun when run from packages/api.
+    f.write({ 'packages/api/.bun/x': 'nested\n' });
+    const nested = runInSub(['--base', 'main']);
+    expect(nested.status, nested.stdout + nested.stderr).toBe(0);
+    expect(nested.stdout).not.toContain('UNTRACKED_CACHE:');
+    expect(lineOf(nested.stdout, 'UNTRACKED')).toContain('packages/api/.bun/x');
+
+    // Sibling scripts/__pycache__/a.pyc MUST still be caught when run from packages/api.
+    f.write({ 'scripts/__pycache__/a.cpython-310.pyc': 'py\n' });
+    const caught = runInSub(['--base', 'main']);
+    expect(caught.status).toBe(3);
+    expect(lineOf(caught.stdout, 'UNTRACKED_CACHE')).toContain('scripts/__pycache__/a.cpython-310.pyc');
   });
 
   test('preflight surfaces non-cache untracked files outside release metadata without blocking legitimate new source', () => {
@@ -182,7 +225,7 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(r.stdout).toContain('.git/info/exclude');
   });
 
-  test('gstack-wtree, worktreeFingerprint and collectLive exclude deterministic untracked caches while keeping tracked files and non-cache paths', () => {
+  test('gstack-wtree, worktreeFingerprint and collectLive exclude deterministic untracked caches while keeping sourceless .pyc, backslash filenames, nested repos, and tracked files', () => {
     const f = fx();
     const cleanTree = wtree(f);
     const cleanFp = worktreeFingerprint(f.work);
@@ -192,8 +235,6 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
       '.bun/cache/x': 'bun\n',
       '__pycache__/root.cpython-312.pyc': 'py\n',
       'scripts/__pycache__/a.cpython-310.pyc': 'py\n',
-      'scripts/loose.pyc': 'py\n',
-      'scripts/loose.pyo': 'py\n',
       '.pytest_cache/v/cache/nodeids': '[]\n',
       'pkg/.mypy_cache/3.12/mod.data.json': '{}\n',
       'pkg/.ruff_cache/0.8/cache': 'x\n',
@@ -213,28 +254,58 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(live.untracked).toEqual([]);
     expect(live.paths.some(p => isWtreeCachePath(p))).toBe(false);
 
-    // Negative control 1: nested .bun/ still counts (only root .bun/ is excluded).
+    // Negative control 1: loose sourceless .pyc outside __pycache__/ still counts.
+    f.write({ 'scripts/sourceless.pyc': 'bytecode-module\n' });
+    expect(wtree(f)).not.toBe(cleanTree);
+    const looseFp = worktreeFingerprint(f.work);
+    if (cleanFp.ok && looseFp.ok) expect(looseFp.sha256).not.toBe(cleanFp.sha256);
+    fs.rmSync(path.join(f.work, 'scripts', 'sourceless.pyc'));
+    expect(wtree(f)).toBe(cleanTree);
+
+    // Negative control 2: POSIX filename with literal backslashes still counts in both wtree and worktreeFingerprint.
+    f.write({ 'notes\\__pycache__\\draft.ts': 'export const ok = 1;\n' });
+    expect(wtree(f)).not.toBe(cleanTree);
+    const bsFp = worktreeFingerprint(f.work);
+    if (cleanFp.ok && bsFp.ok) expect(bsFp.sha256).not.toBe(cleanFp.sha256);
+    expect(collectLive(f.work, 'origin/main').untracked).toContain('notes\\__pycache__\\draft.ts');
+    fs.rmSync(path.join(f.work, 'notes\\__pycache__\\draft.ts'));
+    expect(wtree(f)).toBe(cleanTree);
+
+    // Negative control 3: nested .bun/ still counts (only root .bun/ is excluded).
     f.write({ 'pkg/.bun/x': 'nested\n' });
     expect(wtree(f)).not.toBe(cleanTree);
     fs.rmSync(path.join(f.work, 'pkg', '.bun'), { recursive: true, force: true });
     expect(wtree(f)).toBe(cleanTree);
 
-    // Negative control 2: directory named foo.pyc/ holding real source still counts.
+    // Negative control 4: directory named foo.pyc/ holding real source still counts.
     f.write({ 'scripts/foo.pyc/real.ts': 'export const r = 1;\n' });
     expect(wtree(f)).not.toBe(cleanTree);
     expect(collectLive(f.work, 'origin/main').untracked).toContain('scripts/foo.pyc/real.ts');
     fs.rmSync(path.join(f.work, 'scripts', 'foo.pyc'), { recursive: true, force: true });
     expect(wtree(f)).toBe(cleanTree);
 
-    // Negative control 3: symlink literally named scripts/__pycache__ still counts.
+    // Negative control 5: symlink literally named scripts/__pycache__ still counts.
     fs.rmSync(path.join(f.work, 'scripts', '__pycache__'), { recursive: true, force: true });
     fs.symlinkSync(path.join(f.work, 'src'), path.join(f.work, 'scripts', '__pycache__'));
     expect(wtree(f)).not.toBe(cleanTree);
     fs.unlinkSync(path.join(f.work, 'scripts', '__pycache__'));
     expect(wtree(f)).toBe(cleanTree);
 
-    // Negative control 4: ignored __pycache__/ with a tracked file inside still fingerprints and tracks edits/deletes.
-    f.write({ '.gitignore': '__pycache__/\n*.pyc\n' });
+    // Negative control 6: embedded git repo named pkg/__pycache__ still counts in both wtree and worktreeFingerprint.
+    const nestedRepo = path.join(f.work, 'pkg', '__pycache__');
+    fs.mkdirSync(nestedRepo, { recursive: true });
+    spawnSync('git', ['init', '-q'], { cwd: nestedRepo, timeout: 10_000 });
+    fs.writeFileSync(path.join(nestedRepo, 'mod.py'), 'x = 1\n');
+    spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'add', 'mod.py'], { cwd: nestedRepo, timeout: 10_000 });
+    spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init'], { cwd: nestedRepo, timeout: 10_000 });
+    expect(wtree(f)).not.toBe(cleanTree);
+    const nestedRepoFp = worktreeFingerprint(f.work);
+    if (cleanFp.ok && nestedRepoFp.ok) expect(nestedRepoFp.sha256).not.toBe(cleanFp.sha256);
+    fs.rmSync(nestedRepo, { recursive: true, force: true });
+    expect(wtree(f)).toBe(cleanTree);
+
+    // Negative control 7: ignored __pycache__/ with a tracked file inside still fingerprints and tracks edits/deletes.
+    f.write({ '.gitignore': '__pycache__/\n' });
     f.git('add', '.gitignore');
     f.write({ 'scripts/__pycache__/tracked.pyc': 'v1\n' });
     f.git('add', '-f', 'scripts/__pycache__/tracked.pyc');
@@ -250,10 +321,14 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(wtree(f)).not.toBe(trackedTree);
   });
 
-  test('negative controls: untracked .ts source excluded or deleted after review STILL fails finish with behavior=1', () => {
-    for (const action of ['exclude', 'delete'] as const) {
+  test('negative controls: untracked .ts source or loose sourceless .pyc excluded/deleted after review STILL fails finish with behavior=1', () => {
+    for (const [file, action] of [
+      ['src/untracked-helper.ts', 'exclude'],
+      ['src/untracked-helper.ts', 'delete'],
+      ['scripts/sourceless.pyc', 'delete'],
+    ] as const) {
       const f = fx();
-      f.write({ 'src/untracked-helper.ts': 'export const secretCheck = () => true;\n' });
+      f.write({ [file]: 'export const secretCheck = () => true;\n' });
       const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
       const reviewed = wtree(f);
       const post = snapshot(f);
@@ -261,18 +336,18 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
       const finishArgs = ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--reviewed-base', reviewedBase, '--docs-post', post, '--lane', LANE];
       const uncommitted = f.run(RELEASE, finishArgs);
       expect(uncommitted.status).toBe(3);
-      expect(uncommitted.stdout).toContain('STOP: uncommitted changes outside release metadata: src/untracked-helper.ts');
+      expect(uncommitted.stdout).toContain(`STOP: uncommitted changes outside release metadata: ${file}`);
 
       if (action === 'exclude') {
-        fs.appendFileSync(path.join(f.work, '.git', 'info', 'exclude'), '/src/untracked-helper.ts\n');
+        fs.appendFileSync(path.join(f.work, '.git', 'info', 'exclude'), `/${file}\n`);
       } else {
-        fs.rmSync(path.join(f.work, 'src', 'untracked-helper.ts'));
+        fs.rmSync(path.join(f.work, file));
       }
 
       const blocked = f.run(RELEASE, finishArgs);
       expect(blocked.status).toBe(3);
       expect(lineOf(blocked.stdout, 'ROUTE')).toMatch(/behavior=1 /);
-      expect(blocked.stdout).toContain('STOP: behavior, tests or build inputs changed since review (src/untracked-helper.ts)');
+      expect(blocked.stdout).toContain(`STOP: behavior, tests or build inputs changed since review (${file})`);
     }
   });
 

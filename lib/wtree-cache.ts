@@ -4,16 +4,17 @@
  * pre-ship snapshots (bin/gstack-docs-candidate), and live review collection
  * (lib/review-collect.ts).
  *
- * Tracked files under any of these paths still count. Matches bin/gstack-wtree's
- * untracked cache filter verbatim.
+ * Python bytecode is excluded only inside __pycache__/ (never bare *.pyc/*.pyo
+ * outside __pycache__/, which CPython can import as sourceless modules).
+ * Paths must be Git's forward-slash repo-relative paths (never rewrite literal
+ * POSIX backslashes). Tracked files under any of these paths still count.
  */
 export const WTREE_CACHE_DIRS = ['__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'] as const;
 export const WTREE_CACHE_FILES = ['.DS_Store', 'Thumbs.db'] as const;
 
-const CACHE_DIR = /(?:^|\/)(?:__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)\//;
-const CACHE_FILE = /(?:^|\/)(?:\.DS_Store|Thumbs\.db)$|\.py[co]$/;
+const CACHE_DIR = /(?:^|\/)(?:__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)\/.+/;
+const CACHE_FILE = /(?:^|\/)(?:\.DS_Store|Thumbs\.db)$/;
 
 export function isWtreeCachePath(relPath: string): boolean {
-  const p = relPath.replace(/\\/g, '/');
-  return p === '.bun' || p.startsWith('.bun/') || CACHE_DIR.test(p) || CACHE_FILE.test(p);
+  return relPath === '.bun' || relPath.startsWith('.bun/') || CACHE_DIR.test(relPath) || CACHE_FILE.test(relPath);
 }

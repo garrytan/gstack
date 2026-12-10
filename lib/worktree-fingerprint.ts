@@ -20,8 +20,8 @@
  *
  * What it leaves out on purpose: files git ignores, and staging that only
  * mirrors what is on disk (git add, git add -N, git reset on a path).
- * Deterministic untracked cache artifacts (root .bun/, __pycache__/, *.pyc,
- * *.pyo, .pytest_cache/, .mypy_cache/, .ruff_cache/, .DS_Store, Thumbs.db;
+ * Deterministic untracked cache artifacts (root .bun/, __pycache__/,
+ * .pytest_cache/, .mypy_cache/, .ruff_cache/, .DS_Store, Thumbs.db;
  * lib/wtree-cache.ts) are left out as gstack-wtree does.
  *
  * It never writes to the repository. Every GIT_* variable is dropped before

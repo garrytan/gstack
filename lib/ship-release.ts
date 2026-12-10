@@ -183,9 +183,10 @@ function commitRelease(cwd: string, release: string[], trailer: string | undefin
     if (!entry) continue;
     const xy = entry.slice(0, 2);
     const p = entry.slice(3);
-    if (xy.includes('R') || xy.includes('C')) i++;
+    const from = xy.includes('R') || xy.includes('C') ? raw[++i] : undefined;
     if (xy === '!!') continue;
     dirty.push({ xy, path: p });
+    if (xy.includes('R') && from) dirty.push({ xy: 'D ', path: from });
   }
   const outside = dirty.filter(e => !release.includes(e.path));
   const cache = outside.filter(e => e.xy === '??' && isWtreeCachePath(e.path)).map(e => e.path);
@@ -199,10 +200,10 @@ function commitRelease(cwd: string, release: string[], trailer: string | undefin
     return false;
   }
   if (cache.length) {
-    r.stop(`uncommitted cache artifacts outside release metadata: ${short(cache, 8)}; delete them or add them to .git/info/exclude, then rerun (untracked cache paths are excluded from the review fingerprint, so no new review is needed)`);
+    r.stop(`uncommitted cache artifacts outside release metadata: ${short(cache, 8)}; delete them or add them to .git/info/exclude, then rerun (untracked cache paths are excluded from the gstack-wtree review fingerprint, so no new /gstack-ship review is needed)`);
     return false;
   }
-  const meta = dirty.filter(e => release.includes(e.path)).map(e => e.path);
+  const meta = [...new Set(dirty.filter(e => release.includes(e.path)).map(e => e.path))];
   if (!meta.length) { r.add('COMMIT: nothing left to commit'); return true; }
   git(cwd, ['add', '--', ...meta]);
   const v = meta.includes('VERSION') && fs.existsSync(path.join(cwd, 'VERSION')) ? fs.readFileSync(path.join(cwd, 'VERSION'), 'utf8').trim() : null;
