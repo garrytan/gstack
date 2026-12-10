@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { runGeneration } from '../scripts/gen-skill-docs';
-import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, runSetup } from './helpers/install-fixture';
+import { cleanupFixtures, cleanupSeed, fixtureWriteFileSync, makeFixture, makeSource, runSetup } from './helpers/install-fixture';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-5260-'));
 const allRenderDir = path.join(tmp, 'all');
@@ -112,6 +112,20 @@ describe('#5260: Codex and external host $HOME/${HOME} path rewrites', () => {
     expect(codexDoc).toContain('Read `$GSTACK_ROOT/document-release/SKILL.md` and its sections.');
     expect(codexDoc).not.toContain('.agents/skills/gstack/document-release');
   });
+
+  test('external host gstack-upgrade resolves source checkouts via .source-path, never a runtime root', () => {
+    for (const [hostSubdir, expectedSourcePath] of [
+      ['.agents', '$GSTACK_ROOT/.source-path'],
+      ['.factory', '$GSTACK_ROOT/.source-path'],
+      ['.opencode', '$HOME/.config/opencode/skills/gstack/.source-path'],
+    ] as const) {
+      const md = fs.readFileSync(path.join(allRenderDir, hostSubdir, 'skills', 'gstack-upgrade', 'SKILL.md'), 'utf8');
+      expect(md, hostSubdir).toContain(`cat "${expectedSourcePath}" 2>/dev/null`);
+      expect(md, hostSubdir).toContain('INSTALL_DIR="$_SRC"');
+      expect(md, hostSubdir).not.toContain('elif [ -d "$GSTACK_ROOT" ]');
+      expect(md, hostSubdir).not.toContain('INSTALL_DIR="$HOME/.config/opencode/skills/gstack"');
+    }
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('#5260: ./setup --status verifies section-file SKILL.md and ${HOME} pointers', () => {
@@ -128,7 +142,7 @@ describe.skipIf(process.platform === 'win32')('#5260: ./setup --status verifies 
     const docSection = path.join(f.home, '.codex', 'skills', 'gstack-ship', 'sections', 'documentation.md');
     const orig = fs.readFileSync(docSection, 'utf8');
     expect(orig).toContain('Read `$GSTACK_ROOT/document-release/SKILL.md`');
-    fs.writeFileSync(docSection, orig.replace('$GSTACK_ROOT/document-release/SKILL.md', '${HOME}/.agents/skills/gstack/document-release/SKILL.md'));
+    fixtureWriteFileSync(docSection, orig.replace('$GSTACK_ROOT/document-release/SKILL.md', '${HOME}/.agents/skills/gstack/document-release/SKILL.md'));
 
     const badStatus = runSetup(f, path.join(src, 'setup'), ['--status']);
     expect(badStatus.status).toBe(1);

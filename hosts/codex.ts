@@ -45,9 +45,9 @@ const codex = defineHost({
   // the checkout behind the runtime root via .source-path, and the remaining
   // relative paths target .agents/skills.
   pathRewrites: [
-    { from: 'if [ -d "$HOME/.claude/skills/gstack/.git" ]', to: 'if [ -d "$(cat "$GSTACK_ROOT/.source-path" 2>/dev/null)/.git" ]' },
+    { from: 'if [ -d "$HOME/.claude/skills/gstack/.git" ]', to: 'if _SRC=$(cat "$GSTACK_ROOT/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -d "$_SRC/.git" ]' },
     { from: 'elif [ -d "$HOME/.claude/skills/gstack" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'elif _SRC=$(cat "$GSTACK_ROOT/.source-path" 2>/dev/null) && [ -n "$_SRC" ] && [ -d "$_SRC" ]; then\n  INSTALL_TYPE="vendored-global"\n  INSTALL_DIR="$_SRC"' },
-    { from: 'INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'INSTALL_DIR="$(cat "$GSTACK_ROOT/.source-path")"' },
+    { from: 'INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'INSTALL_DIR="$_SRC"' },
     { from: '${HOME}/.claude/skills/gstack', to: '$GSTACK_ROOT' },
     { from: '$HOME/.claude/skills/gstack', to: '$GSTACK_ROOT' },
     { from: '~/.claude/skills/gstack', to: '$GSTACK_ROOT' },
