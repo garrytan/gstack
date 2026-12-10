@@ -127,69 +127,229 @@ done
 
 # Strip non-version prefix (>=, ^, ~, v, whitespace) to extract MAJOR.MINOR.PATCH.
 normalize_semver() {
-  printf '%s' "$1" | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
+  printf '%s\n' "$1" | awk '
+    match($0, /[0-9]+\.[0-9]+\.[0-9]+/) {
+      print substr($0, RSTART, RLENGTH);
+      exit;
+    }
+  '
 }
 
-# Return 0 if semver $1 >= $2, 1 otherwise.
-semver_gte() {
-  a_norm=$(normalize_semver "$1")
-  b_norm=$(normalize_semver "$2")
-  [ -n "$a_norm" ] && [ -n "$b_norm" ] || return 1
-  awk -v a="$a_norm" -v b="$b_norm" '
+# Compare semver $1 against $2. Prints -1, 0, or 1; returns 1 on invalid input.
+semver_cmp() {
+  sc_a=$(normalize_semver "$1")
+  sc_b=$(normalize_semver "$2")
+  [ -n "$sc_a" ] && [ -n "$sc_b" ] || return 1
+  awk -v a="$sc_a" -v b="$sc_b" -v raw_a="$1" -v raw_b="$2" '
     BEGIN {
       split(a, av, ".");
       split(b, bv, ".");
       for (i = 1; i <= 3; i++) {
         ai = (av[i] == "" ? 0 : av[i] + 0);
         bi = (bv[i] == "" ? 0 : bv[i] + 0);
-        if (ai > bi) exit 0;
-        if (ai < bi) exit 1;
+        if (ai > bi) { print 1; exit 0; }
+        if (ai < bi) { print -1; exit 0; }
       }
+      pre_a = "";
+      pre_b = "";
+      if (match(raw_a, /[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+/)) {
+        t = substr(raw_a, RSTART, RLENGTH);
+        sub(/^[0-9]+\.[0-9]+\.[0-9]+-/, "", t);
+        pre_a = t;
+      }
+      if (match(raw_b, /[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+/)) {
+        t = substr(raw_b, RSTART, RLENGTH);
+        sub(/^[0-9]+\.[0-9]+\.[0-9]+-/, "", t);
+        pre_b = t;
+      }
+      if (pre_a == "" && pre_b == "") { print 0; exit 0; }
+      if (pre_a == "") { print 1; exit 0; }
+      if (pre_b == "") { print -1; exit 0; }
+      na = split(pre_a, pa, ".");
+      nb = split(pre_b, pb, ".");
+      n = (na > nb ? na : nb);
+      for (i = 1; i <= n; i++) {
+        if (i > na) { print -1; exit 0; }
+        if (i > nb) { print 1; exit 0; }
+        if (pa[i] == pb[i]) continue;
+        a_num = (pa[i] ~ /^[0-9]+$/);
+        b_num = (pb[i] ~ /^[0-9]+$/);
+        if (a_num && b_num) {
+          print ((pa[i] + 0) > (pb[i] + 0) ? 1 : -1);
+          exit 0;
+        }
+        if (a_num != b_num) {
+          print (a_num ? -1 : 1);
+          exit 0;
+        }
+        print (pa[i] > pb[i] ? 1 : -1);
+        exit 0;
+      }
+      print 0;
       exit 0;
     }
   '
 }
 
-bun_version_of() {
-  cand="$1"
-  [ -x "$cand" ] || return 1
-  "$cand" --version 2>/dev/null | head -n 1 | tr -d '\r'
+# Return 0 if semver $1 >= $2, 1 otherwise.
+semver_gte() {
+  sg_cmp=$(semver_cmp "$1" "$2" 2>/dev/null) || return 1
+  [ "$sg_cmp" -ge 0 ]
 }
 
-# Select the first Bun meeting $1 (required semver), checking GSTACK_BUN_BIN,
-# PATH, $HOME/.bun/bin/bun, and gstack's checksum-verified runtime store.
-# Falls back to the first executable Bun found if none meets $1 yet.
+# Return 0 if semver $1 > $2, 1 otherwise.
+semver_gt() {
+  sg_cmp=$(semver_cmp "$1" "$2" 2>/dev/null) || return 1
+  [ "$sg_cmp" -gt 0 ]
+}
+
+bun_version_of() {
+  bv_cand="$1"
+  [ -f "$bv_cand" ] && [ -x "$bv_cand" ] || return 1
+  "$bv_cand" --version 2>/dev/null | head -n 1 | tr -d '\r'
+}
+
+# Return 0 if candidate path $1 lives inside the managed Bun store $2.
+is_managed_bun_path() {
+  imp_cand="$1"
+  imp_root="${2%/}"
+  [ -n "$imp_cand" ] && [ -n "$imp_root" ] || return 1
+  case "$imp_cand" in
+    "$imp_root"/*) return 0 ;;
+  esac
+  if [ -d "$imp_root" ]; then
+    imp_root_real=$(CDPATH= cd -- "$imp_root" 2>/dev/null && pwd -P || true)
+    imp_cand_dir=$(dirname -- "$imp_cand")
+    imp_cand_real=$(CDPATH= cd -- "$imp_cand_dir" 2>/dev/null && pwd -P || true)
+    if [ -n "$imp_root_real" ] && [ -n "$imp_cand_real" ]; then
+      case "$imp_cand_real" in
+        "$imp_root_real"|"$imp_root_real"/*) return 0 ;;
+      esac
+    fi
+  fi
+  return 1
+}
+
+# Find the first executable bun on PATH outside the managed Bun store $1,
+# skipping empty or relative PATH segments so checkout-local binaries are never probed.
+find_first_user_bun_on_path() {
+  ffu_root="$1"
+  ffu_rest="${PATH:-}"
+  while [ -n "$ffu_rest" ]; do
+    case "$ffu_rest" in
+      *:*)
+        ffu_dir="${ffu_rest%%:*}"
+        ffu_rest="${ffu_rest#*:}"
+        ;;
+      *)
+        ffu_dir="$ffu_rest"
+        ffu_rest=""
+        ;;
+    esac
+    case "$ffu_dir" in
+      /*) ;;
+      *) continue ;;
+    esac
+    ffu_cand="${ffu_dir%/}/bun"
+    if [ -f "$ffu_cand" ] && [ -x "$ffu_cand" ]; then
+      if ! is_managed_bun_path "$ffu_cand" "$ffu_root"; then
+        printf '%s' "$ffu_cand"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+# Select the best Bun meeting $1 (required semver):
+#   0. Explicit GSTACK_BUN_BIN override.
+#   1. Existing user/system Bun (active non-managed PATH binary, $BUN_INSTALL/bin,
+#      $HOME/.bun/bin, $HOME/.local/bin), picking the highest valid >= $1 and
+#      breaking ties in favor of the active PATH binary.
+#   2. Managed fallback store ($GSTACK_BUN_TOOL_ROOT or ~/.local/share/gstack-bun),
+#      consulted only when no existing user/system Bun meets $1, picking the
+#      highest valid >= $1.
+# Falls back to the active/first executable Bun found if none meets $1 yet.
 resolve_bun_bin() {
-  req_min="${1:-$DEFAULT_MIN_BUN}"
+  rb_req="${1:-$DEFAULT_MIN_BUN}"
   if [ -n "${GSTACK_BUN_BIN:-}" ]; then
-    if [ -x "$GSTACK_BUN_BIN" ]; then
+    if [ -f "$GSTACK_BUN_BIN" ] && [ -x "$GSTACK_BUN_BIN" ]; then
       printf '%s' "$GSTACK_BUN_BIN"
       return 0
     fi
     return 1
   fi
 
-  fallback=""
-  found_on_path=$(command -v bun 2>/dev/null || true)
-  bun_tool_root="${GSTACK_BUN_TOOL_ROOT:-$HOME/.local/share/gstack-bun}"
-  for cand in \
-    "$found_on_path" \
-    "$HOME/.local/bin/bun" \
+  rb_fallback=""
+  rb_best_bin=""
+  rb_best_ver=""
+  rb_tool_root="${GSTACK_BUN_TOOL_ROOT:-$HOME/.local/share/gstack-bun}"
+  rb_first_on_path=$(command -v bun 2>/dev/null || true)
+  rb_user_on_path="$rb_first_on_path"
+  if [ -n "$rb_first_on_path" ] && is_managed_bun_path "$rb_first_on_path" "$rb_tool_root"; then
+    rb_user_on_path=$(find_first_user_bun_on_path "$rb_tool_root" 2>/dev/null || true)
+  fi
+
+  rb_bun_install_cand=""
+  if [ -n "${BUN_INSTALL:-}" ]; then
+    rb_bun_install_cand="${BUN_INSTALL%/}/bin/bun"
+  fi
+
+  for rb_cand in \
+    "$rb_user_on_path" \
+    "$rb_bun_install_cand" \
     "$HOME/.bun/bin/bun" \
-    "$bun_tool_root"/*/bun \
-    "$bun_tool_root"/*/bin/bun
+    "$HOME/.local/bin/bun"
   do
-    [ -n "$cand" ] && [ -x "$cand" ] || continue
-    [ -z "$fallback" ] && fallback="$cand"
-    ver=$(bun_version_of "$cand" || true)
-    if [ -n "$ver" ] && semver_gte "$ver" "$req_min"; then
-      printf '%s' "$cand"
-      return 0
+    [ -n "$rb_cand" ] && [ -f "$rb_cand" ] && [ -x "$rb_cand" ] || continue
+    [ -z "$rb_fallback" ] && rb_fallback="$rb_cand"
+    rb_ver=$(bun_version_of "$rb_cand" || true)
+    if [ -n "$rb_ver" ] && semver_gte "$rb_ver" "$rb_req"; then
+      if [ -z "$rb_best_bin" ] || semver_gt "$rb_ver" "$rb_best_ver"; then
+        rb_best_bin="$rb_cand"
+        rb_best_ver="$rb_ver"
+      fi
     fi
   done
 
-  if [ -n "$fallback" ]; then
-    printf '%s' "$fallback"
+  if [ -n "$rb_best_bin" ]; then
+    printf '%s' "$rb_best_bin"
+    return 0
+  fi
+
+  rb_managed_on_path=""
+  if [ -n "$rb_first_on_path" ] && is_managed_bun_path "$rb_first_on_path" "$rb_tool_root"; then
+    rb_managed_on_path="$rb_first_on_path"
+  fi
+  for rb_cand in \
+    "$rb_managed_on_path" \
+    "$rb_tool_root"/*/bun \
+    "$rb_tool_root"/*/bin/bun
+  do
+    [ -n "$rb_cand" ] && [ -f "$rb_cand" ] && [ -x "$rb_cand" ] || continue
+    [ -z "$rb_fallback" ] && rb_fallback="$rb_cand"
+    rb_ver=$(bun_version_of "$rb_cand" || true)
+    if [ -n "$rb_ver" ] && semver_gte "$rb_ver" "$rb_req"; then
+      if [ -z "$rb_best_bin" ] || semver_gt "$rb_ver" "$rb_best_ver"; then
+        rb_best_bin="$rb_cand"
+        rb_best_ver="$rb_ver"
+      fi
+    fi
+  done
+
+
+
+  if [ -n "$rb_best_bin" ]; then
+    printf '%s' "$rb_best_bin"
+    return 0
+  fi
+
+  if [ -n "$rb_first_on_path" ] && [ -f "$rb_first_on_path" ] && [ -x "$rb_first_on_path" ]; then
+    printf '%s' "$rb_first_on_path"
+    return 0
+  fi
+  if [ -n "$rb_fallback" ]; then
+    printf '%s' "$rb_fallback"
     return 0
   fi
   return 1
@@ -260,17 +420,37 @@ shell_quote() {
   done
 }
 
-# Print shell exports; prepend selected Bun's directory to PATH whenever the
-# caller's first `bun` on PATH differs from the selected healthy runtime.
+# Print shell exports; prepend selected Bun's directory to PATH only when the
+# caller's active `bun` on PATH is missing or older than the selected runtime
+# (never downgrading an already-active >= floor Bun on PATH).
 print_exports() {
-  selected_bun="${1:-}"
-  if [ -n "$selected_bun" ]; then
-    selected_dir=$(dirname -- "$selected_bun")
-    first_on_path=$(command -v bun 2>/dev/null || true)
-    first_dir=""
-    [ -n "$first_on_path" ] && first_dir=$(dirname -- "$first_on_path")
-    if [ "$selected_dir" != "$first_dir" ]; then
-      printf 'export PATH=%s:"$PATH"\n' "$(shell_quote "$selected_dir")"
+  pe_selected_bun="${1:-}"
+  if [ -n "$pe_selected_bun" ]; then
+    pe_selected_dir=$(dirname -- "$pe_selected_bun")
+    pe_selected_dir_real=$(CDPATH= cd -- "$pe_selected_dir" 2>/dev/null && pwd -P || printf '%s' "$pe_selected_dir")
+    pe_first_on_path=$(command -v bun 2>/dev/null || true)
+    pe_first_dir=""
+    pe_first_dir_real=""
+    if [ -n "$pe_first_on_path" ]; then
+      pe_first_dir=$(dirname -- "$pe_first_on_path")
+      pe_first_dir_real=$(CDPATH= cd -- "$pe_first_dir" 2>/dev/null && pwd -P || printf '%s' "$pe_first_dir")
+    fi
+    pe_need_path=1
+    if [ -n "$pe_first_on_path" ] && [ "$pe_selected_dir_real" = "$pe_first_dir_real" ]; then
+      pe_need_path=0
+    elif [ -z "${GSTACK_BUN_BIN:-}" ] && [ -n "$pe_first_on_path" ]; then
+      pe_first_ver=$(bun_version_of "$pe_first_on_path" || true)
+      pe_selected_ver=$(bun_version_of "$pe_selected_bun" || true)
+      if [ -n "$pe_first_ver" ] && [ -n "$pe_selected_ver" ] && semver_gte "$pe_first_ver" "$pe_selected_ver"; then
+        pe_need_path=0
+      fi
+    fi
+    if [ "$pe_need_path" -eq 1 ]; then
+      case "$pe_selected_dir" in
+        /*) pe_export_dir="$pe_selected_dir" ;;
+        *) pe_export_dir="$pe_selected_dir_real" ;;
+      esac
+      printf 'export PATH=%s:"$PATH"\n' "$(shell_quote "$pe_export_dir")"
     fi
   fi
   printf 'export GSTACK_HOST=vorflux\n'
@@ -545,10 +725,16 @@ upgrade_bun_verified() {
   # shellcheck disable=SC1090
   . "$ver_script"
   target=$(gstack_bun_target) || die "no verified Bun archive for $(uname -s 2>/dev/null || echo unknown) $(uname -m 2>/dev/null || echo unknown)"
-  want="$REQ_BUN"
-  if ! sha=$(gstack_bun_archive_sha256 "$target" "$want" 2>/dev/null); then
-    want="${GSTACK_BUN_DEFAULT:-$REQ_BUN}"
-    if ! semver_gte "$want" "$REQ_BUN" || ! sha=$(gstack_bun_archive_sha256 "$target" "$want" 2>/dev/null); then
+  want=""
+  sha=""
+  if [ -n "${GSTACK_BUN_DEFAULT:-}" ] && semver_gte "$GSTACK_BUN_DEFAULT" "$REQ_BUN"; then
+    if sha=$(gstack_bun_archive_sha256 "$target" "$GSTACK_BUN_DEFAULT" 2>/dev/null) && [ -n "$sha" ]; then
+      want="$GSTACK_BUN_DEFAULT"
+    fi
+  fi
+  if [ -z "$want" ]; then
+    want="$REQ_BUN"
+    if ! sha=$(gstack_bun_archive_sha256 "$target" "$want" 2>/dev/null) || [ -z "$sha" ]; then
       die "no verified SHA-256 checksum for Bun >=$REQ_BUN ($target); set GSTACK_BUN_UPGRADE_CMD or install Bun manually"
     fi
   fi
