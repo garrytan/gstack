@@ -209,6 +209,8 @@ _WT_CWD=""
 _WT_HOME=""
 _WT_SOLO=1
 _WT_GRANT=0
+_LEAD_N=0
+_STMT_N=0
 
 # Up to two layers of quotes, any mix: trap 'rm -rf "$T"' leaves $T.
 _Q="[\"']"
@@ -841,7 +843,50 @@ _careful_rm_safe() {
     case "$t" in /*|'~'*|'$'*|-*|*'`'*|*'('*|*'*'*) ;; *) return 0 ;; esac
   fi
   if [ -n "$_RISK" ] && _careful_resolve_scratch "$1"; then return 0; fi
+  _careful_build_dir "$1" && return 0
   return 1
+}
+
+# A build folder of the session's repository (CMake and kin), checked on disk:
+# a build-named folder, or any folder inside a build or artifact folder, that is
+# a directory inside the repository once resolved, that git ignores (git never
+# counts a folder holding a tracked file as ignored), and that holds no worktree. Only a delete among the command's leading rm
+# statements qualifies, since the disk is read before anything runs.
+_RX_BUILD_NAME='^(build[^/]*|cmake-build-[^/]+|CMakeFiles|_build)$'
+_RX_ARTIFACT_NAME='^(node_modules|\.next|dist|__pycache__|\.cache|\.turbo|coverage|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|\.nox|htmlcov|\.eggs|\.venv|venv)$'
+_careful_build_dir() {
+  local t="${1%/\*}" p real top rel rest part named=0
+  [ "$_STMT_N" -le "$_LEAD_N" ] || return 1
+  case "$t" in -*|*'$'*|*'`'*|*'~'*|*'*'*|*'?'*|*'['*|*'{'*|*'('*) return 1 ;; esac
+  t="${t%/}"
+  [ -n "$t" ] || return 1
+  case "$t" in /*) p="$t" ;; *) [ -n "$_CUR_DIR" ] || return 1; p="$_CUR_DIR/$t" ;; esac
+  [ -d "$p" ] || return 1
+  real=$(cd -P -- "$p" 2>/dev/null && pwd -P) || return 1
+  top=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; GIT_OPTIONAL_LOCKS=0 git -C "$_CAREFUL_CWD" rev-parse --show-toplevel </dev/null 2>/dev/null) || return 1
+  top=$(cd -P -- "$top" 2>/dev/null && pwd -P) || return 1
+  case "$real" in "$top"/?*) rel="${real#"$top"/}" ;; *) return 1 ;; esac
+  case "/$rel/" in */.git/*) return 1 ;; esac
+  rest="$rel"
+  while :; do
+    part="${rest%%/*}"
+    if [ "$part" = "$rest" ]; then [[ $part =~ $_RX_BUILD_NAME ]] && named=1; break; fi
+    if [[ $part =~ $_RX_BUILD_NAME || $part =~ $_RX_ARTIFACT_NAME ]]; then named=1; fi
+    rest="${rest#*/}"
+  done
+  [ "$named" -eq 1 ] || return 1
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+    export GIT_OPTIONAL_LOCKS=0
+    cd -- "$top" || exit 1
+    git check-ignore -q -- "$rel/" || exit 1
+    list=$(git worktree list --porcelain) || exit 1
+    while IFS= read -r line; do
+      case "$line" in 'worktree '*) ;; *) continue ;; esac
+      w=$(cd -P -- "${line#worktree }" 2>/dev/null && pwd -P) || w="${line#worktree }"
+      case "$w/" in "$real"/*) exit 1 ;; esac
+    done <<< "$list"
+  ) </dev/null 2>/dev/null
 }
 
 # _SQ is $1 with doubled slashes and /./ folded, the way the kernel reads it.
@@ -1444,7 +1489,11 @@ _careful_scan() {
   case "$CMD_MEDIUM" in *cd*|*pushd*|*popd*) track=1 ;; esac
   for seg in ${segs[@]+"${segs[@]}"}; do
     set -- $seg
-    case "${1:-rm}" in rm|unlink|/bin/rm|/usr/bin/rm|/bin/unlink|/usr/bin/unlink|$'\004'|$'\005') ;; *) _WT_SOLO=0; break ;; esac
+    case "${1:-rm}" in
+      $'\004'|$'\005') ;;
+      rm|unlink|/bin/rm|/usr/bin/rm|/bin/unlink|/usr/bin/unlink) _LEAD_N=$((_LEAD_N + 1)) ;;
+      *) _WT_SOLO=0; break ;;
+    esac
   done
   # for over the whole array: indexing it is linear per access on bash 3.2.
   for seg in ${segs[@]+"${segs[@]}"}; do
@@ -1473,6 +1522,7 @@ _careful_scan() {
         continue ;;
       $'\006') _PIPE=1; _SCRATCH="$_PL_S"; _CUR_DIR="$_PL_D"; continue ;;
     esac
+    _STMT_N=$((_STMT_N + 1))
     case "$seg" in
       *rm*|*git*|*find*|*rsync*|*shred*|*unlink*|*cd*|*pushd*|*popd*|*wipefs*) ;;
       *) continue ;;

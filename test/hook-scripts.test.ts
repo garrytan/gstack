@@ -1786,6 +1786,98 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh sibling git work
   }, 30_000);
 });
 
+// CMake and similar build folders: a build-named folder, or one inside a build or
+// artifact folder, that git ignores and that holds no tracked file and no worktree.
+// The fixture lives outside /tmp, which the check already treats as scratch.
+describe.skipIf(process.platform === 'win32')('check-careful.sh build folders', () => {
+  const scratchTmp = /^\/(private\/)?(tmp|var\/tmp)(\/|$)/.test(fs.realpathSync(os.tmpdir()));
+  function withBuildRepo(fn: (b: string) => void) {
+    const b = fs.realpathSync(fs.mkdtempSync(path.join(scratchTmp ? os.homedir() : os.tmpdir(), '.gstack-careful-build-')));
+    const git = (cwd: string, args: string[]) => {
+      const r = gitArgvIn(cwd, args, 10_000);
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    };
+    try {
+      const app = path.join(b, 'app');
+      for (const d of [
+        'src', 'build-tools', 'build-debug/sub', 'cmake-build-release', 'build/CMakeFiles', 'CMakeFiles', '_build',
+        '.cache/clangd', 'build-keep', 'out', 'Testing', 'build-wt', 'build-gen/deep', 'build-*', 'build-$D',
+      ]) fs.mkdirSync(path.join(app, d), { recursive: true });
+      fs.mkdirSync(path.join(b, 'outside', 'build-ext'), { recursive: true });
+      fs.writeFileSync(path.join(b, 'outside', 'secret'), 's\n');
+      fs.writeFileSync(path.join(app, 'src', 'main.cpp'), 'int main() {}\n');
+      fs.writeFileSync(path.join(app, 'build-tools', 'gen.sh'), 'echo\n');
+      fs.writeFileSync(path.join(app, 'build-debug', 'sub', 'a.o'), 'o\n');
+      fs.writeFileSync(path.join(app, 'build-gen', 'deep', 'kept.h'), 'h\n');
+      fs.writeFileSync(path.join(app, '.gitignore'), 'build*/\n!build-keep/\ncmake-build-*/\nCMakeFiles/\n_build/\n.cache/\nout/\nTesting/\n');
+      git(app, ['init', '-q', '-b', 'main']);
+      git(app, ['add', '.gitignore', 'src']);
+      git(app, ['add', '-f', 'build-tools/gen.sh', 'build-gen/deep/kept.h']);
+      git(app, ['commit', '-q', '-m', 'init']);
+      git(app, ['worktree', 'add', '-q', path.join(app, 'build-wt', 'inner'), '-b', 'inner']);
+      fs.symlinkSync(path.join(b, 'outside'), path.join(app, 'build-link'));
+      fs.symlinkSync(path.join(b, 'outside', 'build-ext'), path.join(app, 'build-ext'));
+      fn(b);
+    } finally {
+      fs.rmSync(b, { recursive: true, force: true });
+    }
+  }
+  const decide = (b: string, command: string) => {
+    const { exitCode, output } = runHook(CAREFUL_SCRIPT, carefulInput(command.replaceAll('B/', `${b}/`)), {}, path.join(b, 'app'));
+    expect(exitCode).toBe(0);
+    return output.hookSpecificOutput?.permissionDecision ?? 'allow';
+  };
+
+  test('an ignored, untracked build folder is deleted without asking', () => {
+    withBuildRepo((b) => {
+      for (const command of [
+        'rm -rf build-debug',
+        'rm -rf build-debug/',
+        'rm -rf build-debug/*',
+        'rm -rf ./build-debug',
+        'rm -rf B/app/build-debug',
+        'rm -rf cmake-build-release',
+        'rm -rf build/CMakeFiles',
+        'rm -rf CMakeFiles',
+        'rm -rf _build',
+        'rm -rf .cache/clangd',
+        'rm -rf build-debug/sub',
+        'rm -rf build-debug cmake-build-release',
+        'rm -rf build-debug && cmake -B build-debug',
+      ]) {
+        expect([command, decide(b, command)]).toEqual([command, 'allow']);
+      }
+    });
+  }, 30_000);
+
+  test('tracked, unignored, linked, missing or worktree-holding folders, other names and anything run first still ask', () => {
+    withBuildRepo((b) => {
+      for (const command of [
+        'rm -rf build-tools',
+        'rm -rf build-gen',
+        'rm -rf build-ext/',
+        'rm -rf build-keep',
+        'rm -rf build-link',
+        'rm -rf build-link/',
+        'rm -rf build-wt',
+        'rm -rf build-missing',
+        'rm -rf out',
+        'rm -rf Testing',
+        'rm -rf src',
+        'rm -rf build-*',
+        'rm -rf $D',
+        'rm -rf build-$D',
+        'mv src build-debug/ && rm -rf build-debug',
+        'echo hi; rm -rf build-debug',
+        'cd build && rm -rf CMakeFiles',
+        'sudo rm -rf build-debug',
+      ]) {
+        expect([command, decide(b, command)]).toEqual([command, 'ask']);
+      }
+    });
+  }, 30_000);
+});
+
 describe('shared extractor keeps /careful command values unchanged (#3623)', () => {
   test.skipIf(process.platform === 'win32').each(['python3', 'node'])('with %s failing, a command still drops trailing newlines and nothing else', (broken) => {
     const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-extract-shim-'));
