@@ -245,7 +245,9 @@ Two stages with separate clocks, both printed:
   numbered: `tmp.js`, `tmp2.js`, `tmp_1.txt`, `scratch.md`, but not
   `tmp-watch.js`, `tmpfs-mount.js`, `scratchpad.ts` or `tmp-repro.ts`) or editor leftover (`*.orig`,
   `*.rej`, `*.swp`, `*.swo`, `*.bak`, `*.tmp`, `*~`, `.DS_Store`, `Thumbs.db`)
-  anywhere.
+  anywhere, or a cache artifact (a file under `__pycache__/`, `.pytest_cache/`,
+  `.mypy_cache/`, `.ruff_cache/` or a root `.bun/`, or any `*.pyc`/`*.pyo`)
+  anywhere. Delete, move or ignore it (`.gitignore` or `.git/info/exclude`).
 - `literals`: for every changed exported constant or named timeout/retry
   literal (a named literal the branch only adds, such as `limit: 300` in a new
   object, is not a change), the whole test tree (nightly- and Heavy-only files included) is
