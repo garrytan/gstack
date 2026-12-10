@@ -1,0 +1,1 @@
+- **Vorflux Bun selection (`vorflux/install.sh`):** Keep and prefer an existing Bun meeting the minimum version floor on `PATH`, `$BUN_INSTALL/bin`, or `$HOME/.bun/bin` instead of prepending an older managed fallback runtime ahead of it, and only install or prepend the managed fallback store when Bun is missing or below the required floor.

@@ -72,17 +72,61 @@ export interface Supervised {
 }
 
 const ACTIVE = new Set<number>();
+const PENDING_GROUPS = new Set<number>();
+let SHUTTING_DOWN = false;
 const USER_HZ = 100;
 const CPU_SAMPLE_MS = 1_000;
 const CPU_BUSY_SHARE = 0.1;
 /** What a stall means beyond silence, for the PREGATE_STALLED detail and the guard line; Windows reads no CPU time. */
 export const STALL_IDLE = process.platform === 'win32' ? '' : ' and its process tree used under a tenth of one CPU';
 
-/** SIGKILL every supervised process tree still running (the CLI's SIGINT/SIGTERM handler, before it exits). */
+export function groupAlive(pgid: number): boolean {
+  if (process.platform === 'win32' || pgid <= 1) return false;
+  try { process.kill(-pgid, 0); return true; } catch (e: any) { return e?.code === 'EPERM'; }
+}
+
+/** Poll local process liveness every 50 ms up to `graceMs` during SIGTERM -> SIGKILL shutdown. */
+export async function waitWhileAlive(graceMs: number, stillAlive: () => boolean): Promise<void> {
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline && stillAlive()) {
+    await new Promise(res => setTimeout(res, 50));
+  }
+}
+
+/** SIGKILL every supervised process tree and any saved shutdown groups (synchronous exit safety net and second-signal escalation). */
 export function cancelActive(): number {
   const pids = [...ACTIVE];
   for (const pid of pids) killTree(pid, 'SIGKILL');
+  for (const g of PENDING_GROUPS) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
   ACTIVE.clear();
+  PENDING_GROUPS.clear();
+  return pids.length;
+}
+
+/**
+ * Reap every active supervised process tree cleanly: send SIGTERM to each group
+ * in the tree, wait up to `graceMs` (returning early once every group exits),
+ * then escalate surviving groups to SIGKILL. Retains discovered groups in
+ * PENDING_GROUPS so a second signal or `exit` fallback never loses a detached
+ * descendant whose immediate parent already exited.
+ */
+export async function cancelActiveGraceful(graceMs = 1000, opts: { keepShutdown?: boolean } = {}): Promise<number> {
+  if (opts.keepShutdown) SHUTTING_DOWN = true;
+  const pids = [...ACTIVE];
+  if (!pids.length) return 0;
+  if (process.platform === 'win32') return cancelActive();
+  const targets = pids.map(pid => {
+    const groups = killTree(pid, 'SIGTERM');
+    for (const g of groups) if (g > 1) PENDING_GROUPS.add(g);
+    return { pid, groups };
+  });
+  await waitWhileAlive(graceMs, () => targets.some(t => [...t.groups].some(g => g > 1 && groupAlive(g))));
+  for (const t of targets) {
+    for (const g of t.groups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
+    if (ACTIVE.has(t.pid)) killTree(t.pid, 'SIGKILL', t.groups);
+    ACTIVE.delete(t.pid);
+    for (const g of t.groups) PENDING_GROUPS.delete(g);
+  }
   return pids.length;
 }
 
@@ -155,6 +199,53 @@ export function killTree(root: number, signal: NodeJS.Signals, known: Iterable<n
   if (procs) for (const p of processTree(root, procs)) groups.add(p.pgid);
   for (const g of groups) if (g > 1 && g !== own && g !== process.pid) killGroup(g, signal);
   return groups;
+}
+
+/**
+ * Signal a non-detached child `rootPid` (which shares this process's process group)
+ * and every descendant in its parent-PID subtree, plus any detached descendant group
+ * outside our own group. Never signals pid 1, this process, or this process's own group.
+ */
+export function killPidTree(
+  rootPid: number,
+  signal: NodeJS.Signals,
+  knownPids: Iterable<number> = [],
+  knownGroups: Iterable<number> = [],
+): { pids: Set<number>; groups: Set<number> } {
+  if (process.platform === 'win32') {
+    killTree(rootPid, signal);
+    return { pids: new Set([rootPid]), groups: new Set() };
+  }
+  const pids = new Set<number>([rootPid, ...knownPids]);
+  const groups = new Set<number>(knownGroups);
+  const procs = processTable();
+  const own = procs?.find(p => p.pid === process.pid)?.pgid;
+  if (procs) {
+    const byPid = new Map<number, Proc>();
+    const children = new Map<number, Proc[]>();
+    for (const p of procs) {
+      byPid.set(p.pid, p);
+      const list = children.get(p.ppid);
+      if (list) list.push(p);
+      else children.set(p.ppid, [p]);
+    }
+    const visited = new Set<number>();
+    const queue = [...pids];
+    while (queue.length) {
+      const cur = queue.pop()!;
+      if (visited.has(cur) || cur <= 1 || cur === process.pid) continue;
+      visited.add(cur);
+      const proc = byPid.get(cur);
+      if (proc && proc.pgid > 1 && proc.pgid !== own && proc.pgid !== process.pid) groups.add(proc.pgid);
+      for (const ch of children.get(cur) ?? []) {
+        pids.add(ch.pid);
+        queue.push(ch.pid);
+      }
+    }
+  }
+  for (const g of groups) if (g > 1 && g !== own && g !== process.pid) killGroup(g, signal);
+  for (const p of pids) if (p > 1 && p !== process.pid) { try { process.kill(p, signal); } catch { /* gone */ } }
+  return { pids, groups };
 }
 
 /** The adapter that reads per-file progress from this runner's output, or null when it has none. */
@@ -515,6 +606,7 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
     }
   };
 
+  if (SHUTTING_DOWN) return new Promise(() => {});
   return new Promise(resolve => {
     let fd: number;
     try { fd = fs.openSync(o.log, 'a'); }
@@ -550,7 +642,9 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
       settled = true;
       clearInterval(timer);
       if (escalate) clearTimeout(escalate);
-      if (child.pid) { ACTIVE.delete(child.pid); if (process.platform !== 'win32') { if (outcome) killTree(child.pid, 'SIGKILL', killed); else killGroup(child.pid, 'SIGKILL'); } }
+      if (child.pid) ACTIVE.delete(child.pid);
+      if (SHUTTING_DOWN) return;
+      if (child.pid && process.platform !== 'win32') { if (outcome) killTree(child.pid, 'SIGKILL', killed); else killGroup(child.pid, 'SIGKILL'); }
       try { size = fs.statSync(o.log).size; } catch { /* log removed */ }
       readNew();
       const done: Supervised['outcome'] = error ? 'spawn-failed' : (outcome ?? 'exited');

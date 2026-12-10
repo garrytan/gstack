@@ -43,6 +43,12 @@ delete process.env.CLAUDE_PLUGIN_DATA;
 // an unattended Capy session it never set up. The shard engine strips the same
 // list for the lanes; this reaches direct runs too.
 for (const name of CAPY_LAUNCH_MARKERS) delete process.env[name];
+// Vorflux host markers (lib/vorflux-guard.ts): targeted tests run inside a
+// Vorflux sandbox inherit GSTACK_HOST=vorflux / VORFLUX_* and must not alter
+// non-Vorflux tests. Vorflux tests pass GSTACK_HOST explicitly.
+for (const name of ['GSTACK_HOST', 'VORFLUX_SANDBOX', 'VORFLUX_SANDBOX_ID', 'VORFLUX_SESSION_ID', 'VORFLUX_API_URL', 'VORFLUX_HOST']) {
+  delete process.env[name];
+}
 // The variables gbrain reads to pick a brain (#3466). Tests spawn bins with
 // { ...process.env, HOME: <tmp> }; with no gbrain config under the temp HOME,
 // buildGbrainEnv passes an exported URL through and a real gbrain on PATH

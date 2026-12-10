@@ -11,7 +11,9 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createRunner, familyConflict, modelFamily, runnerTable, selectRunner, usageFromEvents } from '../lib/outside-voice-runner';
+import { createRunner, expandModelAlias, familyConflict, modelFamily, runnerTable, selectRunner, usageFromEvents } from '../lib/outside-voice-runner';
+import { callModel } from '../lib/outside-voice-api';
+import { MODEL_FAMILIES, newestModel } from '../lib/model-families';
 import { RESULT_FORMAT } from '../lib/autoplan-prompts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -488,6 +490,46 @@ describe('api runner (supplied-input review)', () => {
     const nokey = run(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'nokey.md'), '--model', 'gpt-5.4'], cleanEnv(emptyBin));
     expect(nokey.status).toBe(3);
     expect(nokey.stderr).toMatch(/OPENAI_API_KEY is not set.*\(OUTSIDE_RUNNER_UNAVAILABLE\)$/m);
+  });
+
+  test('bare short family aliases expand to catalog model IDs before API dispatch and reject unsupported families locally', async () => {
+    for (const entry of MODEL_FAMILIES) {
+      expect(expandModelAlias(entry.family)).toBe(entry.model);
+      expect(expandModelAlias(entry.family.toUpperCase())).toBe(entry.model);
+      expect(expandModelAlias(`${entry.provider}/${entry.family}`)).toBe(`${entry.provider}/${entry.model}`);
+    }
+    expect(expandModelAlias('anthropic/astra')).toBe('anthropic/astra');
+    expect(expandModelAlias(`openai/${newestModel('astra')}`)).toBe(`openai/${newestModel('astra')}`);
+
+    const openaiEnv = { ...cleanEnv(emptyBin), OPENAI_API_KEY: 'sk-test', OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1` };
+    const anthropicEnv = { ...cleanEnv(emptyBin), ANTHROPIC_API_KEY: 'ak-test', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}` };
+    const before = seen.length;
+
+    const astraRun = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'alias-astra.md'), '--model', 'astra', '--native-model', 'opus', '--json'], openaiEnv);
+    expect(astraRun.status, astraRun.stderr).toBe(0);
+    expect(seen[before]!.url).toBe('/v1/chat/completions');
+    expect(seen[before]!.body.model).toBe(newestModel('astra'));
+
+    const prefixedAstra = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'alias-openai-astra.md'), '--model', 'openai/astra', '--native-model', 'opus', '--json'], openaiEnv);
+    expect(prefixedAstra.status, prefixedAstra.stderr).toBe(0);
+    expect(seen[before + 1]!.body.model).toBe(newestModel('astra'));
+
+    const opusRun = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', 'alias-opus.md'), '--model', 'opus', '--native-model', 'astra', '--json'], anthropicEnv);
+    expect(opusRun.status, opusRun.stderr).toBe(0);
+    expect(seen[before + 2]!.url).toBe('/v1/messages');
+    expect(seen[before + 2]!.body.model).toBe(newestModel('opus'));
+
+    const directCall = await callModel({ model: 'sol', prompt: 'hello', timeoutMs: 5000, env: openaiEnv });
+    expect(seen[before + 3]!.body.model).toBe(newestModel('sol'));
+    expect(directCall.provider).toBe('openai');
+
+    const countBeforeLocalRefusal = seen.length;
+    for (const unsupported of ['neon', 'carbon', 'argon']) {
+      const refused = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', `alias-${unsupported}.md`), '--model', unsupported], { ...openaiEnv, ...anthropicEnv });
+      expect(refused.status).toBe(3);
+      expect(refused.stderr).toContain('no API adapter for model family google');
+    }
+    expect(seen.length).toBe(countBeforeLocalRefusal);
   });
 });
 

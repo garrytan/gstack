@@ -104,8 +104,8 @@ the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 | `sealed` | sealed or eval output that must never reach a public destination; read by the pre-push hook and `gstack-pregate sealed` (see [sealed output](#sealed)) |
 | `price_file` | repo-relative path of the paid gate's call-plan data file (`GSTACK_EVAL_CALLS v1`); `gstack-eval-plan price-gate` prices from it and never executes anything ([docs/eval-calls.md](eval-calls.md)) |
 | `stall_timeout_s` | seconds a test command may print nothing while using under a tenth of one CPU before its process group is killed and the check is `incomplete` (`PREGATE_STALLED`); default 300, `0` disables; `--stall-timeout` overrides; the `--remote` gate is exempt (see [supervision](#supervision)) |
-| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600. `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate run under a /gstack-ship step has a separate budget, `step_timeout_s` below |
-| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (`gstack-ship-preflight` Step 5; `gstack-ship-release` `finish`, `accept` and `push`), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself never uses it. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
+| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600 (`--step-timeout`, or a trusted base `step_timeout_s` above it, replaces the default; see [supervision](#supervision)). `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate run under a /gstack-ship step has a separate budget, `step_timeout_s` below |
+| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (`gstack-ship-preflight` Step 5; `gstack-ship-release` `finish`, `accept` and `push`), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself uses it only as the per-runner timeout of a local run when the base policy sets no `timeout_s`, `--timeout` and `--step-timeout` are not passed, and it exceeds 600 s. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
 | `remote_gate` | the repo's remote test gate command; under 8 cores the local test tier becomes a `requires-remote` obligation naming it, and `--remote` runs it (see [remote gate](#remote-gate)) |
 | `run_profiles` | a map from each profile name to `{ workflow, events, jobs, artifact, max_age_hours?, os?, skippable?, tree_log_step? }`: the GitHub Actions runs `clear --run` verifies as evidence on the identical tree; a profile named after a lane (`free-tests.yml/macos-named-regressions`) clears that lane (see [run evidence](#run-evidence)). `--from-run` and the reuse job verify runs against them too ([from-run](#from-run), [CI reuse](#ci-reuse)) |
 | `remote_gate_runs` | `{ profiles, inventory, skipped? }`: the run profiles that together clear `pregate.json/remote_gate`, the command that prints the remote gate's test files, one per line, which their runs must cover, and an optional command that prints which selected files the gate itself never runs (see [run evidence](#run-evidence)) |
@@ -195,7 +195,7 @@ The list lives in its own file, not in `pregate.json`, because older pregate rea
 
 ```
 gstack-pregate [--stage preflight|tests|guards|all] [--only <check,..>] [--allow-repo-commands] [--policy-from base|head]
-               [--timeout <s>] [--stall-timeout <s>] [--remote --spend-cap <usd>] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
+               [--timeout <s>] [--step-timeout <s>] [--stall-timeout <s>] [--remote --spend-cap <usd>] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
 gstack-pregate verify | clear --remote <workflow.yml/job> --run-url <url> | lanes | validate | init
 ```
 
@@ -524,8 +524,8 @@ Two stages with separate clocks, both printed:
   the project's `engines.bun` (the row prints `runtime: bun <v> from <dir>`),
   so a Capy host's older image Bun cannot flip the verdict.
 - Every test-tier command (the lanes runner, each guard, the `--remote` gate)
-  runs supervised: see [supervision](#supervision). `--timeout` (else the
-  policy's `timeout_s`, else 600 s) bounds each runner process (the unit-file
+  runs supervised: see [supervision](#supervision). `--timeout` (else `--step-timeout`, else the
+  policy's `timeout_s`, else a larger trusted base `step_timeout_s` on a local run, else 600 s) bounds each runner process (the unit-file
   group, each serial file, each guard without its own `timeout_s`), not their total; the stall timeout catches a hung or
   silent one sooner.
 - Under 8 cores, a `remote_gate` in the active policy or a remote `test_backend`
@@ -635,15 +635,15 @@ test-tier command:
   gate that waits on CI is quiet by design, so only its timeout bounds it, and
   its heartbeats add `; last output: <the gate's last line>`;
 - is killed as **timed out** when that runner process reaches its timeout
-  (`--timeout <s>`, else `timeout_s`, else 600; per runner process, so many
+  (`--timeout <s>`, else `--step-timeout <s>`, else `timeout_s`, else a trusted base `step_timeout_s` above 600 on a local run, else 600; per runner process, so many
   serial files that each fit still pass): the check is `incomplete`, its detail
-  names which of the three set the timeout, and the next serial file still runs.
+  names which of these set the timeout, and the next serial file still runs.
 
 A stall or timeout kill is SIGTERM to the process group of every tree member,
 then SIGKILL to the same groups after 5 s (a group that ignores SIGTERM still
 dies, and a worker in its own session is not left running). After a normal exit
-only the command's own group is killed. SIGINT or SIGTERM to `gstack-pregate`
-itself SIGKILLs every running tree, writes no `pregate.json` and exits 130 or 143. Windows has no
+only the command's own group is killed. SIGINT, SIGTERM or SIGHUP to `gstack-pregate`
+itself (or a closed output pipe, or the exit of a parent that launched it with the parent-lifetime guard, as `gstack-ship-preflight` and `gstack-ship-release` do) sends SIGTERM to every running tree, SIGKILLs survivors after 1 s, writes no `pregate.json` and exits 130, 143 or 129. Windows has no
 process groups here: the kill is `taskkill /T /F` on the shell's tree, which
 misses a descendant that was reparented or started detached.
 

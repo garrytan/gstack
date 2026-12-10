@@ -1,0 +1,7 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+// gstack-test-knockout — zero-LLM function knock-out pre-filter for /test-audit.
+// All logic lives in lib/test-knockout.ts.
+
+import { testKnockoutMain } from '../lib/test-knockout';
+
+process.exit(await testKnockoutMain(process.argv.slice(2)));

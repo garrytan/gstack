@@ -1,16 +1,35 @@
 # Install details
 
-The README has the one-command install. This page holds the details: installing
-by asking Claude Code, the Core-10 default install and opt-in skill packs, which
-updates you get, what setup needs and how long it takes, team mode, the hooks
-setup registers in Claude Code, agent harness registration, platform notes, what
-to do when something is wrong, and how to remove gstack.
+The README leads with the plain-English install prompt. This page holds the full
+reference: installing by asking your agent, manual shell commands for Capy,
+Claude Code, and Codex CLI, the Core-10 default install and opt-in skill packs,
+which updates you get, what setup needs and how long it takes, team mode, the
+hooks setup registers in Claude Code, agent harness registration, platform notes,
+what to do when something is wrong, and how to remove gstack.
 
-## Install by asking Claude Code
+## Install by asking your agent
 
-Open Claude Code and paste this. Claude does the rest.
+Open [Capy](https://capy.ai), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), or Codex CLI and say:
 
-> Install gstack: run **`git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup`** (this installs the Core-10 workflow skills plus `/gstack-upgrade` by default). Claude Code lists the installed skills itself, so CLAUDE.md needs no skill list. Only if the user also opts into the `browser` pack (`./setup --pack browser` or `./setup --add-include browse`), add a "gstack" section to CLAUDE.md that says to use the /browse skill from gstack for all web browsing and never use mcp\_\_claude-in-chrome\_\_\* tools. Then ask the user if they also want to add gstack to the current project so teammates get it.
+```text
+Install gstack from https://github.com/garrytan/gstack
+```
+
+Your agent reads the setup recipe from `README.md` and runs the matching installer for your host:
+
+- **Capy:** runs the one-shot Drive + machine bootstrapper (`capy/bootstrap.sh`), which auto-detects your Drive, installs `capy/skill/gstack/` without overwriting `preferences.yaml`, writes a safe ask-before-merge `AGENTS.md` loader, and verifies `gstack: ok`:
+  ```bash
+  git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh
+  ```
+- **Claude Code:** clones into `~/.claude/skills/gstack` and runs `./setup` (Core-10 skills plus `/gstack-upgrade` by default; pass `--yes` in non-interactive shells if Bun is missing or below 1.3.3). Claude Code lists installed skills itself, so `CLAUDE.md` needs no skill list — add the `/browse` rule only if you opt into the `browser` pack (`./setup --pack browser` or `./setup --add-include browse`):
+  ```bash
+  git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup
+  ```
+  Or install the [Claude Code plugin](claude-plugin.md) with `/plugin marketplace add garrytan/gstack` and `/plugin install gstack@gstack` (or `/plugin install gstack --marketplace garrytan/gstack` on Claude Code 2.1.275+), then run `/gstack:gstack-setup`.
+- **OpenAI Codex CLI:** clones and runs `./setup --host codex` (or `~/.claude/skills/gstack/setup --host codex` if already installed for Claude Code), then invokes skills with `$` mentions (`$review`, `$gstack-ship`, `$office-hours`):
+  ```bash
+  git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && ./setup --host codex
+  ```
 
 ## Skill packs (Core-10 default and opt-in packs)
 
@@ -51,7 +70,7 @@ A new install follows the `stable` channel, the tagged release (Monday and Thurs
 
 ## Requirements, in detail
 
-**Requirements:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Git](https://git-scm.com/), [Bun](https://bun.sh/) v1.4.2+ (the tested version; setup refuses Bun older than 1.3.3, which would let compiled tools read a project's `.env`, and warns in between), [Node.js](https://nodejs.org/) (Windows only). **Recommended on macOS:** the [Aside](https://aside.com) browser (macOS 15+) — browser skills, `/make-pdf`, and `/diagram` drive it first, with your real logged-in sessions. Without it, `./setup` builds gstack's own bundled browser and the same skills use that.
+**Requirements:** [Git](https://git-scm.com/), [Bun](https://bun.sh/) v1.4.2+ (the tested version; setup refuses Bun older than 1.3.3, which would let compiled tools read a project's `.env`, warns in between, and auto-installs a pinned, checksum-verified build when you pass `--yes`, set `GSTACK_INSTALL_BUN=1`, or confirm its interactive prompt), and [Node.js](https://nodejs.org/) (Windows only), plus your coding agent ([Capy](https://capy.ai), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), Codex CLI, or another host in [docs/hosts.md](hosts.md)). **Recommended on macOS:** the [Aside](https://aside.com) browser (macOS 15+) — browser skills, `/make-pdf`, and `/diagram` drive it first, with your real logged-in sessions. Without it, `./setup` builds gstack's own bundled browser and the same skills use that.
 
 ## Team mode
 

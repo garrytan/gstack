@@ -1,0 +1,1 @@
+Added an optional zero-LLM function knock-out helper (`bin/gstack-test-knockout`) wired into `/test-audit` Step 2 to spot weak or tautological test coverage in an isolated throwaway copy without mutating the working tree, and added a lean-repo bailout reminder to `/deslop-shared-libs` to avoid high-churn extractions on already well-factored code.

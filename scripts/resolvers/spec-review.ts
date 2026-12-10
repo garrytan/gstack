@@ -283,7 +283,7 @@ the review right where we left off."
 
 ${invokeBlock}
 
-${ctx.skillName === 'plan-eng-review' ? `After /${first} completes, rerun the complete **Design Doc Check** block above.
+${['plan-eng-review', 'plan-ceo-review', 'autoplan'].includes(ctx.skillName) ? `After /${first} completes, rerun the complete **Design Doc Check** block above.
 This is a fresh execution: the prerequisite may have created a design doc.
 Read the resulting doc if found; otherwise continue the standard review.
 Do not rerun the preamble or re-offer the prerequisite.` : `After /${first} completes, re-run the design doc check:

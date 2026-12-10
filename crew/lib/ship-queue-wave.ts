@@ -26,6 +26,7 @@ import { RESULT_CODES } from '../../lib/result-codes';
 import { versionAtRef } from '../../lib/restamp';
 import { globToRegExp, type ShipPolicy } from '../../lib/ship-policy';
 import { ciAtHead, type QueueContext } from '../../lib/ship-queue';
+import { guardVorfluxComment, isVorfluxHost } from '../../lib/vorflux-guard';
 import { git, sha256, type QueueFailure } from './ship-queue-gate';
 import { fetchBase, mergeCommit, mergeStep, outFailed, outOk, outRefused, parsePins, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
 import { prInfo, type PrInfo } from './ship-queue-train-github';
@@ -318,6 +319,7 @@ export function waveBuild(ctx: QueueContext, o: WaveBuildOptions): TrainOut {
   if (o.drop) return dropFrom(env, w, o);
   if (o.cont) return continueWave(env, w, o.dryRun);
   if (w.state === 'conflict') return outRefused(fail('QUEUE_WAVE_CONFLICT', `wave ${w.nonce} is stopped at #${w.conflict!.pr}; resolve in ${w.conflict!.worktree}`), [], `${Q} wave build --wave ${w.nonce} --continue`, wavePath(w.nonce));
+  if (w.state === 'pushed' && isVorfluxHost()) return confirmFrozenNotices(env, w, []);
   if (w.state !== 'built') return outOk([`WAVE: ${w.nonce} is ${w.state}`], `${Q} wave status --wave ${w.nonce}`, wavePath(w.nonce));
   return publish(env, w, [], o.dryRun);
 }
@@ -397,18 +399,84 @@ function supersede(env: TrainEnv, old: WaveRecord, w: WaveRecord): void {
   persist(env.ctx.repoRoot, [old], { remote: env.remote });
 }
 
-function comments(ctx: QueueContext, pr: string): string[] | null {
-  const r = ctx.gh(['pr', 'view', pr, '--json', 'comments']);
+function parsePrRepoUrl(url: string | undefined): { repo?: string; repoUrl?: string } {
+  if (!url) return {};
+  const m = /^(https?:\/\/[^/]+\/([^/]+\/[^/]+))\/(?:pull|issues)\/\d+/i.exec(url.trim());
+  if (!m) return {};
+  return { repoUrl: m[1], repo: m[2] };
+}
+
+function prCommentsAndRepo(ctx: QueueContext, pr: string): { bodies: string[]; repo?: string; repoUrl?: string } | null {
+  const r = ctx.gh(['pr', 'view', pr, '--json', 'comments,url']);
   if (!r.ok) return null;
-  try { return ((JSON.parse(r.out).comments ?? []) as Array<{ body?: string }>).map(c => c.body ?? ''); } catch { return null; }
+  try {
+    const parsed = JSON.parse(r.out);
+    const bodies = ((parsed.comments ?? []) as Array<{ body?: string }>).map(c => c.body ?? '');
+    let { repo, repoUrl } = parsePrRepoUrl(typeof parsed.url === 'string' ? parsed.url : undefined);
+    if (!repoUrl) {
+      const rv = ctx.gh(['repo', 'view', '--json', 'nameWithOwner,url']);
+      if (rv.ok) {
+        try {
+          const rp = JSON.parse(rv.out);
+          if (typeof rp?.nameWithOwner === 'string' && rp.nameWithOwner.trim()) repo = rp.nameWithOwner.trim();
+          if (typeof rp?.url === 'string' && rp.url.trim()) repoUrl = rp.url.trim().replace(/\/+$/, '');
+        } catch {}
+      }
+    }
+    return { bodies, repo, repoUrl };
+  } catch { return null; }
 }
 
 /** Post a comment once: a body carrying the marker is never posted twice. */
-function commentOnce(ctx: QueueContext, pr: string, mark: string, body: string): 'posted' | 'present' | 'failed' {
-  const seen = comments(ctx, pr);
+function commentOnce(ctx: QueueContext, pr: string, mark: string, body: string): 'posted' | 'present' | 'routed' | 'failed' {
+  const seen = prCommentsAndRepo(ctx, pr);
   if (seen === null) return 'failed';
-  if (seen.some(b => b.includes(mark))) return 'present';
-  return ctx.gh(['pr', 'comment', pr, '--body', `${body}\n\n${mark}`]).ok ? 'posted' : 'failed';
+  if (seen.bodies.some(b => b.includes(mark))) return 'present';
+  const fullBody = `${body}\n\n${mark}`;
+  if (isVorfluxHost() && !seen.repoUrl) return 'failed';
+  const guarded = guardVorfluxComment({
+    source: 'gstack-ship-queue',
+    op: 'pr-comment',
+    target: pr,
+    repo: seen.repo,
+    repoUrl: seen.repoUrl,
+    body: fullBody,
+    forceCoordination: true,
+  });
+  if (guarded.refused) {
+    process.stdout.write(guarded.stdout);
+    process.stderr.write(guarded.stderr);
+    return 'routed';
+  }
+  return ctx.gh(['pr', 'comment', pr, '--body', fullBody]).ok ? 'posted' : 'failed';
+}
+
+function writeWavePrBody(w: WaveRecord): string {
+  const body = path.join(queueRoot(), 'waves', `${w.nonce}-pr-body.md`);
+  fs.mkdirSync(path.dirname(body), { recursive: true });
+  fs.writeFileSync(body, [`## Wave ${w.nonce}`, '', `One slot and one version for ${w.constituents.length} PRs in area \`${w.area}\`, each merged unchanged with a merge commit:`, '',
+    ...w.constituents.map(c => `- #${c.pr} at ${c.head}`), '', 'Each constituent is closed with a link to this PR after it lands (`gstack-ship-queue wave settle`).', ''].join('\n'));
+  return body;
+}
+
+function confirmFrozenNotices(env: TrainEnv, w: WaveRecord, prefixLines: string[]): TrainOut {
+  const noticeResults = w.constituents.map(c => ({
+    pr: c.pr,
+    status: commentOnce(env.ctx, c.pr, marker(w.nonce, 'frozen'), `Frozen in wave \`${w.nonce}\` (branch \`${w.branch}\`) at ${short(c.head)}. Push nothing here: a moved head drops this PR from the wave. Fixes go on the wave branch through its integrator.`),
+  }));
+  const notices = noticeResults.map(n => `#${n.pr} ${n.status}`);
+  const body = writeWavePrBody(w);
+  const outLines = [...prefixLines, `FROZEN_NOTICE: ${notices.join(' ')}`, `PR_BODY: ${body}`];
+  const routedCount = noticeResults.filter(n => n.status === 'routed').length;
+  const failedCount = noticeResults.filter(n => n.status === 'failed').length;
+  if (routedCount > 0 || (isVorfluxHost() && failedCount > 0)) {
+    const why = routedCount > 0
+      ? `${routedCount} freeze notice(s) routed via VORFLUX_COORD_EVENT; deliver via the host API and rerun to confirm`
+      : `${failedCount} freeze notice(s) could not be checked or routed under Vorflux; verify repository identity and rerun`;
+    return outRefused(fail('QUEUE_PROOF_MISSING', why), outLines, `${Q} wave build --wave ${w.nonce}`, wavePath(w.nonce));
+  }
+  return outOk(outLines,
+    `open the wave PR (gh pr create --base ${env.ctx.base} --head ${w.branch} --title "Merge ${w.constituents.length} related changes together (${w.constituents.map(c => '#' + c.pr).join(', ')})" --body-file ${body}, or the host's PR tool), run /gstack-ship on it, then ${Q} ready --pr <wave pr> --screen|--no-screen`, wavePath(w.nonce));
 }
 
 function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean): TrainOut {
@@ -426,12 +494,7 @@ function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean)
   w.effects.push({ at: nowIso(), what: `pushed ${w.branch} at ${short(w.head!)}` });
   w.updated_at = nowIso();
   const saved = persist(repo, [w], { remote: env.remote });
-  const notices = w.constituents.map(c => `#${c.pr} ${commentOnce(env.ctx, c.pr, marker(w.nonce, 'frozen'), `Frozen in wave \`${w.nonce}\` (branch \`${w.branch}\`) at ${short(c.head)}. Push nothing here: a moved head drops this PR from the wave. Fixes go on the wave branch through its integrator.`)}`);
-  const body = path.join(queueRoot(), 'waves', `${w.nonce}-pr-body.md`);
-  fs.writeFileSync(body, [`## Wave ${w.nonce}`, '', `One slot and one version for ${w.constituents.length} PRs in area \`${w.area}\`, each merged unchanged with a merge commit:`, '',
-    ...w.constituents.map(c => `- #${c.pr} at ${c.head}`), '', 'Each constituent is closed with a link to this PR after it lands (`gstack-ship-queue wave settle`).', ''].join('\n'));
-  return outOk([...lines, `PUSHED: ${w.branch} at ${w.head} (${saved.detail})`, `FROZEN_NOTICE: ${notices.join(' ')}`, `PR_BODY: ${body}`],
-    `open the wave PR (gh pr create --base ${env.ctx.base} --head ${w.branch} --title "Merge ${w.constituents.length} related changes together (${w.constituents.map(c => '#' + c.pr).join(', ')})" --body-file ${body}, or the host's PR tool), run /gstack-ship on it, then ${Q} ready --pr <wave pr> --screen|--no-screen`, wavePath(w.nonce));
+  return confirmFrozenNotices(env, w, [...lines, `PUSHED: ${w.branch} at ${w.head} (${saved.detail})`]);
 }
 
 function continueWave(env: TrainEnv, w: WaveRecord, dryRun: boolean): TrainOut {
@@ -574,10 +637,11 @@ export function waveSettle(ctx: QueueContext, o: { wave: string; dryRun: boolean
       : `Landed in wave #${merged.number} as ${version} (${short(mergeSha)}), merged from this PR's pin ${short(c.head)}. Integrator changes touching this PR's files: ${touched.length ? touched.join(', ') : 'none'}.`;
     if (o.dryRun) { lines.push(`SETTLED: #${c.pr} would be ${moved ? 'commented, left open' : 'commented and closed'} (dry run)`); continue; }
     const posted = commentOnce(ctx, c.pr, marker(w.nonce, moved ? 'moved' : 'landed'), body);
-    const still = moved || posted === 'failed' ? null : prInfo(ctx, c.pr);
+    const unposted = posted === 'failed' || posted === 'routed';
+    const still = moved || unposted ? null : prInfo(ctx, c.pr);
     const stillAtPin = !!still && !('error' in still) && still.headRefOid === c.head;
     const closed = stillAtPin ? ctx.gh(['pr', 'close', c.pr]).ok : false;
-    const outcome = posted === 'failed' || (!moved && !closed) ? 'incomplete' : moved ? 'moved-left-open' : 'landed-closed';
+    const outcome = unposted || (!moved && !closed) ? 'incomplete' : moved ? 'moved-left-open' : 'landed-closed';
     if (outcome === 'incomplete') incomplete++;
     lines.push(`SETTLED: #${c.pr} ${outcome} (comment ${posted})`);
     w.settled = [...w.settled.filter(s => s.pr !== c.pr), { pr: c.pr, outcome, at: nowIso() }];

@@ -28,7 +28,7 @@ import type { RegistryError } from '../regen';
 
 export interface BuildContextOptions {
   repoRoot: string; base: string; policyFrom: 'base' | 'head'; allowRepoCommands: boolean;
-  timeoutMs?: number; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; knownChecks?: readonly string[];
+  timeoutMs?: number; stepTimeoutMs?: number; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; knownChecks?: readonly string[];
   /** `--stall-timeout`; default the config's `stall_timeout_s`, else 300 s. */
   stallTimeoutMs?: number; progress?: (line: string) => void; cores?: number; testBackend?: string; remote?: { spendCapUsd: number } | null;
   /** How gstack's own bash bins launch (gstack-wtree, gstack-config); tests inject a Windows probe. */
@@ -227,6 +227,9 @@ export function buildContext(o: BuildContextOptions): ContextLoad {
     if (!user && !rejected) absentUserPolicy = o.userConfigPath;
   }
   if (isConfigUnavailable(configLoad)) return { refused: { code: 'POLICY_SOURCE_UNAVAILABLE', message: configLoad.detail } };
+  const trustedBaseStepTimeoutS = configLoad.kind === 'base' && !configLoad.errors.length && !configLoad.config.timeout_s
+    ? configLoad.config.step_timeout_s
+    : null;
   if (o.policyFrom === 'head' && !configLoad.errors.length) {
     if (o.remote && configLoad.kind === 'none') return { refused: { code: 'PREGATE_HEAD_POLICY_LOOSENS', message: '--remote under --policy-from head needs a trusted policy (the base copy or the user-owned file); with none, the head file is a bootstrap and its remote_gate cannot clear its own obligation' } };
     headBootstrap = configLoad.kind === 'none';
@@ -249,11 +252,15 @@ export function buildContext(o: BuildContextOptions): ContextLoad {
   const lanes = discoverLanes(o.repoRoot, platform);
   // A lane that exists but is not platform-tier on this host already runs here, so only an unknown id is worth a line.
   for (const id of config.local) if (!lanes.some(l => l.id === id)) explain.push(`local: ${id} matches no workflow lane; ignored`);
+  const defaultTimeoutMs = (config.timeout_s ?? 600) * 1000;
+  const stepFromConfigMs = !o.remote && !config.timeout_s && trustedBaseStepTimeoutS && trustedBaseStepTimeoutS * 1000 > defaultTimeoutMs ? trustedBaseStepTimeoutS * 1000 : undefined;
+  const timeoutMs = o.timeoutMs ?? o.stepTimeoutMs ?? stepFromConfigMs ?? defaultTimeoutMs;
+  const timeoutSource = o.timeoutMs !== undefined ? '--timeout' : o.stepTimeoutMs !== undefined ? '--step-timeout' : stepFromConfigMs !== undefined ? `step_timeout_s from ${configLoad.label}` : config.timeout_s ? `timeout_s from ${configLoad.label}` : 'the 600 s default';
   return {
     ctx: {
       repoRoot: o.repoRoot, base, baseRef, baseSha: baseSha.out, mergeBase, head, wtree, touched: touchedFiles(o.repoRoot, mergeBase),
       config, configLabel: configLoad.label, configKind: configLoad.kind, policyDeclaresLanes: configLoad.declaresLanes !== false, scratch, configFile: configLoad.kind === 'user' && o.userConfigPath ? o.userConfigPath : PREGATE_CONFIG_PATH, ...(configLoad.digest ? { configDigest: configLoad.digest } : {}), ...(absentUserPolicy ? { absentUserPolicy } : {}), ...(headBootstrap ? { headBootstrap } : {}), registry: registryLoad.registry as Registry, registryLabel: registryLoad.source.label,
-      lanes, platform, allowRepoCommands: o.allowRepoCommands, timeoutMs: o.timeoutMs ?? (config.timeout_s ?? 600) * 1000, timeoutSource: o.timeoutMs !== undefined ? '--timeout' : config.timeout_s ? `timeout_s from ${configLoad.label}` : 'the 600 s default',
+      lanes, platform, allowRepoCommands: o.allowRepoCommands, timeoutMs, timeoutSource,
       stallTimeoutMs: o.stallTimeoutMs ?? (config.stall_timeout_s ?? DEFAULT_STALL_TIMEOUT_S) * 1000,
       progress: o.progress ?? (line => process.stderr.write(`${line}\n`)),
       cores: o.cores ?? os.availableParallelism(), testBackend: o.testBackend ?? readTestBackend(env, o.invocation), policyFrom: o.policyFrom, remote: o.remote ?? null,

@@ -45,7 +45,7 @@ import { approvalGrants, describeExceptions, type FlakyInput } from '../lib/preg
 import { ensureTmpExcluded } from '../lib/restamp';
 import { RESULT_CODES, resultCodeSuffix, resultLine } from '../lib/result-codes';
 import { DEFAULT_STALL_TIMEOUT_S } from '../lib/pregate/context';
-import { cancelActive } from '../lib/pregate/supervise';
+import { cancelActive, cancelActiveGraceful } from '../lib/pregate/supervise';
 import { defaultGh, evaluateRegate, renderRegate } from '../lib/pregate/regate';
 import { GATE_AHEAD_REL } from '../lib/restamp';
 import { evaluateSealed, publishedCommits, rangeCommits, renderSealed, sealedErrorReport } from '../lib/sealed-guard';
@@ -103,6 +103,8 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
   --timeout <s>                 timeout for each runner process (default timeout_s from the base .gstack/pregate.json, else 600):
                                 the unit-file group, each serial file, each guard without timeout_s, the remote gate; the stall
                                 timeout catches a silent one sooner
+  --step-timeout <s>            step-level timeout budget in whole seconds (1 to 86400); when --timeout is omitted, applies
+                                as the per-runner timeout instead of the 600 s default
   --stall-timeout <s>           kill a test command's process group after this long with no output and record the check
                                 incomplete (PREGATE_STALLED); default stall_timeout_s from the base .gstack/pregate.json,
                                 else ${DEFAULT_STALL_TIMEOUT_S}; 0 disables; the --remote gate is exempt (only --timeout bounds it)
@@ -138,7 +140,7 @@ function flag(args: string[], name: string): string | undefined { const i = args
 
 /** Flags each verb accepts: `[flags that take a value, bare flags]`. Anything else is usage (exit 2), never a silent default run. */
 const VERB_FLAGS: Record<string, [string[], string[]]> = {
-  run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--explain', '--json', '--remote', '--no-ci-carry', '--no-mirror']],
+  run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--step-timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--explain', '--json', '--remote', '--no-ci-carry', '--no-mirror']],
   verify: [['--out', '--base'], ['--json']],
   clear: [['--remote', '--run-url', '--run', '--bundle-lane', '--receipt', '--out', '--flaky-exception', '--pr', '--grant', '--base'], ['--allow-repo-commands']],
   lanes: [[], ['--explain', '--json']],
@@ -170,7 +172,7 @@ function repoRoot(): string | null {
 }
 function outPath(root: string, rest: string[]): string { const o = flag(rest, '--out'); return o ? path.resolve(o) : path.join(root, PREGATE_OUT_REL); }
 
-async function cmdRun(root: string, rest: string[], json: boolean): Promise<number> {
+async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: boolean): Promise<number> {
   const stage = (flag(rest, '--stage') ?? 'all') as 'preflight' | 'tests' | 'guards' | 'all';
   if (!['preflight', 'tests', 'guards', 'all'].includes(stage)) { process.stderr.write('gstack-pregate: --stage needs preflight, tests, guards or all\n'); return EXIT.usage; }
   if (stage === 'guards' && (flag(rest, '--only') !== undefined || rest.includes('--remote'))) { process.stderr.write(`gstack-pregate: --stage guards runs only ${PREPUSH_CHECK_IDS.join(' and ')}; drop --only and --remote\n`); return EXIT.usage; }
@@ -186,6 +188,9 @@ async function cmdRun(root: string, rest: string[], json: boolean): Promise<numb
   const timeoutFlag = flag(rest, '--timeout');
   const timeoutMs = timeoutFlag === undefined ? undefined : Number(timeoutFlag) * 1000;
   if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) { process.stderr.write('gstack-pregate: --timeout needs a positive number of seconds\n'); return EXIT.usage; }
+  const stepTimeoutFlag = flag(rest, '--step-timeout');
+  if (stepTimeoutFlag !== undefined && !(/^[1-9]\d*$/.test(stepTimeoutFlag) && Number(stepTimeoutFlag) <= 86_400)) { process.stderr.write('gstack-pregate: --step-timeout needs whole seconds from 1 to 86400\n'); return EXIT.usage; }
+  const stepTimeoutMs = stepTimeoutFlag === undefined ? undefined : Number(stepTimeoutFlag) * 1000;
   const stallFlag = flag(rest, '--stall-timeout');
   const stallTimeoutMs = stallFlag === undefined ? undefined : Number(stallFlag) * 1000;
   if (stallTimeoutMs !== undefined && (!Number.isFinite(stallTimeoutMs) || stallTimeoutMs < 0)) { process.stderr.write('gstack-pregate: --stall-timeout needs a number of seconds (0 disables)\n'); return EXIT.usage; }
@@ -203,7 +208,7 @@ async function cmdRun(root: string, rest: string[], json: boolean): Promise<numb
   const base = recordedBase ?? resolveBaseBranch(root, flag(rest, '--base'));
   if (recordedBase) { const fallback = resolveBaseBranch(root); if (fallback !== recordedBase) process.stderr.write(`gstack-pregate: no --base; using ${recordedBase}, the base of the record at this head (${path.relative(root, out)}), not ${fallback}; pass --base to change it\n`); }
   const userConfigPath = defaultUserConfigPath(root);
-  const loaded = buildContext({ repoRoot: root, base, policyFrom, allowRepoCommands: allow, timeoutMs, stallTimeoutMs, remote, knownChecks: [...CHECK_IDS, ...PREGATE_TIER2], userConfigPath, runId: flag(rest, '--run') });
+  const loaded = buildContext({ repoRoot: root, base, policyFrom, allowRepoCommands: allow, timeoutMs, stepTimeoutMs, stallTimeoutMs, remote, knownChecks: [...CHECK_IDS, ...PREGATE_TIER2], userConfigPath, runId: flag(rest, '--run') });
   if ('refused' in loaded) {
     const refusal = describeRefusal(loaded.refused, base);
     process.stderr.write(refusal.line + '\n');
@@ -215,14 +220,64 @@ async function cmdRun(root: string, rest: string[], json: boolean): Promise<numb
   if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base) };
   if (rest.includes('--no-ci-carry')) ctx.ciCarry = false;
   ensureTmpExcluded(root);
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => {
-      const killed = cancelActive();
-      process.stderr.write(`gstack-pregate: cancelled by ${signal}; killed ${killed} test process group(s); no pregate.json written\n`);
-      process.exit(signal === 'SIGINT' ? 130 : 143);
+  let shuttingDown = false;
+  const shutdown = (reason: 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'parent-exit' | 'pipe-close', exitCode: number) => {
+    if (shuttingDown) {
+      cancelActive();
+      process.exit(exitCode);
+    }
+    shuttingDown = true;
+    void cancelActiveGraceful(1000, { keepShutdown: true }).then(killed => {
+      try {
+        process.stderr.write(`gstack-pregate: cancelled by ${reason}; killed ${killed} test process group(s); no pregate.json written\n`);
+      } catch { /* stderr pipe already closed */ }
+      process.exit(exitCode);
     });
+  };
+  const onSignal = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP', code: number) => () => shutdown(signal, code);
+  const sigHandlers: Array<['SIGINT' | 'SIGTERM' | 'SIGHUP', () => void]> = [
+    ['SIGINT', onSignal('SIGINT', 130)],
+    ['SIGTERM', onSignal('SIGTERM', 143)],
+    ['SIGHUP', onSignal('SIGHUP', 129)],
+  ];
+  for (const [signal, fn] of sigHandlers) process.on(signal, fn);
+  const onPipeError = (err: NodeJS.ErrnoException) => { if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') shutdown('pipe-close', 143); };
+  process.stdout.on('error', onPipeError);
+  process.stderr.on('error', onPipeError);
+  const onExit = () => { cancelActive(); };
+  process.on('exit', onExit);
+  let stopParentGuard: (() => void) | undefined;
+  if (parentGuard) {
+    let parentGoneHandled = false;
+    const onParentGone = () => {
+      if (parentGoneHandled) return;
+      parentGoneHandled = true;
+      process.stdin.off('end', onParentGone);
+      process.stdin.off('close', onParentGone);
+      shutdown('parent-exit', 143);
+    };
+    process.stdin.resume();
+    process.stdin.once('end', onParentGone);
+    process.stdin.once('close', onParentGone);
+    if (process.stdin.readableEnded) onParentGone();
+    stopParentGuard = () => {
+      process.stdin.off('end', onParentGone);
+      process.stdin.off('close', onParentGone);
+      process.stdin.pause();
+      (process.stdin as { unref?: () => void }).unref?.();
+    };
   }
-  const file = await runPregate(ctx, { stage, only, run: flag(rest, '--run') });
+  let file: PregateFile;
+  try {
+    file = await runPregate(ctx, { stage, only, run: flag(rest, '--run') });
+  } finally {
+    stopParentGuard?.();
+    for (const [signal, fn] of sigHandlers) process.off(signal, fn);
+    process.stdout.off('error', onPipeError);
+    process.stderr.off('error', onPipeError);
+    process.off('exit', onExit);
+  }
+  if (shuttingDown) return EXIT.fail;
   const before = fs.existsSync(out) ? readPregateFile(out).file : null;
   const merged = stage === 'guards' ? null : mergeSameTreeChecks(before, file);
   const kept = [...(merged ? [merged] : []), ...keepSameTreeClears(before, file)];
@@ -369,7 +424,23 @@ function cmdRegate(root: string, rest: string[], json: boolean): number {
   return report.verdict === 'not-needed' ? EXIT.ok : EXIT.fail;
 }
 
+function pidMissing(pid: number): boolean {
+  try { process.kill(pid, 0); return false; } catch (e: any) { return e?.code === 'ESRCH'; }
+}
+
 async function main(argv: string[]): Promise<number> {
+  const rawParentGuard = process.env.GSTACK_PARENT_GUARD;
+  delete process.env.GSTACK_PARENT_GUARD;
+  let parentGuard = false;
+  if (rawParentGuard && /^[1-9]\d*$/.test(rawParentGuard)) {
+    const guardPid = Number(rawParentGuard);
+    if (process.ppid === guardPid) {
+      parentGuard = true;
+    } else if (process.platform !== 'win32' || pidMissing(guardPid)) {
+      process.stderr.write('gstack-pregate: cancelled by parent-exit; killed 0 test process group(s); no pregate.json written\n');
+      return 143;
+    }
+  }
   const cmd = argv[0] && !argv[0].startsWith('--') ? argv[0] : argv.includes('--against') ? 'regate' : 'run';
   const rest = argv[0] && !argv[0].startsWith('--') ? argv.slice(1) : argv;
   const json = rest.includes('--json');
@@ -380,7 +451,7 @@ async function main(argv: string[]): Promise<number> {
   if (!root) { process.stderr.write('gstack-pregate: not inside a git repository\n'); return EXIT.usage; }
   const dotenv = loadedDotenvFiles(process.cwd(), process.execArgv);
   if (dotenv.length) { process.stderr.write(resultLine('gstack-pregate', 'POLICY_SOURCE_UNAVAILABLE', `bun loaded ${dotenv.join(', ')} from the working directory, and a checkout's .env must not choose the state root or slug behind the policy; run gstack-pregate directly (its shebang passes --no-env-file) or as bun --no-env-file`) + '\n'); return EXIT.refused; }
-  if (cmd === 'run') return await cmdRun(root, rest, json);
+  if (cmd === 'run') return await cmdRun(root, rest, json, parentGuard);
   if (cmd === 'verify') return cmdVerify(root, rest, json);
   if (cmd === 'clear') return cmdClear(root, rest);
   if (cmd === 'pin') return cmdPin(root, rest);

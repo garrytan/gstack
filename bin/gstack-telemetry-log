@@ -249,21 +249,55 @@ const raw = await Bun.stdin.text();
 const nul = raw.indexOf("\0");
 const errIn = nul === -1 ? raw : raw.slice(0, nul);
 const stepIn = nul === -1 ? "" : raw.slice(nul + 1);
-const PATH_RE = /(?:[A-Za-z]:\\(?:[^\s"\x27<>|]+\\)*[^\s"\x27<>|]*|(?:~\/|\/)[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)/g;
-let errOut = "null";
-if (errIn) {
-  const r = redactFindingSpans(errIn, { repoVisibility: "private" });
+const MARKER_RE = /^<REDACTED-[A-Za-z0-9._+-]+>$/;
+const ABS_PATH_RE = /<REDACTED-[A-Za-z0-9._+-]+>|"(?:(?:https?|file):\/\/|[A-Za-z]:[\\/]|\\\\|~\/|\.{1,2}[\\/]|\/[^"\r\n\/ ]+[\\/ ])[^"\r\n]+"|\x27(?:(?:https?|file):\/\/|[A-Za-z]:[\\/]|\\\\|~\/|\.{1,2}[\\/]|\/[^\x27\r\n\/ ]+[\\/ ])[^\x27\r\n]+\x27|(?:https?|file):\/\/(?:<REDACTED-[A-Za-z0-9._+-]+>|[^\s"\x27<>|])+|(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s"\x27<>|]*(?: [^\s"\x27<>|\\/]*[\\/][^\s"\x27<>|]*)*|\\\\[^\s"\x27<>|\\/]+\\[^\s"\x27<>|]*(?: [^\s"\x27<>|\\/]*[\\/][^\s"\x27<>|]*)*|(?<![A-Za-z0-9_@.-])~\/[A-Za-z0-9._@+%,-]+(?:\/[A-Za-z0-9._@+%,-]+)*\/?|(?<![A-Za-z0-9_.\/])\/[A-Za-z0-9._@+%,-]+(?:\/[A-Za-z0-9._@+%,-]+)+\/?/g;
+const PATH_TOK_RE = /<REDACTED-[A-Za-z0-9._+-]+>|(?:\.{1,2}[\\/]|[\\/])?[A-Za-z0-9._@+%-]+(?:[\\/][A-Za-z0-9._@+%-]+)*[\\/]?/g;
+const SENSITIVE_SEG_RE = /^(?:\.env(?:\..+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|_netrc|\.pgpass|\.my\.cnf|\.htpasswd|\.git-credentials|\.dockercfg|\.ssh|\.aws|\.gnupg|\.kube|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|authorized_keys|known_hosts|kubeconfig|.*(?:credentials?|secrets?|passwd|password|private[_-]?key|service[_-]?account|api[_-]?key).*|.*\.(?:env|pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn))$/i;
+const SENSITIVE_BARE_RE = /^(?:\.env(?:\..+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|_netrc|\.pgpass|\.my\.cnf|\.htpasswd|\.git-credentials|\.dockercfg|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|authorized_keys|known_hosts|kubeconfig|[A-Za-z0-9._@+%-]+\.(?:env|pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn)|[A-Za-z0-9._@+%-]*(?:credentials?|secrets?|passwd|password|private[_-]?key|service[_-]?account|api[_-]?key)[A-Za-z0-9._@+%-]*\.[A-Za-z0-9]{1,8})$/i;
+const REL_FILE_EXT_RE = /[A-Za-z0-9_-]\.[A-Za-z][A-Za-z0-9]{0,7}$/;
+const isPathToken = (tok) => {
+  if (tok.includes("/") || tok.includes("\\")) {
+    const segs = tok.split(/[\\/]/);
+    if (segs.some((seg) => seg && SENSITIVE_SEG_RE.test(seg))) return true;
+    if (/^\.{1,2}[\\/]/.test(tok)) return true;
+    const nonEmpty = segs.filter(Boolean);
+    if (nonEmpty.length >= 3 && nonEmpty.some((seg) => /[A-Za-z]/.test(seg))) return true;
+    if (nonEmpty.length >= 2 && REL_FILE_EXT_RE.test(nonEmpty[nonEmpty.length - 1])) return true;
+    return false;
+  }
+  return SENSITIVE_BARE_RE.test(tok);
+};
+const scrubPaths = (s) =>
+  s
+    .replace(ABS_PATH_RE, (m) => {
+      if (MARKER_RE.test(m)) return m;
+      if ((m.startsWith("\"") && m.endsWith("\"")) || (m.startsWith("\x27") && m.endsWith("\x27"))) {
+        return m[0] + "<REDACTED-path>" + m[m.length - 1];
+      }
+      const trail = m.match(/[,;)\]}]+$/)?.[0] ?? "";
+      return "<REDACTED-path>" + trail;
+    })
+    .replace(PATH_TOK_RE, (tok) => {
+      if (MARKER_RE.test(tok)) return tok;
+      const trail = tok.match(/\.+$/)?.[0] ?? "";
+      const core = trail && tok !== "." && tok !== ".." && !tok.endsWith("/.") && !tok.endsWith("\\.") ? tok.slice(0, -trail.length) : tok;
+      const keepTrail = core !== tok ? trail : "";
+      return isPathToken(core) ? "<REDACTED-path>" + keepTrail : tok;
+    });
+const cap200 = (s) => {
+  if (s.length <= 200) return s;
+  const cut = s.slice(0, 200);
+  const last = cut.charCodeAt(199);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, 199) : cut;
+};
+const redactField = (val) => {
+  if (!val) return "null";
+  const r = redactFindingSpans(val, { repoVisibility: "private" });
   if (r === null) process.exit(1);
-  errOut = JSON.stringify(r.slice(0, 200));
-}
-let stepOut = "null";
-if (stepIn) {
-  const r = redactFindingSpans(stepIn, { repoVisibility: "private" });
-  if (r === null) process.exit(1);
-  stepOut = JSON.stringify(r.replace(PATH_RE, "<REDACTED-path>").slice(0, 200));
-}
-console.log(errOut);
-console.log(stepOut);
+  return JSON.stringify(cap200(scrubPaths(r)));
+};
+console.log(redactField(errIn));
+console.log(redactField(stepIn));
 ' 2>/dev/null)" || _REDACT_OUT=""
   if [ -n "$_REDACT_OUT" ]; then
     _r_err=$(printf '%s\n' "$_REDACT_OUT" | sed -n '1p')
@@ -271,12 +305,12 @@ console.log(stepOut);
     case "$_r_err" in
       *"
 "*) ;;
-      \"*) ERR_MSG_FIELD="$_r_err" ;;
+      \"*\") ERR_MSG_FIELD="$_r_err" ;;
     esac
     case "$_r_step" in
       *"
 "*) ;;
-      \"*) STEP_FIELD="$_r_step" ;;
+      \"*\") STEP_FIELD="$_r_step" ;;
     esac
   fi
 fi
@@ -303,7 +337,9 @@ INSTALL_FIELD="null"
 [ -n "$INSTALL_ID" ] && INSTALL_FIELD="\"$INSTALL_ID\""
 
 BROWSE_BOOL="false"
-[ "$USED_BROWSE" = "true" ] && BROWSE_BOOL="true"
+case "$USED_BROWSE" in
+  [Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|1) BROWSE_BOOL="true" ;;
+esac
 
 # Sanitize security fields — they're salted hashes and controlled enum values,
 # but apply json_safe() defensively. Domain is limited to 253 chars (RFC 1035).

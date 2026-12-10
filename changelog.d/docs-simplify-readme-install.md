@@ -1,0 +1,1 @@
+Simplified the `README.md`, `docs/install.md`, and `capy/README.md` install sections to lead with a plain-English agent prompt (`Install gstack from https://github.com/garrytan/gstack`), moving manual shell commands, flags, setup details, and the AI-agent execution recipe into a collapsible section.
