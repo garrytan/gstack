@@ -64,9 +64,10 @@ Then read CLAUDE.md, TODOS.md, and any existing architecture docs.
 
 **Design doc check:**
 ```bash
-setopt +o nomatch 2>/dev/null || true  # zsh compat
-SLUG=$(~/.claude/skills/gstack/browse/bin/remote-slug 2>/dev/null || basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-' || echo 'no-branch')
+SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null || true)
+[ -n "$SLUG" ] || SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
+BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null || true)
+[ -n "$BRANCH" ] || BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-' || echo 'no-branch')
 DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH")
 [ -n "$DESIGN" ] && echo "Design doc found: $DESIGN" || echo "No design doc found"
 ```
@@ -119,17 +120,10 @@ Follow its instructions from top to bottom, **skipping these sections when prese
 
 Execute every other section at full depth. When the loaded skill's instructions are complete, continue with the next step below.
 
-After /office-hours completes, re-run the design doc check:
-```bash
-setopt +o nomatch 2>/dev/null || true  # zsh compat
-SLUG=$(~/.claude/skills/gstack/browse/bin/remote-slug 2>/dev/null || basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-' || echo 'no-branch')
-DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH")
-[ -n "$DESIGN" ] && echo "Design doc found: $DESIGN" || echo "No design doc found"
-```
-
-If a design doc is now found, read it and continue the review.
-If none was produced (user may have cancelled), proceed with standard review.
+After /office-hours completes, rerun the complete **Design Doc Check** block above.
+This is a fresh execution: the prerequisite may have created a design doc.
+Read the resulting doc if found; otherwise continue the standard review.
+Do not rerun the preamble or re-offer the prerequisite.
 
 **Mid-session detection (0A):** If the user cannot articulate a stable problem, says "I'm not sure"
 or is exploring rather than reviewing, offer `/office-hours`:
@@ -180,7 +174,7 @@ Cite 2-3 reference patterns and 1-2 anti-patterns before Step 0.
 
 ### Landscape Check
 
-Read ETHOS.md at Search Before Building. Before challenging scope, run read-only Aside queries (or WebSearch if Aside is not `READY`; with neither, note: "Search unavailable — proceeding with in-distribution knowledge only."): `[product category] landscape {current year}`, `[key feature] alternatives`, `why [incumbent/conventional approach] [succeeds/fails]` (Aside prompt: `[product category] landscape {current year} and [key feature] alternatives. Reply with up to 8 bullets, each with its source URL.`).
+Read `~/.claude/skills/gstack/ETHOS.md` at Search Before Building. Before challenging scope, run read-only Aside queries (or WebSearch if Aside is not `READY`; with neither, note: "Search unavailable — proceeding with in-distribution knowledge only."): `[product category] landscape {current year}`, `[key feature] alternatives`, `why [incumbent/conventional approach] [succeeds/fails]` (Aside prompt: `[product category] landscape {current year} and [key feature] alternatives. Reply with up to 8 bullets, each with its source URL.`).
 Synthesize: **[Layer 1]** tried-and-true approach; **[Layer 2]** search findings; **[Layer 3]** first-principles gaps in conventional wisdom.
 
 Use this in 0A and 0C. Surface any eureka as differentiation at Expansion opt-in; log it per the preamble.
@@ -620,7 +614,7 @@ Repo: {owner/repo}
 
 ## Scope Decisions
 
-| # | Proposal | Effort | Decision | Reasoning |
+| # | Proposal | Effort | Decision | Rationale |
 |---|----------|--------|----------|-----------|
 | 1 | {proposal} | S/M/L/XL | ACCEPTED / DEFERRED / SKIPPED | {why} |
 
@@ -1690,7 +1684,7 @@ This payload omits the dashboard's optional `plan_sha256`: use age for freshness
 without claiming a content match when no hash was recorded.
 
 Substitute these values from the Completion Summary before running the commands:
-- **TIMESTAMP**: current UTC ISO 8601 datetime (e.g., 2026-03-16T14:30:00Z)
+- **TIMESTAMP**: current UTC ISO 8601 datetime
 - **STATUS**: "clean" if 0 unresolved decisions AND 0 critical gaps; otherwise "issues_open"
 - **unresolved**: number from "Unresolved decisions" in the summary
 - **critical_gaps**: number from "Failure modes: ___ CRITICAL GAPS" in the summary
