@@ -240,6 +240,8 @@ describe('the train policy block', () => {
       .toEqual(['POLICY_INVALID@train.gate_workflow', 'POLICY_INVALID@train.max_size', 'POLICY_INVALID@train.screen_selection']);
     expect(codes({ ...ok, train: { ...TRAIN_BLOCK, gate_workflow: 'evals(x).yml', free_workflow: 'free(x).yml' } })).toEqual([]);
     expect(codes({ ...ok, train: { ...TRAIN_BLOCK, gate_workflow: '-x.yml', free_workflow: '-y.yml' } })).toEqual(['POLICY_INVALID@train.gate_workflow', 'POLICY_INVALID@train.free_workflow']);
+    expect(codes({ ...ok, train: { ...TRAIN_BLOCK, free_workflow: 'a/b(x).yml' } })).toEqual(['POLICY_INVALID@train.free_workflow']);
+    expect(codes({ ...ok, train: { ...TRAIN_BLOCK, free_workflow: '' } })).toEqual(['POLICY_INVALID@train.free_workflow']);
     expect(codes({ ...ok, train: [] })).toEqual(['POLICY_INVALID@train']);
   });
 });

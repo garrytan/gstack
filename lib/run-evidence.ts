@@ -91,7 +91,7 @@ const WORKFLOW_FILE = /^(?!-)[A-Za-z0-9_.()-]+\.ya?ml$/;
 export const shellArg = (s: string) => (/^[\w.\/@%+:,][\w.\/@%+=:,-]*$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 const NAME = /^[A-Za-z0-9_.\/-]{1,128}$/;
 /** A profile is named after the lane it clears (`clear --run`), so its name takes the parentheses a workflow file name may carry, as in `deploy(staging).yml/build`; artifact names stay plain. */
-const PROFILE_NAME = /^[A-Za-z0-9_.\/()-]{1,128}$/;
+const PROFILE_NAME = /^(?!-)[A-Za-z0-9_.\/()-]{1,128}$/;
 export const DEFAULT_MAX_AGE_HOURS = 24;
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
 /** Same-named artifacts one run may hold, one per attempt of the job that uploads it. */

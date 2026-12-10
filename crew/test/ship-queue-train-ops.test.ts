@@ -106,6 +106,28 @@ describe('the screen verdict comes from the run', () => {
     expect([none.status, line(none.out, 'SCREEN_VERDICT:')]).toEqual([EXIT.ok, 'SCREEN_VERDICT: #3 none (READY --no-screen)']);
   }, 120_000);
 
+  // Value: protects=a screen whose gate_workflow has parentheses prints the quoted name in SCREEN_DISPATCH lines, dry-run (with its inputs) and dispatched;
+  //   fails_when=either line prints the bare name, which a shell reads as a subshell; why_new=screen quoting was identity-tested only with evals.yml on main; seam=the gh shim's rules keyed by workflow name; no_claim=real GitHub dispatch of a paren workflow
+  test('a paren gate_workflow is quoted in SCREEN_DISPATCH, dry-run and dispatched', () => {
+    const { fx, pregate } = readyFixture();
+    const { repo } = fx;
+    repo.git('checkout', '-q', 'origin/main');
+    const policyPath = path.join(repo.work, '.gstack', 'ship-policy.json');
+    const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+    policy.train.gate_workflow = 'evals(x).yml';
+    fs.writeFileSync(policyPath, JSON.stringify(policy, null, 2) + '\n');
+    repo.git('add', '-A', '.gstack');
+    repo.git('commit', '-q', '-m', 'paren gate workflow');
+    repo.git('push', '-q', 'origin', 'HEAD:main');
+    repo.git('fetch', '-q', 'origin', 'main');
+    repo.git('checkout', '-q', 'pr-1');
+    const dry = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--screen', '--dry-run']);
+    expect([dry.status, line(dry.out, 'SCREEN_DISPATCH:')]).toEqual([EXIT.ok, expect.stringMatching(/^SCREEN_DISPATCH: 'evals\(x\)\.yml' --ref main evals_all=false expected_sha=[0-9a-f]{40} nonce=\S+ base_ref=main base_sha=[0-9a-f]{40} screen_pr=1 screen_merge_sha=[0-9a-f]{40} screen_policy=narrow \(dry run: not dispatched\)$/)]);
+    fx.write(d => { d.rules['evals(x).yml'] = GREEN_SCREEN; });
+    const first = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--screen']);
+    expect([first.status, line(first.out, 'SCREEN_DISPATCH:')]).toEqual([EXIT.ok, expect.stringMatching(/^SCREEN_DISPATCH: 'evals\(x\)\.yml' run \d+ /)]);
+  }, 120_000);
+
   // Value: protects=a screen that concluded success with no slice (18 of 41 PR screens on 2026-10-26, superseded by a push before the plan) is NOT-RUN at verdict, not a screen and not a stale ref;
   // fails_when=verify --screen calls it GREEN, HOLLOW or QUEUE_SCREEN_STALE_REF, or ready follows it; why_new=the hollow outcome reused the stale-ref code; seam=the gh shim's run with no plan artifact; no_claim=why evals.yml planned nothing
   // Value: protects=train build --dry-run (with or without --stack-tests) writes nothing: the screen verdict it reads is printed, not recorded in the READY receipt or pushed to refs/notes/gstack-trains, as its DRY-RUN line says;
@@ -467,6 +489,9 @@ describe('ready --dispatch-ci', () => {
     expect([pendingParen.status, line(pendingParen.out, 'CI_DISPATCH:')]).toEqual([EXIT.refused, "CI_DISPATCH: 'deploy(staging).yml' --ref pr-1 no run appeared"]);
     expect(pendingParen.out).toContain("--dispatch-ci 'deploy(staging).yml' --timeout 5");
     expect(pendingParen.err).toContain('(QUEUE_TRAIN_PENDING)');
+    fx.write(d => { d.runs.length = 0; d.rules['deploy(staging).yml'] = { ci: 'deploy', conclusion: 'failure', headSha: head }; (d.prs['1'] as any).headRefName = 'fix(x)'; });
+    const branchParen = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
+    expect([branchParen.status, line(branchParen.out, 'CI_DISPATCH:')]).toEqual([EXIT.refused, expect.stringMatching(/^CI_DISPATCH: 'deploy\(staging\)\.yml' --ref 'fix\(x\)' run \d+ /)]);
   }, 120_000);
 
   // Value: protects=a conflicting PR cut before main gained windows-smoke.yml still gets its free-tests dispatch when the hint names both workflows (GitHub reads the workflow file from the branch, so dispatching the missing one could only fail);

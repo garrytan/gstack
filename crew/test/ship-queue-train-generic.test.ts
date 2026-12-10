@@ -122,6 +122,7 @@ describe('generic train policy', () => {
     expect(bad({ gates: [{ ...WORKFLOWS_GATE, required_jobs: ['other.yml/test'] }] })).toMatch(/required_jobs/);
     expect(errs(policyWith({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['deploy(staging).yml'], required_jobs: ['deploy(staging).yml/test'] }] }))).toEqual([]);
     expect(errs(policyWith({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['-x.yml'], required_jobs: ['-x.yml/test'] }] }))).toHaveLength(2);
+    expect(errs(policyWith({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['a/b(x).yml'], required_jobs: ['a/b(x).yml/test'] }] }))).toHaveLength(2);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 30, spend_cap_usd: 2 }] })).toMatch(/timeout_sec/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 600, spend_cap_usd: 101 }] })).toMatch(/spend_cap_usd/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 600, spend_cap_usd: 2, pass_env: ['UBICLOUD_API_KEY'] }] })).toMatch(/pass_env/);
@@ -251,6 +252,15 @@ describe('generic trains end to end (fixture repos)', () => {
     expect(trainJson(fx, nonce)).toMatchObject({ state: 'merged', landing: { 1: { mode: 'direct', update: null }, 2: { mode: 'direct' } } });
     const merges = fx.read().log.filter(l => l.cmd === 'pr merge').map(l => (l.args as string[]).join(' '));
     expect(merges[0]).toMatch(/^pr merge 1 --squash --match-head-commit [0-9a-f]{40} --subject Change from #1 \(#1\)$/);
+  }, 300_000);
+
+  // Value: protects=a generic-train gate on a workflow file with parentheses dispatches under the quoted name in DISPATCH lines;
+  //   fails_when=the line prints the bare name a shell would misread; why_new=gate quoting was identity-tested only with ci.yml; seam=the gh shim's workflow-run log; no_claim=real GitHub dispatch of a paren workflow
+  test('workflows gate: a paren workflow name is quoted in DISPATCH lines', () => {
+    const { fx, pins } = genericTrain({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['deploy(x).yml'], required_jobs: ['deploy(x).yml/test'] }] });
+    const built = queue(fx, ['train', 'build', '--prs', pins]);
+    expect(built.status, built.err + built.out).toBe(EXIT.ok);
+    expect(line(built.out, 'DISPATCH:')).toContain("'deploy(x).yml'");
   }, 300_000);
 
   test('strict protection forces update; a rebase method refuses it; a fork head is refused', () => {

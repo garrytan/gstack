@@ -177,6 +177,10 @@ describe('profiles, coverage and receipts', () => {
     expect(runProfileErrors({ bad: { ...PROFILE, workflow: '-x.yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["bad"].workflow']);
     expect(runProfileErrors({ 'deploy_app(demo).yml/build': PROFILE }, undefined)).toEqual([]);
     expect(runProfileErrors({ demo: { ...PROFILE, artifact: 'tree(x)' } }, undefined).map(e => e.path)).toEqual(['run_profiles["demo"].artifact']);
+    expect(runProfileErrors({ 'bad name': PROFILE }, undefined).map(e => e.path)).toEqual(['run_profiles["bad name"]']);
+    expect(runProfileErrors({ '-x': PROFILE }, undefined).map(e => e.path)).toEqual(['run_profiles["-x"]']);
+    expect(runProfileErrors({ '': PROFILE }, undefined).map(e => e.path)).toEqual(['run_profiles[""]']);
+    expect(runProfileErrors({ ['a'.repeat(129)]: PROFILE }, undefined).map(e => e.path)).toHaveLength(1);
     expect(shellArg('ci.yml/test')).toBe('ci.yml/test');
     expect([shellArg('=foo'), shellArg('-x.yml')]).toEqual(["'=foo'", "'-x.yml'"]);
     expect(shellArg('deploy_app(demo).yml/build')).toBe("'deploy_app(demo).yml/build'");
