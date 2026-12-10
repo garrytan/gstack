@@ -14,6 +14,8 @@
 
 import { describe, test, expect } from "bun:test";
 import { spawnSync } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { parseIntFlag } from "../design/src/flag-utils";
 
@@ -113,5 +115,50 @@ describe("normalizeIntFlag CLI wrapper (exit-1 semantics)", () => {
     const r = runWrapper('"99"', '{ name: "count", def: 3, min: 1, max: 7 }');
     expect(r.status).toBe(0);
     expect(r.stderr).toContain("exceeds the maximum");
+  });
+});
+
+// Value: `$D serve --no-daemon` read --timeout with a bare parseInt, the one
+// call site #2032 missed: `--timeout abc` started the server and killed it at
+// once, and `--timeout 10m` silently meant 10 seconds. A bad value must be
+// refused before the server starts, and a good one must still reach it.
+describe("serve --no-daemon --timeout goes through the integer check", () => {
+  function runServe(timeout: string): { status: number; stdout: string; stderr: string } {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "design-serve-timeout-"));
+    try {
+      const html = path.join(dir, "board.html");
+      fs.writeFileSync(html, "<html><body>board</body></html>");
+      const res = spawnSync(
+        "bun",
+        ["run", path.join(ROOT, "design", "src", "cli.ts"), "serve", "--html", html, "--no-daemon", "--timeout", timeout],
+        { encoding: "utf-8", cwd: ROOT, timeout: 30_000, env: { ...process.env, HOME: dir, USERPROFILE: dir } },
+      );
+      return { status: res.status ?? -1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("a non-integer --timeout exits 1 before the server starts", () => {
+    for (const bad of ["abc", "10m"]) {
+      const r = runServe(bad);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`Invalid --timeout: "${bad}" is not an integer`);
+      expect(r.stdout + r.stderr).not.toContain("SERVE_STARTED");
+    }
+  });
+
+  test("--timeout 0 is below the minimum and is refused the same way", () => {
+    const r = runServe("0");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("Invalid --timeout");
+    expect(r.stdout + r.stderr).not.toContain("SERVE_STARTED");
+  });
+
+  test("a valid --timeout still reaches the server", () => {
+    const r = runServe("1");
+    const out = r.stdout + r.stderr;
+    expect(out).toContain("SERVE_STARTED");
+    expect(out).toContain("SERVE_TIMEOUT: after=1s");
   });
 });
