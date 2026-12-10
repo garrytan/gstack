@@ -451,6 +451,9 @@ describe('ready --dispatch-ci', () => {
     const fork = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'free-tests.yml']);
     expect([fork.status, fork.err]).toEqual([EXIT.refused, expect.stringMatching(/#1's head is on a fork.*not dispatched.*\(QUEUE_TRAIN_UNTRUSTED\)/)]);
     expect(queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', '../evil.yml']).status).toBe(EXIT.usage);
+    fx.write(d => { (d.prs['1'] as any).isCrossRepository = false; d.rules['deploy(staging).yml'] = { ci: 'deploy', conclusion: 'failure', headSha: head }; });
+    const paren = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
+    expect([paren.status, line(paren.out, 'CI_DISPATCH:')]).toEqual([EXIT.refused, expect.stringMatching(/^CI_DISPATCH: deploy\(staging\)\.yml --ref pr-1 run \d+ /)]);
   }, 120_000);
 
   // Value: protects=a conflicting PR cut before main gained windows-smoke.yml still gets its free-tests dispatch when the hint names both workflows (GitHub reads the workflow file from the branch, so dispatching the missing one could only fail);

@@ -174,6 +174,7 @@ describe('profiles, coverage and receipts', () => {
     expect(runProfileErrors({ demo: { ...PROFILE, workflow: 'deploy_app(demo).yml' } }, undefined)).toEqual([]);
     expect(runProfileErrors({ bad: { ...PROFILE, workflow: 'a/b(demo).yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["bad"].workflow']);
     expect(shellArg('ci.yml/test')).toBe('ci.yml/test');
+    expect([shellArg('=foo'), shellArg('-x.yml')]).toEqual(["'=foo'", "'-x.yml'"]);
     expect(shellArg('deploy_app(demo).yml/build')).toBe("'deploy_app(demo).yml/build'");
     expect(shellArg("it's.yml")).toBe("'it'\\''s.yml'");
   });
@@ -214,6 +215,9 @@ describe('pull_request runs (P3b)', () => {
     expect(prReason(pr({}, { [HEAD]: TREE, [MERGE]: 'f'.repeat(40) }))).toBe('tree_mismatch');
     const behind = check(pr({}, { [HEAD]: TREE, [MERGE]: 'f'.repeat(40) }), { profile: PR_PROFILE });
     expect(!behind.ok && behind.detail).toContain('the pull request was behind its base');
+    const named = pr({}, { [HEAD]: TREE, [MERGE]: 'f'.repeat(40) });
+    const quoted = check({ ...named, run: { ...named.run, path: '.github/workflows/deploy(x).yml', head_branch: 'fix(x)' } }, { profile: { ...PR_PROFILE, workflow: 'deploy(x).yml' } });
+    expect(!quoted.ok && quoted.fix).toBe("gh workflow run 'deploy(x).yml' --ref 'fix(x)', then gstack-ci-carry wait");
     expect(prReason(pr({ sha: undefined }))).toBe('artifact_mismatch');
     expect(prReason(pr({ sha: 'not-a-sha' }))).toBe('artifact_mismatch');
     expect(prReason(pr({ head_sha: undefined }))).toBe('artifact_mismatch');
