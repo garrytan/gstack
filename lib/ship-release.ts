@@ -176,7 +176,12 @@ export function version(argv: readonly string[], cwd: string): Report {
 }
 
 function commitRelease(cwd: string, release: string[], trailer: string | undefined, r: Report): boolean {
-  const raw = git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all']).stdout.split('\0');
+  const st = git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  if (st.status !== 0) {
+    r.stop(`git status failed while checking release metadata: ${firstLine(st.stderr || st.stdout) || `exit ${st.status}`}`);
+    return false;
+  }
+  const raw = st.stdout.split('\0');
   const dirty: Array<{ xy: string; path: string; stageable: boolean }> = [];
   for (let i = 0; i < raw.length; i++) {
     const entry = raw[i];
@@ -186,7 +191,7 @@ function commitRelease(cwd: string, release: string[], trailer: string | undefin
     const from = xy.includes('R') || xy.includes('C') ? raw[++i] : undefined;
     if (xy === '!!') continue;
     dirty.push({ xy, path: p, stageable: xy[1] !== ' ' });
-    if (xy.includes('R') && from) dirty.push({ xy: 'D ', path: from, stageable: false });
+    if (xy.includes('R') && from) dirty.push({ xy: 'D ', path: from, stageable: xy[1] === 'R' });
   }
   const outside = dirty.filter(e => !release.includes(e.path));
   const cache = outside.filter(e => e.xy === '??' && isWtreeCachePath(e.path)).map(e => e.path);

@@ -186,6 +186,21 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(f.git('show', '--name-status', '--format=', 'HEAD').stdout).toContain('VERSION');
   });
 
+  test('commitRelease handles a worktree-only rename ( R via git add -N) between two release metadata paths', () => {
+    const f = fx({ 'TODOS.md': '# TODOS line 1\n# TODOS line 2\n# TODOS line 3\n' });
+    const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
+    const reviewed = wtree(f);
+    fs.renameSync(path.join(f.work, 'TODOS.md'), path.join(f.work, 'CHANGELOG.md'));
+    expect(f.git('add', '-N', 'CHANGELOG.md').status).toBe(0);
+    const post = snapshot(f);
+
+    const ok = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--reviewed-base', reviewedBase, '--docs-post', post, '--lane', LANE]);
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    expect(f.git('status', '--porcelain').stdout.trim()).toBe('');
+    expect(f.git('ls-files', 'TODOS.md').stdout.trim()).toBe('');
+    expect(f.git('ls-files', 'CHANGELOG.md').stdout.trim()).toBe('CHANGELOG.md');
+  });
+
   test('preflight stops early on pre-existing untracked cache artifacts before review binds', () => {
     const f = fx({ 'scripts/bench.py': 'print("v1")\n' }, { 'scripts/bench.py': 'print("v2")\n' });
     f.write({ 'scripts/__pycache__/bench_v1_summary.cpython-310.pyc': 'bytecode\n' });
@@ -306,7 +321,8 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(wtree(f)).toBe(cleanTree);
 
     // Negative control 3c: inherited GIT_LITERAL_PATHSPECS=1 or GIT_ICASE_PATHSPECS=1 cannot disable cache rules or exclude __PYCACHE__/.
-    f.write({ '__PYCACHE__/real.ts': 'export const upper = 1;\n' });
+    // Put __PYCACHE__ under a dedicated parent with no lowercase __pycache__/ sibling so case-insensitive macOS APFS keeps the uppercase name.
+    f.write({ 'upper-case-check/__PYCACHE__/real.ts': 'export const upper = 1;\n' });
     const withUpper = wtree(f);
     expect(withUpper).not.toBe(cleanTree);
     for (const envExtra of [{ GIT_LITERAL_PATHSPECS: '1' }, { GIT_ICASE_PATHSPECS: '1' }]) {
@@ -317,7 +333,7 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
       expect(revRun.status, revRun.stderr).toBe(0);
       expect(revRun.stdout.trim()).toBe(withUpper);
     }
-    fs.rmSync(path.join(f.work, '__PYCACHE__'), { recursive: true, force: true });
+    fs.rmSync(path.join(f.work, 'upper-case-check'), { recursive: true, force: true });
     expect(wtree(f)).toBe(cleanTree);
 
     // Negative control 4: directory named foo.pyc/ holding real source still counts.
@@ -409,11 +425,13 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(blocked.stdout).toContain('STOP: behavior, tests or build inputs changed since review (scripts/__pycache__/fixture.pyc)');
   });
 
-  test('gstack-pregate strays flags both __pycache__ and loose nested .pyc artifacts before review', () => {
-    const f = fx({ '.gstack/pregate.json': JSON.stringify({ warn: [], dependencies: { '**': [] } }) + '\n' });
+  test('gstack-pregate strays flags __pycache__ and loose nested .pyc, ignores lookalikes, and respects strays.allow', () => {
+    const f = fx({ '.gstack/pregate.json': JSON.stringify({ warn: [], dependencies: { '**': [] }, strays: { allow: ['scripts/allowed.pyc'] } }) + '\n', 'scripts/seed.py': 'pass\n' });
     f.write({
       'scripts/__pycache__/bench.cpython-310.pyc': 'x\n',
       'scripts/loose.pyc': 'y\n',
+      'scripts/allowed.pyc': 'z\n',
+      'scripts/foo.pyc/real.ts': 'export const ok = 1;\n',
     });
 
     const r = f.run(PREGATE, ['--base', 'main', '--stage', 'preflight', '--only', 'strays']);
@@ -421,5 +439,7 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(r.stdout).toContain('PREGATE_STRAYS');
     expect(r.stdout).toContain('scripts/__pycache__/bench.cpython-310.pyc');
     expect(r.stdout).toContain('scripts/loose.pyc');
+    expect(r.stdout).not.toContain('scripts/allowed.pyc');
+    expect(r.stdout).not.toContain('scripts/foo.pyc/real.ts');
   });
 });
