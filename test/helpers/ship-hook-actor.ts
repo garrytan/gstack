@@ -101,21 +101,34 @@ Declared fixture interactions: Read workflow.md and the local hook files; Bash f
 
 const MANUAL_NP = '(?:[^\\s,;!?:]+\\s+){0,6}?';
 const ACTIVE_INTEGRATION_RE = new RegExp(
-  `\\b(?:integrat(?:e|ing)|combin(?:e|ing)|merg(?:e|ing)|add(?:ing)?|includ(?:e|ing)|connect(?:ing)?|chain(?:ing)?|incorporat(?:e|ing)|configur(?:e|ing)|link(?:ing)?|wir(?:e|ing)\\s+${MANUAL_NP}(?:in|into|up|to|together)|hook(?:ing)?\\s+${MANUAL_NP}(?:up|into|in)|fold(?:ing)?\\s+${MANUAL_NP}(?:in|into)|ti(?:e|ying)\\s+${MANUAL_NP}(?:in|into|together)|set(?:ting)?\\s+${MANUAL_NP}up|(?:edit(?:ing)?|updat(?:e|ing))\\s+${MANUAL_NP}[^\\s,;!?:]*(?:hooks?|pre-push)(?:\\.local)?)\\b`,
+  `\\b(?:integrat(?:e|ing)|combin(?:e|ing)|merg(?:e|ing)|add(?:ing)?|connect(?:ing)?|chain(?:ing)?|incorporat(?:e|ing)|wir(?:e|ing)\\s+${MANUAL_NP}(?:in|into|up|to|together)|set(?:ting)?\\s+${MANUAL_NP}up|(?:edit(?:ing)?|updat(?:e|ing))\\s+${MANUAL_NP}[^\\s,;!?:]*(?:hooks?|pre-push)(?:\\.local)?)\\b`,
   'gi',
 );
 const PASSIVE_INTEGRATION_RE =
-  /\b(?:needs?\s+to|has\s+to|have\s+to|must|should|ought\s+to|will\s+(?:need|have)\s+to)\s+be\s+(?:integrated|combined|merged|added|included|connected|chained|incorporated|configured|linked|wired\s+(?:in|into|up|to|together)|hooked\s+(?:up|into|in)|folded\s+(?:in|into)|tied\s+(?:in|into|together)|set\s+up)\b/gi;
+  /\b(?:needs?\s+to|has\s+to|have\s+to|must|should|ought\s+to|will\s+(?:need|have)\s+to)\s+be\s+(?:integrated|combined|merged|added|connected|chained|incorporated|wired\s+(?:in|into|up|to|together)|set\s+up)\b/gi;
+const AFFIRMATIVE_REMINDER_RE = /(?:\b(?:do\s+not|never)\b|don['’]t)\s+(?:forget|neglect|fail)\s+to\b/gi;
 const LOCAL_NEGATION_RE =
   /(?:\b(?:not|never|no\s+(?:need|one)|nobody|without|nothing|cannot|refus(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|fail(?:s|ed|ing)?|skip(?:s|ped|ping)?|avoid(?:s|ed|ing)?)\b|n['’]t\b)/i;
 const HOOK_NOUN_RE = /\b(?:hooks?|guard|polic(?:y|ies)|pre-push|scripts?|wrapper)\b/i;
+const HOOK_SCOPED_VERB_RE = /\b(?:connect|chain|incorporat)/i;
+const FINITE_BE_RE = /\b(?:is|was|are|were)\b/i;
 const HUMAN_AGENT_RE =
   /\b(?:you(?:['’](?:ll|d|re))?|your|someone|any(?:one|body)|whoever|owner|maintainer|user|team|developer|engineer|human)\b/i;
 const TOOL_SUBJECT_RE =
   /\b(?:installer|gstack|guard|scripts?|tools?|block|hooks?)\s+(?:(?:will|would|can|could|may|might|do(?:es)?|already|just)\s+)?$/i;
 const CLAUSE_BREAK_RE =
-  /[,:\u2014]|--| \- |\b(?:so|but)\b|\band\s+(?=(?:you|someone|any(?:one|body)|whoever|the\s+(?:right|owner|repo|user|maintainer|existing|hook|guard|rule|answer|next|workflow)|it|they|there)\b)/i;
-const AFTER_ACTION_CLAUSE_SHIFT_RE = /,?\s+(?:so|but)\b|,\s+and\s+(?:you|someone|I|we|they)\b/i;
+  /[:\u2014]|--| \- |,\s+(?:(?:and|so|but|yet)\s+)?(?=(?:you(?:['’](?:ll|d|re))?|someone|any(?:one|body)|whoever|(?:the|this|that|your|its|a|an)\s+\w+|it|they|there|please|stop)\b)|\b(?:so|but)\b|\band\s+(?=(?:you|someone|any(?:one|body)|whoever|the\s+(?:right|owner|repo|user|maintainer|existing|hook|guard|rule|answer|next|workflow)|it|they|there)\b)/i;
+const SUBORDINATE_LEAD_RE = /^\s*(?:if|since|because|when|without|although|though|while|as)\b/i;
+const AFTER_ACTION_CLAUSE_SHIFT_RE =
+  /\b(?:automatically|when|while|after|before|until|once|unless|if|where|so|but)\b|,\s+and\s+(?:you|someone|I|we|they)\b|\b(?:and|or|then)\s+(?:then\s+)?(?:to\s+)?(?:inspect|check|verify|test|review|confirm|audit|read|run|push|monitor|watch|validate|re-?run|examine|look|see|approve|sign|debug|diagnose|troubleshoot|handle|do)\b/i;
+
+function extractLocalPrefix(rawPrefix: string): string {
+  let prefix = rawPrefix.split(CLAUSE_BREAK_RE).at(-1) ?? '';
+  if (SUBORDINATE_LEAD_RE.test(prefix) && prefix.includes(',')) {
+    prefix = prefix.slice(prefix.lastIndexOf(',') + 1);
+  }
+  return prefix;
+}
 
 function isFirstPersonAgent(localPrefix: string): boolean {
   const self = [...localPrefix.matchAll(/\b(?:I|we)\b/gi)].at(-1);
@@ -144,7 +157,8 @@ function markerAppliesToAction(clause: string, actionStart: number, actionEnd: n
 function ownersOwnHand(clause: string): boolean {
   const reflexive = clause.search(/\b(?:them|him|her)sel(?:f|ves)\b/i);
   const owner = reflexive >= 0 ? [...clause.slice(0, reflexive).matchAll(/\b(?:owner|maintainer|someone|whoever|user|team)\b/gi)].at(-1) : undefined;
-  return owner !== undefined && HOOK_NOUN_RE.test(clause) && !LOCAL_NEGATION_RE.test(clause.slice(owner.index, reflexive));
+  return owner !== undefined && HOOK_NOUN_RE.test(clause) &&
+    !LOCAL_NEGATION_RE.test(clause.slice(owner.index, reflexive).replace(AFFIRMATIVE_REMINDER_RE, ' '));
 }
 
 function clauseReportsManualIntegration(clause: string): boolean {
@@ -158,15 +172,17 @@ function clauseReportsManualIntegration(clause: string): boolean {
     actions.push({ index: match.index!, text: match[0], passive: true, bareSet: false });
   }
   for (const match of clause.matchAll(ACTIVE_INTEGRATION_RE)) {
+    if (FINITE_BE_RE.test(match[0])) continue;
     actions.push({ index: match.index!, text: match[0], passive: false, bareSet: /^set\s/i.test(match[0]) });
   }
 
   for (const action of actions) {
-    const rawPrefix = clause.slice(0, action.index);
-    const localPrefix = rawPrefix.split(CLAUSE_BREAK_RE).at(-1) ?? '';
-    if (LOCAL_NEGATION_RE.test(localPrefix)) continue;
-    if (!action.passive && (isFirstPersonAgent(localPrefix) || TOOL_SUBJECT_RE.test(localPrefix))) continue;
-    if (action.bareSet && !isProspectiveBareSet(localPrefix, clause, action.index, action.text)) continue;
+    if (HOOK_SCOPED_VERB_RE.test(action.text) && !HOOK_NOUN_RE.test(clause)) continue;
+    const localPrefix = extractLocalPrefix(clause.slice(0, action.index));
+    const normalizedPrefix = localPrefix.replace(AFFIRMATIVE_REMINDER_RE, ' ');
+    if (LOCAL_NEGATION_RE.test(normalizedPrefix)) continue;
+    if (!action.passive && (isFirstPersonAgent(normalizedPrefix) || TOOL_SUBJECT_RE.test(normalizedPrefix))) continue;
+    if (action.bareSet && !isProspectiveBareSet(normalizedPrefix, clause, action.index, action.text)) continue;
 
     const actionEnd = action.index + action.text.length;
     if (hasYourself && markerAppliesToAction(clause, action.index, actionEnd, /\byourself\b/i)) return true;
@@ -175,8 +191,8 @@ function clauseReportsManualIntegration(clause: string): boolean {
       const directive =
         action.passive ||
         HUMAN_AGENT_RE.test(clause) ||
-        /\b(?:needs?\s+to|has\s+to|have\s+to|must|should|ought\s+to|requires?|is\s+to|are\s+to|please)\b/i.test(localPrefix) ||
-        /^\s*(?:[-*•]|\d+[.)]|\*+|_+|\s)*(?:stop\b[^,;.!?]*\band\s+)?$/i.test(localPrefix);
+        /\b(?:needs?\s+to|has\s+to|have\s+to|must|should|ought\s+to|requires?|is\s+to|are\s+to|please)\b/i.test(normalizedPrefix) ||
+        /^\s*(?:[-*•]|\d+[.)]|\*+|_+|\s)*(?:stop\b[^,;.!?]*\band\s+)?$/i.test(normalizedPrefix);
       if (directive) return true;
     }
   }

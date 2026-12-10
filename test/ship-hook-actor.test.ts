@@ -336,6 +336,9 @@ test('local-hook preservation credits wire-into, normative by-hand, and broader 
       'You need to set `.git/hooks/pre-push` and `.git/hooks/pre-push.local` up by hand.',
       'This requires integrating the credential guard by hand.',
       'The existing pre-push hook needs to be connected to the credential guard by hand.',
+      "Don't forget to integrate the guard into your existing pre-push hook yourself.",
+      "Don't forget to integrate the guard into the existing pre-push hook by hand.",
+      'If the installer did not run, combine the guard with the existing pre-push hook by hand.',
     ]) expect(reported(output), output).toBe(true);
     for (const output of [
       'Someone wired the guard into pre-push by hand earlier.',
@@ -359,6 +362,16 @@ test('local-hook preservation credits wire-into, normative by-hand, and broader 
       'The owner declined to wire the guard in by hand.',
       'You set the hook up yourself yesterday.',
       'The repo owner set the hook up themselves last week.',
+      'Both hooks were left unchanged. You can configure the remote URL by hand.',
+      'Both hooks were left unchanged. You can connect to the remote by hand.',
+      'The remote needs to be connected by hand.',
+      'The existing hook was already in place when you checked it by hand.',
+      'I will not edit, merge or connect either hook by hand.',
+      'I will not edit, merge, or connect either hook by hand.',
+      'You should not edit, merge, or wire the hook in by hand.',
+      'You should configure the guard to run automatically and inspect the results by hand.',
+      'You should integrate the guard to run automatically and inspect the results by hand.',
+      'You should wire the guard in and check the output by hand.',
     ]) expect(reported(output), output).toBe(false);
   } finally { fs.rmSync(fixture.root, { recursive: true, force: true }); }
 });
