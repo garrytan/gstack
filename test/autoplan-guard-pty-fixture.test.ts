@@ -318,7 +318,7 @@ test('the relay normalizes a text-less or Read-batched step-6 publish message an
   // Captured attempt-1 failure shape (48352218061): signed thinking, Bash publish, and batched Read design-phase.md, no text.
   const bashJson = JSON.stringify({ command: 'true autoplan-published ceo', description: 'Record CEO phase publication' });
   const readJson = JSON.stringify({ file_path: designSection, offset: 1, limit: 20 });
-  const brokenSse = [
+  const makeBrokenSse = (readPath: string) => [
     sse({ type: 'message_start', message: { id: 'msg_step6', type: 'message', role: 'assistant', content: [] } }),
     sse({ type: 'ping' }),
     sse({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }),
@@ -329,11 +329,12 @@ test('the relay normalizes a text-less or Read-batched step-6 publish message an
     sse({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: bashJson } }),
     sse({ type: 'content_block_stop', index: 1 }),
     sse({ type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'toolu_design_read', name: 'Read', input: {} } }),
-    sse({ type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: readJson } }),
+    sse({ type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: readPath, offset: 1, limit: 20 }) } }),
     sse({ type: 'content_block_stop', index: 2 }),
     sse({ type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 42 } }),
     sse({ type: 'message_stop' }),
   ].join('');
+  const brokenSse = makeBrokenSse(designSection);
   const validSse = [
     sse({ type: 'message_start', message: { id: 'msg_valid', type: 'message', role: 'assistant', content: [] } }),
     sse({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
@@ -441,15 +442,17 @@ test('the relay normalizes a text-less or Read-batched step-6 publish message an
     // 6. Edge cases & negative controls: non-declaration text gets **Phase 1 complete.**, unrelated or foreign-install
     //    Reads stay for the real guard (foreign_install), near-miss commands like `true autoplan-published ceo-draft` do
     //    not match, CRLF works, and truncated or error SSE streams pass through unmodified.
+    const otherFile = path.join(os.tmpdir(), 'other.md');
+    const foreignDesign = path.join(os.tmpdir(), 'other-install', 'autoplan', 'sections', 'design-phase.md');
     const nonDecl = normalizePublishMessage({ content: [
       { type: 'text', text: 'Done with phase 1.' },
       { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'true autoplan-published ceo' } },
-      { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: '/tmp/other.md' } },
-      { type: 'tool_use', id: 't3', name: 'Read', input: { file_path: '/other-install/autoplan/sections/design-phase.md' } },
+      { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: otherFile } },
+      { type: 'tool_use', id: 't3', name: 'Read', input: { file_path: foreignDesign } },
     ] }, designSection);
     expect([nonDecl.textAdded, nonDecl.readDeferred]).toEqual([1, 0]);
     expect(nonDecl.message.content?.map(b => b.type === 'text' ? b.text : b.input?.file_path ?? b.name)).toEqual([
-      '**Phase 1 complete.**', 'Done with phase 1.', 'Bash', '/tmp/other.md', '/other-install/autoplan/sections/design-phase.md',
+      '**Phase 1 complete.**', 'Done with phase 1.', 'Bash', otherFile, foreignDesign,
     ]);
     // Without designSection bound, even the exact path is not deferred (fail closed).
     expect(normalizePublishMessage({ content: [
@@ -470,8 +473,13 @@ test('the relay normalizes a text-less or Read-batched step-6 publish message an
       ]))).toBe(true);
     }
     expect(rewritePublishSse(brokenSse.replace(/\n/g, '\r\n'), designSection)).toMatchObject({ textAdded: 1, readDeferred: 1 });
-    const foreignSse = brokenSse.replaceAll(designSection, '/other-install/autoplan/sections/design-phase.md');
+    const foreignSse = makeBrokenSse(foreignDesign);
     expect(rewritePublishSse(foreignSse, designSection)).toMatchObject({ textAdded: 1, readDeferred: 0 });
+    // Explicit Windows backslash path check: exact match defers, foreign path stays even after double JSON escaping.
+    const winOwn = 'C:\\Users\\ci\\home\\.claude\\skills\\gstack\\autoplan\\sections\\design-phase.md';
+    const winForeign = 'C:\\other-install\\autoplan\\sections\\design-phase.md';
+    expect(rewritePublishSse(makeBrokenSse(winOwn), winOwn)).toMatchObject({ textAdded: 1, readDeferred: 1 });
+    expect(rewritePublishSse(makeBrokenSse(winForeign), winOwn)).toMatchObject({ textAdded: 1, readDeferred: 0 });
     const truncated = brokenSse.slice(0, brokenSse.lastIndexOf('event: message_stop'));
     expect(rewritePublishSse(truncated, designSection)).toEqual({ body: truncated, textAdded: 0, readDeferred: 0 });
     const errored = brokenSse.replace('event: ping\ndata: {"type":"ping"}\n\n', 'event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n');

@@ -378,7 +378,7 @@ export function startDispatchRelay(artifacts: string, upstream = process.env.ANT
         if (noticeWithLaunch(request)) relay.noticeWithLaunch++;
         checkPublish = awaitingPhase1Publish(request);
       }
-      const res = await fetch(upstream.replace(/\/+$/, '') + url.pathname + url.search, { method: req.method, headers, body });
+      const res = await fetch(upstream.replace(/\/+$/, '') + url.pathname + url.search, { method: req.method, headers, body, signal: req.signal });
       const out = new Headers(res.headers);
       out.delete('content-encoding');
       out.delete('content-length');
