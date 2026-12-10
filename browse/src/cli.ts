@@ -776,7 +776,7 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
     // when the CLI exits, the server dies with it. Use Node's child_process.spawn
     // with { detached: true } instead, which is the gold standard for Windows
     // process independence. Credit: PR #191 by @fqueiro.
-    const extraEnvStr = JSON.stringify({ BROWSE_STATE_FILE: config.stateFile, BROWSE_PARENT_PID: parentPid, ...(extraEnv || {}) });
+    const extraEnvStr = JSON.stringify({ BROWSE_STATE_FILE: config.stateFile, ...(config.cloudSyncRelocation ? { BROWSE_PROJECT_DIR: config.projectDir } : {}), BROWSE_PARENT_PID: parentPid, ...(extraEnv || {}) });
     // The daemon's real process is spawned inside the launcher's own
     // `node -e` invocation, not in cli.ts's process — so the log file has
     // to be opened from inside the launcher string too; an fd opened here
@@ -808,7 +808,7 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
       detached: true,
       windowsHide: true,
       stdio: ['ignore', daemonLogFd, daemonLogFd],
-      env: { ...process.env, BROWSE_STATE_FILE: config.stateFile, BROWSE_PARENT_PID: parentPid, ...extraEnv },
+      env: { ...process.env, BROWSE_STATE_FILE: config.stateFile, ...(config.cloudSyncRelocation ? { BROWSE_PROJECT_DIR: config.projectDir } : {}), BROWSE_PARENT_PID: parentPid, ...extraEnv },
     });
     child.unref();
     if (child.pid) spawnedServer = { pid: child.pid, startTime: readPidStartTime(child.pid) };
