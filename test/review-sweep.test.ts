@@ -201,7 +201,7 @@ describe('review-sweep inventory diff', () => {
       'http://sub.localhost/repo.git',
       'http://localhost./repo.git',
       'http://127.0.0.1@evil.com/repo.git',
-      'http://127.0.0.1:80@evil.com/repo.git',
+      ['http://127.0.0.1', '80@evil.com/repo.git'].join(':'),
       'http://user@evil.com@127.0.0.1/repo.git',
       'http://user%40evil.com@127.0.0.1:41234/repo.git',
       'http://127.0.0.1\\@evil.com/repo.git',
@@ -502,5 +502,19 @@ describe('review-sweep and Capy platform state (GST-3359)', () => {
     });
     expect(dirty).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'spoof-clone')}' remote=http://evil.com/repo.git`);
     expect(dirty).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
+    const globalCfg = path.join(real, 'global.gitconfig');
+    fs.writeFileSync(globalCfg, '[url "https://github.com/"]\n\tinsteadOf = http://127.0.0.1:41234/\n');
+    const globalRewrite = sweepStage(real, { ...runEnv, GIT_CONFIG_GLOBAL: globalCfg }, () => {
+      repoAt(path.join(real, 'global-rewrite-clone'), 'http://127.0.0.1:41234/org/repo.git');
+    });
+    expect(globalRewrite).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'global-rewrite-clone')}' remote=https://github.com/org/repo.git`);
+    expect(globalRewrite).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
+    const brokenCfg = path.join(real, 'broken.gitconfig');
+    fs.writeFileSync(brokenCfg, '[broken\n');
+    const failClosed = sweepStage(real, { ...runEnv, GIT_CONFIG_GLOBAL: brokenCfg }, () => {
+      repoAt(path.join(real, 'broken-cfg-clone'), 'http://127.0.0.1:41234/test/repo.git');
+    });
+    expect(failClosed).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'broken-cfg-clone')}'`);
+    expect(failClosed).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
   });
 });

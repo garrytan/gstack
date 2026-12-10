@@ -80,24 +80,46 @@ export function networkRemote(v: string): boolean {
   return networkTarget(v) !== null || /^[a-z][a-z0-9+.-]*:(?::|\/\/)/i.test(v) || /^(?:[^@/]+@)?(?:\[[^\]/]+\]|[^/:@[]{2,}):(?!\/\/)/.test(v);
 }
 
+const parseConfigNull = (stdout: string) =>
+  stdout.split('\0').flatMap(e => { const i = e.indexOf('\n'); return i >= 0 ? [{ key: e.slice(0, i), value: e.slice(i + 1) }] : []; });
+const insteadOfRules = (entries: ReadonlyArray<{ key: string; value: string }>) =>
+  entries.filter(e => /^url\..*\.insteadof$/.test(e.key) && e.value).map(e => ({ from: e.value, to: e.key.slice(4, -'.insteadof'.length) }));
+const applyInsteadOf = (value: string, rules: ReadonlyArray<{ from: string; to: string }>) => {
+  const rule = rules.filter(x => value.startsWith(x.from)).sort((a, b) => b.from.length - a.from.length)[0];
+  return rule ? rule.to + value.slice(rule.from.length) : value;
+};
+
 /**
  * A repository's remotes as git itself reads its config (quoted values, escapes and `#` included), each rewritten by the
- * longest matching url.<base>.insteadOf as git fetch does and classified on the rewritten raw value: `network` holds the ones git
- * would fetch over the network, `loopback` strictly parsed loopback URLs, and `local` the network-looking ones insteadOf sends
- * to a local path. Recorded only through redactUrl.
+ * longest matching url.<base>.insteadOf as git fetch does (including effective global/system/env git config before granting
+ * any local or loopback exemption, failing closed if effective config cannot be read) and classified on the rewritten raw
+ * value: `network` holds the ones git would fetch over the network, `loopback` strictly parsed loopback URLs, and `local`
+ * the network-looking ones insteadOf sends to a local path. Recorded only through redactUrl.
  */
 function remotes(gitDir: string): { network: string[]; local: string[]; loopback: string[] } {
   const r = spawnSync('git', ['config', '--file', path.join(gitDir, 'config'), '--null', '--get-regexp', '\\.url$|^url\\..*\\.insteadof$'], { encoding: 'utf8', timeout: 5_000 });
   const out = { network: [] as string[], local: [] as string[], loopback: [] as string[] };
-  if (r.status !== 0 || !r.stdout) return out;
-  const entries = r.stdout.split('\0').flatMap(e => { const i = e.indexOf('\n'); return i >= 0 ? [{ key: e.slice(0, i), value: e.slice(i + 1) }] : []; });
-  const rules = entries.filter(e => /^url\..*\.insteadof$/.test(e.key) && e.value).map(e => ({ from: e.value, to: e.key.slice(4, -'.insteadof'.length) }));
+  if (r.status === 1) return out;
+  if (r.status !== 0) { out.network.push('<redacted>'); return out; }
+  if (!r.stdout) return out;
+  const entries = parseConfigNull(r.stdout);
+  const localRules = insteadOfRules(entries);
+  let effCache: { ok: true; rules: Array<{ from: string; to: string }> } | { ok: false } | null = null;
+  const effectiveRules = () => {
+    if (effCache) return effCache;
+    const e = spawnSync('git', ['--git-dir', gitDir, 'config', '--null', '--get-regexp', '^url\\..*\\.insteadof$'], { encoding: 'utf8', timeout: 5_000 });
+    effCache = e.status === 0 ? { ok: true, rules: insteadOfRules(parseConfigNull(e.stdout ?? '')) } : e.status === 1 ? { ok: true, rules: [] } : { ok: false };
+    return effCache;
+  };
   for (const { key, value } of entries) {
     if (!/\.url$/.test(key)) continue;
-    const rule = rules.filter(x => value.startsWith(x.from)).sort((a, b) => b.from.length - a.from.length)[0];
-    const url = rule ? rule.to + value.slice(rule.from.length) : value;
-    if (networkRemote(url)) out.network.push(redactUrl(url));
-    else if (isLoopbackUrl(url)) out.loopback.push(redactUrl(url));
+    const url = applyInsteadOf(value, localRules);
+    if (networkRemote(url)) { out.network.push(redactUrl(url)); continue; }
+    const eff = effectiveRules();
+    if (!eff.ok) { out.network.push(redactUrl(url)); continue; }
+    const effUrl = applyInsteadOf(value, eff.rules);
+    if (networkRemote(effUrl)) out.network.push(redactUrl(effUrl));
+    else if (isLoopbackUrl(effUrl)) out.loopback.push(redactUrl(effUrl));
     else if (networkRemote(value)) out.local.push(redactUrl(value));
   }
   return out;
