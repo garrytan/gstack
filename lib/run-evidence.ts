@@ -88,6 +88,7 @@ const RUN_EVENTS = ['push', 'workflow_dispatch', 'pull_request'];
 const PROFILE_KEYS = ['workflow', 'events', 'jobs', 'artifact', 'max_age_hours', 'os', 'skippable'];
 export const WORKFLOW_FILE = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]+\.ya?ml$/;
 export const WORKFLOW_FILE_64 = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]{1,64}\.ya?ml$/;
+export const CHECK_NAME = /^(?!\s)[^\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2060\u2061-\u206f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]{1,100}(?<!\s)$/;
 /** A word pasted into a shell as one argument: left bare when it is plain, single-quoted otherwise (a workflow file named `deploy(staging).yml`). */
 export const shellArg = (s: string) => (/^[\w.\/@][\w.\/@%+=:,-]*$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 const NAME = /^(?!-)[A-Za-z0-9_.\/-]{1,128}$/;

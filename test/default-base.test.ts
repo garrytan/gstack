@@ -153,6 +153,10 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
       expect(usableBase('a/.lock/b')).toBe(false);
       expect(usableBase('a//b')).toBe(false);
       expect(usableBase('a@{1}')).toBe(false);
+      expect(usableBase('@{-1}')).toBe(false);
+      expect(usableBase('a\u2061b')).toBe(false);
+      expect(usableBase('a\ufeffb')).toBe(false);
+      expect(usableBase('a\u202eb')).toBe(false);
       expect(usableBase('/main')).toBe(false);
       expect(usableBase('main/')).toBe(false);
       expect(usableBase('.hidden')).toBe(false);

@@ -227,4 +227,4 @@ async function main(argv: string[]): Promise<number> {
   return usage(`unknown subcommand ${cmd}`);
 }
 
-process.exitCode = await main(process.argv.slice(2));
+try { process.exitCode = await main(process.argv.slice(2)); } catch (e) { process.stderr.write(`gstack-ship-queue: ${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = EXIT.usage; }

@@ -280,12 +280,12 @@ export function nextFor(t: TrainRecord): string {
   const n = t.nonce;
   const unmerged = t.slots.filter(s => !t.merged.some(m => m.pr === s.pr));
   switch (t.state) {
-    case 'built': case 'pushed': case 'free-pending': case 'free-green': case 'dispatch-absent': return `${Q} train build --train ${n}`;
-    case 'dispatch-unknown': return `${Q} train status --train ${n}`;
-    case 'gate-pending': return `${Q} train verdict --train ${n}`;
-    case 'green': case 'merging': return unmerged.length ? `${Q} verify --pr ${unmerged[0]!.pr} --train ${n}` : `${Q} train prune --train ${n}`;
-    case 'red': return `${Q} train bisect --train ${n} --spend-cap <usd>`;
-    case 'incomplete': return `${Q} train verdict --train ${n}`;
+    case 'built': case 'pushed': case 'free-pending': case 'free-green': case 'dispatch-absent': return `${Q} train build --train ${shellArg(n)}`;
+    case 'dispatch-unknown': return `${Q} train status --train ${shellArg(n)}`;
+    case 'gate-pending': return `${Q} train verdict --train ${shellArg(n)}`;
+    case 'green': case 'merging': return unmerged.length ? `${Q} verify --pr ${unmerged[0]!.pr} --train ${shellArg(n)}` : `${Q} train prune --train ${shellArg(n)}`;
+    case 'red': return `${Q} train bisect --train ${shellArg(n)} --spend-cap <usd>`;
+    case 'incomplete': return `${Q} train verdict --train ${shellArg(n)}`;
     case 'attributed': {
       const drop = loadBisect(n)?.outcome?.prs ?? [];
       const keep = t.slots.filter(s => !drop.includes(s.pr));
@@ -293,9 +293,9 @@ export function nextFor(t: TrainRecord): string {
     }
     case 'red-on-main': return `fix forward on main first, then ${Q} train build ${prsArgs(t.slots, t.explicit_order)}`;
     case 'unattributed': return loadBisect(n)?.outcome?.all_green && !attemptsOf(t).some(a => a.purpose === 'rebuild')
-      ? `${Q} train rebuild --train ${n}`
+      ? `${Q} train rebuild --train ${shellArg(n)}`
       : `route the red cases to a repair lane (GStack Minder); once the repair merges: ${Q} train build ${prsArgs(t.slots, t.explicit_order)}`;
-    default: return `${Q} train prune --train ${n}`;
+    default: return `${Q} train prune --train ${shellArg(n)}`;
   }
 }
 

@@ -318,8 +318,8 @@ export function waveBuild(ctx: QueueContext, o: WaveBuildOptions): TrainOut {
   if (o.release) return release(env, w, [], o.dryRun);
   if (o.drop) return dropFrom(env, w, o);
   if (o.cont) return continueWave(env, w, o.dryRun);
-  if (w.state === 'conflict') return outRefused(fail('QUEUE_WAVE_CONFLICT', `wave ${w.nonce} is stopped at #${w.conflict!.pr}; resolve in ${w.conflict!.worktree}`), [], `${Q} wave build --wave ${w.nonce} --continue`, wavePath(w.nonce));
-  if (w.state !== 'built') return outOk([`WAVE: ${w.nonce} is ${w.state}`], `${Q} wave status --wave ${w.nonce}`, wavePath(w.nonce));
+  if (w.state === 'conflict') return outRefused(fail('QUEUE_WAVE_CONFLICT', `wave ${w.nonce} is stopped at #${w.conflict!.pr}; resolve in ${w.conflict!.worktree}`), [], `${Q} wave build --wave ${shellArg(w.nonce)} --continue`, wavePath(w.nonce));
+  if (w.state !== 'built') return outOk([`WAVE: ${w.nonce} is ${w.state}`], `${Q} wave status --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   return publish(env, w, [], o.dryRun);
 }
 
@@ -331,7 +331,7 @@ function newWave(env: TrainEnv, o: WaveBuildOptions, supersedes: WaveRecord | nu
   for (const w of listWaves(env.repo.keys)) if (LIVE.has(w.state) && w.nonce !== supersedes?.nonce) for (const c of w.constituents) taken.set(c.pr, w.nonce);
   const pins: Array<{ pr: string; head: string }> = [];
   for (const p of parsed) {
-    if (taken.has(p.pr)) return outRefused(fail('QUEUE_WAVE_DUPLICATE', `#${p.pr} is already in wave ${taken.get(p.pr)}`), [], `${Q} wave status --wave ${taken.get(p.pr)}`, 'none');
+    if (taken.has(p.pr)) return outRefused(fail('QUEUE_WAVE_DUPLICATE', `#${p.pr} is already in wave ${taken.get(p.pr)}`), [], `${Q} wave status --wave ${shellArg(taken.get(p.pr) ?? 'unknown')}`, 'none');
     const info = prInfo(env.ctx, p.pr);
     if ('error' in info) return outRefused(fail('QUEUE_PROOF_MISSING', info.error), [], 'none', 'none');
     if (!info.headRefOid.startsWith(p.sha)) return outRefused(fail('QUEUE_WAVE_MOVED', `#${p.pr} moved: pinned ${p.sha.slice(0, 12)}, head is now ${short(info.headRefOid)}`), [], `${Q} wave build --prs <pins with #${p.pr}@${short(info.headRefOid)}>`, 'none');
@@ -377,7 +377,7 @@ function chainFrom(env: TrainEnv, w: WaveRecord, start: number, pred: string, li
     if (supersedes) supersede(env, supersedes, w);
     return outFailed(fail('QUEUE_WAVE_CONFLICT', `#${c.pr} conflicts with the wave so far; nothing pushed`), [...lines, conflictLine,
       `WORKTREE: ${worktree} (merge of #${c.pr} onto ${short(pred)} in progress; record ${wavePath(w.nonce)}, ${p.detail})`],
-      `resolve the conflicts in ${worktree}, git -C ${shellArg(worktree)} commit --no-edit, then ${Q} wave build --wave ${w.nonce} --continue`, wavePath(w.nonce));
+      `resolve the conflicts in ${worktree}, git -C ${shellArg(worktree)} commit --no-edit, then ${Q} wave build --wave ${shellArg(w.nonce)} --continue`, wavePath(w.nonce));
   }
   w.head = pred;
   w.state = 'built';
@@ -415,13 +415,13 @@ function commentOnce(ctx: QueueContext, pr: string, mark: string, body: string):
 function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean): TrainOut {
   const repo = env.ctx.repoRoot;
   const remote = git(repo, ['ls-remote', env.remote, `refs/heads/${w.branch}`]);
-  if (!remote.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `cannot read ${env.remote} refs/heads/${w.branch}: ${remote.err.slice(0, 120)}`), lines, `${Q} wave build --wave ${w.nonce}`, wavePath(w.nonce));
+  if (!remote.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `cannot read ${env.remote} refs/heads/${w.branch}: ${remote.err.slice(0, 120)}`), lines, `${Q} wave build --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   const at = remote.out.split(/\s/)[0] || null;
-  if (dryRun) return outOk([...lines, `DRY-RUN: would push ${short(w.head!)} to ${w.branch}`], `${Q} wave build --wave ${w.nonce}`, wavePath(w.nonce));
-  if (at && at !== w.head) return outFailed(fail('QUEUE_WAVE_MOVED', `${w.branch} already exists at ${short(at)}, not the built head ${short(w.head!)}; nothing overwritten`), lines, `${Q} wave status --wave ${w.nonce}`, wavePath(w.nonce));
+  if (dryRun) return outOk([...lines, `DRY-RUN: would push ${short(w.head!)} to ${w.branch}`], `${Q} wave build --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
+  if (at && at !== w.head) return outFailed(fail('QUEUE_WAVE_MOVED', `${w.branch} already exists at ${short(at)}, not the built head ${short(w.head!)}; nothing overwritten`), lines, `${Q} wave status --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   if (!at) {
     const p = git(repo, ['push', '-q', `--force-with-lease=refs/heads/${w.branch}:`, env.remote, `${w.head}:refs/heads/${w.branch}`]);
-    if (!p.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `git push ${w.branch} failed (${p.err.replace(/\s+/g, ' ').slice(0, 160)}); the record says built, nothing else changed`), lines, `${Q} wave build --wave ${w.nonce}`, wavePath(w.nonce));
+    if (!p.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `git push ${w.branch} failed (${p.err.replace(/\s+/g, ' ').slice(0, 160)}); the record says built, nothing else changed`), lines, `${Q} wave build --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   }
   w.state = 'pushed';
   w.effects.push({ at: nowIso(), what: `pushed ${w.branch} at ${short(w.head!)}` });
@@ -436,7 +436,7 @@ function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean)
 }
 
 function continueWave(env: TrainEnv, w: WaveRecord, dryRun: boolean): TrainOut {
-  if (w.state !== 'conflict' || !w.conflict) return outRefused(fail('QUEUE_WAVE_CONFLICT', `wave ${w.nonce} is ${w.state}, not stopped at a conflict`), [], `${Q} wave status --wave ${w.nonce}`, wavePath(w.nonce));
+  if (w.state !== 'conflict' || !w.conflict) return outRefused(fail('QUEUE_WAVE_CONFLICT', `wave ${w.nonce} is ${w.state}, not stopped at a conflict`), [], `${Q} wave status --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   const { pred, pr } = w.conflict;
   const worktree = worktreeOf(w);
   const idx = w.constituents.findIndex(c => c.pr === pr);
@@ -445,10 +445,10 @@ function continueWave(env: TrainEnv, w: WaveRecord, dryRun: boolean): TrainOut {
   const parents = git(worktree, ['rev-list', '--parents', '-n', '1', 'HEAD']).out.split(' ');
   if (!dirty.ok || dirty.out.trim() || parents.length !== 3 || parents[1] !== pred || parents[2] !== c.head) {
     return outRefused(fail('QUEUE_WAVE_CONFLICT', `${worktree} must hold one committed merge of #${pr} (${short(c.head)}) onto ${short(pred)} with a clean tree`), [`WORKTREE: ${worktree}`],
-      `resolve the conflicts in ${worktree}, git -C ${shellArg(worktree)} commit --no-edit, then ${Q} wave build --wave ${w.nonce} --continue`, wavePath(w.nonce));
+      `resolve the conflicts in ${worktree}, git -C ${shellArg(worktree)} commit --no-edit, then ${Q} wave build --wave ${shellArg(w.nonce)} --continue`, wavePath(w.nonce));
   }
   const problem = w.constituents.map(x => constituentProblem(env.ctx, x.pr, x.head)).find(Boolean);
-  if (problem) return outRefused(problem.failure, [], `${Q} wave build --wave ${w.nonce} --drop <pr>`, wavePath(w.nonce));
+  if (problem) return outRefused(problem.failure, [], `${Q} wave build --wave ${shellArg(w.nonce)} --drop <pr>`, wavePath(w.nonce));
   c.merge_commit = parents[0]!;
   c.resolved = w.conflict.files;
   const lines = [`RESOLVED: #${pr} -> ${short(parents[0]!)} (integrator resolution of ${w.conflict.files.join(', ')})`];
@@ -457,9 +457,9 @@ function continueWave(env: TrainEnv, w: WaveRecord, dryRun: boolean): TrainOut {
 }
 
 function dropFrom(env: TrainEnv, w: WaveRecord, o: WaveBuildOptions): TrainOut {
-  if (!LIVE.has(w.state)) return outRefused(fail('QUEUE_WAVE_MOVED', `wave ${w.nonce} is ${w.state}; only a live wave is rebuilt`), [], `${Q} wave status --wave ${w.nonce}`, wavePath(w.nonce));
+  if (!LIVE.has(w.state)) return outRefused(fail('QUEUE_WAVE_MOVED', `wave ${w.nonce} is ${w.state}; only a live wave is rebuilt`), [], `${Q} wave status --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   const dropped = w.constituents.find(c => c.pr === o.drop);
-  if (!dropped) return outRefused(fail('QUEUE_PROOF_MISSING', `#${o.drop} is not a constituent of wave ${w.nonce}`), [], `${Q} wave status --wave ${w.nonce}`, wavePath(w.nonce));
+  if (!dropped) return outRefused(fail('QUEUE_PROOF_MISSING', `#${o.drop} is not a constituent of wave ${w.nonce}`), [], `${Q} wave status --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   const open = openWavePr(env, w);
   if (open && !o.dryRun) return outRefused(open, [], `close the wave PR on ${w.branch} (a train may still land it), then rerun the drop`, wavePath(w.nonce));
   const rest = w.constituents.filter(c => c !== dropped);
@@ -484,11 +484,11 @@ function openWavePr(env: TrainEnv, w: WaveRecord): QueueFailure | null {
 
 /** End a live wave without landing it (a drop under the minimum, or a wave PR closed unmerged): every constituent rides on its own again. */
 function release(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean): TrainOut {
-  if (!LIVE.has(w.state)) return outRefused(fail('QUEUE_WAVE_MOVED', `wave ${w.nonce} is ${w.state}; only a live wave is released`), lines, `${Q} wave status --wave ${w.nonce}`, wavePath(w.nonce));
+  if (!LIVE.has(w.state)) return outRefused(fail('QUEUE_WAVE_MOVED', `wave ${w.nonce} is ${w.state}; only a live wave is released`), lines, `${Q} wave status --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   const open = openWavePr(env, w);
   if (open) return outRefused(open, lines, `close the wave PR on ${w.branch}, then rerun`, wavePath(w.nonce));
   const done = [...lines, `RELEASED: ${w.nonce}: ${w.constituents.map(c => '#' + c.pr).join(',')} ride as single slots; close the wave PR on ${w.branch}`];
-  if (dryRun) return outOk([...done, 'DRY-RUN: no record written'], `${Q} wave build --wave ${w.nonce} --release`, wavePath(w.nonce));
+  if (dryRun) return outOk([...done, 'DRY-RUN: no record written'], `${Q} wave build --wave ${shellArg(w.nonce)} --release`, wavePath(w.nonce));
   if (w.conflict) { git(env.ctx.repoRoot, ['worktree', 'remove', '--force', worktreeOf(w)]); w.conflict = null; }
   w.state = 'released';
   w.effects.push({ at: nowIso(), what: 'released' });
@@ -519,7 +519,7 @@ export function waveStatus(ctx: QueueContext, o: { wave?: string }): TrainOut {
     lines.push(`CONSTITUENT: #${c.pr} pin=${short(c.head)} ${p ? `${p.failure.code}: ${p.failure.message}` : 'open at its pin'}`);
   }
   for (const s of w.settled) lines.push(`SETTLED: #${s.pr} ${s.outcome} at ${s.at}`);
-  const next = w.state === 'conflict' ? `${Q} wave build --wave ${w.nonce} --continue` : w.state === 'built' ? `${Q} wave build --wave ${w.nonce}` : w.state === 'pushed' ? `after the wave PR merges: ${Q} wave settle --wave ${w.nonce}` : 'none';
+  const next = w.state === 'conflict' ? `${Q} wave build --wave ${shellArg(w.nonce)} --continue` : w.state === 'built' ? `${Q} wave build --wave ${shellArg(w.nonce)}` : w.state === 'pushed' ? `after the wave PR merges: ${Q} wave settle --wave ${shellArg(w.nonce)}` : 'none';
   return outOk(lines, next, wavePath(w.nonce));
 }
 
@@ -538,7 +538,7 @@ export function waveSettle(ctx: QueueContext, o: { wave: string; dryRun: boolean
   let prs: Array<{ number: number; state: string; headRefOid: string; baseRefName?: string; mergeCommit?: { oid?: string } | null }> = [];
   try { prs = JSON.parse(list.out); } catch {}
   const merged = list.ok ? prs.find(p => p.state === 'MERGED' && p.mergeCommit?.oid && p.baseRefName === w.base.ref) : undefined;
-  if (!merged) return outRefused(fail('QUEUE_WAVE_NOT_MERGED', list.ok ? `no merged PR has head branch ${w.branch}` : `gh cannot list PRs for ${w.branch}: ${(list.err ?? '').slice(0, 120)}`), [], `land the wave PR through its train, then ${Q} wave settle --wave ${w.nonce}`, wavePath(w.nonce));
+  if (!merged) return outRefused(fail('QUEUE_WAVE_NOT_MERGED', list.ok ? `no merged PR has head branch ${w.branch}` : `gh cannot list PRs for ${w.branch}: ${(list.err ?? '').slice(0, 120)}`), [], `land the wave PR through its train, then ${Q} wave settle --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   const mergeSha = merged.mergeCommit!.oid!;
   const repo = ctx.repoRoot;
   if (!ensureCommit(env, merged.headRefOid, String(merged.number)) || !git(repo, ['cat-file', '-e', `${mergeSha}^{commit}`]).ok) return outRefused(fail('QUEUE_PROOF_MISSING', `cannot fetch #${merged.number}'s head or merge commit`), [], 'none', wavePath(w.nonce));
@@ -583,11 +583,11 @@ export function waveSettle(ctx: QueueContext, o: { wave: string; dryRun: boolean
     lines.push(`SETTLED: #${c.pr} ${outcome} (comment ${posted})`);
     w.settled = [...w.settled.filter(s => s.pr !== c.pr), { pr: c.pr, outcome, at: nowIso() }];
   }
-  if (o.dryRun) return outOk([...lines, 'DRY-RUN: nothing commented or closed'], `${Q} wave settle --wave ${w.nonce}`, wavePath(w.nonce));
+  if (o.dryRun) return outOk([...lines, 'DRY-RUN: nothing commented or closed'], `${Q} wave settle --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   if (!incomplete) w.state = 'settled';
   w.updated_at = nowIso();
   persist(repo, [w], { remote: env.remote });
-  if (incomplete) return outFailed(fail('QUEUE_PROOF_MISSING', `${incomplete} constituent(s) not settled; every other one is recorded`), lines, `${Q} wave settle --wave ${w.nonce}`, wavePath(w.nonce));
+  if (incomplete) return outFailed(fail('QUEUE_PROOF_MISSING', `${incomplete} constituent(s) not settled; every other one is recorded`), lines, `${Q} wave settle --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   return outOk(lines, 'none', wavePath(w.nonce));
 }
 

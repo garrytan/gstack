@@ -350,7 +350,7 @@ _dc_check_pins() {
             return
           fi
           local fix="install the pinned version for this platform (bin/gstack-capy-install installs gstack's verified Bun alongside when a pin names it), or change the pin in $(printf %q "$project")" note=""
-          [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ] && fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (installs the project's pinned Bun when it is a verified version: $(printf %q "$GSTACK_BUN_VERIFIED"); otherwise it names the conflict), or change the pin in $(printf %q "$project")"
+          [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ] && fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (installs the project's pinned Bun when it is a verified version: $GSTACK_BUN_VERIFIED; otherwise it names the conflict), or change the pin in $(printf %q "$project")"
           if printf '%s\n' "$out" | grep -q '^PIN_FAIL: node '; then
             local nwant
             nwant=$(printf '%s\n' "$out" | sed -n 's/^PIN_EXACT_REQUIRED: node \([^ ]*\) .*/\1/p' | head -1)

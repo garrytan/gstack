@@ -133,12 +133,15 @@ export function notEli5Only(lines: ReadonlyArray<{ op: string; text: string }>):
 
 export interface NoStopInput { cls: string; reason: string; evidence: string; prior: readonly NoStopRecord[]; diff?: string; root?: string }
 
+/** Controls plus the invisible and bidi-override characters a printed one-liner must never carry (the same set lib/default-base.ts refuses in a base name). */
+export const NO_STOP_INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/;
+
 /** The verdict for one stop: the record to add, or why it still stops. */
 export function checkNoStop(i: NoStopInput): NoStopVerdict {
   if (!(NO_STOP_CLASSES as readonly string[]).includes(i.cls)) return { ok: false, reason: `${i.cls} is not one of the five no-stop classes (${NO_STOP_CLASSES.join(', ')})` };
   const cls = i.cls as NoStopClass;
   if (!i.reason.trim() || !i.evidence.trim()) return { ok: false, reason: 'a no-stop record needs a reason and evidence that resolves (run id, commit or file)' };
-  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(i.reason) || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(i.evidence)) return { ok: false, reason: 'a no-stop reason and evidence are one line each: no controls or line breaks' };
+  if (NO_STOP_INVISIBLE.test(i.reason) || NO_STOP_INVISIBLE.test(i.evidence)) return { ok: false, reason: 'a no-stop reason and evidence are one line each: no controls or line breaks' };
   const record = { class: cls, reason: i.reason.trim(), evidence: i.evidence.trim() };
   if ((cls === 'scoped-fix-check' || cls === 'pregate-flake-rerun') && i.prior.some(r => r.class === cls)) return { ok: false, reason: `one ${cls} per branch is recorded already; a second goes to the owner` };
   if (cls === 'pregate-flake-rerun') return { ok: true, record, detail: 'one rerun at the same tree (rule 16): green is flaky, red again is real' };
@@ -171,16 +174,36 @@ export function ledgerPath(cwd: string): string | null {
 
 export function readLedger(file: string | null): NoStopRecord[] {
   if (!file || !fs.existsSync(file)) return [];
+  const unreadable = (why: string) => new Error(`no-stop ledger at ${file} is unreadable (${why}); restore it or remove it, then retry`);
   let rows: unknown;
-  try { rows = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Error(`no-stop ledger at ${file} is unreadable (${e instanceof Error ? e.message : String(e)}); restore it or remove it, then retry`); }
-  return Array.isArray(rows) ? rows.filter(r => r && typeof r.class === 'string' && typeof r.reason === 'string' && typeof r.evidence === 'string') : [];
+  try { rows = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw unreadable(e instanceof Error ? e.message : String(e)); }
+  if (!Array.isArray(rows)) throw unreadable('not a JSON array');
+  const ok = (r: unknown): r is NoStopRecord => !!r && typeof r === 'object' && typeof (r as NoStopRecord).class === 'string' && typeof (r as NoStopRecord).reason === 'string' && typeof (r as NoStopRecord).evidence === 'string';
+  if (!rows.every(ok)) throw unreadable('rows that are not {class, reason, evidence} records');
+  return rows;
 }
 
 export function appendLedger(file: string, record: NoStopRecord): NoStopRecord[] {
-  const rows = [...readLedger(file), record];
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(rows, null, 2) + '\n');
-  fs.renameSync(tmp, file);
-  return rows;
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); break; }
+    catch {
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 30_000) { fs.unlinkSync(lock); continue; } } catch { continue; }
+      if (Date.now() > deadline) throw new Error(`no-stop ledger at ${file} is locked by another process; retry`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try {
+    const rows = [...readLedger(file), record];
+    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      const fd = fs.openSync(tmp, 'w');
+      try { fs.writeSync(fd, JSON.stringify(rows, null, 2) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      fs.renameSync(tmp, file);
+    } catch (e) { try { fs.unlinkSync(tmp); } catch { /* already renamed, or never created */ } throw e; }
+    try { const dfd = fs.openSync(path.dirname(file), 'r'); try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); } } catch { /* directory fsync unsupported here */ }
+    return rows;
+  } finally { try { fs.unlinkSync(lock); } catch { /* released, or stolen as stale */ } }
 }

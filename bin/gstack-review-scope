@@ -109,7 +109,7 @@ function refuse(cmd: string, code: 'REVIEW_SCOPE_INPUT' | 'REVIEW_SCOPE_RANGE' |
 
 function cmdClassify(rest: string[], json: boolean): number {
   const repoRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim() || process.cwd();
-  const base = flag(rest, '--base') ?? resolveBaseBranch(repoRoot);
+  const base = resolveBaseBranch(repoRoot, flag(rest, '--base'));
   const pass = Number(flag(rest, '--pass') ?? '1');
   if (!Number.isInteger(pass) || pass < 1) return refuse('classify', 'REVIEW_SCOPE_INPUT', '--pass must be a positive integer');
   const policyFlag = flag(rest, '--policy');

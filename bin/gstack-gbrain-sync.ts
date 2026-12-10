@@ -1208,7 +1208,7 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
       duration_ms: 0,
       summary: pinnedSourceId
         ? `would: gbrain sync --strategy code --source ${sourceId} --no-pull; gbrain sources attach ${sourceId}`
-        : `would: gbrain sources add ${sourceId} --path ${root} --federated; gbrain sync --strategy code --source ${sourceId} --no-pull; gbrain sources attach ${sourceId}`,
+        : `would: gbrain sources add ${sourceId} --path ${shellArg(root)} --federated; gbrain sync --strategy code --source ${sourceId} --no-pull; gbrain sources attach ${sourceId}`,
       detail: { source_id: sourceId, source_path: root, status: "skipped" },
     };
   }

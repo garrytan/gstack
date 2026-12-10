@@ -108,7 +108,7 @@ function main(argv: string[]): number {
       if (minReader) process.stdout.write(`MIN_READER: gstack ${minReader} (every lane that reads this policy needs at least this version)\n`);
       return loaded.errors.length ? EXIT.fail : EXIT.ok;
     }
-    process.stdout.write(renderEffective(loaded, { base: flag(rest, '--base') ?? resolveBaseBranch(root) }));
+    process.stdout.write(renderEffective(loaded, { base: resolveBaseBranch(root, flag(rest, '--base')) }));
     return loaded.errors.length ? EXIT.fail : EXIT.ok;
   }
 

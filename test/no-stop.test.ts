@@ -25,13 +25,18 @@ const TIMEOUT = diff('test/worker.test.ts', ["  test('drains', async () => { awa
 const check = (cls: string, d?: string, prior: NoStopRecord[] = []) => checkNoStop({ cls, reason: 'r', evidence: 'run 41715705702', prior, diff: d, root: ROOT });
 
 describe('lib/no-stop: what qualifies', () => {
-  test('readLedger refuses a torn ledger and drops malformed rows', () => {
+  test('readLedger refuses a torn ledger and malformed rows', () => {
     const torn = path.join(tmp, 'torn-ledger.json');
     fs.writeFileSync(torn, '[{"class":"autoplan-regate",');
     expect(() => readLedger(torn)).toThrow(/unreadable/);
     const mixed = path.join(tmp, 'mixed-ledger.json');
     fs.writeFileSync(mixed, JSON.stringify([null, { class: 7, reason: 'r', evidence: 'e' }, { class: 'autoplan-regate', reason: 9, evidence: 'e' }, { class: 'autoplan-regate', reason: 'r', evidence: 'autoplan:run-9@gate_rev=1' }]));
-    expect(readLedger(mixed).map(r => r.evidence)).toEqual(['autoplan:run-9@gate_rev=1']);
+    expect(() => readLedger(mixed)).toThrow(/unreadable/);
+  });
+
+  test('checkNoStop refuses invisible characters in reason or evidence', () => {
+    expect(checkNoStop({ cls: 'pregate-flake-rerun', reason: 'bad\u202ereason', evidence: 'run-1', prior: [] }).ok).toBe(false);
+    expect(checkNoStop({ cls: 'pregate-flake-rerun', reason: 'ok', evidence: 'run-1', prior: [] }).ok).toBe(true);
   });
 
   test('scoped-fix-check: a docs-only or timeout-only round-2 fix qualifies once; code, skill prose or a second one stops autoplan evidence qualifies', () => {

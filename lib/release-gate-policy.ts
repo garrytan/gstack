@@ -8,9 +8,9 @@
  * while the newest gate is red. Validated here so lib/ship-policy.ts stays
  * one schema file.
  */
-import { CHECK_NAME, type PolicyError } from './ship-policy';
-import { spawnSync } from 'node:child_process';
-import { WORKFLOW_FILE_64 } from './run-evidence';
+import type { PolicyError } from './ship-policy';
+import { CHECK_NAME, WORKFLOW_FILE_64 } from './run-evidence';
+import { checkRefFormat } from './default-base';
 
 export interface ReleaseGatePolicy {
   /** Least hours between two gate dispatches; at least RELEASE_GATE_SCHEDULE_HOURS, the workflow's schedule. */
@@ -31,12 +31,12 @@ export interface ReleaseGatePolicy {
 
 /** The cron step of release-gate.yml's schedule (crew/test/release-gate-workflow.test.ts pins it): no cadence gates more often. */
 export const RELEASE_GATE_SCHEDULE_HOURS = 8;
-const REF = /^(?!-)[A-Za-z0-9._()/-]{1,100}$/; const gitRefOk = (v: string) => spawnSync('git', ['check-ref-format', '--branch', v], { encoding: 'utf8', timeout: 5_000 }).status === 0;
+const REF = /^(?!-)[A-Za-z0-9._()/-]{1,100}$/;
 const FIELDS: Record<keyof ReleaseGatePolicy, (v: unknown) => string | null> = {
   cadence_hours: v => (Number.isInteger(v) && (v as number) >= RELEASE_GATE_SCHEDULE_HOURS && (v as number) <= 168 ? null : `must be a whole number of hours from ${RELEASE_GATE_SCHEDULE_HOURS} (the workflow's schedule) to 168`),
   gate_workflow: v => (typeof v === 'string' && WORKFLOW_FILE_64.test(v) ? null : 'must be a workflow file name such as evals.yml'),
-  branch: v => (typeof v === 'string' && REF.test(v) && gitRefOk(v) ? null : 'must be a branch name'),
-  stable_ref: v => (typeof v === 'string' && REF.test(v) && gitRefOk(v) ? null : 'must be a branch name'),
+  branch: v => (typeof v === 'string' && REF.test(v) && checkRefFormat(v) ? null : 'must be a branch name'),
+  stable_ref: v => (typeof v === 'string' && REF.test(v) && checkRefFormat(v) ? null : 'must be a branch name'),
   check_name: v => (typeof v === 'string' && v.length <= 64 && CHECK_NAME.test(v) ? null : 'must be a check-run name (1-64 characters, no controls)'),
   on_red: v => (v === 'hold-release' ? null : 'must be hold-release'),
   bisect_spend_cap_usd: v => (typeof v === 'number' && v >= 0 && v <= 500 ? null : 'must be dollars from 0 to 500'),
