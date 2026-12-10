@@ -13,6 +13,7 @@
  * qualify prints `NO_STOP: refused` and exits 3: that stop still goes to the owner.
  */
 import { spawnSync } from 'node:child_process';
+import { shellArg } from '../lib/run-evidence';
 import * as path from 'node:path';
 import { appendRows, buildRow, locate, readRecord } from '../lib/approval-record';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
@@ -97,11 +98,11 @@ function record(args: string[], json: boolean): number {
     let from = rangeBase;
     if (base) {
       const merged = git(['merge-tree', '--write-tree', '-X', 'ours', base, rangeBase]);
-      if (merged.status !== 0) { process.stderr.write(`NO_STOP: refused ${cls} (git merge-tree ${base} ${rangeBase} failed: ${merged.stderr.trim() || 'conflict'}); stop for the owner\n`); return EXIT.refused; }
+      if (merged.status !== 0) { process.stderr.write(`NO_STOP: refused ${cls} (git merge-tree ${shellArg(base)} ${shellArg(rangeBase)} failed: ${merged.stderr.trim() || 'conflict'}); stop for the owner\n`); return EXIT.refused; }
       from = merged.stdout.split('\n')[0]!.trim();
     }
     const d = git(['diff', '--no-color', '--no-ext-diff', '--no-renames', from, 'HEAD']);
-    if (d.status !== 0) { process.stderr.write(`gstack-no-stop record: git diff ${rangeBase} HEAD failed: ${d.stderr.trim()}\n`); return EXIT.fail; }
+    if (d.status !== 0) { process.stderr.write(`gstack-no-stop record: git diff ${shellArg(rangeBase)} HEAD failed: ${d.stderr.trim()}\n`); return EXIT.fail; }
     diff = d.stdout;
   }
   const v = checkNoStop({ cls, reason: flag(args, '--reason') ?? '', evidence: flag(args, '--evidence') ?? '', prior: readLedger(file), diff, root: process.cwd() });

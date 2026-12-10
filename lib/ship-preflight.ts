@@ -61,7 +61,7 @@ function shipRunClear(cwd: string, base: string, run: string | undefined, r: Rep
   const open = marker && fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').trim() : '';
   const lease = (verb: string, id: string, from = false) => bin(cwd, 'gstack-lease', [verb, '--root', cwd, '--run', id, ...(from ? ['--from', String(process.ppid)] : [])], 60_000);
   if (RUN_ID.test(open) && lease('open', open).status === 0 && !(run && run !== open && lease('open', open, true).status === 0)) {
-    r.stop(`/ship run ${open} is open on this checkout and past its preflight (${marker}; open until its finish or for 120 minutes): a full preflight would merge origin/${base} into the tree its review readers diff; rerun Step 5 with --tests-only, or let that /ship finish; if it is no longer running, rm ${marker}, then rerun`);
+    r.stop(`/ship run ${open} is open on this checkout and past its preflight (${marker}; open until its finish or for 120 minutes): a full preflight would merge origin/${base} into the tree its review readers diff; rerun Step 5 with --tests-only, or let that /ship finish; if it is no longer running, rm ${shellArg(marker)}, then rerun`);
     return false;
   }
   const touch = run ? lease('touch', run, true) : undefined;
@@ -113,7 +113,7 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   if (apple.length) r.add(`APPLE: ${short([...new Set(apple)], 3)}`).next('Step 0.9: for an App Store/TestFlight ask, confirm the app target and follow apple-release.md; otherwise ignore');
   const scope = bin(cwd, 'gstack-diff-scope', [`origin/${base}`], 60_000).stdout;
   const scopeError = /^SCOPE_ERROR=(?!unmatched)(\S+)/m.exec(scope)?.[1];
-  if (scopeError) r.add(`SCOPE: unknown (gstack-diff-scope origin/${base}: SCOPE_ERROR=${scopeError})`);
+  if (scopeError) r.add(`SCOPE: unknown (gstack-diff-scope ${shellArg(`origin/${base}`)}: SCOPE_ERROR=${scopeError})`);
   else r.add(`SCOPE: frontend=${/SCOPE_FRONTEND=true/.test(scope)}${/SCOPE_FRONTEND=true/.test(scope) ? ' (Step 9 runs the static design lite check only, no preview declared; mention /design-review when no design review exists)' : ''}`);
   if (!merge(cwd, base, r)) return false;
   const marker = run && shipRunMarker(cwd);
@@ -131,7 +131,7 @@ function prSized(cwd: string, base: string, n: string, r: Report): boolean {
   const word = /^[A-Za-z0-9._\/-]+$/.test(prBase ?? '') ? prBase! : `'${(prBase ?? '').replace(/'/g, "'\\''")}'`;
   r.stop(`the diff against origin/${base} lists ${local} files but PR #${n} changes ${pr} (its base is ${word}): ${prBase === base
     ? `origin is not the PR's base repository (a fork) or its ${base} has moved; fetch the PR's base repository's ${base} into origin/${base}, then rerun`
-    : `origin/${base} is not the PR's base; rerun with --base ${word} after git fetch origin +refs/heads/${word}:refs/remotes/origin/${word}`}`);
+    : `origin/${base} is not the PR's base; rerun with --base ${shellArg(prBase ?? '')} after git fetch origin ${shellArg(`+refs/heads/${prBase ?? ''}:refs/remotes/origin/${prBase ?? ''}`)}`}`);
   return false;
 }
 
@@ -162,7 +162,7 @@ function merge(cwd: string, base: string, r: Report): boolean {
       const conflicts = git(cwd, ['diff', '--name-only', '--diff-filter=U']).stdout.split('\n').filter(Boolean);
       r.stop(conflicts.length
         ? `merge conflicts in ${short(conflicts, 8)}: resolve simple ones (VERSION, schema.rb, CHANGELOG ordering) yourself; for complex or ambiguous ones ask (Step 3), then commit the merge and rerun`
-        : `git merge origin/${base} failed: ${firstLine(m.stderr || m.stdout)}`);
+        : `git merge ${shellArg(`origin/${base}`)} failed: ${firstLine(m.stderr || m.stdout)}`);
       return false;
     }
     const after = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();

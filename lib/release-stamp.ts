@@ -7,6 +7,7 @@
  * that land --pin and the Version Gate both apply.
  */
 import { spawnSync } from 'node:child_process';
+import { shellArg } from './run-evidence';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -110,7 +111,7 @@ export function openRelease(o: OpenOptions): OpenResult {
   const lines: string[] = [];
   const fail = (code: NonNullable<RestampResult['code']>, message: string): OpenResult => ({ ok: false, code, message, lines });
   const fetch = git(o.repoRoot, ['fetch', '-q', 'origin', o.base]);
-  if (!fetch.ok) return fail('RELEASE_STAMP_INVALID', `git fetch origin ${o.base} failed: ${fetch.err.split('\n')[0]}`);
+  if (!fetch.ok) return fail('RELEASE_STAMP_INVALID', `git fetch origin ${shellArg(o.base)} failed: ${fetch.err.split('\n')[0]}`);
   const baseSha = git(o.repoRoot, ['rev-parse', `origin/${o.base}`]).out;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-release-stamp-'));
   const dir = path.join(tmp, 'worktree');

@@ -471,7 +471,7 @@ _dc_check_revision() {
     _dc_row PASS revision "$installed ($head) is --revision $want$_dc_min_note"
     return
   fi
-  _dc_row FAIL revision "installed ${installed:-unknown}${head:+ at $head} (requested $want)" "cd $SRC && git fetch origin && git checkout $want && ./setup, or run $SRC/bin/gstack-upgrade to move to the latest release (interactive: /gstack-upgrade)" REVISION_UNMET
+  _dc_row FAIL revision "installed ${installed:-unknown}${head:+ at $head} (requested $want)" "cd $(printf %q "$SRC") && git fetch origin && git checkout $(printf %q "$want") && ./setup, or run $(printf %q "$SRC/bin/gstack-upgrade") to move to the latest release (interactive: /gstack-upgrade)" REVISION_UNMET
 }
 
 # _dc_check_floor — the project's own gstack floor: `min_gstack_version` in

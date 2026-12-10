@@ -15,6 +15,7 @@
  * scripts/eval-bg.ts's nonce.
  */
 import { randomBytes } from 'node:crypto';
+import { shellArg } from '../../lib/run-evidence';
 import { DISPATCH_INPUTS, awaitNonceRun, dispatchWorkflow, listDispatchRuns, makeNonce, runForNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
 import { carryReleasedParent, changelogDamage, mergeChangelogs, parseChangelog, type ChangelogSection } from '../../lib/changelog-check';
 import type { ResultStatus } from '../../lib/headless-artifacts';
@@ -58,7 +59,7 @@ export function trainEnv(ctx: QueueContext): TrainEnv | QueueFailure {
 export function fetchBase(ctx: QueueContext): string | null {
   const remote = ctx.remote ?? 'origin';
   const f = git(ctx.repoRoot, ['fetch', '--no-tags', '-q', remote, `+refs/heads/${ctx.base}:refs/remotes/${remote}/${ctx.base}`]);
-  return f.ok ? null : `git fetch ${remote} ${ctx.base} failed: ${f.err.replace(/\s+/g, ' ').trim().slice(0, 160)}`;
+  return f.ok ? null : `git fetch ${shellArg(remote)} ${shellArg(ctx.base)} failed: ${f.err.replace(/\\s+/g, ' ').trim().slice(0, 160)}`;
 }
 
 /** Make the train's prefix commits local (another machine built them): fetch train/<nonce>. */

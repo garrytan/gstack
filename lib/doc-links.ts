@@ -5,6 +5,7 @@
  * -2 suffixes for repeats) or an explicit <a id="..."> / <a name="..."> in that file.
  */
 import { spawnSync } from 'node:child_process';
+import { shellArg } from './run-evidence';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -81,7 +82,7 @@ export function addedLines(root: string, base: string, files: readonly string[])
   const fail = (what: string, r: ReturnType<typeof spawnSync>) => new Error(`${what}: ${(String(r.stderr ?? '') || r.error?.message || '').trim().split('\n')[0]}`);
   if (!files.length) return added;
   const ref = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], { cwd: root, encoding: 'utf8', timeout: 30_000 });
-  if (ref.status !== 0) throw fail(`git diff ${base}: unknown revision`, ref);
+  if (ref.status !== 0) throw fail(`git diff ${shellArg(base)}: unknown revision`, ref);
   for (const f of files) {
     const lines = new Set<number>();
     added.set(f, lines);
@@ -91,7 +92,7 @@ export function addedLines(root: string, base: string, files: readonly string[])
       continue;
     }
     const d = spawnSync('git', ['diff', '-U0', '--no-ext-diff', '--no-color', base, '--', f], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-    if (d.status !== 0) throw fail(`git diff ${base}`, d);
+    if (d.status !== 0) throw fail(`git diff ${shellArg(base)}`, d);
     for (const line of d.stdout.split('\n')) {
       const h = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(line);
       if (h) for (let n = 0, start = Number(h[1]); n < Number(h[2] ?? 1); n++) lines.add(start + n);

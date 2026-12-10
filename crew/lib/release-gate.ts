@@ -23,6 +23,7 @@
  * followed by a green gate on a later commit (the hold, on_red hold-release).
  */
 import * as fs from 'node:fs';
+import { shellArg } from '../../lib/run-evidence';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { DISPATCH_INPUTS, makeNonce } from '../../scripts/eval-bg';
@@ -272,7 +273,7 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
     if (!save(env, rec, lines)) { lines.push(`RELEASE: incomplete sha=${sha} run=- (the record did not reach ${env.remote}; nothing dispatched, so no run repeats a paid gate)`); return out('failed', sha); }
     const failed = dispatch(env, gate.gate_workflow, gate.branch, { [DISPATCH_INPUTS.evalsAll]: 'true', [DISPATCH_INPUTS.expectedSha]: sha, [DISPATCH_INPUTS.nonce]: rec.nonce });
     if (failed) { Object.assign(rec, { verdict: 'INCOMPLETE', detail: `the gate dispatch failed (${failed})` }); save(env, rec, lines); lines.push(`RELEASE: incomplete sha=${sha} run=- (${rec.detail})`); return out('failed', sha); }
-    lines.push(`RELEASE: dispatched ${gate.gate_workflow} on ${gate.branch}@${short(sha)} (nonce ${rec.nonce})`);
+    lines.push(`RELEASE: dispatched ${shellArg(gate.gate_workflow)} on ${shellArg(gate.branch)}@${short(sha)} (nonce ${rec.nonce})`);
   } else lines.push(`RELEASE: resuming the pending gate on ${short(sha)} (nonce ${rec.nonce})`);
   const run = follow(env, gate.gate_workflow, rec.nonce, rec.run?.id ?? null, lines);
   if (run) rec.run = runRef(env, run);

@@ -185,6 +185,7 @@ describe('profiles, coverage and receipts', () => {
     expect([shellArg('=foo'), shellArg('-x.yml')]).toEqual(["'=foo'", "'-x.yml'"]);
     expect(shellArg('deploy_app(demo).yml/build')).toBe("'deploy_app(demo).yml/build'");
     expect(shellArg('base_ref=release(x)')).toBe("'base_ref=release(x)'");
+    expect([shellArg('+x'), shellArg('%x'), shellArg(',x'), shellArg(':x')]).toEqual(["'+x'", "'%x'", "',x'", "':x'"]);
     expect(shellArg("it's.yml")).toBe("'it'\\''s.yml'");
   });
 

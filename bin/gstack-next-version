@@ -38,6 +38,7 @@
 //   3 — util bug (unexpected exception)
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { shellArg } from '../lib/run-evidence';
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -690,7 +691,7 @@ function fetchGitClaimed(
         warnings.push(
           `origin/${branch}: VERSION unreadable even after a targeted fetch — ` +
             `counted as an UNKNOWN claim; allocation may collide with this branch. ` +
-            `Run \`git fetch origin ${branch}\` and re-run to verify.`,
+            `Run \`git fetch origin ${shellArg(branch)}\` and re-run to verify.`,
         );
       }
     }

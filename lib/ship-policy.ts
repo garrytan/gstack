@@ -363,7 +363,7 @@ const TRAIN_FIELDS: Record<Exclude<keyof TrainPolicy, 'gates' | 'land'>, (v: unk
 };
 
 const WORKFLOW_FILE = /^(?!-)[A-Za-z0-9_.()-]{1,64}\.ya?ml$/;
-const CHECK_NAME = /^[^\n]{1,100}$/;
+const CHECK_NAME = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]{1,100}$/;
 const GENERIC_TRAIN_KEYS = ['gates', 'land', 'max_size', 'fill_hours'];
 
 /** Whether a raw train block uses the generic keys (gates or land), which need TRAIN_GATES_KEY_VERSION. */
@@ -704,7 +704,7 @@ export function loadPolicyFromHead(repoRoot: string): LoadedPolicy {
 /** The one POLICY_SOURCE_UNAVAILABLE line, with the base branch substituted into the fix clause. */
 export function policyUnavailableLine(context: string, base: string, detail: string): string {
   const row = RESULT_CODES.POLICY_SOURCE_UNAVAILABLE;
-  return `${context}: ${row.summary} (${detail}); fix: ${row.fix.replace('<base>', shellArg(base))} (POLICY_SOURCE_UNAVAILABLE)`;
+  return `${context}: ${row.summary} (${detail}); fix: ${row.fix.replace('<base>', () => shellArg(base))} (POLICY_SOURCE_UNAVAILABLE)`;
 }
 
 export function isUnavailable(load: PolicyLoad): load is { unavailable: true; base: string; detail: string } {

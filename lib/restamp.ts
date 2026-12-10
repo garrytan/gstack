@@ -149,7 +149,7 @@ function queueOrderCheck(o: RestampOptions, baseSha: string): void {
       .filter(Boolean).map(s => `; ${s}`).join('');
   throw new Refusal('QUEUE_STALE', `queue order moved: ${stale.map(pr => `#${pr}=${actual[pr]}`).join(', ')}${why}`, {
     expected: { order: o.expectOrder, base: o.expectBase ?? null }, actual: { prs: actual, base: baseSha },
-    recompute: `gstack-restamp --next --base ${shellArg(o.base)} --expect-base ${baseSha.slice(0, 12)}${mine ? ` --pr ${mine}` : ''} --expect-order ${shellArg(corrected.join(','))}`,
+    recompute: `gstack-restamp --next --base ${shellArg(o.base)} --expect-base ${baseSha.slice(0, 12)}${mine ? ` --pr ${shellArg(mine)}` : ''} --expect-order ${shellArg(corrected.join(','))}`,
     ...(unfetched.length ? { fix: `git fetch origin ${shellArg(o.base)}` } : {}),
   });
 }
@@ -167,7 +167,7 @@ function planVersions(o: RestampOptions, loaded: LoadedPolicy, policyLabel: stri
   if (o.expectBase && !baseSha.out.startsWith(o.expectBase)) {
     throw new Refusal('QUEUE_STALE', `base moved: expected ${o.expectBase}, ${baseRef} is ${baseSha.out}`, {
       expected: { base: o.expectBase }, actual: { base: baseSha.out },
-      recompute: `gstack-restamp --next --base ${shellArg(o.base)} --expect-base ${baseSha.out.slice(0, 12)}${o.pr ? ` --pr ${o.pr}` : ''}${o.expectOrder?.length ? ` --expect-order ${shellArg(correctedOrder(o.expectOrder, o.pr ?? null, {}).join(','))}` : ''}`,
+      recompute: `gstack-restamp --next --base ${shellArg(o.base)} --expect-base ${baseSha.out.slice(0, 12)}${o.pr ? ` --pr ${shellArg(o.pr)}` : ''}${o.expectOrder?.length ? ` --expect-order ${shellArg(correctedOrder(o.expectOrder, o.pr ?? null, {}).join(','))}` : ''}`,
     });
   }
   queueOrderCheck(o, baseSha.out);

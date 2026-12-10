@@ -10,6 +10,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { globToRegExp } from '../../lib/ship-policy';
+import { shellArg } from '../../lib/run-evidence';
 
 export interface LaneRef { branch: string; pr: number | null; ref: string }
 export interface LaneFile { path: string; hunks: number; added: number; deleted: number }
@@ -81,7 +82,7 @@ export function laneCheck(o: LaneCheckOptions): LaneCheck {
   }
   for (const lane of refs) {
     const ref = resolveRef(o.cwd, lane.branch, remote);
-    if (!ref) { unresolved.push(lane); lanes.push({ lane, head: null, base: null, files: [], error: `${lane.branch} is not fetched (git fetch ${remote} ${lane.branch})` }); continue; }
+    if (!ref) { unresolved.push(lane); lanes.push({ lane, head: null, base: null, files: [], error: `${lane.branch} is not fetched (git fetch ${shellArg(remote)} ${shellArg(lane.branch)})` }); continue; }
     const diff = diffLane(o.cwd, { ...lane, ref }, base);
     if (diff.error) unresolved.push(diff.lane);
     lanes.push(diff);
