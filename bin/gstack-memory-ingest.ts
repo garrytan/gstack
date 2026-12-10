@@ -196,6 +196,8 @@ interface ProbeReport {
 
 interface BulkResult {
   written: number;
+  /** Pages gbrain actually imported or updated in this run (excludes unchanged skips). */
+  imported?: number;
   skipped_secret: number;
   skipped_dedup: number;
   skipped_unattributed: number;
@@ -2366,6 +2368,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     state,
     nowIso: new Date().toISOString(),
     written: 0,
+    imported: 0,
     failed: 0,
     refused: 0,
     quarantined: 0,
@@ -2405,6 +2408,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   // its recorded source before stamping it ingested. Bounded per run.
   const check = verifyImported(state, run.importedThisRun);
   run.written -= check.requeuedThisRun;
+  const netImported = Math.max(0, run.imported - check.requeuedThisRun);
   run.refused += check.requeued;
   run.failed += check.requeued;
 
@@ -2413,6 +2417,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   return {
     ...base,
     written: run.written,
+    imported: netImported,
     failed: run.failed + prep.parseFailed,
     parse_failed: prep.parseFailed,
     refused: run.refused,
@@ -2439,6 +2444,7 @@ interface RunContext {
   state: IngestState;
   nowIso: string;
   written: number;
+  imported: number;
   failed: number;
   refused: number;
   quarantined: number;
@@ -2862,6 +2868,9 @@ async function importAndApply(run: RunContext, pages: PreparedPage[], sourceId: 
     stamped++;
     run.importedThisRun.add(p.source_path);
     if (!args.quiet) console.log(`[${run.written}] ${p.page_slug}${p.partial ? " [partial]" : ""}`);
+  }
+  if (typeof report.imported === "number" && Number.isFinite(report.imported) && report.imported > 0) {
+    run.imported += Math.floor(report.imported);
   }
   // A scanned or policy-checked resume keeps its saved stage until every
   // saved page landed and was stamped.
@@ -3311,7 +3320,7 @@ async function runLocked(args: CliArgs): Promise<number> {
   // /sync-gbrain reads the counts here: per-page failures exit 0 (#4417).
   if (process.env.GSTACK_INGEST_RESULT_FILE) {
     try {
-      writeFileSync(process.env.GSTACK_INGEST_RESULT_FILE, JSON.stringify({ written: result.written, failed: result.failed, parse_failed: result.parse_failed ?? 0 }));
+      writeFileSync(process.env.GSTACK_INGEST_RESULT_FILE, JSON.stringify({ written: result.written, imported: result.imported ?? 0, failed: result.failed, parse_failed: result.parse_failed ?? 0 }));
     } catch {}
   }
   if (!result.state_untouched) {

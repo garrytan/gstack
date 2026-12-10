@@ -631,9 +631,9 @@ Options:
                        setup-gbrain/memory.md#transcripts.
   --help               This text.
 
-Stages run in order: code → memory ingest → curated git push → optional
-incremental embed (--embed, only when >0 pages changed), then (lock-free)
-the optional dream call-graph build. --full auto-runs dream ONLY when the call
+Stages run in order: code → memory ingest → curated git push, then (lock-free)
+optional incremental embed (--embed, only when >0 pages changed) and the
+optional dream call-graph build. --full auto-runs dream ONLY when the call
 graph was never built; --dream always forces it. Each stage failure is
 non-fatal; subsequent stages still run.
 `);
@@ -1264,31 +1264,52 @@ export interface GbrainStreamResult {
   status: number | null;
   timedOut: boolean;
   stderrTail: string;
+  stdoutTail?: string;
 }
 
-/** Run gbrain, live-forwarding stderr unless quiet, keeping a bounded tail. */
+let activeAsyncGbrainChild: ReturnType<typeof spawnGbrainAsync> | null = null;
+
+function terminateActiveAsyncGbrainChild(): void {
+  const child = activeAsyncGbrainChild;
+  activeAsyncGbrainChild = null;
+  if (!child) return;
+  try {
+    child.kill("SIGTERM");
+  } catch {}
+}
+
+/** Run gbrain, live-forwarding stdout/stderr unless quiet, keeping bounded tails. */
 export function runGbrainStreaming(
   gbrainArgs: string[],
   opts: { quiet: boolean; timeoutMs: number; env?: NodeJS.ProcessEnv },
 ): Promise<GbrainStreamResult> {
   return new Promise((resolve) => {
     const child = spawnGbrainAsync(gbrainArgs, {
-      stdio: ["ignore", opts.quiet ? "ignore" : "inherit", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
       baseEnv: opts.env,
     });
+    activeAsyncGbrainChild = child;
+    let stdoutTail = "";
     let tail = "";
     let timedOut = false;
     let settled = false;
     const finish = (status: number | null) => {
       if (settled) return;
       settled = true;
+      if (activeAsyncGbrainChild === child) activeAsyncGbrainChild = null;
       clearTimeout(timer);
-      resolve({ status: timedOut ? null : status, timedOut, stderrTail: tail });
+      resolve({ status: timedOut ? null : status, timedOut, stderrTail: tail, stdoutTail });
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
+      try {
+        child.kill("SIGTERM");
+      } catch {}
     }, opts.timeoutMs);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (!opts.quiet) process.stdout.write(chunk);
+      stdoutTail = (stdoutTail + chunk.toString("utf-8")).slice(-GBRAIN_STDERR_TAIL_BYTES);
+    });
     child.stderr?.on("data", (chunk: Buffer) => {
       if (!opts.quiet) process.stderr.write(chunk);
       tail = (tail + chunk.toString("utf-8")).slice(-GBRAIN_STDERR_TAIL_BYTES);
@@ -1318,10 +1339,16 @@ interface GbrainCapturedResult {
   spawnError?: string;
 }
 
-/** Run gbrain capturing bounded stdout+stderr tails (avoids ENOBUFS and lets SIGINT/SIGTERM fire). */
+const DEFAULT_EMBED_KILL_GRACE_MS = 2_000;
+
+/**
+ * Run gbrain capturing bounded stdout+stderr tails (avoids ENOBUFS, live-streams
+ * progress to stderr unless quiet, and enforces a bounded SIGTERM → SIGKILL
+ * deadline so a wedged child or pipe-holding descendant cannot hang the sync).
+ */
 function runGbrainCaptured(
   gbrainArgs: string[],
-  opts: { quiet: boolean; timeoutMs: number; env?: NodeJS.ProcessEnv },
+  opts: { quiet: boolean; timeoutMs: number; killGraceMs?: number; env?: NodeJS.ProcessEnv },
 ): Promise<GbrainCapturedResult> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawnGbrainAsync>;
@@ -1340,22 +1367,39 @@ function runGbrainCaptured(
       });
       return;
     }
+    activeAsyncGbrainChild = child;
     let stdoutTail = "";
     let stderrTail = "";
     let timedOut = false;
     let settled = false;
     let spawnError: string | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (status: number | null) => {
       if (settled) return;
       settled = true;
+      if (activeAsyncGbrainChild === child) activeAsyncGbrainChild = null;
       clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       resolve({ status: timedOut ? null : status, timedOut, stdoutTail, stderrTail, spawnError });
     };
+    const killGraceMs = Math.max(50, opts.killGraceMs ?? DEFAULT_EMBED_KILL_GRACE_MS);
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(null);
+      }, killGraceMs);
+      killTimer.unref?.();
     }, opts.timeoutMs);
     child.stdout?.on("data", (chunk: Buffer) => {
+      if (!opts.quiet) process.stderr.write(chunk);
       stdoutTail = (stdoutTail + chunk.toString("utf-8")).slice(-GBRAIN_STDERR_TAIL_BYTES);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -1369,6 +1413,43 @@ function runGbrainCaptured(
     });
     child.on("close", (status) => finish(status));
   });
+}
+
+/**
+ * Parse the number of newly created, updated, or imported pages from a
+ * `gbrain sync --strategy code` stdout/stderr tail. Returns null when the
+ * output does not report change counts (caller falls back to page_count delta).
+ */
+export function parseCodeSyncChanges(out: string): number | null {
+  const lines = out.split("\n").map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.startsWith("{") && line.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        const created = typeof parsed.created === "number" && Number.isFinite(parsed.created) ? Math.max(0, Math.floor(parsed.created)) : null;
+        const updated = typeof parsed.updated === "number" && Number.isFinite(parsed.updated) ? Math.max(0, Math.floor(parsed.updated)) : null;
+        if (created !== null || updated !== null) return (created ?? 0) + (updated ?? 0);
+        for (const key of ["imported", "written", "changed", "pages_updated"]) {
+          const val = parsed[key];
+          if (typeof val === "number" && Number.isFinite(val) && val >= 0) return Math.floor(val);
+        }
+      } catch {
+        // fall through to text parsing
+      }
+    }
+  }
+  const createdMatch = out.match(/\b(\d+)\s+(?:files?\s+|pages?\s+)?created\b/i);
+  const updatedMatch = out.match(/\b(\d+)\s+(?:files?\s+|pages?\s+)?updated\b/i);
+  if (createdMatch || updatedMatch) {
+    return (createdMatch ? parseInt(createdMatch[1], 10) : 0) + (updatedMatch ? parseInt(updatedMatch[1], 10) : 0);
+  }
+  const importedMatch =
+    out.match(/\b(\d+)\s+(?:files?\s+|pages?\s+)?(?:imported|synced|changed)\b/i) ??
+    out.match(/\bimported=(\d+)\b/i);
+  if (importedMatch) return parseInt(importedMatch[1], 10);
+  if (/\b(?:no changes|0 changes|up to date|nothing to sync)\b/i.test(out)) return 0;
+  return null;
 }
 
 async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<StageResult> {
@@ -1775,12 +1856,13 @@ async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<Stage
   // step on each other's pin every time anyone commits (#1384).
   ensureGbrainSourceGitignored(root);
 
+  const walkChanges = parseCodeSyncChanges([walkResult.stdoutTail || "", walkResult.stderrTail || ""].filter(Boolean).join("\n"));
   const prevCode = previous?.last_stages?.find((s) => s.name === "code");
   const prevPageCount =
     prevCode?.detail?.source_id === sourceId && typeof prevCode.detail.page_count === "number"
       ? prevCode.detail.page_count
       : null;
-  const codePagesWritten =
+  const fallbackDelta =
     typeof pageCount === "number" && pageCount > 0
       ? registered
         ? pageCount
@@ -1788,6 +1870,7 @@ async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<Stage
           ? pageCount - prevPageCount
           : 0
       : 0;
+  const codePagesWritten = walkChanges !== null ? walkChanges : fallbackDelta;
 
   return {
     name: "code",
@@ -1970,15 +2053,16 @@ function runMemoryIngest(args: CliArgs, previous: SyncState, consent: Transcript
     timeout: memoryTimeoutMs,
     env: childEnv,
   });
-  let counts: { written?: unknown; failed?: unknown } | null = null;
+  let counts: { written?: unknown; imported?: unknown; failed?: unknown; parse_failed?: unknown } | null = null;
   try {
     counts = JSON.parse(readFileSync(resultFile, "utf-8"));
   } catch {}
   rmSync(dirname(resultFile), { recursive: true, force: true });
 
+  const rawImported = typeof counts?.imported === "number" ? counts.imported : counts?.written;
   const pagesWritten =
-    typeof counts?.written === "number" && Number.isFinite(counts.written) && counts.written > 0
-      ? Math.floor(counts.written)
+    typeof rawImported === "number" && Number.isFinite(rawImported) && rawImported > 0
+      ? Math.floor(rawImported)
       : 0;
 
   return {
@@ -2102,30 +2186,35 @@ export type EmbedOutputOutcome =
   | { kind: "locked" }
   | { kind: "warn"; reason: string };
 
-export function classifyEmbedOutcome(out: string): EmbedOutputOutcome {
+export function classifyEmbedOutcome(
+  out: string,
+  embeddedCount: number | null = parseEmbeddedCount(out),
+): EmbedOutputOutcome {
   if (
     /\balready running\b/i.test(out) ||
     /\b(?:database|db|engine|pglite|write|cycle|embed)\s+(?:is\s+)?locked\b/i.test(out) ||
     /\(locked\)/i.test(out) ||
-    /^Skipped:/im.test(out)
+    /^Skipped:[^\n]*(?:lock|already running)/im.test(out)
   ) {
     return { kind: "locked" };
   }
   if (/confirmation_required/i.test(out)) {
     return { kind: "warn", reason: "confirmation_required (upgrade gbrain or pass --yes)" };
   }
-  const keyLine = out
-    .split("\n")
-    .map((l) => l.trim())
-    .find(
-      (l) =>
-        /requires\s+\S*_API_KEY/i.test(l) ||
-        /missing\s+[^\n]*api[_ ]?key/i.test(l) ||
-        /no\s+embedding\s+(?:provider|api)?\s*key/i.test(l) ||
-        /embed(?:ding)?\s+phase\s+failed/i.test(l),
-    );
-  if (keyLine) {
-    return { kind: "warn", reason: keyLine.slice(0, 240) };
+  if (embeddedCount === null || embeddedCount === 0) {
+    const keyLine = out
+      .split("\n")
+      .map((l) => l.trim())
+      .find(
+        (l) =>
+          /requires\s+\S*_API_KEY/i.test(l) ||
+          /missing\s+[^\n]*api[_ ]?key/i.test(l) ||
+          /no\s+embedding\s+(?:provider|api)?\s*key/i.test(l) ||
+          /embed(?:ding)?\s+phase\s+failed/i.test(l),
+      );
+    if (keyLine) {
+      return { kind: "warn", reason: keyLine.slice(0, 240) };
+    }
   }
   return { kind: "ok" };
 }
@@ -2146,7 +2235,7 @@ function summarizeEmbedError(stderrTail: string, stdoutTail: string): string {
 export async function runEmbed(
   args: CliArgs,
   pagesWritten: number,
-  opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
+  opts: { timeoutMs?: number; killGraceMs?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<StageResult> {
   const t0 = Date.now();
   const gate = decideEmbed(args, pagesWritten);
@@ -2205,6 +2294,35 @@ export async function runEmbed(
       DEFAULT_EMBED_TIMEOUT_MS,
     );
 
+  // Fail-closed egress receipt before embedding: hosted embedding providers
+  // receive page content even when gbrain itself runs on local PGLite.
+  try {
+    writeReceipt({
+      sink: "gbrain-sync",
+      host: "gbrain-embed (user-configured embedding provider)",
+      payloadClass: `stale-page-embeddings pages_written=${gate.pagesWritten} (sent by gbrain subprocess)`,
+      bytes: 0,
+      sha256: null,
+      consent: "explicit --embed flag + gbrain embedding provider config",
+    });
+  } catch (err) {
+    const reason = `EGRESS_RECEIPT_FAILED: ${err instanceof Error ? err.message : String(err)}`;
+    return {
+      name: "embed",
+      ran: true,
+      ok: true,
+      warn: true,
+      duration_ms: Date.now() - t0,
+      summary: `${reason} — gbrain embed --stale --yes skipped; synced pages preserved (keyword-searchable until embedded)`,
+      embed_detail: {
+        status: "failed",
+        pages_written: gate.pagesWritten,
+        exit_code: null,
+        reason,
+      },
+    };
+  }
+
   if (!args.quiet) {
     process.stderr.write(
       `[sync:embed] running gbrain embed --stale --yes (${gate.pagesWritten} synced page${gate.pagesWritten === 1 ? "" : "s"})...\n`,
@@ -2214,13 +2332,11 @@ export async function runEmbed(
   const run = await runGbrainCaptured(["embed", "--stale", "--yes"], {
     quiet: args.quiet,
     timeoutMs: embedTimeoutMs,
+    killGraceMs: opts.killGraceMs,
     env: gbrainEnv,
   });
 
   const out = [run.stdoutTail, run.stderrTail].filter(Boolean).join("\n");
-  if (!args.quiet && run.stdoutTail.trim()) {
-    process.stderr.write(run.stdoutTail.endsWith("\n") ? run.stdoutTail : `${run.stdoutTail}\n`);
-  }
 
   if (run.spawnError) {
     return {
@@ -2276,7 +2392,8 @@ export async function runEmbed(
     };
   }
 
-  const outcome = classifyEmbedOutcome(out);
+  const embeddedPages = parseEmbeddedCount(out);
+  const outcome = classifyEmbedOutcome(out, embeddedPages);
   if (outcome.kind === "locked") {
     return {
       name: "embed",
@@ -2309,7 +2426,6 @@ export async function runEmbed(
     };
   }
 
-  const embeddedPages = parseEmbeddedCount(out);
   const countText =
     embeddedPages !== null
       ? `embedded ${embeddedPages} stale page${embeddedPages === 1 ? "" : "s"}`
@@ -2663,12 +2779,16 @@ function saveSyncState(state: SyncState): void {
  * atomic-rename. (Atomic rename alone isn't race-safe; the re-read + targeted
  * merge is what prevents the clobber.)
  */
-function mergeDreamIntoState(dream: StageResult): void {
+function mergeStageIntoState(stageName: string, stage: StageResult): void {
   const fresh = loadSyncState();
-  const others = (fresh.last_stages || []).filter((s) => s.name !== "dream");
-  fresh.last_stages = [...others, dream];
+  const others = (fresh.last_stages || []).filter((s) => s.name !== stageName);
+  fresh.last_stages = [...others, stage];
   fresh.last_sync = new Date().toISOString();
   saveSyncState(fresh);
+}
+
+function mergeDreamIntoState(dream: StageResult): void {
+  mergeStageIntoState("dream", dream);
 }
 
 // ── Output ─────────────────────────────────────────────────────────────────
@@ -2823,12 +2943,16 @@ async function main(): Promise<void> {
   }
 
   const cleanup = () => {
-    if (haveLock) releaseLock();
+    if (haveLock) {
+      releaseLock();
+      haveLock = false;
+    }
   };
-  process.on("SIGINT", () => { cleanup(); process.exit(130); });
-  process.on("SIGTERM", () => { cleanup(); process.exit(143); });
+  process.on("SIGINT", () => { terminateActiveAsyncGbrainChild(); cleanup(); process.exit(130); });
+  process.on("SIGTERM", () => { terminateActiveAsyncGbrainChild(); cleanup(); process.exit(143); });
 
   let exitCode = 0;
+  let pagesWritten = 0;
   const stages: StageResult[] = [];
   try {
     const state = loadSyncState();
@@ -2842,10 +2966,8 @@ async function main(): Promise<void> {
     if (!args.noBrainSync) {
       stages.push(await withErrorContext("sync:brain-sync", () => runBrainSyncPush(args), "gstack-gbrain-sync"));
     }
-    if (args.embed) {
-      const pagesWritten = countSyncedPagesWritten(stages);
-      stages.push(await withErrorContext("sync:embed", () => runEmbed(args, pagesWritten), "gstack-gbrain-sync"));
-    }
+
+    pagesWritten = countSyncedPagesWritten(stages);
 
     if (args.mode !== "dry-run") {
       state.last_sync = new Date().toISOString();
@@ -2859,11 +2981,20 @@ async function main(): Promise<void> {
     const anyError = stages.some((s) => s.ran && !s.ok);
     exitCode = anyError ? 1 : 0;
   } finally {
-    // Release the sync lock BEFORE the dream cycle. Dream is a source-scoped
-    // cycle that can run several minutes; holding the machine-wide lock that
-    // long would freeze every other worktree's /sync-gbrain. Dream is guarded
-    // by its own marker.
+    // Release the sync lock BEFORE optional embed and dream. Both can outlast
+    // STALE_LOCK_MS (5 min); running them lock-free and persisting their stage
+    // rows via read-modify-write avoids blocking sibling worktrees and avoids
+    // clobbering state written by another worktree's sync.
     cleanup();
+  }
+
+  // ── Incremental embed — LOCK-FREE, after sync state commits and lock releases ─
+  let embedStage: StageResult | null = null;
+  if (args.embed) {
+    embedStage = await withErrorContext("sync:embed", () => runEmbed(args, pagesWritten), "gstack-gbrain-sync");
+    if (args.mode !== "dry-run") {
+      mergeStageIntoState("embed", embedStage);
+    }
   }
 
   // ── Dream (call-graph build) — LOCK-FREE, after the sync lock releases ─────
@@ -2908,7 +3039,7 @@ async function main(): Promise<void> {
   }
 
   if (!args.quiet || args.mode === "dry-run") {
-    const allStages = dreamStage ? [...stages, dreamStage] : stages;
+    const allStages = [...stages, ...(embedStage ? [embedStage] : []), ...(dreamStage ? [dreamStage] : [])];
     console.log(`\ngstack-gbrain-sync (${args.mode}):`);
     for (const s of allStages) console.log(formatStage(s));
     const okCount = allStages.filter((s) => s.ok).length;

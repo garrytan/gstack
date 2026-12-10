@@ -14,6 +14,7 @@ import {
   countSyncedPagesWritten,
   decideEmbed,
   formatStage,
+  parseCodeSyncChanges,
   parseEmbeddedCount,
   runEmbed,
   type CliArgs,
@@ -99,6 +100,20 @@ describe("incremental --embed pure helpers", () => {
     });
     expect(classifyEmbedOutcome("embed phase failed: provider unavailable\n").kind).toBe("warn");
     expect(classifyEmbedOutcome("Embedded: check-the-lock-first.md\n1 page embedded\n")).toEqual({ kind: "ok" });
+    expect(classifyEmbedOutcome("Skipped: 3 pages already fresh\n2 pages embedded\n")).toEqual({ kind: "ok" });
+    expect(
+      classifyEmbedOutcome("Note: missing VOYAGE_API_KEY (using OpenAI fallback)\n2 pages embedded\n"),
+    ).toEqual({ kind: "ok" });
+  });
+
+  test("parseCodeSyncChanges parses JSON and text code-sync summaries", () => {
+    expect(parseCodeSyncChanges('{"created":1,"updated":2}\n')).toBe(3);
+    expect(parseCodeSyncChanges('{"imported":4}\n')).toBe(4);
+    expect(parseCodeSyncChanges("0 created, 2 updated\n")).toBe(2);
+    expect(parseCodeSyncChanges("0 created, 0 updated\n")).toBe(0);
+    expect(parseCodeSyncChanges("3 files synced\n")).toBe(3);
+    expect(parseCodeSyncChanges("No changes (up to date)\n")).toBe(0);
+    expect(parseCodeSyncChanges("done\n")).toBeNull();
   });
 
   test("formatStage renders OK, SKIP, and WARN for embed stage", () => {
@@ -192,6 +207,8 @@ function makeEmbedSandbox(opts: {
   skipGbrainConfig?: boolean;
   withLearning?: boolean;
   withTimeline?: boolean;
+  importZeroChanged?: boolean;
+  lockSeenFile?: string;
 } = {}): EmbedSandbox {
   const home = mkdtempSync(join(tmpdir(), "gstack-embed-sb-"));
   const gstackHome = join(home, ".gstack");
@@ -263,11 +280,16 @@ function makeEmbedSandbox(opts: {
     'if (args[0] === "sources") { process.exit(0); }',
     'if (args[0] === "import") {',
     '  const n = countMd(args[1]);',
-    '  console.log(JSON.stringify({ status: "success", imported: n, skipped: 0, errors: 0, total_files: n }));',
+    opts.importZeroChanged
+      ? '  console.log(JSON.stringify({ status: "success", imported: 0, skipped: n, errors: 0, total_files: n }));'
+      : '  console.log(JSON.stringify({ status: "success", imported: n, skipped: 0, errors: 0, total_files: n }));',
     '  process.exit(0);',
     '}',
     'if (args[0] === "get") { process.exit(1); }',
     'if (args[0] === "embed") {',
+    opts.lockSeenFile
+      ? `  fs.writeFileSync(${JSON.stringify(opts.lockSeenFile)}, String(fs.existsSync(${JSON.stringify(join(gstackHome, ".sync-gbrain.lock"))})));`
+      : '  // lock observation unused',
     `  if (${JSON.stringify(embedStdout)}) process.stdout.write(${JSON.stringify(embedStdout)});`,
     `  if (${JSON.stringify(embedStderr)}) process.stderr.write(${JSON.stringify(embedStderr)});`,
     `  process.exit(${embedExit});`,
@@ -496,7 +518,79 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
     }
   });
 
-  test("runEmbed fails soft with WARN on timeout", async () => {
+  test("--embed runs lock-free (sync lock released before gbrain embed starts) and writes an egress receipt", () => {
+    const lockSeenHolder = mkdtempSync(join(tmpdir(), "gstack-embed-lockseen-"));
+    const lockSeenFile = join(lockSeenHolder, "lock-seen.txt");
+    const sb = makeEmbedSandbox({ withLearning: true, lockSeenFile, embedStdout: "1 page embedded\n" });
+    try {
+      const r = runSyncCli(["--incremental", "--embed", "--no-code", "--no-brain-sync"], {
+        cwd: sb.home,
+        env: sb.env,
+      });
+      expect(r.status).toBe(0);
+      expect(existsSync(lockSeenFile)).toBe(true);
+      expect(readFileSync(lockSeenFile, "utf-8").trim()).toBe("false");
+      const ledgerPath = join(sb.gstackHome, "security", "egress.jsonl");
+      expect(existsSync(ledgerPath)).toBe(true);
+      const ledger = readFileSync(ledgerPath, "utf-8");
+      expect(ledger).toContain("gbrain-embed");
+    } finally {
+      sb.cleanup();
+      rmSync(lockSeenHolder, { recursive: true, force: true });
+    }
+  });
+
+  test("runEmbed fails closed on unwritable egress ledger without spawning gbrain embed", async () => {
+    const sb = makeEmbedSandbox({ withLearning: false });
+    // Put a regular file at security/ so mkdirSync(security/) throws EEXIST/ENOTDIR.
+    writeFileSync(join(sb.gstackHome, "security"), "not-a-directory");
+    const prevHome = process.env.HOME;
+    const prevGstack = process.env.GSTACK_HOME;
+    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
+    const prevGbrain = process.env.GBRAIN_HOME;
+    const prevPath = process.env.PATH;
+    try {
+      process.env.HOME = sb.home;
+      process.env.GSTACK_HOME = sb.gstackHome;
+      process.env.GSTACK_STATE_ROOT = sb.gstackHome;
+      process.env.GBRAIN_HOME = "";
+      process.env.PATH = sb.env.PATH;
+      const stage = await runEmbed(makeArgs({ embed: true, quiet: true }), 2, { env: { ...process.env } });
+      expect(stage).toMatchObject({
+        name: "embed",
+        ran: true,
+        ok: true,
+        warn: true,
+        embed_detail: { status: "failed", pages_written: 2, exit_code: null },
+      });
+      expect(stage.embed_detail?.reason).toContain("EGRESS_RECEIPT_FAILED");
+      expect(readCalls(sb.callsLog).filter((c) => c.startsWith("embed"))).toEqual([]);
+    } finally {
+      process.env.HOME = prevHome;
+      process.env.GSTACK_HOME = prevGstack;
+      process.env.GSTACK_STATE_ROOT = prevStateRoot;
+      process.env.GBRAIN_HOME = prevGbrain;
+      process.env.PATH = prevPath;
+      sb.cleanup();
+    }
+  });
+
+  test("--embed skips when gbrain import reports 0 imported (all staged pages unchanged)", () => {
+    const sb = makeEmbedSandbox({ withLearning: true, importZeroChanged: true });
+    try {
+      const r = runSyncCli(["--incremental", "--embed", "--no-code", "--no-brain-sync"], {
+        cwd: sb.home,
+        env: sb.env,
+      });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("SKIP  embed        skipped (0 pages written/updated)");
+      expect(readCalls(sb.callsLog).filter((c) => c.startsWith("embed"))).toEqual([]);
+    } finally {
+      sb.cleanup();
+    }
+  });
+
+  test("runEmbed fails soft with WARN on timeout even when the child ignores SIGTERM", async () => {
     const sb = makeEmbedSandbox({ withLearning: false });
     const slowBin = join(sb.home, "slow-bin");
     mkdirSync(slowBin, { recursive: true });
@@ -507,7 +601,7 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
         'const args = process.argv.slice(2);',
         'if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }',
         'if (args[0] === "sources") { console.log(JSON.stringify({ sources: [] })); process.exit(0); }',
-        'if (args[0] === "embed") { setTimeout(() => process.exit(0), 10000); }',
+        'if (args[0] === "embed") { process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); }',
       ].join("\n") + "\n",
     );
     chmodSync(join(slowBin, "gbrain"), 0o755);
@@ -522,10 +616,13 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
       process.env.GSTACK_STATE_ROOT = sb.gstackHome;
       process.env.GBRAIN_HOME = "";
       process.env.PATH = `${slowBin}:${prevPath || ""}`;
+      const t0 = Date.now();
       const stage = await runEmbed(makeArgs({ embed: true, quiet: true }), 2, {
-        timeoutMs: 150,
+        timeoutMs: 120,
+        killGraceMs: 100,
         env: { ...process.env },
       });
+      expect(Date.now() - t0).toBeLessThan(3_000);
       expect(stage).toMatchObject({
         name: "embed",
         ran: true,
@@ -603,7 +700,7 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
       '  process.exit(0);',
       '}',
       'if (args[0] === "sources" && (args[1] === "set-strategy" || args[1] === "attach")) { process.exit(0); }',
-      'if (args[0] === "sync") { process.exit(0); }',
+      'if (args[0] === "sync") { if (process.env.GSTACK_TEST_SYNC_OUT) console.log(process.env.GSTACK_TEST_SYNC_OUT); process.exit(0); }',
       'if (args[0] === "embed") { console.log("5 pages embedded"); process.exit(0); }',
       'process.exit(0);',
       "",
@@ -640,6 +737,20 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
       expect(state2.last_stages.find((s: { name: string }) => s.name === "embed")?.embed_detail).toMatchObject({
         status: "skipped-no-changes",
         pages_written: 0,
+      });
+
+      writeFileSync(callsLog, "");
+      const r3 = runSyncCli(["--code-only", "--embed", "--no-dream"], {
+        cwd: repo,
+        env: { ...env, GSTACK_TEST_SYNC_OUT: "0 created, 2 updated" },
+      });
+      expect(r3.status).toBe(0);
+      expect(readCalls(callsLog).filter((c) => c.startsWith("embed"))).toEqual(["embed --stale --yes"]);
+      const state3 = readState(gstackHome);
+      expect(state3.last_stages.find((s: { name: string }) => s.name === "embed")?.embed_detail).toMatchObject({
+        status: "ok",
+        pages_written: 2,
+        embedded_pages: 5,
       });
     } finally {
       rmSync(home, { recursive: true, force: true });
