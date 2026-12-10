@@ -458,6 +458,15 @@ describe('ready --dispatch-ci', () => {
     fx.write(d => { d.runs.length = 0; d.rules['deploy(staging).yml'] = { fail: true }; });
     const refusedParen = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
     expect([refusedParen.status, refusedParen.err]).toEqual([EXIT.refused, expect.stringContaining("gh workflow run 'deploy(staging).yml' --ref pr-1 failed (HTTP 422: dispatch refused)")]);
+    fx.write(d => { d.runs.length = 0; d.rules['deploy(staging).yml'] = { ci: 'deploy', conclusion: 'failure', headSha: head }; });
+    queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
+    const priorParen = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
+    expect([priorParen.status, line(priorParen.out, 'CI_DISPATCH:')]).toEqual([EXIT.refused, expect.stringMatching(/^CI_DISPATCH: 'deploy\(staging\)\.yml' not dispatched \(run \d+ already concluded failure at this head\)$/)]);
+    fx.write(d => { d.runs.length = 0; d.rules['deploy(staging).yml'] = { status: 'in_progress', conclusion: null }; });
+    const pendingParen = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
+    expect([pendingParen.status, line(pendingParen.out, 'CI_DISPATCH:')]).toEqual([EXIT.refused, "CI_DISPATCH: 'deploy(staging).yml' --ref pr-1 no run appeared"]);
+    expect(pendingParen.out).toContain("--dispatch-ci 'deploy(staging).yml' --timeout 5");
+    expect(pendingParen.err).toContain('(QUEUE_TRAIN_PENDING)');
   }, 120_000);
 
   // Value: protects=a conflicting PR cut before main gained windows-smoke.yml still gets its free-tests dispatch when the hint names both workflows (GitHub reads the workflow file from the branch, so dispatching the missing one could only fail);
@@ -468,8 +477,9 @@ describe('ready --dispatch-ci', () => {
     repo.git('checkout', '-q', 'origin/main');
     fs.mkdirSync(path.join(repo.work, '.github', 'workflows'), { recursive: true });
     fs.writeFileSync(path.join(repo.work, '.github', 'workflows', 'windows-smoke.yml'), 'name: Windows Smoke\n');
+    fs.writeFileSync(path.join(repo.work, '.github', 'workflows', 'deploy(x).yml'), 'name: Deploy X\n');
     repo.git('add', '-A');
-    repo.git('commit', '-q', '-m', 'add windows-smoke.yml');
+    repo.git('commit', '-q', '-m', 'add windows-smoke.yml and deploy(x).yml');
     repo.git('push', '-q', 'origin', 'HEAD:main');
     repo.git('fetch', '-q', 'origin', 'main');
     repo.git('checkout', '-q', 'pr-1');
@@ -478,11 +488,13 @@ describe('ready --dispatch-ci', () => {
       d.ci[head] = [];
       d.rules['free-tests.yml'] = { ci: 'free-tests', headSha: head };
       d.rules['windows-smoke.yml'] = { ci: 'windows-smoke', headSha: head };
+      d.rules['deploy(x).yml'] = { ci: 'deploy-x', headSha: head };
     });
-    const r = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'free-tests.yml,windows-smoke.yml', '--timeout', '5']);
+    const r = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'free-tests.yml,windows-smoke.yml,deploy(x).yml', '--timeout', '5']);
     expect(r.out.split('\n').filter(l => l.startsWith('CI_DISPATCH:'))).toEqual([
       'CI_DISPATCH: free-tests.yml --ref pr-1 run 100 https://example.invalid/runs/100 success',
-      `CI_DISPATCH: windows-smoke.yml not dispatched (.github/workflows/windows-smoke.yml is on main but not in ${head.slice(0, 12)}; the branch predates it, so its pull_request run comes with the stamp commit)`]);
+      `CI_DISPATCH: windows-smoke.yml not dispatched (.github/workflows/windows-smoke.yml is on main but not in ${head.slice(0, 12)}; the branch predates it, so its pull_request run comes with the stamp commit)`,
+      `CI_DISPATCH: 'deploy(x).yml' not dispatched (.github/workflows/deploy(x).yml is on main but not in ${head.slice(0, 12)}; the branch predates it, so its pull_request run comes with the stamp commit)`]);
     expect(dispatches(fx).map(l => l.workflow)).toEqual(['free-tests.yml']);
     expect(line(r.out, 'ci:')).toBe(`ci: green at ${head.slice(0, 12)} (passed=1 failed=0 pending=0 skipped=0)`);
   }, 120_000);

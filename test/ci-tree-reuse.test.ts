@@ -229,7 +229,9 @@ describe('treeRecord: the tested-tree producer', () => {
     expect(() => treeRecord(env({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_SHA: MERGE }), { plan, results, os: ['Linux'], tree: TREE })).toThrow(/PR_HEAD_SHA/);
     expect(() => treeRecord(env({ GITHUB_RUN_ID: '' }), { plan, results, os: ['Linux'], tree: TREE })).toThrow(/GITHUB_RUN_ID/);
     expect(() => treeRecord(env({ GITHUB_WORKFLOW_REF: 'x' }), { plan, results, os: ['Linux'], tree: TREE })).toThrow(/GITHUB_WORKFLOW_REF/);
-    expect(() => treeRecord(env({ GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/deploy(x).yml@refs/heads/x` }), { plan, results, os: ['Linux'], tree: TREE })).not.toThrow();
+    expect(treeRecord(env({ GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/deploy(x).yml@refs/heads/x` }), { plan, results, os: ['Linux'], tree: TREE }).workflow).toBe('.github/workflows/deploy(x).yml');
+    // ci-tree-reuse only records the path GitHub supplies (it never prints it in a command), so a leading-dash file is recorded as-is, unlike every validated config above, which refuses it.
+    expect(treeRecord(env({ GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/-x.yml@refs/heads/x` }), { plan, results, os: ['Linux'], tree: TREE }).workflow).toBe('.github/workflows/-x.yml');
     expect(() => treeRecord(env(), { plan, results, os: ['BeOS'], tree: TREE })).toThrow(/--os/);
     expect(() => treeRecord(env(), { plan, results, os: ['Linux'], tree: '' })).toThrow(/tree id/);
     expect(() => treeRecord(env(), { plan: { shards: [] }, results, os: ['Linux'], tree: TREE })).toThrow(/no test files/);

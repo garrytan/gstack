@@ -90,6 +90,8 @@ const WORKFLOW_FILE = /^(?!-)[A-Za-z0-9_.()-]+\.ya?ml$/;
 /** A word pasted into a shell as one argument: left bare when it is plain, single-quoted otherwise (a workflow file named `deploy(staging).yml`). */
 export const shellArg = (s: string) => (/^[\w.\/@%+:,][\w.\/@%+=:,-]*$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 const NAME = /^[A-Za-z0-9_.\/-]{1,128}$/;
+/** A profile is named after the lane it clears (`clear --run`), so its name takes the parentheses a workflow file name may carry, as in `deploy(staging).yml/build`; artifact names stay plain. */
+const PROFILE_NAME = /^[A-Za-z0-9_.\/()-]{1,128}$/;
 export const DEFAULT_MAX_AGE_HOURS = 24;
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
 /** Same-named artifacts one run may hold, one per attempt of the job that uploads it. */
@@ -113,7 +115,7 @@ export function runProfileErrors(profiles: unknown, gateRuns: unknown): Array<{ 
     else for (const [name, raw] of Object.entries(profiles as Record<string, unknown>)) {
       const at = `run_profiles[${JSON.stringify(name)}]`;
       names.add(name);
-      if (!NAME.test(name)) errors.push({ path: at, message: 'name must be 1-128 letters, digits, . _ / -' });
+      if (!PROFILE_NAME.test(name)) errors.push({ path: at, message: 'name must be 1-128 letters, digits, . _ / - or parentheses' });
       const p = raw as Record<string, unknown>;
       if (!p || typeof p !== 'object' || Array.isArray(p)) { errors.push({ path: at, message: 'must be an object' }); continue; }
       for (const k of Object.keys(p)) if (!PROFILE_KEYS.includes(k)) errors.push({ path: `${at}.${k}`, message: `unknown key; valid keys: ${PROFILE_KEYS.join(', ')}` });

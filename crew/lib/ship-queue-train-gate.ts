@@ -24,6 +24,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { awaitNonceRun, listDispatchRuns, makeNonce, runForNonce } from '../../scripts/eval-bg';
+import { shellArg } from '../../lib/run-evidence';
 import { scriptInvocation } from '../../lib/script-invocation';
 import type { ShipReceipt } from '../../lib/headless-artifacts';
 import { extractReceipt, placeReceipt } from '../../lib/ship-receipt';
@@ -263,14 +264,14 @@ async function dispatchWorkflows(env: TrainEnv, slug: string, t: TrainRecord, un
       const a = reuse ?? newAttempt(t, u, p, nonce, { nonce });
       t.attempts.push(a.id);
       save(env, t, a);
-      if (reuse) { lines.push(`REUSED: T0 ${u.workflow} ${a.detail}`); continue; }
+      if (reuse) { lines.push(`REUSED: T0 ${shellArg(u.workflow)} ${a.detail}`); continue; }
       const sent = env.ctx.gh(['workflow', 'run', u.workflow, '--repo', slug, '--ref', p.ref, '-f', `nonce=${a.nonce}`]).ok;
       const found = sent ? await awaitNonceRun(u.workflow, a.nonce, exec, slug) : null;
       a.state = found ? 'dispatched' : 'unknown';
       a.run = found ? { id: found.databaseId, url: found.url } : null;
       effect(t, `gate ${u.gate} ${u.workflow} on T${p.index}: ${found ? `run ${found.databaseId}` : 'dispatch unconfirmed'} (nonce ${a.nonce})`);
       save(env, t, a);
-      lines.push(`DISPATCH: ${u.workflow} on ${p.ref} ${found ? `run ${found.databaseId}` : 'unconfirmed'} nonce ${a.nonce}`);
+      lines.push(`DISPATCH: ${shellArg(u.workflow)} on ${p.ref} ${found ? `run ${found.databaseId}` : 'unconfirmed'} nonce ${a.nonce}`);
       if (serial) break;
     }
   }

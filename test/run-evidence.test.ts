@@ -6,6 +6,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { ghRunDeps, parseRunReceipt, parseRunRef, runInventory, runProfileErrors, runReceiptFields, shellArg, uncoveredFiles, verifyFromRun, verifyRun, type ApiJob, type ApiRun, type RunDeps, type RunProfile, type TreeRecord } from '../lib/run-evidence';
 
 const REPO = 'garrytan/gbrain';
@@ -168,16 +169,31 @@ describe('profiles, coverage and receipts', () => {
     expect(runProfileErrors({ test: PROFILE }, { profiles: ['test', 'test'], inventory: 'true' })).toEqual([{ path: 'remote_gate_runs.profiles', message: 'names each profile once' }]);
   });
 
-  // Value: protects=a run profile may name a workflow file with parentheses, and a printed command quotes such a name so it pastes into a shell;
+  // Value: protects=a run profile may name a workflow file with parentheses and be named after a paren lane (as clear --run requires), and a printed command quotes such a name so it pastes into a shell;
   //   fails_when=the profile is refused over the parentheses, or a hint prints the bare name; why_new=parenthesized workflow names were refused here and broke pasted hints; seam=none; no_claim=none beyond protects
   test('workflow file names with parentheses are accepted and shell-quoted in hints', () => {
     expect(runProfileErrors({ demo: { ...PROFILE, workflow: 'deploy_app(demo).yml' } }, undefined)).toEqual([]);
     expect(runProfileErrors({ bad: { ...PROFILE, workflow: 'a/b(demo).yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["bad"].workflow']);
     expect(runProfileErrors({ bad: { ...PROFILE, workflow: '-x.yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["bad"].workflow']);
+    expect(runProfileErrors({ 'deploy_app(demo).yml/build': PROFILE }, undefined)).toEqual([]);
+    expect(runProfileErrors({ demo: { ...PROFILE, artifact: 'tree(x)' } }, undefined).map(e => e.path)).toEqual(['run_profiles["demo"].artifact']);
     expect(shellArg('ci.yml/test')).toBe('ci.yml/test');
     expect([shellArg('=foo'), shellArg('-x.yml')]).toEqual(["'=foo'", "'-x.yml'"]);
     expect(shellArg('deploy_app(demo).yml/build')).toBe("'deploy_app(demo).yml/build'");
     expect(shellArg("it's.yml")).toBe("'it'\\''s.yml'");
+  });
+
+  // Value: protects=a name printed with shellArg pastes into a POSIX shell as exactly the one inert argument it names;
+  //   fails_when=a quoted name runs the substring it quotes (command substitution), splits into words, or vanishes;
+  //   why_new=string-exact shellArg assertions cannot prove how a shell parses the quoting; seam=/bin/sh printf; no_claim=Windows shells (the quoting is POSIX)
+  test.skipIf(process.platform === 'win32')('shellArg output round-trips through /bin/sh as one inert argument', () => {
+    const pwned = path.join(os.tmpdir(), 'gstack-shellarg-pwned');
+    fs.rmSync(pwned, { force: true });
+    for (const s of ['fix(x)', "a'b", `$(touch ${pwned})`, '`touch ' + pwned + '`', 'a;b', 'a b', '']) {
+      const r = spawnSync('/bin/sh', ['-c', `printf %s ${shellArg(s)}`], { encoding: 'utf8' });
+      expect([r.status, r.stdout]).toEqual([0, s]);
+    }
+    expect(fs.existsSync(pwned)).toBe(false);
   });
 
   test('uncoveredFiles lists the inventory files no run recorded', () => {
