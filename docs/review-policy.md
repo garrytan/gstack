@@ -876,12 +876,24 @@ the stage ends all go unseen until the platform exposes reader transcripts.
 A test run's fixtures are not fetches, and each new one prints a
 `FETCH_IGNORED:` line with its reason instead: a directory below a sweep root
 that carries `.gstack-test-fixture` (test-setup.ts puts every test's temp
-paths under one such root per process and removes it after the last file), and a
+paths under one such root per process and removes it after the last file), a
 repository whose every network-looking remote resolves to a local path through
-`url.<base>.insteadOf` (the ship fixtures' `https://github.com/fx/fx.git`). A
-marker on a sweep root itself is not honored, insteadOf that sends a local path
-to the network still counts, and a clone made inside a live fixture root goes
-unseen, as does one whose reader writes the marker or an insteadOf line itself.
+`url.<base>.insteadOf` (the ship fixtures' `https://github.com/fx/fx.git`),
+and a repository whose every remote is a strictly parsed loopback URL
+(`http://`, `https://` or `git://` on `127.0.0.1`, `localhost` or `[::1]`,
+`reason=loopback-remote`; spoofed hosts, non-loopback IPs, SSH/SCP forms,
+helpers, and effective repo/global/system/env `insteadOf` rewrites to a remote
+host still count as violations, remotes pulled in via `[include]`/`[includeIf]`
+are judged by the same rules as direct ones, and an unreadable or timed-out git
+config read on a repository with remotes fails closed with
+`remote=<config-unreadable>`). A marker on a sweep root itself is not honored,
+insteadOf that sends a local path to the network still counts, and a clone made
+inside a live fixture root goes unseen, as does one whose reader writes the
+marker or an insteadOf line itself, proxies upstream through a local loopback
+server, or supplies a one-shot `git -c` rewrite during clone without saving it
+in config (while `audit-fetch` keeps flagging `git` network commands on
+loopback URLs statically since a transcript scanner cannot inspect host git
+config).
 The checkout's own build output is not a fetch either: a new big native executable
 (ELF, Mach-O or PE) inside the checkout, at a path its committed, unmodified root
 `.gitignore` names exactly with no glob, prints

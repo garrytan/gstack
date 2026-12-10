@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { BIG_BYTES, foundLines, ignoredLines, inventory, networkRemote, quarantineStage, redactUrl, sweepDiff, sweepResult } from '../lib/review-sweep';
+import { BIG_BYTES, foundLines, ignoredLines, inventory, isLoopbackUrl, networkRemote, quarantineStage, redactUrl, sweepDiff, sweepResult } from '../lib/review-sweep';
 import { FIXTURE_MARKER } from '../lib/fixture-marker';
 import { collect, ledgerBlockers } from '../lib/review-ledger';
 import { ledgerPass } from '../lib/review-scope';
@@ -174,10 +174,106 @@ describe('review-sweep inventory diff', () => {
     expect([r.verdict, r.found]).toEqual(['clean', []]);
   });
 
-  // Value: protects=only a build output is excused at its start path; fails_when=a fixture-marker or local-remote directory swapped for a big
+  // Value: protects=strictly parsed loopback URLs (http/https/git on 127.0.0.1, localhost, [::1]) are treated as non-network local test fixtures and print FETCH_IGNORED, while spoofed hosts, non-loopback IPs, SCP/SSH forms, helpers, dual-remote repos, and insteadOf-to-network rewrites still trigger FETCH_VIOLATION;
+  //   fails_when=a test suite creating temporary git clones against a local loopback test server triggers a false-positive FETCH_VIOLATION, or any spoofed/remote URL bypasses the fetch rule;
+  //   why_new=peer test suites cloning against http://127.0.0.1:<port>/... in /tmp triggered false-positive FETCH_VIOLATION; seam=networkRemote, remotes, inventory, sweepResult, ignoredLines; no_claim=that local services cannot proxy to remote networks
+  test('loopback git URLs (127.0.0.1, localhost, [::1]) sweep clean as FETCH_IGNORED; spoofed, SSH/SCP, helper and remote URLs still trigger FETCH_VIOLATION', async () => {
+    const loopbackUrls = [
+      'http://127.0.0.1:41234/v1/apps/sample/git',
+      'http://127.0.0.1:41234/test/repo.git',
+      'https://127.0.0.1:8443/test/repo.git',
+      'git://127.0.0.1:9418/test/repo.git',
+      'http://localhost:41234/test/repo.git',
+      'HTTP://LOCALHOST:41234/test/repo.git',
+      'https://localhost/test/repo.git',
+      'git://localhost/test/repo.git',
+      'http://[::1]:41234/test/repo.git',
+      'https://[::1]:8443/test/repo.git',
+      'git://[::1]:9418/test/repo.git',
+      'http://[::1]/test/repo.git',
+      `http://ci-bot:${FAKE}@127.0.0.1:41234/test/auth.git?tok=${FAKE}`,
+    ];
+    for (const u of loopbackUrls) expect([u, isLoopbackUrl(u), networkRemote(u)]).toEqual([u, true, false]);
+
+    const nonLoopbackUrls = [
+      'http://127.0.0.1.evil.com/repo.git',
+      'http://localhost.evil.com/repo.git',
+      'http://sub.localhost/repo.git',
+      'http://localhost./repo.git',
+      'http://127.0.0.1@evil.com/repo.git',
+      ['http://127.0.0.1', '80@evil.com/repo.git'].join(':'),
+      'http://user@evil.com@127.0.0.1/repo.git',
+      'http://user%40evil.com@127.0.0.1:41234/repo.git',
+      'http://127.0.0.1\\@evil.com/repo.git',
+      'git://evil.com\\@127.0.0.1/repo.git',
+      'git://user@127.0.0.1:9418/repo.git',
+      'http:127.0.0.1/repo.git',
+      'http://127.0.0.1:0/repo.git',
+      'http://127.0.0.1:99999/repo.git',
+      'http://127.0.0.2:41234/repo.git',
+      'http://127.1/repo.git',
+      'http://0.0.0.0:41234/repo.git',
+      'http://10.0.0.1/repo.git',
+      'http://169.254.169.254/latest/meta-data',
+      'https://github.com/org/repo.git',
+      'git@127.0.0.1:org/repo.git',
+      'git@localhost:org/repo.git',
+      '127.0.0.1:org/repo.git',
+      '[::1]:r.git',
+      'ssh://127.0.0.1/repo.git',
+      'git+ssh://127.0.0.1/repo.git',
+      'persistent-https::http://127.0.0.1:41234/repo.git',
+      'ext::git-upload-pack http://127.0.0.1:41234/repo.git',
+    ];
+    for (const u of nonLoopbackUrls) expect([u, isLoopbackUrl(u), networkRemote(u)]).toEqual([u, false, true]);
+
+    const root = tmp();
+    const checkout = path.join(root, 'checkout');
+    repoAt(checkout);
+    const start = inventory([root], checkout, []);
+    await Bun.sleep(30);
+    repoAt(path.join(root, 'lb-ipv4'), 'http://127.0.0.1:41234/v1/apps/sample/git');
+    repoAt(path.join(root, 'lb-host'), 'http://localhost:41234/test/repo.git');
+    repoAt(path.join(root, 'lb-ipv6'), 'http://[::1]:41234/test/repo.git');
+    repoAt(path.join(root, 'lb-auth'), `http://ci-bot:${FAKE}@127.0.0.1:41234/test/auth.git?tok=${FAKE}`);
+    const cleanEnd = inventory([root], checkout, []);
+    const cleanRes = sweepResult(start, cleanEnd);
+    expect([cleanRes.verdict, cleanRes.found]).toEqual(['clean', []]);
+    expect((cleanRes.ignored ?? []).map(i => [path.relative(root, i.path), i.reason, i.remote]).sort()).toEqual([
+      ['lb-auth', 'loopback-remote', 'http://127.0.0.1:41234/test/auth.git?<redacted>'],
+      ['lb-host', 'loopback-remote', 'http://localhost:41234/test/repo.git'],
+      ['lb-ipv4', 'loopback-remote', 'http://127.0.0.1:41234/v1/apps/sample/git'],
+      ['lb-ipv6', 'loopback-remote', 'http://[::1]:41234/test/repo.git'],
+    ]);
+    const igLines = ignoredLines('specialists', 1, cleanRes.ignored ?? []);
+    expect(igLines.every(l => l.includes('reason=loopback-remote'))).toBe(true);
+    expect(JSON.stringify([cleanEnd, cleanRes, igLines])).not.toMatch(/FAKETOKEN|ci-bot/);
+
+    const mid = inventory([root], checkout, []);
+    await Bun.sleep(30);
+    repoAt(path.join(root, 'spoof-suffix'), 'http://127.0.0.1.evil.com/repo.git');
+    repoAt(path.join(root, 'spoof-userinfo'), 'http://127.0.0.1@evil.com/repo.git');
+    repoAt(path.join(root, 'real-gh'), 'https://github.com/org/repo.git');
+    repoAt(path.join(root, 'priv-10'), 'http://10.0.0.1/repo.git');
+    repoAt(path.join(root, 'imds'), 'http://169.254.169.254/latest/meta-data');
+    repoAt(path.join(root, 'scp-lb'), 'git@127.0.0.1:org/repo.git');
+    const dual = path.join(root, 'dual-remote');
+    repoAt(dual, 'http://127.0.0.1:41234/test/repo.git');
+    expect(spawnSync('git', ['remote', 'add', 'upstream', 'https://github.com/org/repo.git'], { cwd: dual, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    const rewritten = path.join(root, 'insteadof-net');
+    repoAt(rewritten, 'http://127.0.0.1:41234/org/repo.git');
+    expect(spawnSync('git', ['config', 'url.https://github.com/.insteadOf', 'http://127.0.0.1:41234/'], { cwd: rewritten, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    const badRes = sweepResult(mid, inventory([root], checkout, []));
+    expect(badRes.verdict).toBe('violation');
+    expect(badRes.found.map(f => path.relative(root, f.path)).sort()).toEqual([
+      'dual-remote', 'imds', 'insteadof-net', 'priv-10', 'real-gh', 'scp-lb', 'spoof-suffix', 'spoof-userinfo',
+    ]);
+  });
+
+  // Value: protects=only a build output is excused at its start path; fails_when=a fixture-marker, local-remote or loopback-remote directory swapped for a big
   //   download at the same path reads clean; why_new=ship-4672 p2/outside-voice#1; seam=sweepDiff; no_claim=a build output replaced in place
   test('an ignored directory swapped for a big file at the same path is still a download', () => {
-    for (const reason of ['fixture-marker', 'local-remote'] as const) {
+    for (const reason of ['fixture-marker', 'local-remote', 'loopback-remote'] as const) {
       const dir = '/r/fixtures/root';
       const r = sweepResult({ at: 1, roots: ['/r'], repos: {}, big: {}, ignored: { [dir]: { reason } } }, { at: 2, roots: ['/r'], repos: {}, big: { [dir]: BIG_BYTES }, ignored: {} });
       expect([r.verdict, r.found.map(f => f.path)]).toEqual(['violation', [dir]]);
@@ -384,5 +480,106 @@ describe('review-sweep and Capy platform state (GST-3359)', () => {
     const dirty = sweepStage(real, runEnv, () => fs.appendFileSync(copy('hm-hold-b'), Buffer.from([0])));
     expect(dirty).toContain(`kind=download path='${path.join(real, 'hm-hold-b', '.bun', 'bin', 'bun')}'`);
     expect(dirty).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
+  });
+
+  // Value: protects=through the registered sweep command, a stage during which a local test creates a git clone against a loopback HTTP server sweeps clean with FETCH_IGNORED loopback-remote, while a spoofed host still triggers FETCH_VIOLATION;
+  //   fails_when=gstack-review-dispatch sweep --phase end quarantines a clean stage over a loopback test clone, or misses a spoofed loopback-looking remote;
+  //   why_new=registered-CLI end-to-end proof for loopback test remotes; seam=gstack-review-dispatch sweep --phase start/end; no_claim=that other remote URLs are allowed
+  test('a loopback test clone made during a stage sweeps clean through the CLI; a spoofed loopback remote triggers FETCH_VIOLATION', () => {
+    const { dir, env } = repo();
+    made.push(dir);
+    const real = fs.realpathSync(dir);
+    const h = home(real);
+    const runEnv = { ...env, HOME: h, GSTACK_SWEEP_ROOTS: real };
+    const clean = sweepStage(real, runEnv, () => {
+      repoAt(path.join(real, 'loopback-clone'), 'http://127.0.0.1:41234/test/repo.git');
+    });
+    expect(clean).toContain('FETCH_SWEEP: clean stage=specialists attempt=1 found=0');
+    expect(clean).toContain(`FETCH_IGNORED: stage=specialists attempt=1 path='${path.join(real, 'loopback-clone')}' reason=loopback-remote remote=http://127.0.0.1:41234/test/repo.git`);
+    expect(clean).not.toContain('FETCH_VIOLATION');
+    const dirty = sweepStage(real, runEnv, () => {
+      repoAt(path.join(real, 'spoof-clone'), 'http://127.0.0.1@evil.com/repo.git');
+    });
+    expect(dirty).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'spoof-clone')}' remote=http://evil.com/repo.git`);
+    expect(dirty).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
+    const globalCfg = path.join(real, 'global.gitconfig');
+    fs.writeFileSync(globalCfg, '[url "https://github.com/"]\n\tinsteadOf = http://127.0.0.1:41234/\n');
+    const globalRewrite = sweepStage(real, { ...runEnv, GIT_CONFIG_GLOBAL: globalCfg }, () => {
+      repoAt(path.join(real, 'global-rewrite-clone'), 'http://127.0.0.1:41234/org/repo.git');
+    });
+    expect(globalRewrite).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'global-rewrite-clone')}' remote=https://github.com/org/repo.git`);
+    expect(globalRewrite).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
+    const incFile = path.join(real, 'included-remote.gitconfig');
+    fs.writeFileSync(incFile, '[remote "upstream"]\n\turl = https://github.com/org/included.git\n');
+    const incHit = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'include-clone');
+      repoAt(d, 'http://127.0.0.1:41234/test/repo.git');
+      fs.appendFileSync(path.join(d, '.git', 'config'), `\n[include]\n\tpath = ${incFile}\n`);
+    });
+    expect(incHit).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'include-clone')}' remote=https://github.com/org/included.git`);
+    const incIfHit = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'includeif-clone');
+      repoAt(d, 'http://127.0.0.1:41234/test/repo.git');
+      fs.appendFileSync(path.join(d, '.git', 'config'), `\n[includeIf "gitdir:${real}/"]\n\tpath = ${incFile}\n`);
+    });
+    expect(incIfHit).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'includeif-clone')}' remote=https://github.com/org/included.git`);
+    const loopToLocal = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'loop-to-local');
+      repoAt(d, 'http://127.0.0.1:41234/test/repo.git');
+      expect(spawnSync('git', ['config', `url.${path.join(real, 'mirror')}/.insteadOf`, 'http://127.0.0.1:41234/'], { cwd: d, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    });
+    expect(loopToLocal).toContain('FETCH_SWEEP: clean stage=specialists attempt=1 found=0');
+    expect(loopToLocal).toContain(`FETCH_IGNORED: stage=specialists attempt=1 path='${path.join(real, 'loop-to-local')}' reason=local-remote remote=http://127.0.0.1:41234/test/repo.git`);
+    const brokenCfg = path.join(real, 'broken.gitconfig');
+    fs.writeFileSync(brokenCfg, '[broken\n');
+    const failClosed = sweepStage(real, { ...runEnv, GIT_CONFIG_GLOBAL: brokenCfg }, () => {
+      repoAt(path.join(real, 'broken-cfg-clone'), 'http://127.0.0.1:41234/test/repo.git');
+    });
+    expect(failClosed).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'broken-cfg-clone')}' remote=<config-unreadable>`);
+    expect(failClosed).toContain('FETCH_SWEEP: violation stage=specialists attempt=1 found=1');
+  });
+
+  // Value: protects=remotes() stays immune to inherited GIT_CONFIG, ignores linked worktrees without config.worktree, never falsely flags remote-less scratch repos on broken global config, fails closed on tied equal-length insteadOf rules, and still reads v99 format repos;
+  //   fails_when=GIT_CONFIG hides a clone, git worktree add triggers a false FETCH_VIOLATION, a broken ~/.gitconfig flags git init, tied insteadOf picks a local rewrite over network, or v99 config skips remotes;
+  //   why_new=regression proofs for remotes() config isolation and tie-breaking; seam=gstack-review-dispatch sweep --phase start/end; no_claim=that other git config keys are evaluated
+  test('remotes() isolates GIT_CONFIG, ignores linked worktrees, tolerates broken global config on remote-less repos, fails closed on tied insteadOf and reads v99 repos', () => {
+    const { dir, env } = repo();
+    made.push(dir);
+    const real = fs.realpathSync(dir);
+    const h = home(real);
+    const runEnv = { ...env, HOME: h, GSTACK_SWEEP_ROOTS: real };
+    const brokenCfg = path.join(real, 'broken.gitconfig');
+    fs.writeFileSync(brokenCfg, '[broken\n');
+    const scratchUnderBroken = sweepStage(real, { ...runEnv, GIT_CONFIG_GLOBAL: brokenCfg }, () => {
+      repoAt(path.join(real, 'scratch-no-remote'));
+    });
+    expect(scratchUnderBroken).toContain('FETCH_SWEEP: clean stage=specialists attempt=1 found=0');
+    const emptyCfg = path.join(real, 'empty.gitconfig');
+    fs.writeFileSync(emptyCfg, '');
+    const gitConfigEnvBypass = sweepStage(real, { ...runEnv, GIT_CONFIG: emptyCfg }, () => {
+      repoAt(path.join(real, 'env-override-clone'), 'https://github.com/org/repo.git');
+    });
+    expect(gitConfigEnvBypass).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'env-override-clone')}' remote=https://github.com/org/repo.git`);
+    const worktreeClean = sweepStage(real, runEnv, () => {
+      expect(spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/org/existing.git'], { cwd: real, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+      expect(spawnSync('git', ['worktree', 'add', '-q', '-b', 'wt-check', path.join(real, 'linked-wt')], { cwd: real, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    });
+    expect(worktreeClean).toContain('FETCH_SWEEP: clean stage=specialists attempt=1 found=0');
+    const tiedInsteadOf = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'tied-insteadof');
+      repoAt(d, 'http://127.0.0.1:41234/org/repo.git');
+      fs.appendFileSync(
+        path.join(d, '.git', 'config'),
+        `\n[url "${path.join(real, 'mirror')}/"]\n\tinsteadOf = http://127.0.0.1:41234/\n[url "https://github.com/"]\n\tinsteadOf = http://127.0.0.1:41234/\n`,
+      );
+    });
+    expect(tiedInsteadOf).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'tied-insteadof')}' remote=https://github.com/org/repo.git`);
+    const v99 = sweepStage(real, runEnv, () => {
+      const d = path.join(real, 'v99-clone');
+      repoAt(d, 'https://github.com/org/v99.git');
+      const cfgPath = path.join(d, '.git', 'config');
+      fs.writeFileSync(cfgPath, fs.readFileSync(cfgPath, 'utf8').replace(/repositoryformatversion = \d+/, 'repositoryformatversion = 99'));
+    });
+    expect(v99).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='${path.join(real, 'v99-clone')}' remote=https://github.com/org/v99.git`);
   });
 });
