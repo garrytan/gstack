@@ -20,9 +20,9 @@
 # GSTACK_CAPY_WRAPPER_PATH (optional) names the wrapper a below-minimum fix runs.
 
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-. "$BIN/gstack-doctor-components.sh" || { echo "gstack-doctor: $BIN/gstack-doctor-components.sh is missing; reinstall with cd $SRC && ./setup" >&2; exit 1; }
-. "$BIN/gstack-install-registry.sh" 2>/dev/null || { echo "gstack-doctor: $BIN/gstack-install-registry.sh is missing; reinstall with cd $SRC && ./setup" >&2; exit 1; }
-. "$BIN/gstack-bun-version.sh" 2>/dev/null || { echo "gstack-doctor: $BIN/gstack-bun-version.sh is missing; reinstall with cd $SRC && ./setup" >&2; exit 1; }
+. "$BIN/gstack-doctor-components.sh" || { echo "gstack-doctor: $BIN/gstack-doctor-components.sh is missing; reinstall with cd $(printf %q "$SRC") && ./setup" >&2; exit 1; }
+. "$BIN/gstack-install-registry.sh" 2>/dev/null || { echo "gstack-doctor: $BIN/gstack-install-registry.sh is missing; reinstall with cd $(printf %q "$SRC") && ./setup" >&2; exit 1; }
+. "$BIN/gstack-bun-version.sh" 2>/dev/null || { echo "gstack-doctor: $BIN/gstack-bun-version.sh is missing; reinstall with cd $(printf %q "$SRC") && ./setup" >&2; exit 1; }
 
 _dc_rows=""        # one "status<TAB>id<TAB>detail<TAB>fix<TAB>code" per line
 _dc_failed=""      # comma-separated FAIL ids
@@ -117,7 +117,7 @@ ROWS
 }
 
 _dc_check_host() {
-  local id="$1" fix="cd $SRC && ./setup --host $1"
+  local id="$1" fix="cd $(printf %q "$SRC") && ./setup --host $1"
   [ "$1" = claude ] && fix="$fix --no-prefix"
   [ "$1" = codex ] && fix="$fix --model <model id, e.g. gpt-6-astra>"
   _dc_host_status "$id"
@@ -129,7 +129,7 @@ _dc_check_host() {
 }
 
 _dc_check_patch() {
-  local file="" model fix="cd $SRC && ./setup --host codex --model <model id, e.g. gpt-6-astra>"
+  local file="" model fix="cd $(printf %q "$SRC") && ./setup --host codex --model <model id, e.g. gpt-6-astra>"
   _dc_host_status codex
   if [ "$_dc_hs_result" = none ]; then
     _dc_fail_or_skip patch "Codex skills are not installed, so the Codex render carries no behavioral patch" "$fix" COMPONENT_MISSING "not needed; Codex skills not installed"
@@ -166,7 +166,7 @@ _dc_check_codex_cli() {
   sel=$("$probe" select-model exec </dev/null 2>&1); rc=$?
   model=$(printf '%s\n' "$sel" | sed -n 's/^CODEX_SEL: //p' | clamp 'A-Za-z0-9._:/-' 80)
   if [ "$rc" -ne 0 ] || [ -z "$model" ]; then
-    _dc_fail_or_skip codex-cli "select-model exited $rc without a model" "run $probe select-model exec for the cause; reinstall with cd $SRC && ./setup" COMPONENT_MISSING "$optional_note; the Codex helper could not select a model"
+    _dc_fail_or_skip codex-cli "select-model exited $rc without a model" "run $probe select-model exec for the cause; reinstall with cd $(printf %q "$SRC") && ./setup" COMPONENT_MISSING "$optional_note; the Codex helper could not select a model"
     return
   fi
   if ! "$probe" check-auth </dev/null >/dev/null 2>&1; then
@@ -187,7 +187,7 @@ _dc_check_codex_cli() {
 }
 
 _dc_check_browse_bundle() {
-  local missing="" f fix="cd $SRC && ./setup"
+  local missing="" f fix="cd $(printf %q "$SRC") && ./setup"
   if [ ! -x "$ROOT/browse/dist/browse$EXE" ]; then
     _dc_fail_or_skip browse-bundle "browse/dist not built" "$fix" COMPONENT_MISSING "not needed; browse bundle not built"
     return
@@ -239,7 +239,7 @@ _dc_check_cso() {
     return
   fi
   [ -f "$file" ] && reason=$(sed -n 's/^reason=//p' "$file" 2>/dev/null | clamp ' -~' 100)
-  _dc_fail_or_skip cso "native helper not built${reason:+ ($reason)}" "cd $SRC && ./setup (it names any missing build prerequisite)" COMPONENT_MISSING "optional; toolchain absent or helper not built${reason:+: $reason}"
+  _dc_fail_or_skip cso "native helper not built${reason:+ ($reason)}" "cd $(printf %q "$SRC") && ./setup (it names any missing build prerequisite)" COMPONENT_MISSING "optional; toolchain absent or helper not built${reason:+: $reason}"
 }
 
 # _dc_check_helpers — the read-only helpers `--for review-voice` certifies
@@ -258,7 +258,7 @@ _dc_check_helpers() {
   if [ -z "$failed" ]; then
     _dc_row PASS helpers "$(printf '%s' "$GSTACK_DOCTOR_HELPERS" | sed 's/ /, /g') launch with bun $(bun --version </dev/null 2>/dev/null | clamp 'A-Za-z0-9.+-' 40)"
   else
-    _dc_row FAIL helpers "$failed did not launch (--help) with $(command -v bun 2>/dev/null || echo 'no bun on PATH')" "launch with the GSTACK_LAUNCH line; if it persists, $SRC/bin/gstack-upgrade restores a clean checkout at the tip" COMPONENT_MISSING
+    _dc_row FAIL helpers "$failed did not launch (--help) with $(command -v bun 2>/dev/null || echo 'no bun on PATH')" "launch with the GSTACK_LAUNCH line; if it persists, $(printf %q "$SRC/bin/gstack-upgrade") restores a clean checkout at the tip" COMPONENT_MISSING
   fi
 }
 
@@ -288,7 +288,7 @@ _dc_shim_note() {
 }
 
 _dc_check_runtime() {
-  local where found fix="install Bun $GSTACK_BUN_TESTED with the checksum-verified recipe in $SRC/bin/gstack-capy-install (or: bun upgrade), then cd $SRC && ./setup" extra
+  local where found fix="install Bun $GSTACK_BUN_TESTED with the checksum-verified recipe in $(printf %q "$SRC/bin/gstack-capy-install") (or: bun upgrade), then cd $(printf %q "$SRC") && ./setup" extra
   _dc_launch_note && fix="$_dc_ln_fix"
   if [ -n "${GSTACK_DOCTOR_RUNTIME_DRIFT:-}" ]; then
     _dc_row FAIL runtime "bun resolution drifted: $GSTACK_DOCTOR_RUNTIME_DRIFT" "${GSTACK_DOCTOR_RUNTIME_DRIFT_FIX:-re-run the Capy skill installer}" BUN_RESOLUTION_DRIFT
@@ -442,9 +442,9 @@ _dc_check_min_revision() {
   esac
   if _dc_version_below "$installed" "$CHECK_MIN_REVISION"; then
     if [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ]; then
-      fix="bash $GSTACK_CAPY_WRAPPER_PATH${CHECK_FOR:+ --for $CHECK_FOR} (fast-forwards), or $SRC/bin/gstack-upgrade"
+      fix="bash $GSTACK_CAPY_WRAPPER_PATH${CHECK_FOR:+ --for $CHECK_FOR} (fast-forwards), or $(printf %q "$SRC/bin/gstack-upgrade")"
     else
-      fix="$SRC/bin/gstack-upgrade (fast-forwards to the remote default branch, then reinstalls)"
+      fix="$(printf %q "$SRC/bin/gstack-upgrade") (fast-forwards to the remote default branch, then reinstalls)"
     fi
     _dc_row FAIL revision "installed $installed${head:+ at $head} is below the supported minimum $CHECK_MIN_REVISION" "$fix" REVISION_BELOW_MINIMUM
     return 1
@@ -471,7 +471,7 @@ _dc_check_revision() {
     _dc_row PASS revision "$installed ($head) is --revision $want$_dc_min_note"
     return
   fi
-  _dc_row FAIL revision "installed ${installed:-unknown}${head:+ at $head} (requested $want)" "cd $(printf %q "$SRC") && git fetch origin && git checkout $(printf %q "$want") && ./setup, or run $(printf %q "$SRC/bin/gstack-upgrade") to move to the latest release (interactive: /gstack-upgrade)" REVISION_UNMET
+  _dc_row FAIL revision "installed ${installed:-unknown}${head:+ at $head} (requested $want)" "cd $(printf %q "$SRC") && git fetch origin && git checkout $(printf %q "$want") && ./setup, or run $(printf %q "$(printf %q "$SRC/bin/gstack-upgrade")") to move to the latest release (interactive: /gstack-upgrade)" REVISION_UNMET
 }
 
 # _dc_check_floor — the project's own gstack floor: `min_gstack_version` in
@@ -528,9 +528,9 @@ _dc_check_floor() {
       return
     fi
     if [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ]; then
-      fix="bash $GSTACK_CAPY_WRAPPER_PATH${CHECK_FOR:+ --for $CHECK_FOR} (fast-forwards a clean checkout to origin and reinstalls), or $SRC/bin/gstack-upgrade"
+      fix="bash $GSTACK_CAPY_WRAPPER_PATH${CHECK_FOR:+ --for $CHECK_FOR} (fast-forwards a clean checkout to origin and reinstalls), or $(printf %q "$SRC/bin/gstack-upgrade")"
     else
-      fix="$SRC/bin/gstack-upgrade (fast-forwards to the remote default branch, then reinstalls; interactive: /gstack-upgrade)"
+      fix="$(printf %q "$SRC/bin/gstack-upgrade") (fast-forwards to the remote default branch, then reinstalls; interactive: /gstack-upgrade)"
     fi
     _dc_row WARN floor "installed ${installed:-unknown}$as is below the floor $floor that $file declares ($GSTACK_PROJECT_FLOOR_FIELD)" "fix: $fix" PROJECT_FLOOR_UNMET
     return
@@ -592,7 +592,7 @@ _dc_wrapper_rev() {
 _dc_check_wrapper() {
   local min copy rev stale="" current="" pre="" active="${GSTACK_CAPY_WRAPPER_PATH:-}" workaround owner
   min=$(sed -n 's/^GSTACK_CAPY_MIN_WRAPPER=\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$SRC/capy/support.env" 2>/dev/null | head -1); min="${min:-1}"
-  workaround="bash $SRC/capy/skill/gstack/scripts/install.sh --check${CHECK_FOR:+ --for $CHECK_FOR} (this session)"
+  workaround="bash $(printf %q "$SRC/capy/skill/gstack/scripts/install.sh") --check${CHECK_FOR:+ --for $CHECK_FOR} (this session)"
   owner="owner action: copy $SRC/capy/skill/gstack/ over the Drive skill folder, or have Capy re-sync it; this recurs every session until the Drive copy changes"
   for copy in "$HOME"/.capy/drive/*/skills/gstack/scripts/install.sh; do
     [ -f "$copy" ] || continue

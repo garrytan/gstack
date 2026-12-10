@@ -262,7 +262,7 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
   const since = greenBase(c.records, sha, c.isAncestor)?.sha ?? c.stable;
   const pending = since ? firstParents(env, since, sha)?.length ?? null : null;
   lines.push(`RELEASE: gate sha=${sha} since=${short(since)} (${since === c.stable ? gate.stable_ref : 'last green gate'}) pending=${pending ?? 'unknown'} stable=${short(c.stable)}`);
-  if (o.dryRun) { lines.push(`RELEASE: dry run: would dispatch ${gate.gate_workflow} on ${gate.branch}@${short(sha)} (full gate, about $37); nothing written`); return out('dry-run', sha); }
+  if (o.dryRun) { lines.push(`RELEASE: dry run: would dispatch ${shellArg(gate.gate_workflow)} on ${shellArg(gate.branch)}@${short(sha)} (full gate, about $37); nothing written`); return out('dry-run', sha); }
   const now = nowIso();
   const rec: ReleaseRecord = prior?.verdict === 'PENDING' ? prior : {
     schema: 1, kind: 'release', repo_key: c.repoKey, sha, tree: env.git(['rev-parse', `${sha}^{tree}`]).out, branch: gate.branch, stable: c.stable, since,

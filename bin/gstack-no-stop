@@ -118,7 +118,7 @@ function record(args: string[], json: boolean): number {
     const g = grant(head, v.detail, file);
     if (typeof g !== 'string') { process.stderr.write(`gstack-no-stop record: the grant was not recorded (${g.error}); stop for the owner\n`); return EXIT.fail; }
     grantId = g;
-    lines.push(`GRANT: ${g}`, `NEXT: gstack-review-plan --grant ${g} --range-base ${rangeBase} (one scoped fix-check; a blocking finding there goes to the owner)`);
+    lines.push(`GRANT: ${g}`, `NEXT: gstack-review-plan --grant ${shellArg(g)} --range-base ${shellArg(rangeBase)} (one scoped fix-check; a blocking finding there goes to the owner)`);
   }
   if (cls === 'test-timeout-fix') lines.push(`GATE_DISPOSITION: kept reason="no-stop test-timeout-fix: ${v.record.reason}"`);
   appendLedger(file, v.record);

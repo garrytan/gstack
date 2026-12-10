@@ -29,7 +29,7 @@ export interface ReleaseGatePolicy {
 
 /** The cron step of release-gate.yml's schedule (crew/test/release-gate-workflow.test.ts pins it): no cadence gates more often. */
 export const RELEASE_GATE_SCHEDULE_HOURS = 8;
-const REF = /^(?!.*\.\.)(?!\/)(?!.*\/$)[A-Za-z0-9._()/-]{1,100}$/;
+const REF = /^(?!-)(?!.*\.\.)(?!\/)(?!.*\/$)[A-Za-z0-9._()/-]{1,100}$/;
 const FIELDS: Record<keyof ReleaseGatePolicy, (v: unknown) => string | null> = {
   cadence_hours: v => (Number.isInteger(v) && (v as number) >= RELEASE_GATE_SCHEDULE_HOURS && (v as number) <= 168 ? null : `must be a whole number of hours from ${RELEASE_GATE_SCHEDULE_HOURS} (the workflow's schedule) to 168`),
   gate_workflow: v => (typeof v === 'string' && /^(?!-)[A-Za-z0-9_.()-]{1,64}\.ya?ml$/.test(v) ? null : 'must be a workflow file name such as evals.yml'),

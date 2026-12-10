@@ -304,7 +304,7 @@ const selectionOf = (base: string, exclude: string | undefined, keep: readonly s
 };
 const branchDiff = (base: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => {
   const d = selectionOf(base, r?.exclude, r?.keep, r?.excerpt);
-  if (!d.ok) throw new BriefError(`git diff ${base} failed`);
+  if (!d.ok) throw new BriefError(`git diff ${shellArg(base)} failed`);
   return d.text;
 };
 
@@ -330,7 +330,7 @@ function settleExcerpts(m: Manifest): void {
 function settleExcerpt(r: Pick<PassReader, 'reader' | 'exclude' | 'keep' | 'excerpt' | 'excerpt_file'>, diffBase: string, dir: string): void {
   if (!r.excerpt?.length) return;
   const d = selectionOf(diffBase, r.exclude, r.keep, r.excerpt);
-  if (!d.ok) throw new BriefError(`git diff ${diffBase} failed for ${r.reader}'s secret-line excerpt`);
+  if (!d.ok) throw new BriefError(`git diff ${shellArg(diffBase)} failed for ${r.reader}'s secret-line excerpt`);
   const whole = r.excerpt.filter(s => d.whole?.includes(s));
   if (whole.length) r.keep = [...(r.keep ?? []), ...whole];
   r.excerpt = r.excerpt.filter(s => !whole.includes(s));
@@ -394,7 +394,7 @@ function pass(): number {
   const stopped = (r: ReturnType<typeof plan>, json: boolean) => {
     if (r.status !== null || (!r.signal && !r.error)) return false;
     const reason = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'timeout' : r.signal ? 'signal' : 'spawn';
-    process.stderr.write(`${r.stderr ?? ''}${resultLine('gstack-review-dispatch pass', 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${shellArg(base)}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}\n`);
+    process.stderr.write(`${r.stderr ?? ''}${resultLine('gstack-review-dispatch pass', 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${base.replace(/([\\"$`])/g, '\\$1')}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}\n`);
     return true;
   };
   const text = plan(false);

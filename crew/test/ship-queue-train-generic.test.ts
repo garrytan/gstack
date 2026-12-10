@@ -130,6 +130,9 @@ describe('generic train policy', () => {
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u001fjob'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u009fjob'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u2029job'] }] })).toMatch(/required_jobs/);
+    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u001fjob'] }] })).toMatch(/required_jobs/);
+    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u009fjob'] }] })).toMatch(/required_jobs/);
+    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u2029job'] }] })).toMatch(/required_jobs/);
     expect(bad({ land: { merge_method: 'squash', required_checks: ['evil\u0001check'] } })).toMatch(/required_checks/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 30, spend_cap_usd: 2 }] })).toMatch(/timeout_sec/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 600, spend_cap_usd: 101 }] })).toMatch(/spend_cap_usd/);

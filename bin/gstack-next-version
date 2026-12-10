@@ -719,7 +719,7 @@ function fetchGitClaimed(
       );
     }
   } else {
-    warnings.push(`git log ${base} failed; shipped-version scan unavailable`);
+    warnings.push(`git log ${shellArg(base)} failed; shipped-version scan unavailable`);
   }
 
   return claims;
