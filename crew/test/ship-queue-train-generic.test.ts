@@ -123,6 +123,8 @@ describe('generic train policy', () => {
     expect(errs(policyWith({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['deploy(staging).yml'], required_jobs: ['deploy(staging).yml/test'] }] }))).toEqual([]);
     expect(errs(policyWith({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['-x.yml'], required_jobs: ['-x.yml/test'] }] }))).toHaveLength(2);
     expect(errs(policyWith({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['a/b(x).yml'], required_jobs: ['a/b(x).yml/test'] }] }))).toHaveLength(2);
+    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\rjob'] }] })).toMatch(/required_jobs/);
+    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u0000job'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 30, spend_cap_usd: 2 }] })).toMatch(/timeout_sec/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 600, spend_cap_usd: 101 }] })).toMatch(/spend_cap_usd/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 600, spend_cap_usd: 2, pass_env: ['UBICLOUD_API_KEY'] }] })).toMatch(/pass_env/);
@@ -261,6 +263,17 @@ describe('generic trains end to end (fixture repos)', () => {
     const built = queue(fx, ['train', 'build', '--prs', pins]);
     expect(built.status, built.err + built.out).toBe(EXIT.ok);
     expect(line(built.out, 'DISPATCH:')).toContain("'deploy(x).yml'");
+  }, 300_000);
+
+  // Value: protects=a second train built at the same base reuses the first train's GREEN T0 attempt and prints the quoted paren workflow on its REUSED line;
+  //   fails_when=the line prints the bare name a shell would misread; why_new=the reuse line was quoting-identity-tested only where no reuse happened; seam=the gh shim's run list across two builds; no_claim=real GitHub dispatch of a paren workflow
+  test('workflows gate: a paren workflow name is quoted on the REUSED T0 line', () => {
+    const { fx, pins } = genericTrain({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['deploy(x).yml'], required_jobs: ['deploy(x).yml/test'] }] });
+    const first = queue(fx, ['train', 'build', '--prs', pins]);
+    expect(first.status, first.err + first.out).toBe(EXIT.ok);
+    expect(queue(fx, ['train', 'verdict', '--train', nonceOf(first.out)]).status).toBe(EXIT.ok);
+    const again = queue(fx, ['train', 'build', '--prs', pins.split(',')[0]]);
+    expect(line(again.out, 'REUSED: T0'), again.out + again.err).toContain("'deploy(x).yml'");
   }, 300_000);
 
   test('strict protection forces update; a rebase method refuses it; a fork head is refused', () => {
