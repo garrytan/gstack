@@ -120,7 +120,7 @@ function record(args: string[], json: boolean): number {
     grantId = g;
     lines.push(`GRANT: ${g}`, `NEXT: gstack-review-plan --grant ${shellArg(g)} --range-base ${shellArg(rangeBase)} (one scoped fix-check; a blocking finding there goes to the owner)`);
   }
-  if (cls === 'test-timeout-fix') lines.push(`GATE_DISPOSITION: kept reason="no-stop test-timeout-fix: ${v.record.reason}"`);
+  if (cls === 'test-timeout-fix') lines.push(`GATE_DISPOSITION: kept reason="no-stop test-timeout-fix: ${v.record.reason.replace(/([\\"$`])/g, '\\$1')}"`);
   appendLedger(file, v.record);
   process.stdout.write(json ? JSON.stringify({ ok: true, record: v.record, detail: v.detail, file, ...(grantId ? { grant: grantId } : {}) }) + '\n' : lines.join('\n') + '\n');
   return EXIT.ok;

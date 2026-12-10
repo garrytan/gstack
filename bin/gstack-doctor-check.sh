@@ -117,7 +117,7 @@ ROWS
 }
 
 _dc_check_host() {
-  local id="$1" fix="cd $(printf %q "$SRC") && ./setup --host $1"
+  local id="$1" fix="cd $(printf %q "$SRC") && ./setup --host $(printf %q "$1")"
   [ "$1" = claude ] && fix="$fix --no-prefix"
   [ "$1" = codex ] && fix="$fix --model <model id, e.g. gpt-6-astra>"
   _dc_host_status "$id"
@@ -160,13 +160,13 @@ _dc_check_codex_cli() {
     return
   fi
   if [ "$reviews" = disabled ]; then
-    _dc_fail_or_skip codex-cli "codex_reviews disabled" "$BIN/gstack-config set codex_reviews enabled" COMPONENT_MISSING "$optional_note; codex_reviews disabled"
+    _dc_fail_or_skip codex-cli "codex_reviews disabled" "$(printf %q "$BIN/gstack-config") set codex_reviews enabled" COMPONENT_MISSING "$optional_note; codex_reviews disabled"
     return
   fi
   sel=$("$probe" select-model exec </dev/null 2>&1); rc=$?
   model=$(printf '%s\n' "$sel" | sed -n 's/^CODEX_SEL: //p' | clamp 'A-Za-z0-9._:/-' 80)
   if [ "$rc" -ne 0 ] || [ -z "$model" ]; then
-    _dc_fail_or_skip codex-cli "select-model exited $rc without a model" "run $probe select-model exec for the cause; reinstall with cd $(printf %q "$SRC") && ./setup" COMPONENT_MISSING "$optional_note; the Codex helper could not select a model"
+    _dc_fail_or_skip codex-cli "select-model exited $rc without a model" "run $(printf %q "$probe") select-model exec for the cause; reinstall with cd $(printf %q "$SRC") && ./setup" COMPONENT_MISSING "$optional_note; the Codex helper could not select a model"
     return
   fi
   if ! "$probe" check-auth </dev/null >/dev/null 2>&1; then
@@ -179,7 +179,7 @@ _dc_check_codex_cli() {
     state=$(printf '%s\n' "$out" | sed -n 's/^CODEX_PROBE_STATE: //p' | clamp 'a-z_' 40)
     case "$rc" in
       0) _dc_row PASS codex-cli "${_gcx_version:-version unknown}; model $model; live probe ok${state:+ ($state)}" ;;
-      *) _dc_fail_or_skip codex-cli "${_gcx_version:-version unknown}; model $model; live probe exit $rc${state:+ ($state)}" "set GSTACK_CODEX_MODEL=<supported-model>, or read $probe probe-model exec" COMPONENT_MISSING "$optional_note; live probe exit $rc${state:+ ($state)}" ;;
+      *) _dc_fail_or_skip codex-cli "${_gcx_version:-version unknown}; model $model; live probe exit $rc${state:+ ($state)}" "set GSTACK_CODEX_MODEL=<supported-model>, or read $(printf %q "$probe") probe-model exec" COMPONENT_MISSING "$optional_note; live probe exit $rc${state:+ ($state)}" ;;
     esac
     return
   fi
@@ -349,14 +349,14 @@ _dc_check_pins() {
             return
           fi
           local fix="install the pinned version for this platform (bin/gstack-capy-install installs gstack's verified Bun alongside when a pin names it), or change the pin in $project" note=""
-          [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ] && fix="bash $GSTACK_CAPY_WRAPPER_PATH${CHECK_FOR:+ --for $CHECK_FOR} (installs the project's pinned Bun when it is a verified version: $GSTACK_BUN_VERIFIED; otherwise it names the conflict), or change the pin in $project"
+          [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ] && fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (installs the project's pinned Bun when it is a verified version: $GSTACK_BUN_VERIFIED; otherwise it names the conflict), or change the pin in $project"
           if printf '%s\n' "$out" | grep -q '^PIN_FAIL: node '; then
             local nwant
             nwant=$(printf '%s\n' "$out" | sed -n 's/^PIN_EXACT_REQUIRED: node \([^ ]*\) .*/\1/p' | head -1)
             [ -n "$nwant" ] || nwant=$(printf '%s\n' "$out" | sed -n 's/^PIN_CI_ALTERNATIVES: node //p' | tr ' ' '\n' | grep . | sort -t. -k1,1nr -k2,2nr -k3,3nr | head -1)
             note="; node read from $(command -v node 2>/dev/null || echo 'nowhere (no node on PATH)')"
             if [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ]; then
-              fix="bash $GSTACK_CAPY_WRAPPER_PATH${CHECK_FOR:+ --for $CHECK_FOR} (installs the project's pinned Node${nwant:+ $nwant} into gstack's runtime store and launches it through the GSTACK_LAUNCH PATH), or change the pin in $project"
+              fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (installs the project's pinned Node${nwant:+ $nwant} into gstack's runtime store and launches it through the GSTACK_LAUNCH PATH), or change the pin in $project"
             elif [ -n "$nwant" ]; then
               fix="nvm install $nwant and put its bin directory first on PATH (the Capy skill installer installs it into gstack's runtime store instead), or change the pin in $project"
             else
@@ -442,7 +442,7 @@ _dc_check_min_revision() {
   esac
   if _dc_version_below "$installed" "$CHECK_MIN_REVISION"; then
     if [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ]; then
-      fix="bash $GSTACK_CAPY_WRAPPER_PATH${CHECK_FOR:+ --for $CHECK_FOR} (fast-forwards), or $(printf %q "$SRC/bin/gstack-upgrade")"
+      fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (fast-forwards), or $(printf %q "$SRC/bin/gstack-upgrade")"
     else
       fix="$(printf %q "$SRC/bin/gstack-upgrade") (fast-forwards to the remote default branch, then reinstalls)"
     fi
@@ -471,7 +471,7 @@ _dc_check_revision() {
     _dc_row PASS revision "$installed ($head) is --revision $want$_dc_min_note"
     return
   fi
-  _dc_row FAIL revision "installed ${installed:-unknown}${head:+ at $head} (requested $want)" "cd $(printf %q "$SRC") && git fetch origin && git checkout $(printf %q "$want") && ./setup, or run $(printf %q "$(printf %q "$SRC/bin/gstack-upgrade")") to move to the latest release (interactive: /gstack-upgrade)" REVISION_UNMET
+  _dc_row FAIL revision "installed ${installed:-unknown}${head:+ at $head} (requested $want)" "cd $(printf %q "$SRC") && git fetch origin && git checkout $(printf %q "$want") && ./setup, or run $(printf %q "$SRC/bin/gstack-upgrade") to move to the latest release (interactive: /gstack-upgrade)" REVISION_UNMET
 }
 
 # _dc_check_floor — the project's own gstack floor: `min_gstack_version` in
@@ -528,7 +528,7 @@ _dc_check_floor() {
       return
     fi
     if [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ]; then
-      fix="bash $GSTACK_CAPY_WRAPPER_PATH${CHECK_FOR:+ --for $CHECK_FOR} (fast-forwards a clean checkout to origin and reinstalls), or $(printf %q "$SRC/bin/gstack-upgrade")"
+      fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (fast-forwards a clean checkout to origin and reinstalls), or $(printf %q "$SRC/bin/gstack-upgrade")"
     else
       fix="$(printf %q "$SRC/bin/gstack-upgrade") (fast-forwards to the remote default branch, then reinstalls; interactive: /gstack-upgrade)"
     fi

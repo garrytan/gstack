@@ -363,7 +363,7 @@ const TRAIN_FIELDS: Record<Exclude<keyof TrainPolicy, 'gates' | 'land'>, (v: unk
 };
 
 const WORKFLOW_FILE = /^(?!-)[A-Za-z0-9_.()-]{1,64}\.ya?ml$/;
-const CHECK_NAME = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]{1,100}$/;
+const CHECK_NAME = /^(?!\s)[^\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]{1,100}(?<!\s)$/;
 const GENERIC_TRAIN_KEYS = ['gates', 'land', 'max_size', 'fill_hours'];
 
 /** Whether a raw train block uses the generic keys (gates or land), which need TRAIN_GATES_KEY_VERSION. */
@@ -381,7 +381,7 @@ function nameList(at: string, v: unknown, max: number, item: RegExp, out: Policy
 
 function workflowsGateErrors(o: Record<string, unknown>, at: string, out: PolicyError[]): void {
   const wfs = nameList(`${at}.workflows`, o.workflows, 8, WORKFLOW_FILE, out, 'workflow file names such as ci.yml') ? o.workflows as string[] : [];
-  if (nameList(`${at}.required_jobs`, o.required_jobs, 64, /^(?!-)[A-Za-z0-9_.()-]{1,64}\.ya?ml\/[^\u0000-\u001f\u007f-\u009f\u2028\u2029]{1,100}$/, out, '<workflow file>/<job name> entries')) {
+  if (nameList(`${at}.required_jobs`, o.required_jobs, 64, /^(?!-)[A-Za-z0-9_.()-]{1,64}\.ya?ml\/[^\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]{1,100}$/, out, '<workflow file>/<job name> entries')) {
     for (const job of o.required_jobs as string[]) {
       const wf = job.slice(0, job.indexOf('/'));
       if (wfs.length && !wfs.includes(wf)) out.push({ code: 'POLICY_INVALID', path: `${at}.required_jobs`, message: `${JSON.stringify(job)} names ${wf}, which is not in workflows` });

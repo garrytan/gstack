@@ -128,7 +128,7 @@ function prSized(cwd: string, base: string, n: string, r: Report): boolean {
   if (!pr || !/^[1-9]\d*$/.test(pr) || prHead !== git(cwd, ['rev-parse', 'HEAD']).stdout.trim()) return true;
   const local = git(cwd, ['diff', '--name-only', forkPoint(cwd, base), 'HEAD']).stdout.split('\n').filter(Boolean).length;
   if (local >= Number(pr) && local <= 2 * Number(pr) + 50) return true;
-  const word = /^[A-Za-z0-9._\/-]+$/.test(prBase ?? '') ? prBase! : `'${(prBase ?? '').replace(/'/g, "'\\''")}'`;
+  const word = shellArg(prBase ?? '');
   r.stop(`the diff against origin/${base} lists ${local} files but PR #${n} changes ${pr} (its base is ${word}): ${prBase === base
     ? `origin is not the PR's base repository (a fork) or its ${base} has moved; fetch the PR's base repository's ${base} into origin/${base}, then rerun`
     : `origin/${base} is not the PR's base; rerun with --base ${shellArg(prBase ?? '')} after git fetch origin ${shellArg(`+refs/heads/${prBase ?? ''}:refs/remotes/origin/${prBase ?? ''}`)}`}`);
