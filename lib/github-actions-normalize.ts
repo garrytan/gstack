@@ -187,18 +187,33 @@ export function assertEnvelopeArrayField(
 
 const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@]+@)/g;
 const EXPLICIT_AUTH_HEADER_RE =
-  /\b((?:Proxy-)?Authorization[ \t]*:[ \t]*(?:Bearer|Basic)[ \t]+)(?!\[REDACTED\](?:[\s,;'"`\)\]}]|$))['"]?[^\s,;'"`\)\]}]+['"]?/gi;
-const BARE_AUTH_TOKEN_RE = /\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=%-]{8,}/gi;
+  /\b((?:Proxy-)?Authorization\s*:\s*(?:Bearer|Basic)\s+)(?!\[REDACTED(?:[-:][A-Za-z0-9._-]+)?\](?:[\s,;'"`\)\]}]|$))['"]?[^\s,;'"`]+['"]?/gi;
+const BARE_AUTH_TOKEN_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=%-]{8,}/gi;
+const BARE_SHORT_BASIC_RE = /\b(Basic)(\s+)([A-Za-z0-9+/]{3,7}={0,2})(?=$|[\s,;'"`\)\]}])/gi;
+
+function isShortBasicCredential(token: string): boolean {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(token)) return false;
+  const padded = token.padEnd(Math.ceil(token.length / 4) * 4, '=');
+  const buf = Buffer.from(padded, 'base64');
+  if (buf.length < 2) return false;
+  const decoded = buf.toString('utf8');
+  return decoded.includes(':') && /^[\x20-\x7e]+$/.test(decoded);
+}
 
 /** Scrub secret spans, URL userinfo, and Bearer/Basic auth credentials from diagnostic text. */
 export function redactHttpCredentials(text: string): string {
-  // Run redactFindingSpans first so marker-only secrets (e.g. PEM private keys) still fail closed to '[REDACTED]'.
-  const spanRedacted = redactFindingSpans(text, { repoVisibility: 'public' });
-  if (spanRedacted === null) return '[REDACTED]';
-  return spanRedacted
+  // Fail closed on marker-only secrets (e.g. PEM private keys) or oversize input before transforming the string.
+  if (redactFindingSpans(text, { repoVisibility: 'public' }) === null) return '[REDACTED]';
+  // Mask URL userinfo and auth headers on the original text before span redaction so pii.email cannot eat an '@'
+  // inside a proxy password and leave the password prefix exposed.
+  const preScrubbed = text
     .replace(URL_CREDENTIALS_RE, '$1[REDACTED]@')
     .replace(EXPLICIT_AUTH_HEADER_RE, '$1[REDACTED]')
-    .replace(BARE_AUTH_TOKEN_RE, '$1 [REDACTED]');
+    .replace(BARE_AUTH_TOKEN_RE, '$1 [REDACTED]')
+    .replace(BARE_SHORT_BASIC_RE, (full, scheme: string, ws: string, token: string) =>
+      isShortBasicCredential(token) ? `${scheme}${ws}[REDACTED]` : full,
+    );
+  return redactFindingSpans(preScrubbed, { repoVisibility: 'public' }) ?? '[REDACTED]';
 }
 
 /** Extract a safe, redacted GitHub API error summary without echoing arbitrary raw response bodies or credentials. */
@@ -208,8 +223,11 @@ export function summarizeSafeHttpErrorBody(bodyText: string): string {
   try {
     const parsed = JSON.parse(trimmed) as { message?: unknown };
     if (parsed && typeof parsed === 'object' && typeof parsed.message === 'string' && parsed.message.trim()) {
-      // Collapse whitespace and mask before cutting: a cut through the middle of a credential would leave its head unmasked.
-      const cleaned = parsed.message.trim().replace(/\s+/g, ' ').slice(0, 4096).trim();
+      const cleaned = parsed.message.trim().replace(/\s+/g, ' ');
+      // Refuse to inspect a truncated message: slicing before redaction could discard a credential delimiter (e.g. '@').
+      if (cleaned.length > 4096) {
+        return `long JSON error message (${Buffer.byteLength(parsed.message, 'utf8')} bytes)`;
+      }
       return redactHttpCredentials(cleaned).slice(0, 120);
     }
   } catch {

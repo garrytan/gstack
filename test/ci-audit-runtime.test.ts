@@ -8,7 +8,7 @@ import { runCi00WeeklyDelta } from '../lib/ci-audit/checks/ci00-weekly-delta';
 import { runCi09bLiveVms } from '../lib/ci-audit/checks/ci09b-live-vms';
 import { runDiffAudit } from '../lib/ci-audit/checks/registry';
 import { ciAuditMain } from '../lib/ci-audit/cli';
-import { collectRepoRuntimeData } from '../lib/ci-audit/github';
+import { collectRepoRuntimeData, parseGitHubOriginUrl } from '../lib/ci-audit/github';
 import { runLiveAudit } from '../lib/ci-audit/runtime';
 import { expectedAttemptCalls, reconcileFetchedRunWeights, selectPassBAndPassARuns } from '../lib/ci-audit/sampling';
 import { extractSnapshotsFromText, formatSnapshotMarker } from '../lib/ci-audit/snapshot';
@@ -2570,6 +2570,46 @@ describe('run mode keeps checks[] and findings[] consistent for runtime speed fi
     expect(repExplicit.waived_findings.filter((f) => f.id === 'CI-10').map((f) => f.fingerprint)).toEqual([
       'CI-10:acme/alpha:.github/workflows/ci.yml:jobs.build:uses-actions-checkout',
     ]);
+
+    // Multi-repo run with --remote disables local-checkout unscoped waiver authority
+    let outRemote = '';
+    expect(await ciAuditMain(
+      ['run', '--root', dir, '--remote', '--repo', 'acme/alpha', '--repo', 'acme/beta', '--today', '2026-11-09', '--no-cache', '--no-speed', '--json'],
+      { stdout: (s) => { outRemote += s; }, stderr: () => {}, cwd: () => dir, transport },
+    )).toBe(0);
+    const repRemote = JSON.parse(outRemote) as AuditReport;
+    expect(repRemote.findings.filter((f) => f.id === 'CI-10').length).toBe(2);
+    expect(repRemote.waived_findings.filter((f) => f.id === 'CI-10')).toEqual([]);
+
+    // Multi-repo run whose second repo is skipped by --deadline-s still scopes the first repo's fingerprints and blocks waiver bleed
+    const baseMs = Date.parse('2026-11-09T12:00:00Z');
+    let deadlineHit = false;
+    const partialTransport: HistoryTransport = {
+      ...(transport.getRateLimitSnapshot ? { getRateLimitSnapshot: () => transport.getRateLimitSnapshot!() } : {}),
+      async getJson(reqPath: string) {
+        const res = await transport.getJson(reqPath);
+        if (reqPath.includes('repos/acme/alpha/actions/workflows/1/runs')) deadlineHit = true;
+        return res;
+      },
+    };
+    let outPartial = '';
+    expect(await ciAuditMain(
+      ['run', '--root', dir, '--repo', 'acme/alpha', '--repo', 'acme/beta', '--today', '2026-11-09', '--deadline-s', '5', '--allow-partial', '--no-cache', '--no-speed', '--json'],
+      { stdout: (s) => { outPartial += s; }, stderr: () => {}, cwd: () => dir, transport: partialTransport, nowMs: () => (deadlineHit ? baseMs + 10_000 : baseMs) },
+    )).toBe(0);
+    const repPartial = JSON.parse(outPartial) as AuditReport;
+    expect(repPartial.runtime?.per_repo.map((r) => r.repo)).toEqual(['acme/alpha']);
+    expect(repPartial.findings.filter((f) => f.id === 'CI-10').map((f) => f.fingerprint)).toEqual([
+      'CI-10:acme/alpha:.github/workflows/ci.yml:jobs.build:uses-actions-checkout',
+    ]);
+    expect(repPartial.waived_findings.filter((f) => f.id === 'CI-10')).toEqual([]);
+
+    // Non-GitHub or local-path origins never grant GitHub waiver authority
+    expect(parseGitHubOriginUrl('https://github.com/acme/beta.git', '')).toBe('acme/beta');
+    expect(parseGitHubOriginUrl('git@github.com:acme/beta.git', '')).toBe('acme/beta');
+    expect(parseGitHubOriginUrl('https://gitlab.example.com/acme/beta.git', '')).toBeNull();
+    expect(parseGitHubOriginUrl('/tmp/local/acme/beta', '')).toBeNull();
+    expect(parseGitHubOriginUrl('https://ghe.internal/acme/beta.git', 'ghe.internal')).toBe('acme/beta');
 
     // Backward-compatible single-repo run still applies the worktree's unscoped waiver directly
     let outSingle = '';

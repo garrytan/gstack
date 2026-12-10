@@ -110,6 +110,40 @@ export function inferLocalOriginRepo(repoRoot: string): string | null {
   return m ? m[1]! : null;
 }
 
+/** Parse a git remote URL only when it points to the configured GitHub host (default github.com). */
+export function parseGitHubOriginUrl(url: string, ghHost = process.env.GH_HOST): string | null {
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  const expectedHost = (ghHost?.trim() || 'github.com').toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (!expectedHost) return null;
+  const scp = trimmed.match(/^[^@\s/:]+@([^:\s/]+):([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/);
+  if (scp) return scp[1]!.toLowerCase() === expectedHost ? scp[2]! : null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (!['https:', 'http:', 'ssh:', 'git:'].includes(parsed.protocol)) return null;
+  if (parsed.hostname.toLowerCase() !== expectedHost) return null;
+  const segs = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/');
+  if (segs.length !== 2 || !segs[0] || !segs[1]) return null;
+  const repoName = segs[1]!.replace(/\.git$/i, '');
+  return repoName ? `${segs[0]}/${repoName}` : null;
+}
+
+/** Infer owner/repo from git origin only when it targets the audited GitHub host. */
+export function inferLocalGitHubOriginRepo(repoRoot: string, ghHost = process.env.GH_HOST): string | null {
+  // Read remote.origin.url directly so url.*.insteadOf proxy rewrites do not mask the canonical GitHub host.
+  const res = spawnSync(
+    'git',
+    [...OFFLINE_GIT_FLAGS, '-C', path.resolve(repoRoot), 'config', '--get', 'remote.origin.url'],
+    { encoding: 'utf8', env: offlineGitEnv(), timeout: 10_000 },
+  );
+  if (res.status !== 0) return null;
+  return parseGitHubOriginUrl(res.stdout ?? '', ghHost);
+}
+
 export function jobDurationMinutes(job: HistoryJob): number {
   if (!job.started_at || !job.completed_at) return 0;
   const s = Date.parse(job.started_at);

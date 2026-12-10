@@ -579,10 +579,33 @@ describe('Step 11 transport & preflight boundary hardening', () => {
     const pemOut = summarizeSafeHttpErrorBody(JSON.stringify({ message: `Authorization: Bearer ${pemMarker} body` }));
     expect(pemOut).toBe('[REDACTED]');
 
-    // Benign diagnostic text without credentials stays readable; multiline traces never cross newlines
+    // Short valid bare Basic credentials (e.g. base64("u:p") = "dTpw") are redacted without mangling English prose
+    expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: 'rejected Basic dTpw at proxy' }))).toBe(
+      'rejected Basic [REDACTED] at proxy',
+    );
     expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: 'Basic auth failed: repository not found' }))).toBe(
       'Basic auth failed: repository not found',
     );
-    expect(redactHttpCredentials('Check Basic\nsomeLongSymbolName')).toBe('Check Basic\nsomeLongSymbolName');
+
+    // URL passwords containing punctuation (which could look like an email suffix before '@') are masked whole
+    const punctUrl = 'sftp://deploy:violet!orchid@files.acme.net/upload';
+    const punctSummary = summarizeSafeHttpErrorBody(JSON.stringify({ message: `upstream ${punctUrl} failed` }));
+    expect(punctSummary).not.toContain('violet');
+    expect(punctSummary).not.toContain('orchid');
+    expect(redactStderrText(punctUrl)).toBe('sftp://[REDACTED]@files.acme.net/upload');
+
+    // Folded / newline-split auth headers and bare tokens stay redacted in raw stderr/trace paths
+    expect(redactHttpCredentials(`Authorization: Basic\r\n  ${basicB64}`)).not.toContain(basicB64);
+    expect(redactHttpCredentials(`Bearer\n${opaqueBearer}`)).not.toContain(opaqueBearer);
+    expect(redactHttpCredentials('Authorization: Bearer abc]defghijklmn')).toBe('Authorization: Bearer [REDACTED]');
+    expect(redactHttpCredentials('Authorization: Bearer [REDACTED-github.pat] ok')).toBe(
+      'Authorization: Bearer [REDACTED-github.pat] ok',
+    );
+
+    // Messages over 4096 chars omit raw text rather than cutting before redacting a long credential
+    const hugeUrlMsg = `https://user:${'p'.repeat(4200)}@proxy.example/x`;
+    const hugeSummary = summarizeSafeHttpErrorBody(JSON.stringify({ message: hugeUrlMsg }));
+    expect(hugeSummary).not.toContain('pppp');
+    expect(hugeSummary).toMatch(/^long JSON error message \(\d+ bytes\)$/);
   });
 });
