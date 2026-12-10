@@ -150,7 +150,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
 
   if (!havePin(root, o.pr, o.pin, info.headRefName)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch the pin ${o.pin.slice(0, 12)} from ${info.headRefName} or refs/pull/${o.pr}/head`, fix: 'fix the fetch, then rerun land' });
   const mergeBase = git(root, ['merge-base', `origin/${ctx.base}`, o.pin]).out;
-  if (!isSha(mergeBase)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot compute the merge base of the pin ${o.pin.slice(0, 12)} and origin/${ctx.base}, so the release-file check cannot run`, fix: `git fetch origin ${ctx.base} and the PR head (an unshallow clone), then rerun land` });
+  if (!isSha(mergeBase)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot compute the merge base of the pin ${o.pin.slice(0, 12)} and origin/${ctx.base}, so the release-file check cannot run`, fix: `git fetch origin ${shellArg(ctx.base)} and the PR head (an unshallow clone), then rerun land` });
   const named = RELEASE_BRANCH.exec(info.headRefName)?.[1];
   const release = named ? classifyRelease({ repoRoot: root, policy, mergeBase, head: o.pin }) : null;
   if (release?.ok && release.version !== named) return fail(lines, { code: 'RELEASE_STAMP_INVALID', message: `${info.headRefName} stamps v${release.version}, not the version its branch names`, fix: 'close it and run gstack-release-stamp open again' });
@@ -184,7 +184,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   if ('error' in stamped) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot read the version at the pin or its merge base: ${stamped.error}` });
   if (stamped.length) {
     const files = stamped.filter(f => f !== 'package.json version');
-    const restore = files.length ? `git checkout $(git merge-base origin/${ctx.base} HEAD) -- ${files.join(' ')}` : '';
+    const restore = files.length ? `git checkout $(git merge-base ${shellArg(`origin/${ctx.base}`)} HEAD) -- ${files.map(f => shellArg(f)).join(' ')}` : '';
     const npm = stamped.includes('package.json version') ? 'set package.json "version" back to its merge base value' : '';
     return fail(lines, { code: 'QUEUE_LAND_STAMPED', message: `#${o.pr} changes ${stamped.join(', ')}; under merge: direct the release sets versions and the CHANGELOG, a PR carries only its changelog fragment`, fix: `${[restore, npm].filter(Boolean).join(' and ')}, keep (or add) the changelog.d fragment, commit, then /ship and ready at the new head` });
   }

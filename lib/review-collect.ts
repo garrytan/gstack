@@ -8,6 +8,7 @@
  * the caller adds the gate-scan result.
  */
 import { spawnSync } from 'node:child_process';
+import { shellArg } from './run-evidence';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveBase, type ResolvedBase } from './gate-diff/git';
@@ -354,7 +355,7 @@ export function collectLive(root: string, base: string): Collected {
   const registry = loadRegistryAt(root, ref);
   const mb = git(root, ['merge-base', ref, 'HEAD']);
   if (!mb.ok) {
-    errors.push({ code: 'numstat_failed', detail: oneLine(mb.err || `no merge base with ${ref}`), input: `git merge-base ${ref} HEAD`, repair: `fetch the base first (git fetch origin ${base})` });
+    errors.push({ code: 'numstat_failed', detail: oneLine(mb.err || `no merge base with ${ref}`), input: `git merge-base ${shellArg(ref)} HEAD`, repair: `fetch the base first (git fetch origin ${shellArg(base)})` });
     return { ...result({ perPath: [], deleted: [], stampOnly: [], created: [], added: {}, removed: {} }, { root, registry, errors, mergeBase: null, untracked: [], consumed: 'all' }), base: resolved };
   }
   const mergeBase = mb.out.trim();

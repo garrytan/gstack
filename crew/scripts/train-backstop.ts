@@ -18,6 +18,7 @@
  *      issue) to refs/notes/gstack-trains, unless a freeze is already active.
  */
 import { randomBytes } from 'node:crypto';
+import { shellArg } from '../../lib/run-evidence';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -178,7 +179,7 @@ export function runBackstop(o: BackstopOptions): { action: BackstopAction; lines
 }
 
 /** Main does not move while frozen, so rerunning this backstop run gates the same commit again (the workflow has no other trigger than a push). */
-const rerunCommand = (o: BackstopOptions) => `gh run rerun ${o.runId ?? '<this backstop run>'} -R ${o.repo}`;
+const rerunCommand = (o: BackstopOptions) => `gh run rerun ${o.runId ? shellArg(o.runId) : '<this backstop run>'} -R ${shellArg(o.repo)}`;
 
 /** The land note of a merge: direct freeze's admitted repair (gstack-ship-queue land --pin --repair), when main contains its merge. */
 function repairIn(o: BackstopOptions, git: Git, repoKey: string, f: FreezeRecord): { merge_sha: string } | string {

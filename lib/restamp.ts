@@ -21,6 +21,7 @@
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { shellArg } from './run-evidence';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -109,7 +110,7 @@ function loadPolicy(o: RestampOptions): { loaded: LoadedPolicy; label: string } 
     return { loaded, label: 'head (unreviewed)' };
   }
   const loaded = loadPolicyFromBase(o.repoRoot, o.base);
-  if (isUnavailable(loaded)) throw new Refusal('POLICY_SOURCE_UNAVAILABLE', `policy source unavailable (${loaded.detail}); nothing written`, { fix: `git fetch origin ${o.base} --depth=1` });
+  if (isUnavailable(loaded)) throw new Refusal('POLICY_SOURCE_UNAVAILABLE', `policy source unavailable (${loaded.detail}); nothing written`, { fix: `git fetch origin ${shellArg(o.base)} --depth=1` });
   return { loaded, label: loaded.present ? `base ${loaded.source.label}` : `none (defaults; ${loaded.source.label})` };
 }
 
@@ -142,12 +143,12 @@ function queueOrderCheck(o: RestampOptions, baseSha: string): void {
   const unfetched = ahead.filter(pr => actual[pr] === 'merged-not-in-base');
   const why = mine && idx < 0 ? `; --pr ${mine} is not in --expect-order, so every listed PR read as a predecessor: list this PR first, then the remaining order`
     : [waitingOn.length ? `${waitingOn.map(pr => `#${pr}`).join(', ')} must merge before this PR stamps` : '',
-      unfetched.length ? `${unfetched.map(pr => `#${pr}`).join(', ')} merged but the local ${o.base} does not carry the merge yet: git fetch origin ${o.base}, then rerun` : '']
+      unfetched.length ? `${unfetched.map(pr => `#${pr}`).join(', ')} merged but the local ${o.base} does not carry the merge yet: git fetch origin ${shellArg(o.base)}, then rerun` : '']
       .filter(Boolean).map(s => `; ${s}`).join('');
   throw new Refusal('QUEUE_STALE', `queue order moved: ${stale.map(pr => `#${pr}=${actual[pr]}`).join(', ')}${why}`, {
     expected: { order: o.expectOrder, base: o.expectBase ?? null }, actual: { prs: actual, base: baseSha },
-    recompute: `gstack-restamp --next --base ${o.base} --expect-base ${baseSha.slice(0, 12)}${mine ? ` --pr ${mine}` : ''} --expect-order ${corrected.join(',')}`,
-    ...(unfetched.length ? { fix: `git fetch origin ${o.base}` } : {}),
+    recompute: `gstack-restamp --next --base ${shellArg(o.base)} --expect-base ${baseSha.slice(0, 12)}${mine ? ` --pr ${mine}` : ''} --expect-order ${shellArg(corrected.join(','))}`,
+    ...(unfetched.length ? { fix: `git fetch origin ${shellArg(o.base)}` } : {}),
   });
 }
 
@@ -168,11 +169,11 @@ interface Plan {
 function planVersions(o: RestampOptions, loaded: LoadedPolicy, policyLabel: string): Plan {
   const baseRef = o.baseRef ?? `origin/${o.base}`;
   const baseSha = git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`]);
-  if (!baseSha.ok) throw new Refusal('POLICY_SOURCE_UNAVAILABLE', `${baseRef} is not a resolvable commit; nothing written`, { fix: `git fetch origin ${o.base} --depth=1` });
+  if (!baseSha.ok) throw new Refusal('POLICY_SOURCE_UNAVAILABLE', `${baseRef} is not a resolvable commit; nothing written`, { fix: `git fetch origin ${shellArg(o.base)} --depth=1` });
   if (o.expectBase && !baseSha.out.startsWith(o.expectBase)) {
     throw new Refusal('QUEUE_STALE', `base moved: expected ${o.expectBase}, ${baseRef} is ${baseSha.out}`, {
       expected: { base: o.expectBase }, actual: { base: baseSha.out },
-      recompute: `gstack-restamp --next --base ${o.base} --expect-base ${baseSha.out.slice(0, 12)}${o.pr ? ` --pr ${o.pr}` : ''}${o.expectOrder?.length ? ` --expect-order ${correctedOrder(o.expectOrder, o.pr ?? null, {}).join(',')}` : ''}`,
+      recompute: `gstack-restamp --next --base ${shellArg(o.base)} --expect-base ${baseSha.out.slice(0, 12)}${o.pr ? ` --pr ${o.pr}` : ''}${o.expectOrder?.length ? ` --expect-order ${shellArg(correctedOrder(o.expectOrder, o.pr ?? null, {}).join(','))}` : ''}`,
     });
   }
   queueOrderCheck(o, baseSha.out);

@@ -125,6 +125,8 @@ describe('generic train policy', () => {
     expect(errs(policyWith({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['a/b(x).yml'], required_jobs: ['a/b(x).yml/test'] }] }))).toHaveLength(2);
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\rjob'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u0000job'] }] })).toMatch(/required_jobs/);
+    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u007fjob'] }] })).toMatch(/required_jobs/);
+    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u2028job'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 30, spend_cap_usd: 2 }] })).toMatch(/timeout_sec/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 600, spend_cap_usd: 101 }] })).toMatch(/spend_cap_usd/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 600, spend_cap_usd: 2, pass_env: ['UBICLOUD_API_KEY'] }] })).toMatch(/pass_env/);

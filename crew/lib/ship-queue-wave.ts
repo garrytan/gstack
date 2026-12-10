@@ -19,6 +19,7 @@
  * the wave (QUEUE_WAVE_MOVED) and fixes go on the wave branch as integrator commits.
  */
 import { randomBytes } from 'node:crypto';
+import { shellArg } from '../../lib/run-evidence';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, formatResult } from '../../lib/headless-artifacts';
@@ -431,7 +432,7 @@ function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean)
   fs.writeFileSync(body, [`## Wave ${w.nonce}`, '', `One slot and one version for ${w.constituents.length} PRs in area \`${w.area}\`, each merged unchanged with a merge commit:`, '',
     ...w.constituents.map(c => `- #${c.pr} at ${c.head}`), '', 'Each constituent is closed with a link to this PR after it lands (`gstack-ship-queue wave settle`).', ''].join('\n'));
   return outOk([...lines, `PUSHED: ${w.branch} at ${w.head} (${saved.detail})`, `FROZEN_NOTICE: ${notices.join(' ')}`, `PR_BODY: ${body}`],
-    `open the wave PR (gh pr create --base ${env.ctx.base} --head ${w.branch} --title "Merge ${w.constituents.length} related changes together (${w.constituents.map(c => '#' + c.pr).join(', ')})" --body-file ${body}, or the host's PR tool), run /ship on it, then ${Q} ready --pr <wave pr> --screen|--no-screen`, wavePath(w.nonce));
+    `open the wave PR (gh pr create --base ${shellArg(env.ctx.base)} --head ${shellArg(w.branch)} --title "Merge ${w.constituents.length} related changes together (${w.constituents.map(c => '#' + c.pr).join(', ')})" --body-file ${shellArg(body)}, or the host's PR tool), run /ship on it, then ${Q} ready --pr <wave pr> --screen|--no-screen`, wavePath(w.nonce));
 }
 
 function continueWave(env: TrainEnv, w: WaveRecord, dryRun: boolean): TrainOut {

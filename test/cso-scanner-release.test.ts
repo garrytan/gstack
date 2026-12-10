@@ -53,6 +53,7 @@ describe('CSO scanner release inputs', () => {
     const unverified = reviewedInputs() as any; delete unverified.profiles[0].baseImages['linux/amd64'].signerDigest; expect(() => scannerBuildMatrix(unverified)).toThrow('INVALID_UPSTREAM_EVIDENCE');
     const generator = reviewedInputs() as any; generator.sbomGenerator.provenanceStatementDigest = 'unreviewed'; expect(() => scannerBuildMatrix(generator)).toThrow('UNVERIFIED_SBOM_GENERATOR');
     const parenSigner = reviewedInputs() as any; parenSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/deploy(x).yml'; expect(scannerBuildMatrix(parenSigner).include).toHaveLength(12);
+    const subdirSigner = reviewedInputs() as any; subdirSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/sub/deploy.yml'; expect(() => scannerBuildMatrix(subdirSigner)).toThrow('INVALID_UPSTREAM_EVIDENCE');
   });
   test('binds verified attestation statements to the reviewed subject and predicate',()=>{
     const predicate='https://slsa.dev/provenance/v1',statement={_type:'https://in-toto.io/Statement/v1',subject:[{name:'image',digest:{sha256:HASH}}],predicateType:predicate,predicate:{buildType:'https://example.test/builder'}};

@@ -13,6 +13,7 @@
  * ship-policy, lib/restamp.ts, lib/tree-receipt.ts, lib/ship-receipt.ts.
  */
 import { spawnSync } from 'node:child_process';
+import { shellArg } from './run-evidence';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { defaultBaseBranch, noDefaultBaseLine } from './default-base';
@@ -380,7 +381,7 @@ function nameList(at: string, v: unknown, max: number, item: RegExp, out: Policy
 
 function workflowsGateErrors(o: Record<string, unknown>, at: string, out: PolicyError[]): void {
   const wfs = nameList(`${at}.workflows`, o.workflows, 8, WORKFLOW_FILE, out, 'workflow file names such as ci.yml') ? o.workflows as string[] : [];
-  if (nameList(`${at}.required_jobs`, o.required_jobs, 64, /^(?!-)[A-Za-z0-9_.()-]{1,64}\.ya?ml\/[^\r\n\u0000-\u001f]{1,100}$/, out, '<workflow file>/<job name> entries')) {
+  if (nameList(`${at}.required_jobs`, o.required_jobs, 64, /^(?!-)[A-Za-z0-9_.()-]{1,64}\.ya?ml\/[^\u0000-\u001f\u007f-\u009f\u2028\u2029]{1,100}$/, out, '<workflow file>/<job name> entries')) {
     for (const job of o.required_jobs as string[]) {
       const wf = job.slice(0, job.indexOf('/'));
       if (wfs.length && !wfs.includes(wf)) out.push({ code: 'POLICY_INVALID', path: `${at}.required_jobs`, message: `${JSON.stringify(job)} names ${wf}, which is not in workflows` });
@@ -703,7 +704,7 @@ export function loadPolicyFromHead(repoRoot: string): LoadedPolicy {
 /** The one POLICY_SOURCE_UNAVAILABLE line, with the base branch substituted into the fix clause. */
 export function policyUnavailableLine(context: string, base: string, detail: string): string {
   const row = RESULT_CODES.POLICY_SOURCE_UNAVAILABLE;
-  return `${context}: ${row.summary} (${detail}); fix: ${row.fix.replace('<base>', base)} (POLICY_SOURCE_UNAVAILABLE)`;
+  return `${context}: ${row.summary} (${detail}); fix: ${row.fix.replace('<base>', shellArg(base))} (POLICY_SOURCE_UNAVAILABLE)`;
 }
 
 export function isUnavailable(load: PolicyLoad): load is { unavailable: true; base: string; detail: string } {
@@ -742,7 +743,7 @@ export function shipConsequences(policy: ShipPolicy, base: string): string[] {
   const out: string[] = [];
   if (policy.history === 'merge-only') out.push('history merge-only: never rebase, squash or force-push this branch; `gstack-ship-policy check-history --plan <merge|squash|rebase>` refuses a rewrite plan (HISTORY_POLICY_VIOLATION)');
   if (policy.queue_mode === 'stamp-at-merge') {
-    out.push(`queue_mode stamp-at-merge: Step 12 items 1-4 are replaced by \`gstack-restamp --next --base ${base} --pr <pr-number> --expect-base <base-sha>\` when this PR is next in the queue (\`--after <predecessor-pr>\` gates ahead in a throwaway worktree when it is not); follow its next: line; claims are ignored`);
+    out.push(`queue_mode stamp-at-merge: Step 12 items 1-4 are replaced by \`gstack-restamp --next --base ${shellArg(base)} --pr <pr-number> --expect-base <base-sha>\` when this PR is next in the queue (\`--after <predecessor-pr>\` gates ahead in a throwaway worktree when it is not); follow its next: line; claims are ignored`);
     out.push(`shared merge queue: when a coordinator runs the queue, \`gstack-ship-queue ready --pr <n>\`, \`gate-ahead --after <pr> --pr <n>\` and \`stamp --pr <n> --version <X> --expect-gated <sha> --expect-base <sha>\` replace the calls above; stamp only when your slot is called, send the READY block and the QUEUE_STAMP: line; the coordinator runs \`gstack-ship-queue verify\` (docs/ship-policy.md#run-a-shared-merge-queue)${policy.gate_command ? `; gate command: \`${policy.gate_command}\`` : ''}`);
     out.push('gate-ahead: with .gstack/tmp/gate-ahead.json present, Step 16 reuses only the lanes `gstack-tree-receipt --from .gstack/tmp/gate-ahead.json --predecessor-pr <pr> --bundle <bundle> --json > .gstack/tmp/tree-receipt.json` marks reusable; stamp-sensitive and not-eligible lanes run live; `--force-gate <reason>` is the coordinator\'s call');
   } else out.push('queue_mode claim-at-open: Step 12 runs as written (claims through gstack-next-version)');
@@ -757,7 +758,7 @@ export function shipConsequences(policy: ShipPolicy, base: string): string[] {
       ? 'review_scope diff-plus-blocking: Step 9.4 runs `gstack-review-scope classify --policy diff-plus-blocking` each pass; pass 1 fixes the diff and every blocking finding, in unchanged code too, later passes read only the range since the previous pass and fix only blocking findings; notes go to the PR body'
       : 'review_scope frozen: Step 9.4 runs `gstack-review-scope classify` each pass; pass 1 fixes the diff and defers blocking findings in unchanged code to the PR body, later passes read only the range since the previous pass and fix only blocking findings; notes go to the PR body');
   if (policy.review_exclude_paths.length) out.push(`review_exclude_paths ${policy.review_exclude_paths.join(' ')}: Step 9's reviewers leave out the data, docs, binary and .log files these git globs match on this branch; gstack-review-plan prints REVIEW_EXCLUDE: with the counts and the kept files, and every brief names what was left out (docs/ship-policy.md#review-exclude-paths)`);
-  if (policy.preregistration_shas.length) out.push(`preregistration: \`gstack-evidence ancestor --from-policy --base ${base}\` must print only ANCESTOR: ok before push; the ship receipt records the result`);
+  if (policy.preregistration_shas.length) out.push(`preregistration: \`gstack-evidence ancestor --from-policy --base ${shellArg(base)}\` must print only ANCESTOR: ok before push; the ship receipt records the result`);
   if (policy.release_tool) out.push(`release_tool: \`${policy.release_tool}\` runs only inside gstack-restamp (staging worktree, outputs confined to release_outputs)`);
   return out;
 }

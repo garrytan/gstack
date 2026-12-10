@@ -12,6 +12,7 @@
  * `violation` (a forbidden fetch or path) or a `note` (a fetch of the checkout's own remote by name).
  */
 import { createHash } from 'node:crypto';
+import { shellArg } from './run-evidence';
 import * as path from 'node:path';
 import { loadPolicyAt } from './ship-policy-at';
 import { isUnavailable, SHIP_POLICY_PATH } from './ship-policy';
@@ -47,7 +48,7 @@ export type ReadersLoad = { state: 'ok'; readers: EffectiveReaders; source: stri
 /** The readers policy a pass applies: the base's, plus forbid_fetch entries the head adds. An unreadable or invalid base refuses; an invalid head adds nothing. */
 export function loadReaders(root: string, baseSha: string, ref: string, headSha?: string): ReadersLoad {
   const base = loadPolicyAt(root, baseSha, ref);
-  if (isUnavailable(base)) return { state: 'refused', code: 'POLICY_SOURCE_UNAVAILABLE', lines: [`READERS: refused: the base policy is unreadable (${base.detail}); a pass never runs without knowing what its readers may not fetch; fix: git fetch origin ${base.base}, then rerun (POLICY_SOURCE_UNAVAILABLE)`] };
+  if (isUnavailable(base)) return { state: 'refused', code: 'POLICY_SOURCE_UNAVAILABLE', lines: [`READERS: refused: the base policy is unreadable (${base.detail}); a pass never runs without knowing what its readers may not fetch; fix: git fetch origin ${shellArg(base.base)}, then rerun (POLICY_SOURCE_UNAVAILABLE)`] };
   if (base.errors.length) return { state: 'refused', code: 'POLICY_INVALID', lines: base.errors.map(e => `READERS: refused: ${base.source.label} ${e.path}: ${e.message}; fix the base branch's ${SHIP_POLICY_PATH} (POLICY_INVALID)`) };
   const head = headSha ? loadPolicyAt(root, headSha, 'HEAD') : null;
   const headReaders = head && !isUnavailable(head) && !head.errors.length ? readersPolicy(head.policy) : null;
