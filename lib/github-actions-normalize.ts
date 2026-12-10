@@ -185,11 +185,11 @@ export function assertEnvelopeArrayField(
   return val;
 }
 
-const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@]+@)/g;
+const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/?#]+@)/g;
 const EXPLICIT_AUTH_HEADER_RE =
   /\b((?:Proxy-)?Authorization\s*:\s*(?:Bearer|Basic)\s+)(?!\[REDACTED(?:[-:][A-Za-z0-9._-]+)?\](?:[\s,;'"`\)\]}]|$))['"]?[^\s,;'"`]+['"]?/gi;
 const BARE_AUTH_TOKEN_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=%-]{8,}/gi;
-const BARE_SHORT_BASIC_RE = /\b(Basic)(\s+)([A-Za-z0-9+/]{3,7}={0,2})(?=$|[\s,;'"`\)\]}])/gi;
+const BARE_SHORT_BASIC_RE = /\b(Basic)(\s+)([A-Za-z0-9+/]{3,7}={0,2})(?![A-Za-z0-9+/=])/gi;
 
 function isShortBasicCredential(token: string): boolean {
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(token)) return false;

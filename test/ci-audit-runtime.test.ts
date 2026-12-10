@@ -8,7 +8,7 @@ import { runCi00WeeklyDelta } from '../lib/ci-audit/checks/ci00-weekly-delta';
 import { runCi09bLiveVms } from '../lib/ci-audit/checks/ci09b-live-vms';
 import { runDiffAudit } from '../lib/ci-audit/checks/registry';
 import { ciAuditMain } from '../lib/ci-audit/cli';
-import { collectRepoRuntimeData, parseGitHubOriginUrl } from '../lib/ci-audit/github';
+import { collectRepoRuntimeData, inferLocalGitHubOriginRepo, parseGitHubOriginUrl, resolveAuditedGitHubHost } from '../lib/ci-audit/github';
 import { runLiveAudit } from '../lib/ci-audit/runtime';
 import { expectedAttemptCalls, reconcileFetchedRunWeights, selectPassBAndPassARuns } from '../lib/ci-audit/sampling';
 import { extractSnapshotsFromText, formatSnapshotMarker } from '../lib/ci-audit/snapshot';
@@ -2604,12 +2604,26 @@ describe('run mode keeps checks[] and findings[] consistent for runtime speed fi
     ]);
     expect(repPartial.waived_findings.filter((f) => f.id === 'CI-10')).toEqual([]);
 
-    // Non-GitHub or local-path origins never grant GitHub waiver authority
-    expect(parseGitHubOriginUrl('https://github.com/acme/beta.git', '')).toBe('acme/beta');
-    expect(parseGitHubOriginUrl('git@github.com:acme/beta.git', '')).toBe('acme/beta');
-    expect(parseGitHubOriginUrl('https://gitlab.example.com/acme/beta.git', '')).toBeNull();
-    expect(parseGitHubOriginUrl('/tmp/local/acme/beta', '')).toBeNull();
+    // Non-GitHub, local-path, mismatched API host, or ambiguous multi-URL origins never grant GitHub waiver authority
+    expect(resolveAuditedGitHubHost(undefined)).toBe('github.com');
+    expect(resolveAuditedGitHubHost('https://api.github.com')).toBe('github.com');
+    expect(resolveAuditedGitHubHost('https://ghe.internal/api/v3')).toBe('ghe.internal');
+    expect(resolveAuditedGitHubHost('not-a-url')).toBeNull();
+    expect(parseGitHubOriginUrl('https://github.com/acme/beta.git', 'github.com')).toBe('acme/beta');
+    expect(parseGitHubOriginUrl('git@github.com:acme/beta.git', 'github.com')).toBe('acme/beta');
+    expect(parseGitHubOriginUrl('https://gitlab.example.com/acme/beta.git', 'github.com')).toBeNull();
+    expect(parseGitHubOriginUrl('/tmp/local/acme/beta', 'github.com')).toBeNull();
     expect(parseGitHubOriginUrl('https://ghe.internal/acme/beta.git', 'ghe.internal')).toBe('acme/beta');
+    expect(parseGitHubOriginUrl('https://ghe.internal/acme/beta.git', 'github.com')).toBeNull();
+    expect(parseGitHubOriginUrl('https://github.com/acme/beta.git', null)).toBeNull();
+
+    // Multi-URL origin pointing to two distinct repos declines unscoped waiver authority
+    const multiUrlDir = makeDir('ci-audit-multi-origin-');
+    expect(spawnSync('git', ['-C', multiUrlDir, 'init', '-b', 'main'], { timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync('git', ['-C', multiUrlDir, 'remote', 'add', 'origin', 'https://github.com/acme/alpha.git'], { timeout: 15_000 }).status).toBe(0);
+    expect(inferLocalGitHubOriginRepo(multiUrlDir, 'github.com')).toBe('acme/alpha');
+    expect(spawnSync('git', ['-C', multiUrlDir, 'config', '--add', 'remote.origin.url', 'https://github.com/acme/beta.git'], { timeout: 15_000 }).status).toBe(0);
+    expect(inferLocalGitHubOriginRepo(multiUrlDir, 'github.com')).toBeNull();
 
     // Backward-compatible single-repo run still applies the worktree's unscoped waiver directly
     let outSingle = '';

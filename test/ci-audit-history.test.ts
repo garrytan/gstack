@@ -579,20 +579,34 @@ describe('Step 11 transport & preflight boundary hardening', () => {
     const pemOut = summarizeSafeHttpErrorBody(JSON.stringify({ message: `Authorization: Bearer ${pemMarker} body` }));
     expect(pemOut).toBe('[REDACTED]');
 
-    // Short valid bare Basic credentials (e.g. base64("u:p") = "dTpw") are redacted without mangling English prose
+    // Short valid bare Basic credentials (including trailing period) are redacted without mangling English prose
     expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: 'rejected Basic dTpw at proxy' }))).toBe(
       'rejected Basic [REDACTED] at proxy',
+    );
+    expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: 'rejected Basic dTpw.' }))).toBe(
+      'rejected Basic [REDACTED].',
     );
     expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: 'Basic auth failed: repository not found' }))).toBe(
       'Basic auth failed: repository not found',
     );
 
-    // URL passwords containing punctuation (which could look like an email suffix before '@') are masked whole
+    // URL passwords containing punctuation or literal '@' (including dotless proxy/DB hosts) are masked whole
     const punctUrl = 'sftp://deploy:violet!orchid@files.acme.net/upload';
     const punctSummary = summarizeSafeHttpErrorBody(JSON.stringify({ message: `upstream ${punctUrl} failed` }));
     expect(punctSummary).not.toContain('violet');
     expect(punctSummary).not.toContain('orchid');
     expect(redactStderrText(punctUrl)).toBe('sftp://[REDACTED]@files.acme.net/upload');
+
+    const httpAtUrl = 'http://deploy:pa@ss@corp-proxy/fetch';
+    expect(redactStderrText(httpAtUrl)).toBe('http://[REDACTED]@corp-proxy/fetch');
+    expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: `failed ${httpAtUrl}` }))).toBe(
+      'failed http://[REDACTED]@corp-proxy/fetch',
+    );
+
+    const pgAtUrl = 'postgres://app:pa@ss@db-host/app';
+    expect(redactStderrText(pgAtUrl)).toBe('postgres://[REDACTED]@db-host/app');
+    expect(redactStderrText('http://alice@acme.org:mysecret@proxy/path')).toBe('http://[REDACTED]@proxy/path');
+    expect(redactStderrText('https://example.com?email=a@b.com')).toBe('https://example.com?email=[REDACTED-pii.email]');
 
     // Folded / newline-split auth headers and bare tokens stay redacted in raw stderr/trace paths
     expect(redactHttpCredentials(`Authorization: Basic\r\n  ${basicB64}`)).not.toContain(basicB64);
