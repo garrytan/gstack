@@ -185,7 +185,7 @@ export function assertEnvelopeArrayField(
   return val;
 }
 
-const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/?#]+@|[^\s/?#:]+:(?!\d+[/?#])[^\s/]*@)/g;
+const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/?#]+@|[^\s/?#:]*:[^\s/]*@)/g;
 const EXPLICIT_AUTH_HEADER_RE =
   /\b((?:Proxy-)?Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)(?!\[REDACTED(?:[-:][A-Za-z0-9._-]+)?\](?:[\s,;'"`\)\]}]|$))['"]?[^\s,;'"`]+['"]?/gi;
 const BARE_AUTH_TOKEN_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=%-]{8,}/gi;

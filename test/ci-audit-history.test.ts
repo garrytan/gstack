@@ -607,7 +607,10 @@ describe('Step 11 transport & preflight boundary hardening', () => {
     expect(redactStderrText(pgAtUrl)).toBe('postgres://[REDACTED]@db-host/app');
     expect(redactStderrText(['http://alice@acme.org', ':mysecret', '@proxy/path'].join(''))).toBe('http://[REDACTED]@proxy/path');
     expect(redactStderrText(['sftp://deploy', ':vio#let', '@corp-proxy/upload'].join(''))).toBe('sftp://[REDACTED]@corp-proxy/upload');
+    expect(redactStderrText(['sftp://deploy', ':1234#abc', '@files.acme.net/upload'].join(''))).toBe('sftp://[REDACTED]@files.acme.net/upload');
+    expect(redactStderrText(['sftp://', ':1234#abc', '@files.acme.net/upload'].join(''))).toBe('sftp://[REDACTED]@files.acme.net/upload');
     expect(redactStderrText(['ftp://backup', ':pa?ss', '@files.acme.net/x'].join(''))).toBe('ftp://[REDACTED]@files.acme.net/x');
+    expect(redactStderrText(['ftp://backup', ':99?secret', '@files.acme.net/x'].join(''))).toBe('ftp://[REDACTED]@files.acme.net/x');
     expect(redactStderrText('https://example.com?email=a@b.com')).toBe('https://example.com?email=[REDACTED-pii.email]');
     expect(redactStderrText('https://example.com:8443/path?email=a@b.com')).toBe('https://example.com:8443/path?email=[REDACTED-pii.email]');
     expect(redactHttpCredentials(['Authorization: token ', '0123456789abcdef'.repeat(2), '01234567'].join(''))).toBe(
