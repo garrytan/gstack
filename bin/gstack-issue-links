@@ -128,7 +128,7 @@ function main(argv: string[]): number {
   if (argv.includes('--help') || argv.includes('-h')) { process.stdout.write(HELP + '\n'); return EXIT.ok; }
   const json = argv.includes('--json');
   const repoRoot = git(['rev-parse', '--show-toplevel'], process.cwd())?.trim() ?? process.cwd();
-  const base = flags(argv, '--base')[0] ?? resolveBaseBranch(repoRoot);
+  const base = resolveBaseBranch(repoRoot, flags(argv, '--base')[0]);
   const explicit: number[] = [];
   for (const raw of flags(argv, '--issue')) {
     if (!/^\d+$/.test(raw)) { process.stderr.write(`gstack-issue-links: --issue must be a positive integer, got ${JSON.stringify(raw)}\n`); return EXIT.usage; }
@@ -199,4 +199,4 @@ function main(argv: string[]): number {
   return links.unreadable.length ? EXIT.fail : EXIT.ok;
 }
 
-process.exit(main(process.argv.slice(2)));
+try { process.exit(main(process.argv.slice(2))); } catch (e) { process.stderr.write(`gstack-issue-links: ${e instanceof Error ? e.message : String(e)}\n`); process.exit(EXIT.usage); }

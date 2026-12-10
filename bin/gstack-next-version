@@ -39,6 +39,7 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { shellArg } from '../lib/run-evidence';
+import { usableBase } from '../lib/default-base';
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -494,6 +495,10 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
       }
     }
     if (!base) base = "main";
+  }
+  if (!usableBase(base.replace(/^origin\//, ""))) {
+    console.error(`Error: --base must be a usable branch name (got ${JSON.stringify(base)})`);
+    process.exit(2);
   }
   if (!bump) {
     console.error("Error: --bump is required (major|minor|patch|micro)");

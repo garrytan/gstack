@@ -202,15 +202,21 @@ function scalar(value: string): string { return value.replace(/\s+#.*$/, '').tri
  * run reports its caller's file and its jobs as `<calling job> / <job>`, so a caller's run is a run of the lane (GST-971).
  * Display names keep `${{ … }}` expressions as written; an unreadable tree or file has no trigger and no callers.
  */
+function skippedWorkflows(names: string[]): string[] {
+  return names.filter(n => /\.ya?ml$/.test(n) && !WORKFLOW_FILE.test(n));
+}
+
 function warnSkipped(skipped: string[]): void {
-  if (skipped.length) process.stderr.write(`gstack pregate: skipped workflow files whose names no lane can carry (outside [A-Za-z0-9_.()-] or leading '-'): ${skipped.join(', ')}\n`);
+  if (!skipped.length) return;
+  const clean = (n: string) => n.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/g, '?');
+  process.stderr.write(`gstack pregate: skipped workflow files whose names no lane can carry (must start [A-Za-z0-9_] and use only [A-Za-z0-9_.()-]): ${skipped.map(clean).join(', ')}\n`);
 }
 
 export function workflowCallers(repoRoot: string, tree: string, workflow: string, job: string): { dispatch: boolean; jobName: string; callers: Array<{ file: string; dispatch: boolean; jobs: string[] }> } {
   const git = (args: string[]) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
-  const ls = git(['ls-tree', '--name-only', `${tree}:.github/workflows`]);
-  const listed = ls.status === 0 ? ls.stdout.split('\n').filter(Boolean) : [];
-  warnSkipped(listed.filter(n => /\.ya?ml$/.test(n) && !WORKFLOW_FILE.test(n)));
+  const ls = git(['ls-tree', '-z', '--name-only', `${tree}:.github/workflows`]);
+  const listed = ls.status === 0 ? ls.stdout.split('\0').filter(Boolean) : [];
+  warnSkipped(skippedWorkflows(listed));
   const names = listed.filter(n => WORKFLOW_FILE.test(n)).sort();
   const want = `./.github/workflows/${workflow}`;
   let dispatch = false;
@@ -246,7 +252,7 @@ export function discoverLanes(repoRoot: string, platform: NodeJS.Platform = proc
   try {
     const all = fs.readdirSync(dir).sort();
     names = all.filter(n => WORKFLOW_FILE.test(n));
-    warnSkipped(all.filter(n => /\.ya?ml$/.test(n) && !WORKFLOW_FILE.test(n)));
+    warnSkipped(skippedWorkflows(all));
   } catch { return []; }
   let scripts: Record<string, string> = {};
   try { scripts = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).scripts ?? {}; } catch { /* no package scripts */ }

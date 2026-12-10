@@ -207,7 +207,7 @@ if [ -n "$HEAD_REF" ] || [ "${2:-}" = "--head" ]; then
   if ! git rev-parse --verify -q "${HEAD_REF}^{commit}" >/dev/null 2>&1; then
     _print_flags
     echo "SCOPE_ERROR=no_head"
-    echo "# --head '${HEAD_REF}' is not a commit in this repository"
+    echo "# --head '$(printf %s "$HEAD_REF" | tr '\r\n' ' ')' is not a commit in this repository"
     exit 2
   fi
   if ! git merge-base "${BASE_SHA}" "${HEAD_REF}" >/dev/null 2>&1; then

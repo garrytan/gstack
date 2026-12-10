@@ -183,14 +183,18 @@ export function readLedger(file: string | null): NoStopRecord[] {
   return rows;
 }
 
-export function appendLedger(file: string, record: NoStopRecord): NoStopRecord[] {
+export function appendLedger(file: string, record: NoStopRecord, opts?: { lockWaitMs?: number }): NoStopRecord[] {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const lock = `${file}.lock`;
-  const deadline = Date.now() + 10_000;
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const ours = (): boolean => { try { return fs.readFileSync(lock, 'utf8').trim() === token; } catch { return false; } };
+  const deadline = Date.now() + (opts?.lockWaitMs ?? 10_000);
   for (;;) {
-    try { fs.writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' }); break; }
+    try { fs.writeFileSync(lock, `${token}\n`, { flag: 'wx' }); break; }
     catch {
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > 30_000) { fs.unlinkSync(lock); continue; } } catch { continue; }
+      let stale = false;
+      try { stale = Date.now() - fs.statSync(lock).mtimeMs > 30_000; } catch { /* lock vanished or unreadable; the deadline below still bounds the wait */ }
+      if (stale) { try { fs.unlinkSync(lock); } catch { /* a racer released or stole it */ } }
       if (Date.now() > deadline) throw new Error(`no-stop ledger at ${file} is locked by another process; retry`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
@@ -201,9 +205,10 @@ export function appendLedger(file: string, record: NoStopRecord): NoStopRecord[]
     try {
       const fd = fs.openSync(tmp, 'w');
       try { fs.writeSync(fd, JSON.stringify(rows, null, 2) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      if (!ours()) throw new Error(`no-stop ledger at ${file} is locked by another process; retry`);
       fs.renameSync(tmp, file);
     } catch (e) { try { fs.unlinkSync(tmp); } catch { /* already renamed, or never created */ } throw e; }
     try { const dfd = fs.openSync(path.dirname(file), 'r'); try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); } } catch { /* directory fsync unsupported here */ }
     return rows;
-  } finally { try { fs.unlinkSync(lock); } catch { /* released, or stolen as stale */ } }
+  } finally { if (ours()) { try { fs.unlinkSync(lock); } catch { /* released already */ } } }
 }

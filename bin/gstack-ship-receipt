@@ -1016,4 +1016,4 @@ function main(argv: string[]): number {
   return EXIT.usage;
 }
 
-process.exitCode = main(process.argv.slice(2));
+try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`gstack-ship-receipt: ${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = EXIT.usage; }

@@ -150,4 +150,4 @@ function main(argv: string[]): number {
   return usage(`unknown command ${cmd}`);
 }
 
-process.exitCode = main(process.argv.slice(2));
+try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`gstack-ship-policy: ${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = EXIT.usage; }

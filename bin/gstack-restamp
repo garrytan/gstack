@@ -168,4 +168,4 @@ function report(r: RestampResult, json: boolean, staging: Staging | null = null)
   return code;
 }
 
-process.exitCode = main(process.argv.slice(2));
+try { process.exitCode = main(process.argv.slice(2)); } catch (e) { process.stderr.write(`gstack-restamp: ${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = EXIT.usage; }

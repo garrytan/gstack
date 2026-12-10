@@ -39,6 +39,23 @@ describe('lib/no-stop: what qualifies', () => {
     expect(checkNoStop({ cls: 'pregate-flake-rerun', reason: 'ok', evidence: 'run-1', prior: [] }).ok).toBe(true);
   });
 
+  test('readLedger refuses a non-array ledger; appendLedger respects a held lock and steals a stale one', () => {
+    const notArray = path.join(tmp, 'not-array-ledger.json');
+    fs.writeFileSync(notArray, '{"class":"autoplan-regate"}');
+    expect(() => readLedger(notArray)).toThrow(/unreadable/);
+    const locked = path.join(tmp, 'locked-ledger.json');
+    fs.writeFileSync(locked, '[]');
+    fs.writeFileSync(`${locked}.lock`, 'other-holder\n');
+    expect(() => appendLedger(locked, { class: 'autoplan-regate', reason: 'r', evidence: 'e' }, { lockWaitMs: 60 })).toThrow(/locked/);
+    const stale = path.join(tmp, 'stale-ledger.json');
+    fs.writeFileSync(stale, '[]');
+    fs.writeFileSync(`${stale}.lock`, 'dead-holder\n');
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(`${stale}.lock`, old, old);
+    expect(appendLedger(stale, { class: 'autoplan-regate', reason: 'r', evidence: 'e' }).length).toBe(1);
+    expect(fs.existsSync(`${stale}.lock`)).toBe(false);
+  });
+
   test('scoped-fix-check: a docs-only or timeout-only round-2 fix qualifies once; code, skill prose or a second one stops autoplan evidence qualifies', () => {
     expect(check('scoped-fix-check', diff('docs/review-policy-notes.md', ['old wording'], ['new wording']))).toMatchObject({ ok: true, detail: expect.stringContaining('docs-only') });
     expect(check('scoped-fix-check', TIMEOUT)).toMatchObject({ ok: true, detail: expect.stringContaining('timeout-only') });
