@@ -85,7 +85,7 @@ The daemon model means:
 
 ### State file
 
-The server writes `.gstack/browse.json` (atomic write via tmp + rename, mode 0o600):
+The server writes `.gstack/browse.json` (atomic write via tmp + rename, mode 0o600). When the project sits inside a cloud-synced folder, the state file, logs and Chromium profile move to an owner-only local directory under `<gstack state root>/browse-state/<project-key>/` instead (`browse/src/cloud-sync.ts`):
 
 ```json
 { "pid": 12345, "port": 34567, "token": "uuid-v4", "startedAt": "...", "binaryVersion": "abc123" }
