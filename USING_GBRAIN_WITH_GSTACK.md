@@ -148,6 +148,7 @@ Storage: `~/.gstack/gbrain-repo-policy.json`, mode 0600, schema-versioned so fut
 /sync-gbrain --full         # full reindex (~25-35 minutes on a big Mac)
 /sync-gbrain --code-only    # only the code stage; skip memory + brain-sync
 /sync-gbrain --dry-run      # preview what would sync; no writes
+/sync-gbrain --embed        # after sync, embed stale pages (corpus-wide) when >0 changed; off by default
 ```
 
 The skill runs three stages — code, memory, brain-sync — independently. A failure in one doesn't block the others. State persists to `~/.gstack/.gbrain-sync-state.json` so re-running picks up cleanly.
