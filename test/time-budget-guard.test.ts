@@ -14,6 +14,7 @@ import {
 } from '../lib/time-budget';
 import { checkContract, nextOutcome, parseContract, parseTranscript } from '../lib/skill-contract';
 import { readFrontmatter } from '../lib/skill-route';
+import { outsideVoiceCommand } from '../scripts/resolvers/outside-voice';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { CONTRACT_HOOK, ROOT, hookEnv, result, runHook, say, skillsDir, tool, user } from './helpers/skill-contract-fixture';
 
@@ -338,6 +339,112 @@ describe('outside-voice and claude-code deadline skip (pre-diff, zero spawn)', (
       },
     );
     expect(noFlag.stdout).not.toContain('"reason":"time_budget"');
+  });
+
+  test('bin/gstack-outside-voice evaluates respectDeadline after selectRunner for host-subagent --fallback api without --result and unlinks symlink --out before write', async () => {
+    const emptyDir = makeTempDir('gstack-tb-fb-');
+    const state = makeTempDir('gstack-tb-fb-state-');
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'codex_reviews: enabled\n');
+    const promptFile = path.join(emptyDir, 'prompt.md');
+    fs.writeFileSync(promptFile, 'Review this diff.\n');
+    const outFile = path.join(emptyDir, 'out.md');
+    const victimOut = path.join(emptyDir, 'victim.md');
+    const victimMeta = path.join(emptyDir, 'victim-meta.json');
+    fs.writeFileSync(victimOut, 'DO_NOT_OVERWRITE_OUT');
+    fs.writeFileSync(victimMeta, '{"keep":true}');
+    let symlinkCreated = false;
+    if (!isWin32) {
+      fs.symlinkSync(victimOut, outFile);
+      fs.symlinkSync(victimMeta, `${outFile}.meta.json`);
+      symlinkCreated = true;
+    }
+
+    let apiHits = 0;
+    const srv = Bun.serve({
+      port: 0,
+      fetch() {
+        apiHits++;
+        return Response.json({ model: 'gpt-6.2-astra', choices: [{ message: { content: 'VERDICT: CLEAN\n' } }] });
+      },
+    });
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const bin = path.join(ROOT, 'bin', 'gstack-outside-voice');
+      const r = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), bin, 'run', '--runner', 'host-subagent', '--fallback', 'api', '--model', 'astra', '--prompt', promptFile, '--out', outFile, '--pass', 'edge-case', '--cwd', emptyDir],
+        {
+          cwd: emptyDir,
+          env: {
+            ...process.env,
+            GSTACK_STATE_ROOT: state,
+            OPENAI_API_KEY: 'sk-test',
+            OPENAI_BASE_URL: `http://127.0.0.1:${srv.port}/v1`,
+            GSTACK_DEADLINE_EPOCH: String(nowSec + 180),
+          },
+          encoding: 'utf8',
+          timeout: 15_000,
+        },
+      );
+      expect(r.status, r.stderr).toBe(0);
+      expect(apiHits).toBe(0);
+      expect(r.stdout).toContain('OUTSIDE_STATUS: skipped reason=time_budget');
+      expect(r.stdout).toContain('provider=api');
+      const meta = JSON.parse(fs.readFileSync(`${outFile}.meta.json`, 'utf8'));
+      expect(meta).toMatchObject({ status: 'skipped', reason: 'time_budget', runner: 'api' });
+      if (symlinkCreated) {
+        expect(fs.lstatSync(outFile).isSymbolicLink()).toBe(false);
+        expect(fs.lstatSync(`${outFile}.meta.json`).isSymbolicLink()).toBe(false);
+        expect(fs.statSync(outFile).mode & 0o777).toBe(0o600);
+        expect(fs.statSync(`${outFile}.meta.json`).mode & 0o777).toBe(0o600);
+        expect(fs.readFileSync(victimOut, 'utf8')).toBe('DO_NOT_OVERWRITE_OUT');
+        expect(fs.readFileSync(victimMeta, 'utf8')).toBe('{"keep":true}');
+      }
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test('Codex pre-diff deadline regex rejects leading zeros like DEADLINE_EPOCH_RE', () => {
+    const cmd = outsideVoiceCommand(
+      {
+        host: 'codex',
+        skillName: 'review',
+        paths: { binDir: '/fake/bin', skillRoot: '/fake/root' },
+      } as any,
+      { timeoutMs: 300_000, respectDeadline: true },
+    );
+    expect(cmd).toContain('^[1-9][0-9]{8,10}$');
+    expect(cmd).not.toContain('^[0-9]{9,11}$');
+  });
+
+  test('bin/gstack-claude-code --respect-deadline clamps stdinBudgetMs to 0x7fffffff for deadlines >24.85 days out', async () => {
+    const emptyDir = makeTempDir('gstack-tb-cc-far-');
+    const nowSec = Math.floor(Date.now() / 1000);
+    const bin = path.join(ROOT, 'bin', 'gstack-claude-code');
+    const proc = Bun.spawn(
+      [process.execPath, ...bunIsolationArgs(), bin, '--cwd', emptyDir, '--access', 'read-only', '--timeout-ms', '120000', '--respect-deadline'],
+      {
+        cwd: emptyDir,
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'pipe',
+        env: {
+          ...process.env,
+          GSTACK_CLAUDE_BIN: '/nonexistent/claude-binary-must-fail-after-stdin',
+          GSTACK_DEADLINE_EPOCH: String(nowSec + 30 * 86_400),
+        },
+      },
+    );
+    // Hold stdin open past 1ms so an unclamped 32-bit setTimeout overflow would fire immediately and emit status: skipped.
+    await Bun.sleep(60);
+    proc.stdin.write('review this diff\n');
+    proc.stdin.end();
+    const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    const parsed = JSON.parse(stdout.trim());
+    expect(parsed.status).not.toBe('skipped');
+    expect(parsed.reason).not.toBe('time_budget');
+    expect(exitCode).toBe(1);
   });
 
   test.skipIf(isWin32)('bin/gstack-codex-probe preflight --native-review skips live probes when <240s remain and prints CODEX_MODE: time_budget', () => {

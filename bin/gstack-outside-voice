@@ -19,6 +19,7 @@
  * that runs this command can never lose the status a rewritten shell block would
  * drop; /review's Stop-hook contract reads that line (GEVA-590).
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -122,6 +123,21 @@ function preparePrompt(promptFile: string, opts: { appendBase?: string; cwd: str
 }
 const isRunner = (v: string | undefined): v is RunnerId => !!v && (RUNNER_IDS as readonly string[]).includes(v);
 
+/** Atomically replace `dest` with a private (0600) file via wx temp + rename so symlinks are never followed. */
+function writeFileAtomicPrivate(dest: string, content: string): void {
+  const abs = path.resolve(dest);
+  const dir = path.dirname(abs);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(abs)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  try {
+    fs.writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, abs);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
+}
+
 async function initCodexWindowsContainment(outFile: string, json: boolean): Promise<boolean> {
   try {
     await initializeWindowsReviewJob();
@@ -130,8 +146,7 @@ async function initCodexWindowsContainment(outFile: string, json: boolean): Prom
     const raw = e instanceof Error ? e.message : String(e);
     const detail = raw.replace(/^Claude Code Windows process supervision/, 'Codex CLI Windows process supervision');
     const result = { status: 'unavailable', reason: 'supervision_failed', runner: 'codex-cli', detail };
-    fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
-    fs.writeFileSync(`${path.resolve(outFile)}.meta.json`, JSON.stringify(result, null, 2) + '\n');
+    writeFileAtomicPrivate(`${path.resolve(outFile)}.meta.json`, JSON.stringify(result, null, 2) + '\n');
     process.stderr.write(`gstack-outside-voice run: ${detail}\n`);
     if (json) process.stdout.write(JSON.stringify(result) + '\n');
     status('unavailable', 'reason=supervision_failed');
@@ -193,20 +208,22 @@ async function main(argv: string[]): Promise<number> {
   const consent = outsideConsent({ userInvoked: false });
   if (!consent.allowed) {
     const result = { status: 'not_run', reason: 'consent_missing', runner: requested, detail: consent.lines[0] };
-    fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
-    fs.writeFileSync(`${path.resolve(outFile)}.meta.json`, JSON.stringify(result, null, 2) + '\n');
+    writeFileAtomicPrivate(`${path.resolve(outFile)}.meta.json`, JSON.stringify(result, null, 2) + '\n');
     process.stderr.write(consent.lines.join('\n') + '\n');
     if (json) process.stdout.write(JSON.stringify(result) + '\n');
     status('not_run', 'reason=consent_missing');
     return EXIT.refused;
   }
-  const respectDeadline = (pass === 'edge-case' || rest.includes('--respect-deadline')) && requested !== 'host-subagent' && !resultFile;
+  const choice = selectRunner(requested, { model, resultFile }, fallbackText);
+  const effectiveRunner = choice.runner ?? requested;
+  if (choice.runner && statusSink) statusSink.provider = choice.runner;
+  const respectDeadline = (pass === 'edge-case' || rest.includes('--respect-deadline')) && effectiveRunner !== 'host-subagent';
   const writeDeadlineSkip = (remainingS: number | undefined): number => {
     const detail = `remaining ${remainingS ?? 0}s < 240s reserve (GSTACK_DEADLINE_EPOCH)`;
-    const skippedResult = { status: 'skipped', reason: 'time_budget', runner: requested, detail };
-    fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
-    fs.writeFileSync(path.resolve(outFile), `OUTSIDE_STATUS: skipped reason=time_budget\n# Skipped: ${detail}\n`);
-    fs.writeFileSync(`${path.resolve(outFile)}.meta.json`, JSON.stringify(skippedResult, null, 2) + '\n');
+    const skippedResult = { status: 'skipped', reason: 'time_budget', runner: effectiveRunner, detail };
+    const outPath = path.resolve(outFile);
+    writeFileAtomicPrivate(outPath, `OUTSIDE_STATUS: skipped reason=time_budget\n# Skipped: ${detail}\n`);
+    writeFileAtomicPrivate(`${outPath}.meta.json`, JSON.stringify(skippedResult, null, 2) + '\n');
     if (json) process.stdout.write(JSON.stringify(skippedResult) + '\n');
     status('skipped', 'reason=time_budget');
     return EXIT.ok;
@@ -215,7 +232,6 @@ async function main(argv: string[]): Promise<number> {
     const preDeadline = clampOutsideTimeoutMs(timeoutMs ?? 300_000);
     if (preDeadline.skip) return writeDeadlineSkip(preDeadline.remainingS);
   }
-  const choice = selectRunner(requested, { model, resultFile }, fallbackText);
   if (!choice.runner) {
     process.stderr.write(resultLine('gstack-outside-voice run', 'OUTSIDE_RUNNER_UNAVAILABLE', choice.reason) + '\n');
     if (requested === 'codex-cli') process.stderr.write('Codex outside review unavailable: codex-cli not ready and no other runner configured. Missing coverage.\n');
@@ -254,8 +270,7 @@ async function main(argv: string[]): Promise<number> {
   } finally {
     if (prepared) fs.rmSync(prepared.dir, { recursive: true, force: true });
   }
-  fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
-  fs.writeFileSync(`${path.resolve(outFile)}.meta.json`, JSON.stringify(result, null, 2) + '\n');
+  writeFileAtomicPrivate(`${path.resolve(outFile)}.meta.json`, JSON.stringify(result, null, 2) + '\n');
   if (json) process.stdout.write(JSON.stringify(result) + '\n');
   else {
     const detail = outsideStatusLine(result).replace(/^OUTSIDE_STATUS: \S+ /, '') + (result.reason ? ` reason=${result.reason}` : '');
