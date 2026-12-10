@@ -130,7 +130,7 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
       expect(usableBase('*')).toBe(false);
       expect(usableBase('a?b')).toBe(false);
       expect(usableBase('a[b')).toBe(false);
-      expect(usableBase('a/./b')).toBe(false);
+      expect(usableBase('a/.lock/b')).toBe(false);
       expect(usableBase('main')).toBe(true);
       expect(usableBase('release(x)')).toBe(true);
       expect(usableBase('-evil')).toBe(false);
@@ -143,7 +143,7 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
       expect(usableBase('main.')).toBe(false);
       expect(usableBase('a\u200bb')).toBe(false);
       expect(usableBase('a\u2028b')).toBe(false);
-      expect(usableBase('a/./b')).toBe(false);
+      expect(usableBase('a/.lock/b')).toBe(false);
       expect(usableBase('a//b')).toBe(false);
       expect(usableBase('a@{1}')).toBe(false);
       expect(usableBase('/main')).toBe(false);

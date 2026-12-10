@@ -171,13 +171,16 @@ export function ledgerPath(cwd: string): string | null {
 
 export function readLedger(file: string | null): NoStopRecord[] {
   if (!file || !fs.existsSync(file)) return [];
-  const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+  let rows: unknown;
+  try { rows = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; }
   return Array.isArray(rows) ? rows.filter(r => r && typeof r.class === 'string' && typeof r.reason === 'string' && typeof r.evidence === 'string') : [];
 }
 
 export function appendLedger(file: string, record: NoStopRecord): NoStopRecord[] {
   const rows = [...readLedger(file), record];
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(rows, null, 2) + '\n');
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(rows, null, 2) + '\n');
+  fs.renameSync(tmp, file);
   return rows;
 }
