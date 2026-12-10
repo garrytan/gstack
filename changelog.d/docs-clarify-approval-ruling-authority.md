@@ -1,0 +1,1 @@
+- **Clearer approval-ruling docs.** Clarified in the ship policy, troubleshooting, and controller guides when an automated controller can record a review-cap ruling vs. when a cited owner approval (`--owner-ref`) is required or expected, matching how `gstack-approvals rule` behaves during and after a `/gstack-ship` run (#5244).
