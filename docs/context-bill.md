@@ -13,8 +13,8 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.5 KB (~2,180 tok) | 89.0 KB (~21,838 tok) | ~2,722 tok | ~2,756 tok (`/autoplan`) | 1.2 MB (~308,083 tok) | ~90,969 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 55 | 26.1 KB (~6,688 tok) | 1.1 MB (~280,818 tok) | ~4,421 tok | ~18,784 tok (`/design-review`) | 1.7 MB (~445,123 tok) | ~30,411 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 65 | 34.6 KB (~8,868 tok) | 1.2 MB (~302,656 tok) | ~3,600 tok | ~18,784 tok (`/design-review`) | 2.9 MB (~753,206 tok) | ~90,969 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 55 | 26.1 KB (~6,688 tok) | 1.1 MB (~281,042 tok) | ~4,421 tok | ~18,784 tok (`/design-review`) | 1.7 MB (~445,347 tok) | ~30,411 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 65 | 34.6 KB (~8,868 tok) | 1.2 MB (~302,880 tok) | ~3,600 tok | ~18,784 tok (`/design-review`) | 2.9 MB (~753,430 tok) | ~90,969 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 54 opt-in skills omitted), cutting passive session-start frontmatter by ~6,617 tok (75%) vs all 65 shipped top-level skills (pack membership alone: 10 core vs 65 total is ~6,688 tok, 75%).
 
@@ -86,13 +86,13 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/qa-only` | opt-in | 395 B (~99 tok) | 18.3 KB (~4,469 tok); +1.4 KB preamble | 31.5 KB (~7,931 tok); +2 sections | ~44,690 tok | ~111,725 tok | pending counted run |
 | `/ios-qa` | opt-in | 453 B (~114 tok) | 18.2 KB (~4,464 tok); +1.4 KB preamble | 23.5 KB (~5,842 tok); +1 ref | ~44,640 tok | ~111,600 tok | pending counted run |
 | `/pair-agent` | opt-in | 359 B (~90 tok) | 18.1 KB (~4,421 tok); +1.4 KB preamble | 18.1 KB (~4,421 tok) | ~44,210 tok | ~110,525 tok | pending counted run |
+| `/test-audit` | opt-in | 440 B (~110 tok) | 16.1 KB (~3,951 tok); +1.4 KB preamble | 16.1 KB (~3,951 tok) | ~39,510 tok | ~98,775 tok | pending counted run |
 | `/design-motion` | opt-in | 479 B (~120 tok) | 15.5 KB (~3,808 tok); +1.4 KB preamble | 38.5 KB (~9,830 tok); +4 sections | ~38,080 tok | ~95,200 tok | pending counted run |
-| `/test-audit` | opt-in | 440 B (~110 tok) | 15.4 KB (~3,772 tok); +1.4 KB preamble | 15.4 KB (~3,772 tok) | ~37,720 tok | ~94,300 tok | pending counted run |
 | `/make-pdf` | opt-in | 393 B (~98 tok) | 15.2 KB (~3,688 tok) | 15.2 KB (~3,688 tok) | ~36,880 tok | ~92,200 tok | pending counted run |
 | `/ubicloud` | opt-in | 403 B (~101 tok) | 14.9 KB (~3,641 tok); +1.4 KB preamble | 14.9 KB (~3,641 tok) | ~36,410 tok | ~91,025 tok | pending counted run |
 | `/document-release` | opt-in | 402 B (~101 tok) | 14.7 KB (~3,600 tok); +1.4 KB preamble | 60.6 KB (~15,658 tok); +2 sections | ~36,000 tok | ~90,000 tok | pending counted run |
 | `/open-gstack-browser` | opt-in | 404 B (~101 tok) | 13.1 KB (~3,178 tok) | 13.1 KB (~3,178 tok) | ~31,780 tok | ~79,450 tok | pending counted run |
-| `/deslop-shared-libs` | opt-in | 292 B (~73 tok) | 12.8 KB (~3,109 tok) | 12.8 KB (~3,109 tok) | ~31,090 tok | ~77,725 tok | pending counted run |
+| `/deslop-shared-libs` | opt-in | 292 B (~73 tok) | 13.0 KB (~3,154 tok) | 13.0 KB (~3,154 tok) | ~31,540 tok | ~78,850 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 12.5 KB (~3,074 tok); +1.4 KB preamble | 12.5 KB (~3,074 tok) | ~30,740 tok | ~76,850 tok | pending counted run |
 | `/autoplan` | core | 1.6 KB (~402 tok) | 11.2 KB (~2,756 tok); +1.4 KB preamble | 119.4 KB (~31,155 tok); +10 sections, +1 ref | ~27,560 tok | ~68,900 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 1](#measured-eval-notes)) |
 | `/office-hours` | core | 1.2 KB (~308 tok) | 11.2 KB (~2,748 tok); +1.4 KB preamble | 125.6 KB (~32,789 tok); +11 sections | ~27,480 tok | ~68,700 tok | pending counted run |
