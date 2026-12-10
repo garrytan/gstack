@@ -598,8 +598,11 @@ export class BrowserManager {
       path.resolve(__dirname, '..', '..', 'extension'),
       // Global gstack install
       path.join(process.env.HOME || '', '.claude', 'skills', 'gstack', 'extension'),
-      // Git repo root (detected via BROWSE_STATE_FILE location)
+      // Git repo root (detected via BROWSE_PROJECT_DIR or BROWSE_STATE_FILE location)
       (() => {
+        if (process.env.BROWSE_PROJECT_DIR) {
+          return path.join(process.env.BROWSE_PROJECT_DIR, '.claude', 'skills', 'gstack', 'extension');
+        }
         const stateFile = process.env.BROWSE_STATE_FILE || '';
         if (stateFile) {
           const repoRoot = path.resolve(path.dirname(stateFile), '..');

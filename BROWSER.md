@@ -472,7 +472,7 @@ cookie stores; headed sessions still share the default Chromium profile.
 Headless startup, stop, disconnect, and shutdown leave that profile's locks
 and their holder alone. Headed launches retain stale-lock cleanup, and
 headed-versus-headed arbitration is unchanged. State lives at
-`<project>/.gstack/browse.json`.
+`<project>/.gstack/browse.json`. When the project sits inside a cloud-synced folder (iCloud Drive, OneDrive, Dropbox, Google Drive, Box and similar, including symlinks into them), browse instead keeps its state file, logs and Chromium profile in an owner-only local directory under `<gstack state root>/browse-state/<project-key>/` (`~/.gstack` by default) and prints a one-time notice; `BROWSE_STATE_FILE` overrides it.
 
 | Workspace | State file | Port |
 |-----------|-----------|------|
@@ -926,7 +926,9 @@ with your tabs and bookmarks stays untouched.
 - **Pair-agent** sessions (the remote agent drives your local browser)
 
 Headed browse keeps one Chromium profile per project, at
-`<project>/.gstack/chromium-profile` (`CHROMIUM_PROFILE` still wins). The first
+`<project>/.gstack/chromium-profile` (`CHROMIUM_PROFILE` still wins; a project
+inside a cloud-synced folder uses `chromium-profile` in its relocated local
+state directory, see [Multi-workspace isolation](#multi-workspace-isolation)). The first
 headed start copies your logins from `~/.gstack/chromium-profile` when no browser
 is using it, and otherwise starts fresh and prints how to import. If a live
 browser already holds the project's profile, browse names it and stops instead
@@ -1851,7 +1853,7 @@ the global `~/.gstack/browser-skills/foo/` only inside project-a.
 |----------|---------|-------------|
 | `BROWSE_PORT` | 0 (random 10000–49151) | Fixed port for the HTTP server (debug override) |
 | `BROWSE_IDLE_TIMEOUT` | 1800000 (30 min) | Idle shutdown timeout in ms |
-| `BROWSE_STATE_FILE` | `.gstack/browse.json` | Path to state file. Its parent dir gets owner-only (0700) hardening only when gstack owns it — shared sticky dirs (`/tmp`, `/var/tmp`), foreign-owned dirs, symlinked dirs, and (under root) any world-writable dir are left untouched with a one-time warning (v1.72.0.0+) |
+| `BROWSE_STATE_FILE` | `.gstack/browse.json` (`<gstack state root>/browse-state/<project-key>/browse.json` when the project is in a cloud-synced folder) | Path to state file. Its parent dir gets owner-only (0700) hardening only when gstack owns it — shared sticky dirs (`/tmp`, `/var/tmp`), foreign-owned dirs, symlinked dirs, and (under root) any world-writable dir are left untouched with a one-time warning (v1.72.0.0+) |
 | `BROWSE_SERVER_SCRIPT` | auto-detected | Path to `server.ts` |
 | `BROWSE_CDP_URL` | (none) | Set to `channel:chrome` for real-browser mode |
 | `BROWSE_CDP_PORT` | 0 | CDP port (used internally) |

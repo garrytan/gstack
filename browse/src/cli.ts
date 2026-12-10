@@ -15,7 +15,7 @@ import { spawn as nodeSpawn } from 'child_process';
 import { safeUnlink, safeUnlinkQuiet, safeKill, isProcessAlive } from './error-handling';
 import { readPidStartTime, readPidCmdline } from './xvfb';
 import { writeSecureFile, mkdirSecure } from './file-permissions';
-import { resolveConfig, ensureStateDir, readVersionHash, isPairAgentEnabled, resolveChromiumProfile } from './config';
+import { resolveConfig, ensureStateDir, assertTrustedRelocatedStateFile, readVersionHash, isPairAgentEnabled, resolveChromiumProfile } from './config';
 import { resolveProxy, computeConfigHash, explicitDirect, ProxyConfigError, PROXY_TROUBLESHOOTING } from './proxy-config';
 import { publicOnlyFromEnv, PublicOnlyConfigError } from './public-only';
 import { redactProxyUrl } from './proxy-redact';
@@ -211,6 +211,7 @@ interface ServerState {
 
 // ─── State File ────────────────────────────────────────────────
 function readState(): ServerState | null {
+  assertTrustedRelocatedStateFile(config);
   try {
     const data = fs.readFileSync(config.stateFile, 'utf-8');
     return JSON.parse(data);
@@ -776,7 +777,8 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
     // when the CLI exits, the server dies with it. Use Node's child_process.spawn
     // with { detached: true } instead, which is the gold standard for Windows
     // process independence. Credit: PR #191 by @fqueiro.
-    const extraEnvStr = JSON.stringify({ BROWSE_STATE_FILE: config.stateFile, BROWSE_PARENT_PID: parentPid, ...(extraEnv || {}) });
+    const forwardedProjectDir = path.resolve(config.stateDir) !== path.resolve(config.projectDir, '.gstack') ? config.projectDir : '';
+    const extraEnvStr = JSON.stringify({ BROWSE_STATE_FILE: config.stateFile, BROWSE_PROJECT_DIR: forwardedProjectDir, BROWSE_PARENT_PID: parentPid, ...(extraEnv || {}) });
     // The daemon's real process is spawned inside the launcher's own
     // `node -e` invocation, not in cli.ts's process — so the log file has
     // to be opened from inside the launcher string too; an fd opened here
@@ -808,7 +810,7 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
       detached: true,
       windowsHide: true,
       stdio: ['ignore', daemonLogFd, daemonLogFd],
-      env: { ...process.env, BROWSE_STATE_FILE: config.stateFile, BROWSE_PARENT_PID: parentPid, ...extraEnv },
+      env: { ...process.env, BROWSE_STATE_FILE: config.stateFile, BROWSE_PROJECT_DIR: path.resolve(config.stateDir) !== path.resolve(config.projectDir, '.gstack') ? config.projectDir : '', BROWSE_PARENT_PID: parentPid, ...extraEnv },
     });
     child.unref();
     if (child.pid) spawnedServer = { pid: child.pid, startTime: readPidStartTime(child.pid) };
