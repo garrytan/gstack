@@ -359,6 +359,12 @@ export function renderCutText(res: CutResult, opts: { publicSafe?: boolean; repo
   }
   if (res.slice_check) {
     lines.push(`Slice check: ${res.slice_check.source_lines} / ${res.slice_check.cap_source_lines} source lines (${res.slice_check.line_count_mode}; strict=${res.slice_check.strict ? 'yes' : 'no'})`);
+    for (const b of res.slice_check.blob_reverts ?? []) {
+      lines.push(`- [blob-revert:${b.kind}] ${b.path}: ${b.detail}`);
+    }
+    for (const u of res.slice_check.unexplained_deletions ?? []) {
+      lines.push(`- [unexplained-delete:${u.kind}] ${u.path}: ${u.detail}`);
+    }
   }
   return sanitizeText(lines.join('\n'), opts);
 }

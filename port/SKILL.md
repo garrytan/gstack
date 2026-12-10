@@ -87,23 +87,21 @@ Manage large language or engine ports against a reference implementation using `
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port plan --base origin/main
    ```
-   Inspect the slice table, strict flags, dependency order, and mutually exclusive cut recipes.
-   The static plan is an `unverified` **draft**: no slice is landable until it passes typecheck/build **and** a runtime test or parity suite (not `tsc` or a typechecker alone).
-   Configure `commands.verify_cmd` with that runtime test/parity suite (plus optional `commands.smoke_cmd`), then verify and repair slice order:
+   The static plan is an `unverified` **draft**: no slice is landable until it passes typecheck/build **and** a runtime test or parity suite (not `tsc` alone).
+   Set `commands.verify_cmd` (plus optional `smoke_cmd`), then verify and repair slice order:
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port plan --base origin/main --verify --allow-repo-commands --write plan.json
    ```
-   Compile-only `verify_cmd` without tests in `smoke_cmd` warns `PORT_VERIFY_NO_TESTS` (opt out only via `commands.verify_skips_tests: true`). It checks each slice stacked on earlier ones, moving files or parts until all pass (`verified`). For hub interfaces or cycles, use `commands.edges_cmd` (or local `--edges-cmd`; refused under `--ci`) to feed exact JSONL `from -> to` edges (`trunk`/`base` spans) for bottom-up SCC packing. Nothing raises the cap (`edges_cmd`, repair, or `plan_hints`): oversized cycles exit `1` (`PORT_SLICE_SCC_OVERSIZED`) and unpassable work exits `1` (`PORT_SLICE_VERIFY_FAILED`). Early stops are never `ok` (`status=verify_incomplete`, `first_unverified_slice`); cut only `ready_to_cut: true` slices. Resume with `--verify-resume plan.json`; track landing with `status --plan plan.json`.
-3. **Cut a verified slice cleanly onto live base** (always 3-way via `git merge-tree --write-tree --merge-base`; fetches live base first, verifies predecessor slices landed, preserves concurrent base edits and file modes, never uses `git restore --source`):
+   Compile-only `verify_cmd` warns `PORT_VERIFY_NO_TESTS` (opt out via `commands.verify_skips_tests: true`). For hub cycles, configure `commands.edges_cmd` (or local `--edges-cmd`; refused in `--ci`) for bottom-up SCC packing. Nothing raises the cap (`PORT_SLICE_SCC_OVERSIZED`, `PORT_SLICE_VERIFY_FAILED`); early stops stay `verify_incomplete` (`first_unverified_slice`). Cut only `ready_to_cut: true` slices; resume with `--verify-resume plan.json`; track via `status --plan plan.json`.
+3. **Cut a verified slice onto live base** (fetches base, always 3-way `merge-tree`, checks predecessors, preserves base edits/modes/trailers; `--dry-run` previews, `--onto` stacks):
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port cut --plan plan.json --slice slice-01 --branch port/slice-01
    ```
-   Use `--dry-run` to preview without touching refs, or `--onto <branch>` (must contain live base) for stacked local cuts.
-4. **Gate a submitted slice PR** (base freshness `behind=0`, blob-revert guard, unexplained test/guard deletion guard, size, strict rules, and executed parity):
+4. **Gate a submitted slice PR** (base freshness, blob-revert/delete guards, size, strict rules, executed parity):
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port check-slice --base origin/main --head HEAD --fetch --run-parity --allow-repo-commands
    ```
-   Fail-closed exit-1 codes: `PORT_BASE_STALE`, `PORT_SLICE_BLOB_REVERT`, `PORT_SLICE_UNEXPLAINED_DELETE`, `PORT_CUT_CONFLICT`, `PORT_CUT_PREDECESSOR_UNLANDED` (and exit-3 `PORT_BASE_FETCH_FAILED`). Test/guard deletions require an exact-path `Port-Delete-Reason: <path> -- <reason>` commit trailer; intentional blob reverts in CI require both `Port-Revert-Reason:` and the configured `guards.accept_revert_label` PR label.
+   Guard codes: `PORT_BASE_STALE`, `PORT_SLICE_BLOB_REVERT`, `PORT_SLICE_UNEXPLAINED_DELETE`, `PORT_CUT_CONFLICT`, `PORT_CUT_PREDECESSOR_UNLANDED`, `PORT_BASE_FETCH_FAILED`. Deletions need exact-path `Port-Delete-Reason:`; CI reverts need `Port-Revert-Reason:` plus `guards.accept_revert_label`.
 5. **Track 3-way gap, tree-entry landing progress, and overdue base syncs:**
    ```bash
    ~/.claude/skills/gstack/bin/gstack-port status --base origin/main

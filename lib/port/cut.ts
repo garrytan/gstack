@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { countBehindBase } from './base-fetch';
 import { runCheckSlice } from './check-slice';
-import { isRegularFileMode, readBlobStrict, runMergeFile3Way } from './content-guard';
+import { isRegularFileMode, parseCommitTrailers, readBlobStrict, runMergeFile3Way } from './content-guard';
 import { registerCleanupHook } from './exec';
 import {
   assertFullHistory,
@@ -24,6 +24,7 @@ import { getPortStateDir } from './report';
 import { loadSavedPlan } from './status-plan';
 import {
   PortError,
+  type CheckSliceResult,
   type CutResult,
   type LineCountMode,
   type LoadedPortConfig,
@@ -379,7 +380,7 @@ export async function runCut(opts: RunCutOpts): Promise<CutResult> {
     );
   }
 
-  const commitMsg = `port: cut ${targetSlice.id} onto ${ontoRef} (${ontoSha.slice(0, 12)})`;
+  const commitMsg = buildCutCommitMessage(repoRoot, planMergeBase, planTrunkSha, targetSlice, ontoRef, ontoSha);
   const ct = runGit(
     repoRoot,
     ['-c', 'commit.gpgsign=false', 'commit-tree', merged.mergedTree, '-p', ontoSha, '-m', commitMsg],
@@ -391,20 +392,52 @@ export async function runCut(opts: RunCutOpts): Promise<CutResult> {
   const candidateSha = ct.stdout.trim();
   result.commit_sha = candidateSha;
 
-  result.slice_check = await runCheckSlice({
-    repoRoot,
-    loaded,
-    headRef: candidateSha,
-    capOverride: cap,
-    lineCountModeOverride: lineMode,
-    baseShaOverride: ontoSha,
-    trunkShaOverride: planTrunkSha,
-    planMergeBase,
-    planDeletedFiles: targetSlice.deleted_files,
-    skipParityCheck: true,
-  });
+  try {
+    result.slice_check = await runCheckSlice({
+      repoRoot,
+      loaded,
+      headRef: candidateSha,
+      capOverride: cap,
+      lineCountModeOverride: lineMode,
+      baseShaOverride: ontoSha,
+      trunkShaOverride: planTrunkSha,
+      planMergeBase,
+      planDeletedFiles: targetSlice.deleted_files,
+      skipParityCheck: true,
+    });
+  } catch (err) {
+    if (err instanceof PortError) {
+      if (err.gateResult && typeof err.gateResult === 'object' && 'head_ref' in err.gateResult) {
+        result.slice_check = err.gateResult as CheckSliceResult;
+      }
+      throw new PortError(err.code, err.message, { gateResult: result });
+    }
+    throw err;
+  }
 
   return publishCutBranch(repoRoot, branch, candidateSha, Boolean(opts.dryRun), Boolean(opts.force), result);
+}
+
+function buildCutCommitMessage(
+  repoRoot: string,
+  planMergeBase: string,
+  planTrunkSha: string,
+  slice: SliceSpec,
+  ontoRef: string,
+  ontoSha: string,
+): string {
+  const subject = `port: cut ${slice.id} onto ${ontoRef} (${ontoSha.slice(0, 12)})`;
+  const slicePaths = new Set<string>([...slice.files, ...slice.deleted_files]);
+  const delTrailers = parseCommitTrailers(repoRoot, planMergeBase, planTrunkSha, 'Port-Delete-Reason');
+  const revTrailers = parseCommitTrailers(repoRoot, planMergeBase, planTrunkSha, 'Port-Revert-Reason');
+  const lines: string[] = [];
+  for (const p of [...slicePaths].sort()) {
+    const delReason = delTrailers.get(p);
+    if (delReason) lines.push(`Port-Delete-Reason: ${p} -- ${delReason}`);
+    const revReason = revTrailers.get(p);
+    if (revReason) lines.push(`Port-Revert-Reason: ${p} -- ${revReason}`);
+  }
+  return lines.length > 0 ? `${subject}\n\n${lines.join('\n')}` : subject;
 }
 
 function publishCutBranch(

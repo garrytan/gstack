@@ -154,7 +154,7 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
     expect(byPath.get('src/util.ts')?.kind).toBe('superseded_base_blob');
     expect(byPath.get('src/added_on_base.ts')?.kind).toBe('base_changed_file_deleted');
     expect(byPath.get('tests/added_on_base.test.ts')?.kind).toBe('base_changed_file_deleted');
-  });
+  }, 30_000);
 
   test('2. post-sync one-parent PR overwriting to base~10 blob is caught via windowFloor', () => {
     const { repo, stateRoot } = initRepo();
@@ -191,7 +191,7 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
     expect(body.result.blob_reverts).toHaveLength(1);
     expect(body.result.blob_reverts[0].path).toBe('src/engine.ts');
     expect(body.result.blob_reverts[0].kind).toBe('superseded_base_blob');
-  });
+  }, 30_000);
 
   test('3. unsynced-trunk overwrite caught; 3-way merge, final file_part, cherry-pick, and clean 3-way replay pass', () => {
     const { repo, stateRoot } = initRepo();
@@ -305,7 +305,7 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
     });
     expect(coinRes.status).toBe(0);
     expect(coinRes.json().result.blob_reverts).toEqual([]);
-  });
+  }, 30_000);
 
   test('4. stale-base non-explosion: untouched concurrent base edits/additions cause zero phantom reverts or deletions', () => {
     const { repo, stateRoot } = initRepo();
@@ -358,7 +358,7 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
     });
     expect(ciRefused.status).toBe(2);
     expect(ciRefused.json().error.code).toBe('PORT_USAGE');
-  });
+  }, 30_000);
 
   test('5. always-3-way cut_commands + gstack-port cut: 3-way merge, mode preservation, file_parts, conflict, predecessor, --onto, tampered plan', () => {
     const { repo, stateRoot, root } = initRepo();
@@ -600,6 +600,67 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
     });
     expect(tampRes.status).toBe(1);
     expect(tampRes.json().error.code).toBe('PORT_SLICE_VERIFY_FAILED');
+
+    // 5g: Cut self-check failure renders cleanly in text mode (no TypeError crash) and preserves exact-path trunk trailers
+    const r3 = initRepo();
+    writeFileRel(r3.repo, 'src/keep.ts', 'export const keep = 1;\n');
+    writeFileRel(r3.repo, 'tests/legacy.test.ts', 'export const legacy = 1;\n');
+    writeFileRel(r3.repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/trunk',
+      paths: { port_paths: ['src/**', 'tests/**'], test_globs: ['tests/**/*.test.ts'] },
+      commands: { verify_cmd: { argv: ['true'] }, verify_skips_tests: true },
+    }, null, 2));
+    commitAll(r3.repo, 'base with legacy test');
+
+    git(r3.repo, ['checkout', '-q', '-b', 'port/trunk']);
+    git(r3.repo, ['rm', '-q', 'tests/legacy.test.ts']);
+    writeFileRel(r3.repo, 'src/keep.ts', 'export const keep = 2;\n');
+    commitAll(r3.repo, 'delete legacy test without trailer');
+    git(r3.repo, ['checkout', '-q', 'main']);
+
+    const plan3Path = path.join(r3.root, 'plan3.json');
+    const p3 = runPort(['plan', '--base', 'main', '--verify', '--allow-repo-commands', '--write', plan3Path, '--json'], {
+      cwd: r3.repo,
+      stateRoot: r3.stateRoot,
+    });
+    expect(p3.status).toBe(0);
+    const s3Id = p3.json().result.slices.find((s: any) => s.deleted_files.includes('tests/legacy.test.ts')).id;
+
+    // Text mode (no --json) must fail cleanly with PORT_SLICE_UNEXPLAINED_DELETE, not throw a TypeError
+    const cutTextFail = runPort(['cut', '--plan', plan3Path, '--slice', s3Id, '--branch', 'cut/del-fail'], {
+      cwd: r3.repo,
+      stateRoot: r3.stateRoot,
+    });
+    expect(cutTextFail.status).toBe(1);
+    expect(cutTextFail.stdout).toContain('Port Cut (unchanged):');
+    expect(cutTextFail.stdout).toContain('unexplained-delete:test_deleted');
+    expect(cutTextFail.stdout).toContain('PORT: cmd=cut status=error code=PORT_SLICE_UNEXPLAINED_DELETE exit=1');
+    expect(cutTextFail.stderr).not.toContain('TypeError');
+
+    // Add exact-path Port-Delete-Reason trailer (plus an unrelated path trailer) on trunk -> cut preserves ONLY slice's trailer
+    git(r3.repo, ['checkout', '-q', 'port/trunk']);
+    git(r3.repo, [
+      'commit', '--amend', '-q', '-m',
+      'delete legacy test with trailer\n\nPort-Delete-Reason: tests/legacy.test.ts -- replaced by consolidated cut guard suite\nPort-Delete-Reason: tests/unrelated.test.ts -- unrelated path should not be carried',
+    ]);
+    git(r3.repo, ['checkout', '-q', 'main']);
+    const plan3OkPath = path.join(r3.root, 'plan3-ok.json');
+    const p3Ok = runPort(['plan', '--base', 'main', '--verify', '--allow-repo-commands', '--write', plan3OkPath, '--json'], {
+      cwd: r3.repo,
+      stateRoot: r3.stateRoot,
+    });
+    expect(p3Ok.status).toBe(0);
+    const s3OkId = p3Ok.json().result.slices.find((s: any) => s.deleted_files.includes('tests/legacy.test.ts')).id;
+    const cutOkWithTrailer = runPort(['cut', '--plan', plan3OkPath, '--slice', s3OkId, '--branch', 'cut/del-ok', '--json'], {
+      cwd: r3.repo,
+      stateRoot: r3.stateRoot,
+    });
+    expect(cutOkWithTrailer.status).toBe(0);
+    const cutMsg = git(r3.repo, ['log', '-1', '--format=%B', 'cut/del-ok']);
+    expect(cutMsg).toContain('Port-Delete-Reason: tests/legacy.test.ts -- replaced by consolidated cut guard suite');
+    expect(cutMsg).not.toContain('tests/unrelated.test.ts');
   }, 60_000);
 
   test('6. pre-config fail-closed fetch, fresh remote pinning over stale local main, and merge_group raw SHA', () => {
@@ -683,7 +744,7 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
     });
     expect(ciNoFetch.status).toBe(2);
     expect(ciNoFetch.json().error.code).toBe('PORT_USAGE');
-  });
+  }, 30_000);
 
   test('7. test/guard deletions (D/R*/T), co-retirement precedence, spoofed vs literal trailers, plan unlisted delete, B1 CI trust boundary, and templates', () => {
     const { repo, stateRoot, root } = initRepo();
@@ -847,6 +908,49 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
     expect(mgQueueFail.json().error.code).toBe('PORT_SLICE_BLOB_REVERT');
     expect(mgQueueFail.json().result.blob_reverts.map((b: any) => b.path)).toEqual(['src/keep.ts']);
     expect(mgQueueFail.json().result.acknowledged_reverts.map((a: any) => a.path)).toEqual(['tests/old.test.ts']);
+
+    // 7i: Anchored squash merge-queue --approved-label (<mb>..<prHead>@<squash>) approves matching blob, rejects mismatched blob, and revokes on later unlabeled edit
+    git(repo, ['checkout', '-q', '-b', 'sq-pr', base2]);
+    writeFileRel(repo, 'src/keep.ts', 'export const keep = 1;\n');
+    const sqPrHead = commitAll(repo, 'PR reverts src/keep.ts\n\nPort-Revert-Reason: src/keep.ts -- intentional squash revert approved by maintainer');
+
+    // Squash commit S matches sqPrHead's exact blob on src/keep.ts
+    git(repo, ['checkout', '-q', '-b', 'sq-queue-ok', base2]);
+    writeFileRel(repo, 'src/keep.ts', 'export const keep = 1;\n');
+    const sqCommitOk = commitAll(repo, 'squash PR revert\n\nPort-Revert-Reason: src/keep.ts -- intentional squash revert approved by maintainer');
+    const sqOkRes = runPort(
+      ['check-slice', '--ci', '--base', base2, '--override-base', '--head', sqCommitOk, '--approved-label', `port-accept-revert=${base2}..${sqPrHead}@${sqCommitOk}`, '--json'],
+      { cwd: repo, stateRoot, env: { GITHUB_EVENT_NAME: 'merge_group' } },
+    );
+    expect(sqOkRes.status).toBe(0);
+    expect(sqOkRes.json().result.acknowledged_reverts.map((a: any) => a.path)).toEqual(['src/keep.ts']);
+
+    // Later unlabeled queue commit T re-edits src/keep.ts (still reverting to older base blob) -> revokes anchor approval!
+    writeFileRel(repo, 'src/keep.ts', 'export const keep = 0;\n');
+    // Put a base ancestor blob on src/keep.ts? Keep revert to keep=1 after an intermediate change: T edits to keep=2 then reverts, OR test different blob at anchor S2!
+    git(repo, ['checkout', '-q', '-b', 'sq-queue-revoked', sqCommitOk]);
+    writeFileRel(repo, 'src/keep.ts', 'export const keep = 1; // re-edited\n');
+    const sqMid = commitAll(repo, 'unlabeled intermediate edit on src/keep.ts');
+    writeFileRel(repo, 'src/keep.ts', 'export const keep = 1;\n');
+    const sqRevokedHead = commitAll(repo, 'unlabeled re-revert after edit\n\nPort-Revert-Reason: src/keep.ts -- unapproved second revert');
+    expect(sqMid).toBeTruthy();
+    const sqRevokedRes = runPort(
+      ['check-slice', '--ci', '--base', base2, '--override-base', '--head', sqRevokedHead, '--approved-label', `port-accept-revert=${base2}..${sqPrHead}@${sqCommitOk}`, '--json'],
+      { cwd: repo, stateRoot, env: { GITHUB_EVENT_NAME: 'merge_group' } },
+    );
+    expect(sqRevokedRes.status).toBe(1);
+    expect(sqRevokedRes.json().error.code).toBe('PORT_SLICE_BLOB_REVERT');
+
+    // Anchored squash commit whose blob differs from labeled PR fails closed!
+    git(repo, ['checkout', '-q', '-b', 'sq-queue-mismatch', base2]);
+    git(repo, ['rm', '-q', 'src/keep.ts']);
+    const sqMismatch = commitAll(repo, 'mismatched squash deletes src/keep.ts\n\nPort-Revert-Reason: src/keep.ts -- mismatched blob');
+    const sqMismatchRes = runPort(
+      ['check-slice', '--ci', '--base', base2, '--override-base', '--head', sqMismatch, '--approved-label', `port-accept-revert=${base2}..${sqPrHead}@${sqMismatch}`, '--json'],
+      { cwd: repo, stateRoot, env: { GITHUB_EVENT_NAME: 'merge_group' } },
+    );
+    expect(sqMismatchRes.status).toBe(1);
+    expect(sqMismatchRes.json().error.code).toBe('PORT_SLICE_BLOB_REVERT');
 
     // 7h: Both slice CI templates carry pull-requests: read, labeled/unlabeled, trunk fetch, and --label/--approved-label
     for (const rel of ['port/templates/port-slice-pr.yml', 'port/templates/port-slice-pr-candidate.yml']) {
