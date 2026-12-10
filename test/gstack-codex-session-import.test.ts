@@ -215,4 +215,28 @@ describe('default mode (no args → latest)', () => {
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
   });
+
+  test('finds the latest session when the sessions path holds a space', () => {
+    const sessionsRoot = path.join(stateRoot, 'codex home', 'sessions', '2026', '12');
+    fs.mkdirSync(sessionsRoot, { recursive: true });
+    const written = writeSessionFile([
+      agentMessage('D1 — Test\n<gstack-qid:ship-test-failure-triage> Tests failed.\nRecommendation: A\nA) Fix now (recommended)\nB) Investigate'),
+      userMessage('A'),
+    ]);
+    fs.renameSync(written, path.join(sessionsRoot, 'rollout-spaced.jsonl'));
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) env[k] = v;
+    }
+    env.GSTACK_STATE_ROOT = stateRoot;
+    env.GSTACK_QUESTION_LOG_NO_DERIVE = '1';
+    env.CODEX_SESSIONS_ROOT = path.join(stateRoot, 'codex home', 'sessions');
+    delete env.GSTACK_HOME;
+    const res = spawnSync(BIN, [], { env, encoding: 'utf-8', cwd: ROOT, timeout: 30_000 });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).not.toMatch(/NO_SESSIONS/);
+    expect(res.stdout).toContain('IMPORTED: 1');
+    const events = readImportedEvents();
+    expect(events.map((e) => e.question_id)).toEqual(['ship-test-failure-triage']);
+  });
 });

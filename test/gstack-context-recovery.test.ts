@@ -65,4 +65,30 @@ describe('gstack-context-recovery', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test('lists artifacts when the state folder path holds a space', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-'));
+    try {
+      const state = path.join(tmp, 'Barack Zero', '.gstack');
+      const proj = path.join(state, 'projects', 'proj');
+      fs.mkdirSync(path.join(proj, 'checkpoints'), { recursive: true });
+      fs.mkdirSync(path.join(proj, 'ceo-plans'));
+      const older = path.join(proj, 'checkpoints', 'older one.md');
+      const newer = path.join(proj, 'checkpoints', 'newer one.md');
+      const plan = path.join(proj, 'ceo-plans', 'plan.md');
+      for (const file of [older, newer, plan]) fs.writeFileSync(file, '# x\n');
+      fs.utimesSync(older, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+      fs.utimesSync(newer, new Date('2026-01-02T00:00:00Z'), new Date('2026-01-02T00:00:00Z'));
+      fs.utimesSync(plan, new Date('2025-12-31T00:00:00Z'), new Date('2025-12-31T00:00:00Z'));
+      const result = recover(tmp, { HOME: tmp, GSTACK_HOME: state, GSTACK_PROJECT_SLUG: 'proj' });
+      expect(result.status, result.stderr).toBe(0);
+      // path.normalize: on Windows find joins with "/" after a "\" root.
+      const lines = result.stdout.split('\n');
+      expect(lines.slice(1, 4).map(line => path.normalize(line))).toEqual([newer, older, plan]);
+      const latest = lines.find(line => line.startsWith('LATEST_CHECKPOINT: '));
+      expect(path.normalize(latest?.slice('LATEST_CHECKPOINT: '.length) ?? '')).toBe(newer);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
