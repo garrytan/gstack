@@ -77,7 +77,10 @@ PowerShell and its aliases: `"deny": ["PowerShell(Remove-Item *)"]` in
 A recursive delete never asks when every target is scratch: under `/tmp/` or
 `/var/tmp/`, a `$(mktemp)` variable, a relative path after `cd` into scratch, a
 cache (`~/.cache`, `~/.npm` and the like), or a build artifact
-(`node_modules`, `dist`, `build`, `.next`, `.venv` and the like). A path containing `..` is never scratch.
+(`node_modules`, `dist`, `build`, `.next`, `.venv` and the like). So is a build folder of the
+repository (`build-debug`, `cmake-build-release`, `CMakeFiles`, `_build`, or anything inside a build
+or artifact folder) that git ignores and that holds no tracked file and no worktree, when nothing
+runs before the delete. A path containing `..` is never scratch.
 
 ## How it works
 
