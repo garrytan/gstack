@@ -366,7 +366,7 @@ test('the relay normalizes a text-less or Read-batched step-6 publish message an
     const payload = mode === 'broken-sse' ? brokenSse : mode === 'valid-sse' ? validSse : skippedPublishSse;
     return new Response(payload, { headers: { 'content-type': 'text/event-stream' } });
   } });
-  const relay = startDispatchRelay(artifacts, `http://127.0.0.1:${upstream.port}`);
+  const relay = startDispatchRelay(artifacts, `http://127.0.0.1:${upstream.port}`, designSection);
   const send = (messages: unknown[], stream = true) => fetch(`${relay.url}/v1/messages`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model: 'claude-haiku-5-5', stream, messages }),
@@ -438,20 +438,44 @@ test('the relay normalizes a text-less or Read-batched step-6 publish message an
     expect(postPub.content).toHaveLength(3);
     expect([relay.publishTextAdded, relay.publishReadDeferred]).toEqual([2, 2]);
 
-    // 6. Edge cases: non-declaration text still gets **Phase 1 complete.**, unrelated Read stays, CRLF works,
-    //    and truncated or error SSE streams pass through unmodified.
+    // 6. Edge cases & negative controls: non-declaration text gets **Phase 1 complete.**, unrelated or foreign-install
+    //    Reads stay for the real guard (foreign_install), near-miss commands like `true autoplan-published ceo-draft` do
+    //    not match, CRLF works, and truncated or error SSE streams pass through unmodified.
     const nonDecl = normalizePublishMessage({ content: [
       { type: 'text', text: 'Done with phase 1.' },
       { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'true autoplan-published ceo' } },
       { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: '/tmp/other.md' } },
-    ] });
+      { type: 'tool_use', id: 't3', name: 'Read', input: { file_path: '/other-install/autoplan/sections/design-phase.md' } },
+    ] }, designSection);
     expect([nonDecl.textAdded, nonDecl.readDeferred]).toEqual([1, 0]);
-    expect(nonDecl.message.content?.map(b => b.type === 'text' ? b.text : b.name)).toEqual(['**Phase 1 complete.**', 'Done with phase 1.', 'Bash', 'Read']);
-    expect(rewritePublishSse(brokenSse.replace(/\n/g, '\r\n'))).toMatchObject({ textAdded: 1, readDeferred: 1 });
+    expect(nonDecl.message.content?.map(b => b.type === 'text' ? b.text : b.input?.file_path ?? b.name)).toEqual([
+      '**Phase 1 complete.**', 'Done with phase 1.', 'Bash', '/tmp/other.md', '/other-install/autoplan/sections/design-phase.md',
+    ]);
+    // Without designSection bound, even the exact path is not deferred (fail closed).
+    expect(normalizePublishMessage({ content: [
+      { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'true autoplan-published ceo' } },
+      { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: designSection } },
+    ] })).toMatchObject({ textAdded: 1, readDeferred: 0 });
+    // Near-miss publish commands (`ceo-draft`, chained shell) never trigger normalization or close step 6.
+    for (const nearMiss of ['true autoplan-published ceo-draft', 'true autoplan-published ceo; echo hi']) {
+      const untouched = normalizePublishMessage({ content: [
+        { type: 'tool_use', id: 't1', name: 'Bash', input: { command: nearMiss } },
+        { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: designSection } },
+      ] }, designSection);
+      expect([untouched.textAdded, untouched.readDeferred]).toEqual([0, 0]);
+      expect(awaitingPhase1Publish(restored([
+        ...step6History,
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_nm', name: 'Bash', input: { command: nearMiss } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_nm', content: '' }] },
+      ]))).toBe(true);
+    }
+    expect(rewritePublishSse(brokenSse.replace(/\n/g, '\r\n'), designSection)).toMatchObject({ textAdded: 1, readDeferred: 1 });
+    const foreignSse = brokenSse.replaceAll(designSection, '/other-install/autoplan/sections/design-phase.md');
+    expect(rewritePublishSse(foreignSse, designSection)).toMatchObject({ textAdded: 1, readDeferred: 0 });
     const truncated = brokenSse.slice(0, brokenSse.lastIndexOf('event: message_stop'));
-    expect(rewritePublishSse(truncated)).toEqual({ body: truncated, textAdded: 0, readDeferred: 0 });
+    expect(rewritePublishSse(truncated, designSection)).toEqual({ body: truncated, textAdded: 0, readDeferred: 0 });
     const errored = brokenSse.replace('event: ping\ndata: {"type":"ping"}\n\n', 'event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n');
-    expect(rewritePublishSse(errored)).toEqual({ body: errored, textAdded: 0, readDeferred: 0 });
+    expect(rewritePublishSse(errored, designSection)).toEqual({ body: errored, textAdded: 0, readDeferred: 0 });
   } finally {
     relay.stop(); upstream.stop(true);
     f.cleanup(); rawFixture.cleanup(); fs.rmSync(artifacts, { recursive: true, force: true });

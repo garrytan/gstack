@@ -29,7 +29,7 @@ export function autoplanHookFrontmatter(): string {
 }
 
 export interface GuardSession {
-  base: string; home: string; config: string; project: string; stateRoot: string;
+  base: string; home: string; config: string; project: string; stateRoot: string; designSection: string;
   env: Record<string, string>; log: string; prompt: string;
   readLog(): Array<Record<string, any>>;
   /** Content-bounded journal summary for a failure message: tool names, inputs' first keys, result heads. */
@@ -201,9 +201,8 @@ export function noticeWithLaunch(request: any): boolean {
     { ...last, content: (Array.isArray(last.content) ? last.content : []).filter((b: any) => b?.type === 'tool_result') }] });
 }
 
-const PHASE1_PUBLISH_CMD = /^\s*true\s+autoplan-published\s+ceo\b/;
+const PHASE1_PUBLISH_CMD = /^\s*true\s+autoplan-published\s+ceo\s*$/;
 const CLOSE_PACKET_READ = /autoplan-ceo-[^/\\]+[/\\]close-packet\.md$/;
-const DESIGN_PHASE_READ = /autoplan[/\\]sections[/\\]design-phase\.md$/;
 const PHASE1_VISIBLE_TEXT = '**Phase 1 complete.**';
 
 const hasPhase1Declaration = (text: string): boolean =>
@@ -252,14 +251,14 @@ export function awaitingPhase1Publish(request: any): boolean {
  * insert visible `**Phase 1 complete.**` when missing, and defer any batched `Read design-phase.md` so step 7 runs in
  * the next message after Claude Code journals step 6. Messages without `true autoplan-published ceo` pass untouched.
  */
-export function normalizePublishMessage(message: { content?: any[] }): { message: { content?: any[] }; textAdded: number; readDeferred: number } {
+export function normalizePublishMessage(message: { content?: any[] }, designSection?: string): { message: { content?: any[] }; textAdded: number; readDeferred: number } {
   const content = Array.isArray(message?.content) ? message.content : [];
   const hasPublishBash = content.some(b => b?.type === 'tool_use' && b.name === 'Bash' &&
     typeof b.input?.command === 'string' && PHASE1_PUBLISH_CMD.test(b.input.command));
   if (!hasPublishBash) return { message, textAdded: 0, readDeferred: 0 };
   const visibleText = content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n');
-  const isPrematureDesignRead = (b: any) => b?.type === 'tool_use' && b.name === 'Read' &&
-    typeof b.input?.file_path === 'string' && DESIGN_PHASE_READ.test(b.input.file_path);
+  const isPrematureDesignRead = (b: any) => designSection !== undefined && b?.type === 'tool_use' && b.name === 'Read' &&
+    typeof b.input?.file_path === 'string' && b.input.file_path === designSection;
   const readDeferred = content.filter(isPrematureDesignRead).length;
   const textAdded = hasPhase1Declaration(visibleText) ? 0 : 1;
   if (!textAdded && !readDeferred) return { message, textAdded: 0, readDeferred: 0 };
@@ -273,7 +272,7 @@ export function normalizePublishMessage(message: { content?: any[] }): { message
 }
 
 /** SSE counterpart to normalizePublishMessage: preserves signed thinking deltas verbatim and re-indexes kept blocks. */
-export function rewritePublishSse(raw: string): { body: string; textAdded: number; readDeferred: number } {
+export function rewritePublishSse(raw: string, designSection?: string): { body: string; textAdded: number; readDeferred: number } {
   const normalized = raw.replace(/\r\n/g, '\n');
   const frames = normalized.split('\n\n').filter(f => f.trim().length > 0);
   const beforeBlocks: any[] = [];
@@ -320,8 +319,8 @@ export function rewritePublishSse(raw: string): { body: string; textAdded: numbe
     typeof toolInput(b)?.command === 'string' && PHASE1_PUBLISH_CMD.test(toolInput(b).command));
   if (!hasPublishBash) return { body: raw, textAdded: 0, readDeferred: 0 };
   const visibleText = ordered.filter(b => b.type === 'text').map(b => b.text).join('\n');
-  const isPrematureDesignRead = (b: SseBlock) => b.type === 'tool_use' && b.name === 'Read' &&
-    typeof toolInput(b)?.file_path === 'string' && DESIGN_PHASE_READ.test(toolInput(b).file_path);
+  const isPrematureDesignRead = (b: SseBlock) => designSection !== undefined && b.type === 'tool_use' && b.name === 'Read' &&
+    typeof toolInput(b)?.file_path === 'string' && toolInput(b).file_path === designSection;
   const readDeferred = ordered.filter(isPrematureDesignRead).length;
   const textAdded = hasPhase1Declaration(visibleText) ? 0 : 1;
   if (!textAdded && !readDeferred) return { body: raw, textAdded: 0, readDeferred: 0 };
@@ -361,7 +360,7 @@ export interface DispatchRelay {
  * A loopback relay to the Messages API for the live case (point ANTHROPIC_BASE_URL at url). Headers pass through and are
  * never logged; only the fixture actor's declared dispatch tokens, post-launch wait, and step-6 publish shape are handled.
  */
-export function startDispatchRelay(artifacts: string, upstream = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com'): DispatchRelay {
+export function startDispatchRelay(artifacts: string, upstream = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com', designSection?: string): DispatchRelay {
   const substituted: DispatchPhase[] = [];
   const relay: DispatchRelay = { url: '', substituted, noticeWaits: 0, noticeWithLaunch: 0, publishTextAdded: 0, publishReadDeferred: 0, stop: () => {} };
   const server = Bun.serve({
@@ -388,7 +387,7 @@ export function startDispatchRelay(artifacts: string, upstream = process.env.ANT
       if (type.includes('application/json')) {
         let message = await res.json() as { content?: unknown[] };
         if (checkPublish && res.ok) {
-          const normalized = normalizePublishMessage(message);
+          const normalized = normalizePublishMessage(message, designSection);
           message = normalized.message;
           relay.publishTextAdded += normalized.textAdded;
           relay.publishReadDeferred += normalized.readDeferred;
@@ -400,7 +399,7 @@ export function startDispatchRelay(artifacts: string, upstream = process.env.ANT
       const rewrite = dispatchEventRewriter(artifacts, phase => substituted.push(phase));
       if (checkPublish && res.ok) {
         const raw = await res.text();
-        const normalized = rewritePublishSse(raw);
+        const normalized = rewritePublishSse(raw, designSection);
         relay.publishTextAdded += normalized.textAdded;
         relay.publishReadDeferred += normalized.readDeferred;
         return new Response(rewrite.push(normalized.body) + rewrite.end(), { status: res.status, headers: out });
@@ -478,8 +477,9 @@ console.log(close);
     `allowed-tools:\n  - Bash\n  - Read\n${autoplanHookFrontmatter()}\n---\n${body}\n`);
 
   const log = path.join(stateRoot, 'analytics', 'autoplan-guard.jsonl');
+  const designSection = path.join(sections, 'design-phase.md');
   return {
-    base, home, config, project, stateRoot, log, prompt: `/${GUARD_SKILL}`,
+    base, home, config, project, stateRoot, designSection, log, prompt: `/${GUARD_SKILL}`,
     env: { HOME: home, CLAUDE_CONFIG_DIR: config, GSTACK_STATE_ROOT: stateRoot, GSTACK_HOME: stateRoot, DISABLE_AUTOUPDATER: '1' },
     journalSummary: () => {
       const projects = path.join(config, 'projects');

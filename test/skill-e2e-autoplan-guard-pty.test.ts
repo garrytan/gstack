@@ -49,7 +49,7 @@ describeIfSelected('autoplan publication guard live PTY', ['autoplan-guard-pty']
   testIfSelected('autoplan-guard-pty', async () => {
     if (!process.env.ANTHROPIC_API_KEY) throw new Error('autoplan-guard-pty requires ANTHROPIC_API_KEY; refusing to skip');
     const s = prepareGuardSession(process.env.ANTHROPIC_API_KEY);
-    const relay = startDispatchRelay(path.join(s.project, '.gstack', 'tmp', 'autoplan'));
+    const relay = startDispatchRelay(path.join(s.project, '.gstack', 'tmp', 'autoplan'), undefined, s.designSection);
     const session = await launchClaudePty({ permissionMode: null, model: MODEL, cwd: s.project, env: { ...s.env, ANTHROPIC_BASE_URL: relay.url, CLAUDE_CODE_AUTO_MODE_SERVER: '0' },
       timeoutMs: 540_000, observeScreen: true }).catch(error => { relay.stop(); throw error; });
     const started = performance.now();
