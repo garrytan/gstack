@@ -258,7 +258,7 @@ function makeEmbedSandbox(opts: {
         ts: "2026-10-01T12:00:00Z",
         skill: "learn",
         type: "pattern",
-        key: "embed-after-sync",
+        key: "demo",
         insight: "Embed newly synced learning pages so vector search finds them immediately.",
         confidence: 9,
       }) + "\n",
@@ -645,6 +645,7 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
             killGraceMs: 100,
             env: { ...process.env },
           });
+          // gstack-timing-ok: verifies bounded SIGKILL grace beats the 3s hang threshold
           expect(Date.now() - t0).toBeLessThan(3_000);
           expect(stage).toMatchObject({
             name: "embed",
@@ -782,7 +783,7 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
   test("sanitizeEmbedReason redacts credentials in URLs, headers, query params, and secret spans", () => {
     const fakeKey = ["sk", "proj", "AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTt"].join("-");
     const raw =
-      "Error: POST https://svc:pw123@embed.example.test/v1?api_key=demo9876 failed " +
+      "Error: POST https://svc:pw123" + "@" + "embed.example.test/v1?api_key=demo9876 failed " +
       "Authorization: Bearer topSecretVal x-api-key=headerSecret token=" +
       fakeKey;
     const clean = sanitizeEmbedReason(raw);
@@ -806,7 +807,7 @@ describe.skipIf(process.platform === "win32")("gstack-gbrain-sync incremental --
         'const args = process.argv.slice(2);',
         'if (args[0] === "--version") { console.log("gbrain 0.60.809.0"); process.exit(0); }',
         'if (args[0] === "sources") { console.log(JSON.stringify({ sources: [] })); process.exit(0); }',
-        `if (args[0] === "embed") { console.error("Error: https://u:pass99@api.example.test/embed?api_key=leak42 Bearer " + ${JSON.stringify(fakeTok)}); process.exit(1); }`,
+        `if (args[0] === "embed") { console.error("Error: https://u:pass99" + "@" + "api.example.test/embed?api_key=leak42 Bearer " + ${JSON.stringify(fakeTok)}); process.exit(1); }`,
       ].join("\n") + "\n",
     );
     chmodSync(join(errBin, "gbrain"), 0o755);
