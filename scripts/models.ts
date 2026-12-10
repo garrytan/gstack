@@ -15,7 +15,7 @@
  * --model.
  */
 
-import { newestModel } from '../lib/model-families';
+import { newestModel, PARTICLE_MODEL_RE } from '../lib/model-families';
 
 export const ALL_MODEL_NAMES = [
   'claude',
@@ -29,6 +29,7 @@ export const ALL_MODEL_NAMES = [
   'gpt-6-astra',
   'gemini',
   'o-series',
+  'particle',
 ] as const;
 
 export type Model = (typeof ALL_MODEL_NAMES)[number];
@@ -64,6 +65,8 @@ export type Model = (typeof ALL_MODEL_NAMES)[number];
  *      ends when CLAUDE_JUDGE_EVAL_MODEL leaves Fable 5.
  *    - Any other `claude-*` (including `claude-opus-5-5`) → `claude`
  *    - `gemini-*` (2.5-pro, flash, etc.) → `gemini`
+ *    - `particle`, `particle-1`, `particle/particle-1`, `particle-ai/particle-1`
+ *      (including `openrouter/` prefixes and dated/`-latest` suffixes) → `particle`
  * 3. Unknown input → returns null (caller decides: error, or fall back).
  *
  * The resolver file in model-overlays/{model}.md applies further fallback
@@ -93,6 +96,7 @@ export function resolveModel(input: string): Model | null {
   if (/^claude-fable-5(-|$)/.test(s)) return 'fable-5';
   if (/^claude(-|$)/.test(s)) return 'claude';
   if (/^gemini(-|$)/.test(s)) return 'gemini';
+  if (PARTICLE_MODEL_RE.test(s)) return 'particle';
 
   return null;
 }

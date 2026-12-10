@@ -33,6 +33,7 @@ const CORPUS = [
   'openai/gpt-6.1-sol', 'openai/gpt-6-luna', 'openai/gpt-6.1-terra', 'deepseek/deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4-pro',
   'zai/glm-5.3', 'zai/glm-5.3-flash', 'google/gemini-4-argon', 'google/gemini-3.8-flash', 'xai/grok-4.7',
   'moonshotai/kimi-k3.1-pro', 'qwen/qwen3.8-max', 'qwen/qwen3.8-flash', 'minimax/minimax-m4',
+  'particle/particle-1', 'particle-ai/particle-1',
 ];
 
 function codeOf(fn: () => unknown): ModuleErrorCode | 'none' {
@@ -74,6 +75,7 @@ describe('modules/loadouts.json', () => {
     expect(ids.has('skill:gstack')).toBe(true);
     expect(ids.has('section:office-hours/second-opinion')).toBe(true);
     expect(ids.has('overlay:opus-4-8')).toBe(true);
+    expect(ids.has('overlay:particle')).toBe(true);
     for (const id of PREAMBLE_MODULE_IDS) expect(ids.has(id)).toBe(true);
     for (const entry of catalog) expect(fs.existsSync(path.join(ROOT, entry.source))).toBe(true);
     expect(catalog.filter(e => e.pinned).map(e => e.id)).toEqual(expect.arrayContaining(['preamble:bash', 'skill:gstack', 'skill:gstack-upgrade', ...manifest.pinned]));
@@ -86,6 +88,12 @@ describe('modules/loadouts.json', () => {
     expect(rungFor(manifest, 'deepseek/deepseek-v4.1-flash-1017')).toBe('light');
     expect(rungFor(manifest, 'zai/glm-5.3-flash')).toBe('light');
     expect(rungFor(manifest, 'minimax/minimax-m4')).toBe('light');
+    expect(rungFor(manifest, 'particle-1')).toBe('light');
+    expect(rungFor(manifest, 'particle/particle-1')).toBe('light');
+    expect(rungFor(manifest, 'particle-ai/particle-1')).toBe('light');
+    expect(rungFor(manifest, 'openrouter/particle-ai/particle-1')).toBe('light');
+    expect(normalizeModelId('openrouter/particle-ai/particle-1')).toBe('particle-1');
+    expect(rungFor(manifest, 'particle')).toBe('light');
     expect(rungFor(manifest, 'zai/glm-5.3')).toBe('mid');
     expect(rungFor(manifest, 'haiku')).toBe('mid');
     expect(rungFor(manifest, 'some-new-model')).toBe('unknown');

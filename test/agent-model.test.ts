@@ -51,6 +51,12 @@ describe('value grammar', () => {
     expect(parseAgentModel('OPUS')).toMatchObject({ family: 'opus' });
     expect(parseAgentModel('Host')).toEqual({ kind: 'host' });
     expect(parseAgentModel('openai/gpt-6.1-sol')).toEqual({ kind: 'model', provider: 'openai', model: 'gpt-6.1-sol', family: null });
+    expect(parseAgentModel('particle')).toEqual({ kind: 'model', provider: 'particle', model: 'particle-1', family: 'particle' });
+    expect(parseAgentModel('particle/particle-1')).toEqual({ kind: 'model', provider: 'particle', model: 'particle-1', family: null });
+    expect(authorProviderFamily('particle', 'particle-1')).toBe('deepseek');
+    expect(authorProviderFamily(null, 'particle-1')).toBe('deepseek');
+    expect(isCrossFamilyReviewer('particle-1', 'anthropic/claude-opus-5-5')).toBe(true);
+    expect(isCrossFamilyReviewer('particle-1', 'deepseek/deepseek-v4-pro')).toBe(false);
     for (const bad of ['', 'opux', 'claude-opus-5-5', 'Anthropic/x', 'anthropic/', '/x', 'anthropic/a b', 'anthropic/x\u001b[31m']) expect(parseAgentModel(bad)).toBeNull();
   });
 
@@ -63,7 +69,7 @@ describe('value grammar', () => {
 
   test('bin/gstack-config accepts and refuses exactly what the resolver does', () => {
     const e = env(tmp());
-    for (const value of ['host', 'Host', 'opus', 'OPUS', 'Sol', 'sonnet', 'terra', 'neon', 'carbon', 'CARBON', 'google/gemini-4-carbon', 'gemini/gemini-4-carbon', 'google/gemini-4-carbon-preview', 'anthropic/claude-opus-5-5', 'openai/gpt-6.1-sol', 'opux', 'claude-opus-5-5', 'Anthropic/x', 'anthropic/a b', 'anthropic/']) {
+    for (const value of ['host', 'Host', 'opus', 'OPUS', 'Sol', 'sonnet', 'terra', 'neon', 'particle', 'PARTICLE', 'particle/particle-1', 'carbon', 'CARBON', 'google/gemini-4-carbon', 'gemini/gemini-4-carbon', 'google/gemini-4-carbon-preview', 'anthropic/claude-opus-5-5', 'openai/gpt-6.1-sol', 'opux', 'claude-opus-5-5', 'Anthropic/x', 'anthropic/a b', 'anthropic/']) {
       const r = config(e, ['set', 'agent_model', value]);
       expect(r.status === 0, value + r.stderr).toBe(parseAgentModel(value) !== null);
     }

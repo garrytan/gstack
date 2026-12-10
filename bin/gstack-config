@@ -208,7 +208,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   mission-critical auto-escalation via gstack-models classify.
 #                           #   GSTACK_AUTO_ESCALATE=on overrides it per run.
 # agent_model: the model for gstack agents (lanes, subagents, reviewers): host,
-# a family (opus, fable, sonnet, haiku, astra, sol, luna, terra, neon) or <provider>/<model>.
+# a family (opus, fable, sonnet, haiku, astra, sol, luna, terra, neon, particle) or <provider>/<model>.
 # Absent = host. A preference, not a policy: gstack-models resolve --role agent.
 # ux_design_model: optional model preference strictly for UX, UI, and design
 # views/components (plus bounded hard/security escalation legs); backend, infra,
@@ -980,11 +980,11 @@ $_gstack_legacy_root"
       [ "$KEY" = "ux_design_model" ] && _am_fallback="falls back to agent_model"
       case "$(printf '%s' "$VALUE" | LC_ALL=C tr 'A-Z' 'a-z')" in
         carbon|*/gemini-4-carbon|*/gemini-4-carbon[._:@+-]*|*/*[.:_-]gemini-4-carbon|*/*[.:_-]gemini-4-carbon[._:@+-]*)
-          echo "Error: $KEY '$VALUE' is restricted to read-only audits and cannot run in coding loops. Use host, a family (opus, fable, sonnet, haiku, astra, sol, luna, terra, neon) or <provider>/<model> such as anthropic/claude-opus-5-5. Existing value left unchanged. fix: gstack-config unset $KEY $_am_fallback (https://github.com/garrytan/gstack/blob/main/docs/model-policy.md#your-model-preference)" >&2
+          echo "Error: $KEY '$VALUE' is restricted to read-only audits and cannot run in coding loops. Use host, a family (opus, fable, sonnet, haiku, astra, sol, luna, terra, neon, particle) or <provider>/<model> such as anthropic/claude-opus-5-5. Existing value left unchanged. fix: gstack-config unset $KEY $_am_fallback (https://github.com/garrytan/gstack/blob/main/docs/model-policy.md#your-model-preference)" >&2
           exit 1 ;;
-        host|opus|fable|sonnet|haiku|astra|sol|luna|terra|neon) ;;
+        host|opus|fable|sonnet|haiku|astra|sol|luna|terra|neon|particle) ;;
         *) printf '%s' "$VALUE" | LC_ALL=C grep -qE '^[a-z][a-z0-9-]{0,31}/[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$' || {
-             echo "Error: $KEY '$VALUE' not recognized. Use host, a family (opus, fable, sonnet, haiku, astra, sol, luna, terra, neon) or <provider>/<model> such as anthropic/claude-opus-5-5. Existing value left unchanged. fix: gstack-config unset $KEY $_am_fallback (https://github.com/garrytan/gstack/blob/main/docs/model-policy.md#your-model-preference)" >&2
+             echo "Error: $KEY '$VALUE' not recognized. Use host, a family (opus, fable, sonnet, haiku, astra, sol, luna, terra, neon, particle) or <provider>/<model> such as anthropic/claude-opus-5-5. Existing value left unchanged. fix: gstack-config unset $KEY $_am_fallback (https://github.com/garrytan/gstack/blob/main/docs/model-policy.md#your-model-preference)" >&2
              exit 1; } ;;
       esac
     fi

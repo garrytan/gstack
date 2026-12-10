@@ -112,7 +112,7 @@ export function moduleCatalog(manifest: LoadoutsManifest, root = ROOT): ModuleEn
 }
 
 export function normalizeModelId(raw: string): string {
-  return raw.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').trim().replace(/^[a-z0-9-]+\//, '');
+  return raw.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').trim().replace(/^openrouter\//, '').replace(/^[a-z0-9-]+\//, '');
 }
 
 /** Model ids that may reach generated shell or a launch file; anything else resolves to full. */

@@ -22,12 +22,13 @@ import {
 } from './model-policy';
 import {
   classifyEscalation,
+  classifyModel,
   detectAvailableProviders,
   ESCALATION_AUDIT_BUDGET_USD,
   ESCALATION_CAP_MAX_USD,
   ESCALATION_CAP_MIN_USD,
   MAX_ESCALATION_HOPS,
-  normalizeProviderName,
+  normalizeBuilderProviderName,
   parseEscalationJson,
   parseProvidersList,
   readGitDiffPaths,
@@ -95,7 +96,7 @@ Roles:
                   GSTACK_PREFERENCES_FILE (on Capy, preferences.yaml in the
                   gstack skill folder), then host (keep the agent's own model).
                   Values: host, a family (opus, fable, sonnet, haiku, astra, sol,
-                  luna, terra, neon) or <provider>/<model>. A cross-family
+                  luna, terra, neon, particle) or <provider>/<model>. A cross-family
                   outside voice and a model under test in an eval ignore it.
   ux_design       (alias: design) Optional preference strictly for UX, UI, and
                   design views/components (specs, mockups, UI builds, design
@@ -115,12 +116,13 @@ Roles:
                   keeps gemini-4-carbon strictly in read-only audits.
 
 Classify (zero-LLM-token deterministic JSON on stdout):
-  gstack-models classify [--paths <a,b>] [--path <p>] [--git-diff [--base <ref>]]
+  gstack-models classify --model <id> [--json]
+  gstack-models classify [--model <id>] [--paths <a,b>] [--path <p>] [--git-diff [--base <ref>]]
     [--tag <t>] [--tags <a,b>] [--red-main] [--prod] [--p0]
     [--ci-failures <n>] [--review-bounces <n>] [--first-use-failures <n>]
     [--tokens <n>|--tokens-m <n>] [--hours <n>] [--green-repro]
     [--hops <n>] [--cap-usd <25..100>] [--providers <list>]
-    [--eval-subject] [--input <path|->] [--json]
+    [--builder-provider <p>] [--eval-subject] [--input <path|->] [--json]
 
 Settings (gstack-config set|unset <key>):
   plan_review_tier       frontier | smart | host   (default frontier)
@@ -472,6 +474,7 @@ function escalationRoleResult(
 
 interface ParsedClassifyArgs {
   jsonFlag: boolean;
+  modelArg?: string;
   paths: string[];
   tags: string[];
   useGitDiff: boolean;
@@ -483,6 +486,7 @@ interface ParsedClassifyArgs {
 function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult {
   const jsonFlag = args.includes('--json');
   const rest = [...args];
+  let modelArg: string | undefined;
   const paths: string[] = [];
   const tags: string[] = [];
   let useGitDiff = false;
@@ -507,6 +511,7 @@ function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult
     if (arg === '--green-repro') { cliOverrides.greenRepro = true; continue; }
     if (arg === '--no-green-repro') { cliOverrides.greenRepro = false; continue; }
     if (arg === '--eval-subject') { cliOverrides.evalSubject = true; continue; }
+    if (!arg.startsWith('-')) return usage(`unknown argument '${arg}' for classify`, jsonFlag);
 
     const eq = arg.indexOf('=');
     const name = eq >= 0 ? arg.slice(0, eq) : arg;
@@ -569,10 +574,15 @@ function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult
       const parsed = parseProvidersList(value);
       if (!parsed || parsed.length === 0) return usage(`unknown providers '${value}': use anthropic, openai, google`, jsonFlag);
       cliOverrides.providers = parsed;
+    } else if (name === '--model') {
+      if (modelArg !== undefined) return usage('--model given twice', jsonFlag);
+      if (value === null || value.startsWith('-')) return usage('--model needs a value', jsonFlag);
+      if (/[\x00-\x1f\x7f\s]/.test(value)) return usage(`invalid model id '${value}'`, jsonFlag);
+      modelArg = value;
     } else if (name === '--builder-provider') {
       if (value === null) return usage('--builder-provider needs a value', jsonFlag);
-      const parsed = normalizeProviderName(value);
-      if (!parsed) return usage(`unknown builder provider '${value}': use anthropic, openai, or google`, jsonFlag);
+      const parsed = normalizeBuilderProviderName(value);
+      if (!parsed) return usage(`unknown builder provider '${value}': use anthropic, openai, google, particle, or deepseek`, jsonFlag);
       cliOverrides.builderProvider = parsed;
     } else if (name === '--input') {
       if (value === null) return usage('--input needs a path or -', jsonFlag);
@@ -581,13 +591,22 @@ function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult
       return usage(`unknown argument '${arg}' for classify`, jsonFlag);
     }
   }
-  return { jsonFlag, paths, tags, useGitDiff, gitBase, inputFile, cliOverrides };
+  return { jsonFlag, modelArg, paths, tags, useGitDiff, gitBase, inputFile, cliOverrides };
 }
 
 function runClassify(args: string[], env: StateRootEnv, platform: NodeJS.Platform, cwd: string): ModelsCliResult {
   const parsed = parseClassifyArgs(args);
   if ('code' in parsed) return parsed;
-  const { jsonFlag, paths, tags, useGitDiff, gitBase, inputFile, cliOverrides } = parsed;
+  const { jsonFlag, modelArg, paths, tags, useGitDiff, gitBase, inputFile, cliOverrides } = parsed;
+
+  const hasEscalationArgs = paths.length > 0
+    || tags.length > 0
+    || useGitDiff
+    || inputFile !== undefined
+    || Object.keys(cliOverrides).length > 0;
+  if (modelArg !== undefined && !hasEscalationArgs) {
+    return { code: 0, stdout: `${JSON.stringify(classifyModel(modelArg), null, 2)}\n`, stderr: '' };
+  }
 
   let baseInput: EscalationInput = {};
   if (inputFile !== undefined) {
@@ -613,10 +632,12 @@ function runClassify(args: string[], env: StateRootEnv, platform: NodeJS.Platfor
     }
   }
 
+  const hasPathEvidence = paths.length > 0 || useGitDiff || baseInput.paths !== undefined;
   const merged: EscalationInput = {
     ...baseInput,
     ...cliOverrides,
-    paths: [...(baseInput.paths ?? []), ...gitPaths, ...paths],
+    ...(modelArg !== undefined ? { model: modelArg } : {}),
+    ...(hasPathEvidence ? { paths: [...(baseInput.paths ?? []), ...gitPaths, ...paths] } : {}),
     tags: [...(baseInput.tags ?? []), ...tags],
   };
 

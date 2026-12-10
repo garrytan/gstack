@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readConfigKeyWithRoot, resolveStateRoot, type StateRootEnv } from './state-root';
-import { MODEL_FAMILIES, newestModel } from './model-families';
+import { MODEL_FAMILIES, PARTICLE_MODEL_RE, newestModel } from './model-families';
 
 /**
  * The agent role: the model a user wants gstack's working agents (lanes,
@@ -169,11 +169,12 @@ const PROVIDER_FAMILY_ALIASES: ReadonlyMap<string, string> = new Map([
   ['alibaba', 'qwen'],
 ]);
 
-function modelNameFamily(m: string): 'anthropic' | 'openai' | 'google' | null {
+function modelNameFamily(m: string): 'anthropic' | 'openai' | 'google' | 'deepseek' | null {
   if (!m) return null;
   if (/(?:^|[.:_-])claude(?:$|[-._])/.test(m)) return 'anthropic';
   if (/(?:^|[.:_-])(?:gemini|gemma)(?:$|[-._])/.test(m)) return 'google';
   if (/(?:^|[.:_-])gpt-/.test(m) || /(?:^|[.:])(?:o[0-9](?:-|$)|codex|chatgpt)/.test(m)) return 'openai';
+  if (PARTICLE_MODEL_RE.test(m)) return 'deepseek';
   return null;
 }
 

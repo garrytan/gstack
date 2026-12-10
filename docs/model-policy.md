@@ -149,7 +149,7 @@ a subagent or a reviewer. When it is unset, every agent keeps its own model.
 | Value | Meaning |
 | --- | --- |
 | `host` (the default) | keep the running agent's own model and leave the model field out |
-| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra`, `neon` | today's model in that family (`opus` is `anthropic/claude-opus-5-5`); it moves when gstack's family table moves (`carbon` is read-only audit only and refused here) |
+| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra`, `neon`, `particle` | today's model in that family (`opus` is `anthropic/claude-opus-5-5`); it moves when gstack's family table moves (`carbon` is read-only audit only and refused here) |
 | `<provider>/<model>` | that exact model, for example `anthropic/claude-opus-5-5` |
 
 The first match wins: a request for one job (`resolve --role agent --request sol`,
@@ -326,11 +326,22 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 ### CLI and JSON output
 
 ```bash
+"$GSTACK_ROOT/bin/gstack-models" classify --model particle/particle-1
 "$GSTACK_ROOT/bin/gstack-models" classify --git-diff --base main
 "$GSTACK_ROOT/bin/gstack-models" classify --paths src/auth/jwt.ts --providers anthropic,openai,google
+"$GSTACK_ROOT/bin/gstack-models" classify --model particle/particle-1 --tag review
 "$GSTACK_ROOT/bin/gstack-models" classify --ci-failures 2 --hops 1
 "$GSTACK_ROOT/bin/gstack-models" resolve --role escalation --json
 ```
+
+Pass `--model <id>` alone (such as `--model particle-1` or
+`--model particle/particle-1`) to inspect a model's deterministic family, overlay
+(`model-overlays/particle.md`), loadout rung (`light`), and split-routing
+profile: `particle-1` stays on bounded bug fixes with local repro/tests,
+structural refactors, and structured spec/RFC ambiguity checks, while deep
+multi-file code reviews (`/review`) route to frontier models (when combined
+with `--tag review` / `--tag code-review` and `auto_escalate: on`, `classify`
+triggers `split_routing:multi_file_code_review`).
 
 `classify` emits deterministic JSON containing `tier` (`none | tier1_preflight | tier2_midflight`),
 `trigger`, `escalate`, `audit_models`, `audit_model_ids`, `build_model`, `build_model_id`,
@@ -339,7 +350,7 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 (`auto_escalate_disabled` when `auto_escalate` is `off` (the default); `no_inputs` when invoked with no paths, tags, or mid-flight signals; `custom_provider_endpoint`
 when only a custom Anthropic Bedrock/Vertex/Foundry/base-URL or OpenAI `OPENAI_BASE_URL` /
 custom Codex `model_provider` endpoint is detected without `--providers`).
-Pass `--builder-provider <anthropic|openai|google>` when classifying an already-built diff so
+Pass `--builder-provider <anthropic|openai|google|particle|deepseek>` when classifying an already-built diff so
 `review_model_id` is selected from a provider family different from both `build_model_id` and,
 when a third provider is available, the original builder (e.g. `google/gemini-4-carbon` in
 multi-provider mode for an OpenAI builder). Google never reviews a Google builder: in

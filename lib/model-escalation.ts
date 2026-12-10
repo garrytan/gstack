@@ -1,9 +1,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ESCALATION_PROVIDERS, escalationCatalogEntry, isReadOnlyAuditOnlyModel, type EscalationProvider } from './model-catalog';
+import { MODEL_FAMILIES, PARTICLE_MODEL_RE } from './model-families';
+import { authorProviderFamily } from './agent-model';
 import { spawnSync } from './spawn-sync';
 import { detectCustomProvider, resolveAutoEscalate, type ModelPolicyConfig } from './model-policy';
 import type { StateRootEnv } from './state-root';
+
+const REPO_ROOT = path.resolve(import.meta.dir, '..');
 
 export type EscalationTier = 'none' | 'tier1_preflight' | 'tier2_midflight';
 export type EscalationTag = null | 'escalated:hard' | 'escalated:broken' | 'escalated:mission-critical';
@@ -25,7 +29,33 @@ export const RUNTIME_STALL_HOURS_THRESHOLD = 2 as const;
 export const CONSECUTIVE_FAILURE_THRESHOLD = 2 as const;
 export const CROSS_SYSTEM_FILE_THRESHOLD = 10 as const;
 
+export type BuilderProvider = EscalationProvider | 'particle' | 'deepseek';
+
+export interface ModelRoutingGuidance {
+  recommended_for: string[];
+  escalate_to_frontier_for: string[];
+}
+
+export type ModelRung = 'frontier' | 'strong' | 'mid' | 'light' | 'unknown';
+
+export interface ModelClassification {
+  schemaVersion: 1;
+  command: 'classify';
+  offline: true;
+  input: string;
+  model: string;
+  provider: string | null;
+  family: string | null;
+  provider_family: string | null;
+  overlay: string | null;
+  overlay_path: string | null;
+  rung: ModelRung;
+  loadout: string;
+  routing: ModelRoutingGuidance;
+}
+
 export interface EscalationInput {
+  model?: string;
   paths?: readonly string[];
   tags?: readonly string[];
   redMain?: boolean;
@@ -40,7 +70,7 @@ export interface EscalationInput {
   hops?: number;
   capUsd?: number;
   providers?: readonly EscalationProvider[];
-  builderProvider?: EscalationProvider;
+  builderProvider?: BuilderProvider;
   evalSubject?: boolean;
 }
 
@@ -96,6 +126,17 @@ const PROVIDER_ALIASES: Readonly<Record<string, EscalationProvider>> = Object.fr
   gemini: 'google',
 });
 
+const BUILDER_PROVIDER_ALIASES: Readonly<Record<string, BuilderProvider>> = Object.freeze({
+  ...PROVIDER_ALIASES,
+  particle: 'particle',
+  'particle-ai': 'particle',
+  deepseek: 'deepseek',
+});
+
+const REVIEW_TAGS = new Set([
+  'review', 'code-review', 'code_review', 'pr-review', 'pr_review', '/review',
+]);
+
 const SUBSYSTEM_CONTAINERS = new Set([
   'src', 'packages', 'apps', 'services', 'crates', 'libs', 'modules', 'internal', 'cmd', 'pkg',
 ]);
@@ -136,6 +177,10 @@ function isTruthy(value: string | undefined): boolean {
 
 export function normalizeProviderName(raw: string): EscalationProvider | null {
   return PROVIDER_ALIASES[raw.trim().toLowerCase()] ?? null;
+}
+
+export function normalizeBuilderProviderName(raw: string): BuilderProvider | null {
+  return BUILDER_PROVIDER_ALIASES[raw.trim().toLowerCase()] ?? null;
 }
 
 export function parseProvidersList(raw: string): EscalationProvider[] | null {
@@ -218,7 +263,7 @@ function qualifiedId(family: 'fable' | 'astra' | 'neon' | 'carbon'): string {
 
 export function selectEscalationModels(
   providersInput: readonly EscalationProvider[],
-  builderProvider?: EscalationProvider,
+  builderProvider?: BuilderProvider,
 ): EscalationRolePlan {
   const providers = ESCALATION_PROVIDERS.filter(p => providersInput.includes(p));
   const effective: EscalationProvider[] = providers.length > 0 ? providers : ['anthropic', 'openai'];
@@ -233,9 +278,9 @@ export function selectEscalationModels(
 
   const pickCrossFamily = (
     escalatedBuilder: EscalationProvider,
-    originalBuilder?: EscalationProvider,
+    originalBuilder?: BuilderProvider,
   ): { entry: typeof fable | typeof astra | typeof carbon | null; cross: boolean } => {
-    const excluded = new Set<EscalationProvider>([escalatedBuilder]);
+    const excluded = new Set<BuilderProvider>([escalatedBuilder]);
     if (originalBuilder) excluded.add(originalBuilder);
     if (!excluded.has('openai') && hasOpenAI) return { entry: astra, cross: true };
     if (!excluded.has('anthropic') && hasAnthropic) return { entry: fable, cross: true };
@@ -347,7 +392,7 @@ interface TriggerMatch {
   name: string;
 }
 
-function collectTriggers(input: EscalationInput): TriggerMatch[] {
+function collectTriggers(input: EscalationInput, isParticleBuilder: boolean): TriggerMatch[] {
   const matches: TriggerMatch[] = [];
   const seen = new Set<string>();
   const add = (tier: TriggerMatch['tier'], severity: TriggerMatch['severity'], name: string) => {
@@ -378,6 +423,7 @@ function collectTriggers(input: EscalationInput): TriggerMatch[] {
     add('tier1_preflight', 'mission-critical', 'risk_surface:prod_p0_red_main');
   }
 
+  let hasReviewTag = false;
   for (const rawTag of input.tags ?? []) {
     const tag = rawTag.trim().toLowerCase();
     if (!tag) continue;
@@ -387,11 +433,18 @@ function collectTriggers(input: EscalationInput): TriggerMatch[] {
       add('tier2_midflight', 'broken', `explicit_tag:${tag}`);
     } else if (HARD_TAGS.has(tag)) {
       add('tier1_preflight', 'hard', `explicit_tag:${tag}`);
+    } else if (REVIEW_TAGS.has(tag)) {
+      hasReviewTag = true;
     }
   }
 
+  const hasPathEvidence = input.paths !== undefined;
   const normalizedPaths = [...new Set((input.paths ?? []).map(normalizePath).filter(Boolean))];
   const codePaths = normalizedPaths.filter(isProductionCodePath);
+
+  if (isParticleBuilder && hasReviewTag && (!hasPathEvidence || codePaths.length >= 2)) {
+    add('tier1_preflight', 'hard', 'split_routing:multi_file_code_review');
+  }
 
   for (const file of codePaths) {
     const tokenized = file.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
@@ -431,13 +484,48 @@ function clampCapUsd(capUsd: number): number {
   return Math.min(ESCALATION_CAP_MAX_USD, Math.max(ESCALATION_CAP_MIN_USD, floored));
 }
 
-function inferBuilderProvider(input: EscalationInput, env: StateRootEnv): EscalationProvider | undefined {
-  if (input.builderProvider) return input.builderProvider;
-  const modelEnv = env.GSTACK_MODEL?.trim().toLowerCase();
-  if (modelEnv && modelEnv.includes('/')) {
-    const normalized = normalizeProviderName(modelEnv.slice(0, modelEnv.indexOf('/')));
+function inferProviderFromModel(rawModel: string | undefined): BuilderProvider | undefined {
+  const cleaned = rawModel?.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').trim();
+  if (!cleaned) return undefined;
+  if (PARTICLE_MODEL_RE.test(cleaned)) return 'particle';
+  const parts = cleaned.split('/').filter(Boolean);
+  if (parts.length >= 2) {
+    const prefix = parts[0] === 'openrouter' && parts.length >= 3 ? parts[1] : parts[0];
+    const normalized = normalizeBuilderProviderName(prefix);
     if (normalized) return normalized;
   }
+  const bare = parts.length > 0 ? parts[parts.length - 1] : cleaned;
+  const familyEntry = MODEL_FAMILIES.find(f => f.family === bare || f.model === bare);
+  if (familyEntry) {
+    const normalized = normalizeBuilderProviderName(familyEntry.provider);
+    if (normalized) return normalized;
+  }
+  const byModelName = authorProviderFamily(null, bare);
+  if (byModelName) {
+    const normalized = normalizeBuilderProviderName(byModelName);
+    if (normalized) return normalized;
+  }
+  const direct = normalizeBuilderProviderName(cleaned);
+  if (direct) return direct;
+  return undefined;
+}
+
+function isParticleModelId(rawModel: string | undefined): boolean {
+  const cleaned = rawModel?.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').trim();
+  return Boolean(cleaned && PARTICLE_MODEL_RE.test(cleaned));
+}
+
+function isParticleBuilderModel(input: EscalationInput, env: StateRootEnv): boolean {
+  if (input.model !== undefined) return isParticleModelId(input.model);
+  if (input.builderProvider === 'particle') return true;
+  if (input.builderProvider !== undefined && input.builderProvider !== 'deepseek') return false;
+  return isParticleModelId(env.GSTACK_MODEL);
+}
+
+function inferBuilderProvider(input: EscalationInput, env: StateRootEnv): BuilderProvider | undefined {
+  if (input.builderProvider) return input.builderProvider;
+  const fromModel = inferProviderFromModel(input.model ?? env.GSTACK_MODEL);
+  if (fromModel) return fromModel;
   const host = env.GSTACK_ACTIVE_HOST?.trim().toLowerCase();
   if (host === 'codex') return 'openai';
   return undefined;
@@ -517,7 +605,7 @@ export function classifyEscalation(
     return noEscalation('no_inputs', hops, rolePlan);
   }
 
-  const matches = collectTriggers(input);
+  const matches = collectTriggers(input, isParticleBuilderModel(input, env));
   if (matches.length === 0) {
     return noEscalation('no_escalation_trigger', hops, rolePlan);
   }
@@ -665,15 +753,22 @@ export function parseEscalationJson(raw: string): EscalationInput {
   if (capUsd !== undefined && (capUsd < ESCALATION_CAP_MIN_USD || capUsd > ESCALATION_CAP_MAX_USD)) {
     throw new Error(`cap_usd must be between ${ESCALATION_CAP_MIN_USD} and ${ESCALATION_CAP_MAX_USD}`);
   }
-  let builderProvider: EscalationProvider | undefined;
+  let model: string | undefined;
+  if (obj.model !== undefined) {
+    if (typeof obj.model !== 'string' || !obj.model.trim()) throw new Error('model must be a non-empty string');
+    model = obj.model.trim();
+  }
+
+  let builderProvider: BuilderProvider | undefined;
   const bpRaw = obj.builderProvider ?? obj.builder_provider;
   if (bpRaw !== undefined) {
-    const norm = typeof bpRaw === 'string' ? normalizeProviderName(bpRaw) : null;
-    if (!norm) throw new Error('builder_provider must be anthropic, openai, or google');
+    const norm = typeof bpRaw === 'string' ? normalizeBuilderProviderName(bpRaw) : null;
+    if (!norm) throw new Error('builder_provider must be anthropic, openai, google, particle, or deepseek');
     builderProvider = norm;
   }
 
   return {
+    model,
     paths,
     tags,
     redMain: asBoolean(obj.redMain ?? obj.red_main, 'red_main'),
@@ -690,6 +785,176 @@ export function parseEscalationJson(raw: string): EscalationInput {
     providers,
     builderProvider,
     evalSubject: asBoolean(obj.evalSubject ?? obj.eval_subject, 'eval_subject'),
+  };
+}
+
+interface LoadoutsSubset {
+  aliases?: Record<string, ModelRung>;
+  rungs?: Partial<Record<Exclude<ModelRung, 'unknown'>, string[]>>;
+  models?: Record<string, string>;
+  default?: Partial<Record<ModelRung, string>>;
+}
+
+function readOverlayNames(root: string): Set<string> {
+  const dir = path.join(root, 'model-overlays');
+  try {
+    return new Set(fs.readdirSync(dir).filter(f => f.endsWith('.md')).map(f => f.slice(0, -3)));
+  } catch {
+    return new Set();
+  }
+}
+
+function overlayProviderFamily(overlay: string): string {
+  if (overlay === 'particle') return 'deepseek';
+  if (overlay === 'gemini') return 'google';
+  if (overlay.startsWith('gpt') || overlay === 'o-series') return 'openai';
+  return 'anthropic';
+}
+
+function resolveOverlayName(cleaned: string, model: string, explicitProvider: string | null, overlays: ReadonlySet<string>): string | null {
+  if (PARTICLE_MODEL_RE.test(cleaned)) return 'particle';
+  const explicitFamily = explicitProvider && explicitProvider !== 'openrouter'
+    ? authorProviderFamily(explicitProvider, null)
+    : null;
+
+  let candidate: string | null = null;
+  if (overlays.has(model)) {
+    candidate = model;
+  } else if (/^gpt-6(?:\.\d+)?-astra(?:-|$)/.test(model)) {
+    candidate = [...overlays].find(name => name.endsWith('-astra')) ?? 'gpt';
+  } else if (/^gpt-5\.4(?:-|$)/.test(model)) {
+    candidate = 'gpt-5.4';
+  } else if (/^gpt(?:-|$)/.test(model)) {
+    candidate = 'gpt';
+  } else if (/^o[0-9]+(?:-|$)/.test(model)) {
+    candidate = 'o-series';
+  } else {
+    const pinnedClaude = /^claude-(opus-\d+-\d+|sonnet-\d+)(?:-\d{8}|-latest)?$/.exec(model);
+    if (pinnedClaude && overlays.has(pinnedClaude[1])) {
+      candidate = pinnedClaude[1];
+    } else {
+      const fableClaude = /^claude-(fable-\d+)(?:-|$)/.exec(model);
+      if (fableClaude && overlays.has(fableClaude[1])) {
+        candidate = fableClaude[1];
+      } else if (/^claude(?:-|$)/.test(model)) {
+        candidate = 'claude';
+      } else if (/^gemini(?:-|$)/.test(model)) {
+        candidate = 'gemini';
+      } else if (PARTICLE_MODEL_RE.test(model)) {
+        candidate = 'particle';
+      }
+    }
+  }
+
+  if (!candidate) return null;
+  if (candidate === 'particle' && !PARTICLE_MODEL_RE.test(cleaned)) return null;
+  if (explicitFamily && explicitFamily !== overlayProviderFamily(candidate)) return null;
+  return candidate;
+}
+
+function classifyLoadoutAndRung(model: string, root: string): { rung: ModelRung; loadout: string } {
+  let manifest: LoadoutsSubset | null = null;
+  try {
+    manifest = JSON.parse(fs.readFileSync(path.join(root, 'modules', 'loadouts.json'), 'utf8')) as LoadoutsSubset;
+  } catch {
+    return { rung: 'unknown', loadout: 'lean' };
+  }
+  let rung: ModelRung = 'unknown';
+  if (manifest.aliases && Object.hasOwn(manifest.aliases, model)) {
+    rung = manifest.aliases[model];
+  } else {
+    for (const candidate of ['frontier', 'strong', 'mid', 'light'] as const) {
+      const patterns = manifest.rungs?.[candidate] ?? [];
+      if (patterns.some(p => (p.endsWith('*') ? model.startsWith(p.slice(0, -1)) : model === p))) {
+        rung = candidate;
+        break;
+      }
+    }
+  }
+  const modelKey = Object.keys(manifest.models ?? {}).find(
+    k => model === k || (model.startsWith(`${k}-`) && /^(\d{8}|latest)$/.test(model.slice(k.length + 1))),
+  );
+  const loadout = (modelKey ? manifest.models?.[modelKey] : undefined)
+    ?? manifest.default?.[rung]
+    ?? manifest.default?.unknown
+    ?? 'lean';
+  return { rung, loadout };
+}
+
+export function classifyModel(rawInput: string, opts: { root?: string } = {}): ModelClassification {
+  const root = opts.root ?? REPO_ROOT;
+  const input = rawInput.trim();
+  const cleaned = input.toLowerCase().replace(/\[[^\]]*\]$/, '').trim();
+  const segments = cleaned.split('/').filter(Boolean);
+
+  let explicitProvider: string | null = null;
+  let model = cleaned;
+  let providerMismatch = false;
+  let matchedFamily = MODEL_FAMILIES.find(f => f.family === cleaned || f.model === cleaned);
+
+  if (segments.length === 1) {
+    if (matchedFamily) {
+      model = matchedFamily.model;
+    }
+  } else if (segments.length >= 2) {
+    const rawModel = segments[segments.length - 1];
+    const prev = segments[segments.length - 2];
+    const byAlias = MODEL_FAMILIES.find(f => f.family === rawModel && f.provider === prev);
+    const byModel = MODEL_FAMILIES.find(f => f.model === rawModel);
+    let candidateFamily = byAlias ?? byModel;
+    if (candidateFamily && prev !== 'openrouter') {
+      const explicitLab = authorProviderFamily(prev, null);
+      const candidateLab = authorProviderFamily(candidateFamily.provider, candidateFamily.model);
+      const particlePrefixMismatch = candidateFamily.family === 'particle' && prev !== 'particle' && prev !== 'particle-ai';
+      if (particlePrefixMismatch || (explicitLab && candidateLab && explicitLab !== candidateLab)) {
+        candidateFamily = undefined;
+        providerMismatch = true;
+      }
+    }
+    matchedFamily = candidateFamily;
+    model = byAlias ? byAlias.model : rawModel;
+    explicitProvider = prev === 'openrouter' ? (matchedFamily?.provider ?? null) : prev;
+  }
+
+  const overlays = readOverlayNames(root);
+  const overlay = providerMismatch ? null : resolveOverlayName(cleaned, model, explicitProvider, overlays);
+
+  const family = matchedFamily?.family ?? (overlay === 'particle' ? 'particle' : null);
+  const provider = explicitProvider ?? matchedFamily?.provider ?? (overlay === 'particle' ? 'particle' : null);
+  const providerFamily = authorProviderFamily(provider, providerMismatch ? null : model);
+  const overlayPath = overlay && overlays.has(overlay) ? `model-overlays/${overlay}.md` : null;
+  const { rung, loadout } = providerMismatch ? { rung: 'unknown' as ModelRung, loadout: 'lean' } : classifyLoadoutAndRung(model, root);
+
+  let routing: ModelRoutingGuidance;
+  if (matchedFamily?.readOnlyAuditOnly) {
+    routing = { recommended_for: ['read_only_audit'], escalate_to_frontier_for: [] };
+  } else if (overlay === 'particle' || family === 'particle') {
+    routing = {
+      recommended_for: ['bounded_bug_fix', 'structural_refactor', 'rfc_ambiguity_check'],
+      escalate_to_frontier_for: ['multi_file_code_review'],
+    };
+  } else if (rung === 'frontier' || rung === 'strong' || family === 'neon') {
+    routing = { recommended_for: ['general_engineering', 'multi_file_code_review'], escalate_to_frontier_for: [] };
+  } else if (rung === 'mid' || rung === 'light') {
+    routing = { recommended_for: ['bounded_tasks'], escalate_to_frontier_for: ['multi_file_code_review'] };
+  } else {
+    routing = { recommended_for: [], escalate_to_frontier_for: [] };
+  }
+
+  return {
+    schemaVersion: 1,
+    command: 'classify',
+    offline: true,
+    input,
+    model,
+    provider,
+    family,
+    provider_family: providerFamily,
+    overlay,
+    overlay_path: overlayPath,
+    rung,
+    loadout,
+    routing,
   };
 }
 

@@ -8,6 +8,7 @@ import { AgentModelError, parseAgentModel, resolveAgentModel } from '../lib/agen
 import { FRONTIER_MODELS, MODEL_FAMILIES, newestModel } from '../lib/model-families';
 import {
   classifyEscalation,
+  classifyModel,
   detectAvailableProviders,
   ESCALATION_CAP_MAX_USD,
   ESCALATION_CAP_MIN_USD,
@@ -86,6 +87,8 @@ describe('Google families and escalation catalog', () => {
     expect(FRONTIER_MODELS).toEqual(['claude-opus-5-5', 'gemini-4-neon']);
     expect(MODEL_FAMILIES.find(f => f.family === 'neon')).toEqual({ family: 'neon', provider: 'google', model: 'gemini-4-neon' });
     expect(MODEL_FAMILIES.find(f => f.family === 'carbon')).toEqual({ family: 'carbon', provider: 'google', model: 'gemini-4-carbon', readOnlyAuditOnly: true });
+    expect(MODEL_FAMILIES.find(f => f.family === 'particle')).toEqual({ family: 'particle', provider: 'particle', model: 'particle-1' });
+    expect(newestModel('particle')).toBe('particle-1');
     expect(parseAgentModel('neon')).toEqual({ kind: 'model', provider: 'google', model: 'gemini-4-neon', family: 'neon' });
     expect(parseAgentModel('carbon')).toBeNull();
   });
@@ -846,5 +849,270 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       const plan = selectEscalationModels(providers, 'google');
       expect(plan.review_model_id?.startsWith('google/'), providers.join(',')).not.toBe(true);
     }
+  });
+
+  test('gstack-models classify --model classifies particle-1 variants with overlay, rung, and split routing', () => {
+    const { env } = fixture();
+    for (const args of [
+      ['classify', '--model', 'particle-1'],
+      ['classify', '--model', 'particle/particle-1'],
+      ['classify', '--model=particle/particle-1', '--json'],
+      ['classify', '--model', 'particle'],
+    ]) {
+      const res = runModelsCli(args, env);
+      expect(res.code, args.join(' ') + res.stderr).toBe(0);
+      expect(res.stderr).toBe('');
+      expect(JSON.parse(res.stdout)).toMatchObject({
+        schemaVersion: 1,
+        command: 'classify',
+        offline: true,
+        model: 'particle-1',
+        provider: 'particle',
+        family: 'particle',
+        provider_family: 'deepseek',
+        overlay: 'particle',
+        overlay_path: 'model-overlays/particle.md',
+        rung: 'light',
+        loadout: 'lean',
+        routing: {
+          recommended_for: ['bounded_bug_fix', 'structural_refactor', 'rfc_ambiguity_check'],
+          escalate_to_frontier_for: ['multi_file_code_review'],
+        },
+      });
+    }
+
+    expect(classifyModel('particle-ai/particle-1')).toMatchObject({
+      model: 'particle-1',
+      provider: 'particle-ai',
+      family: 'particle',
+      provider_family: 'deepseek',
+      overlay: 'particle',
+      overlay_path: 'model-overlays/particle.md',
+      rung: 'light',
+    });
+
+    expect(classifyModel('openrouter/particle-ai/particle-1')).toMatchObject({
+      model: 'particle-1',
+      provider: 'particle-ai',
+      family: 'particle',
+      provider_family: 'deepseek',
+      overlay: 'particle',
+      rung: 'light',
+    });
+
+    expect(classifyModel('anthropic/claude-opus-5-5')).toMatchObject({
+      model: 'claude-opus-5-5',
+      provider: 'anthropic',
+      family: 'opus',
+      provider_family: 'anthropic',
+      overlay: 'claude',
+      overlay_path: 'model-overlays/claude.md',
+      rung: 'strong',
+      routing: {
+        recommended_for: ['general_engineering', 'multi_file_code_review'],
+        escalate_to_frontier_for: [],
+      },
+    });
+
+    expect(classifyModel('openrouter/particle-1-latest')).toMatchObject({
+      family: 'particle',
+      provider: 'particle',
+      provider_family: 'deepseek',
+      overlay: 'particle',
+      rung: 'light',
+    });
+
+    expect(classifyModel('deepseek/particle-1')).toMatchObject({
+      family: null,
+      overlay: null,
+      overlay_path: null,
+      rung: 'unknown',
+    });
+
+    expect(classifyModel('openai/particle-1')).toMatchObject({
+      provider: 'openai',
+      family: null,
+      overlay: null,
+      overlay_path: null,
+      routing: { recommended_for: [], escalate_to_frontier_for: [] },
+    });
+
+    expect(classifyModel('anthropic/particle-1')).toMatchObject({
+      provider: 'anthropic',
+      provider_family: 'anthropic',
+      family: null,
+      overlay: null,
+      overlay_path: null,
+      routing: { recommended_for: [], escalate_to_frontier_for: [] },
+    });
+
+    expect(classifyModel('particle-not-a-model')).toMatchObject({
+      family: null,
+      overlay: null,
+      overlay_path: null,
+      rung: 'unknown',
+    });
+
+    expect(classifyModel('custom-vendor/unknown-9')).toMatchObject({
+      model: 'unknown-9',
+      provider: 'custom-vendor',
+      family: null,
+      provider_family: null,
+      overlay: null,
+      overlay_path: null,
+      rung: 'unknown',
+      loadout: 'lean',
+    });
+
+    // Fail closed on missing/duplicate --model and stray positional arguments (never hide a path)
+    expect(modelsMain(['classify', '--model'], env).code).toBe(2);
+    expect(modelsMain(['classify', '--model', '--json'], env).code).toBe(2);
+    expect(modelsMain(['classify', '--model=a\tb'], env).code).toBe(2);
+    expect(modelsMain(['classify', '--model', 'particle-1', '--model', 'opus'], env).code).toBe(2);
+    expect(modelsMain(['classify', 'particle-1'], env).code).toBe(2);
+    expect(modelsMain(['classify', '--paths', 'README.md', 'src/auth/jwt.ts'], env).code).toBe(2);
+    expect(modelsMain(['classify', 'src/auth/jwt.ts', '--providers', 'anthropic,openai'], env).code).toBe(2);
+  });
+
+  test('particle-1 split routing keeps routine fixes local and escalates code review and risk surfaces to frontier', () => {
+    const { env } = enabledFixture();
+
+    const boundedFix = classifyCli(['--model', 'particle/particle-1', '--paths', 'src/utils/format.ts', '--tag', 'bug-fix'], env);
+    expect(boundedFix.code).toBe(0);
+    expect(boundedFix.out).toMatchObject({
+      escalate: false,
+      tier: 'none',
+      reason: 'no_escalation_trigger',
+    });
+
+    const particleReview = classifyCli(['--model', 'particle/particle-1', '--tag', 'review', '--providers', 'anthropic,openai,google'], env);
+    expect(particleReview.code).toBe(0);
+    expect(particleReview.out).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      trigger: 'split_routing:multi_file_code_review',
+      tag: 'escalated:hard',
+      build_model_id: 'anthropic/claude-fable-5-2',
+      review_model_id: 'openai/gpt-6.2-astra',
+      review_cross_family: true,
+    });
+
+    const envParticleReview = classifyEscalation(
+      { tags: ['code-review'], providers: ['anthropic', 'openai', 'google'] },
+      { env: { ...env, GSTACK_MODEL: 'particle/particle-1' } },
+    );
+    expect(envParticleReview).toMatchObject({
+      escalate: true,
+      trigger: 'split_routing:multi_file_code_review',
+      tag: 'escalated:hard',
+    });
+
+    const frontierReview = classifyCli(['--builder-provider', 'anthropic', '--tag', 'review', '--providers', 'anthropic,openai,google'], env);
+    expect(frontierReview.code).toBe(0);
+    expect(frontierReview.out).toMatchObject({
+      escalate: false,
+      reason: 'no_escalation_trigger',
+    });
+
+    // Multi-file code review escalates; single doc/code file does not falsely fire multi-file review trigger
+    const particleMultiFileReview = classifyCli(
+      ['--model', 'particle-ai/particle-1', '--builder-provider', 'deepseek', '--tag', 'code-review', '--paths', 'src/a.ts,src/b.ts', '--providers', 'anthropic,openai,google'],
+      env,
+    );
+    expect(particleMultiFileReview.code).toBe(0);
+    expect(particleMultiFileReview.out).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      trigger: 'split_routing:multi_file_code_review',
+      tag: 'escalated:hard',
+    });
+
+    const particleSingleDocReview = classifyCli(['--model', 'particle-1', '--tag', 'review', '--path', 'README.md', '--providers', 'anthropic,openai,google'], env);
+    expect(particleSingleDocReview.code).toBe(0);
+    expect(particleSingleDocReview.out).toMatchObject({
+      escalate: false,
+      reason: 'no_escalation_trigger',
+    });
+
+    const particleSingleCodeReview = classifyCli(['--model', 'particle-1', '--tag', 'review', '--path', 'src/a.ts', '--providers', 'anthropic,openai,google'], env);
+    expect(particleSingleCodeReview.code).toBe(0);
+    expect(particleSingleCodeReview.out).toMatchObject({
+      escalate: false,
+      reason: 'no_escalation_trigger',
+    });
+
+    // Verified empty paths / empty --git-diff does not falsely trigger multi-file code review escalation
+    const emptyPaths = classifyEscalation(
+      { model: 'particle-1', tags: ['review'], paths: [], providers: ['anthropic', 'openai'] },
+      { env },
+    );
+    expect(emptyPaths).toMatchObject({
+      escalate: false,
+      reason: 'no_escalation_trigger',
+    });
+    const cleanRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-empty-diff-'));
+    try {
+      const runGit = (args: string[]) => Bun.spawnSync(['git', ...args], { cwd: cleanRepo, timeout: 30_000 });
+      runGit(['init']);
+      runGit(['config', 'user.email', 'test@example.com']);
+      runGit(['config', 'user.name', 'Test']);
+      fs.writeFileSync(path.join(cleanRepo, 'a.ts'), 'export const a = 1;\n');
+      runGit(['add', 'a.ts']);
+      runGit(['commit', '-m', 'init']);
+      const emptyDiff = modelsMain(
+        ['classify', '--model', 'particle-1', '--tag', 'review', '--git-diff', '--base', 'HEAD', '--providers', 'anthropic,openai'],
+        env,
+        process.platform,
+        cleanRepo,
+      );
+      expect(emptyDiff.code).toBe(0);
+      expect(JSON.parse(emptyDiff.stdout)).toMatchObject({
+        escalate: false,
+        reason: 'no_escalation_trigger',
+      });
+    } finally {
+      fs.rmSync(cleanRepo, { recursive: true, force: true });
+    }
+
+    // Unrecognized particle-* or particle-ai/<other> string never triggers particle split routing
+    for (const bogus of ['particle-not-a-model', 'particle-ai/other-model']) {
+      const particleBogus = classifyCli(['--model', bogus, '--tag', 'review', '--providers', 'anthropic,openai,google'], env);
+      expect(particleBogus.code, bogus).toBe(0);
+      expect(particleBogus.out, bogus).toMatchObject({
+        escalate: false,
+        reason: 'no_escalation_trigger',
+      });
+    }
+
+    // Bare GSTACK_MODEL excludes its own provider just like slash-qualified GSTACK_MODEL
+    const bareAstra = classifyCli(['--paths', 'src/auth/jwt.ts', '--providers', 'anthropic,openai,google'], { ...env, GSTACK_MODEL: 'gpt-6.2-astra' });
+    const slashAstra = classifyCli(['--paths', 'src/auth/jwt.ts', '--providers', 'anthropic,openai,google'], { ...env, GSTACK_MODEL: 'openai/gpt-6.2-astra' });
+    expect(bareAstra.code).toBe(0);
+    expect(slashAstra.code).toBe(0);
+    expect(bareAstra.out.review_model_id).toBe(slashAstra.out.review_model_id);
+    expect(bareAstra.out.review_model_id).not.toMatch(/^openai\//);
+
+    // Bare model IDs and aliases (e.g. gemini-4-neon, neon) preserve Google cross-family guard
+    for (const bareGoogle of ['gemini-4-neon', 'neon', 'google/gemini-4-neon']) {
+      const res = classifyCli(['--model', bareGoogle, '--tag', 'hard', '--providers', 'anthropic,google'], env);
+      expect(res.code, bareGoogle).toBe(0);
+      expect(res.out, bareGoogle).toMatchObject({
+        escalate: true,
+        provider_mode: 'anthropic_google',
+        build_model_id: 'anthropic/claude-fable-5-2',
+        review_model_id: 'anthropic/claude-fable-5-2',
+        review_cross_family: false,
+      });
+    }
+
+    const particleAuth = classifyCli(['--builder-provider', 'particle', '--paths', 'src/auth/jwt.ts', '--providers', 'anthropic,openai,google'], env);
+    expect(particleAuth.code).toBe(0);
+    expect(particleAuth.out).toMatchObject({
+      escalate: true,
+      tier: 'tier1_preflight',
+      trigger: 'risk_surface:auth_security',
+      tag: 'escalated:mission-critical',
+      review_cross_family: true,
+    });
   });
 });

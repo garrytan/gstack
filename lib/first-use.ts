@@ -27,7 +27,7 @@ import { isGitHubHttpsUrl, probePrivateGitHubLink, type GitHubLinkProbe, type Gi
 export { isGitHubHttpsUrl, parseGitHubUrl, probePrivateGitHubLink, type GitHubLinkProbe, type GitHubProbeResult, type ProbeCommandResult, type ProbeCommandRunner } from './first-use-github-probe';
 import { AppUsageError, parseStateFile, parseViewport, parseWaiverFile, type AppStateInput, type AppWaiver } from './design-lint/app-input';
 import { ruleMeta } from './design-lint/rules/ids';
-import { MODEL_FAMILIES } from './model-families';
+import { MODEL_FAMILIES, PARTICLE_MODEL_RE } from './model-families';
 import { checkVisualGate, type VisualGateReceipt } from './first-use-visual-gate';
 export { checkVisualGate, detectImageFormat, inspectImage, isUiPlatform, KNOWN_VISUAL_JUDGE_FAMILIES, knownVisualJudgeFamily, MIN_SCREENSHOT_DIMENSION, parseVisualGateCli, recommendedVisualJudges, recordVisualGate, uiBuilderOf, UI_PLATFORMS, type BenchmarkSource, type ImageInfo, type ParsedVisualGateCli, type UiPlatform, type VisualBenchmark, type VisualDefect, type VisualDefectCategory, type VisualDefectSeverity, type VisualDefectStatus, type VisualGateCheckResult, type VisualGateInput, type VisualGateReceipt, type VisualImageFormat, type VisualJudge, type VisualJudgeInput, type VisualJudgeVerdict, type VisualScreenshotEvidence, type VisualScreenshotInput } from './first-use-visual-gate';
 
@@ -82,7 +82,8 @@ export interface Prediction { schema_version: 1; kind: 'first-use-prediction'; s
 export interface OwnerScore { schema_version: 1; kind: 'first-use-owner-score'; score: number; words: string; by: string; at: string; build_fingerprint: string }
 
 const SHORT_FAMILY_ALIASES: ReadonlyMap<string, string> = new Map<string, string>([
-  ...MODEL_FAMILIES.map(entry => [entry.family, entry.provider] as const),
+  ...MODEL_FAMILIES.map(entry => [entry.family, entry.provider === 'particle' ? 'deepseek' : entry.provider] as const),
+  ['particle-ai', 'deepseek'],
   ['argon', 'google'],
   ['hydrogen', 'google'],
 ]);
@@ -103,14 +104,15 @@ const FAMILY_WORDS: Array<[string, RegExp]> = [
  * provider before the slash, or undefined.
  */
 export function modelFamily(model: string): string | undefined {
-  const s = model.trim().toLowerCase();
+  const s = model.trim().toLowerCase().replace(/\[[^\]\s]*\]$/, '').trim();
   if (!s) return undefined;
   const alias = SHORT_FAMILY_ALIASES.get(s);
   if (alias) return alias;
+  if (PARTICLE_MODEL_RE.test(s)) return 'deepseek';
   const slash = s.indexOf('/');
   const prefix = slash > 0 ? s.slice(0, slash) : s;
   if (FAMILY_WORDS.some(([f]) => f === prefix)) return prefix;
-  return FAMILY_WORDS.find(([, re]) => re.test(s))?.[0] ?? (slash > 0 ? prefix : undefined);
+  return FAMILY_WORDS.find(([, re]) => re.test(s))?.[0] ?? (slash > 0 ? (SHORT_FAMILY_ALIASES.get(prefix) ?? prefix) : undefined);
 }
 
 /** Checker free text as one plain line: Markdown links keep their text, HTML tags and line breaks go, at most NOTE_MAX characters. */

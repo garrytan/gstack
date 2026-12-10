@@ -203,6 +203,11 @@ describe('model families and build fingerprints', () => {
     expect(modelFamily('mystery-model')).toBeUndefined();
     expect(modelFamily('openrouter/anthropic/claude-opus-5-5')).toBe('anthropic');
     expect(modelFamily('bedrock/anthropic.claude-sonnet-5-5')).toBe('anthropic');
+    expect(modelFamily('particle')).toBe('deepseek');
+    expect(modelFamily('particle-1')).toBe('deepseek');
+    expect(modelFamily('particle/particle-1')).toBe('deepseek');
+    expect(modelFamily('particle-ai/particle-1')).toBe('deepseek');
+    expect(modelFamily('particle-ai/particle-1[1m]')).toBe('deepseek');
     expect(modelFamily('zai/glm-5.3')).toBe('zai');
   });
 
