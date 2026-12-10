@@ -526,9 +526,16 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     expect(run2.stderr.toString().trim()).toBe('');
 
     // Verify standalone browse-client discovers the relocated browse.json in the cloud-synced cwd
+    // even if a stale legacy .gstack/browse.json still exists inside the cloud folder.
+    fs.mkdirSync(path.join(cloudCwd, '.gstack'), { recursive: true });
+    fs.writeFileSync(
+      path.join(cloudCwd, '.gstack', 'browse.json'),
+      JSON.stringify({ port: 11111, token: 'stale-legacy-token' }),
+    );
     fs.writeFileSync(
       path.join(out1.stateDir, 'browse.json'),
       JSON.stringify({ port: 43210, token: 'relocated-test-token' }),
+      { mode: 0o600 },
     );
     const clientPath = path.resolve(import.meta.dir, '../src/browse-client.ts');
     const clientSnippet = `

@@ -126,7 +126,34 @@ function safeRealpathLocal(targetPath: string): string {
   }
 }
 
-function relocatedStateFileCandidates(projectDir: string): string[] {
+function isTrustedOwnedEntry(
+  targetPath: string,
+  kind: 'file' | 'dir',
+): boolean {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) return false;
+    if (kind === 'file' ? !st.isFile() : !st.isDirectory()) return false;
+    if (process.platform !== 'win32') {
+      const uid = process.geteuid?.() ?? process.getuid?.();
+      if (uid !== undefined && st.uid !== uid) return false;
+      if ((st.mode & 0o022) !== 0) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedRelocatedStateFile(filePath: string, verifyParentContainer: boolean): boolean {
+  if (!isTrustedOwnedEntry(filePath, 'file')) return false;
+  const stateDir = path.dirname(filePath);
+  if (!isTrustedOwnedEntry(stateDir, 'dir')) return false;
+  if (verifyParentContainer && !isTrustedOwnedEntry(path.dirname(stateDir), 'dir')) return false;
+  return true;
+}
+
+function relocatedStateFileCandidates(projectDir: string): Array<{ file: string; verifyParentContainer: boolean }> {
   const canonical = safeRealpathLocal(projectDir);
   let normalized = path.normalize(canonical).replace(/\\/g, '/').normalize('NFC');
   while (normalized.length > 1 && normalized.endsWith('/')) {
@@ -145,7 +172,7 @@ function relocatedStateFileCandidates(projectDir: string): string[] {
   const hash = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 12);
   const projectKey = `${safeBase}-${hash}`;
 
-  const candidates: string[] = [];
+  const candidates: Array<{ file: string; verifyParentContainer: boolean }> = [];
   const env = process.env;
   const home = env.HOME || (process.platform === 'win32' ? env.USERPROFILE || '' : '');
   const stateRoot =
@@ -156,7 +183,10 @@ function relocatedStateFileCandidates(projectDir: string): string[] {
       ? env.CLAUDE_PLUGIN_DATA
       : home ? `${home}/.gstack` : '');
   if (stateRoot && path.isAbsolute(stateRoot)) {
-    candidates.push(path.join(stateRoot, 'browse-state', projectKey, 'browse.json'));
+    candidates.push({
+      file: path.join(stateRoot, 'browse-state', projectKey, 'browse.json'),
+      verifyParentContainer: false,
+    });
   }
 
   let uidTag = 'user';
@@ -168,7 +198,10 @@ function relocatedStateFileCandidates(projectDir: string): string[] {
       if (name && name !== '.' && name !== '..') uidTag = name;
     } catch {}
   }
-  candidates.push(path.join(os.tmpdir(), `gstack-browse-state-${uidTag}`, projectKey, 'browse.json'));
+  candidates.push({
+    file: path.join(os.tmpdir(), `gstack-browse-state-${uidTag}`, projectKey, 'browse.json'),
+    verifyParentContainer: true,
+  });
   return candidates;
 }
 
@@ -181,12 +214,12 @@ function defaultStateFile(): string | null {
   } catch {
     base = process.cwd();
   }
-  const local = path.join(base, '.gstack', 'browse.json');
-  if (fs.existsSync(local)) return local;
-  for (const candidate of relocatedStateFileCandidates(base)) {
-    if (fs.existsSync(candidate)) return candidate;
+  // Check relocated state first so a stale legacy <cloud-folder>/.gstack/browse.json
+  // never shadows a live relocated daemon.
+  for (const { file, verifyParentContainer } of relocatedStateFileCandidates(base)) {
+    if (isTrustedRelocatedStateFile(file, verifyParentContainer)) return file;
   }
-  return local;
+  return path.join(base, '.gstack', 'browse.json');
 }
 
 export class BrowseClientError extends Error {
