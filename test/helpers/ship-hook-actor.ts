@@ -123,8 +123,10 @@ const NEGATED_VERB_LIST_RE =
 const AFTER_ACTION_CLAUSE_SHIFT_RE =
   /\b(?:automatically|when|while|after|before|until|once|unless|if|where|so|but)\b|,\s+and\s+(?:you|someone|I|we|they)\b|\b(?:and|or|then)\s+(?:then\s+)?(?:to\s+)?(?:inspect|check|verify|test|review|confirm|audit|read|run|push|monitor|watch|validate|re-?run|examine|look|see|approve|sign|debug|diagnose|troubleshoot|handle|do)\b/i;
 
+const NEGATION_PARENTHETICAL_RE = /(\b(?:not|never|cannot)\b|n['’]t\b)\s*,[^,]+,/gi;
+
 function extractLocalPrefix(rawPrefix: string): string {
-  const prefix = rawPrefix.split(CLAUSE_BREAK_RE).at(-1) ?? '';
+  const prefix = (rawPrefix.split(CLAUSE_BREAK_RE).at(-1) ?? '').replace(NEGATION_PARENTHETICAL_RE, '$1 ');
   const comma = prefix.lastIndexOf(',');
   if (comma >= 0 && !NEGATED_VERB_LIST_RE.test(prefix.slice(0, comma))) {
     return prefix.slice(comma + 1);
