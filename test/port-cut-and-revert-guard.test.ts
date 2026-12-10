@@ -1120,4 +1120,90 @@ describe('gstack-port PR 4: always-3-way cut, fail-closed base fetch, and conten
     expect(wrapFail.json().error.code).toBe('PORT_SLICE_UNEXPLAINED_DELETE');
     expect(wrapFail.json().error.detail).not.toContain(wrapFail.json().error.summary);
   }, 60_000);
+
+  test('9. synced-trunk rollback blocked, --plan forwards merge_base, unknown depends_on_slices refused, T base-change caught, cut raw SHA refused, candidate parity step token-free', () => {
+    const { repo, stateRoot, root } = initRepo();
+    writeFileRel(repo, 'src/rollback.ts', 'export const v = 0;\n');
+    writeFileRel(repo, 'src/retire.ts', 'export const r = 0;\n');
+    writeFileRel(repo, 'src/sym.ts', 'export const s = 0;\n');
+    writeFileRel(repo, '.gstack/port.json', JSON.stringify({
+      schema_version: 1,
+      base_branch: 'main',
+      trunk_branch: 'port/main',
+      paths: { port_paths: ['src/**'] },
+    }));
+    const b0 = commitAll(repo, 'base b0');
+    writeFileRel(repo, 'src/rollback.ts', 'export const v = 1;\n');
+    const b1 = commitAll(repo, 'base b1 upgrades rollback.ts');
+
+    // 9a: Synced trunk rolls src/rollback.ts back to b0 -> must NOT get clean-replay coincidence exemption!
+    git(repo, ['checkout', '-q', '-b', 'port/main', b1]);
+    writeFileRel(repo, 'src/rollback.ts', 'export const v = 0;\n');
+    const trunkRollback = commitAll(repo, 'synced trunk rolls back rollback.ts to b0');
+    const rbFail = runPort(['check-slice', '--ci', '--base', 'main', '--head', trunkRollback, '--json'], { cwd: repo, stateRoot });
+    expect(rbFail.status).toBe(1);
+    expect(rbFail.json().error.code).toBe('PORT_SLICE_BLOB_REVERT');
+    expect(rbFail.json().result.blob_reverts[0].kind).toBe('superseded_base_blob');
+
+    // 9b: Standalone check-slice --plan forwards plan.merge_base even when trunk is synced to live main
+    git(repo, ['checkout', '-q', 'main']);
+    writeFileRel(repo, 'src/retire.ts', 'export const r = 1;\n');
+    const b2 = commitAll(repo, 'base edits retire.ts after plan b1');
+    git(repo, ['branch', '-f', 'port/main', b2]);
+    git(repo, ['checkout', '-q', '-b', 'del-retire', b2]);
+    git(repo, ['rm', '-q', 'src/retire.ts']);
+    commitAll(repo, 'delete retire.ts');
+    const planFile = path.join(root, 'stale-plan.json');
+    fs.writeFileSync(planFile, JSON.stringify({
+      plan_status: 'verified',
+      merge_base: b1,
+      trunk_sha: b2,
+      cap_source_lines: 5000,
+      line_count_mode: 'changed',
+      slices: [{ id: 'slice-01', files: [], deleted_files: ['src/retire.ts'], depends_on_slices: [], verification: 'verified', ready_to_cut: true }],
+    }));
+    const planDelFail = runPort(['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--plan', planFile, '--slice', 'slice-01', '--json'], { cwd: repo, stateRoot });
+    expect(planDelFail.status).toBe(1);
+    expect(planDelFail.json().error.code).toBe('PORT_SLICE_BLOB_REVERT');
+    expect(planDelFail.json().result.blob_reverts[0].kind).toBe('base_changed_file_deleted');
+
+    // 9c: Base T (regular file -> symlink) change after trunk diverged, then candidate deletes it -> caught!
+    git(repo, ['checkout', '-q', 'main']);
+    git(repo, ['branch', '-f', 'port/main', b2]);
+    fs.unlinkSync(path.join(repo, 'src/sym.ts'));
+    fs.symlinkSync('rollback.ts', path.join(repo, 'src/sym.ts'));
+    const b3 = commitAll(repo, 'base converts sym.ts to symlink');
+    git(repo, ['checkout', '-q', '-b', 'del-sym', b3]);
+    git(repo, ['rm', '-q', 'src/sym.ts']);
+    commitAll(repo, 'delete sym.ts after base type change');
+    const symFail = runPort(['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: repo, stateRoot });
+    expect(symFail.status).toBe(1);
+    expect(symFail.json().error.code).toBe('PORT_SLICE_BLOB_REVERT');
+    expect(symFail.json().result.blob_reverts[0].kind).toBe('base_changed_file_deleted');
+
+    // 9d: Unknown depends_on_slices in plan.json is rejected by cut with PORT_USAGE
+    const badDepPlan = path.join(root, 'bad-dep.json');
+    fs.writeFileSync(badDepPlan, JSON.stringify({
+      plan_status: 'verified',
+      merge_base: b0,
+      trunk_sha: b2,
+      cap_source_lines: 5000,
+      line_count_mode: 'changed',
+      slices: [{ id: 'slice-01', files: ['src/retire.ts'], deleted_files: [], depends_on_slices: ['slice-999'], verification: 'verified', ready_to_cut: true }],
+    }));
+    const badDepRes = runPort(['cut', '--plan', badDepPlan, '--slice', 'slice-01', '--branch', 'cut/bad-dep', '--allow-unverified', '--no-fetch', '--json'], { cwd: repo, stateRoot });
+    expect(badDepRes.status).toBe(2);
+    expect(badDepRes.json().error.code).toBe('PORT_USAGE');
+
+    // 9e: cut --base <raw SHA> without --no-fetch refuses with PORT_USAGE
+    const rawShaCut = runPort(['cut', '--plan', badDepPlan, '--slice', 'slice-01', '--base', b0, '--override-base', '--branch', 'cut/raw-sha', '--allow-unverified', '--json'], { cwd: repo, stateRoot });
+    expect(rawShaCut.status).toBe(2);
+    expect(rawShaCut.json().error.code).toBe('PORT_USAGE');
+
+    // 9f: Candidate template executes untrusted parity commands in a step with ZERO GH_TOKEN / github.token
+    const candYml = fs.readFileSync(path.join(ROOT, 'port/templates/port-slice-pr-candidate.yml'), 'utf8');
+    const execStep = candYml.split('- name: Execute required slice parity tests')[1] ?? '';
+    expect(execStep).toContain('port-slice-args.nul');
+    expect(execStep).not.toMatch(/GH_TOKEN|github\.token/);
+  }, 60_000);
 });

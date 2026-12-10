@@ -298,8 +298,16 @@ export function maybeFetchBaseBeforeConfig(opts: PreConfigFetchOpts): PreConfigF
   }
   if (!candidateRef) return { fetched: false };
 
-  // Raw commit SHAs (e.g. merge_group --base <QUEUE_BASE_SHA> --override-base) and rev expressions do not fetch a branch refspec.
-  if (RAW_SHA_RE.test(candidateRef)) return { fetched: false };
+  // Raw commit SHAs (e.g. merge_group --base <QUEUE_BASE_SHA> --override-base) cannot be fetched as a branch refspec; cut requires --no-fetch locally for a pinned SHA.
+  if (RAW_SHA_RE.test(candidateRef)) {
+    if (opts.command === 'cut') {
+      throw new PortError(
+        'PORT_USAGE',
+        'cut --base <sha> cannot fetch live base from a raw commit SHA (use a branch ref, or pass --no-fetch locally)',
+      );
+    }
+    return { fetched: false };
+  }
   if (candidateRef === 'HEAD' || candidateRef === '@' || NON_BRANCH_EXPR_RE.test(candidateRef)) return { fetched: false };
 
   const { remote, branch } = parseRemoteAndBranch(opts.repoRoot, candidateRef, opts.remote);

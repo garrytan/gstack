@@ -96,7 +96,12 @@ export function parseCommitTrailers(
     ['log', `--format=%(trailers:key=${key},valueonly=true)`, `${mergeBase}..${headSha}`],
     { timeout: 15_000, env: NO_LAZY_ENV },
   );
-  if (!r.ok) return out;
+  if (!r.ok) {
+    throw new PortError(
+      'PORT_SHALLOW_CLONE',
+      `failed to read ${key} trailers in ${mergeBase.slice(0, 12)}..${headSha.slice(0, 12)}: ${r.stderr.trim() || 'exit ' + String(r.status)}`,
+    );
+  }
   for (const rawLine of r.stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -332,7 +337,7 @@ function parseBaseHistoryTokens(
       if (blobSet.size > 0) idx.blobsByPath.set(filePath, blobSet);
 
       const inDiv = divergeCommits !== null && divergeCommits.has(curCommit);
-      if (inDiv && status === 'M' && !idx.modifiedAfterDiverge.has(filePath)) {
+      if (inDiv && (status === 'M' || status === 'T') && !idx.modifiedAfterDiverge.has(filePath)) {
         idx.modifiedAfterDiverge.set(filePath, curCommit);
       } else if (inDiv && status === 'A' && !idx.addedAfterDiverge.has(filePath)) {
         idx.addedAfterDiverge.set(filePath, curCommit);
@@ -358,7 +363,7 @@ function isCleanReplayCoincidence(opts: {
   const sEntry = trunkTree.get(filePath);
   const msEntry = trunkMbTree.get(filePath);
   if (!sEntry || !msEntry || !isRegularFileMode(sEntry.mode) || !isRegularFileMode(msEntry.mode)) return false;
-  if (sEntry.oid === msEntry.oid) return false;
+  if (sEntry.oid === msEntry.oid || baseOid === msEntry.oid) return false;
   const merged = runMergeFile3Way(
     repoRoot,
     readBlobStrict(repoRoot, baseOid),
@@ -587,7 +592,8 @@ function checkTestAndGuardDeletions(opts: {
       if (activeDeclaredParity.has(f)) continue;
       const entry = mergeBaseTree.get(f);
       const body = entry ? blobs.get(entry.oid) : undefined;
-      const imported = body !== undefined ? extractResolvedImportsFromFile(f, body, basePaths, crateRoots) : [];
+      if (body === undefined) continue;
+      const imported = extractResolvedImportsFromFile(f, body, basePaths, crateRoots);
       const stem = extractTestStem(f);
       const coversDeleted =
         imported.some((imp) => deletedSourceSet.has(imp)) ||

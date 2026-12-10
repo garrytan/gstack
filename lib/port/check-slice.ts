@@ -604,16 +604,22 @@ function summarizeSliceDiff(
   return { diffEntries, sourceLines, excludedLines, strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, changedFiles, deletedCiParityFiles, deletedSourceSet };
 }
 
-function resolvePlanDeletedFiles(opts: RunCheckSliceOpts, cap: number): readonly string[] | undefined {
-  if (opts.planDeletedFiles !== undefined) return opts.planDeletedFiles;
-  if (!opts.planPath && !opts.sliceId) return undefined;
+function resolvePlanSliceContext(
+  opts: RunCheckSliceOpts,
+  cap: number,
+): { planDeletedFiles?: readonly string[]; planMergeBase?: string } {
+  if (opts.planDeletedFiles !== undefined || opts.planMergeBase !== undefined) {
+    return { planDeletedFiles: opts.planDeletedFiles, planMergeBase: opts.planMergeBase };
+  }
+  if (!opts.planPath && !opts.sliceId) return {};
   if (!opts.planPath || !opts.sliceId) {
     throw new PortError('PORT_USAGE', 'check-slice requires both --plan <plan.json> and --slice <slice-id> together');
   }
   const saved = loadSavedPlan(opts.planPath, { mergeBase: '', trunkSha: '', cap });
   const slice = saved.slices.find((s) => s.id === opts.sliceId);
   if (!slice) throw new PortError('PORT_USAGE', `slice "${opts.sliceId}" not found in ${opts.planPath}`);
-  return slice.deleted_files;
+  const planMergeBase = saved.info.merge_base ? revParse(opts.repoRoot, saved.info.merge_base) : undefined;
+  return { planDeletedFiles: slice.deleted_files, planMergeBase };
 }
 
 function enforceStaticSliceGates(
@@ -688,7 +694,7 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
   const cap = opts.capOverride ?? loaded.limits.cap_source_lines;
   const lineMode = opts.lineCountModeOverride ?? loaded.limits.line_count_mode;
   const maxOutputBytes = resolveMaxOutputBytes(opts.maxOutputBytesOverride, loaded.config.commands?.max_output_bytes);
-  const planDeletedFiles = resolvePlanDeletedFiles(opts, cap);
+  const planCtx = resolvePlanSliceContext(opts, cap);
   const behindBase = countBehindBase(repoRoot, effectiveBaseSha, headSha);
   const isMergeGroup = (process.env.GSTACK_PORT_CI_EVENT ?? process.env.GITHUB_EVENT_NAME ?? '').trim() === 'merge_group';
   const maxBaseBehind = isMergeGroup || opts.baseShaOverride ? 0 : loaded.limits.max_base_behind;
@@ -718,8 +724,8 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
     headTree,
     deletedSourceSet,
     trunkShaOverride: opts.trunkShaOverride,
-    planMergeBase: opts.planMergeBase,
-    planDeletedFiles,
+    planMergeBase: planCtx.planMergeBase,
+    planDeletedFiles: planCtx.planDeletedFiles,
     labels: opts.labels,
     approvedLabels: opts.approvedLabels,
     ci: loaded.effectiveCi,

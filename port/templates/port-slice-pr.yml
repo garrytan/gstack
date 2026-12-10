@@ -137,12 +137,22 @@ jobs:
                 fi
                 continue
               fi
-              while IFS= read -r lbl; do
-                [ -n "$lbl" ] && set -- "$@" --approved-label "${lbl}=${parent}..${sha}"
+              while IFS= read -r pr_cand; do
+                [ -n "$pr_cand" ] || continue
+                while IFS= read -r lbl; do
+                  [ -n "$lbl" ] && set -- "$@" --approved-label "${lbl}=${parent}..${sha}"
+                done < <(gh api graphql \
+                  -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){isInMergeQueue baseRefName headRefOid labels(first:100){nodes{name}}}}}' \
+                  -f o="${GH_REPO%%/*}" -f r="${GH_REPO#*/}" -F n="$pr_cand" 2>/dev/null | \
+                  jq -r --arg br "$TARGET_BRANCH" --arg lsha "$lookup_sha" '
+                    .data.repository.pullRequest |
+                    select(. != null and .isInMergeQueue == true and .baseRefName == $br and .headRefOid == $lsha) |
+                    .labels.nodes[].name
+                  ' || true)
               done < <(printf '%s' "$prs_json" | jq -r --arg br "$TARGET_BRANCH" --arg lsha "$lookup_sha" '
                 (if type == "array" then .[] else empty end) | select(.base.ref == $br) |
                 select(.state == "open" and .head.sha == $lsha) |
-                .labels[].name
+                .number
               ')
             done < <(git rev-list --first-parent "${QUEUE_BASE}..${QUEUE_HEAD}")
           else

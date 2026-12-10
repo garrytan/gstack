@@ -136,9 +136,18 @@ function collectPrerequisiteSlices(slices: readonly SliceSpec[], sliceIdx: numbe
       queue.push(idx);
     }
   };
-  for (const depId of target.depends_on_slices ?? []) {
+  const resolveDep = (ownerId: string, ownerIdx: number, depId: string): number => {
     const depIdx = byId.get(depId);
-    if (depIdx !== undefined) enqueue(depIdx);
+    if (depIdx === undefined || depIdx >= ownerIdx) {
+      throw new PortError(
+        'PORT_USAGE',
+        `slice "${ownerId}" references unknown or non-preceding dependency "${depId}"`,
+      );
+    }
+    return depIdx;
+  };
+  for (const depId of target.depends_on_slices ?? []) {
+    enqueue(resolveDep(target.id, sliceIdx, depId));
   }
   const targetPartPaths = new Set((target.file_parts ?? []).map((fp) => fp.path));
   if (targetPartPaths.size > 0) {
@@ -153,9 +162,9 @@ function collectPrerequisiteSlices(slices: readonly SliceSpec[], sliceIdx: numbe
   }
   while (queue.length > 0) {
     const idx = queue.shift()!;
-    for (const depId of slices[idx]!.depends_on_slices ?? []) {
-      const depIdx = byId.get(depId);
-      if (depIdx !== undefined) enqueue(depIdx);
+    const owner = slices[idx]!;
+    for (const depId of owner.depends_on_slices ?? []) {
+      enqueue(resolveDep(owner.id, idx, depId));
     }
   }
   return [...needed].sort((a, b) => a - b).map((idx) => slices[idx]!);
@@ -207,15 +216,39 @@ function findUnlandedPredecessors(opts: {
   return unlanded;
 }
 
+function wrapTreeAsEphemeralCommit(repoRoot: string, treeOid: string, label: string): string {
+  const r = runGit(
+    repoRoot,
+    ['-c', 'commit.gpgsign=false', 'commit-tree', treeOid, '-m', `gstack-port merge-tree ${label}`],
+    {
+      timeout: 15_000,
+      env: {
+        GIT_NO_LAZY_FETCH: '1',
+        GIT_AUTHOR_NAME: 'gstack-port',
+        GIT_AUTHOR_EMAIL: 'port@gstack.local',
+        GIT_COMMITTER_NAME: 'gstack-port',
+        GIT_COMMITTER_EMAIL: 'port@gstack.local',
+      },
+    },
+  );
+  if (!r.ok || !r.stdout.trim()) {
+    throw new PortError('PORT_ADAPTER_FAILED', `git commit-tree failed for ${label}: ${r.stderr.trim() || 'exit ' + String(r.status)}`);
+  }
+  return r.stdout.trim();
+}
+
 function runMergeTree3Way(
   repoRoot: string,
   preSliceTree: string,
   targetBaseSha: string,
   postSliceTree: string,
 ): { clean: boolean; mergedTree: string | null; conflicts: string[] } {
+  // Wrap tree OIDs in ephemeral commit objects so git merge-tree --write-tree --merge-base works on Git 2.40–2.44 (bare trees require Git >= 2.45).
+  const preCommit = wrapTreeAsEphemeralCommit(repoRoot, preSliceTree, 'pre');
+  const postCommit = wrapTreeAsEphemeralCommit(repoRoot, postSliceTree, 'post');
   const r = runGitBuffer(
     repoRoot,
-    ['merge-tree', '--write-tree', '--name-only', '-z', `--merge-base=${preSliceTree}`, targetBaseSha, postSliceTree],
+    ['merge-tree', '--write-tree', '--name-only', '-z', `--merge-base=${preCommit}`, targetBaseSha, postCommit],
     { timeout: 60_000, env: { GIT_NO_LAZY_FETCH: '1' } },
   );
   if (r.status !== 0 && r.status !== 1) {

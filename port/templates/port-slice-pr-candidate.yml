@@ -77,7 +77,7 @@ jobs:
           git clone --quiet --single-branch --depth 1 https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
           bun --no-env-file --config=/dev/null install --cwd "$RUNNER_TEMP/gstack" --frozen-lockfile
 
-      - name: Execute required slice parity tests
+      - name: Resolve slice check arguments
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -128,12 +128,22 @@ jobs:
                 fi
                 continue
               fi
-              while IFS= read -r lbl; do
-                [ -n "$lbl" ] && set -- "$@" --approved-label "${lbl}=${parent}..${sha}"
+              while IFS= read -r pr_cand; do
+                [ -n "$pr_cand" ] || continue
+                while IFS= read -r lbl; do
+                  [ -n "$lbl" ] && set -- "$@" --approved-label "${lbl}=${parent}..${sha}"
+                done < <(gh api graphql \
+                  -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){isInMergeQueue baseRefName headRefOid labels(first:100){nodes{name}}}}}' \
+                  -f o="${GH_REPO%%/*}" -f r="${GH_REPO#*/}" -F n="$pr_cand" 2>/dev/null | \
+                  jq -r --arg br "$TARGET_BRANCH" --arg lsha "$lookup_sha" '
+                    .data.repository.pullRequest |
+                    select(. != null and .isInMergeQueue == true and .baseRefName == $br and .headRefOid == $lsha) |
+                    .labels.nodes[].name
+                  ' || true)
               done < <(printf '%s' "$prs_json" | jq -r --arg br "$TARGET_BRANCH" --arg lsha "$lookup_sha" '
                 (if type == "array" then .[] else empty end) | select(.base.ref == $br) |
                 select(.state == "open" and .head.sha == $lsha) |
-                .labels[].name
+                .number
               ')
             done < <(git rev-list --first-parent "${QUEUE_BASE}..${QUEUE_HEAD}")
           else
@@ -142,10 +152,14 @@ jobs:
               [ -n "$lbl" ] && set -- "$@" --label "$lbl"
             done < <(printf '%s' "$PR_LABELS_JSON" | jq -r '.[]?')
           fi
-          unset GH_TOKEN auth_header
+          printf '%s\0' "$@" > "$RUNNER_TEMP/port-slice-args.nul"
+
+      - name: Execute required slice parity tests
+        run: |
+          mapfile -d '' -t slice_args < "$RUNNER_TEMP/port-slice-args.nul"
           "$RUNNER_TEMP/gstack/bin/gstack-port" check-slice \
             --ci \
-            "$@" \
+            "${slice_args[@]}" \
             --run-parity \
             --allow-repo-commands \
             --public-safe
