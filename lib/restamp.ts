@@ -22,6 +22,8 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { shellArg } from './run-evidence';
+import { correctedOrder } from './restamp-order';
+export { correctedOrder } from './restamp-order';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -152,14 +154,6 @@ function queueOrderCheck(o: RestampOptions, baseSha: string): void {
   });
 }
 
-/**
- * The --expect-order to run next: this PR first when the list left it out, every PR merged into the local base dropped,
- * the rest (open PRs and merges the local base does not carry yet) in their order.
- */
-export function correctedOrder(order: readonly string[], mine: string | null, actual: Record<string, string>): string[] {
-  const rest = order.filter(pr => actual[pr] !== 'merged');
-  return mine && !order.includes(mine) ? [mine, ...rest] : rest;
-}
 
 interface Plan {
   policy: ShipPolicy; policyLabel: string; queueMode: QueueMode; oldVersion: string; newVersion: string; versionRel: string;
