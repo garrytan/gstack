@@ -110,6 +110,70 @@ export function inferLocalOriginRepo(repoRoot: string): string | null {
   return m ? m[1]! : null;
 }
 
+/** Map the audited GitHub Actions API base URL (default api.github.com) to its canonical git host, or null if unknown. */
+export function resolveAuditedGitHubHost(apiBaseUrl = process.env.GSTACK_CI_AUDIT_GH_API_URL): string | null {
+  const raw = apiBaseUrl?.trim();
+  if (!raw) return 'github.com';
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return null;
+  if (host === 'api.github.com') return 'github.com';
+  if (host.startsWith('api.') && host.length > 4) return host.slice(4);
+  return host;
+}
+
+/** Parse a git remote URL only when it points to the audited GitHub host. */
+export function parseGitHubOriginUrl(
+  url: string,
+  expectedHost: string | null = resolveAuditedGitHubHost(),
+): string | null {
+  const trimmed = url.trim();
+  const host = expectedHost?.trim().toLowerCase();
+  if (!trimmed || !host) return null;
+  const scp = trimmed.match(/^[^@\s/:]+@([^:\s/]+):([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/);
+  if (scp) return scp[1]!.toLowerCase() === host ? scp[2]! : null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (!['https:', 'http:', 'ssh:', 'git:'].includes(parsed.protocol)) return null;
+  if (parsed.hostname.toLowerCase() !== host) return null;
+  const segs = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/');
+  if (segs.length !== 2 || !segs[0] || !segs[1]) return null;
+  const repoName = segs[1]!.replace(/\.git$/i, '');
+  return repoName ? `${segs[0]}/${repoName}` : null;
+}
+
+/** Infer owner/repo from git origin only when every configured origin URL targets the same repo on the audited GitHub host. */
+export function inferLocalGitHubOriginRepo(
+  repoRoot: string,
+  expectedHost: string | null = resolveAuditedGitHubHost(),
+): string | null {
+  if (!expectedHost) return null;
+  // Read all remote.origin.url entries directly so url.*.insteadOf proxy rewrites do not mask the canonical
+  // GitHub host and multi-URL origins cannot misattribute waivers to a secondary mirror.
+  const res = spawnSync(
+    'git',
+    [...OFFLINE_GIT_FLAGS, '-C', path.resolve(repoRoot), 'config', '--get-all', 'remote.origin.url'],
+    { encoding: 'utf8', env: offlineGitEnv(), timeout: 10_000 },
+  );
+  if (res.status !== 0) return null;
+  const urls = (res.stdout ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (urls.length === 0) return null;
+  const parsed = urls.map((u) => parseGitHubOriginUrl(u, expectedHost));
+  if (parsed.some((r) => r === null)) return null;
+  const distinct = new Set(parsed.map((r) => r!.toLowerCase()));
+  return distinct.size === 1 ? parsed[0]! : null;
+}
+
 export function jobDurationMinutes(job: HistoryJob): number {
   if (!job.started_at || !job.completed_at) return 0;
   const s = Date.parse(job.started_at);

@@ -2820,6 +2820,68 @@ describe('Suite E: root-cause hardening regressions', () => {
     expect(res.waived.map((f) => f.id)).toEqual(['CI-10']);
   });
 
+  test('legacy unscoped waivers stay scoped to their owning repo in multi-repo runs without cross-repo bleed or slot theft', () => {
+    const mk = (repo: string, check: 'CI-10' | 'CI-13' = 'CI-10'): Finding => ({
+      id: check,
+      fingerprint: check === 'CI-10'
+        ? `CI-10:${repo}:.github/workflows/ci.yml:jobs.build:s0`
+        : `CI-13:${repo}:.github/workflows/ci.yml:unsharded:unit`,
+      severity: 'medium',
+      status: 'open',
+      category: 'c',
+      title: 't',
+      file: '.github/workflows/ci.yml',
+      evidence: 'e',
+      recommendation: 'r',
+    });
+    const unscopedCfg = {
+      schema_version: 1 as const,
+      waivers: [
+        { fingerprint: 'CI-10:.github/workflows/ci.yml:jobs.build:s0', reason: 'beta checkout legacy waiver', expires: '2099-01-01', approved_by: 'maintainer' },
+      ],
+    };
+
+    // 1. With unscopedWaiverRepo='Acme/Beta' (case-insensitive), acme/alpha (sorted first) cannot steal acme/beta's waiver slot
+    const scoped = applyWaivers([mk('acme/alpha'), mk('acme/beta')], unscopedCfg, '2026-12-10', false, { unscopedWaiverRepo: 'Acme/Beta' });
+    expect(scoped.active.map((f) => f.fingerprint)).toEqual(['CI-10:acme/alpha:.github/workflows/ci.yml:jobs.build:s0']);
+    expect(scoped.waived.map((f) => f.fingerprint)).toEqual(['CI-10:acme/beta:.github/workflows/ci.yml:jobs.build:s0']);
+
+    // 2. Expired unscoped waiver owned by acme/beta only marks acme/beta as expired_waiver (never acme/alpha)
+    const expiredCfg = {
+      schema_version: 1 as const,
+      waivers: [
+        { fingerprint: 'CI-10:.github/workflows/ci.yml:jobs.build:s0', reason: 'expired beta waiver', expires: '2025-01-01', approved_by: 'maintainer' },
+      ],
+    };
+    const expiredRes = applyWaivers([mk('acme/alpha'), mk('acme/beta')], expiredCfg, '2026-12-10', false, { unscopedWaiverRepo: 'acme/beta' });
+    expect(expiredRes.active.find((f) => f.fingerprint.includes('acme/alpha'))?.status).toBe('open');
+    expect(expiredRes.active.find((f) => f.fingerprint.includes('acme/beta'))?.status).toBe('expired_waiver');
+    expect(expiredRes.expired.map((e) => e.fingerprint)).toEqual(['CI-10:acme/beta:.github/workflows/ci.yml:jobs.build:s0']);
+
+    // 3. Multi-repo batch with no declared owner repo (omitted opts) never bleeds an unscoped waiver onto any repo
+    const directMulti = applyWaivers([mk('acme/alpha'), mk('acme/beta')], unscopedCfg, '2026-12-10');
+    expect(directMulti.active.length).toBe(2);
+    expect(directMulti.waived.length).toBe(0);
+
+    // 4. Explicit null scope (e.g. fleet --config) disables unscoped fallback even when only one repo has a finding, while exact repo-scoped waivers still work
+    const explicitFleetCfg = {
+      schema_version: 1 as const,
+      waivers: [
+        { fingerprint: 'CI-10:.github/workflows/ci.yml:jobs.build:s0', reason: 'unscoped', expires: '2099-01-01', approved_by: 'maintainer' },
+        { fingerprint: 'CI-13:acme/alpha:.github/workflows/ci.yml:unsharded:unit', reason: 'explicit repo-scoped', expires: '2099-01-01', approved_by: 'maintainer' },
+      ],
+    };
+    const nullScope = applyWaivers(
+      [mk('acme/alpha', 'CI-10'), mk('acme/alpha', 'CI-13')],
+      explicitFleetCfg,
+      '2026-12-10',
+      false,
+      { unscopedWaiverRepo: null },
+    );
+    expect(nullScope.active.map((f) => f.fingerprint)).toEqual(['CI-10:acme/alpha:.github/workflows/ci.yml:jobs.build:s0']);
+    expect(nullScope.waived.map((f) => f.fingerprint)).toEqual(['CI-13:acme/alpha:.github/workflows/ci.yml:unsharded:unit']);
+  });
+
   test('run listing counts completed runs toward the target and keeps pending ones', async () => {
     let calls = 0;
     const mk = (id: number, status: string) => ({

@@ -14,7 +14,8 @@ import {
   type HistoryTransport,
   type TransportResponse,
 } from '../lib/github-actions-history';
-import { summarizeSafeHttpErrorBody } from '../lib/github-actions-normalize';
+import { redactHttpCredentials, summarizeSafeHttpErrorBody } from '../lib/github-actions-normalize';
+import { redactStderrText } from '../lib/ci-audit/report';
 import { ciAuditMain } from '../lib/ci-audit/cli';
 import { CiAuditError, type AuditReport } from '../lib/ci-audit/types';
 import {
@@ -529,5 +530,105 @@ describe('Step 11 transport & preflight boundary hardening', () => {
     const straddlingUrl = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'y'.repeat(96)} https://user:${'hunter2'.repeat(4)}@proxy.example/x` }));
     expect(straddlingUrl).not.toContain('hunter2');
     expect(straddlingUrl.length).toBeLessThanOrEqual(120);
+  });
+
+  test('redacts Authorization Bearer/Basic headers and bare Bearer/Basic tokens case-insensitively before slicing', () => {
+    const basicB64 = Buffer.from('deploy:s3cr3tPass!').toString('base64');
+    const shortBasic = Buffer.from('a:b').toString('base64'); // 4 chars: YTpi
+    const opaqueBearer = ['tok', 'alpha', '987654321'].join('_');
+
+    // Explicit Authorization / Proxy-Authorization headers (mixed case, short & long, quoted)
+    const cases: Array<[string, string]> = [
+      [`Authorization: Bearer ${opaqueBearer} rejected`, opaqueBearer],
+      [`authorization: bearer short1 rejected`, 'short1'],
+      [`AUTHORIZATION: BASIC ${basicB64} denied`, basicB64],
+      [`authorization: basic ${shortBasic} denied`, shortBasic],
+      [`Proxy-Authorization: Basic "${basicB64}" failed`, basicB64],
+      [`Proxy-Authorization: Bearer 'short2' failed`, 'short2'],
+      // Bare Bearer/Basic patterns without an Authorization prefix
+      [`upstream rejected Bearer ${opaqueBearer} at edge`, opaqueBearer],
+      [`upstream rejected bearer ${opaqueBearer} at edge`, opaqueBearer],
+      [`upstream rejected Basic ${basicB64} at edge`, basicB64],
+      [`upstream rejected basic ${basicB64} at edge`, basicB64],
+    ];
+    for (const [msg, secret] of cases) {
+      const out = summarizeSafeHttpErrorBody(JSON.stringify({ message: msg }));
+      expect(out).not.toContain(secret);
+      expect(out).toContain('[REDACTED]');
+      // Double-redaction via CLI stderr scrubber stays idempotent (never turns [REDACTED] into [REDACTED]])
+      const twice = redactStderrText(out);
+      expect(twice).not.toContain(secret);
+      expect(twice).not.toContain('[REDACTED]]');
+    }
+
+    // Straddling the 120-character output cut and leading whitespace padding
+    const straddlingBearer = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'z'.repeat(108)} Bearer ${opaqueBearer}` }));
+    expect(straddlingBearer).not.toContain('tok_');
+    expect(straddlingBearer.length).toBeLessThanOrEqual(120);
+
+    const straddlingBasic = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${'z'.repeat(108)} Basic ${basicB64}` }));
+    expect(straddlingBasic).not.toContain(basicB64.slice(0, 4));
+    expect(straddlingBasic.length).toBeLessThanOrEqual(120);
+
+    const paddedBearer = summarizeSafeHttpErrorBody(JSON.stringify({ message: `${' '.repeat(4090)}Bearer ${opaqueBearer}` }));
+    expect(paddedBearer).not.toContain(opaqueBearer);
+    expect(paddedBearer).toBe('Bearer [REDACTED]');
+
+    // Marker-only PEM secret following Authorization: Bearer still fails closed to [REDACTED]
+    const pemMarker = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
+    const pemOut = summarizeSafeHttpErrorBody(JSON.stringify({ message: `Authorization: Bearer ${pemMarker} body` }));
+    expect(pemOut).toBe('[REDACTED]');
+
+    // Short valid bare Basic credentials (including trailing period) are redacted without mangling English prose
+    expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: 'rejected Basic dTpw at proxy' }))).toBe(
+      'rejected Basic [REDACTED] at proxy',
+    );
+    expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: 'rejected Basic dTpw.' }))).toBe(
+      'rejected Basic [REDACTED].',
+    );
+    expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: 'Basic auth failed: repository not found' }))).toBe(
+      'Basic auth failed: repository not found',
+    );
+
+    // URL passwords containing punctuation, '@', '#', or '?' (including dotless proxy/DB hosts) are masked whole
+    const punctUrl = ['sftp://deploy', ':violet!orchid', '@files.acme.net/upload'].join('');
+    const punctSummary = summarizeSafeHttpErrorBody(JSON.stringify({ message: `upstream ${punctUrl} failed` }));
+    expect(punctSummary).not.toContain('violet');
+    expect(punctSummary).not.toContain('orchid');
+    expect(redactStderrText(punctUrl)).toBe('sftp://[REDACTED]@files.acme.net/upload');
+
+    const httpAtUrl = ['http://deploy', ':pa@ss', '@corp-proxy/fetch'].join('');
+    expect(redactStderrText(httpAtUrl)).toBe('http://[REDACTED]@corp-proxy/fetch');
+    expect(summarizeSafeHttpErrorBody(JSON.stringify({ message: `failed ${httpAtUrl}` }))).toBe(
+      'failed http://[REDACTED]@corp-proxy/fetch',
+    );
+
+    const pgAtUrl = ['postgres://app', ':pa@ss', '@db-host/app'].join('');
+    expect(redactStderrText(pgAtUrl)).toBe('postgres://[REDACTED]@db-host/app');
+    expect(redactStderrText(['http://alice@acme.org', ':mysecret', '@proxy/path'].join(''))).toBe('http://[REDACTED]@proxy/path');
+    expect(redactStderrText(['sftp://deploy', ':vio#let', '@corp-proxy/upload'].join(''))).toBe('sftp://[REDACTED]@corp-proxy/upload');
+    expect(redactStderrText(['sftp://deploy', ':1234#abc', '@files.acme.net/upload'].join(''))).toBe('sftp://[REDACTED]@files.acme.net/upload');
+    expect(redactStderrText(['sftp://', ':1234#abc', '@files.acme.net/upload'].join(''))).toBe('sftp://[REDACTED]@files.acme.net/upload');
+    expect(redactStderrText(['ftp://backup', ':pa?ss', '@files.acme.net/x'].join(''))).toBe('ftp://[REDACTED]@files.acme.net/x');
+    expect(redactStderrText(['ftp://backup', ':99?secret', '@files.acme.net/x'].join(''))).toBe('ftp://[REDACTED]@files.acme.net/x');
+    expect(redactStderrText('https://example.com?email=a@b.com')).toBe('https://example.com?email=[REDACTED-pii.email]');
+    expect(redactStderrText('https://example.com:8443/path?email=a@b.com')).toBe('https://example.com:8443/path?email=[REDACTED-pii.email]');
+    expect(redactHttpCredentials(['Authorization: token ', '0123456789abcdef'.repeat(2), '01234567'].join(''))).toBe(
+      'Authorization: token [REDACTED]',
+    );
+
+    // Folded / newline-split auth headers and bare tokens stay redacted in raw stderr/trace paths
+    expect(redactHttpCredentials(`Authorization: Basic\r\n  ${basicB64}`)).not.toContain(basicB64);
+    expect(redactHttpCredentials(`Bearer\n${opaqueBearer}`)).not.toContain(opaqueBearer);
+    expect(redactHttpCredentials('Authorization: Bearer abc]defghijklmn')).toBe('Authorization: Bearer [REDACTED]');
+    expect(redactHttpCredentials('Authorization: Bearer [REDACTED-github.pat] ok')).toBe(
+      'Authorization: Bearer [REDACTED-github.pat] ok',
+    );
+
+    // Messages over 4096 chars omit raw text rather than cutting before redacting a long credential
+    const hugeUrlMsg = `https://user:${'p'.repeat(4200)}@proxy.example/x`;
+    const hugeSummary = summarizeSafeHttpErrorBody(JSON.stringify({ message: hugeUrlMsg }));
+    expect(hugeSummary).not.toContain('pppp');
+    expect(hugeSummary).toMatch(/^long JSON error message \(\d+ bytes\)$/);
   });
 });

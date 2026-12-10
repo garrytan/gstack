@@ -396,6 +396,23 @@ export function loadBaseRefConfig(
   };
 }
 
+const SCOPED_FINGERPRINT_RE = /^(CI-[0-9]+[a-z]?):([^/:]+\/[^/:]+):(.+)$/;
+
+export interface ApplyWaiversOptions {
+  /**
+   * Repository slug (`owner/name`) that owns legacy unscoped waivers when
+   * matching repo-scoped findings in multi-repo runs:
+   * - `string`: unscoped fallback applies only to findings scoped to that repo
+   *   (case-insensitive), preventing cross-repo waiver bleed and slot theft.
+   * - `null`: disable unscoped fallback (e.g. explicit fleet `--config` or no
+   *   matching checkout); repo-scoped findings require repo-scoped waivers.
+   * - `undefined`: backward-compatible single-repo fallback when all repo-scoped
+   *   findings belong to at most one repo; disabled automatically when findings
+   *   span multiple repos.
+   */
+  unscopedWaiverRepo?: string | null;
+}
+
 /**
  * Apply config waivers to open findings. Expired waivers ALWAYS restore
  * the finding's original severity and emit a separate expiry note.
@@ -405,6 +422,7 @@ export function applyWaivers(
   config: CiAuditConfig | null,
   todayIsoDate: string,
   noWaivers = false,
+  opts: ApplyWaiversOptions = {},
 ): { active: Finding[]; waived: Finding[]; expired: ExpiredWaiverNote[] } {
   if (noWaivers || !config?.waivers?.length) {
     return { active: findings, waived: [], expired: [] };
@@ -416,6 +434,19 @@ export function applyWaivers(
     remainingByFp.set(w.fingerprint, list);
   }
 
+  let allowedUnscopedRepo: string | null | undefined;
+  if (opts.unscopedWaiverRepo !== undefined) {
+    const trimmed = typeof opts.unscopedWaiverRepo === 'string' ? opts.unscopedWaiverRepo.trim().toLowerCase() : '';
+    allowedUnscopedRepo = trimmed ? trimmed : null;
+  } else {
+    const scopedRepos = new Set<string>();
+    for (const f of findings) {
+      const m = f.fingerprint.match(SCOPED_FINGERPRINT_RE);
+      if (m) scopedRepos.add(m[2]!.toLowerCase());
+    }
+    allowedUnscopedRepo = scopedRepos.size <= 1 ? undefined : null;
+  }
+
   const active: Finding[] = [];
   const waived: Finding[] = [];
   const expired: ExpiredWaiverNote[] = [];
@@ -424,13 +455,16 @@ export function applyWaivers(
     let pool = remainingByFp.get(finding.fingerprint);
     let matchIdx = pool ? pool.findIndex((w) => !w.check || w.check === finding.id) : -1;
     // Backward-compatible fallback strictly for fingerprints newly repo-scoped in multi-repo fleet mode
-    // (static-suite checks + CI-13/CI-14). Keep exact matching for runtime checks (CI-02/03a/03b/07 and runtime CI-04/05/06)
-    // that always carried owner/repo so an unscoped waiver never silently silences findings across fleet repos.
-    if (matchIdx < 0) {
-      const mScoped = finding.fingerprint.match(/^(CI-[0-9]+[a-z]?):[^/:]+\/[^/:]+:(.+)$/);
+    // (static-suite checks + CI-13/CI-14), scoped to the single repo that owns the unscoped waiver config.
+    // Keep exact matching for runtime checks (CI-02/03a/03b/07 and runtime CI-04/05/06) that always carried
+    // owner/repo, and never let one repo's unscoped waiver silence or steal a slot from another fleet repo.
+    if (matchIdx < 0 && allowedUnscopedRepo !== null) {
+      const mScoped = finding.fingerprint.match(SCOPED_FINGERPRINT_RE);
       if (mScoped) {
         const checkId = mScoped[1]!;
-        const rest = mScoped[2]!;
+        const findingRepo = mScoped[2]!.toLowerCase();
+        const rest = mScoped[3]!;
+        const repoAllowsUnscoped = allowedUnscopedRepo === undefined || findingRepo === allowedUnscopedRepo;
         const newlyScopedStaticOrSpeed =
           checkId === 'CI-01' || checkId === 'CI-03c' || checkId === 'CI-08'
           || checkId === 'CI-09' || checkId === 'CI-09a' || checkId === 'CI-09b' || checkId === 'CI-09c'
@@ -438,7 +472,7 @@ export function applyWaivers(
           || checkId === 'CI-13' || checkId === 'CI-14'
           || ((checkId === 'CI-04' || checkId === 'CI-05') && rest.includes(':jobs.') && !rest.endsWith(':runtime'))
           || (checkId === 'CI-06' && (rest.endsWith(':workflow') || rest.endsWith(':workflow:push')));
-        if (newlyScopedStaticOrSpeed) {
+        if (repoAllowsUnscoped && newlyScopedStaticOrSpeed) {
           const unscoped = `${checkId}:${rest}`;
           const fallbackPool = remainingByFp.get(unscoped);
           const fbIdx = fallbackPool ? fallbackPool.findIndex((w) => !w.check || w.check === finding.id) : -1;

@@ -8,7 +8,7 @@ import {
 import { assertCsvPeriodOverlap, loadBillingCsvFiles, type ParsedBillingCsv } from './billing-csv';
 import { summarizeChecks } from './check-summary';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
-import { collectRepoRuntimeData, computeSweepPeak, inferLocalOriginRepo, type CollectedRepoRuntime } from './github';
+import { collectRepoRuntimeData, computeSweepPeak, inferLocalGitHubOriginRepo, inferLocalOriginRepo, type CollectedRepoRuntime } from './github';
 import { RATES_AS_OF } from './pricing';
 import { mergeWeeklySnapshot, readSnapshotHistoryFile, writeSnapshotHistoryFile } from './snapshot';
 import { compareAscii, discoverWorktreeSources } from './sources';
@@ -498,12 +498,12 @@ function evaluateFleetCollectedRepos(
   attributor: SavingsAttributor,
   repoRoot: string,
   noSpeed: boolean,
+  multiRepo: boolean,
 ): { checks: CheckSummary[]; findings: Finding[]; combinedSpeed?: SpeedSection } {
   const headroomByOwner = buildOwnerHeadroomMap(collectedRepos);
   const checks: CheckSummary[] = [];
   const findings: Finding[] = [];
   const repoSpeeds: SpeedSection[] = [];
-  const multiRepo = collectedRepos.length > 1;
   for (const col of collectedRepos) {
     const owner = (col.repo.split('/')[0] ?? col.repo).toLowerCase();
     const ev = evaluateCollectedRepo(col, config, todayIsoDate, startIso, endIso, attributor, repoRoot, {
@@ -594,7 +594,8 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     : undefined;
   const attributor = new SavingsAttributor(allJobMetrics, billedTotalUsd);
 
-  const fleetEval = evaluateFleetCollectedRepos(collectedRepos, config, todayIsoDate, startIso, endIso, attributor, opts.repoRoot, Boolean(opts.noSpeed));
+  const multiRepo = targetRepos.length > 1;
+  const fleetEval = evaluateFleetCollectedRepos(collectedRepos, config, todayIsoDate, startIso, endIso, attributor, opts.repoRoot, Boolean(opts.noSpeed), multiRepo);
   allChecks.push(...fleetEval.checks);
   allFindings.push(...fleetEval.findings);
   const combinedSpeed = fleetEval.combinedSpeed;
@@ -651,7 +652,16 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
   }
 
   allFindings.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || compareAscii(a.fingerprint, b.fingerprint));
-  const { active, waived, expired } = applyWaivers(allFindings, config, todayIsoDate, opts.noWaivers);
+  const unscopedWaiverRepo = multiRepo
+    ? (configSource === 'worktree' && !opts.forceRemote ? inferLocalGitHubOriginRepo(opts.repoRoot) : null)
+    : undefined;
+  const { active, waived, expired } = applyWaivers(
+    allFindings,
+    config,
+    todayIsoDate,
+    opts.noWaivers,
+    multiRepo ? { unscopedWaiverRepo } : undefined,
+  );
   const counts = computeCounts(active, waived, expired.length);
 
   const perRepo = buildPerRepoBreakdowns(collectedRepos, billing, attrSummary);

@@ -4,21 +4,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { slugFromEnvironment } from '../bin-context';
 import { atomicWriteSync } from '../fs-atomic';
-import { redactFindingSpans } from '../redact-engine';
+import { redactHttpCredentials } from '../github-actions-normalize';
 import { SafeReportRootError, assertNoUserSymlinks, ensurePrivateDirectory } from '../safe-report-root';
 import { resolveStateRoot } from '../state-root';
 import { formatSpeedSummaryLine, renderSpeedMarkdownSection, sanitizeSpeedForPublic } from './speed-report';
 import { CiAuditError, type AuditReport, type Finding } from './types';
 
-const URL_CREDENTIALS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@]+@)/g;
-const AUTH_HEADER_TOKEN_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-
 function redactSecrets(text: string): string {
-  const urlClean = text
-    .replace(URL_CREDENTIALS_RE, '$1[REDACTED]@')
-    .replace(AUTH_HEADER_TOKEN_RE, '$1 [REDACTED]');
-  const scrubbed = redactFindingSpans(urlClean, { repoVisibility: 'public' });
-  return scrubbed ?? '[REDACTED]';
+  return redactHttpCredentials(text);
 }
 
 /** Always-on stderr redaction (scrubs secrets and URL credentials even without --public-safe). */
