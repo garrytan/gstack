@@ -11,10 +11,12 @@
  * Nothing here deletes anything, and nothing prints a delete command: no transcript can attribute a path to a reader today,
  * so every found path is reported as KEEP for the lane to inspect and leave alone.
  *
- * Two kinds of new directory are not fetches and print FETCH_IGNORED instead (GST-1695): a test fixture root below a sweep
- * root that carries FIXTURE_MARKER (test-setup.ts puts every test's temp paths under one), and a repository whose every
- * network remote resolves to a local path through url.<base>.insteadOf (the ship fixtures' fake GitHub origin). A new big file
- * that is a byte-identical copy of the runtime running the sweep is not one either (FETCH_IGNORED host-runtime, GST-3959).
+ * Three kinds of new directory are not fetches and print FETCH_IGNORED instead: a test fixture root below a sweep
+ * root that carries FIXTURE_MARKER (test-setup.ts puts every test's temp paths under one), a repository whose every
+ * network remote resolves to a local path through url.<base>.insteadOf (the ship fixtures' fake GitHub origin), and a
+ * repository whose remotes are strictly parsed loopback URLs (http/https/git on 127.0.0.1, localhost or [::1], such as
+ * local test servers). A new big file that is a byte-identical copy of the runtime running the sweep is not one either
+ * (FETCH_IGNORED host-runtime, GST-3959).
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -22,7 +24,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { FIXTURE_MARKER } from './fixture-marker';
-import { networkTarget } from './review-fetch';
+import { isLoopbackUrl, networkTarget } from './review-fetch';
+export { isLoopbackUrl };
 import { appendEvent, readLedger, readerKey } from './review-ledger';
 import type { Manifest, PassReader, Stage } from './review-pass';
 
@@ -35,8 +38,8 @@ const SCP = /^(?:[\w.-]+@)?[\w.-]+:(?!\/\/)[\w./-]+$/;
 
 export interface Inventory { at: number; roots: string[]; repos: Record<string, string[]>; big: Record<string, number>; ignored?: Record<string, Omit<Ignored, 'path'>>; partial?: string }
 export interface Found { path: string; kind: 'repo' | 'download'; remote?: string; bytes: number | null }
-/** A new directory the sweep saw and did not count: a marked test fixture root, or a repository whose remote resolves locally. */
-export interface Ignored { path: string; reason: 'fixture-marker' | 'local-remote' | 'build-output' | 'host-runtime'; remote?: string }
+/** A new directory the sweep saw and did not count: a marked test fixture root, a repository whose remote resolves locally or targets loopback, or an exempt build/runtime file. */
+export interface Ignored { path: string; reason: 'fixture-marker' | 'local-remote' | 'loopback-remote' | 'build-output' | 'host-runtime'; remote?: string }
 export type SweepVerdict = 'clean' | 'violation' | 'partial';
 export interface StageSweep {
   attempt: number;
@@ -68,22 +71,24 @@ export function redactUrl(v: string): string {
 }
 
 /**
- * Whether git would reach a remote over the network: any `scheme://` but `file:`, a `<transport>::` helper, or git's
+ * Whether git would reach a remote over the network: any `scheme://` except `file:` and strictly parsed loopback
+ * (`http://`, `https://`, `git://` on `127.0.0.1`, `localhost` or `[::1]`), a `<transport>::` helper, or git's
  * `[user@]host:path` form (a colon with no slash before it; one letter before it is a Windows drive).
  */
 export function networkRemote(v: string): boolean {
-  if (/^file:/i.test(v)) return false;
+  if (/^file:/i.test(v) || isLoopbackUrl(v)) return false;
   return networkTarget(v) !== null || /^[a-z][a-z0-9+.-]*:(?::|\/\/)/i.test(v) || /^(?:[^@/]+@)?(?:\[[^\]/]+\]|[^/:@[]{2,}):(?!\/\/)/.test(v);
 }
 
 /**
  * A repository's remotes as git itself reads its config (quoted values, escapes and `#` included), each rewritten by the
  * longest matching url.<base>.insteadOf as git fetch does and classified on the rewritten raw value: `network` holds the ones git
- * would fetch over the network, `local` the network-looking ones insteadOf sends to a local path. Recorded only through redactUrl.
+ * would fetch over the network, `loopback` strictly parsed loopback URLs, and `local` the network-looking ones insteadOf sends
+ * to a local path. Recorded only through redactUrl.
  */
-function remotes(gitDir: string): { network: string[]; local: string[] } {
+function remotes(gitDir: string): { network: string[]; local: string[]; loopback: string[] } {
   const r = spawnSync('git', ['config', '--file', path.join(gitDir, 'config'), '--null', '--get-regexp', '\\.url$|^url\\..*\\.insteadof$'], { encoding: 'utf8', timeout: 5_000 });
-  const out = { network: [] as string[], local: [] as string[] };
+  const out = { network: [] as string[], local: [] as string[], loopback: [] as string[] };
   if (r.status !== 0 || !r.stdout) return out;
   const entries = r.stdout.split('\0').flatMap(e => { const i = e.indexOf('\n'); return i >= 0 ? [{ key: e.slice(0, i), value: e.slice(i + 1) }] : []; });
   const rules = entries.filter(e => /^url\..*\.insteadof$/.test(e.key) && e.value).map(e => ({ from: e.value, to: e.key.slice(4, -'.insteadof'.length) }));
@@ -92,6 +97,7 @@ function remotes(gitDir: string): { network: string[]; local: string[] } {
     const rule = rules.filter(x => value.startsWith(x.from)).sort((a, b) => b.from.length - a.from.length)[0];
     const url = rule ? rule.to + value.slice(rule.from.length) : value;
     if (networkRemote(url)) out.network.push(redactUrl(url));
+    else if (isLoopbackUrl(url)) out.loopback.push(redactUrl(url));
     else if (networkRemote(value)) out.local.push(redactUrl(value));
   }
   return out;
@@ -134,9 +140,10 @@ export function inventory(roots: readonly string[], checkout: string, skip: read
     if (depth > 0 && list.some(d => d.name === FIXTURE_MARKER && d.isFile())) { inv.ignored![dir] = { reason: 'fixture-marker' }; return; }
     const gitDir = gitDirOf(dir, new Set(list.map(d => d.name)));
     if (gitDir) {
-      const { network, local } = remotes(gitDir);
+      const { network, local, loopback } = remotes(gitDir);
       inv.repos[dir] = network;
       if (!network.length && local.length) inv.ignored![dir] = { reason: 'local-remote', remote: local[0] };
+      else if (!network.length && loopback.length) inv.ignored![dir] = { reason: 'loopback-remote', remote: loopback[0] };
       if (dir !== home) return;
     }
     for (const d of list) {
@@ -260,7 +267,9 @@ export function ignoredLines(stage: Stage, attempt: number, ignored: readonly Ig
   return ignored.map(i => {
     const remote = i.remote ? ` remote=${control(i.remote) ? JSON.stringify(i.remote) : i.remote}` : '';
     const why = i.reason === 'fixture-marker' ? `a test fixture root carrying ${FIXTURE_MARKER}` : i.reason === 'build-output' ? 'a native executable the checkout\'s committed .gitignore names exactly, which its own build writes'
-      : i.reason === 'host-runtime' ? 'a byte-identical copy (size and SHA-256) of the runtime running this sweep, already on the machine' : 'its remote resolves to a local path through url.<base>.insteadOf';
+      : i.reason === 'host-runtime' ? 'a byte-identical copy (size and SHA-256) of the runtime running this sweep, already on the machine'
+      : i.reason === 'loopback-remote' ? 'its remote is a loopback URL (127.0.0.1, localhost or [::1])'
+      : 'its remote resolves to a local path through url.<base>.insteadOf';
     return `FETCH_IGNORED: stage=${stage} attempt=${attempt} path=${shownPath(i.path)} reason=${i.reason}${remote} (${why}, so not a fetch; docs/review-policy.md#what-readers-may-fetch)`;
   });
 }

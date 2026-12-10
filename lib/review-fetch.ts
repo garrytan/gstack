@@ -66,12 +66,41 @@ export interface ToolEvent { tool: string; input: unknown }
 
 const URL_RE = /^(?:https?|git|ssh|ftp|s3|gs|hf):\/\/\S+$/i;
 const SCP_RE = /^[\w.-]+@([\w.-]+):([\w./-]+)$/;
+const LOOPBACK_SCHEME = /^(?:https?|git):\/\//i;
+const LOOPBACK_RAW_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const ARCHIVE_RE = /\.(?:tar|tgz|tar\.gz|tar\.xz|tar\.bz2|tar\.zst|zip|7z|gz|xz|bz2|zst|parquet|arrow|jsonl|bundle|pack)$/i;
 const RAW_HOST_RE = /^(?:raw\.githubusercontent\.com|codeload\.github\.com|objects\.githubusercontent\.com|gist\.githubusercontent\.com)$/i;
 const RAW_PATH_RE = /\/(?:archive|tarball|zipball|releases\/download|raw|resolve)\//i;
 const WRAPPERS = new Set(['sudo', 'env', 'timeout', 'nice', 'nohup', 'command', 'exec', 'time', 'xargs', 'stdbuf']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
 const unquote = (a: string) => a.replace(/^['"]|['"]$/g, '');
+
+/**
+ * True only for an explicit `http://`, `https://` or `git://` URL whose parsed host is strictly
+ * `127.0.0.1`, `localhost` or `[::1]`/`::1`. Rejects whitespace, control characters, backslashes,
+ * ambiguous multi-`@` or percent-encoded userinfo, userinfo on `git://`, SCP/SSH remotes and
+ * transport helpers fail-closed.
+ */
+export function isLoopbackUrl(v: string): boolean {
+  if (!LOOPBACK_SCHEME.test(v) || /[\s\\\x00-\x1f\x7f]/.test(v)) return false;
+  const afterScheme = v.slice(v.indexOf('://') + 3);
+  const authority = afterScheme.split(/[/?#]/, 1)[0] ?? '';
+  const at = authority.indexOf('@');
+  if (at !== -1) {
+    if (/^git:/i.test(v) || authority.indexOf('@', at + 1) !== -1 || authority.slice(0, at).includes('%')) return false;
+  }
+  const hostPort = at === -1 ? authority : authority.slice(at + 1);
+  if (!LOOPBACK_RAW_HOST.test(hostPort)) return false;
+  try {
+    const u = new URL(v);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:' && u.protocol !== 'git:') return false;
+    if (u.port && (+u.port < 1 || +u.port > 65535)) return false;
+    return LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 /** A network target's host and path, or null for a local path, file:// URL or plain word. */
 export function networkTarget(arg: string): { host: string; path: string } | null {
@@ -142,9 +171,9 @@ function scanWords(tool: string, w: string[], forbid: readonly string[], pathHit
     const rest = args.slice(i + 1);
     if (sub === 'show' || sub === 'cat-file') for (const a of rest) { const m = /^[^:\s]+:(.+)$/.exec(a); if (m && pathHit(m[1]!)) hit(a, 'forbid-path'); }
     if (sub && ['clone', 'fetch', 'pull', 'ls-remote'].includes(sub)) {
-      const net = rest.filter(a => networkTarget(a));
+      const net = rest.filter(a => networkTarget(a) && !isLoopbackUrl(unquote(a)));
       if (net.length) for (const a of net) hit(a, 'git-remote');
-      else if (sub !== 'clone' && rest.some(a => !a.startsWith('-'))) hit('git ' + sub + ' ' + rest.filter(a => !a.startsWith('-'))[0], 'own-remote', 'note');
+      else if (sub !== 'clone' && !rest.some(a => isLoopbackUrl(unquote(a))) && rest.some(a => !a.startsWith('-'))) hit('git ' + sub + ' ' + rest.filter(a => !a.startsWith('-'))[0], 'own-remote', 'note');
     }
     if (sub === 'submodule' && rest.some(a => a === 'update' || a === 'add')) hit('git submodule ' + rest.join(' '), 'git-remote');
   }

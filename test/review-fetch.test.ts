@@ -78,6 +78,25 @@ describe('scanner', () => {
     expect(hits.map(h => [h.rule, h.severity])).toEqual([['own-remote', 'note']]);
     expect(auditVerdict(hits)).toBe('clean');
   });
+  test('git clone/fetch/pull/ls-remote against strictly parsed loopback URLs are not flagged; spoofed/remote URLs and explicit forbid_fetch still fire', () => {
+    expect(rules([
+      bash('git clone http://127.0.0.1:41234/v1/apps/sample/git /tmp/work'),
+      bash('git fetch http://localhost:41234/test/repo.git main'),
+      bash('git ls-remote http://[::1]:41234/test/repo.git'),
+      bash('git pull git://127.0.0.1:9418/test/repo.git'),
+    ])).toEqual([]);
+    expect(rules([
+      bash('git clone http://127.0.0.1.evil.com/repo.git /tmp/work'),
+      bash('git clone http://127.0.0.1@evil.com/repo.git /tmp/work'),
+      bash('git clone https://github.com/org/repo.git /tmp/work'),
+      bash('git clone http://10.0.0.1/repo.git /tmp/work'),
+      bash('git clone http://169.254.169.254/repo.git /tmp/work'),
+      bash('git clone git@127.0.0.1:org/repo.git /tmp/work'),
+    ]).map(r => r[0])).toEqual(['git-remote', 'git-remote', 'git-remote', 'git-remote', 'git-remote', 'git-remote']);
+    expect(rules([
+      bash('git clone http://127.0.0.1:41234/test/repo.git /tmp/work'),
+    ], { forbid_fetch: ['127.0.0.1'], forbid_paths: [] }).map(r => r[0])).toEqual(['forbid-fetch']);
+  });
   test('forbid_paths catches reads by tool, by command and by git object path; the exclusion pathspec itself is not a read', () => {
     const r = { forbid_fetch: [], forbid_paths: ['sealed/**'] };
     expect(rules([

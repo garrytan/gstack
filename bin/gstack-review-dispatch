@@ -134,8 +134,9 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       the fetch rule's enforcement, per stage. start records an inventory of git repositories and files of 100 MB or more under
       the roots (the checkout's parent, home and the temp dir, or GSTACK_SWEEP_ROOTS; bounded in depth, entries and time) before the stage's readers
       start (a directory below a root carrying .gstack-test-fixture, a test fixture root, is not entered). end, once the stage's
-      readers are collected, diffs against it: a new fixture root, or a repository whose network remote resolves to a local path
-      through url.<base>.insteadOf, prints FETCH_IGNORED: and is not a fetch; a new repository with a network remote or a new big file
+      readers are collected, diffs against it: a new fixture root, a repository whose network remote resolves to a local path
+      through url.<base>.insteadOf, or a repository whose remote is a strictly parsed loopback URL (127.0.0.1, localhost or [::1]),
+      prints FETCH_IGNORED: and is not a fetch; a new repository with a network remote or a new big file
       prints FETCH_VIOLATION: per path with a KEEP: line (never a delete command: no transcript attributes the path),
       quarantines every reader of the stage (reply to <out>/quarantine/, findings out of merged.jsonl), plans one rerun per slot as
       <reader>#2 (RERUN:, not a review round) and exits 0; the same on a rerun prints FETCH_RERUN_SPENT (exit 3). A sweep that hit
