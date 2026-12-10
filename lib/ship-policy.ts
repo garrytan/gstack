@@ -354,7 +354,7 @@ function migrationErrors(value: unknown, out: PolicyError[]): void {
 const TRAIN_FIELDS: Record<Exclude<keyof TrainPolicy, 'gates' | 'land'>, (v: unknown) => string | null> = {
   gate_workflow: v => (typeof v === 'string' && /^(?!-)[A-Za-z0-9_.()-]{1,64}\.ya?ml$/.test(v) ? null : 'must be a workflow file name such as evals.yml'),
   free_workflow: v => (typeof v === 'string' && /^(?!-)[A-Za-z0-9_.()-]{1,64}\.ya?ml$/.test(v) ? null : 'must be a workflow file name such as free-tests.yml'),
-  full_gate_check: v => (typeof v === 'string' && /^[A-Za-z0-9_./-]{1,64}$/.test(v) ? null : 'must be a check-run name ([A-Za-z0-9_./-]{1,64})'),
+  full_gate_check: v => (typeof v === 'string' && v.length <= 64 && CHECK_NAME.test(v) ? null : 'must be a check-run name (1-64 characters, no controls)'),
   record_artifact: v => (typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v) ? null : 'must be an artifact name ([A-Za-z0-9_.-]{1,64})'),
   max_size: v => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 6 ? null : 'must be an integer from 1 to 6'),
   fill_hours: v => (typeof v === 'number' && v > 0 && v <= 24 ? null : 'must be a number of hours above 0 and at most 24'),
@@ -660,7 +660,8 @@ function git(repoRoot: string, args: string[]): { ok: boolean; out: string; err:
  * reader of origin/<base> refuses; when origin/HEAD named the checked-out branch, stderr says why.
  */
 export function resolveBaseBranch(repoRoot: string, explicit?: string): string {
-  if (explicit && explicit.trim()) return explicit.trim().replace(/^origin\//, '');
+  const explicitBase = explicit?.trim().replace(/^origin\//, '');
+  if (explicitBase && !explicitBase.startsWith('-') && !/[\s\u0000-\u001f\u007f]/.test(explicitBase)) return explicitBase;
   const found = defaultBaseBranch(repoRoot);
   if (!found.branch && found.skipped) process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);
   return found.branch ?? 'main';

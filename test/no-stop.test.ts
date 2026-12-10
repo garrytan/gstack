@@ -33,10 +33,16 @@ describe('lib/no-stop: what qualifies', () => {
     expect(check('scoped-fix-check', TIMEOUT, [{ class: 'scoped-fix-check', reason: 'x', evidence: 'y' }])).toMatchObject({ ok: false, reason: expect.stringContaining('a second goes to the owner') });
   });
 
+  // Value: protects=no-stop records stay one line each so the ledger list and GATE_DISPOSITION lines cannot forge attestation-shaped lines;
+  //   fails_when=a reason/evidence with LF, CR or a line separator qualifies; why_new=the one-line rejection shipped without separator rows; seam=checkNoStop rows; no_claim=the bin record/import paths (covered separately)
   test('a reason or evidence carrying a line break does not qualify', () => {
     expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'one\ntwo', evidence: 'run 1', prior: [], diff: TIMEOUT, root: ROOT })).toMatchObject({ ok: false, reason: expect.stringContaining('one line each') });
     expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'one\rtwo', evidence: 'run 1', prior: [], diff: TIMEOUT, root: ROOT })).toMatchObject({ ok: false });
     expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'r', evidence: 'run\n1', prior: [], diff: TIMEOUT, root: ROOT })).toMatchObject({ ok: false });
+    for (const c of ['\u2028', '\u2029', '\u0085', '\t']) {
+      expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'a' + c + 'b', evidence: 'run 1', prior: [], diff: TIMEOUT, root: ROOT }).ok).toBe(false);
+      expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'r', evidence: 'run' + c + '1', prior: [], diff: TIMEOUT, root: ROOT }).ok).toBe(false);
+    }
   });
 
   test('test-timeout-fix: only a raised timeout in a test file qualifies', () => {

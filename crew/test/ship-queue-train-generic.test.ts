@@ -114,6 +114,8 @@ describe('generic train policy', () => {
     expect(errs(policyWith(GENERIC))).toEqual([]);
     expect(errs(policyWith(GENERIC, { min_gstack_version: '1.91.336.0' })).join('\n')).toContain('gates and land were introduced in gstack ' + TRAIN_GATES_KEY_VERSION);
   });
+  // Value: protects=workflow-name fields accept parentheses and refuse leading-dash, slash, empty and control names across train gates, required jobs and check names;
+  //   fails_when=a paren gate_workflow/free_workflow validates refused, or a dash/control name validates accepted; why_new=the loosened charsets shipped without free_workflow/generic negative rows; seam=errs()/bad() policy rows; no_claim=real GitHub dispatch
   test('gate and land shapes are checked strictly', () => {
     const bad = (train: Record<string, unknown>, extra: Record<string, unknown> = {}) => errs(policyWith({ ...GENERIC, ...train }, extra)).join('\n');
     expect(bad({ gate_workflow: 'evals.yml' })).toContain('train.gate_workflow: belongs to the gstack-evals gate');
@@ -127,9 +129,6 @@ describe('generic train policy', () => {
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u0000job'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u007fjob'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u2028job'] }] })).toMatch(/required_jobs/);
-    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u001fjob'] }] })).toMatch(/required_jobs/);
-    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u009fjob'] }] })).toMatch(/required_jobs/);
-    expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u2029job'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u001fjob'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u009fjob'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ kind: 'workflows', workflows: ['ci.yml'], required_jobs: ['ci.yml/evil\u2029job'] }] })).toMatch(/required_jobs/);
@@ -645,7 +644,7 @@ describe('review pass 1 voices: dispatch bound, lease, output tail, post-merge c
     expect(merged.map((m: any) => m.pr)).toEqual(['1']);
     const pending = queue(fx, ['train', 'land', '--train', nonce, '--pr', '2', '--no-wait']);
     expect(pending.err, pending.out).toContain('(QUEUE_TRAIN_PENDING)');
-    expect(line(pending.out, 'NEXT:')).toContain('--checks "deploy" && gstack-ship-queue train land --train ' + nonce + ' --pr 2');
+    expect(line(pending.out, 'NEXT:')).toContain('--checks deploy && gstack-ship-queue train land --train ' + nonce + ' --pr 2');
     fx.write(d => { d.ci[merged[0].sha] = [{ name: 'test', status: 'completed', conclusion: 'success', id: 1, completed_at: '2026-10-26T00:00:00Z' }, { name: 'deploy', status: 'completed', conclusion: 'failure', id: 2, completed_at: '2026-10-26T00:00:00Z' }]; });
     for (const args of [['train', 'land', '--train', nonce, '--pr', '2', '--no-wait'], ['train', 'watch', '--train', nonce, '--land', '--timeout', '20']]) {
       const red = queue(fx, args);

@@ -13,6 +13,7 @@
  */
 import * as fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { shellArg } from './run-evidence';
 import { addedLines } from './banned-terms';
 import { parseChangelog } from './changelog-check';
 
@@ -230,7 +231,7 @@ export function addedOnly(file: string, base: string): { text: string; added: Se
   const mb = run(['merge-base', base, 'HEAD']);
   const since = mb.status === 0 ? mb.stdout.trim() : base;
   const diff = run(['diff', '--unified=0', '--no-color', '--no-ext-diff', since, '--', file]);
-  if (diff.status !== 0) throw new Error(`git diff ${since} -- ${file} failed: ${diff.stderr.trim()}`);
+  if (diff.status !== 0) throw new Error(`git diff ${shellArg(since)} -- ${shellArg(file)} failed: ${diff.stderr.trim()}`);
   const added = [...addedLines(diff.stdout).values()].flat();
   if (added.length === 0) return null;
   return { text, added: new Set(added.map(l => l.line)) };

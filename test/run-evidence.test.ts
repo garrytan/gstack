@@ -193,9 +193,9 @@ describe('profiles, coverage and receipts', () => {
   //   fails_when=a quoted name runs the substring it quotes (command substitution), splits into words, or vanishes;
   //   why_new=string-exact shellArg assertions cannot prove how a shell parses the quoting; seam=/bin/sh printf; no_claim=Windows shells (the quoting is POSIX)
   test.skipIf(process.platform === 'win32')('shellArg output round-trips through /bin/sh as one inert argument', () => {
-    const pwned = path.join(os.tmpdir(), 'gstack-shellarg-pwned');
+    const pwned = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-shellarg-')), 'pwned');
     fs.rmSync(pwned, { force: true });
-    for (const s of ['fix(x)', "a'b", `$(touch ${pwned})`, '`touch ' + pwned + '`', 'a;b', 'a b', '']) {
+    for (const s of ['fix(x)', "a'b", `$(touch ${pwned})`, '`touch ' + pwned + '`', 'a;b', 'a b', '', 'a\nb', 'a\tb', 'a\\b', '~user/x', '*?[a]', 'caf\u00e9.yml']) {
       const r = spawnSync('/bin/sh', ['-c', `printf %s ${shellArg(s)}`], { encoding: 'utf8' });
       expect([r.status, r.stdout]).toEqual([0, s]);
     }

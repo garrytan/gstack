@@ -207,7 +207,7 @@ function readersAt(root: string, baseFlag: string | undefined): EffectiveReaders
   const base = baseFlag?.trim().replace(/^origin\//, '') || git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])?.trim().replace(/^origin\//, '');
   if (!base) return effectiveReaders(READERS_POLICY_DEFAULT, null);
   const ref = [`origin/${base}`, base].find(r => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]));
-  if (!ref && baseFlag?.trim()) throw new BriefError(`READERS: refused: --base ${baseFlag} resolves to no commit here, so the base policy's readers key cannot be read; fix: pass a --base this checkout has (origin/${base} or ${base}), then rerun (POLICY_SOURCE_UNAVAILABLE)`);
+  if (!ref && baseFlag?.trim()) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} resolves to no commit here, so the base policy's readers key cannot be read; fix: pass a --base this checkout has (${shellArg(`origin/${base}`)} or ${shellArg(base)}), then rerun (POLICY_SOURCE_UNAVAILABLE)`);
   if (!ref) return effectiveReaders(READERS_POLICY_DEFAULT, null);
   const load = loadReaders(root, git(['rev-parse', `${ref}^{commit}`])!.trim(), ref, git(['rev-parse', 'HEAD'])?.trim());
   if (load.state === 'refused') throw new BriefError(load.lines.join('; '));
@@ -394,7 +394,7 @@ function pass(): number {
   const stopped = (r: ReturnType<typeof plan>, json: boolean) => {
     if (r.status !== null || (!r.signal && !r.error)) return false;
     const reason = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'timeout' : r.signal ? 'signal' : 'spawn';
-    process.stderr.write(`${r.stderr ?? ''}${resultLine('gstack-review-dispatch pass', 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${base.replace(/[\r\n]+/g, ' ').replace(/([\\"$`])/g, '\\$1')}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}\n`);
+    process.stderr.write(`${r.stderr ?? ''}${resultLine('gstack-review-dispatch pass', 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${base.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/([\\"$`])/g, '\\$1')}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}\n`);
     return true;
   };
   const text = plan(false);

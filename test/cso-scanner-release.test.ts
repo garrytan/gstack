@@ -53,6 +53,7 @@ describe('CSO scanner release inputs', () => {
     const unverified = reviewedInputs() as any; delete unverified.profiles[0].baseImages['linux/amd64'].signerDigest; expect(() => scannerBuildMatrix(unverified)).toThrow('INVALID_UPSTREAM_EVIDENCE');
     const generator = reviewedInputs() as any; generator.sbomGenerator.provenanceStatementDigest = 'unreviewed'; expect(() => scannerBuildMatrix(generator)).toThrow('UNVERIFIED_SBOM_GENERATOR');
     const parenSigner = reviewedInputs() as any; parenSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/deploy(x).yml'; expect(scannerBuildMatrix(parenSigner).include).toHaveLength(12);
+    expect(scannerBuildMatrix(parenSigner).include.some((r: any) => String(r.baseAttestation?.signerWorkflow).endsWith('.github/workflows/deploy(x).yml'))).toBe(true);
     const subdirSigner = reviewedInputs() as any; subdirSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/sub/deploy.yml'; expect(() => scannerBuildMatrix(subdirSigner)).toThrow('INVALID_UPSTREAM_EVIDENCE');
     const dashSigner = reviewedInputs() as any; dashSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/-x.yml'; expect(() => scannerBuildMatrix(dashSigner)).toThrow('INVALID_UPSTREAM_EVIDENCE');
   });

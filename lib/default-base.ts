@@ -36,6 +36,9 @@ function read(cmd: string, args: string[], cwd: string, timeout: number): string
 const commit = (cwd: string, ref: string) => read('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], cwd, 30_000);
 const ancestor = (cwd: string, a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd, timeout: 30_000, stdio: 'ignore' }).status === 0;
 
+/** A base name a printed git command can carry: never option-like, never blank or control-bearing. */
+const usableBase = (b: string) => b !== '' && !b.startsWith('-') && !/[\s\u0000-\u001f\u007f]/.test(b);
+
 export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['origin']): DefaultBase {
   const current = read('git', ['symbolic-ref', '--quiet', 'HEAD'], cwd, 30_000).replace(/^refs\/heads\//, '');
   const upstream = current ? read('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], cwd, 30_000) : '';
@@ -46,14 +49,14 @@ export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['or
     const target = read('git', ['symbolic-ref', '--quiet', `${prefix}HEAD`], cwd, 30_000);
     if (!target.startsWith(prefix)) continue;
     const branch = target.slice(prefix.length);
-    if (branch !== current && upstream !== `${remote}/${branch}` && commit(cwd, target) !== headSha) return { branch, remote };
+    if (usableBase(branch) && branch !== current && upstream !== `${remote}/${branch}` && commit(cwd, target) !== headSha) return { branch, remote };
     skipped ??= { remote, branch };
   }
   const pr = current ? read('gh', ['pr', 'view', '--json', 'baseRefName,isCrossRepository', '-q', PR_BASE], cwd, 5_000).split('\n')[0] : '';
-  if (pr) return { branch: pr, skipped };
+  if (pr && usableBase(pr)) return { branch: pr, skipped };
   if (skipped) {
     const live = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(read('git', ['ls-remote', '--symref', skipped.remote, 'HEAD'], cwd, 5_000))?.[1];
-    if (live) return { branch: live, remote: skipped.remote, skipped };
+    if (live && usableBase(live)) return { branch: live, remote: skipped.remote, skipped };
   }
   for (const name of ['main', 'master']) {
     if (remotes.some((remote) => commit(cwd, `refs/remotes/${remote}/${name}`))) return { branch: name, skipped };

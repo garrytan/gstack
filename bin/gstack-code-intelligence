@@ -22,6 +22,7 @@
  */
 
 import { createHash } from "crypto";
+import { shellArg } from "../lib/run-evidence";
 import { realpathSync } from "fs";
 import { hostname } from "os";
 import { basename, resolve } from "path";
@@ -193,7 +194,7 @@ async function cmdIndex(pathArg: string | undefined): Promise<void> {
     const recorded = readSelection().consents[repoPath] === true;
     fail(recorded
       ? `${provider!.label} indexing is blocked by the repo trust policy (deny or read-only — code indexing writes pages). Change with: gstack-gbrain-repo-policy set <origin-url> read-write`
-      : `${provider!.label} would send this repo's content off the machine. Run \`gstack-code-intelligence consent ${repoPath} yes\` first.`);
+      : `${provider!.label} would send this repo's content off the machine. Run \`gstack-code-intelligence consent ${shellArg(repoPath)} yes\` first.`);
   }
   // Graphify keys sources on the repo path; GBrain/Sourcebot on a short
   // host+path-hashed id (bare basenames collide across same-named repos).

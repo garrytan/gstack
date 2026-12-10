@@ -137,7 +137,7 @@ function main(argv: string[]): number {
     if (!src || !file) { process.stderr.write(`gstack-no-stop import: ${src ? 'not inside a git checkout' : '--from <file> is required'}\n`); return EXIT.usage; }
     const have = readLedger(file);
     const rows = readLedger(src);
-    const eligible = rows.filter(r => r.class === 'autoplan-regate' && r.reason && AUTOPLAN_EVIDENCE.test(r.evidence ?? ''));
+    const eligible = rows.filter(r => r.class === 'autoplan-regate' && r.reason && AUTOPLAN_EVIDENCE.test(r.evidence ?? '') && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(r.reason) && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(r.evidence ?? ''));
     const fresh = eligible.filter(r => !have.some(h => JSON.stringify(h) === JSON.stringify(r)));
     for (const r of fresh) appendLedger(file, r);
     const skipped = rows.length - eligible.length;
@@ -147,7 +147,7 @@ function main(argv: string[]): number {
   if (cmd === 'list') {
     const file = ledgerPath(process.cwd());
     const rows = readLedger(file);
-    process.stdout.write(json ? JSON.stringify({ file, records: rows }) + '\n' : [...rows.map(r => `NO_STOP: ${r.class} ${r.reason} (${r.evidence})`), `NO_STOP_FILE: ${file ?? 'none (not a git checkout)'}`].join('\n') + '\n');
+    process.stdout.write(json ? JSON.stringify({ file, records: rows }) + '\n' : [...rows.map(r => `NO_STOP: ${r.class} ${r.reason.replace(/[\r\n]+/g, ' ')} (${(r.evidence ?? '').replace(/[\r\n]+/g, ' ')})`), `NO_STOP_FILE: ${file ?? 'none (not a git checkout)'}`].join('\n') + '\n');
     return EXIT.ok;
   }
   process.stderr.write(`gstack-no-stop: unknown command ${cmd}\n${HELP}\n`);

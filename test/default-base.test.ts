@@ -120,6 +120,7 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
       expect(resolveBaseBranch(fx.clone)).toBe('main');
       expect(resolveBaseBranch(fx.clone, 'pr-branch')).toBe('pr-branch');
       expect(resolveBaseBranch(fx.control)).toBe('main');
+      expect(resolveBaseBranch(fx.control, '-evil')).toBe('main');
       git(fx.control, 'checkout', '-q', 'main');
       try { expect(resolveBaseBranch(fx.control)).toBe('main'); } finally { git(fx.control, 'checkout', '-q', 'pr-branch'); }
     });
