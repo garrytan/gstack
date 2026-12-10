@@ -1801,7 +1801,7 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh build folders', 
       const app = path.join(b, 'app');
       for (const d of [
         'src', 'build-tools', 'build-debug/sub', 'cmake-build-release', 'build/CMakeFiles', 'CMakeFiles', '_build',
-        '.cache/clangd', 'build-keep', 'out', 'Testing', 'build-wt', 'build-gen/deep', 'build-*', 'build-$D',
+        '.cache/clangd', 'build-keep', 'out', 'Testing', 'build-wt', 'build-gen/deep', 'build-*', 'build-$D', 'buildroot',
       ]) fs.mkdirSync(path.join(app, d), { recursive: true });
       fs.mkdirSync(path.join(b, 'outside', 'build-ext'), { recursive: true });
       fs.writeFileSync(path.join(b, 'outside', 'secret'), 's\n');
@@ -1815,6 +1815,12 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh build folders', 
       git(app, ['add', '-f', 'build-tools/gen.sh', 'build-gen/deep/kept.h']);
       git(app, ['commit', '-q', '-m', 'init']);
       git(app, ['worktree', 'add', '-q', path.join(app, 'build-wt', 'inner'), '-b', 'inner']);
+      const fetched = path.join(app, 'build-fetch', '_deps', 'lib-src');
+      fs.mkdirSync(fetched, { recursive: true });
+      fs.writeFileSync(path.join(fetched, 'lib.c'), 'edited\n');
+      git(fetched, ['init', '-q', '-b', 'main']);
+      git(fetched, ['add', '.']);
+      git(fetched, ['commit', '-q', '-m', 'local fix']);
       fs.symlinkSync(path.join(b, 'outside'), path.join(app, 'build-link'));
       fs.symlinkSync(path.join(b, 'outside', 'build-ext'), path.join(app, 'build-ext'));
       fn(b);
@@ -1822,8 +1828,8 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh build folders', 
       fs.rmSync(b, { recursive: true, force: true });
     }
   }
-  const decide = (b: string, command: string) => {
-    const { exitCode, output } = runHook(CAREFUL_SCRIPT, carefulInput(command.replaceAll('B/', `${b}/`)), {}, path.join(b, 'app'));
+  const decide = (b: string, command: string, env: Record<string, string> = {}) => {
+    const { exitCode, output } = runHook(CAREFUL_SCRIPT, carefulInput(command.replaceAll('B/', `${b}/`)), env, path.join(b, 'app'));
     expect(exitCode).toBe(0);
     return output.hookSpecificOutput?.permissionDecision ?? 'allow';
   };
@@ -1856,6 +1862,9 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh build folders', 
         'rm -rf build-tools',
         'rm -rf build-gen',
         'rm -rf build-ext/',
+        'rm -rf build-fetch',
+        'rm -rf build-fetch/_deps/lib-src',
+        'rm -rf buildroot',
         'rm -rf build-keep',
         'rm -rf build-link',
         'rm -rf build-link/',
@@ -1874,6 +1883,12 @@ describe.skipIf(process.platform === 'win32')('check-careful.sh build folders', 
       ]) {
         expect([command, decide(b, command)]).toEqual([command, 'ask']);
       }
+    });
+  }, 30_000);
+
+  test('git variables from the session cannot hide a tracked file', () => {
+    withBuildRepo((b) => {
+      expect(decide(b, 'rm -rf build-gen', { GIT_INDEX_FILE: path.join(b, 'no-index') })).toBe('ask');
     });
   }, 30_000);
 });
