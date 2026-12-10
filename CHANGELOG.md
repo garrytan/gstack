@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.110.3.0] - 2026-12-10
+
+- **Clearer approval-ruling docs.** Clarified in the ship policy, troubleshooting, and controller guides when an automated controller can record a review-cap ruling vs. when a cited owner approval (`--owner-ref`) is required or expected, matching how `gstack-approvals rule` behaves during and after a `/gstack-ship` run (#5244).
+
+- Fixed Codex and external host skill generation rewriting `$HOME` and `${HOME}` install paths into nonexistent `.agents/skills/gstack` directories (unblocking `/gstack-ship` Step 14.5 on Codex), linked `document-release/SKILL.md` and `extension/` into host runtime roots, and extended `./setup --status` to verify section-file `SKILL.md` and `$HOME`/`${HOME}` references (reported by @alessioalionco, #5260).
+
+- **Design compare image inputs:** `$D compare` now matches uppercase `.PNG`, `.JPG`, and `.JPEG` files in `--images` globs, drops empty or whitespace-only entries, and exits with a clear error naming the input instead of writing a 0-option board when no images resolve.
+
+- Add `gstack-port cut` for always-3-way tree-level slice cutting (`git merge-tree --write-tree --merge-base`), fail-closed pre-config remote base fetch, and prerequisite slice containment checks, replacing unsafe whole-file `git restore --source` cut recipes.
+- Harden `gstack-port check-slice` and both slice CI workflow templates with default-strict base freshness (`limits.max_base_behind: 0`), pure-git content blob-revert detection (with clean 3-way replay and subset exemptions), and unexplained test/guard deletion, rename-out, and symlink type-change guards backed by exact-path commit trailers and optional range-scoped CI revert approval labels.
+
+The secret and PII scanner no longer flags GitHub comment, review, issue-anchor, or timeline-event URL fragments (`#issuecomment-<id>`, `#pullrequestreview-<id>`, `#commitcomment-<id>`, `#discussioncomment-<id>`, `#event-<id>`, `#issue-<id>`, `#ref-issue-<id>`, `#ref-pullrequest-<id>`) or `gstack-approvals rule --owner-ref` GitHub comment references as phone numbers (`pii.phone.e164`), while real phone numbers everywhere else remain flagged. Fixes #5233 (reported by @rotor54).
+
 ## [1.110.2.0] - 2026-12-10
 
 - Relocate browse state and `chromium-profile` out of cloud-synced folders (macOS `Library/CloudStorage`, iCloud Drive, OneDrive, Dropbox, Google Drive, Box, pCloud, Nextcloud, ownCloud, and Windows `%OneDrive%` roots, including symlinks into them) to an isolated owner-only local directory under `~/.gstack/browse-state/`, preventing cloud sync storms and credential/cookie uploads (#5258, thanks @YogiAdhik).
