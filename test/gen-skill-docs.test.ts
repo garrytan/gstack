@@ -3522,7 +3522,7 @@ describe('setup script validation', () => {
     expect(fnBody).toContain('browse/bin');
     expect(fnBody).toContain('_link_codex_skill_refs "$agents_dir" "$codex_gstack"');
     const refs = setupContent.slice(setupContent.indexOf('_link_codex_skill_refs() {'), setupContent.indexOf('\n}\n', setupContent.indexOf('_link_codex_skill_refs() {')));
-    expect(refs).toContain('for s in gstack-upgrade office-hours plan-design-review; do');
+    expect(refs).toContain('for s in gstack-upgrade office-hours plan-design-review document-release; do');
     expect(refs).toContain('_link_or_copy');
     expect(fnBody).toContain('_link_runtime_dists "$gstack_dir" "$codex_gstack"');
     expect(fnBody).not.toContain('_link_or_copy "$gstack_dir" "$codex_gstack"');

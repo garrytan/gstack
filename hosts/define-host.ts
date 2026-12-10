@@ -86,7 +86,7 @@ export function preambleToolGlossary(glossary: string): Record<string, string> {
 export function sharedRuntimeRoot(extraSymlinks: string[] = []): HostConfig['runtimeRoot'] {
   return {
     globalSymlinks: ['bin', 'lib', 'browse/dist', 'browse/bin', 'design/dist', 'design/assets', 'make-pdf/dist', 'freeze/bin', 'careful/bin',
-      'review/specialists', 'design-html/vendor', 'gstack-upgrade', 'ETHOS.md', 'VERSION', ...extraSymlinks],
+      'review/specialists', 'design-html/vendor', 'extension', 'gstack-upgrade', 'ETHOS.md', 'VERSION', '.source-path', ...extraSymlinks],
     globalFiles: {
       'review': ['checklist.md', 'design-checklist.md', 'greptile-triage.md', 'TODOS-format.md'],
       'scripts': ['jargon-list.json', 'question-registry.ts'],
@@ -94,6 +94,7 @@ export function sharedRuntimeRoot(extraSymlinks: string[] = []): HostConfig['run
       'plan-devex-review': ['dx-hall-of-fame.md'],
       'office-hours': ['SKILL.md'],
       'plan-design-review': ['SKILL.md'],
+      'document-release': ['SKILL.md'],
     },
   };
 }
@@ -168,6 +169,8 @@ export function defineHost<const N extends string>(overrides: HostOverrides<N>):
   }
 
   const resolvedPathRewrites: PathRewrite[] = pathRewrites ?? [
+    { from: '${HOME}/.claude/skills/gstack', to: `\${HOME}/${globalRoot}` },
+    { from: '$HOME/.claude/skills/gstack', to: `$HOME/${globalRoot}` },
     { from: '~/.claude/skills/gstack', to: `~/${globalRoot}` },
     { from: '.claude/skills/gstack', to: localSkillRoot },
     { from: '.claude/skills', to: `${hostSubdir}/skills` },

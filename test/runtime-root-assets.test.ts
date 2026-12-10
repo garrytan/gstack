@@ -228,7 +228,7 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
 
   test('a runtime root never gains a whole skill directory beside the rendered copies', () => {
     const { root } = buildRoot('codex');
-    for (const dir of ['plan-design-review', 'office-hours']) {
+    for (const dir of ['plan-design-review', 'office-hours', 'document-release']) {
       expect(fs.readdirSync(path.join(root, dir))).toEqual(['SKILL.md']);
       // A link on Codex, which skips a symlinked SKILL.md: a real copy would list the skill twice (GST-3161).
       expect(fs.lstatSync(path.join(root, dir, 'SKILL.md')).isSymbolicLink()).toBe(true);

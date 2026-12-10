@@ -37,6 +37,7 @@ const gemini = defineHost({
   pathRewrites: [
     { from: 'if [ -d "$HOME/.claude/skills/gstack/.git" ]', to: 'if [ -d "$(cat "$HOME/.gemini/skills/gstack/.source-path" 2>/dev/null)/.git" ]' },
     { from: 'INSTALL_DIR="$HOME/.claude/skills/gstack"', to: 'INSTALL_DIR="$(cat "$HOME/.gemini/skills/gstack/.source-path")"' },
+    { from: '${HOME}/.claude/skills/gstack', to: '${HOME}/.gemini/skills/gstack' },
     { from: '$HOME/.claude/skills/gstack', to: '$HOME/.gemini/skills/gstack' },
     { from: '~/.claude/skills/gstack', to: '~/.gemini/skills/gstack' },
     { from: '.claude/skills/gstack', to: '.gemini/skills/gstack' },
@@ -49,9 +50,10 @@ const gemini = defineHost({
   suppressedResolvers: ['REVIEW_ARMY', ...GBRAIN_RESOLVERS],
 
   runtimeRoot: {
-    globalSymlinks: ['bin', 'lib', 'browse/dist', 'browse/bin', 'design/dist', 'design/assets', 'make-pdf/dist', 'freeze/bin', 'careful/bin', 'gstack-upgrade', 'ETHOS.md'],
+    globalSymlinks: ['bin', 'lib', 'browse/dist', 'browse/bin', 'design/dist', 'design/assets', 'make-pdf/dist', 'freeze/bin', 'careful/bin', 'extension', 'gstack-upgrade', 'ETHOS.md', '.source-path'],
     globalFiles: {
       'review': ['checklist.md', 'design-checklist.md', 'greptile-triage.md', 'TODOS-format.md'],
+      'document-release': ['SKILL.md'],
     },
   },
 });

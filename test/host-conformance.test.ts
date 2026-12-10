@@ -64,7 +64,7 @@ function symlinkedSkillMds(dir: string): string[] {
 }
 
 /** Codex's runtime-root links to skills it already lists (setup's _link_codex_skill_refs). */
-const CODEX_SKILL_REFS = ['gstack-upgrade', 'office-hours', 'plan-design-review'];
+const CODEX_SKILL_REFS = ['gstack-upgrade', 'office-hours', 'plan-design-review', 'document-release'];
 
 /**
  * The SKILL.md files Codex 0.170 lists from dir, by its scan rule: it enters
@@ -100,21 +100,32 @@ function brokenSectionPointers(dest: string, runtimeRoot: string, home: string):
   for (const skill of readdirSync(dest)) {
     const dir = join(dest, skill);
     if (!existsSync(join(dir, 'SKILL.md'))) continue;
-    for (const line of readFileSync(join(dir, 'SKILL.md'), 'utf8').split('\n')) {
-      const stop = line.includes('**STOP.**');
-      for (const [, tok, rel] of line.matchAll(/Read `([^` ]*sections\/[A-Za-z0-9._-]+\.md)`((?: relative to the installed (?:`[^`]+`\/?)+)?)/g)) {
-        const names = [...rel.matchAll(/`([^`]+)`/g)].map(m => m[1]);
-        let targets: string[];
-        if (tok.startsWith('sections/')) {
-          if (names.length) targets = names.map(n => join(dest, n, tok));
-          else if ((existsSync(join(dir, 'sections')) && readdirSync(join(dir, 'sections'), { withFileTypes: true }).some(e => e.name.endsWith('.md') && e.name !== SHARED_PREAMBLE_FILE)) || stop) targets = [join(dir, tok)];
+    const files = [join(dir, 'SKILL.md')];
+    if (existsSync(join(dir, 'sections'))) {
+      for (const f of readdirSync(join(dir, 'sections'))) {
+        if (f.endsWith('.md')) files.push(join(dir, 'sections', f));
+      }
+    }
+    for (const file of files) {
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        const stop = line.includes('**STOP.**');
+        for (const [, tok, rel] of line.matchAll(/Read `([^` ]*(?:sections\/[A-Za-z0-9._-]+\.md|\/SKILL\.md))`((?: relative to the installed (?:`[^`]+`\/?)+)?)/g)) {
+          const names = [...rel.matchAll(/`([^`]+)`/g)].map(m => m[1]);
+          let targets: string[];
+          if (tok.startsWith('sections/')) {
+            if (file !== join(dir, 'SKILL.md')) continue;
+            if (names.length) targets = names.map(n => join(dest, n, tok));
+            else if ((existsSync(join(dir, 'sections')) && readdirSync(join(dir, 'sections'), { withFileTypes: true }).some(e => e.name.endsWith('.md') && e.name !== SHARED_PREAMBLE_FILE)) || stop) targets = [join(dir, tok)];
+            else continue;
+          } else if (tok.startsWith('$GSTACK_ROOT/')) targets = [join(runtimeRoot, tok.slice('$GSTACK_ROOT/'.length))];
+          else if (tok.startsWith('~/')) targets = [join(home, tok.slice(2))];
+          else if (tok.startsWith('$HOME/')) targets = [join(home, tok.slice('$HOME/'.length))];
+          else if (tok.startsWith('${HOME}/')) targets = [join(home, tok.slice('${HOME}/'.length))];
+          else if (tok.startsWith('/')) targets = [tok];
+          else if (tok.startsWith('../')) targets = skill.startsWith('gstack-') ? [join(dir, tok), join(dir, '..', `gstack-${tok.slice(3)}`)] : [join(dir, tok)];
           else continue;
-        } else if (tok.startsWith('$GSTACK_ROOT/')) targets = [join(runtimeRoot, tok.slice('$GSTACK_ROOT/'.length))];
-        else if (tok.startsWith('~/')) targets = [join(home, tok.slice(2))];
-        else if (tok.startsWith('/')) targets = [tok];
-        else if (tok.startsWith('../')) targets = skill.startsWith('gstack-') ? [join(dir, tok), join(dir, '..', `gstack-${tok.slice(3)}`)] : [join(dir, tok)];
-        else continue;
-        if (!targets.some(readable)) broken.push(`${skill}: ${tok}`);
+          if (!targets.some(readable)) broken.push(`${skill}: ${tok}`);
+        }
       }
     }
   }
