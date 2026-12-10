@@ -33,6 +33,12 @@ describe('lib/no-stop: what qualifies', () => {
     expect(check('scoped-fix-check', TIMEOUT, [{ class: 'scoped-fix-check', reason: 'x', evidence: 'y' }])).toMatchObject({ ok: false, reason: expect.stringContaining('a second goes to the owner') });
   });
 
+  test('a reason or evidence carrying a line break does not qualify', () => {
+    expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'one\ntwo', evidence: 'run 1', prior: [], diff: TIMEOUT, root: ROOT })).toMatchObject({ ok: false, reason: expect.stringContaining('one line each') });
+    expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'one\rtwo', evidence: 'run 1', prior: [], diff: TIMEOUT, root: ROOT })).toMatchObject({ ok: false });
+    expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'r', evidence: 'run\n1', prior: [], diff: TIMEOUT, root: ROOT })).toMatchObject({ ok: false });
+  });
+
   test('test-timeout-fix: only a raised timeout in a test file qualifies', () => {
     expect(check('test-timeout-fix', TIMEOUT)).toMatchObject({ ok: true });
     expect(check('test-timeout-fix', diff('test/worker.test.ts', ["  test('drains', async () => { await drain(); }, 30_000);"], ["  test('drains', async () => { await drain(); }, 5_000);"]))).toMatchObject({ ok: false, reason: expect.stringContaining('does not raise') });

@@ -209,7 +209,7 @@ _dc_check_browse_bundle() {
 # node when present (Bun cannot launch Chromium on Windows) else bun. Only when
 # required: a planning machine never pays for the launch.
 _dc_check_browser() {
-  local out rc engine fix="$ROOT/bin/gstack-browser-ensure" script
+  local out rc engine fix="$(printf %q "$ROOT/bin/gstack-browser-ensure")" script
   if ! _dc_has "$_dc_required" browser; then
     _dc_row SKIP browser "$GSTACK_BROWSER_LAZY_REASON"
     return
@@ -271,7 +271,7 @@ _dc_launch_note() {
   [ "$_gb_bin" != "$(gstack_realpath "$(command -v bun 2>/dev/null || echo /nonexistent)" 2>/dev/null)" ] || return 1
   _dc_ln_dir=$(dirname "$_gb_bin") _dc_ln_ver="$_gb_ver"
   _dc_ln_note="; verified bun $_dc_ln_ver found at $_dc_ln_dir (not on PATH)"
-  _dc_ln_fix="export PATH=\"$_dc_ln_dir:\$PATH\" or prefix commands with the GSTACK_LAUNCH line"
+  _dc_ln_fix="export PATH=$(printf %q \"$_dc_ln_dir\"):\$PATH or prefix commands with the GSTACK_LAUNCH line"
 }
 
 # _dc_shim_note — the per-directory bun shim in ~/.local/bin: gstack's (the
@@ -288,7 +288,7 @@ _dc_shim_note() {
 }
 
 _dc_check_runtime() {
-  local where found fix="install Bun $GSTACK_BUN_TESTED with the checksum-verified recipe in $(printf %q "$SRC/bin/gstack-capy-install") (or: bun upgrade), then cd $(printf %q "$SRC") && ./setup" extra
+  local where found fix="install Bun $(printf %q "$GSTACK_BUN_TESTED") with the checksum-verified recipe in $(printf %q "$SRC/bin/gstack-capy-install") (or: bun upgrade), then cd $(printf %q "$SRC") && ./setup" extra
   _dc_launch_note && fix="$_dc_ln_fix"
   if [ -n "${GSTACK_DOCTOR_RUNTIME_DRIFT:-}" ]; then
     _dc_row FAIL runtime "bun resolution drifted: $GSTACK_DOCTOR_RUNTIME_DRIFT" "${GSTACK_DOCTOR_RUNTIME_DRIFT_FIX:-re-run the Capy skill installer}" BUN_RESOLUTION_DRIFT
@@ -348,19 +348,19 @@ _dc_check_pins() {
             _dc_pins_advisory=1
             return
           fi
-          local fix="install the pinned version for this platform (bin/gstack-capy-install installs gstack's verified Bun alongside when a pin names it), or change the pin in $project" note=""
-          [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ] && fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (installs the project's pinned Bun when it is a verified version: $GSTACK_BUN_VERIFIED; otherwise it names the conflict), or change the pin in $project"
+          local fix="install the pinned version for this platform (bin/gstack-capy-install installs gstack's verified Bun alongside when a pin names it), or change the pin in $(printf %q "$project")" note=""
+          [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ] && fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (installs the project's pinned Bun when it is a verified version: $(printf %q "$GSTACK_BUN_VERIFIED"); otherwise it names the conflict), or change the pin in $(printf %q "$project")"
           if printf '%s\n' "$out" | grep -q '^PIN_FAIL: node '; then
             local nwant
             nwant=$(printf '%s\n' "$out" | sed -n 's/^PIN_EXACT_REQUIRED: node \([^ ]*\) .*/\1/p' | head -1)
             [ -n "$nwant" ] || nwant=$(printf '%s\n' "$out" | sed -n 's/^PIN_CI_ALTERNATIVES: node //p' | tr ' ' '\n' | grep . | sort -t. -k1,1nr -k2,2nr -k3,3nr | head -1)
             note="; node read from $(command -v node 2>/dev/null || echo 'nowhere (no node on PATH)')"
             if [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ]; then
-              fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (installs the project's pinned Node${nwant:+ $nwant} into gstack's runtime store and launches it through the GSTACK_LAUNCH PATH), or change the pin in $project"
+              fix="bash $(printf %q "$GSTACK_CAPY_WRAPPER_PATH")${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (installs the project's pinned Node${nwant:+ $(printf %q "$nwant")} into gstack's runtime store and launches it through the GSTACK_LAUNCH PATH), or change the pin in $(printf %q "$project")"
             elif [ -n "$nwant" ]; then
-              fix="nvm install $nwant and put its bin directory first on PATH (the Capy skill installer installs it into gstack's runtime store instead), or change the pin in $project"
+              fix="nvm install $(printf %q "$nwant") and put its bin directory first on PATH (the Capy skill installer installs it into gstack's runtime store instead), or change the pin in $(printf %q "$project")"
             else
-              fix="install a Node that satisfies the project's Node pins and put it first on PATH, or change the pin in $project"
+              fix="install a Node that satisfies the project's Node pins and put it first on PATH, or change the pin in $(printf %q "$project")"
             fi
           fi
           if [ -n "$_dc_ln_dir" ] && [ "$_dc_ln_ver" != "$_dc_bun" ] \
@@ -592,8 +592,8 @@ _dc_wrapper_rev() {
 _dc_check_wrapper() {
   local min copy rev stale="" current="" pre="" active="${GSTACK_CAPY_WRAPPER_PATH:-}" workaround owner
   min=$(sed -n 's/^GSTACK_CAPY_MIN_WRAPPER=\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$SRC/capy/support.env" 2>/dev/null | head -1); min="${min:-1}"
-  workaround="bash $(printf %q "$SRC/capy/skill/gstack/scripts/install.sh") --check${CHECK_FOR:+ --for $CHECK_FOR} (this session)"
-  owner="owner action: copy $SRC/capy/skill/gstack/ over the Drive skill folder, or have Capy re-sync it; this recurs every session until the Drive copy changes"
+  workaround="bash $(printf %q "$SRC/capy/skill/gstack/scripts/install.sh") --check${CHECK_FOR:+ --for $(printf %q "$CHECK_FOR")} (this session)"
+  owner="owner action: copy $(printf %q "$SRC/capy/skill/gstack/") over the Drive skill folder, or have Capy re-sync it; this recurs every session until the Drive copy changes"
   for copy in "$HOME"/.capy/drive/*/skills/gstack/scripts/install.sh; do
     [ -f "$copy" ] || continue
     [ -n "${GSTACK_CAPY_WRAPPER_REV:-}" ] && [ "$copy" = "$active" ] && continue

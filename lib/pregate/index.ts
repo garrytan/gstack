@@ -337,9 +337,9 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
     const accepted = substitution ? ` accepted-for=${file.tree.slice(0, 12)} stamp-only=${substitution.files.length}` : '';
     return { receipt: `remote-gate tree=${report.tree.slice(0, 12)} tests=${report.tests}${accepted} receipt=${path.resolve(input.receiptPath)} sha256=${createHash('sha256').update(text).digest('hex').slice(0, 12)}`, attested: false, substitution };
   }
-  if (input.receiptPath) return { refused: 'usage', message: `--receipt applies only to ${REMOTE_GATE_LANE}; clear ${lane} with --run-url <url>${target.workflow === 'test_backend' ? '' : ' or --bundle-lane <label>'}` };
+  if (input.receiptPath) return { refused: 'usage', message: `--receipt applies only to ${REMOTE_GATE_LANE}; clear ${shellArg(lane)} with --run-url <url>${target.workflow === 'test_backend' ? '' : ' or --bundle-lane <label>'}` };
   if (target.workflow === 'test_backend') {
-    if (!input.runUrl) return { refused: 'usage', message: `${lane} clears with --run-url <url>` };
+    if (!input.runUrl) return { refused: 'usage', message: `${shellArg(lane)} clears with --run-url <url>` };
     return { receipt: `attested:${input.runUrl}`, attested: true };
   }
   if (input.runUrl && input.evidence) {
@@ -360,7 +360,7 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
       const start = dispatchable.length ? dispatchable.map(f => `gh workflow run ${shellArg(f)} --ref <branch>`).join(' or ')
         : callers.length ? `neither ${target.workflow} nor its callers have a workflow_dispatch trigger, so push a commit that starts ${callers.map(c => c.file).join(' or ')}`
         : `${target.workflow} has no workflow_dispatch trigger, so push a commit that starts it`;
-      return invalid(`workflow_mismatch — run ${id} attempt ${run?.run_attempt ?? '?'} ran ${run?.path ?? 'an unknown workflow'}, not ${want}${callers.length ? ` or a workflow that calls it (${names})` : ''}`, `clear ${lane} with a run of its own workflow${callers.length ? ` or of a workflow that calls it (${names})` : ''}: ${start}, then gstack-pregate clear --remote ${shellArg(lane)} --run-url <that run's URL>`);
+      return invalid(`workflow_mismatch — run ${id} attempt ${run?.run_attempt ?? '?'} ran ${run?.path ?? 'an unknown workflow'}, not ${want}${callers.length ? ` or a workflow that calls it (${names})` : ''}`, `clear ${shellArg(lane)} with a run of its own workflow${callers.length ? ` or of a workflow that calls it (${names})` : ''}: ${start}, then gstack-pregate clear --remote ${shellArg(lane)} --run-url <that run's URL>`);
     }
     const runOf = caller ?? { file: target.workflow, dispatch };
     const green = `then gstack-pregate clear --remote ${shellArg(lane)} --run-url <the green run's URL>`;
@@ -376,7 +376,7 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
     return { receipt: `https://github.com/${repo}/actions/runs/${id}/attempts/${run.run_attempt}`, attested: false };
   }
   const receipt = input.runUrl ?? (input.bundleLane ? `bundle-lane:${input.bundleLane}` : undefined);
-  if (!receipt) return { refused: 'usage', message: `${lane} clears with --run-url <url> or --bundle-lane <label>` };
+  if (!receipt) return { refused: 'usage', message: `${shellArg(lane)} clears with --run-url <url> or --bundle-lane <label>` };
   return { receipt, attested: false };
 }
 

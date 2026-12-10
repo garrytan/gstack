@@ -479,6 +479,8 @@ describe('release gate: verdict, range and policy units', () => {
     expect(releaseGateErrors({ ...GATE, branch: '-x' }).length).toBe(1);
     expect(releaseGateErrors({ ...GATE, branch: 'a//b' }).length).toBe(1);
     expect(releaseGateErrors({ ...GATE, branch: 'foo.lock' }).length).toBe(1);
+    expect(releaseGateErrors({ ...GATE, branch: 'a.lock/b' }).length).toBe(1);
+    expect(releaseGateErrors({ ...GATE, branch: 'a./b' })).toEqual([]);
     expect(releaseGateErrors({ cadence_hours: 8 }).filter(e => e.message.startsWith('missing'))).toHaveLength(6);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-policy-'));
     roots.push(dir);
