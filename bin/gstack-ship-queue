@@ -109,6 +109,7 @@ function usage(message: string): number {
 
 function gateAhead(ctx: QueueContext, args: string[]): number {
   const pr = flag(args, '--pr');
+  if (pr !== undefined && !/^\d+$/.test(pr)) return usage('--pr needs a PR number');
   if (!pr) return usage('gate-ahead needs --pr <n> (records are keyed by PR)');
   if (args.includes('--list')) {
     const all = listAttempts(ctx.repoRoot, pr);
@@ -170,6 +171,7 @@ async function main(argv: string[]): Promise<number> {
   const gh = (a: string[]) => { const r = ghSpawnSync(a, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }); return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? (r.error ? String(r.error.message) : '') }; };
   const ctx: QueueContext = { repoRoot, base: resolveBaseBranch(repoRoot, flag(args, '--base')), gh };
   const pr = flag(args, '--pr');
+  if (pr !== undefined && !/^\d+$/.test(pr)) return usage('--pr needs a PR number');
   if (cmd === 'gate-ahead') return gateAhead(ctx, args);
   if (cmd === 'train') {
     const train = await import('../crew/lib/ship-queue-train-cli');

@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { validateReceipt } from '../lib/ship-receipt';
 import { lineDiff } from '../lib/autoplan-confirm';
-import { checkNoStop, notEli5Only, notStampOnly, parseDiff, type NoStopRecord } from '../lib/no-stop';
+import { appendLedger, checkNoStop, ledgerPath, notEli5Only, notStampOnly, parseDiff, type NoStopRecord } from '../lib/no-stop';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-no-stop');
@@ -228,6 +228,13 @@ describe('gstack-no-stop record --class stamp-only-carry --base, and import', ()
     expect(first).toMatch(/^NO_STOP: skipped 3 record\(s\): import takes only autoplan-regate records/m);
     expect(run('import', '--from', src).stdout).toMatch(/^NO_STOP: imported 0 record\(s\)/m);
     expect(JSON.parse(run('list', '--json').stdout).records.map((r: NoStopRecord) => r.class)).toEqual(['stamp-only-carry', 'autoplan-regate']);
+    const lfSrc = path.join(tmp, 'run-no-stop-lf.json');
+    fs.writeFileSync(lfSrc, JSON.stringify([{ class: 'autoplan-regate', reason: 'one\ntwo', evidence: 'autoplan:run-2@gate_rev=1' }]));
+    expect(run('import', '--from', lfSrc).stdout).toMatch(/^NO_STOP: imported 0 record\(s\)/m);
+    appendLedger(ledgerPath(work)!, { class: 'autoplan-regate', reason: 'one\r\ntwo', evidence: 'autoplan:run-3@gate_rev=1' } as NoStopRecord);
+    const listed = run('list').stdout;
+    expect(listed.split('\n').filter(l => l.startsWith('NO_STOP: autoplan-regate'))).toHaveLength(2);
+    expect(listed).toContain('one two (autoplan:run-3@gate_rev=1)');
   });
 });
 

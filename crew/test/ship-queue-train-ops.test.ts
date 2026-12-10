@@ -477,6 +477,8 @@ describe('ready --dispatch-ci', () => {
     fx.write(d => { (d.prs['1'] as any).isCrossRepository = false; d.rules['deploy(staging).yml'] = { ci: 'deploy', conclusion: 'failure', headSha: head }; });
     const paren = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
     expect([paren.status, line(paren.out, 'CI_DISPATCH:')]).toEqual([EXIT.refused, expect.stringMatching(/^CI_DISPATCH: 'deploy\(staging\)\.yml' --ref pr-1 run \d+ /)]);
+    // Value: protects=--dispatch-ci with a paren workflow name quotes it (and a paren branch) on success, refused, prior-concluded, timeout and rerun lines;
+    //   fails_when=any line prints the bare name a shell misreads; why_new=only success/gh-failure lines were identity-tested with plain names; seam=gh shim rules keyed by workflow name; no_claim=real GitHub dispatch
     fx.write(d => { d.runs.length = 0; d.rules['deploy(staging).yml'] = { fail: true }; });
     const refusedParen = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
     expect([refusedParen.status, refusedParen.err]).toEqual([EXIT.refused, expect.stringContaining("gh workflow run 'deploy(staging).yml' --ref pr-1 failed (HTTP 422: dispatch refused)")]);

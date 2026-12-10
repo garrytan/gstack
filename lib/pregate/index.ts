@@ -365,7 +365,7 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
     const runOf = caller ?? { file: target.workflow, dispatch };
     const green = `then gstack-pregate clear --remote ${shellArg(lane)} --run-url <the green run's URL>`;
     if (run.status !== 'completed') return invalid(`run_in_progress — run ${id} attempt ${run.run_attempt} is ${run.status}`, `wait for run ${id} to finish green (or rerun ${runOf.file} if it fails), ${green}`);
-    if (run.conclusion !== 'success') return invalid(`run_not_success — run ${id} attempt ${run.run_attempt} concluded ${run.conclusion}`, `rerun ${runOf.file} (gh run rerun ${id}${runOf.dispatch ? `, or gh workflow run ${shellArg(runOf.file)} --ref <branch>` : ''}), ${green}`);
+    if (run.conclusion !== 'success') return invalid(`run_not_success — run ${id} attempt ${run.run_attempt} concluded ${run.conclusion}`, `rerun ${shellArg(runOf.file)} (gh run rerun ${id}${runOf.dispatch ? `, or gh workflow run ${shellArg(runOf.file)} --ref <branch>` : ''}), ${green}`);
     if (caller) {
       let jobs: ApiJob[];
       try { jobs = input.evidence.deps.jobs(id, run.run_attempt); }

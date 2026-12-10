@@ -138,7 +138,7 @@ export function checkNoStop(i: NoStopInput): NoStopVerdict {
   if (!(NO_STOP_CLASSES as readonly string[]).includes(i.cls)) return { ok: false, reason: `${i.cls} is not one of the five no-stop classes (${NO_STOP_CLASSES.join(', ')})` };
   const cls = i.cls as NoStopClass;
   if (!i.reason.trim() || !i.evidence.trim()) return { ok: false, reason: 'a no-stop record needs a reason and evidence that resolves (run id, commit or file)' };
-  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(i.reason) || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(i.evidence)) return { ok: false, reason: 'a no-stop reason and evidence are one line each: no CR or LF' };
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(i.reason) || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(i.evidence)) return { ok: false, reason: 'a no-stop reason and evidence are one line each: no controls' };
   const record = { class: cls, reason: i.reason.trim(), evidence: i.evidence.trim() };
   if ((cls === 'scoped-fix-check' || cls === 'pregate-flake-rerun') && i.prior.some(r => r.class === cls)) return { ok: false, reason: `one ${cls} per branch is recorded already; a second goes to the owner` };
   if (cls === 'pregate-flake-rerun') return { ok: true, record, detail: 'one rerun at the same tree (rule 16): green is flaky, red again is real' };

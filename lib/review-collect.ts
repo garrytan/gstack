@@ -328,7 +328,7 @@ export function collectCommit(root: string, baseSha: string, headSha: string): C
   const registry = loadRegistryAt(root, baseSha);
   const mb = git(root, ['merge-base', baseSha, headSha]);
   if (!mb.ok) {
-    errors.push({ code: 'numstat_failed', detail: oneLine(mb.err || 'no merge base'), input: `git merge-base ${baseSha} ${headSha}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' });
+    errors.push({ code: 'numstat_failed', detail: oneLine(mb.err || 'no merge base'), input: `git merge-base ${shellArg(baseSha)} ${shellArg(headSha)}`, repair: 'check that both commits exist locally (git fetch origin <base>) and rerun' });
     return result({ perPath: [], deleted: [], stampOnly: [], created: [], added: {}, removed: {} }, { root: [], registry, errors, mergeBase: null, untracked: [], consumed: 'all' });
   }
   const mergeBase = mb.out.trim();

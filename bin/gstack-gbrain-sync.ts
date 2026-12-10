@@ -32,6 +32,7 @@
 import { existsSync, statSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, renameSync, realpathSync, readdirSync, appendFileSync } from "fs";
 import { join, dirname, basename, isAbsolute } from "path";
 import { execSync, spawnSync } from "child_process";
+import { shellArg } from "../lib/run-evidence";
 import { homedir, hostname } from "os";
 import { createHash } from "crypto";
 
@@ -1178,13 +1179,13 @@ async function runCodeImport(args: CliArgs): Promise<StageResult> {
       ran: false,
       ok: true,
       duration_ms: Date.now() - t0,
-      summary: `skipped — repo policy is read-only for ${policyUrl} (code ingest writes pages). Change with: gstack-gbrain-repo-policy set ${policyUrl} read-write`,
+      summary: `skipped — repo policy is read-only for ${policyUrl} (code ingest writes pages). Change with: gstack-gbrain-repo-policy set ${shellArg(policyUrl ?? '')} read-write`,
       detail: { source_id: sourceId, source_path: root, status: "skipped-policy-read-only" },
     };
   }
   if (tier === "deny" || tier === "error") {
     const why = tier === "deny"
-      ? `repo policy is deny for ${policyUrl} — no gbrain ingest for this repo. Change with: gstack-gbrain-repo-policy set ${policyUrl} read-write`
+      ? `repo policy is deny for ${policyUrl} — no gbrain ingest for this repo. Change with: gstack-gbrain-repo-policy set ${shellArg(policyUrl ?? '')} read-write`
       : "repo policy store exists but could not be read (gstack-gbrain-repo-policy get failed) — refusing ingest rather than bypassing a set policy";
     return {
       name: "code",

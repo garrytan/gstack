@@ -229,6 +229,8 @@ describe('treeRecord: the tested-tree producer', () => {
     expect(() => treeRecord(env({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_SHA: MERGE }), { plan, results, os: ['Linux'], tree: TREE })).toThrow(/PR_HEAD_SHA/);
     expect(() => treeRecord(env({ GITHUB_RUN_ID: '' }), { plan, results, os: ['Linux'], tree: TREE })).toThrow(/GITHUB_RUN_ID/);
     expect(() => treeRecord(env({ GITHUB_WORKFLOW_REF: 'x' }), { plan, results, os: ['Linux'], tree: TREE })).toThrow(/GITHUB_WORKFLOW_REF/);
+    // Value: protects=ci-tree-reuse records any single-segment workflow filename GitHub supplies (parens, spaces, plus, leading dash) and refuses subdirs;
+    //   fails_when=a recorded path differs from the supplied ref or a subdir path records; why_new=the recorder class was widened for paren names without recording rows; seam=treeRecord rows; no_claim=validated configs (they refuse dash names)
     expect(treeRecord(env({ GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/deploy(x).yml@refs/heads/x` }), { plan, results, os: ['Linux'], tree: TREE }).workflow).toBe('.github/workflows/deploy(x).yml');
     expect(() => treeRecord(env({ GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/sub/deploy(x).yml@refs/heads/x` }), { plan, results, os: ['Linux'], tree: TREE })).toThrow(/GITHUB_WORKFLOW_REF/);
     expect(treeRecord(env({ GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/my workflow.yml@refs/heads/x` }), { plan, results, os: ['Linux'], tree: TREE }).workflow).toBe('.github/workflows/my workflow.yml');

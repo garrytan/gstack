@@ -238,6 +238,8 @@ describe('the train policy block', () => {
     expect(codes({ ...ok, train: missing })).toEqual(['POLICY_INVALID@train.fill_hours']);
     expect(codes({ ...ok, train: { ...TRAIN_BLOCK, max_size: 7, gate_workflow: '../evals.yml', screen_selection: 'all' } }))
       .toEqual(['POLICY_INVALID@train.gate_workflow', 'POLICY_INVALID@train.max_size', 'POLICY_INVALID@train.screen_selection']);
+    // Value: protects=gate_workflow/free_workflow accept parentheses and refuse leading-dash, slash and empty names;
+    //   fails_when=a paren workflow validates refused, or a dash/slash/empty name validates accepted; why_new=the loosened charsets shipped without slash/empty rows here; seam=codes() rows; no_claim=dispatch itself
     expect(codes({ ...ok, train: { ...TRAIN_BLOCK, gate_workflow: 'evals(x).yml', free_workflow: 'free(x).yml' } })).toEqual([]);
     expect(codes({ ...ok, train: { ...TRAIN_BLOCK, gate_workflow: '-x.yml', free_workflow: '-y.yml' } })).toEqual(['POLICY_INVALID@train.gate_workflow', 'POLICY_INVALID@train.free_workflow']);
     expect(codes({ ...ok, train: { ...TRAIN_BLOCK, free_workflow: 'a/b(x).yml' } })).toEqual(['POLICY_INVALID@train.free_workflow']);

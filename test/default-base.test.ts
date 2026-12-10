@@ -21,7 +21,7 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
 const big = Array.from({ length: 80 }, (_, i) => `exports.f${i} = () => ${i};`).join('\n') + '\n';
 
-interface Fx { root: string; origin: string; clone: string; control: string; noMain: string; alias: string; trunk: string; develop: string; home: string; failGh: string; releaseGh: string; env: Record<string, string> }
+interface Fx { root: string; origin: string; clone: string; control: string; noMain: string; alias: string; trunk: string; develop: string; home: string; failGh: string; releaseGh: string; dashGh: string; env: Record<string, string> }
 let fx: Fx;
 
 function run(cmd: string, args: string[], cwd: string, env: Record<string, string> = fx.env) {
@@ -50,8 +50,9 @@ beforeAll(() => {
   fs.writeFileSync(gitconfig, '[user]\n\tname = fixture\n\temail = fixture@test\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n');
   const failGh = stub(path.join(root, 'gh-fail'), 'exit 1');
   const releaseGh = stub(path.join(root, 'gh-release'), 'echo release');
+  const dashGh = stub(path.join(root, 'gh-dash'), 'echo -evil');
   const env = { HOME: home, GSTACK_STATE_ROOT: home, GSTACK_HOME: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', PATH: `${failGh}${path.delimiter}${process.env.PATH}` };
-  fx = { root, origin: path.join(root, 'origin.git'), clone: path.join(root, 'clone'), control: path.join(root, 'control'), noMain: path.join(root, 'nomain'), alias: path.join(root, 'alias'), trunk: path.join(root, 'trunk'), develop: path.join(root, 'develop'), home, failGh, releaseGh, env };
+  fx = { root, origin: path.join(root, 'origin.git'), clone: path.join(root, 'clone'), control: path.join(root, 'control'), noMain: path.join(root, 'nomain'), alias: path.join(root, 'alias'), trunk: path.join(root, 'trunk'), develop: path.join(root, 'develop'), home, failGh, releaseGh, dashGh, env };
   const seed = path.join(root, 'seed');
   run('git', ['init', '-q', '--bare', '-b', 'main', fx.origin], root);
   run('git', ['init', '-q', '-b', 'main', seed], root);
@@ -121,10 +122,13 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
       expect(resolveBaseBranch(fx.clone, 'pr-branch')).toBe('pr-branch');
       expect(resolveBaseBranch(fx.control)).toBe('main');
       expect(resolveBaseBranch(fx.control, '-evil')).toBe('main');
+      expect(resolveBaseBranch(fx.control, 'a b')).toBe('main');
+      expect(resolveBaseBranch(fx.control, 'origin/-evil')).toBe('main');
       git(fx.control, 'checkout', '-q', 'main');
       try { expect(resolveBaseBranch(fx.control)).toBe('main'); } finally { git(fx.control, 'checkout', '-q', 'pr-branch'); }
     });
     withEnv({ ...fx.env, PATH: `${fx.releaseGh}${path.delimiter}${process.env.PATH}` }, () => expect(resolveBaseBranch(fx.clone)).toBe('release'));
+    withEnv({ ...fx.env, PATH: `${fx.dashGh}${path.delimiter}${process.env.PATH}` }, () => expect(resolveBaseBranch(fx.clone)).toBe('main'));
   });
 });
 

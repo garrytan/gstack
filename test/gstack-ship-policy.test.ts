@@ -106,6 +106,7 @@ describe('validatePolicy (schema + containment, pure)', () => {
     for (const extra of [{ queue_mode: 'stamp-at-merge' }, { train }, { changelog_fragments: { dir: 'changelog.d' } }]) expect(codes({ ...never, ...extra })).toContain('POLICY_INVALID:bump');
     expect(minimumReader({ bump: 'never' })).toBe(BUMP_NEVER_KEY_VERSION);
     expect(shipConsequences({ ...DEFAULT_POLICY, bump: 'never' }, 'main').some(l => l.startsWith('bump never: Step 12 keeps VERSION'))).toBe(true);
+    // The $& row: a base carrying replacement-pattern text must survive substitution into the printed fetch fix intact.
     expect(policyUnavailableLine('gstack-pregate', '$&', 'x')).toContain("'$&'");
   });
 

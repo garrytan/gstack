@@ -204,7 +204,7 @@ function scalar(value: string): string { return value.replace(/\s+#.*$/, '').tri
 export function workflowCallers(repoRoot: string, tree: string, workflow: string, job: string): { dispatch: boolean; jobName: string; callers: Array<{ file: string; dispatch: boolean; jobs: string[] }> } {
   const git = (args: string[]) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
   const ls = git(['ls-tree', '--name-only', `${tree}:.github/workflows`]);
-  const names = ls.status === 0 ? ls.stdout.split('\n').filter(n => /\.ya?ml$/.test(n)).sort() : [];
+  const names = ls.status === 0 ? ls.stdout.split('\n').filter(n => /\.ya?ml$/.test(n) && !n.startsWith('-')).sort() : [];
   const want = `./.github/workflows/${workflow}`;
   let dispatch = false;
   let jobName = job;
@@ -236,7 +236,7 @@ export function displayNamePattern(name: string): string {
 export function discoverLanes(repoRoot: string, platform: NodeJS.Platform = process.platform): Lane[] {
   const dir = path.join(repoRoot, '.github', 'workflows');
   let names: string[] = [];
-  try { names = fs.readdirSync(dir).filter(n => /\.ya?ml$/.test(n)).sort(); } catch { return []; }
+  try { names = fs.readdirSync(dir).filter(n => /\.ya?ml$/.test(n) && !n.startsWith('-')).sort(); } catch { return []; }
   let scripts: Record<string, string> = {};
   try { scripts = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).scripts ?? {}; } catch { /* no package scripts */ }
   return names.flatMap(n => { try { return parseWorkflow(n, fs.readFileSync(path.join(dir, n), 'utf8'), platform, scripts); } catch { return []; } });

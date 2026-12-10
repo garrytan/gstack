@@ -233,7 +233,7 @@ async function cmdSearch(terms: string[]): Promise<void> {
     const recorded = readSelection().consents[searchRoot] === true;
     fail(recorded
       ? `${provider!.label} search is blocked by the repo trust policy (deny — the query text is repo-derived content). Change with: gstack-gbrain-repo-policy set <origin-url> read-only (search allowed) or read-write`
-      : `${provider!.label} would send the query text (repo-derived content) off this machine. Run \`gstack-code-intelligence consent ${searchRoot} yes\` first.`);
+      : `${provider!.label} would send the query text (repo-derived content) off this machine. Run \`gstack-code-intelligence consent ${shellArg(searchRoot)} yes\` first.`);
   }
   try {
     const hits = await provider!.search(query, { limit: 10, consented });

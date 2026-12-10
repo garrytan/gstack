@@ -12,6 +12,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { resultLine } from './result-codes';
+import { shellArg } from './run-evidence';
 
 export interface DefaultBase {
   /** The base branch name, or null when nothing resolves. */
@@ -37,7 +38,7 @@ const commit = (cwd: string, ref: string) => read('git', ['rev-parse', '--verify
 const ancestor = (cwd: string, a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd, timeout: 30_000, stdio: 'ignore' }).status === 0;
 
 /** A base name a printed git command can carry: never option-like, never blank or control-bearing. */
-const usableBase = (b: string) => b !== '' && !b.startsWith('-') && !/[\s\u0000-\u001f\u007f]/.test(b);
+export const usableBase = (b: string) => b !== '' && !b.startsWith('-') && !/[\s\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u206f\ufeff]/.test(b);
 
 export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['origin']): DefaultBase {
   const current = read('git', ['symbolic-ref', '--quiet', 'HEAD'], cwd, 30_000).replace(/^refs\/heads\//, '');
@@ -66,7 +67,7 @@ export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['or
 
 /** Why there is no default base: a remote HEAD named the checked-out branch and nothing past it resolved. */
 export function noDefaultBaseLine({ remote, branch }: { remote: string; branch: string }): string {
-  return `${remote}/HEAD names the checked-out branch ${branch}, and no PR base, ${remote}/main or ${remote}/master resolves; pass the base explicitly or run git remote set-head ${remote} <base>`;
+  return `${remote}/HEAD names the checked-out branch ${branch}, and no PR base, ${remote}/main or ${remote}/master resolves; pass the base explicitly or run git remote set-head ${shellArg(remote)} <base>`;
 }
 
 /**

@@ -147,7 +147,7 @@ function main(argv: string[]): number {
   if (cmd === 'list') {
     const file = ledgerPath(process.cwd());
     const rows = readLedger(file);
-    process.stdout.write(json ? JSON.stringify({ file, records: rows }) + '\n' : [...rows.map(r => `NO_STOP: ${r.class} ${r.reason.replace(/[\r\n]+/g, ' ')} (${(r.evidence ?? '').replace(/[\r\n]+/g, ' ')})`), `NO_STOP_FILE: ${file ?? 'none (not a git checkout)'}`].join('\n') + '\n');
+    process.stdout.write(json ? JSON.stringify({ file, records: rows }) + '\n' : [...rows.map(r => `NO_STOP: ${r.class} ${r.reason.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')} (${(r.evidence ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')})`), `NO_STOP_FILE: ${file ?? 'none (not a git checkout)'}`].join('\n') + '\n');
     return EXIT.ok;
   }
   process.stderr.write(`gstack-no-stop: unknown command ${cmd}\n${HELP}\n`);

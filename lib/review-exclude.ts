@@ -154,7 +154,7 @@ function select(i: ExcludeInput, patterns: readonly string[]): { byPattern: Map<
   for (const p of patterns) {
     const spec = `:(top,glob)${p}`;
     const raw = git(i.root, ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', ...range, '--', spec]);
-    if (!raw.ok) return { error: `git diff --raw ${range.join(' ')} -- ${spec}: ${raw.err.split('\n')[0] || `exit ${raw.status}`}` };
+    if (!raw.ok) return { error: `git diff --raw ${range.map(shellArg).join(' ')} -- ${shellArg(spec)}: ${raw.err.split('\n')[0] || `exit ${raw.status}`}` };
     const parts = raw.out.split('\0');
     const hit: string[] = [];
     for (let k = 0; k + 1 < parts.length; k += 2) {

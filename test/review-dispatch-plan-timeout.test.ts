@@ -43,6 +43,11 @@ describe('pass names the plan step and its limit when the plan does not finish (
     const dollarOut = path.join(dollarRoot, 'run');
     const dollar = spawnSync(DISPATCH, ['pass', '--base', 'rel$x', '--out', dollarOut, '--pass', 'timeout-p1'], { cwd: dollarWork, env: { ...dollarEnv, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
     expect(dollar.stderr).toContain('step="gstack-review-plan --base rel\\$x" reason=timeout');
+    const quoteWork = path.join(dollarRoot, 'work');
+    const quoteSh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: quoteWork, env: dollarEnv, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`); };
+    quoteSh("git push -q origin 'HEAD:refs/heads/rel\"x'");
+    const quoted = spawnSync(DISPATCH, ['pass', '--base', 'rel"x', '--out', path.join(dollarRoot, 'run2'), '--pass', 'timeout-p1'], { cwd: quoteWork, env: { ...dollarEnv, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
+    expect(quoted.stderr).toContain('step="gstack-review-plan --base rel\\"x" reason=timeout');
     expect(r.stderr.trimEnd().endsWith('(REVIEW_PLAN_STOPPED)')).toBe(true);
     expect(r.stdout).not.toContain('MANIFEST:');
     expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
@@ -68,6 +73,9 @@ describe('gstack-review-plan run by itself stops at its own limit (GST-1855)', (
     expect(r.stderr).toContain('step="gstack-review-plan --base main" reason=timeout timeout_ms=1 signal=SIGTERM');
     expect(r.stderr.trimEnd().endsWith('(REVIEW_PLAN_STOPPED)')).toBe(true);
     expect(r.stdout).not.toContain('REVIEW_PLAN:');
+    sh(work, "git push -q origin 'HEAD:refs/heads/rel\"x'");
+    const quotedPlan = spawnSync(PLAN, ['--base', 'rel"x'], { cwd: work, env: { ...env, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
+    expect(quotedPlan.stderr).toContain('step="gstack-review-plan --base rel\\"x" reason=timeout');
     const ok = spawnSync(PLAN, ['--base', 'main'], { cwd: work, env, encoding: 'utf8', timeout: 120_000 });
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toContain('REVIEW_PLAN:');

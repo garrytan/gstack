@@ -478,6 +478,8 @@ describe('release gate: verdict, range and policy units', () => {
     expect(releaseGateErrors({ ...GATE, gate_workflow: '' }).length).toBe(1);
     expect(releaseGateErrors({ ...GATE, branch: 'release(x)' })).toEqual([]);
     expect(releaseGateErrors({ ...GATE, stable_ref: 'stable(x)' })).toEqual([]);
+    expect(releaseGateErrors({ ...GATE, stable_ref: 'release/x' })).toEqual([]);
+    expect(releaseGateErrors({ ...GATE, stable_ref: '-x' }).length).toBe(1);
     expect(releaseGateErrors({ ...GATE, branch: '-x' }).length).toBe(1);
     expect(releaseGateErrors({ ...GATE, branch: 'a//b' }).length).toBe(1);
     expect(releaseGateErrors({ ...GATE, branch: 'foo.lock' }).length).toBe(1);

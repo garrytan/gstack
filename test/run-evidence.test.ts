@@ -175,6 +175,7 @@ describe('profiles, coverage and receipts', () => {
     expect(runProfileErrors({ demo: { ...PROFILE, workflow: 'deploy_app(demo).yml' } }, undefined)).toEqual([]);
     expect(runProfileErrors({ bad: { ...PROFILE, workflow: 'a/b(demo).yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["bad"].workflow']);
     expect(runProfileErrors({ bad: { ...PROFILE, workflow: '-x.yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["bad"].workflow']);
+    expect(runProfileErrors({ demo: { ...PROFILE, workflow: '..yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["demo"].workflow']);
     expect(runProfileErrors({ 'deploy_app(demo).yml/build': PROFILE }, undefined)).toEqual([]);
     expect(runProfileErrors({ demo: { ...PROFILE, artifact: 'tree(x)' } }, undefined).map(e => e.path)).toEqual(['run_profiles["demo"].artifact']);
     expect(runProfileErrors({ 'bad name': PROFILE }, undefined).map(e => e.path)).toEqual(['run_profiles["bad name"]']);

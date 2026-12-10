@@ -122,7 +122,7 @@ export const MAX_LIST = 256;
 const MAX_COMMAND = 512;
 const KEYS = ['runner', 'dependencies', 'empty_lanes', 'selection', 'warn', 'strays', 'local', 'guards', 'serial_patterns', 'price_file', 'sealed', 'stall_timeout_s', 'timeout_s', 'remote_gate', 'allowlist', 'run_profiles', 'remote_gate_runs', 'ship_lanes_from'];
 /** `<workflow file>/<job id>`, as discovery names a lane; GitHub allows parentheses in workflow file names, as in `deploy(staging).yml`. */
-const LANE_ID = /^(?!-)[A-Za-z0-9_.()-]+\.ya?ml\/[A-Za-z0-9_-]+$/;
+const LANE_ID = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]+\.ya?ml\/[A-Za-z0-9_-]+$/;
 const MAX_GUARDS = 32;
 const GUARD_KEYS = ['id', 'when', 'command', 'fix', 'timeout_s'];
 const MAX_ALLOWLIST = 64;

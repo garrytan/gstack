@@ -52,6 +52,8 @@ describe('CSO scanner release inputs', () => {
     const assetless = reviewedInputs() as any; delete assetless.profiles.find((p: any) => p.scanner === 'osv').assets; expect(() => scannerBuildMatrix(assetless)).toThrow('MISSING_OFFLINE_ASSET');
     const unverified = reviewedInputs() as any; delete unverified.profiles[0].baseImages['linux/amd64'].signerDigest; expect(() => scannerBuildMatrix(unverified)).toThrow('INVALID_UPSTREAM_EVIDENCE');
     const generator = reviewedInputs() as any; generator.sbomGenerator.provenanceStatementDigest = 'unreviewed'; expect(() => scannerBuildMatrix(generator)).toThrow('UNVERIFIED_SBOM_GENERATOR');
+    // Value: protects=the signer-workflow pattern accepts a paren filename, refuses subdir and dash-leading names, and propagates the recorded signer into matrix rows;
+    //   fails_when=a paren signer is refused, a subdir/dash signer validates, or the row drops the signer; why_new=SIGNER_WORKFLOW widened for parens with no test; seam=scannerBuildMatrix rows; no_claim=attestation verification itself
     const parenSigner = reviewedInputs() as any; parenSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/deploy(x).yml'; expect(scannerBuildMatrix(parenSigner).include).toHaveLength(12);
     expect(scannerBuildMatrix(parenSigner).include.some((r: any) => String(r.baseAttestation?.signerWorkflow).endsWith('.github/workflows/deploy(x).yml'))).toBe(true);
     const subdirSigner = reviewedInputs() as any; subdirSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/sub/deploy.yml'; expect(() => scannerBuildMatrix(subdirSigner)).toThrow('INVALID_UPSTREAM_EVIDENCE');
