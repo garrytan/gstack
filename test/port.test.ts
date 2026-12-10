@@ -2719,6 +2719,8 @@ test('parses valid json', () => {
         head_sha: '0123456789abcdef',
         tree_oid: 'abcdef0123456789',
         merge_base: '1111111111111111',
+        behind_base: 0,
+        max_base_behind: 0,
         cap_source_lines: 100,
         line_count_mode: 'added',
         source_lines: 10,
@@ -2731,6 +2733,10 @@ test('parses valid json', () => {
         required_arms: ['default'],
         missing_arms: [],
         uncountable_sources: [],
+        blob_reverts: [],
+        unexplained_deletions: [],
+        acknowledged_deletions: [],
+        acknowledged_reverts: [],
         parity_executed: true,
         arm_results: [{
           arm: 'default',
@@ -3181,12 +3187,17 @@ test('parses valid json', () => {
     }));
     commitAll(cs.repo, 'base cs');
 
-    // #2: Deleting an obsolete CI parity test file passes BOTH static check-slice and --run-parity
+    // #2: Deleting an orphaned CI parity test file refuses without Port-Delete-Reason trailer, and passes both static and --run-parity with trailer
     git(cs.repo, ['checkout', '-q', '-b', 'slice/delete-obsolete-test']);
     git(cs.repo, ['rm', '-q', 'tests/obsolete.test.ts']);
     commitAll(cs.repo, 'remove obsolete parity test');
+    const delTestRefused = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: cs.repo, stateRoot: cs.stateRoot });
+    expect(delTestRefused.status).toBe(1);
+    expect(JSON.parse(delTestRefused.stdout).error.code).toBe('PORT_SLICE_UNEXPLAINED_DELETE');
+    git(cs.repo, ['commit', '--amend', '-q', '-m', 'remove obsolete parity test\n\nPort-Delete-Reason: tests/obsolete.test.ts -- retired orphaned parity fixture']);
     const delTestStatic = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--json'], { cwd: cs.repo, stateRoot: cs.stateRoot });
     expect(delTestStatic.status).toBe(0);
+    expect(JSON.parse(delTestStatic.stdout).result.acknowledged_deletions.map((a: { path: string }) => a.path)).toEqual(['tests/obsolete.test.ts']);
     const delTestParity = runPort(['check-slice', '--base', 'main', '--head', 'HEAD', '--run-parity', '--allow-repo-commands', '--json'], {
       cwd: cs.repo,
       stateRoot: cs.stateRoot,

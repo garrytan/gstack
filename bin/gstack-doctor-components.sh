@@ -544,6 +544,11 @@ gstack_result_anchor() {
     PORT_AUDIT_SURVIVORS) printf '%s' 'port-audit-survivors' ;;
     PORT_GAP_REGRESSION) printf '%s' 'port-gap-regression' ;;
     PORT_GAP_BASELINE_WEAKENED) printf '%s' 'port-gap-baseline-weakened' ;;
+    PORT_BASE_STALE) printf '%s' 'port-base-stale' ;;
+    PORT_SLICE_BLOB_REVERT) printf '%s' 'port-slice-blob-revert' ;;
+    PORT_SLICE_UNEXPLAINED_DELETE) printf '%s' 'port-slice-unexplained-delete' ;;
+    PORT_CUT_CONFLICT) printf '%s' 'port-cut-conflict' ;;
+    PORT_CUT_PREDECESSOR_UNLANDED) printf '%s' 'port-cut-predecessor-unlanded' ;;
     PORT_GAP_BASELINE_STALE) printf '%s' 'port-gap-baseline-stale' ;;
     PORT_USAGE) printf '%s' 'port-usage' ;;
     PORT_COMMAND_UNAVAILABLE) printf '%s' 'port-command-unavailable' ;;
@@ -565,6 +570,7 @@ gstack_result_anchor() {
     PORT_ADAPTER_FAILED) printf '%s' 'port-adapter-failed' ;;
     PORT_ADAPTER_TIMEOUT) printf '%s' 'port-adapter-timeout' ;;
     PORT_AUDIT_BASELINE_FAILED) printf '%s' 'port-audit-baseline-failed' ;;
+    PORT_BASE_FETCH_FAILED) printf '%s' 'port-base-fetch-failed' ;;
     PORT_PARITY_HARNESS_FAILED) printf '%s' 'port-parity-harness-failed' ;;
     PORT_AUDIT_INCOMPLETE) printf '%s' 'port-audit-incomplete' ;;
     PORT_ADAPTER_OUTPUT_CAP) printf '%s' 'port-adapter-output-cap' ;;
@@ -1012,6 +1018,11 @@ gstack_result_doc() {
     PORT_AUDIT_SURVIVORS) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_GAP_REGRESSION) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_GAP_BASELINE_WEAKENED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_BASE_STALE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_BLOB_REVERT) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_SLICE_UNEXPLAINED_DELETE) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_CUT_CONFLICT) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_CUT_PREDECESSOR_UNLANDED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_GAP_BASELINE_STALE) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_COMMAND_UNAVAILABLE) printf '%s' 'docs/troubleshooting.md' ;;
@@ -1033,6 +1044,7 @@ gstack_result_doc() {
     PORT_ADAPTER_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_ADAPTER_TIMEOUT) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_AUDIT_BASELINE_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
+    PORT_BASE_FETCH_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_PARITY_HARNESS_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_AUDIT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_ADAPTER_OUTPUT_CAP) printf '%s' 'docs/troubleshooting.md' ;;

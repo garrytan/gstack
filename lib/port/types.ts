@@ -11,6 +11,7 @@ export type PortCommandName =
   | 'init-config'
   | 'schema'
   | 'plan'
+  | 'cut'
   | 'check-slice'
   | 'status'
   | 'sync'
@@ -29,6 +30,7 @@ export interface ResolvedLimits {
   gap_warn_slices: number;
   sync_hours: number;
   ref_stale_hours: number;
+  max_base_behind: number | null;
 }
 
 export const DEFAULT_LIMITS: ResolvedLimits = {
@@ -38,6 +40,7 @@ export const DEFAULT_LIMITS: ResolvedLimits = {
   gap_warn_slices: 2,
   sync_hours: 4,
   ref_stale_hours: 12,
+  max_base_behind: 0,
 };
 
 export const KNOWN_FUTURE_KEYS: Readonly<Record<string, { minVersion: string; note: string }>> = {
@@ -53,6 +56,7 @@ export interface PortPathsConfig {
   fixture_globs?: string[];
   lockfile_globs?: string[];
   strict_globs?: string[];
+  guard_globs?: string[];
   binary_source_allow_globs?: string[];
 }
 
@@ -63,6 +67,11 @@ export interface PortLimitsConfig {
   gap_warn_slices?: number;
   sync_hours?: number;
   ref_stale_hours?: number;
+  max_base_behind?: number | null;
+}
+
+export interface PortGuardsConfig {
+  accept_revert_label?: string | null;
 }
 
 export interface PortArmsConfig {
@@ -173,6 +182,7 @@ export interface PortConfig {
   audit?: PortAuditConfig;
   parity?: PortParityConfig;
   gaps?: PortGapsConfig;
+  guards?: PortGuardsConfig;
   plan_hints?: PortPlanHints;
 }
 
@@ -351,11 +361,53 @@ export interface SliceReceipt {
   config_sha: string;
 }
 
+export interface ScopedLabelApproval {
+  label: string;
+  fromRef: string;
+  toRef: string;
+  anchorRef?: string;
+}
+
+export interface BlobRevertFinding {
+  path: string;
+  kind: 'superseded_base_blob' | 'unsynced_trunk_overwrite' | 'base_changed_file_deleted';
+  reverted_to_oid?: string;
+  base_oid?: string;
+  superseding_commit?: string;
+  source_ref?: string;
+  detail: string;
+}
+
+export interface UnexplainedDeleteFinding {
+  path: string;
+  new_path?: string;
+  kind: 'test_deleted' | 'guard_deleted' | 'renamed_out' | 'type_changed' | 'unlisted_plan_deletion';
+  status: string;
+  detail: string;
+}
+
+export interface AcknowledgedGuardEntry {
+  path: string;
+  reason: string;
+  kind: 'delete' | 'revert';
+  accepted_by: string;
+}
+
+export interface ContentGuardResult {
+  history_floor: string | null;
+  blob_reverts: BlobRevertFinding[];
+  unexplained_deletions: UnexplainedDeleteFinding[];
+  acknowledged_deletions: AcknowledgedGuardEntry[];
+  acknowledged_reverts: AcknowledgedGuardEntry[];
+}
+
 export interface CheckSliceResult {
   head_ref: string;
   head_sha: string;
   tree_oid: string;
   merge_base: string;
+  behind_base: number;
+  max_base_behind: number | null;
   cap_source_lines: number;
   line_count_mode: LineCountMode;
   source_lines: number;
@@ -368,10 +420,34 @@ export interface CheckSliceResult {
   required_arms: string[];
   missing_arms: string[];
   uncountable_sources: string[];
+  blob_reverts: BlobRevertFinding[];
+  unexplained_deletions: UnexplainedDeleteFinding[];
+  acknowledged_deletions: AcknowledgedGuardEntry[];
+  acknowledged_reverts: AcknowledgedGuardEntry[];
   parity_executed: boolean;
   arm_results: SliceParityArmResult[];
   receipt_path?: string;
   receipt_verified?: boolean;
+}
+
+export interface CutResult {
+  slice_id: string;
+  plan_path: string;
+  branch: string;
+  dry_run: boolean;
+  base_ref: string;
+  base_sha: string;
+  onto_ref: string;
+  onto_sha: string;
+  pre_slice_tree: string;
+  post_slice_tree: string;
+  merged_tree: string | null;
+  commit_sha: string | null;
+  behind_base: number;
+  ref_state: 'updated' | 'dry_run' | 'unchanged';
+  conflicts: string[];
+  unlanded_predecessors: Array<{ slice_id: string; paths: string[] }>;
+  slice_check?: CheckSliceResult;
 }
 
 export interface StatusGapBucket {

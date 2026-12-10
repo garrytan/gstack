@@ -36,6 +36,7 @@ import {
   type PortCommandsConfig,
   type PortConfig,
   type PortGapsConfig,
+  type PortGuardsConfig,
   type PortPlanHints,
   type PortLimitsConfig,
   type PortParityConfig,
@@ -50,14 +51,14 @@ export const DEFAULT_CONFIG_REL_PATH = '.gstack/port.json';
 
 const TOP_KEYS = new Set([
   'schema_version', 'base_branch', 'trunk_branch', 'paths', 'limits', 'arms',
-  'ci_parity', 'member_map', 'member_map_file', 'commands', 'audit', 'parity', 'gaps', 'plan_hints',
+  'ci_parity', 'member_map', 'member_map_file', 'commands', 'audit', 'parity', 'gaps', 'guards', 'plan_hints',
 ]);
 const PATHS_KEYS = new Set([
   'port_paths', 'port_named_globs', 'shared_paths', 'test_globs',
-  'fixture_globs', 'lockfile_globs', 'strict_globs', 'binary_source_allow_globs',
+  'fixture_globs', 'lockfile_globs', 'strict_globs', 'guard_globs', 'binary_source_allow_globs',
 ]);
 const LIMITS_KEYS = new Set([
-  'cap_source_lines', 'line_count_mode', 'max_open_slices', 'gap_warn_slices', 'sync_hours', 'ref_stale_hours',
+  'cap_source_lines', 'line_count_mode', 'max_open_slices', 'gap_warn_slices', 'sync_hours', 'ref_stale_hours', 'max_base_behind',
 ]);
 const ARMS_KEYS = new Set(['reference_arm', 'port_arms']);
 const CI_PARITY_KEYS = new Set(['globs', 'require_per_slice', 'workflow_globs']);
@@ -71,6 +72,7 @@ const CMD_SPEC_KEYS = new Set(['argv', 'cwd', 'timeout_ms', 'env', 'bun_config']
 const AUDIT_KEYS = new Set(['mutants_file', 'timeout_ms', 'build_cache_env', 'arm_env_var']);
 const PARITY_KEYS = new Set(['arm_cmd', 'cases_file', 'line_endings', 'expiry_warn_days', 'refusal_pattern', 'tolerances']);
 const GAPS_KEYS = new Set(['baseline_file', 'accept_new_rows', 'accept_known_gap_rows', 'accept_label']);
+const GUARDS_KEYS = new Set(['accept_revert_label']);
 
 export function getGstackVersion(): string {
   try {
@@ -223,6 +225,7 @@ function validatePaths(raw: unknown, source: string): PortPathsConfig {
   if (obj.fixture_globs !== undefined) out.fixture_globs = asGlobArray(obj.fixture_globs, '/paths/fixture_globs', source);
   if (obj.lockfile_globs !== undefined) out.lockfile_globs = asGlobArray(obj.lockfile_globs, '/paths/lockfile_globs', source);
   if (obj.strict_globs !== undefined) out.strict_globs = asGlobArray(obj.strict_globs, '/paths/strict_globs', source);
+  if (obj.guard_globs !== undefined) out.guard_globs = asGlobArray(obj.guard_globs, '/paths/guard_globs', source);
   if (obj.binary_source_allow_globs !== undefined) {
     out.binary_source_allow_globs = asGlobArray(obj.binary_source_allow_globs, '/paths/binary_source_allow_globs', source);
   }
@@ -253,6 +256,12 @@ function validateLimits(raw: unknown, source: string): PortLimitsConfig {
       cfgInvalid('/limits/ref_stale_hours', 'must be a positive number', source);
     }
     out.ref_stale_hours = obj.ref_stale_hours;
+  }
+  if (obj.max_base_behind !== undefined) {
+    if (obj.max_base_behind !== null && (typeof obj.max_base_behind !== 'number' || !Number.isInteger(obj.max_base_behind) || obj.max_base_behind < 0)) {
+      cfgInvalid('/limits/max_base_behind', 'must be a non-negative integer or null', source);
+    }
+    out.max_base_behind = obj.max_base_behind;
   }
   return out;
 }
@@ -390,6 +399,15 @@ function validateOptionalSections(obj: Record<string, unknown>, out: PortConfig,
     if (ga.accept_label !== undefined) parsed.accept_label = asNonEmptyString(ga.accept_label, '/gaps/accept_label', source);
     out.gaps = parsed;
   }
+  if (obj.guards !== undefined) {
+    const gu = asObject(obj.guards, '/guards', source);
+    assertAllowedKeys(gu, GUARDS_KEYS, '/guards', source);
+    const parsed: PortGuardsConfig = {};
+    if (gu.accept_revert_label !== undefined) {
+      parsed.accept_revert_label = gu.accept_revert_label === null ? null : asNonEmptyString(gu.accept_revert_label, '/guards/accept_revert_label', source);
+    }
+    out.guards = parsed;
+  }
 }
 
 export function parseAndValidateConfig(rawText: string, source: string): PortConfig {
@@ -429,6 +447,7 @@ export function resolveLimits(limits?: PortLimitsConfig): ResolvedLimits {
     gap_warn_slices: limits?.gap_warn_slices ?? DEFAULT_LIMITS.gap_warn_slices,
     sync_hours: limits?.sync_hours ?? DEFAULT_LIMITS.sync_hours,
     ref_stale_hours: limits?.ref_stale_hours ?? DEFAULT_LIMITS.ref_stale_hours,
+    max_base_behind: limits?.max_base_behind !== undefined ? limits.max_base_behind : DEFAULT_LIMITS.max_base_behind,
   };
 }
 

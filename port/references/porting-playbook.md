@@ -35,8 +35,9 @@ When a single-process test runner approaches runner time limits on large parity 
 
 ## 5. Safe Slice Cutting
 
-- **When base is an ancestor of trunk (post-sync):** restore slice paths directly from trunk (`git restore --source=<trunk> --staged --worktree -- <paths>`) and delete trunk-removed paths with `git rm`.
-- **When base and trunk have diverged:** apply only the three-way diff patch (`git diff --binary <merge-base> <trunk> -- <paths> | git apply --3way`) and never overwrite it with `git restore --source=<trunk>`, so non-overlapping base fixes and trunk deletions are both preserved.
+- **Always cut slices via `gstack-port cut` (never `git restore --source=<trunk>`).** Even if `base` was an ancestor of `trunk` when the plan was written, live `origin/<base>` can advance before the slice branch is cut. Whole-file checkout/restore scripts silently overwrite concurrent base commits back to stale blobs.
+- **Tree-level 3-way integration:** Run `gstack-port cut --plan plan.json --slice <slice-id>`. It fetches live base before reading `.gstack/port.json`, confirms prerequisite slices and earlier `file_parts` already landed, runs native `git merge-tree --write-tree --merge-base=<preSliceTree> <targetBaseSha> <postSliceTree>` to preserve concurrent base edits and file modes, self-verifies with content/cap/strict guards, and publishes the branch via CAS `git update-ref`.
+- **Manual fallback & merge-queue trailers:** Every printed `cut_commands` recipe uses `git --literal-pathspecs diff --binary --full-index <merge-base> <trunk> -- <paths> | git apply --3way` (never `git restore`). When a slice PR is squash-merged in a merge queue, preserve any `Port-Delete-Reason:` or `Port-Revert-Reason:` trailers in the PR's merge commit message so `merge_group` checks see them.
 
 ## 6. Proving the Slice Order
 

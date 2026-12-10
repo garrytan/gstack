@@ -298,7 +298,7 @@ export function buildSpecs(prior: readonly SliceSpec[], slices: readonly SliceWo
   for (let idx = 0; idx < out.length; idx += 1) {
     const spec = out[idx]!;
     if (idx >= prior.length || (spec.file_parts && spec.file_parts.length > 0)) {
-      spec.cut_commands = buildCutRecipe(ctx.cutMode, ctx.mergeBase, ctx.trunkSha, spec.files, spec.deleted_files, spec.file_parts);
+      spec.cut_commands = buildCutRecipe(ctx.cutMode, ctx.mergeBase, ctx.trunkSha, spec.files, spec.deleted_files, spec.file_parts, spec.id);
     }
   }
   return out;

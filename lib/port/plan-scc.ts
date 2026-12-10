@@ -6,31 +6,24 @@ function shellQuote(arg: string): string {
 }
 
 export function buildCutRecipe(
-  cutMode: 'base_ancestor_of_trunk' | 'diverged_3way',
+  _cutMode: 'base_ancestor_of_trunk' | 'diverged_3way',
   mergeBase: string,
   trunkRef: string,
   presentFiles: string[],
   deletedFiles: string[],
   fileParts?: readonly SliceFilePart[],
+  sliceId?: string,
 ): string[] {
   const cmds: string[] = [];
-  if (cutMode === 'base_ancestor_of_trunk') {
-    if (presentFiles.length > 0) {
-      cmds.push(`git --literal-pathspecs restore --source=${shellQuote(trunkRef)} --staged --worktree -- ${presentFiles.map(shellQuote).join(' ')}`);
-    }
-    if (deletedFiles.length > 0) {
-      cmds.push(`git --literal-pathspecs rm -- ${deletedFiles.map(shellQuote).join(' ')}`);
-    }
-  } else {
-    const allPaths = [...new Set([...presentFiles, ...deletedFiles])].sort();
-    if (allPaths.length > 0) {
-      cmds.push(
-        `git --literal-pathspecs diff --binary ${mergeBase.slice(0, 12)} ${shellQuote(trunkRef)} -- ${allPaths.map(shellQuote).join(' ')} | git apply --3way`,
-      );
-    }
+  const allPaths = [...new Set([...presentFiles, ...deletedFiles])].sort();
+  if (allPaths.length > 0) {
+    cmds.push(
+      `git --literal-pathspecs diff --binary --full-index ${mergeBase.slice(0, 12)} ${shellQuote(trunkRef)} -- ${allPaths.map(shellQuote).join(' ')} | git apply --3way`,
+    );
   }
+  const targetSlice = sliceId ?? '<slice-id>';
   for (const part of fileParts ?? []) {
-    cmds.push(`# apply file_part ${part.part_id} (${part.lines} lines) via git apply from plan.json file_parts`);
+    cmds.push(`# apply file_part ${part.part_id} (${part.lines} lines) via: gstack-port cut --plan <plan.json> --slice ${shellQuote(targetSlice)}`);
   }
   return cmds;
 }

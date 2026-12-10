@@ -26,10 +26,11 @@ import {
   warnIfBaselineMissingCodeowners,
   type BaselineGroup,
 } from './gaps-baseline';
+import { resolveApprovedLabelRanges } from './base-fetch';
 import { assertFullHistory, createPrivateWorktree, isAncestor, readBaseBlob, revParse, runGit } from './git';
-import { PortError, type CommandSpec, type GapRow, type LoadedPortConfig, type PortGapsConfig } from './types';
+import { PortError, type CommandSpec, type GapRow, type LoadedPortConfig, type PortGapsConfig, type ScopedLabelApproval } from './types';
 
-export { parseBaselineRows };
+export { parseBaselineRows, type ScopedLabelApproval };
 type AcceptPolicy = NonNullable<PortGapsConfig['accept_new_rows']>;
 
 export interface GapFinding {
@@ -61,13 +62,6 @@ export interface GapsResult {
   accepted: Array<{ path: string; symbol: string; callee: string; status: GapRow['status']; accepted_by: string }>;
   initialized_path?: string;
   warnings: string[];
-}
-
-export interface ScopedLabelApproval {
-  label: string;
-  fromRef: string;
-  toRef: string;
-  anchorRef?: string;
 }
 
 export interface RunGapsOpts {
@@ -186,17 +180,7 @@ function buildScopedAllowances(
   headSha: string,
 ): Map<string, ScopedAllowance> {
   const map = new Map<string, ScopedAllowance>();
-  const seenRanges = new Set<string>();
-  const resolved: Array<{ label: string; fromSha: string; toSha: string; anchorSha?: string }> = [];
-  for (const item of approvedLabels) {
-    const fromSha = revParse(repoRoot, item.fromRef);
-    const toSha = revParse(repoRoot, item.toRef);
-    const anchorSha = item.anchorRef ? revParse(repoRoot, item.anchorRef) : undefined;
-    const rangeKey = [item.label, fromSha, toSha, anchorSha ?? ''].join('\0');
-    if (seenRanges.has(rangeKey)) continue;
-    seenRanges.add(rangeKey);
-    resolved.push({ label: item.label, fromSha, toSha, anchorSha });
-  }
+  const resolved = resolveApprovedLabelRanges(repoRoot, approvedLabels);
   if (resolved.length === 0) return map;
   const revList = isAncestor(repoRoot, baseSha, headSha)
     ? runGit(repoRoot, ['rev-list', '--reverse', '--first-parent', baseSha + '..' + headSha])
