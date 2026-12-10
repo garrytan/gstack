@@ -2,13 +2,15 @@
 # gstack-wtree — print a working-tree CONTENT fingerprint (a git tree hash).
 #
 # Builds a temp index, stages the full working tree into it (`git add -u` for
-# every tracked file, then `git add -A` for the rest, so .gitignore'd scratch
-# stays out and UNTRACKED source is included), and prints `git write-tree` of
-# that index. An untracked `.bun/` folder at the repository root (Bun's install
-# cache, which a test run can create) is left out so a passing run does not
-# look like a mid-run edit (GST-421); tracked files under it still count, and a
-# tree without that folder (or with it gitignored) hashes exactly as a plain
-# `git add -A` would.
+# every tracked file, then non-ignored untracked files via `git ls-files -o`,
+# so .gitignore'd scratch stays out and UNTRACKED source is included), and
+# prints `git write-tree` of that index. Deterministic untracked cache paths
+# (root `.bun/`, plus `__pycache__/`, `.pytest_cache/`, `.mypy_cache/`,
+# `.ruff_cache/`, `*.pyc`, `*.pyo`, `.DS_Store`, `Thumbs.db` anywhere in the
+# tree; mirrored in lib/wtree-cache.ts) are left out so tool/OS caches created
+# before or during a run cannot poison review or evidence fingerprints; tracked
+# files under them still count, and a tree without them hashes identically to a
+# plain `git add -A`.
 #
 # --review (gstack-review-log and gstack-review-read only, GST-985) also leaves
 # out every root dot-directory that holds no tracked file, such as a test
@@ -66,11 +68,13 @@ if [ -n "$OBJ_DIR" ] && [ ! -d "$OBJ_DIR" ]; then
   echo "gstack-wtree: private object directory $OBJ_DIR does not exist" >&2
   exit 1
 fi
+TMPLS=""
+TMPADD=""
 TMPIDX=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-XXXXXX" 2>/dev/null) || {
   echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
   exit 1
 }
-trap 'rm -f "$TMPIDX"' EXIT
+trap 'rm -f "$TMPIDX" "$TMPLS" "$TMPADD"' EXIT
 trap 'exit 130' INT TERM
 export GIT_INDEX_FILE="$TMPIDX"
 # Resolve relative --git-path output against the repo root. Git for Windows
@@ -101,15 +105,8 @@ if [ -n "$REAL_INDEX" ] && [ -f "$REAL_INDEX" ] && cp "$REAL_INDEX" "$TMPIDX" 2>
 else
   git -C "$TOP" read-tree HEAD 2>/dev/null || exit 1
 fi
-# The exclude is added only when the root .bun/ exists and is not ignored: an
-# exclude pathspec naming an ignored path makes `git add -A` exit 1 (GST-449),
-# and an ignored .bun/ stays out of a plain `git add -A` anyway. --no-index
-# asks the ignore rules alone; without it a tracked file under .bun/ makes git
-# call .bun not ignored.
-EXCLUDE_BUN=""
-if [ -e "$TOP/.bun" ] && ! git -C "$TOP" check-ignore --no-index -q .bun 2>/dev/null; then EXCLUDE_BUN=':(exclude,top).bun'; fi
-EXCLUDES=()
-if [ -n "$EXCLUDE_BUN" ]; then EXCLUDES+=("$EXCLUDE_BUN"); fi
+REVIEW_SKIP_DIRS=()
+HAS_REVIEW_SKIP=""
 if [ -n "$REVIEW" ]; then
   TRACKED_INDEX="$TMPIDX"
   if [ -n "$REAL_INDEX" ] && [ -f "$REAL_INDEX" ]; then TRACKED_INDEX="$REAL_INDEX"; fi
@@ -118,13 +115,52 @@ if [ -n "$REVIEW" ]; then
     case "$NAME" in .git|.github|.gstack|.bun) continue ;; esac
     if [ ! -d "$DOTDIR" ] || [ -L "$DOTDIR" ]; then continue; fi
     if GIT_INDEX_FILE="$TRACKED_INDEX" git -C "$TOP" ls-files --error-unmatch -- ":(top,literal)$NAME" >/dev/null 2>&1; then continue; fi
-    if git -C "$TOP" check-ignore --no-index -q -- "$NAME" 2>/dev/null; then continue; fi
-    EXCLUDES+=(":(exclude,top,literal)$NAME")
+    REVIEW_SKIP_DIRS+=("$NAME")
+    HAS_REVIEW_SKIP=1
   done
 fi
-if ! ERR=$(git -C "$TOP" add -u 2>&1 >/dev/null) || ! ERR=$(git -C "$TOP" add -A -- . ${EXCLUDES[@]+"${EXCLUDES[@]}"} 2>&1 >/dev/null); then
+if ! ERR=$(git -C "$TOP" add -u 2>&1 >/dev/null); then
   echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
   exit 1
+fi
+TMPLS=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-ls-XXXXXX" 2>/dev/null) || {
+  echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+  exit 1
+}
+if ! ERR=$(git -C "$TOP" ls-files -z --others --exclude-standard 2>&1 >"$TMPLS"); then
+  echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+  exit 1
+fi
+if [ -s "$TMPLS" ]; then
+  TMPADD=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-add-XXXXXX" 2>/dev/null) || {
+    echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+    exit 1
+  }
+  while IFS= read -r -d '' P; do
+    case "$P" in
+      .bun|.bun/*|__pycache__/*|*/__pycache__/*|.pytest_cache/*|*/.pytest_cache/*|.mypy_cache/*|*/.mypy_cache/*|.ruff_cache/*|*/.ruff_cache/*|*.pyc|*.pyo|.DS_Store|*/.DS_Store|Thumbs.db|*/Thumbs.db)
+        continue ;;
+    esac
+    if [ -n "$HAS_REVIEW_SKIP" ]; then
+      case "$P" in
+        .*/*)
+          TOPDIR=${P%%/*}
+          SKIP=""
+          for D in "${REVIEW_SKIP_DIRS[@]}"; do
+            if [ "$D" = "$TOPDIR" ]; then SKIP=1; break; fi
+          done
+          if [ -n "$SKIP" ]; then continue; fi
+          ;;
+      esac
+    fi
+    printf '%s\0' "$P"
+  done < "$TMPLS" > "$TMPADD"
+  if [ -s "$TMPADD" ]; then
+    if ! ERR=$(git -C "$TOP" --literal-pathspecs add --pathspec-from-file=- --pathspec-file-nul < "$TMPADD" 2>&1 >/dev/null); then
+      echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+      exit 1
+    fi
+  fi
 fi
 if ! TREE=$(git -C "$TOP" write-tree 2>&1) || ! printf '%s' "$TREE" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'; then
   echo "gstack-wtree: cannot write the tree: $(printf '%s' "$TREE" | head -1)" >&2

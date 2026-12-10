@@ -18,6 +18,7 @@ import { BINARY_DATA_PATH, classifyPath, dataCandidate, svgCandidate, svgDrawing
 import { HTML_SVG_PATH, TOKEN_PATH, TOKEN_SECRET_LINE, TOKEN_SOURCE, svgActive } from './review-risk';
 import { isUnavailable } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
+import { isWtreeCachePath } from './wtree-cache';
 
 export interface CollectOptions {
   /** Skip streaming `-` lines of pure-deletion plain files matched by valid base review_exclude_paths; callers hydrate any kept paths via hydrateRemoved. */
@@ -681,7 +682,7 @@ export function collectLive(root: string, base: string, opts: CollectOptions = {
   const diff = readDiff(root, [mergeBase], errors, excludeSource, opts.diffChunkBytes);
   const others = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
   if (!others.ok) errors.push({ code: 'numstat_failed', detail: oneLine(others.err || 'git ls-files failed'), input: 'git ls-files --others --exclude-standard', repair: 'run the command by hand and fix what git reports' });
-  const untracked = others.out.split('\0').filter(p => p && !scratch(p)).sort();
+  const untracked = others.out.split('\0').filter(p => p && !scratch(p) && !isWtreeCachePath(p)).sort();
   for (const p of untracked) {
     let buf: Buffer;
     try { buf = fs.readFileSync(path.join(root, p)); } catch { diff.perPath.push({ path: p, lines: 0, binary: true }); continue; }

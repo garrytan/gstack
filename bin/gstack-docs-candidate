@@ -69,6 +69,7 @@
  * first line gave correctly; after trailing text only a blocked status and its blockers carry over.
  */
 import { spawnSync } from '../lib/spawn-sync';
+import { isWtreeCachePath } from '../lib/wtree-cache';
 import * as fs from 'fs';
 import * as path from 'path';
 import { baseContainsHead } from '../lib/default-base';
@@ -99,7 +100,7 @@ function state(base: string) {
     committed: nul(git(['diff', '--name-only', '-z', base, head])),
     staged: nul(git(['diff', '--cached', '--name-only', '-z'])),
     unstaged: nul(git(['diff', '--name-only', '-z'])),
-    untracked: nul(git(['ls-files', '-z', '--others', '--exclude-standard'])),
+    untracked: nul(git(['ls-files', '-z', '--others', '--exclude-standard'])).filter(p => !isWtreeCachePath(p)),
   };
 }
 
