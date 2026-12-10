@@ -88,18 +88,18 @@ export function parseCommitTrailers(
   repoRoot: string,
   mergeBase: string,
   headSha: string,
-  key: 'Port-Delete-Reason' | 'Port-Revert-Reason',
+  trailerName: 'Port-Delete-Reason' | 'Port-Revert-Reason',
 ): Map<string, string> {
   const out = new Map<string, string>();
   const r = runGit(
     repoRoot,
-    ['log', `--format=%(trailers:key=${key},valueonly=true)`, `${mergeBase}..${headSha}`],
+    ['log', `--format=%(trailers:key=${trailerName},valueonly=true)`, `${mergeBase}..${headSha}`],
     { timeout: 15_000, env: NO_LAZY_ENV },
   );
   if (!r.ok) {
     throw new PortError(
       'PORT_SHALLOW_CLONE',
-      `failed to read ${key} trailers in ${mergeBase.slice(0, 12)}..${headSha.slice(0, 12)}: ${r.stderr.trim() || 'exit ' + String(r.status)}`,
+      `failed to read ${trailerName} trailers in ${mergeBase.slice(0, 12)}..${headSha.slice(0, 12)}: ${r.stderr.trim() || 'exit ' + String(r.status)}`,
     );
   }
   for (const rawLine of r.stdout.split(/\r?\n/)) {
