@@ -620,6 +620,8 @@ describe("pii.phone.e164: GitHub comment and review URL fragments and owner-ref 
       "https://github.com/OWNER/REPO/issues/1#ref-issue-1234567890",
       "https://github.com/OWNER/REPO/pull/1#ref-pullrequest-1234567890",
       "https://www.github.com/myorg/.github/issues/12#issuecomment-5020318035",
+      "https://github.com/Automattic/_s/issues/1#issuecomment-1234567890",
+      "https://github.com/myorg/-dash/pull/4#pullrequestreview-1234567890",
       "http://github.com/oven-sh/bun/issues/34785?notification_referrer_id=NT_1#issuecomment-5020318035",
       // Surrounded by Markdown, JSON, HTML, or prose punctuation (including phone words in prose).
       "Fix phone redaction: [ruling](https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890)",
@@ -676,6 +678,8 @@ describe("pii.phone.e164: GitHub comment and review URL fragments and owner-ref 
       "https://github.com/OWNER/REPO/issues/1#pullrequestreview-14155552671",
       "https://github.com/OWNER/REPO/issues/0#issuecomment-14155552671",
       "https://github.com/../REPO/issues/1#issuecomment-14155552671",
+      "https://github.com/OWNER/./issues/1#issuecomment-14155552671",
+      "https://github.com/OWNER/../issues/1#issuecomment-14155552671",
       "https://github.com/OWNER/REPO/issues/1?a=1#other#issuecomment-14155552671",
       "nothttps://github.com/OWNER/REPO/issues/1#issuecomment-14155552671",
       "foo-https://github.com/OWNER/REPO/issues/1#issuecomment-14155552671",

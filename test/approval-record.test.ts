@@ -753,6 +753,14 @@ describe('rule accepts GitHub comment references without relaxing phone detectio
     ], o);
     expect(ok.status, ok.err).toBe(0);
 
+    const okUnderscoreRepo = bin([
+      'rule', '--finding', 'src/a.ts:1b:docs', '--head', 'HEAD',
+      '--reason', 'Approved in https://github.com/Automattic/_s/issues/1#issuecomment-1234567890',
+      '--words', 'ship it', '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect(okUnderscoreRepo.status, okUnderscoreRepo.err).toBe(0);
+
     const badRef = bin([
       'rule', '--finding', 'src/a.ts:2:docs', '--head', 'HEAD',
       '--reason', 'Approved', '--words', 'ship it', '--by', 'owner',

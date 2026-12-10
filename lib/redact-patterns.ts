@@ -540,7 +540,7 @@ function isReviewLoopSha(span: string, match: RegExpExecArray): boolean {
  */
 const GITHUB_COMMENT_URL_WINDOW = 512;
 const GITHUB_COMMENT_URL_BEFORE =
-  /(?:^[-+]?|[\s(\[<"'\x60{|:,=+>])https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9][\w.-]{0,99}\/\.?[A-Za-z0-9][\w.-]{0,99}\/(?:issues\/[1-9]\d*(?:\?[^\s#"'\x60<>\)\]]{1,200})?#(?:issuecomment|event|issue|ref-(?:issue|pullrequest))|pull\/[1-9]\d*(?:\/(?:files|commits(?:\/[0-9a-f]{7,40})?))?(?:\?[^\s#"'\x60<>\)\]]{1,200})?#(?:issuecomment|pullrequestreview|commitcomment|event|issue|ref-(?:issue|pullrequest))|commit\/[0-9a-f]{7,40}(?:\?[^\s#"'\x60<>\)\]]{1,200})?#commitcomment|discussions\/[1-9]\d*(?:\?[^\s#"'\x60<>\)\]]{1,200})?#discussioncomment)-$/i;
+  /(?:^[-+]?|[\s(\[<"'\x60{|:,=+>])https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9][\w.-]{0,99}\/(?!\.{1,2}\/)[\w.-]{1,100}\/(?:issues\/[1-9]\d*(?:\?[^\s#"'\x60<>\)\]]{1,200})?#(?:issuecomment|event|issue|ref-(?:issue|pullrequest))|pull\/[1-9]\d*(?:\/(?:files|commits(?:\/[0-9a-f]{7,40})?))?(?:\?[^\s#"'\x60<>\)\]]{1,200})?#(?:issuecomment|pullrequestreview|commitcomment|event|issue|ref-(?:issue|pullrequest))|commit\/[0-9a-f]{7,40}(?:\?[^\s#"'\x60<>\)\]]{1,200})?#commitcomment|discussions\/[1-9]\d*(?:\?[^\s#"'\x60<>\)\]]{1,200})?#discussioncomment)-$/i;
 const GITHUB_OWNER_REF_BEFORE =
   /(?:^|[\s(\[<"'\x60=]|(?<![A-Za-z0-9_-])relayed:)[A-Z][A-Z0-9]*-[1-9]\d*:(?:issuecomment|pullrequestreview|commitcomment|discussioncomment)-$/;
 const GITHUB_COMMENT_ID_AFTER = /^(?:$|[\s)\]}<>'"\x60,;|!?*]|:(?:$|\s)|\\["'nrt])/;
