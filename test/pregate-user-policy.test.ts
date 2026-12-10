@@ -15,6 +15,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { loadConfigFromUser, validateConfig } from '../lib/pregate/config';
 import { buildContext, sha256, userConfigRejection } from '../lib/pregate/context';
 import { CHECK_IDS, runPregate, verifyPregate } from '../lib/pregate/index';
+import { parseWorkflow } from '../lib/pregate/workflows';
 import { BASE_PREGATE, BIN, cleanup, cloneFixture, commit, fixtureTemplate, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 import { runScriptSync } from '../lib/script-invocation';
 
@@ -56,6 +57,15 @@ describe('pregate.json local', () => {
     expect(validateConfig({ local: 'test.yml/unit' }).map(e => e.path)).toEqual(['local']);
     expect(validateConfig({ local: [7] }).map(e => e.path)).toEqual(['local']);
     expect(validateConfig({ selection: { unit: 'true' } }).map(e => e.path)).toEqual(['selection["unit"]']);
+  });
+  // Value: protects=a lane id whose workflow file name has parentheses, as GitHub allows and discovery emits, is accepted in `local`
+  //   and `selection`, while the job id and the rest of the shape stay strict; fails_when=the whole policy is refused over such a
+  //   lane, blocking every ship from that repo; why_new=parenthesized workflow names were refused; seam=none; no_claim=none beyond protects
+  test('takes workflow file names with parentheses', () => {
+    const lane = 'demo_clinical-quality-dashboard(demo).yml/build';
+    expect(parseWorkflow('demo_clinical-quality-dashboard(demo).yml', 'jobs:\n  build:\n    runs-on: ubuntu-latest\n').map(l => l.id)).toEqual([lane]);
+    expect(validateConfig({ local: [lane], selection: { [lane]: 'true' } })).toEqual([]);
+    expect(validateConfig({ local: ['test.yml/build(x)', 'my test.yml/build', 'a/b(demo).yml/build'] }).map(e => e.path)).toEqual(['local[0]', 'local[1]', 'local[2]']);
   });
 });
 
