@@ -97,7 +97,12 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   if (!shipRunClear(cwd, base, run, r)) return false;
   const status = git(cwd, ['status', '--porcelain']).stdout.split('\n').filter(Boolean);
   r.add(`STATUS: modified=${status.filter(l => !l.startsWith('??')).length} untracked=${status.filter(l => l.startsWith('??')).length} (uncommitted changes ship with this run)`);
-  const top = git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim() || cwd;
+  const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (topRes.status !== 0) {
+    r.stop(`git rev-parse --show-toplevel failed: ${firstLine(topRes.stderr) || `exit ${topRes.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const top = topRes.stdout.replace(/\r?\n$/, '') || cwd;
   const cacheLs = git(top, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name']);
   if (cacheLs.status !== 0) {
     r.stop(`git ls-files failed while scanning untracked files: ${firstLine(cacheLs.stderr) || `exit ${cacheLs.status}`}; fix that, then rerun`);
@@ -218,7 +223,12 @@ function merge(cwd: string, base: string, r: Report): boolean {
       .next('Step 2: read each candidate (and manifests for new binaries or exports); a new distributable without a pipeline needs Step 2\'s question');
   }
   r.add(`POLICY: ${['bump', 'queue_mode', 'review_scope', 'history'].map(k => `${k}=${policy?.[k] ?? '?'}`).join(' ')} (binds Steps 12-16 and history)`);
-  const top = git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim() || cwd;
+  const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (topRes.status !== 0) {
+    r.stop(`git rev-parse --show-toplevel failed: ${firstLine(topRes.stderr) || `exit ${topRes.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const top = topRes.stdout.replace(/\r?\n$/, '') || cwd;
   const release = releasePaths(policy, top, 'HEAD', base);
   const untrackedLs = git(top, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name']);
   if (untrackedLs.status !== 0) {

@@ -28,7 +28,7 @@ function run(ctx: PregateContext): CheckResult {
     const name = file.split('/').pop()!;
     if (matchesAny(allow, file) || matchesAny(allow, file.split('/')[0]!)) continue;
     if (STRAY_NAME.test(name)) { lines.push(`${file}: scratch name (${name})`); continue; }
-    if (isWtreeCachePath(file)) { lines.push(`${file}: cache artifact (${name})`); continue; }
+    if (isWtreeCachePath(file) || /\.py[co]$/.test(name)) { lines.push(`${file}: cache artifact (${name})`); continue; }
     if (!file.includes('/')) { if (!ROOT_OK.test(name)) lines.push(`${file}: new file at the repository root`); continue; }
     const top = file.split('/')[0]!;
     if (!baseDirs.has(top)) warnings.push(`${file}: new top-level directory ${top}/ (not on ${ctx.baseRef})`);

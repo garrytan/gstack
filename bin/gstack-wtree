@@ -47,6 +47,7 @@
 # no commits, or when a write fails (one stderr line names the cause) — callers
 # treat that as "no fingerprint"; a partial hash is never printed.
 set -euo pipefail
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 REVIEW=""
 case "$#:${1:-}" in
@@ -70,11 +71,14 @@ if [ -n "$OBJ_DIR" ] && [ ! -d "$OBJ_DIR" ]; then
 fi
 TMPCACHE=""
 TMPPS=""
+TMPTRK=""
+TMPPOST=""
+TMPDROP=""
 TMPIDX=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-XXXXXX" 2>/dev/null) || {
   echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
   exit 1
 }
-trap 'rm -f "$TMPIDX" "$TMPCACHE" "$TMPPS"' EXIT
+trap 'rm -f "$TMPIDX" "$TMPCACHE" "$TMPPS" "$TMPTRK" "$TMPPOST" "$TMPDROP"' EXIT
 trap 'exit 130' INT TERM
 export GIT_INDEX_FILE="$TMPIDX"
 # Resolve relative --git-path output against the repo root. Git for Windows
@@ -109,6 +113,26 @@ if ! ERR=$(git -C "$TOP" add -u 2>&1 >/dev/null); then
   echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
   exit 1
 fi
+CACHE_PATHSPECS=(
+  ':(top).bun'
+  ':(glob)__pycache__/**' ':(glob)**/__pycache__/**'
+  ':(glob).pytest_cache/**' ':(glob)**/.pytest_cache/**'
+  ':(glob).mypy_cache/**' ':(glob)**/.mypy_cache/**'
+  ':(glob).ruff_cache/**' ':(glob)**/.ruff_cache/**'
+  ':(glob).DS_Store' ':(glob)**/.DS_Store'
+  ':(glob)Thumbs.db' ':(glob)**/Thumbs.db'
+)
+# Record tracked cache paths already in the index so any untracked cache file
+# created concurrently during `git add -A` can still be stripped from TMPIDX
+# without dropping tracked files under cache directories.
+TMPTRK=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-trk-XXXXXX" 2>/dev/null) || {
+  echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+  exit 1
+}
+if ! ERR=$(git -C "$TOP" ls-files -z --cached -- "${CACHE_PATHSPECS[@]}" 2>&1 >"$TMPTRK"); then
+  echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+  exit 1
+fi
 # Find only non-ignored untracked cache files inside git (C-speed even with
 # large untracked trees, never passes ignored pathspecs to git add -A, and
 # avoids listing non-cache files so concurrent deletions never fail git add).
@@ -116,14 +140,7 @@ TMPCACHE=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-cache-XXXXXX" 2>/dev/null) || {
   echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
   exit 1
 }
-if ! ERR=$(git -C "$TOP" ls-files -z --others --exclude-standard -- \
-  ':(top).bun' \
-  ':(glob)__pycache__/**' ':(glob)**/__pycache__/**' \
-  ':(glob).pytest_cache/**' ':(glob)**/.pytest_cache/**' \
-  ':(glob).mypy_cache/**' ':(glob)**/.mypy_cache/**' \
-  ':(glob).ruff_cache/**' ':(glob)**/.ruff_cache/**' \
-  ':(glob).DS_Store' ':(glob)**/.DS_Store' \
-  ':(glob)Thumbs.db' ':(glob)**/Thumbs.db' 2>&1 >"$TMPCACHE"); then
+if ! ERR=$(git -C "$TOP" ls-files -z --others --exclude-standard -- "${CACHE_PATHSPECS[@]}" 2>&1 >"$TMPCACHE"); then
   echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
   exit 1
 fi
@@ -180,7 +197,10 @@ TMPPS=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-ps-XXXXXX" 2>/dev/null) || {
           fi
         fi
       else
-        printf ':(exclude,top,literal)%s\0' "$P"
+        case "$P" in
+          .bun|.DS_Store|*/.DS_Store|Thumbs.db|*/Thumbs.db)
+            printf ':(exclude,top,literal)%s\0' "$P" ;;
+        esac
       fi
     done < "$TMPCACHE"
   fi
@@ -188,6 +208,42 @@ TMPPS=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-ps-XXXXXX" 2>/dev/null) || {
 if ! ERR=$(git -C "$TOP" add -A --pathspec-from-file=- --pathspec-file-nul < "$TMPPS" 2>&1 >/dev/null); then
   echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
   exit 1
+fi
+TMPPOST=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-post-XXXXXX" 2>/dev/null) || {
+  echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+  exit 1
+}
+if ! ERR=$(git -C "$TOP" ls-files -z --cached -- "${CACHE_PATHSPECS[@]}" 2>&1 >"$TMPPOST"); then
+  echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+  exit 1
+fi
+if ! cmp -s "$TMPTRK" "$TMPPOST"; then
+  TMPDROP=$(mktemp "${TMPDIR:-/tmp}/gstack-wtree-drop-XXXXXX" 2>/dev/null) || {
+    echo "gstack-wtree: cannot create a temp index under ${TMPDIR:-/tmp}; set TMPDIR to a writable directory" >&2
+    exit 1
+  }
+  TRK_LIST=()
+  if [ -s "$TMPTRK" ]; then
+    while IFS= read -r -d '' T; do TRK_LIST+=("$T"); done < "$TMPTRK"
+  fi
+  while IFS= read -r -d '' P; do
+    case "$P" in
+      .bun|.bun/*|__pycache__/*|*/__pycache__/*|.pytest_cache/*|*/.pytest_cache/*|.mypy_cache/*|*/.mypy_cache/*|.ruff_cache/*|*/.ruff_cache/*|.DS_Store|*/.DS_Store|Thumbs.db|*/Thumbs.db) ;;
+      *) continue ;;
+    esac
+    case "$P" in .bun/) ;; */) continue ;; esac
+    IS_TRK=""
+    for T in "${TRK_LIST[@]+"${TRK_LIST[@]}"}"; do
+      if [ "$T" = "$P" ]; then IS_TRK=1; break; fi
+    done
+    if [ -z "$IS_TRK" ]; then printf '%s\0' "$P"; fi
+  done < "$TMPPOST" > "$TMPDROP"
+  if [ -s "$TMPDROP" ]; then
+    if ! ERR=$(git -C "$TOP" update-index --force-remove -z --stdin < "$TMPDROP" 2>&1 >/dev/null); then
+      echo "gstack-wtree: cannot stage the working tree: $(printf '%s' "$ERR" | head -1)" >&2
+      exit 1
+    fi
+  fi
 fi
 if ! TREE=$(git -C "$TOP" write-tree 2>&1) || ! printf '%s' "$TREE" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'; then
   echo "gstack-wtree: cannot write the tree: $(printf '%s' "$TREE" | head -1)" >&2

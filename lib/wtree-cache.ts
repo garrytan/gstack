@@ -12,7 +12,7 @@
 export const WTREE_CACHE_DIRS = ['__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'] as const;
 export const WTREE_CACHE_FILES = ['.DS_Store', 'Thumbs.db'] as const;
 
-const CACHE_DIR = /(?:^|\/)(?:__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)\/.+/;
+const CACHE_DIR = /(?:^|\/)(?:__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)\/[\s\S]+/;
 const CACHE_FILE = /(?:^|\/)(?:\.DS_Store|Thumbs\.db)$/;
 
 export function isWtreeCachePath(relPath: string): boolean {

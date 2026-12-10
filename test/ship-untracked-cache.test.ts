@@ -68,8 +68,12 @@ describe('isWtreeCachePath predicate', () => {
       'scripts/.DS_Store',
       'Thumbs.db',
       'scripts/Thumbs.db',
+      '__pycache__/\nweird.pyc',
+      'scripts/__pycache__/a\nb.pyc',
     ];
     const no = [
+      'Thumbs.db/real.ts',
+      '.DS_Store/real.ts',
       'root.pyc',
       'scripts/sourceless.pyc',
       'scripts/sourceless.pyo',
@@ -164,6 +168,22 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(r.status).toBe(3);
     expect(r.stdout).toContain('STOP: uncommitted changes outside release metadata: README.md');
     expect(f.git('rev-parse', 'HEAD').stdout.trim()).toBe(headBefore);
+  });
+
+  test('commitRelease handles a staged rename between two release metadata paths alongside unstaged VERSION bump', () => {
+    const f = fx({ 'TODOS.md': '# TODOS\n' });
+    const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();
+    const reviewed = wtree(f);
+    expect(f.run(RELEASE, ['version', '--base', 'main', '--bump', 'micro']).status).toBe(0);
+    expect(f.git('mv', '-f', 'TODOS.md', 'CHANGELOG.md').status).toBe(0);
+    f.write({ 'CHANGELOG.md': '# Changelog\n- Renamed and updated\n' });
+    const post = snapshot(f);
+
+    const ok = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--reviewed-base', reviewedBase, '--docs-post', post, '--lane', LANE]);
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    expect(f.git('status', '--porcelain').stdout.trim()).toBe('');
+    expect(fs.readFileSync(path.join(f.work, 'CHANGELOG.md'), 'utf8')).toContain('Renamed and updated');
+    expect(f.git('show', '--name-status', '--format=', 'HEAD').stdout).toContain('VERSION');
   });
 
   test('preflight stops early on pre-existing untracked cache artifacts before review binds', () => {
@@ -277,6 +297,29 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     fs.rmSync(path.join(f.work, 'pkg', '.bun'), { recursive: true, force: true });
     expect(wtree(f)).toBe(cleanTree);
 
+    // Negative control 3b: directories literally named Thumbs.db/ or .DS_Store/ holding real source still count.
+    fs.rmSync(path.join(f.work, 'Thumbs.db'), { force: true });
+    f.write({ 'Thumbs.db/real.ts': 'export const th = 1;\n' });
+    expect(wtree(f)).not.toBe(cleanTree);
+    fs.rmSync(path.join(f.work, 'Thumbs.db'), { recursive: true, force: true });
+    f.write({ 'Thumbs.db': 'win\n' });
+    expect(wtree(f)).toBe(cleanTree);
+
+    // Negative control 3c: inherited GIT_LITERAL_PATHSPECS=1 or GIT_ICASE_PATHSPECS=1 cannot disable cache rules or exclude __PYCACHE__/.
+    f.write({ '__PYCACHE__/real.ts': 'export const upper = 1;\n' });
+    const withUpper = wtree(f);
+    expect(withUpper).not.toBe(cleanTree);
+    for (const envExtra of [{ GIT_LITERAL_PATHSPECS: '1' }, { GIT_ICASE_PATHSPECS: '1' }]) {
+      const envRun = spawnSync(WTREE, [], { cwd: f.work, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...envExtra } });
+      expect(envRun.status, envRun.stderr).toBe(0);
+      expect(envRun.stdout.trim()).toBe(withUpper);
+      const revRun = spawnSync(WTREE, ['--review'], { cwd: f.work, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...envExtra } });
+      expect(revRun.status, revRun.stderr).toBe(0);
+      expect(revRun.stdout.trim()).toBe(withUpper);
+    }
+    fs.rmSync(path.join(f.work, '__PYCACHE__'), { recursive: true, force: true });
+    expect(wtree(f)).toBe(cleanTree);
+
     // Negative control 4: directory named foo.pyc/ holding real source still counts.
     f.write({ 'scripts/foo.pyc/real.ts': 'export const r = 1;\n' });
     expect(wtree(f)).not.toBe(cleanTree);
@@ -366,13 +409,17 @@ describe.skipIf(process.platform === 'win32')('issue #5161: untracked cache file
     expect(blocked.stdout).toContain('STOP: behavior, tests or build inputs changed since review (scripts/__pycache__/fixture.pyc)');
   });
 
-  test('gstack-pregate strays flags untracked Python cache artifacts before review', () => {
+  test('gstack-pregate strays flags both __pycache__ and loose nested .pyc artifacts before review', () => {
     const f = fx({ '.gstack/pregate.json': JSON.stringify({ warn: [], dependencies: { '**': [] } }) + '\n' });
-    f.write({ 'scripts/__pycache__/bench.cpython-310.pyc': 'x\n' });
+    f.write({
+      'scripts/__pycache__/bench.cpython-310.pyc': 'x\n',
+      'scripts/loose.pyc': 'y\n',
+    });
 
     const r = f.run(PREGATE, ['--base', 'main', '--stage', 'preflight', '--only', 'strays']);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('PREGATE_STRAYS');
     expect(r.stdout).toContain('scripts/__pycache__/bench.cpython-310.pyc');
+    expect(r.stdout).toContain('scripts/loose.pyc');
   });
 });
