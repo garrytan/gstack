@@ -611,6 +611,7 @@ describe("pii.phone.e164: GitHub comment and review URL fragments and owner-ref 
       "https://github.com/OWNER/REPO/pull/1#discussion_r1234567890",
       "https://github.com/OWNER/REPO/pull/1/files#r1234567890",
       "https://github.com/OWNER/REPO/pull/1/files#pullrequestreview-1234567890",
+      "https://github.com/OWNER/REPO/pull/1/changes#pullrequestreview-1234567890",
       "https://github.com/OWNER/REPO/commit/abc1234#commitcomment-1234567890",
       "https://github.com/OWNER/REPO/pull/1/commits/0123456789abcdef0123456789abcdef01234567#commitcomment-1234567890",
       "https://github.com/OWNER/REPO/discussions/1#discussioncomment-1234567890",
@@ -630,6 +631,10 @@ describe("pii.phone.e164: GitHub comment and review URL fragments and owner-ref 
       '\"https://github.com/garrytan/gstack/issues/5233#issuecomment-7592240374\"',
       "See https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890: approved.",
       "|https://github.com/OWNER/REPO/pull/1#pullrequestreview-1234567890|",
+      "See **https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890** for approval",
+      "~~https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890~~",
+      `https://github.com/OWNER/REPO/issues/1?notification_referrer_id=${"x".repeat(205)}#issuecomment-1234567890`,
+      "**PR-42:issuecomment-1234567890**",
       "-https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890",
       // Long org/repo name (>80 chars before the fragment digits).
       "https://github.com/organization-with-a-very-long-name/repository-with-an-equally-long-descriptive-name/issues/99999#issuecomment-1234567890",

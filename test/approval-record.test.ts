@@ -761,6 +761,15 @@ describe('rule accepts GitHub comment references without relaxing phone detectio
     ], o);
     expect(okUnderscoreRepo.status, okUnderscoreRepo.err).toBe(0);
 
+    const okMarkdownAndLongQuery = bin([
+      'rule', '--finding', 'src/a.ts:1c:docs', '--head', 'HEAD',
+      '--reason', 'See **https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890** for approval',
+      '--words', `Approved via https://github.com/OWNER/REPO/issues/1?notification_referrer_id=${'x'.repeat(205)}#issuecomment-1234567890`,
+      '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect(okMarkdownAndLongQuery.status, okMarkdownAndLongQuery.err).toBe(0);
+
     const badRef = bin([
       'rule', '--finding', 'src/a.ts:2:docs', '--head', 'HEAD',
       '--reason', 'Approved', '--words', 'ship it', '--by', 'owner',

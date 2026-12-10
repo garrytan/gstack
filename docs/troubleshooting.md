@@ -3178,10 +3178,11 @@ exact tokens it finds in these positions:
   `github.com` URL fragment (`https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>`,
   `/pull/<n>#pullrequestreview-<id>`, `/commit/<sha>#commitcomment-<id>`,
   `/discussions/<n>#discussioncomment-<id>`, `#event-<id>`, `#issue-<id>`,
-  `#ref-issue-<id>`, `#ref-pullrequest-<id>`), or in a `gstack-approvals rule
-  --owner-ref` GitHub comment anchor (`<CODE>:issuecomment-<id>`,
-  `<CODE>:pullrequestreview-<id>`, `<CODE>:commitcomment-<id>`,
-  `<CODE>:discussioncomment-<id>`). The scanner itself exempts both
+  `#ref-issue-<id>`, `#ref-pullrequest-<id>`), or wherever a GitHub comment
+  anchor in `OWNER_REF` shape appears (such as `gstack-approvals rule
+  --owner-ref`: `<CODE>:issuecomment-<id>`, `<CODE>:pullrequestreview-<id>`,
+  `<CODE>:commitcomment-<id>`, `<CODE>:discussioncomment-<id>`). The scanner
+  itself exempts both
   (`isGithubCommentIdentifier` in `lib/redact-patterns.ts`). Any `+`,
   separator, trailing continuation (`#issuecomment-1234567890-14155552671`),
   bare fragment outside a `github.com` URL, non-GitHub host, or phone number
