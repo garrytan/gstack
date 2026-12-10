@@ -3174,6 +3174,19 @@ exact tokens it finds in these positions:
   id with more text after it in the same value, and any line with a phone word
   (`phone`, `tel`, `mobile`, `cell`, `contact`, `call`, …) within 80
   characters of the id still report (#4861);
+- a digits-only GitHub comment, review, or timeline-event id at the end of a
+  `github.com` URL fragment (`https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>`,
+  `/pull/<n>#pullrequestreview-<id>`, `/commit/<sha>#commitcomment-<id>`,
+  `/discussions/<n>#discussioncomment-<id>`, `#event-<id>`, `#issue-<id>`,
+  `#ref-issue-<id>`, `#ref-pullrequest-<id>`), or wherever a GitHub comment
+  anchor in `OWNER_REF` shape appears (such as `gstack-approvals rule
+  --owner-ref`: `<CODE>:issuecomment-<id>`, `<CODE>:pullrequestreview-<id>`,
+  `<CODE>:commitcomment-<id>`, `<CODE>:discussioncomment-<id>`). The scanner
+  itself exempts both
+  (`isGithubCommentIdentifier` in `lib/redact-patterns.ts`). Any `+`,
+  separator, trailing continuation (`#issuecomment-1234567890-14155552671`),
+  bare fragment outside a `github.com` URL, non-GitHub host, or phone number
+  elsewhere on the same line still reports (#5233);
 - every 11-digit id chained after an allowlisted one through `, `, ` and `,
   ` & `, ` or ` or ` / `, optionally with a `(#1234)` between
   (`screen 40269992077 (#3434) and 40275443393 (#3453)`);

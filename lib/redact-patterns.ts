@@ -526,6 +526,43 @@ function isReviewLoopSha(span: string, match: RegExpExecArray): boolean {
 }
 
 /**
+ * GitHub comment, review, and timeline-event URL fragments carry 10+ digit
+ * numeric ids (`https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890`,
+ * `/pull/1#pullrequestreview-1234567890`, `/commit/<sha>#commitcomment-...`,
+ * `/discussions/1#discussioncomment-...`, `#event-...`), and `gstack-approvals
+ * rule --owner-ref` records comment-anchored rulings in OWNER_REF shape
+ * (`PR-42:issuecomment-1234567890`, stored as `relayed:PR-42:issuecomment-...`),
+ * which pii.phone.e164 read as phone numbers (#5233). Only a digits-only span
+ * immediately after `-` at the end of one of those exact GitHub URL fragments
+ * or OWNER_REF comment anchors qualifies; any `+`, separator, trailing
+ * continuation (`-14155552671`), bare fragment outside a GitHub URL, non-GitHub
+ * host, or phone number elsewhere on the same line still reports.
+ */
+const GITHUB_COMMENT_URL_WINDOW = 512;
+const GITHUB_COMMENT_URL_BEFORE =
+  /(?:^[-+]?|[\s(\[<"'\x60{|:,=+>*~])https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9][\w.-]{0,99}\/(?!\.{1,2}\/)[\w.-]{1,100}\/(?:issues\/[1-9]\d*(?:\?[^\s#"'\x60<>\)\]]{0,470})?#(?:issuecomment|event|issue|ref-(?:issue|pullrequest))|pull\/[1-9]\d*(?:\/(?:files|changes|commits(?:\/[0-9a-f]{7,40})?))?(?:\?[^\s#"'\x60<>\)\]]{0,470})?#(?:issuecomment|pullrequestreview|commitcomment|event|issue|ref-(?:issue|pullrequest))|commit\/[0-9a-f]{7,40}(?:\?[^\s#"'\x60<>\)\]]{0,470})?#commitcomment|discussions\/[1-9]\d*(?:\?[^\s#"'\x60<>\)\]]{0,470})?#discussioncomment)-$/i;
+const GITHUB_OWNER_REF_BEFORE =
+  /(?:^|[\s(\[<"'\x60{|=,*~]|(?<![A-Za-z0-9_-])relayed:)[A-Z][A-Z0-9]*-[1-9]\d*:(?:issuecomment|pullrequestreview|commitcomment|discussioncomment)-$/;
+const GITHUB_COMMENT_ID_AFTER = /^(?:$|[\s)\]}<>'"\x60,;|!?*~]|:(?:$|\s)|\\["'nrt])/;
+export function isGithubCommentIdentifier(span: string, match: RegExpExecArray): boolean {
+  if (!/^\d+$/.test(span)) return false;
+  const input = match.input ?? "";
+  const { start } = spanBounds(match);
+  if (start === 0 || input[start - 1] !== "-") return false;
+  const lineEnd = input.indexOf("\n", start);
+  const after = input.slice(start + span.length, Math.min(lineEnd < 0 ? input.length : lineEnd, start + span.length + 2));
+  if (!GITHUB_COMMENT_ID_AFTER.test(after)) return false;
+  const lineStart = input.lastIndexOf("\n", start - 1) + 1;
+  const winStart = Math.max(lineStart, start - GITHUB_COMMENT_URL_WINDOW);
+  const before = input.slice(winStart, start);
+  const truncated = winStart > lineStart;
+  const urlHit = GITHUB_COMMENT_URL_BEFORE.exec(before);
+  if (urlHit && !(truncated && urlHit.index === 0 && /^[hH+-]/.test(urlHit[0]!))) return true;
+  const refHit = GITHUB_OWNER_REF_BEFORE.exec(before);
+  return !!refHit && !(truncated && refHit.index === 0 && /^[A-Zr]/.test(refHit[0]!));
+}
+
+/**
  * A four-part version (MAJOR.MINOR.PATCH.BUILD: .NET assembly versions,
  * gstack's own VERSION) is byte-for-byte a dotted quad, and `1.128.1.0` is a
  * public address, so `"version": "1.128.1.0"` raised pii.ip_public on every
@@ -2200,9 +2237,11 @@ export const PATTERNS: RedactPattern[] = [
     // so do a county tax-map parcel ID (see looksLikeParcelId), vector
     // coordinates (looksLikeDecimalCoordinates) and seed/nonce/timestamp JSON
     // values (isNumericMetadataValue), GitHub Actions run and job ids in
-    // their id positions (isCiRunIdentifier), a short sha after
-    // review_loop_grant or review_loop_exception (isReviewLoopSha), and bare
-    // powers of two and hash/PRNG constants (isNumericConstant).
+    // their id positions (isCiRunIdentifier), GitHub comment/review URL
+    // fragments and OWNER_REF comment anchors (isGithubCommentIdentifier), a
+    // short sha after review_loop_grant or review_loop_exception
+    // (isReviewLoopSha), and bare powers of two and hash/PRNG constants
+    // (isNumericConstant).
     validate: (span, match) =>
       !insideUuid(match) &&
       span.replace(/\D/g, "").length >= 10 &&
@@ -2213,6 +2252,7 @@ export const PATTERNS: RedactPattern[] = [
       !looksLikeDecimalCoordinates(span) &&
       !isNumericMetadataValue(span, match) &&
       !isCiRunIdentifier(span, match) &&
+      !isGithubCommentIdentifier(span, match) &&
       !isReviewLoopSha(span, match),
   },
   {

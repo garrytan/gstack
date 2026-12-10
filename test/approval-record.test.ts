@@ -733,6 +733,60 @@ describe('APPROVAL_RECORD_INVALID names the failed check and no other command (#
   });
 });
 
+// Value: protects=gstack-approvals rule accepts GitHub comment ids in --owner-ref and GitHub comment URLs in --reason while still refusing real E.164 phone numbers;
+//   fails_when=pii.phone.e164 blocks a GitHub comment URL or <CODE>:issuecomment-<id> owner-ref, or lets a real phone number slip past (#5233);
+//   why_new=existing rule tests only used ISO timestamps for --owner-ref; seam=gstack-approvals rule
+describe('rule accepts GitHub comment references without relaxing phone detection (#5233)', () => {
+  const committed = () => {
+    const cwd = repo();
+    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd, timeout: 30_000 });
+    return { cwd, env: { GSTACK_STATE_ROOT: tmp('appr-state-') } };
+  };
+
+  test('records rule with GitHub comment owner-ref and URL reason, and still blocks phone numbers', () => {
+    const o = committed();
+    const ok = bin([
+      'rule', '--finding', 'src/a.ts:1:docs', '--head', 'HEAD',
+      '--reason', 'Approved in https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890',
+      '--words', 'ship it', '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect(ok.status, ok.err).toBe(0);
+
+    const okUnderscoreRepo = bin([
+      'rule', '--finding', 'src/a.ts:1b:docs', '--head', 'HEAD',
+      '--reason', 'Approved in https://github.com/Automattic/_s/issues/1#issuecomment-1234567890',
+      '--words', 'ship it', '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect(okUnderscoreRepo.status, okUnderscoreRepo.err).toBe(0);
+
+    const okMarkdownAndLongQuery = bin([
+      'rule', '--finding', 'src/a.ts:1c:docs', '--head', 'HEAD',
+      '--reason', 'See **https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890** for approval',
+      '--words', `Approved via https://github.com/OWNER/REPO/issues/1?notification_referrer_id=${'x'.repeat(205)}#issuecomment-1234567890`,
+      '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect(okMarkdownAndLongQuery.status, okMarkdownAndLongQuery.err).toBe(0);
+
+    const badRef = bin([
+      'rule', '--finding', 'src/a.ts:2:docs', '--head', 'HEAD',
+      '--reason', 'Approved', '--words', 'ship it', '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-+14155552671',
+    ], o);
+    expect([badRef.status, badRef.err]).toEqual([3, expect.stringContaining('field source: pii.phone.e164')]);
+
+    const badReason = bin([
+      'rule', '--finding', 'src/a.ts:3:docs', '--head', 'HEAD',
+      '--reason', 'See https://github.com/OWNER/REPO/issues/1#issuecomment-1234567890 or call +14155552671',
+      '--words', 'ship it', '--by', 'owner',
+      '--owner-ref', 'PR-1:issuecomment-1234567890',
+    ], o);
+    expect([badReason.status, badReason.err]).toEqual([3, expect.stringContaining('field ask: pii.phone.e164')]);
+  });
+});
+
 // Value: protects=GST-3562 part 4 removed the round-grant and fix-check clearing modules with every caller; fails_when=either
 //   comes back as a second path that grants rounds or clears fix-checks; seam=the repository tree
 describe('the grant and fix-check modules stay removed (GST-3562 part 4)', () => {
