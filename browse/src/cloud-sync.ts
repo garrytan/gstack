@@ -9,8 +9,9 @@
  * This module deterministically detects cloud-synced directories across macOS,
  * Windows, and Linux — including symlinks pointing into cloud roots — and maps
  * each cloud-synced project to an isolated, owner-only local directory under
- * resolveStateRoot()/browse-state/<slug>-<hash> (failing safe to os.tmpdir() if
- * the state root itself is cloud-synced).
+ * resolveStateRoot()/browse-state/<slug>-<hash>. If the state root itself is
+ * cloud-synced, relative, or inside the project, it fails closed instead of
+ * writing secrets into shared temp directories.
  */
 
 import * as crypto from 'crypto';
@@ -30,10 +31,6 @@ export interface CloudSyncDetectOptions {
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
   realpath?: (p: string) => string;
-}
-
-export interface RelocateStateOptions extends CloudSyncDetectOptions {
-  tmpdir?: string;
 }
 
 const HOME_EXACT_PROVIDERS: ReadonlyArray<{ name: string; provider: string }> = [
@@ -102,17 +99,19 @@ export function safeRealpath(targetPath: string): string {
 }
 
 function defaultRealpathForPlatform(platform: NodeJS.Platform): (p: string) => string {
-  // Only hit host fs.realpathSync when target path semantics match the host OS.
   if ((platform === 'win32') === (process.platform === 'win32')) {
     return safeRealpath;
   }
   return (p: string) => p;
 }
 
+/** Normalize a path for cloud-sync root comparison. */
 export function normalizeCloudPath(inputPath: string, platform: NodeJS.Platform = process.platform): string {
   const pathApi = getPathApi(platform);
-  let normalized = pathApi.normalize(inputPath).replace(/\\/g, '/');
-  if (platform === 'darwin' || platform === 'win32') {
+  let normalized = pathApi.normalize(inputPath);
+  if (platform === 'win32') {
+    normalized = normalized.replace(/\\/g, '/').normalize('NFC');
+  } else if (platform === 'darwin') {
     normalized = normalized.normalize('NFC');
   }
   while (normalized.length > 1 && normalized.endsWith('/')) {
@@ -121,6 +120,25 @@ export function normalizeCloudPath(inputPath: string, platform: NodeJS.Platform 
   }
   if (platform === 'darwin' || platform === 'win32') {
     normalized = normalized.toLowerCase();
+  }
+  return normalized;
+}
+
+/**
+ * Lossless canonical key input for hashing a project directory.
+ * Preserves exact POSIX path identity (case, Unicode bytes, literal backslashes);
+ * applies separator/case folding only on win32 where the OS path model is
+ * case- and separator-insensitive.
+ */
+function canonicalHashInput(canonicalPath: string, platform: NodeJS.Platform): string {
+  const pathApi = getPathApi(platform);
+  let normalized = pathApi.normalize(canonicalPath);
+  if (platform === 'win32') {
+    normalized = normalized.replace(/\\/g, '/').normalize('NFC').toLowerCase();
+  }
+  while (normalized.length > 1 && normalized.endsWith('/')) {
+    if (platform === 'win32' && /^[a-z]:\/$/.test(normalized)) break;
+    normalized = normalized.slice(0, -1);
   }
   return normalized;
 }
@@ -261,7 +279,6 @@ export function detectCloudSyncDir(
     candidates.push({ norm: realNorm, viaSymlink: true });
   }
 
-  // Collect explicit Windows/env OneDrive roots (raw + canonicalized).
   const envRoots: Array<{ raw: string; norm: string; provider: string }> = [];
   const seenEnvNorms = new Set<string>();
   for (const [key, rawVal] of Object.entries(env)) {
@@ -276,7 +293,6 @@ export function detectCloudSyncDir(
     }
   }
 
-  // Collect home roots (raw + canonicalized, e.g. /tmp -> /private/tmp on macOS).
   const homes: Array<{ raw: string; norm: string }> = [];
   const rawHome = resolveCandidateHome(opts, env, platform);
   if (rawHome && isAbsoluteForPlatform(rawHome, platform)) {
@@ -289,8 +305,6 @@ export function detectCloudSyncDir(
     }
   }
 
-  // Collect canonical targets of symlinked provider directories under home
-  // (e.g. ~/Dropbox -> /mnt/data/Dropbox where cwd/git reports the physical path).
   const canonicalProviderRoots: Array<{ raw: string; norm: string; provider: string }> = [];
   const seenProvNorms = new Set<string>();
   const canInspectHostFs = (platform === 'win32') === (process.platform === 'win32');
@@ -363,40 +377,28 @@ export function computeRelocatedProjectKey(
   const pathApi = getPathApi(platform);
   const resolveReal = realpathFn ?? defaultRealpathForPlatform(platform);
   const canonical = resolveReal(projectDir);
-  const normalized = normalizeCloudPath(canonical, platform);
+  const hashInput = canonicalHashInput(canonical, platform);
+  const baseSource = platform === 'win32' ? hashInput : canonical;
   const rawBase = pathApi
-    .basename(canonical)
+    .basename(baseSource)
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 24);
   const safeBase = !rawBase || rawBase === '.' || rawBase === '..' ? 'project' : rawBase;
-  const hash = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 12);
+  const hash = crypto.createHash('sha256').update(hashInput).digest('hex').slice(0, 12);
   return `${safeBase}-${hash}`;
 }
 
-function currentUserDirTag(): string {
-  if (typeof process.getuid === 'function') {
-    return String(process.getuid());
-  }
-  try {
-    const name = os.userInfo().username.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 24);
-    if (name && name !== '.' && name !== '..') return name;
-  } catch {
-    // Fall back to generic tag when userInfo is unavailable.
-  }
-  return 'user';
-}
-
 /**
- * Resolve a strictly local per-project stateDir for a cloud-synced projectDir.
- * Prefers <resolveStateRoot()>/browse-state/<projectKey>; fails safe to
- * <os.tmpdir()>/gstack-browse-state-<uid>/<projectKey> if the state root is
- * relative, inside projectDir, or itself cloud-synced (never loops).
+ * Resolve a strictly local per-project stateDir under <resolveStateRoot()>/browse-state/<key>.
+ * Fails closed with an actionable error if the state root (or final destination)
+ * is relative, inside projectDir, or itself cloud-synced — never writes daemon
+ * tokens or browser profiles into shared temp directories.
  */
 export function resolveRelocatedBrowseStateDir(
   projectDir: string,
   env: Record<string, string | undefined> = process.env,
-  opts: RelocateStateOptions = {},
+  opts: CloudSyncDetectOptions = {},
 ): string {
   const platform = opts.platform ?? process.platform;
   const pathApi = getPathApi(platform);
@@ -407,10 +409,9 @@ export function resolveRelocatedBrowseStateDir(
     realpath: opts.realpath,
   };
   const projectKey = computeRelocatedProjectKey(projectDir, platform, opts.realpath);
-
   const candidateRoot = resolveStateRoot(env, platform);
-  const isAbs = isAbsoluteForPlatform(candidateRoot, platform);
-  if (isAbs) {
+
+  if (isAbsoluteForPlatform(candidateRoot, platform)) {
     const candidateDest = pathApi.join(candidateRoot, 'browse-state', projectKey);
     const stateRootCloud =
       detectCloudSyncDir(candidateRoot, detectOpts) ??
@@ -425,23 +426,9 @@ export function resolveRelocatedBrowseStateDir(
     }
   }
 
-  const uidTag = currentUserDirTag();
-  const tmpBases = [opts.tmpdir ?? os.tmpdir()];
-  const sysFallbackTmp = platform === 'win32'
-    ? pathApi.join(env.SystemRoot || env.WINDIR || 'C:\\Windows', 'Temp')
-    : '/tmp';
-  if (!tmpBases.includes(sysFallbackTmp)) {
-    tmpBases.push(sysFallbackTmp);
-  }
-  for (const tmpBase of tmpBases) {
-    if (!tmpBase || !isAbsoluteForPlatform(tmpBase, platform)) continue;
-    const tmpDest = pathApi.join(tmpBase, `gstack-browse-state-${uidTag}`, projectKey);
-    if (!detectCloudSyncDir(tmpBase, detectOpts) && !detectCloudSyncDir(tmpDest, detectOpts)) {
-      return tmpDest;
-    }
-  }
-
   throw new Error(
-    'Cannot locate a non-cloud-synced local directory for browse state; set BROWSE_STATE_FILE to a local path.',
+    `Cannot store browse state safely: "${projectDir}" is inside a cloud-synced folder, ` +
+    `and the gstack state root "${candidateRoot}" is also cloud-synced, relative, or inside the project. ` +
+    `Set GSTACK_STATE_ROOT or BROWSE_STATE_FILE to a local non-cloud-synced directory.`,
   );
 }

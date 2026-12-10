@@ -13,7 +13,6 @@ import {
   resolveConfig,
   ensureStateDir,
   assertTrustedRelocatedStateFile,
-  assertSafeTempContainer,
   resolveChromiumProfile,
   __resetCloudSyncNoticeForTest,
 } from '../src/config';
@@ -347,41 +346,42 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     expect(resolveConfig(env, { projectDir: projA }).stateDir).toBe(cfgA.stateDir);
   });
 
-  test('falls back safely to os.tmpdir() when resolveStateRoot() itself is cloud-synced (no infinite loop)', () => {
+  test('fails closed with actionable error when resolveStateRoot() is cloud-synced, relative, symlinked to cloud, or inside projectDir', () => {
     const cloudStateRoot = path.join(fakeHome, 'Dropbox', 'synced-gstack-home');
     const cloudProject = path.join(fakeHome, 'Library', 'Mobile Documents', 'com~apple~CloudDocs', 'site');
-    const customTmp = path.join(tmpRoot, 'safe-tmp');
-    fs.mkdirSync(customTmp, { recursive: true });
 
-    const relocated = resolveRelocatedBrowseStateDir(
-      cloudProject,
-      { HOME: fakeHome, GSTACK_STATE_ROOT: cloudStateRoot },
-      { tmpdir: customTmp },
-    );
-    expect(relocated.startsWith(customTmp + path.sep)).toBe(true);
-    expect(relocated.startsWith(cloudStateRoot)).toBe(false);
-    expect(relocated.startsWith(cloudProject)).toBe(false);
+    // Cloud-synced GSTACK_STATE_ROOT fails closed instead of using shared temp dirs
+    expect(() =>
+      resolveRelocatedBrowseStateDir(
+        cloudProject,
+        { HOME: fakeHome, GSTACK_STATE_ROOT: cloudStateRoot },
+      ),
+    ).toThrow(/Cannot store browse state safely.*GSTACK_STATE_ROOT or BROWSE_STATE_FILE/);
 
-    // Also verify when HOME is absent so resolveStateRoot() returns relative ".gstack"
-    const relocatedNoHome = resolveRelocatedBrowseStateDir(
-      cloudProject,
-      {},
-      { home: fakeHome, tmpdir: customTmp },
-    );
-    expect(relocatedNoHome.startsWith(customTmp + path.sep)).toBe(true);
+    // Missing HOME -> relative ".gstack" state root fails closed
+    expect(() =>
+      resolveRelocatedBrowseStateDir(cloudProject, {}, { home: fakeHome }),
+    ).toThrow(/Cannot store browse state safely.*GSTACK_STATE_ROOT or BROWSE_STATE_FILE/);
 
-    // Also verify when GSTACK_STATE_ROOT is a symlink pointing into a cloud-synced folder
+    // Symlinked GSTACK_STATE_ROOT pointing into Dropbox fails closed
     const realCloudTarget = path.join(fakeHome, 'Dropbox', 'linked-state-target');
     fs.mkdirSync(realCloudTarget, { recursive: true });
     const symlinkedStateRoot = path.join(fakeHome, '.gstack-linked');
     fs.symlinkSync(realCloudTarget, symlinkedStateRoot, SYMLINK_TYPE);
-    const relocatedSymlinkRoot = resolveRelocatedBrowseStateDir(
-      cloudProject,
-      { HOME: fakeHome, GSTACK_STATE_ROOT: symlinkedStateRoot },
-      { tmpdir: customTmp },
-    );
-    expect(relocatedSymlinkRoot.startsWith(customTmp + path.sep)).toBe(true);
-    expect(relocatedSymlinkRoot.startsWith(symlinkedStateRoot)).toBe(false);
+    expect(() =>
+      resolveRelocatedBrowseStateDir(
+        cloudProject,
+        { HOME: fakeHome, GSTACK_STATE_ROOT: symlinkedStateRoot },
+      ),
+    ).toThrow(/Cannot store browse state safely.*GSTACK_STATE_ROOT or BROWSE_STATE_FILE/);
+
+    // State root inside projectDir fails closed
+    expect(() =>
+      resolveRelocatedBrowseStateDir(
+        cloudProject,
+        { HOME: fakeHome, GSTACK_STATE_ROOT: path.join(cloudProject, 'nested-state') },
+      ),
+    ).toThrow(/Cannot store browse state safely/);
   });
 
   test('relocates when a local project has a .gstack symlink pointing into a cloud-synced folder', () => {
@@ -399,27 +399,6 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     expect(cfg.cloudSyncRelocation?.provider).toBe('Dropbox');
     expect(cfg.cloudSyncRelocation?.viaSymlink).toBe(true);
     expect(cfg.stateDir.startsWith(path.join(fakeStateRoot, 'browse-state') + path.sep)).toBe(true);
-  });
-
-  test('ensureStateDir refuses a symlinked container inside a world-writable temp dir', () => {
-    if (process.platform === 'win32') return;
-    const sharedTmp = path.join(tmpRoot, 'shared-tmp');
-    const decoy = path.join(tmpRoot, 'decoy');
-    fs.mkdirSync(sharedTmp, { recursive: true });
-    fs.chmodSync(sharedTmp, 0o777);
-    fs.mkdirSync(decoy, { recursive: true });
-
-    const cloudProj = path.join(fakeHome, 'Dropbox', 'app');
-    const cloudStateRoot = path.join(fakeHome, 'Dropbox', 'synced-state');
-    const cfg = resolveConfig(
-      { HOME: fakeHome, GSTACK_STATE_ROOT: cloudStateRoot },
-      { projectDir: cloudProj, tmpdir: sharedTmp },
-    );
-    const container = path.dirname(cfg.stateDir);
-    fs.symlinkSync(decoy, container, 'dir');
-
-    expect(() => ensureStateDir(cfg)).toThrow(/Refusing to use untrusted temp state directory/);
-    expect(fs.existsSync(path.join(decoy, path.basename(cfg.stateDir)))).toBe(false);
   });
 
   test('ensureStateDir creates 0700 local dir, emits one-time stderr notice, and never touches cloud folder or info/exclude', () => {
@@ -568,6 +547,12 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     const legacyDir = path.join(cloudWithLegacyBrowser, '.gstack');
     fs.mkdirSync(path.join(legacyDir, 'chromium-profile'), { recursive: true });
 
+    const cloudWithLegacyStates = path.join(fakeHome, 'Dropbox', 'states-only-app');
+    fs.mkdirSync(path.join(cloudWithLegacyStates, '.gstack', 'browse-states'), { recursive: true });
+
+    const cloudWithLegacyExt = path.join(fakeHome, 'Dropbox', 'ext-profile-app');
+    fs.mkdirSync(path.join(cloudWithLegacyExt, '.gstack', 'extensions', 'chromium-profile'), { recursive: true });
+
     const env = { HOME: fakeHome, GSTACK_STATE_ROOT: fakeStateRoot };
     const errSpy = spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -579,8 +564,16 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
       const legacyNotice = String(errSpy.mock.calls[1]?.[0] ?? '');
       expect(legacyNotice).toContain(legacyDir);
       expect(legacyNotice).toContain('chromium-profile');
+      expect(legacyNotice).toContain('extensions/chromium-profile');
+      expect(legacyNotice).toContain('browse-states/');
       expect(legacyNotice).toContain('BROWSE_STATE_FILE=');
       expect(legacyNotice).toContain('keep non-browser files');
+
+      ensureStateDir(resolveConfig(env, { projectDir: cloudWithLegacyStates }));
+      expect(String(errSpy.mock.calls[2]?.[0] ?? '')).toContain('left untouched');
+
+      ensureStateDir(resolveConfig(env, { projectDir: cloudWithLegacyExt }));
+      expect(String(errSpy.mock.calls[3]?.[0] ?? '')).toContain('left untouched');
     } finally {
       errSpy.mockRestore();
     }
@@ -598,7 +591,7 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     expect(match!.viaSymlink).toBe(true);
   });
 
-  test('catches symlinked browse-state subdir and cloud-synced TMPDIR on relocation', () => {
+  test('fails closed when browse-state subdir is symlinked into a cloud-synced folder', () => {
     const cloudProject = path.join(fakeHome, 'Dropbox', 'app');
     const syncedBrowseState = path.join(fakeHome, 'Dropbox', 'synced-browse-state');
     fs.mkdirSync(cloudProject, { recursive: true });
@@ -606,39 +599,38 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     fs.mkdirSync(fakeStateRoot, { recursive: true });
     fs.symlinkSync(syncedBrowseState, path.join(fakeStateRoot, 'browse-state'), SYMLINK_TYPE);
 
-    const safeTmp = path.join(tmpRoot, 'safe-tmp');
-    fs.mkdirSync(safeTmp, { recursive: true });
-    const relocated = resolveRelocatedBrowseStateDir(
-      cloudProject,
-      { HOME: fakeHome, GSTACK_STATE_ROOT: fakeStateRoot },
-      { tmpdir: safeTmp },
-    );
-    expect(relocated.startsWith(safeTmp + path.sep)).toBe(true);
-
-    // If tmpdir is ALSO inside Dropbox, falls back to system /tmp instead of Dropbox
-    const cloudTmp = path.join(fakeHome, 'Dropbox', 'bad-tmp');
-    fs.mkdirSync(cloudTmp, { recursive: true });
-    const relocatedSys = resolveRelocatedBrowseStateDir(
-      cloudProject,
-      { HOME: fakeHome, GSTACK_STATE_ROOT: fakeStateRoot },
-      { tmpdir: cloudTmp },
-    );
-    expect(relocatedSys.startsWith(cloudTmp)).toBe(false);
-    expect(detectCloudSyncDir(relocatedSys, { home: fakeHome, env: {} })).toBeNull();
+    expect(() =>
+      resolveRelocatedBrowseStateDir(
+        cloudProject,
+        { HOME: fakeHome, GSTACK_STATE_ROOT: fakeStateRoot },
+      ),
+    ).toThrow(/Cannot store browse state safely.*GSTACK_STATE_ROOT or BROWSE_STATE_FILE/);
   });
 
-  test('preserves distinct Linux NFC/NFD project keys while folding on macOS', () => {
+  test('preserves lossless POSIX project keys (case, Unicode, backslashes) while folding on win32', () => {
     const nfc = '/home/alice/Dropbox/caf\u00e9/app';
     const nfd = '/home/alice/Dropbox/cafe\u0301/app';
     expect(computeRelocatedProjectKey(nfc, 'linux', (p) => p)).not.toBe(
       computeRelocatedProjectKey(nfd, 'linux', (p) => p),
     );
-    expect(computeRelocatedProjectKey(nfc, 'darwin', (p) => p)).toBe(
-      computeRelocatedProjectKey(nfd, 'darwin', (p) => p),
+    // macOS case-sensitive APFS volumes preserve distinct case after realpath
+    expect(computeRelocatedProjectKey('/Users/alice/Dropbox/Team/app', 'darwin', (p) => p)).not.toBe(
+      computeRelocatedProjectKey('/Users/alice/Dropbox/team/app', 'darwin', (p) => p),
+    );
+    // Literal backslash in a POSIX directory name must not collide with a path separator
+    expect(computeRelocatedProjectKey('/home/alice/Dropbox/foo\\bar/app', 'linux', (p) => p)).not.toBe(
+      computeRelocatedProjectKey('/home/alice/Dropbox/foo/bar/app', 'linux', (p) => p),
+    );
+    expect(computeRelocatedProjectKey('/Users/alice/Dropbox/foo\\bar/app', 'darwin', (p) => p)).not.toBe(
+      computeRelocatedProjectKey('/Users/alice/Dropbox/foo/bar/app', 'darwin', (p) => p),
+    );
+    // Windows folds separators and case consistently
+    expect(computeRelocatedProjectKey('C:\\Users\\Alice\\OneDrive\\App', 'win32', (p) => p)).toBe(
+      computeRelocatedProjectKey('c:/users/alice/onedrive/app/', 'win32', (p) => p),
     );
   });
 
-  test('assertTrustedRelocatedStateFile fails closed on symlinked or group-writable browse.json before read', () => {
+  test('assertTrustedRelocatedStateFile fails closed on symlinked or group-writable stateDir or browse.json', () => {
     if (process.platform === 'win32') return;
     const cloudProject = path.join(fakeHome, 'Dropbox', 'trust-app');
     const cfg = resolveConfig(
@@ -661,10 +653,14 @@ describe('resolveConfig & ensureStateDir cloud-sync relocation (#5258)', () => {
     fs.symlinkSync(attackerFile, cfg.stateFile);
     expect(() => assertTrustedRelocatedStateFile(cfg)).toThrow(/Refusing to use untrusted relocated state file/);
 
-    // assertSafeTempContainer fails closed when parent cannot be statted
-    expect(() => assertSafeTempContainer(path.join(tmpRoot, 'nonexistent-parent', 'container'))).toThrow(
-      /Refusing to use untrusted temp state directory/,
-    );
+    // Symlinked stateDir refused by both assertTrustedRelocatedStateFile and ensureStateDir
+    fs.rmSync(cfg.stateDir, { recursive: true, force: true });
+    const decoyDir = path.join(tmpRoot, 'decoy-dir');
+    fs.mkdirSync(decoyDir, { recursive: true });
+    fs.symlinkSync(decoyDir, cfg.stateDir, 'dir');
+    expect(() => assertTrustedRelocatedStateFile(cfg)).toThrow(/Refusing to use untrusted relocated state directory/);
+    expect(() => ensureStateDir(cfg)).toThrow(/Refusing to use untrusted relocated state directory/);
+    expect(fs.existsSync(path.join(decoyDir, '.gitignore'))).toBe(false);
   });
 
   test('browse-client ignores dead stale relocated state when local browse.json exists and ignores untrusted symlinked relocated state', () => {

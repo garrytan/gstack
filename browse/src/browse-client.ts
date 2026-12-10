@@ -33,7 +33,6 @@
 
 import * as crypto from 'crypto';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import * as cp from 'child_process';
 
@@ -145,12 +144,8 @@ function isTrustedOwnedEntry(
   }
 }
 
-function isTrustedRelocatedStateFile(filePath: string, verifyParentContainer: boolean): boolean {
-  if (!isTrustedOwnedEntry(filePath, 'file')) return false;
-  const stateDir = path.dirname(filePath);
-  if (!isTrustedOwnedEntry(stateDir, 'dir')) return false;
-  if (verifyParentContainer && !isTrustedOwnedEntry(path.dirname(stateDir), 'dir')) return false;
-  return true;
+function isTrustedRelocatedStateFile(filePath: string): boolean {
+  return isTrustedOwnedEntry(filePath, 'file') && isTrustedOwnedEntry(path.dirname(filePath), 'dir');
 }
 
 function isLiveBrowseStateFile(filePath: string): boolean {
@@ -168,29 +163,26 @@ function isLiveBrowseStateFile(filePath: string): boolean {
   }
 }
 
-function relocatedStateFileCandidates(projectDir: string): Array<{ file: string; verifyParentContainer: boolean }> {
+function relocatedStateFileCandidate(projectDir: string): string | null {
   const canonical = safeRealpathLocal(projectDir);
-  let normalized = path.normalize(canonical).replace(/\\/g, '/');
-  if (process.platform === 'darwin' || process.platform === 'win32') {
-    normalized = normalized.normalize('NFC');
+  let hashInput = path.normalize(canonical);
+  if (process.platform === 'win32') {
+    hashInput = hashInput.replace(/\\/g, '/').normalize('NFC').toLowerCase();
   }
-  while (normalized.length > 1 && normalized.endsWith('/')) {
-    if (process.platform === 'win32' && /^[A-Za-z]:\/$/.test(normalized)) break;
-    normalized = normalized.slice(0, -1);
+  while (hashInput.length > 1 && hashInput.endsWith('/')) {
+    if (process.platform === 'win32' && /^[a-z]:\/$/.test(hashInput)) break;
+    hashInput = hashInput.slice(0, -1);
   }
-  if (process.platform === 'darwin' || process.platform === 'win32') {
-    normalized = normalized.toLowerCase();
-  }
+  const baseSource = process.platform === 'win32' ? hashInput : canonical;
   const rawBase = path
-    .basename(canonical)
+    .basename(baseSource)
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 24);
   const safeBase = !rawBase || rawBase === '.' || rawBase === '..' ? 'project' : rawBase;
-  const hash = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 12);
+  const hash = crypto.createHash('sha256').update(hashInput).digest('hex').slice(0, 12);
   const projectKey = `${safeBase}-${hash}`;
 
-  const candidates: Array<{ file: string; verifyParentContainer: boolean }> = [];
   const env = process.env;
   const home = env.HOME || (process.platform === 'win32' ? env.USERPROFILE || '' : '');
   const stateRoot =
@@ -200,27 +192,8 @@ function relocatedStateFileCandidates(projectDir: string): Array<{ file: string;
     (env.CLAUDE_PLUGIN_DATA && (env.CLAUDE_PLUGIN_ROOT || '').toLowerCase().includes('gstack')
       ? env.CLAUDE_PLUGIN_DATA
       : home ? `${home}/.gstack` : '');
-  if (stateRoot && path.isAbsolute(stateRoot)) {
-    candidates.push({
-      file: path.join(stateRoot, 'browse-state', projectKey, 'browse.json'),
-      verifyParentContainer: false,
-    });
-  }
-
-  let uidTag = 'user';
-  if (typeof process.getuid === 'function') {
-    uidTag = String(process.getuid());
-  } else {
-    try {
-      const name = os.userInfo().username.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 24);
-      if (name && name !== '.' && name !== '..') uidTag = name;
-    } catch {}
-  }
-  candidates.push({
-    file: path.join(os.tmpdir(), `gstack-browse-state-${uidTag}`, projectKey, 'browse.json'),
-    verifyParentContainer: true,
-  });
-  return candidates;
+  if (!stateRoot || !path.isAbsolute(stateRoot)) return null;
+  return path.join(stateRoot, 'browse-state', projectKey, 'browse.json');
 }
 
 function defaultStateFile(): string | null {
@@ -232,17 +205,14 @@ function defaultStateFile(): string | null {
   } catch {
     base = process.cwd();
   }
-  const trustedRelocated = relocatedStateFileCandidates(base)
-    .filter(({ file, verifyParentContainer }) => isTrustedRelocatedStateFile(file, verifyParentContainer))
-    .map(({ file }) => file);
+  const relocated = relocatedStateFileCandidate(base);
+  const trustedRelocated = relocated && isTrustedRelocatedStateFile(relocated) ? relocated : null;
   // A live relocated daemon always wins over a stale legacy <cloud-folder>/.gstack/browse.json.
-  for (const file of trustedRelocated) {
-    if (isLiveBrowseStateFile(file)) return file;
-  }
+  if (trustedRelocated && isLiveBrowseStateFile(trustedRelocated)) return trustedRelocated;
   // Otherwise prefer an existing local file so a stale dead relocated file never shadows a live local daemon.
   const local = path.join(base, '.gstack', 'browse.json');
   if (fs.existsSync(local)) return local;
-  return trustedRelocated[0] ?? local;
+  return trustedRelocated ?? local;
 }
 
 export class BrowseClientError extends Error {

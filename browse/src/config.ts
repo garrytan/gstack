@@ -48,7 +48,6 @@ export interface ResolveConfigOptions {
   platform?: NodeJS.Platform;
   realpath?: (p: string) => string;
   home?: string;
-  tmpdir?: string;
 }
 
 /**
@@ -110,10 +109,7 @@ export function resolveConfig(
       detectCloudSyncDir(projectDir, detectOpts) ??
       detectCloudSyncDir(defaultStateDir, detectOpts);
     if (cloudMatch) {
-      stateDir = resolveRelocatedBrowseStateDir(projectDir, env, {
-        ...detectOpts,
-        tmpdir: options?.tmpdir,
-      });
+      stateDir = resolveRelocatedBrowseStateDir(projectDir, env, detectOpts);
       stateFile = pathApi.join(stateDir, 'browse.json');
       cloudSyncRelocation = {
         provider: cloudMatch.provider,
@@ -186,6 +182,8 @@ const LEGACY_BROWSE_ARTIFACTS = [
   'chromium-profile',
   'browse.json',
   'session-state.json',
+  'browse-states',
+  path.join('extensions', 'chromium-profile'),
   'browse-console.log',
   'browse-network.log',
   'browse-dialog.log',
@@ -204,7 +202,7 @@ function emitCloudSyncRelocationNotice(config: BrowseConfig): void {
   const legacyDir = path.join(config.projectDir, '.gstack');
   const legacyStateFile = path.join(legacyDir, 'browse.json');
   const legacyHint = hasLegacyBrowseArtifacts(legacyDir)
-    ? ` Existing browser files in "${legacyDir}" (chromium-profile, browse.json, session-state.json, browse-*.log, browse-audit.jsonl) were left untouched; stop any prior daemon with BROWSE_STATE_FILE="${legacyStateFile}" and remove only those browser files (keep non-browser files in .gstack/).`
+    ? ` Existing browser files in "${legacyDir}" (chromium-profile, extensions/chromium-profile, browse.json, session-state.json, browse-states/, browse-*.log, browse-audit.jsonl) were left untouched; stop any prior daemon with BROWSE_STATE_FILE="${legacyStateFile}" and remove only those browser files (keep non-browser files in .gstack/).`
     : '';
   console.error(
     `[browse] Notice: "${config.projectDir}" is inside a cloud-synced folder (${config.cloudSyncRelocation.provider}${via}). ` +
@@ -231,20 +229,6 @@ function assertOwnedPrivateEntry(targetPath: string, kind: 'file' | 'dir', label
   }
 }
 
-export function assertSafeTempContainer(dirPath: string): void {
-  if (process.platform === 'win32') return;
-  const grandParent = path.dirname(dirPath);
-  let gpStat: fs.Stats;
-  try {
-    gpStat = fs.statSync(grandParent);
-  } catch (err: any) {
-    throw new Error(`Refusing to use untrusted temp state directory ${dirPath}: cannot verify parent (${err?.code || err?.message})`);
-  }
-  // Only enforce pre-squat ownership checks inside shared world-writable dirs (e.g. /tmp).
-  if ((gpStat.mode & 0o002) === 0) return;
-  assertOwnedPrivateEntry(dirPath, 'dir', 'temp state directory');
-}
-
 /**
  * Validate a relocated state file and its containing directories before reading
  * browse.json on reuse/status/stop paths (#5258). Fails closed on symlinks,
@@ -253,10 +237,6 @@ export function assertSafeTempContainer(dirPath: string): void {
  */
 export function assertTrustedRelocatedStateFile(config: BrowseConfig): void {
   if (!config.cloudSyncRelocation || process.platform === 'win32') return;
-  const parentDir = path.dirname(config.stateDir);
-  if (fs.existsSync(parentDir)) {
-    assertSafeTempContainer(parentDir);
-  }
   try {
     fs.lstatSync(config.stateDir);
   } catch (err: any) {
@@ -277,9 +257,7 @@ export function ensureStateDir(config: BrowseConfig): void {
   const stateDirExisted = fs.existsSync(config.stateDir);
   try {
     if (config.cloudSyncRelocation) {
-      const parentDir = path.dirname(config.stateDir);
-      mkdirSecure(parentDir);
-      assertSafeTempContainer(parentDir);
+      mkdirSecure(path.dirname(config.stateDir));
     }
     mkdirSecure(config.stateDir);
   } catch (err: any) {
@@ -292,8 +270,11 @@ export function ensureStateDir(config: BrowseConfig): void {
     throw err;
   }
 
-  if (config.cloudSyncRelocation && !stateDirExisted) {
-    emitCloudSyncRelocationNotice(config);
+  if (config.cloudSyncRelocation) {
+    assertTrustedRelocatedStateFile(config);
+    if (!stateDirExisted) {
+      emitCloudSyncRelocationNotice(config);
+    }
   }
 
   // Load-bearing guard: a self-contained ignore INSIDE the state dir so its
