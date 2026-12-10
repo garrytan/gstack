@@ -17,6 +17,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pollDelayMs } from '../../lib/gh-poll';
+import { shellArg } from '../../lib/run-evidence';
 import type { PregateFile } from '../../lib/headless-artifacts';
 import { PREGATE_OUT_REL, clearObligation, readPregateFile, writePregateFile } from '../../lib/pregate/index';
 import type { QueueContext } from '../../lib/ship-queue';
@@ -59,7 +60,7 @@ export async function dispatchCi(ctx: QueueContext, o: DispatchCiOptions): Promi
     }
     if (!live) {
       const d = ctx.gh(['workflow', 'run', wf, '--ref', branch]);
-      if (!d.ok) return { lines, failure: { code: 'QUEUE_NOT_READY', message: `gh workflow run ${wf} --ref ${branch} failed (${(d.err ?? d.out).trim().replace(/\s+/g, ' ').slice(0, 120) || 'no output'})` } };
+      if (!d.ok) return { lines, failure: { code: 'QUEUE_NOT_READY', message: `gh workflow run ${shellArg(wf)} --ref ${shellArg(branch)} failed (${(d.err ?? d.out).trim().replace(/\s+/g, ' ').slice(0, 120) || 'no output'})` } };
     }
     let run: RunRow | undefined = live;
     for (;;) {

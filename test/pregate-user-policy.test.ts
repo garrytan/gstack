@@ -15,6 +15,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { loadConfigFromUser, validateConfig } from '../lib/pregate/config';
 import { buildContext, sha256, userConfigRejection } from '../lib/pregate/context';
 import { CHECK_IDS, runPregate, verifyPregate } from '../lib/pregate/index';
+import { clearHint } from '../lib/pregate/checks/lanes';
 import { parseWorkflow } from '../lib/pregate/workflows';
 import { BASE_PREGATE, BIN, cleanup, cloneFixture, commit, fixtureTemplate, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 import { runScriptSync } from '../lib/script-invocation';
@@ -66,6 +67,7 @@ describe('pregate.json local', () => {
     expect(parseWorkflow('demo_clinical-quality-dashboard(demo).yml', 'jobs:\n  build:\n    runs-on: ubuntu-latest\n').map(l => l.id)).toEqual([lane]);
     expect(validateConfig({ local: [lane], selection: { [lane]: 'true' } })).toEqual([]);
     expect(validateConfig({ local: ['test.yml/build(x)', 'my test.yml/build', 'a/b(demo).yml/build'] }).map(e => e.path)).toEqual(['local[0]', 'local[1]', 'local[2]']);
+    expect(clearHint(lane)).toBe("gstack-pregate clear --remote '" + lane + "' --run-url <url>");
   });
 });
 
