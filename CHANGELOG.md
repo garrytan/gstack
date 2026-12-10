@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.110.2.0] - 2026-12-10
+
+- Relocate browse state and `chromium-profile` out of cloud-synced folders (macOS `Library/CloudStorage`, iCloud Drive, OneDrive, Dropbox, Google Drive, Box, pCloud, Nextcloud, ownCloud, and Windows `%OneDrive%` roots, including symlinks into them) to an isolated owner-only local directory under `~/.gstack/browse-state/`, preventing cloud sync storms and credential/cookie uploads (#5258, thanks @YogiAdhik).
+
 ## [1.110.1.0] - 2026-12-10
 
 - **`/ci-audit` error redaction and multi-repo waiver isolation:** Scrub `Authorization: Bearer` / `Authorization: Basic` headers (case-insensitive, including bare `Bearer`/`Basic` tokens) in GitHub Actions API error summaries before truncation, scope legacy unscoped waivers to their owning repository during multi-repo `gstack-ci-audit run` audits so one repo's config cannot waive another repo's findings, and document remaining `speed` and fleet limitations in `docs/ci-audit.md`.
