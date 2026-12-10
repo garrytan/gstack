@@ -41,6 +41,13 @@ function gateSectionSchemas(): Record<string, unknown> {
         accept_label: { type: 'string', minLength: 1 },
       },
     },
+    guards: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        accept_revert_label: { type: ['string', 'null'], minLength: 1 },
+      },
+    },
   };
 }
 
@@ -67,6 +74,7 @@ function configSchema(): Record<string, unknown> {
           fixture_globs: { type: 'array', items: { type: 'string', minLength: 1 } },
           lockfile_globs: { type: 'array', items: { type: 'string', minLength: 1 } },
           strict_globs: { type: 'array', items: { type: 'string', minLength: 1 } },
+          guard_globs: { type: 'array', items: { type: 'string', minLength: 1 } },
           binary_source_allow_globs: { type: 'array', items: { type: 'string', minLength: 1 } },
         },
       },
@@ -80,6 +88,7 @@ function configSchema(): Record<string, unknown> {
           gap_warn_slices: { type: 'integer', minimum: 1, default: 2 },
           sync_hours: { type: 'number', exclusiveMinimum: 0, default: 4 },
           ref_stale_hours: { type: 'number', exclusiveMinimum: 0, default: 12 },
+          max_base_behind: { type: ['integer', 'null'], minimum: 0, default: 0 },
         },
       },
       arms: {
@@ -260,11 +269,11 @@ export function getPortJsonSchema(kind: string): Record<string, unknown> {
   if (kind === 'config') return configSchema();
   if (kind === 'mutants') return mutantsSchema();
   if (kind === 'member-map') return memberMapSchema();
-  if (['envelope', 'plan', 'status', 'check-slice', 'sync', 'audit'].includes(kind)) {
+  if (['envelope', 'plan', 'cut', 'status', 'check-slice', 'sync', 'audit'].includes(kind)) {
     return envelopeSchema(kind);
   }
   throw new PortError(
     'PORT_USAGE',
-    `unknown schema kind "${kind}" (expected config, mutants, member-map, envelope, plan, status, check-slice, sync, or audit)`,
+    `unknown schema kind "${kind}" (expected config, mutants, member-map, envelope, plan, cut, status, check-slice, sync, or audit)`,
   );
 }

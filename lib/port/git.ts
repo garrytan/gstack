@@ -68,14 +68,14 @@ export function runGit(
 export function runGitBuffer(
   cwd: string,
   args: readonly string[],
-  opts: { timeout?: number; input?: string | Buffer; maxBuffer?: number } = {},
+  opts: { timeout?: number; input?: string | Buffer; maxBuffer?: number; env?: Record<string, string> } = {},
 ): GitRunResult {
   const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, ...args], {
     cwd,
     timeout: opts.timeout ?? 30_000,
     maxBuffer: opts.maxBuffer ?? GIT_MAX_BUFFER,
     input: opts.input,
-    env: gitEnv(),
+    env: gitEnv(opts.env),
   });
   const stdoutBuf = Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.from(res.stdout ?? '');
   const stderr = Buffer.isBuffer(res.stderr) ? res.stderr.toString('utf8') : String(res.stderr ?? '');
@@ -469,7 +469,7 @@ export function createPrivateWorktree(
   repoRoot: string,
   parentBaseDir: string,
   commitOid: string,
-  kind: 'check-slice' | 'sync' | 'audit' | 'plan-deps' | 'plan-edges' | 'gaps' | 'verify' | 'parity',
+  kind: 'check-slice' | 'cut' | 'sync' | 'audit' | 'plan-deps' | 'plan-edges' | 'gaps' | 'verify' | 'parity',
   runId = crypto.randomBytes(6).toString('hex'),
 ): PrivateWorktreeHandle {
   const gitCommonDir = getGitCommonDir(repoRoot);

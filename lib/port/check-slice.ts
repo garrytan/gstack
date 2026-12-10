@@ -28,10 +28,13 @@ import {
   revParseTree,
   runGit,
 } from './git';
+import { countBehindBase } from './base-fetch';
+import { runContentGuards } from './content-guard';
 import { findRustCrateRoots, readTextBlobsBounded } from './name-deps';
 import { parityCmdSelectsFiles, parseParityTestSummary, relativizeBatchForCmdCwd } from './parity-summary';
 import { classifyDiffEntry, isCountedSourcePath } from './plan';
 import { getPortStateDir } from './report';
+import { loadSavedPlan } from './status-plan';
 import { associateTestsToTargets, extractResolvedImportsFromFile } from './test-attach';
 import { extractSourceStems, extractTestStem, scoreStemMatch } from './test-attach-stems';
 
@@ -41,6 +44,7 @@ import {
   type CheckSliceResult,
   type LineCountMode,
   type LoadedPortConfig,
+  type ScopedLabelApproval,
   type SliceParityArmResult,
   type SliceReceipt,
   type TreeEntry,
@@ -525,6 +529,16 @@ export interface RunCheckSliceOpts {
   allowRepoCommands?: boolean;
   receiptPath?: string;
   maxOutputBytesOverride?: number;
+  allowStaleBase?: boolean;
+  planPath?: string;
+  sliceId?: string;
+  labels?: readonly string[];
+  approvedLabels?: readonly ScopedLabelApproval[];
+  baseShaOverride?: string;
+  trunkShaOverride?: string | null;
+  planMergeBase?: string;
+  planDeletedFiles?: readonly string[];
+  skipParityCheck?: boolean;
 }
 
 function summarizeSliceDiff(
@@ -587,21 +601,87 @@ function summarizeSliceDiff(
       if (entry.oldPath) strictSourceSet.add(entry.oldPath);
     }
   }
-  return { sourceLines, excludedLines, strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, changedFiles, deletedCiParityFiles, deletedSourceSet };
+  return { diffEntries, sourceLines, excludedLines, strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, changedFiles, deletedCiParityFiles, deletedSourceSet };
+}
+
+function resolvePlanSliceContext(
+  opts: RunCheckSliceOpts,
+  cap: number,
+): { planDeletedFiles?: readonly string[]; planMergeBase?: string } {
+  if (opts.planDeletedFiles !== undefined || opts.planMergeBase !== undefined) {
+    return { planDeletedFiles: opts.planDeletedFiles, planMergeBase: opts.planMergeBase };
+  }
+  if (!opts.planPath && !opts.sliceId) return {};
+  if (!opts.planPath || !opts.sliceId) {
+    throw new PortError('PORT_USAGE', 'check-slice requires both --plan <plan.json> and --slice <slice-id> together');
+  }
+  const saved = loadSavedPlan(opts.planPath, { mergeBase: '', trunkSha: '', cap });
+  const slice = saved.slices.find((s) => s.id === opts.sliceId);
+  if (!slice) throw new PortError('PORT_USAGE', `slice "${opts.sliceId}" not found in ${opts.planPath}`);
+  const planMergeBase = saved.info.merge_base ? revParse(opts.repoRoot, saved.info.merge_base) : undefined;
+  return { planDeletedFiles: slice.deleted_files, planMergeBase };
+}
+
+function enforceStaticSliceGates(
+  opts: RunCheckSliceOpts,
+  loaded: LoadedPortConfig,
+  effectiveBaseSha: string,
+  headTree: ReadonlyMap<string, TreeEntry>,
+  diff: { strictPaths: readonly string[]; strictSourceSet: ReadonlySet<string>; uncountableSources: readonly string[]; changedSourceFiles: readonly string[]; deletedSourceSet: ReadonlySet<string> },
+  parity: { requireParity: boolean; requiredParityFiles: readonly string[]; uncoveredSources: readonly string[]; removedRequiredParity: readonly string[] },
+  result: CheckSliceResult,
+): void {
+  const fail = (code: ConstructorParameters<typeof PortError>[0], detail: string): never => {
+    throw new PortError(code, detail, { gateResult: result });
+  };
+  if (!opts.allowStaleBase && result.max_base_behind !== null && result.behind_base > result.max_base_behind) {
+    fail('PORT_BASE_STALE', `${result.head_ref} (${result.head_sha.slice(0, 12)}) is ${result.behind_base} commit(s) behind ${loaded.baseRef} (${effectiveBaseSha.slice(0, 12)}); limits.max_base_behind=${result.max_base_behind}`);
+  }
+  if (result.blob_reverts.length > 0) {
+    fail('PORT_SLICE_BLOB_REVERT', `${result.blob_reverts.length} blob revert(s): ${result.blob_reverts.map((b) => `${b.path} [${b.kind}]`).join(', ')}`);
+  }
+  if (diff.uncountableSources.length > 0) fail('PORT_SLICE_UNCOUNTABLE_SOURCE', `uncountable binary source file(s): ${diff.uncountableSources.join(', ')}`);
+  if (result.source_lines > result.cap_source_lines) fail('PORT_SLICE_OVERSIZED', `slice has ${result.source_lines} source lines, exceeding cap ${result.cap_source_lines}`);
+  const nonStrict = diff.changedSourceFiles.filter((f) => !diff.strictSourceSet.has(f));
+  if (diff.strictPaths.length > 0 && nonStrict.length > 0) {
+    fail('PORT_SLICE_STRICT_MIXED', `slice mixes strict path(s) [${result.strict_paths.join(', ')}] with non-strict source file(s) [${nonStrict.join(', ')}]`);
+  }
+  if (!opts.skipParityCheck && parity.requireParity && parity.removedRequiredParity.length > 0) {
+    fail('PORT_SLICE_MISSING_PARITY', `required CI parity test file(s) removed or moved out of ci_parity.globs: ${parity.removedRequiredParity.join(', ')}`);
+  }
+  if (result.unexplained_deletions.length > 0) {
+    fail('PORT_SLICE_UNEXPLAINED_DELETE', `${result.unexplained_deletions.length} unexplained deletion(s): ${result.unexplained_deletions.map((u) => `${u.path} [${u.kind}]`).join(', ')}`);
+  }
+  if (opts.skipParityCheck || opts.runParity) return;
+  if (parity.requireParity && result.missing_parity_files.length > 0) {
+    fail('PORT_SLICE_MISSING_PARITY', `missing required parity files: ${result.missing_parity_files.join(', ')}`);
+  }
+  const parityRelevantSources = diff.changedSourceFiles.filter((f) => headTree.has(f) || !diff.deletedSourceSet.has(f));
+  if (parity.requireParity && parityRelevantSources.length > 0) {
+    if (parity.requiredParityFiles.length === 0) fail('PORT_SLICE_MISSING_PARITY', 'slice changes port/shared source files but has no matching CI-run parity file');
+    if (parity.uncoveredSources.length > 0) fail('PORT_SLICE_MISSING_PARITY', `changed source file(s) lack matching parity test coverage: ${parity.uncoveredSources.join(', ')}`);
+  }
+  if (opts.receiptPath && !result.receipt_verified) {
+    fail('PORT_SLICE_MISSING_PARITY', `receipt did not cover all required parity files/arms (missing arms: ${result.missing_arms.join(', ') || 'none'})`);
+  }
 }
 
 export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSliceResult> {
   const { repoRoot, loaded } = opts;
   assertFullHistory(repoRoot, 'check-slice');
+  if (opts.allowStaleBase && loaded.effectiveCi) {
+    throw new PortError('PORT_USAGE', '--allow-stale-base is refused in CI mode');
+  }
 
+  const effectiveBaseSha = opts.baseShaOverride ?? loaded.baseSha;
   const headRef = opts.headRef ?? 'HEAD';
   const headSha = revParse(repoRoot, headRef);
   const treeOid = revParseTree(repoRoot, headSha);
-  const mergeBases = listMergeBases(repoRoot, loaded.baseSha, headSha);
+  const mergeBases = listMergeBases(repoRoot, effectiveBaseSha, headSha);
   if (mergeBases.length === 0) {
     throw new PortError(
       'PORT_SHALLOW_CLONE',
-      `no common merge-base found between ${loaded.baseRef} (${loaded.baseSha.slice(0, 12)}) and ${headRef} (${headSha.slice(0, 12)}); fetch full history before running check-slice`,
+      `no common merge-base found between ${loaded.baseRef} (${effectiveBaseSha.slice(0, 12)}) and ${headRef} (${headSha.slice(0, 12)}); fetch full history before running check-slice`,
     );
   }
   if (mergeBases.length > 1) {
@@ -614,44 +694,56 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
   const cap = opts.capOverride ?? loaded.limits.cap_source_lines;
   const lineMode = opts.lineCountModeOverride ?? loaded.limits.line_count_mode;
   const maxOutputBytes = resolveMaxOutputBytes(opts.maxOutputBytesOverride, loaded.config.commands?.max_output_bytes);
+  const planCtx = resolvePlanSliceContext(opts, cap);
+  const behindBase = countBehindBase(repoRoot, effectiveBaseSha, headSha);
+  const isMergeGroup = (process.env.GSTACK_PORT_CI_EVENT ?? process.env.GITHUB_EVENT_NAME ?? '').trim() === 'merge_group';
+  const maxBaseBehind = isMergeGroup || opts.baseShaOverride ? 0 : loaded.limits.max_base_behind;
 
   const baseTree = listTreeEntries(repoRoot, mergeBase);
   const headTree = listTreeEntries(repoRoot, headSha);
-  const { sourceLines, excludedLines, strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, changedFiles, deletedCiParityFiles, deletedSourceSet } =
-    summarizeSliceDiff(repoRoot, loaded, mergeBase, headSha, lineMode);
+  const diffSummary = summarizeSliceDiff(repoRoot, loaded, mergeBase, headSha, lineMode);
+  const { diffEntries, sourceLines, excludedLines, strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, changedFiles, deletedCiParityFiles, deletedSourceSet } = diffSummary;
 
-  const requireParity =
-    Boolean(loaded.config.ci_parity) && loaded.config.ci_parity?.require_per_slice !== false;
-
+  const requireParity = Boolean(loaded.config.ci_parity) && loaded.config.ci_parity?.require_per_slice !== false;
   const { required: requiredParityFiles, missingInHead, uncoveredSources } = deriveRequiredParityFiles(
-    repoRoot,
-    loaded,
-    changedSourceFiles,
-    strictPaths,
-    changedFiles,
-    baseTree,
-    headTree,
+    repoRoot, loaded, changedSourceFiles, strictPaths, changedFiles, baseTree, headTree,
   );
   const removedRequiredParity = requireParity
-    ? findRemovedCoveringParity({
-        repoRoot,
-        loaded,
-        deletedCiParityFiles,
-        changedSourceCount: changedSourceFiles.length,
-        baseTree,
-        headTree,
-        requireParity,
-      })
+    ? findRemovedCoveringParity({ repoRoot, loaded, deletedCiParityFiles, changedSourceCount: changedSourceFiles.length, baseTree, headTree, requireParity })
     : [];
-  const requiredArms = loaded.config.arms
-    ? [loaded.config.arms.reference_arm, ...loaded.config.arms.port_arms]
-    : ['default'];
+  const requiredArms = loaded.config.arms ? [loaded.config.arms.reference_arm, ...loaded.config.arms.port_arms] : ['default'];
+
+  const guards = runContentGuards({
+    repoRoot,
+    loaded,
+    baseSha: effectiveBaseSha,
+    headSha,
+    mergeBase,
+    diffEntries,
+    mergeBaseTree: baseTree,
+    headTree,
+    deletedSourceSet,
+    trunkShaOverride: opts.trunkShaOverride,
+    planMergeBase: planCtx.planMergeBase,
+    planDeletedFiles: planCtx.planDeletedFiles,
+    labels: opts.labels,
+    approvedLabels: opts.approvedLabels,
+    ci: loaded.effectiveCi,
+  });
+  for (const ack of guards.acknowledged_deletions) {
+    loaded.warnings.push(`acknowledged deletion of ${ack.path} via ${ack.accepted_by}: ${ack.reason}`);
+  }
+  for (const ack of guards.acknowledged_reverts) {
+    loaded.warnings.push(`acknowledged revert of ${ack.path} via ${ack.accepted_by}: ${ack.reason}`);
+  }
 
   const result: CheckSliceResult = {
     head_ref: headRef,
     head_sha: headSha,
     tree_oid: treeOid,
     merge_base: mergeBase,
+    behind_base: behindBase,
+    max_base_behind: maxBaseBehind,
     cap_source_lines: cap,
     line_count_mode: lineMode,
     source_lines: sourceLines,
@@ -664,78 +756,30 @@ export async function runCheckSlice(opts: RunCheckSliceOpts): Promise<CheckSlice
     required_arms: requiredArms,
     missing_arms: [],
     uncountable_sources: uncountableSources.sort(),
+    blob_reverts: guards.blob_reverts,
+    unexplained_deletions: guards.unexplained_deletions,
+    acknowledged_deletions: guards.acknowledged_deletions,
+    acknowledged_reverts: guards.acknowledged_reverts,
     parity_executed: false,
     arm_results: [],
   };
 
   if (opts.receiptPath) {
-    verifyExternalReceipt(repoRoot, headSha, loaded.baseSha, treeOid, loaded.configSha, opts.receiptPath, requiredParityFiles, requiredArms, result, headTree);
+    verifyExternalReceipt(repoRoot, headSha, effectiveBaseSha, treeOid, loaded.configSha, opts.receiptPath, requiredParityFiles, requiredArms, result, headTree);
   }
-  if (uncountableSources.length > 0) {
-    throw new PortError('PORT_SLICE_UNCOUNTABLE_SOURCE', `uncountable binary source file(s): ${uncountableSources.join(', ')}`, { gateResult: result });
-  }
-  if (sourceLines > cap) {
-    throw new PortError('PORT_SLICE_OVERSIZED', `slice has ${sourceLines} source lines, exceeding cap ${cap}`, { gateResult: result });
-  }
-  const nonStrictSourceFiles = changedSourceFiles.filter((f) => !strictSourceSet.has(f));
-  if (strictPaths.length > 0 && nonStrictSourceFiles.length > 0) {
-    throw new PortError(
-      'PORT_SLICE_STRICT_MIXED',
-      `slice mixes strict path(s) [${result.strict_paths.join(', ')}] with non-strict source file(s) [${nonStrictSourceFiles.join(', ')}]`,
-      { gateResult: result },
-    );
-  }
-  if (opts.runParity) {
+  enforceStaticSliceGates(
+    opts, loaded, effectiveBaseSha, headTree,
+    { strictPaths, strictSourceSet, uncountableSources, changedSourceFiles, deletedSourceSet },
+    { requireParity, requiredParityFiles, uncoveredSources, removedRequiredParity },
+    result,
+  );
+  if (opts.runParity && !opts.skipParityCheck) {
     return executeSliceParity({
-      repoRoot,
-      loaded,
-      headSha,
-      treeOid,
-      requiredParityFiles,
-      missingInHead,
-      uncoveredSources,
-      removedRequiredParity,
-      requiredArms,
-      requireParity,
+      repoRoot, loaded, headSha, treeOid, requiredParityFiles, missingInHead, uncoveredSources, removedRequiredParity,
+      requiredArms, requireParity,
       changedSourceCount: changedSourceFiles.filter((f) => headTree.has(f) || !deletedSourceSet.has(f)).length,
-      filesOverride: opts.parityFilesOverride,
-      allowRepoCommands: Boolean(opts.allowRepoCommands),
-      maxOutputBytes,
-      result,
+      filesOverride: opts.parityFilesOverride, allowRepoCommands: Boolean(opts.allowRepoCommands), maxOutputBytes, result,
     });
   }
-
-  if (requireParity && result.missing_parity_files.length > 0) {
-    throw new PortError(
-      'PORT_SLICE_MISSING_PARITY',
-      `missing required parity files: ${result.missing_parity_files.join(', ')}`,
-      { gateResult: result },
-    );
-  }
-  const parityRelevantSources = changedSourceFiles.filter((f) => headTree.has(f) || !deletedSourceSet.has(f));
-  if (requireParity && parityRelevantSources.length > 0) {
-    if (requiredParityFiles.length === 0) {
-      throw new PortError(
-        'PORT_SLICE_MISSING_PARITY',
-        'slice changes port/shared source files but has no matching CI-run parity file',
-        { gateResult: result },
-      );
-    }
-    if (uncoveredSources.length > 0) {
-      throw new PortError(
-        'PORT_SLICE_MISSING_PARITY',
-        `changed source file(s) lack matching parity test coverage: ${uncoveredSources.join(', ')}`,
-        { gateResult: result },
-      );
-    }
-  }
-  if (opts.receiptPath && !result.receipt_verified) {
-    throw new PortError(
-      'PORT_SLICE_MISSING_PARITY',
-      `receipt did not cover all required parity files/arms (missing arms: ${result.missing_arms.join(', ') || 'none'})`,
-      { gateResult: result },
-    );
-  }
-
   return result;
 }

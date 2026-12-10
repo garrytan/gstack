@@ -5,7 +5,9 @@ import {
   loadPortConfig,
 } from './config';
 import { runAudit } from './audit';
+import { maybeFetchBaseBeforeConfig, parseApprovedLabelFlag } from './base-fetch';
 import { runCheckSlice } from './check-slice';
+import { runCut } from './cut';
 import { resolveMaxOutputBytes } from './exec';
 import { runGaps, type ScopedLabelApproval } from './gaps';
 import { runParity } from './parity';
@@ -22,6 +24,7 @@ import {
   isPortError,
   renderAuditText,
   renderCheckSliceText,
+  renderCutText,
   renderGapsText,
   renderParityText,
   renderInitConfigText,
@@ -92,6 +95,13 @@ interface ParsedArgs {
   initBaseline: boolean;
   labels: string[];
   approvedLabels: ScopedLabelApproval[];
+  sliceId?: string;
+  branch?: string;
+  onto?: string;
+  fetchFlag: boolean;
+  noFetchFlag: boolean;
+  allowStaleBase: boolean;
+  allowUnverified: boolean;
   help: boolean;
   version: boolean;
 }
@@ -100,10 +110,12 @@ const HELP_TEXT = `Usage: gstack-port <command> [options]
 
 Commands:
   init-config [--detect] [--base <ref>] [--trunk <ref>] [--port-path <glob>] [--force]
-  schema [--kind config|mutants|member-map|envelope|plan|status|check-slice|sync|audit]
+  schema [--kind config|mutants|member-map|envelope|plan|cut|status|check-slice|sync|audit]
   plan [--base <ref>] [--trunk <ref>] [--cap <n>] [--write <path>] [--allow-repo-commands]
        [--edges-cmd <json-argv|cmd>] [--verify [--verify-resume <plan.json>] [--max-verify-runs <n>]]
-  check-slice [--base <ref>] [--head <ref>] [--run-parity] [--allow-repo-commands] [--receipt <path>]
+  cut --plan <plan.json> --slice <slice-id> [--base <ref>] [--branch <name>] [--onto <ref>] [--no-fetch] [--dry-run] [--allow-unverified] [--force]
+  check-slice [--base <ref>] [--head <ref>] [--fetch] [--allow-stale-base] [--plan <plan.json> --slice <id>]
+              [--label <name>] [--approved-label <name>=<from>..<to>] [--run-parity] [--allow-repo-commands] [--receipt <path>]
   status [--base <ref>] [--trunk <ref>] [--cap <n>] [--now <ISO>] [--open-prs-file <path>] [--plan <plan.json>] [--strict-warnings]
   sync [--base <ref>] [--trunk <ref>] [--dry-run] [--allow-repo-commands] [--push] [--materialize-conflicts]
   audit [--head <ref>] [--allow-repo-commands] [--mutants-file <path>] [--mutant <id>] [--list] [--order forward|reverse] [--resume [<id>]] [--cleanup]
@@ -135,33 +147,19 @@ function parsePositiveIntFlag(flag: string, value: string | undefined): number {
   return n;
 }
 
-function parseCliArgs(argv: readonly string[]): ParsedArgs {
-  const out: ParsedArgs = {
-    command: '',
-    overrideBase: false,
-    ci: false,
-    json: false,
-    publicSafe: false,
-    allowRepoCommands: false,
-    dryRun: false,
-    push: false,
-    materializeConflicts: false,
-    runParity: false,
-    parityFiles: [],
-    detect: false,
-    force: false,
-    portPaths: [],
-    strictWarnings: false,
-    mutants: [],
-    list: false,
-    cleanup: false,
-    verify: false,
-    initBaseline: false,
-    labels: [],
-    approvedLabels: [],
-    help: false,
-    version: false,
+function createDefaultArgs(): ParsedArgs {
+  return {
+    command: '', overrideBase: false, ci: false, json: false, publicSafe: false,
+    allowRepoCommands: false, dryRun: false, push: false, materializeConflicts: false,
+    runParity: false, parityFiles: [], detect: false, force: false, portPaths: [],
+    strictWarnings: false, mutants: [], list: false, cleanup: false, verify: false,
+    initBaseline: false, labels: [], approvedLabels: [], fetchFlag: false,
+    noFetchFlag: false, allowStaleBase: false, allowUnverified: false, help: false, version: false,
   };
+}
+
+function parseCliArgs(argv: readonly string[]): ParsedArgs {
+  const out = createDefaultArgs();
 
   let i = 0;
   while (i < argv.length) {
@@ -225,23 +223,14 @@ function parseCliArgs(argv: readonly string[]): ParsedArgs {
         if (lbl) out.labels.push(lbl);
         break;
       }
-      case '--approved-label': {
-        const raw = next();
-        const eq = raw.lastIndexOf('=');
-        const label = eq > 0 ? raw.slice(0, eq).trim() : '';
-        const range = eq > 0 ? raw.slice(eq + 1) : '';
-        const dots = range.indexOf('..');
-        const fromRef = dots > 0 ? range.slice(0, dots).trim() : '';
-        const toRaw = dots > 0 ? range.slice(dots + 2).trim() : '';
-        const atMatch = /^(.*?)@([^{][^@]*)$/.exec(toRaw);
-        const toRef = (atMatch ? atMatch[1]! : toRaw).trim();
-        const anchorRef = atMatch ? atMatch[2]!.trim() : undefined;
-        if (!label || !fromRef || !toRef || toRef.includes('..') || (atMatch && !anchorRef)) {
-          throw new PortError('PORT_USAGE', '--approved-label must be <label>=<from-ref>..<to-ref>[@<commit>]');
-        }
-        out.approvedLabels.push({ label, fromRef, toRef, ...(anchorRef ? { anchorRef } : {}) });
-        break;
-      }
+      case '--approved-label': out.approvedLabels.push(parseApprovedLabelFlag(next())); break;
+      case '--slice': out.sliceId = next(); break;
+      case '--branch': out.branch = next(); break;
+      case '--onto': out.onto = next(); break;
+      case '--fetch': out.fetchFlag = true; break;
+      case '--no-fetch': out.noFetchFlag = true; break;
+      case '--allow-stale-base': out.allowStaleBase = true; break;
+      case '--allow-unverified': out.allowUnverified = true; break;
       case '--detect': out.detect = true; break;
       case '--force': out.force = true; break;
       case '--port-path': out.portPaths.push(next()); break;
@@ -462,16 +451,29 @@ async function dispatchLoadedCommand(
       footerExtras: { slices: res.slices.length, lines: res.total_source_lines, dep_order: res.dep_order, plan: res.plan_status, verified: res.verify ? `${res.verify.verified_slices}/${res.verify.total_slices}` : undefined }, repoRoot,
     });
   }
+  if (command === 'cut') {
+    const res = await runCut({
+      repoRoot, loaded, planPath: args.planPath, sliceId: args.sliceId, branch: args.branch, onto: args.onto,
+      capOverride: args.cap, lineCountModeOverride: args.lineCountMode, dryRun: args.dryRun,
+      allowUnverified: args.allowUnverified, force: args.force,
+    });
+    return emitSuccess({
+      args, command, status: res.dry_run ? 'dry_run' : 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
+      warnings: loaded.warnings, result: res, textBody: renderCutText(res, sanOpts),
+      footerExtras: { slice: res.slice_id, commit: res.commit_sha ? res.commit_sha.slice(0, 12) : 'none', behind: res.behind_base, branch: res.branch }, repoRoot,
+    });
+  }
   if (command === 'check-slice') {
     const res = await runCheckSlice({
       repoRoot, loaded, headRef: args.head, capOverride: args.cap, lineCountModeOverride: args.lineCountMode,
       runParity: args.runParity, parityFilesOverride: args.parityFiles, allowRepoCommands: args.allowRepoCommands,
-      receiptPath: args.receipt, maxOutputBytesOverride: args.maxOutputBytes,
+      receiptPath: args.receipt, maxOutputBytesOverride: args.maxOutputBytes, allowStaleBase: args.allowStaleBase,
+      planPath: args.planPath, sliceId: args.sliceId, labels: args.labels, approvedLabels: args.approvedLabels,
     });
     return emitSuccess({
       args, command, status: 'ok', configSource: loaded.configSource, trust: loaded.trust, refs: refsFromLoaded(loaded),
       warnings: loaded.warnings, result: res, textBody: renderCheckSliceText(res, sanOpts),
-      footerExtras: { lines: res.source_lines, cap: res.cap_source_lines, parity: res.parity_executed ? 'executed' : 'static' }, repoRoot,
+      footerExtras: { lines: res.source_lines, cap: res.cap_source_lines, behind: res.behind_base, parity: res.parity_executed ? 'executed' : 'static' }, repoRoot,
     });
   }
   if (command === 'parity') {
@@ -542,6 +544,22 @@ function handleStaticSubcommand(command: PortCommandName, args: ParsedArgs): num
   return null;
 }
 
+function renderGateResultText(
+  command: PortCommandName,
+  gate: unknown,
+  sanOpts: { publicSafe?: boolean; repoRoot?: string },
+): string {
+  if (command === 'plan') return renderPlanText(gate as Parameters<typeof renderPlanText>[0], sanOpts);
+  if (command === 'cut') return renderCutText(gate as Parameters<typeof renderCutText>[0], sanOpts);
+  if (command === 'check-slice') return renderCheckSliceText(gate as Parameters<typeof renderCheckSliceText>[0], sanOpts);
+  if (command === 'status') return renderStatusText(gate as Parameters<typeof renderStatusText>[0], sanOpts);
+  if (command === 'sync') return renderSyncText(gate as Parameters<typeof renderSyncText>[0], sanOpts);
+  if (command === 'audit') return renderAuditText(gate as Parameters<typeof renderAuditText>[0], sanOpts);
+  if (command === 'parity') return renderParityText(gate as Parameters<typeof renderParityText>[0], sanOpts);
+  if (command === 'gaps') return renderGapsText(gate as Parameters<typeof renderGapsText>[0], sanOpts);
+  return '';
+}
+
 function handleCliError(
   err: unknown,
   ctx: {
@@ -608,7 +626,7 @@ export async function portMain(argv: readonly string[]): Promise<number> {
   }
 
   const validCmds = new Set<PortCommandName>([
-    'init-config', 'schema', 'plan', 'check-slice', 'status', 'sync', 'audit', 'parity', 'gaps',
+    'init-config', 'schema', 'plan', 'cut', 'check-slice', 'status', 'sync', 'audit', 'parity', 'gaps',
   ]);
   if (!validCmds.has(args.command as PortCommandName)) {
     return emitPortError({
@@ -631,16 +649,7 @@ export async function portMain(argv: readonly string[]): Promise<number> {
   let loaded: LoadedPortConfig | undefined;
   const sanOpts = () => ({ publicSafe: args.publicSafe, repoRoot });
 
-  const renderGateForCmd = (gate: unknown): string => {
-    if (command === 'plan') return renderPlanText(gate as Parameters<typeof renderPlanText>[0], sanOpts());
-    if (command === 'check-slice') return renderCheckSliceText(gate as Parameters<typeof renderCheckSliceText>[0], sanOpts());
-    if (command === 'status') return renderStatusText(gate as Parameters<typeof renderStatusText>[0], sanOpts());
-    if (command === 'sync') return renderSyncText(gate as Parameters<typeof renderSyncText>[0], sanOpts());
-    if (command === 'audit') return renderAuditText(gate as Parameters<typeof renderAuditText>[0], sanOpts());
-    if (command === 'parity') return renderParityText(gate as Parameters<typeof renderParityText>[0], sanOpts());
-    if (command === 'gaps') return renderGapsText(gate as Parameters<typeof renderGapsText>[0], sanOpts());
-    return '';
-  };
+  const renderGateForCmd = (gate: unknown): string => renderGateResultText(command, gate, sanOpts());
 
   try {
     repoRoot = resolveRepoRoot(cwd);
@@ -670,9 +679,21 @@ export async function portMain(argv: readonly string[]): Promise<number> {
     if (args.edgesCmd && (args.ci || process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true')) {
       throw new PortError('PORT_USAGE', '--edges-cmd is refused in CI mode (declare commands.edges_cmd in base .gstack/port.json)');
     }
+    const preFetch = maybeFetchBaseBeforeConfig({
+      repoRoot,
+      command,
+      explicitBase: args.base,
+      overrideBase: args.overrideBase,
+      ci: args.ci,
+      fetchFlag: args.fetchFlag,
+      noFetchFlag: args.noFetchFlag,
+      remote: args.remote,
+      trust: args.trust,
+      configPath: args.configPath,
+    });
     loaded = loadPortConfig({
       repoRoot,
-      base: args.base,
+      base: preFetch.effectiveBaseArg ?? args.base,
       head: args.head ?? (command === 'check-slice' || command === 'gaps' || command === 'audit' ? 'HEAD' : undefined),
       trunk: args.trunk,
       overrideBase: args.overrideBase,

@@ -1282,11 +1282,19 @@ describe('port verification gate hardening', () => {
     fs.rmSync(path.join(rOptOut.repo, 'tests/parity/a.test.ts'));
     writeFileRel(rOptOut.repo, 'src/port/b.ts', 'export const b = 2;\n');
     commitAll(rOptOut.repo, 'delete stale test and edit b under require_per_slice:false');
+    const optOutRefused = runPort(
+      ['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--run-parity', '--allow-repo-commands', '--json'],
+      { cwd: rOptOut.repo, stateRoot: rOptOut.stateRoot },
+    );
+    expect(optOutRefused.status).toBe(1);
+    expect(optOutRefused.json().error.code).toBe('PORT_SLICE_UNEXPLAINED_DELETE');
+    git(rOptOut.repo, ['commit', '--amend', '-q', '-m', 'delete stale test and edit b under require_per_slice:false\n\nPort-Delete-Reason: tests/parity/a.test.ts -- retired stale test under opt-out']);
     const optOutRun = runPort(
       ['check-slice', '--ci', '--base', 'main', '--head', 'HEAD', '--run-parity', '--allow-repo-commands', '--json'],
       { cwd: rOptOut.repo, stateRoot: rOptOut.stateRoot },
     );
     expect(optOutRun.status).toBe(0);
+    expect(optOutRun.json().result.acknowledged_deletions.map((a: { path: string }) => a.path)).toEqual(['tests/parity/a.test.ts']);
 
     // 9d: gaps rejects directory citation (src:1), honors label policy on unchanged safe row edit, warns on missing CODEOWNERS during adoption
     const rDirCite = initRepo();

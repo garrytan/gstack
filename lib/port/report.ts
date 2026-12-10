@@ -16,6 +16,7 @@ import {
   PortError,
   type AuditResult,
   type CheckSliceResult,
+  type CutResult,
   type PlanResult,
   type PortCommandName,
   type PortJsonEnvelope,
@@ -340,17 +341,63 @@ export function renderPlanText(res: PlanResult, opts: { publicSafe?: boolean; re
   return sanitizeText(lines.join('\n'), opts);
 }
 
+export function renderCutText(res: CutResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
+  const lines: string[] = [
+    `Port Cut (${res.dry_run ? 'dry-run' : res.ref_state}): ${res.slice_id} -> ${res.branch}`,
+    `Base: ${res.base_ref} (${res.base_sha.slice(0, 12)}) | Onto: ${res.onto_ref} (${res.onto_sha.slice(0, 12)}) | Behind base: ${res.behind_base}`,
+    `Commit: ${res.commit_sha ? res.commit_sha.slice(0, 12) : 'none'} | Merged tree: ${res.merged_tree ? res.merged_tree.slice(0, 12) : 'none'}`,
+  ];
+  if (res.unlanded_predecessors.length > 0) {
+    lines.push('', `Unlanded Predecessors (${res.unlanded_predecessors.length}):`);
+    for (const u of res.unlanded_predecessors) {
+      lines.push(`- ${u.slice_id}: ${u.paths.join(', ')}`);
+    }
+  }
+  if (res.conflicts.length > 0) {
+    lines.push('', `Merge Conflicts (${res.conflicts.length}):`);
+    for (const c of res.conflicts) lines.push(`- ${c}`);
+  }
+  if (res.slice_check) {
+    lines.push(`Slice check: ${res.slice_check.source_lines} / ${res.slice_check.cap_source_lines} source lines (${res.slice_check.line_count_mode}; strict=${res.slice_check.strict ? 'yes' : 'no'})`);
+    for (const b of res.slice_check.blob_reverts ?? []) {
+      lines.push(`- [blob-revert:${b.kind}] ${b.path}: ${b.detail}`);
+    }
+    for (const u of res.slice_check.unexplained_deletions ?? []) {
+      lines.push(`- [unexplained-delete:${u.kind}] ${u.path}: ${u.detail}`);
+    }
+  }
+  return sanitizeText(lines.join('\n'), opts);
+}
+
 export function renderCheckSliceText(res: CheckSliceResult, opts: { publicSafe?: boolean; repoRoot?: string }): string {
+  const behindBase = res.behind_base ?? 0;
+  const behindCap = res.max_base_behind === null ? 'unlimited' : String(res.max_base_behind ?? 0);
+  const blobReverts = res.blob_reverts ?? [];
+  const unexplainedDels = res.unexplained_deletions ?? [];
+  const ackDels = res.acknowledged_deletions ?? [];
+  const ackRevs = res.acknowledged_reverts ?? [];
   const lines: string[] = [
     `Slice Check: ${res.head_ref} (${res.head_sha.slice(0, 12)}, tree ${res.tree_oid.slice(0, 12)})`,
-    `Source lines: ${res.source_lines} / ${res.cap_source_lines} (${res.line_count_mode}; excluded: ${res.excluded_lines}) | Strict: ${res.strict ? 'yes' : 'no'}`,
+    `Source lines: ${res.source_lines} / ${res.cap_source_lines} (${res.line_count_mode}; excluded: ${res.excluded_lines}) | Strict: ${res.strict ? 'yes' : 'no'} | Behind base: ${behindBase} (limit ${behindCap})`,
     `Required parity files (${res.required_parity_files.length}): ${res.required_parity_files.join(', ') || '(none)'}`,
   ];
-  if (res.missing_parity_files.length > 0) {
-    lines.push(`Missing parity files: ${res.missing_parity_files.join(', ')}`);
+  if (res.missing_parity_files.length > 0) lines.push(`Missing parity files: ${res.missing_parity_files.join(', ')}`);
+  if (res.strict_paths.length > 0) lines.push(`Strict paths: ${res.strict_paths.join(', ')}`);
+  if (blobReverts.length > 0) {
+    lines.push('', `Blob Reverts (${blobReverts.length}; recut via gstack-port cut --plan <plan.json> --slice <id>):`);
+    for (const b of blobReverts) lines.push(`- [${b.kind}] ${b.path}: ${b.detail}`);
   }
-  if (res.strict_paths.length > 0) {
-    lines.push(`Strict paths: ${res.strict_paths.join(', ')}`);
+  if (unexplainedDels.length > 0) {
+    lines.push('', `Unexplained Test/Guard Deletions (${unexplainedDels.length}):`);
+    for (const u of unexplainedDels) lines.push(`- [${u.kind}] ${u.path}: ${u.detail}`);
+  }
+  if (ackDels.length > 0) {
+    lines.push('', `Acknowledged Deletions (${ackDels.length}):`);
+    for (const a of ackDels) lines.push(`- ${a.path} [${a.accepted_by}]: ${a.reason}`);
+  }
+  if (ackRevs.length > 0) {
+    lines.push('', `Acknowledged Reverts (${ackRevs.length}):`);
+    for (const a of ackRevs) lines.push(`- ${a.path} [${a.accepted_by}]: ${a.reason}`);
   }
   if (res.arm_results.length > 0) {
     lines.push('', 'Parity Execution:');
@@ -359,9 +406,7 @@ export function renderCheckSliceText(res: CheckSliceResult, opts: { publicSafe?:
       if (a.detail) lines.push(`  detail: ${sanitizeText(a.detail, opts)}`);
     }
   }
-  if (res.receipt_path) {
-    lines.push(`Receipt: ${res.receipt_path} (verified=${Boolean(res.receipt_verified)})`);
-  }
+  if (res.receipt_path) lines.push(`Receipt: ${res.receipt_path} (verified=${Boolean(res.receipt_verified)})`);
   return sanitizeText(lines.join('\n'), opts);
 }
 

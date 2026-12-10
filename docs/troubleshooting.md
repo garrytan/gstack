@@ -4051,6 +4051,41 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 **Fix.** Restore the baseline counts or port the call so the capability gap only ratchets down.
 
+<a id="port-base-stale"></a>
+### `PORT_BASE_STALE` (exit 1)
+
+**Meaning.** The candidate or `--onto` commit is behind the live base branch beyond `limits.max_base_behind`. (Side effects: `none`, recovery: `retry_after_sync`, max retries: 1.)
+
+**Fix.** Fetch and merge or rebase onto the latest base commit (`behind=0`), then rerun gstack-port.
+
+<a id="port-slice-blob-revert"></a>
+### `PORT_SLICE_BLOB_REVERT` (exit 1)
+
+**Meaning.** A slice reverts a modified file to a superseded base blob, overwrites concurrent base edits from an unsynced trunk, or deletes a file changed on base. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Recut the slice with `gstack-port cut` (3-way merge) against live base, or for an intentional revert add a `Port-Revert-Reason` trailer (and maintainer approval label in CI).
+
+<a id="port-slice-unexplained-delete"></a>
+### `PORT_SLICE_UNEXPLAINED_DELETE` (exit 1)
+
+**Meaning.** A slice deletes, renames out of coverage, or replaces with a symlink a test or guard file without an exact-path `Port-Delete-Reason` commit trailer (or deletes an unlisted plan path). (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Restore the deleted test or guard file, or explain the exact repo-relative path in a `Port-Delete-Reason: <path> -- <reason>` commit trailer.
+
+<a id="port-cut-conflict"></a>
+### `PORT_CUT_CONFLICT` (exit 1)
+
+**Meaning.** Tree-level 3-way integration of the slice onto live base produced merge conflicts. (Side effects: `none`, recovery: `fix_code`, max retries: 0.)
+
+**Fix.** Sync trunk with live base via `gstack-port sync`, refresh the plan if needed, and rerun `gstack-port cut`.
+
+<a id="port-cut-predecessor-unlanded"></a>
+### `PORT_CUT_PREDECESSOR_UNLANDED` (exit 1)
+
+**Meaning.** One or more prerequisite slices or earlier `file_parts` have not landed on the target base yet. (Side effects: `none`, recovery: `retry_after_sync`, max retries: 0.)
+
+**Fix.** Land the listed predecessor slice(s) onto base first, or pass `--onto <predecessor-branch>` for a stacked local cut.
+
 <a id="port-gap-baseline-stale"></a>
 ### `PORT_GAP_BASELINE_STALE` (exit 1)
 
@@ -4197,6 +4232,13 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 **Meaning.** The unmodified baseline failed setup, build, or parity tests before any mutant was injected. (Side effects: `state_root_only`, recovery: `fix_code`, max retries: 0.)
 
 **Fix.** Make the baseline parity suite pass on the reported arm and file before running gstack-port audit.
+
+<a id="port-base-fetch-failed"></a>
+### `PORT_BASE_FETCH_FAILED` (exit 3)
+
+**Meaning.** Failed to fetch the configured remote base branch before evaluating or cutting a slice. (Side effects: `none`, recovery: `retry_after_sync`, max retries: 1.)
+
+**Fix.** Verify remote connectivity and branch name, then rerun gstack-port (or pass `--no-fetch` locally when offline).
 
 <a id="port-parity-harness-failed"></a>
 ### `PORT_PARITY_HARNESS_FAILED` (exit 3)
