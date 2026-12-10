@@ -1947,18 +1947,34 @@ construction:
    round 1 gets one, with no exception (GST-3562 A and part 3). A pass that applied no edits
    continues to Step 10: the loop ships with its deferred and noted items named in
    the PR body. A blocking finding still open after the last allowed step stops
-   the run and names the finding (path, severity, problem) for the lane's Captain
-   instead of a third round: the PR ships with its open notes or the Captain rules. A fix applied in the last allowed round gets one read-only
-   full review of the final head with no fix round (GST-3562 A); a fix after it
-   stops for the Captain. There are no fix-check or round grants (GST-3562 part 4).
+   the run and names the finding (path, severity, problem) instead of a third round:
+   the PR either parks or ships with its open notes once each open non-gate blocker
+   has a [ruled note](#ruled-notes) (`gstack-approvals rule`) and any open gate
+   finding has a [gate disposition](#gate-dispositions) (`gstack-approvals gate`,
+   since `rule` never closes a gate finding). Under crew policy
+   ([captain.md](../crew/docs/captain.md#roles)), the lane's Captain decides whether
+   to park or rerun and may record a ruled note directly only where the repository's
+   or crew's policy delegates that ruling; shipping past a genuine blocking finding
+   is otherwise a cited owner approval relayed in the owner's words with
+   `--owner-ref` (and a gate finding always requires the owner's words via
+   `gstack-approvals gate`).
+   A fix applied in the last allowed round gets one read-only full review of the
+   final head with no fix round (GST-3562 A); a fix after it stops for a
+   [ruled edit](#ruled-edits) or another read-only full review. There are no
+   fix-check or round grants (GST-3562 part 4).
 
 <a id="what-ends-a-run"></a>
 **What ends a /gstack-ship run (GST-3260).** Preflight opens the run in the checkout's
-run record (`git rev-parse --git-path gstack-ship-run`), and while it is open a
-full preflight, gate dispositions, lane exceptions and rulings
-without `--owner-ref` stop. Only gstack's commands end it: `finish` removes the
+run record (`git rev-parse --git-path gstack-ship-run`). While it is open
+(state `open`, `legacy` or `unreadable`), a full preflight stops (a `stopped`
+record still blocks reusing the same `--run` id, but a full preflight with a
+fresh `--run` id replaces it), and while it is `open`, `stopped`, `legacy` or
+`unreadable`, gate dispositions, lane exceptions and rulings without
+`--owner-ref` stop. Only gstack's commands end it: `finish` removes the
 record (only when the open PR's body names that run), `gstack-ship-receipt stop`
-marks it stopped (a new run's preflight replaces it), `gstack-skill-end` marks it finished on any
+marks it `stopped` (which still counts as open for `gstack-approvals rule`,
+`gate` and `lane-exception` until a new run's preflight replaces it or an ending
+command closes it), `gstack-skill-end` marks it finished on any
 outcome, the run's own Step 22 `gstack-ship-budget close` marks its open record finished (the next
 preflight does the same for an open record whose run's budget ledger already closed, GST-4109; that ledger is the one
 the run's preflight bound to its run id, so an earlier run's late close never ends a later run, GST-4132), and `gstack-ship-run abandon` ends a run that stopped working, never
@@ -1970,32 +1986,59 @@ under a run's readers; it is not proof of who
 the owner is.
 
 <a id="ruled-notes"></a>
-**Ruled notes (GST-1537).** R51's other answer to an open finding is the owner's
-ruling that it ships as a disclosed note, with the note listed. The owner records
-each ruling, one finding per row, through the approval record, outside the lane's
-/gstack-ship run, naming the stop head it ruled at:
+**Ruled notes (GST-1537).** R51's other answer to an open finding is a ruling
+that it ships as a disclosed note, with the note listed, recorded one finding per
+row through the approval record at the stop head:
 
 ```bash
 gstack-approvals rule --finding '<the finding's fingerprint>' --head <stop head> \
-  --reason '<why it ships as a note, one line>' --words '<the owner's exact words>' --by '<who ruled>'
+  --reason '<why it ships as a note, one line>' --words '<exact words>' --by '<who ruled>' \
+  [--owner-ref <thread code>:<message id or timestamp>]
 ```
 
 The row is an approved `gstack-approvals` row with scope `ruled_note <fingerprint> <head>`
 and ask `ruled_note <fingerprint> at <head>: <reason>`, with the head's full sha, so
 two findings ruled with the same reason in one reply get two rows, and a ruling at
 a later head is a new row. Its `by` is the ruler and its `recorded_at` the time.
-`rule` refuses a `--head` that is not a commit in the repository, a reason with a
-newline or control character, a `--by` naming gstack (any `--by` that starts with
-`gstack`, except a crew named `GStack <Name>` such as `GStack Minder`, which is a
-person's crew; `gstack` and `gstack no-stop default (K1)` are always refused), and a ruling while this
-checkout holds an open /gstack-ship run's record (the lane's own runner; a stopped, legacy or
-unreadable record counts, [what ends a run](#what-ends-a-run)) unless the lane
-relays the owner's words with `--owner-ref <thread code>:<message id or timestamp>`
-(on Capy the owner, a Captain, has no session on the lane's checkout). A relayed row's
+
+**Who may rule vs. what `gstack-approvals rule` enforces.** The repository
+**owner** and a crew's **Captain/controller** are distinct roles
+([captain.md](../crew/docs/captain.md#roles)). Under crew policy, shipping past
+a genuine blocking finding (or anything touching owner-only boundaries such as
+product/behaviour, security exposure, or budgets) is a **cited owner approval**:
+the controller asks the owner and relays the owner's exact words (`--words`),
+names the owner (`--by`), and cites the message (`--owner-ref`) rather than
+ruling in its own voice. An automated Captain/controller may record a ruling in
+its own voice (naming the crew in `--by`) only when the repository's or crew's
+policy explicitly delegates that review-cap ruling; a lane's own `/gstack-ship`
+runner never rules on its own findings.
+
+In the CLI today, `rule` always requires `--finding`, `--head` (a commit in the
+repository), one-line `--reason` (no newline or control character), `--words`,
+and `--by` (refusing any `--by` that starts with `gstack`, except a crew named
+`GStack <Name>` such as `GStack Minder`, which is a person's crew; `gstack` and
+`gstack no-stop default (K1)` are always refused). `--owner-ref` enforcement
+depends on run state:
+- **While this checkout holds an open `/gstack-ship` run record** (state `open`,
+  `stopped`, `legacy` or `unreadable`, [what ends a run](#what-ends-a-run)):
+  `rule` requires `--owner-ref <thread code>:<message id or timestamp>` alongside
+  `--words` and `--by`, and refuses without it (`APPROVAL_RULING_RUN_OPEN`,
+  [troubleshooting](../crew/docs/troubleshooting.md#approval-ruling-run-open)).
+  On Capy, neither the owner nor a separate Captain thread shares a session on
+  the lane's checkout, so the lane relays the ruling with `--owner-ref`.
+- **Once no `/gstack-ship` run is open** (the run record is absent, `finished`,
+  or `abandoned`): `rule` does not require `--owner-ref` and accepts `--words`
+  with any non-gstack `--by`, because the run record guards against an active
+  runner ruling on itself rather than proving caller identity. Passing
+  `--owner-ref` is still supported after a run ends and is recommended/expected
+  whenever relaying a cited owner approval to ship past a genuine blocker so the
+  approval record, receipt, and PR body preserve the link to the owner's words.
+
+When `--owner-ref` is given, the relayed row's
 source is `relayed:<owner ref>`, and its `RULED_NOTE:`, receipt entry and `Ruled note:`
 line say `(relayed from <owner ref>)`, so a reader can check the words against that
 message. On a repository gh does not report as private they say `(relayed from a private
-message)` instead, and the ref stays in the approval record. Without `--owner-ref` the refusal is `APPROVAL_RULING_RUN_OPEN`. `add` refuses a
+message)` instead, and the ref stays in the approval record. `add` refuses a
 `ruled_note` scope, so `rule` is the only path. A review-log field never makes a
 ruling: `ruled`, `action: "ruled"` or any other claim the lane writes on its own
 row is ignored. Step 16's `finish` reads the branch's rulings

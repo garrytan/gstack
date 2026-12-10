@@ -25,9 +25,11 @@ pending 300 characters, words 2,000). Exit 2. Nothing was written.
 `rule` and `lane-exception` refuse with this code too: a `--head` that is not
 a commit in the repository, a reason that is missing or holds a newline or
 control character, a `--by` naming gstack (a crew named `GStack <Name>`, such as
-`GStack Minder`, is not gstack and may record), any record while this checkout
-holds an open /gstack-ship run, and for `lane-exception` a `--files` list that is
-empty or holds whitespace. `add` refuses a `ruled_note` or
+`GStack Minder`, is not gstack and may record), `lane-exception` or `rule
+--not-security` while this checkout holds an open /gstack-ship run (`rule`
+without `--owner-ref` during an open run refuses with
+[`APPROVAL_RULING_RUN_OPEN`](#approval-ruling-run-open) instead), and for
+`lane-exception` a `--files` list that is empty or holds whitespace. `add` refuses a `ruled_note` or
 `test_lane_exception` scope ([ruled notes](../../docs/ship-policy.md#ruled-notes),
 [test-lane exceptions](../../docs/ship-policy.md#test-lane-exceptions)).
 `rule` refuses an `--owner-ref` that is not
@@ -38,23 +40,37 @@ without `--by`). Each of these checks prints its own line, and the shape
 refusal never repeats the rejected ref.
 
 **Fix.** Rerun the same command with the flag the line names, inside its caps
-(`gstack-approvals --help` lists each command's flags). A
-ruling or a test-lane exception is the owner's: record it from the owner's
-session, outside the lane's /gstack-ship run.
+(`gstack-approvals --help` lists each command's flags). A test-lane exception
+and `rule --not-security` must be recorded after the checkout's /gstack-ship
+run has ended (`finished` or `abandoned`); for a ruling while a run is open,
+relay it with `--owner-ref` ([ruled notes](../../docs/ship-policy.md#ruled-notes)).
 
 <a id="approval-ruling-run-open"></a>
 ### `gstack-approvals rule: ... (APPROVAL_RULING_RUN_OPEN)`
 
-**Meaning.** A /gstack-ship run is open on this checkout (its marker is in the git dir until
-finish), and `rule` was given no `--owner-ref`. A ruling is the owner's, and the run's own
-runner never rules on the findings it is stopped on. Exit 2. Nothing was written.
+**Meaning.** This checkout holds an open /gstack-ship run record (state `open`, `stopped`,
+`legacy` or `unreadable` in `git rev-parse --git-path gstack-ship-run`;
+[what ends a run](../../docs/ship-policy.md#what-ends-a-run)), and `rule` was given no
+`--owner-ref`. A run's own runner never rules on the findings it is stopped on. Exit 2.
+Nothing was written.
 
-**Fix.** On Capy the owner (a Captain) has no session on the lane's checkout, so the lane
-relays the ruling: `gstack-approvals rule --finding <fp> --head <stop head> --reason <why>
---words "<the owner's exact words>" --by "<the owner>" --owner-ref <thread code>:<message id
-or timestamp>`. The row, the receipt and the PR body's Ruled note line say it was relayed
-and from which message, so a reader can check the words against it. Otherwise record the
-ruling after the run stops.
+**Fix.** Relay the ruling with `--owner-ref`: `gstack-approvals rule --finding <fp>
+--head <stop head> --reason <why> --words "<exact words>" --by "<who ruled>"
+--owner-ref <thread code>:<message id or timestamp>`. On Capy, the owner and a
+Captain/controller are distinct roles ([captain.md](captain.md#roles)), and neither has a
+session on the lane's checkout: shipping past a genuine blocking finding (or anything
+outside delegated crew policy) is a cited owner approval, so `--words`, `--by` and
+`--owner-ref` cite the owner's message; a Captain/controller may rule under its own `--by`
+only where the repository's or crew's policy explicitly delegates that ruling, and still
+cites the ruling message via `--owner-ref` while a run is open. The row, the receipt and
+the PR body's Ruled note line say it was relayed and from which message (or `a private
+message` on non-private repos), so a reader can check the words against it. Once the run
+ends (`finish`, `gstack-skill-end`, `gstack-ship-budget close`, or `gstack-ship-run
+abandon` — note that `gstack-ship-receipt stop` leaves the record `stopped`, which still
+counts as open), `rule` accepts `--words` and any non-gstack `--by` without enforcing
+`--owner-ref`, though citing `--owner-ref` is still recommended/expected whenever relaying
+a cited owner approval to ship past a genuine blocker
+([ruled notes](../../docs/ship-policy.md#ruled-notes)).
 
 <a id="approval-record-secret"></a>
 ### `gstack-approvals: ... (APPROVAL_RECORD_SECRET)`
@@ -4335,10 +4351,15 @@ fix-check because findings no owner had ruled on still held it open. Fix-checks
 and their grants were removed in GST-3562 part 4, so finish no longer prints this.
 
 **Fix.** Run /gstack-ship again on the current head. A blocker the review leaves
-open goes to the lane's Captain, who rules it a note with `gstack-approvals rule
---finding <fingerprint> --head <commit> --reason '<why>' --words '<owner's exact
-words>' --by '<owner>'` ([ship-policy.md](../../docs/ship-policy.md#ruled-notes)) or parks the
-PR. A stopped final review or native reader row lists each finding still waiting
+open goes to the lane's Captain to park or close via the approval record: an
+ordinary (non-gate) blocker takes a ruled note with
+`gstack-approvals rule --finding <fingerprint> --head <commit> --reason '<why>'
+--words '<exact words>' --by '<who ruled>' [--owner-ref <thread code>:<message id or timestamp>]`
+(relaying the owner's cited approval with `--owner-ref` for a genuine blocker or
+anything outside delegated crew policy, or ruling under the Captain's own `--by`
+only where crew policy delegates it; [ruled notes](../../docs/ship-policy.md#ruled-notes)),
+while a gate finding carrying a `gate_id` requires a gate disposition via
+`gstack-approvals gate` instead ([gate dispositions](../../docs/ship-policy.md#gate-dispositions)). A stopped final review or native reader row lists each finding still waiting
 for a ruling in its `gstack-review-read` reason, a `noted` CRITICAL included, so
 rule each listed fingerprint at the head it names.
 
@@ -4356,8 +4377,14 @@ their own path (an `open` gate finding makes the PR a draft) and are not
 counted here.
 
 **Fix.** Fix the finding, commit, and run /gstack-ship again on the new head; that
-run's Step 9 row records it `fixed`. If it should ship unfixed, take the stop
-to the owner: their ruled note (`gstack-approvals rule`) closes it. There are no
+run's Step 9 row records it `fixed`. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note
+(`gstack-approvals rule`): relay the owner's cited approval with `--owner-ref`
+for a genuine blocker or anything outside delegated crew policy (enforced while
+a /gstack-ship run is open and expected even after it ends), or record under the
+Captain's own `--by` only where the repository's or crew's policy explicitly
+delegates that ruling ([ruled notes](../../docs/ship-policy.md#ruled-notes)).
+(Gate findings keep their own path via `gstack-approvals gate`,
+[gate dispositions](../../docs/ship-policy.md#gate-dispositions).) There are no
 fix-check grants (GST-3562 part 4). Never edit the review-log row or the loop file to
 drop the finding, and never write the receipt by hand
 ([ship-policy.md](../../docs/ship-policy.md#ship-receipt)).
@@ -4562,11 +4589,19 @@ final head; this stop then means that review found a blocker or a gate-class edi
 notes; a fix applied after it, even below the floor, stops for the lane's
 Captain (GST-3562 A).
 
-**Fix.** The lane's Captain decides: ship with the open notes listed, park, or
-keep the fix and run /gstack-ship again for one more read-only full review of the final
-head. There are no round grants (GST-3562 part 4): the Captain rules a blocker a
-note with `gstack-approvals rule`, or the PR parks. This is not an owner ask
-([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)).
+**Fix.** The lane's Captain decides whether to park, keep the fix and run
+/gstack-ship again for one more read-only full review of the final head, or ship
+with the open notes listed. There are no round grants (GST-3562 part 4), so this
+never triggers an owner ask for another review round
+([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)). An open non-gate blocking finding still needs a ruled note via
+`gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never
+closed by `rule` and requires `gstack-approvals gate` with the owner's words,
+[gate dispositions](../../docs/ship-policy.md#gate-dispositions)): the Captain
+may record a ruled note directly only where the repository's or crew's policy
+explicitly delegates that ruling, while shipping past a genuine blocker (or
+anything touching owner-only boundaries) requires a cited owner approval relayed
+with `--words`, `--by` and `--owner-ref`
+([ruled notes](../../docs/ship-policy.md#ruled-notes), [captain.md](captain.md#roles)).
 
 <a id="stop-unbound"></a>
 ### `STOP_UNBOUND`
