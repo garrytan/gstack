@@ -400,17 +400,17 @@ async function runCommands(env: TrainEnv, t: TrainRecord, units: GateUnit[], lin
 export async function advanceGeneric(env: TrainEnv, t: TrainRecord, lines: string[], describe: (t: TrainRecord) => string[]): Promise<TrainOut> {
   const run = trainFile(t.nonce);
   const slug = repoSlug(env.ctx);
-  if (!slug) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: 'gh repo view could not name the repository' }, lines, `${Q} train build --train ${t.nonce}`, run);
+  if (!slug) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: 'gh repo view could not name the repository' }, lines, `${Q} train build --train ${shellArg(t.nonce)}`, run);
   const lease = trainLease(t);
-  if ('code' in lease) return outPending(lease, lines, `${Q} train build --train ${t.nonce} (once that process finishes)`, run);
+  if ('code' in lease) return outPending(lease, lines, `${Q} train build --train ${shellArg(t.nonce)} (once that process finishes)`, run);
   try {
     Object.assign(t, loadTrain(t.nonce) ?? {});
     const pushed = pushPrefixes(env, t);
-    if (pushed) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: pushed }, lines, `${Q} train build --train ${t.nonce}`, run);
+    if (pushed) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: pushed }, lines, `${Q} train build --train ${shellArg(t.nonce)}`, run);
     const units = gateUnits(env.train.gates!);
     if (t.verdict) return outOk([...lines, ...describe(t), `VERDICT: ${t.verdict.kind.toUpperCase()} (settled; nothing dispatched)`], genericNext(t), run);
     const live = attemptsOf(t).find(a => commandLive(a, env.train.gates![a.gate ?? -1]));
-    if (live) return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `command run ${live.id} is still running under process ${live.owner!.pid} on ${live.owner!.host}` }, lines, `${Q} train verdict --train ${t.nonce} (once that run finishes)`, run);
+    if (live) return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `command run ${live.id} is still running under process ${live.owner!.pid} on ${live.owner!.host}` }, lines, `${Q} train verdict --train ${shellArg(t.nonce)} (once that run finishes)`, run);
     reconcile(env, slug, t);
     const unsent = await dispatchWorkflows(env, slug, t, units, lines);
     const capped = unsent ? null : await runCommands(env, t, units, lines);
@@ -418,7 +418,7 @@ export async function advanceGeneric(env: TrainEnv, t: TrainRecord, lines: strin
     save(env, t);
     if (unsent) return outRefused(unsent, [...lines, ...describe(t)], `run ${Q} train doctor and fix the workflow on the base branch, then build a new train on the new main: ${Q} train build ${prsArgs(t.slots, t.explicit_order)}`, run);
     if (capped) return outRefused(capped, [...lines, ...describe(t)], `raise the gate's spend_cap_usd (or lower its timeout_sec) on the base branch, then build a new train on the new main: ${Q} train build ${prsArgs(t.slots, t.explicit_order)}`, run);
-    return outOk([...lines, ...describe(t), `GATES: ${units.length} unit(s) on ${t.gated!.length} prefix(es); record: ${run}`], `${Q} train verdict --train ${t.nonce}`, run);
+    return outOk([...lines, ...describe(t), `GATES: ${units.length} unit(s) on ${t.gated!.length} prefix(es); record: ${run}`], `${Q} train verdict --train ${shellArg(t.nonce)}`, run);
   } finally { lease.release(); }
 }
 
@@ -505,14 +505,14 @@ function verdictFailure(t: TrainRecord, v: GenericVerdict): QueueFailure {
 export function genericVerdict(env: TrainEnv, t: TrainRecord): TrainOut {
   const run = trainFile(t.nonce);
   const slug = repoSlug(env.ctx);
-  if (!slug) return outPending({ code: 'QUEUE_PROOF_MISSING', message: 'gh repo view could not name the repository' }, [], `${Q} train verdict --train ${t.nonce}`, run);
+  if (!slug) return outPending({ code: 'QUEUE_PROOF_MISSING', message: 'gh repo view could not name the repository' }, [], `${Q} train verdict --train ${shellArg(t.nonce)}`, run);
   if (!t.verdict) {
     const lease = trainLease(t);
-    if ('code' in lease) return outPending(lease, [], `${Q} train verdict --train ${t.nonce} (once that process finishes)`, run);
+    if ('code' in lease) return outPending(lease, [], `${Q} train verdict --train ${shellArg(t.nonce)} (once that process finishes)`, run);
     try {
       Object.assign(t, loadTrain(t.nonce) ?? {});
       const live = t.verdict ? null : attemptsOf(t).find(a => commandLive(a, env.train.gates![a.gate ?? -1]));
-      if (live) return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `command run ${live.id} is still running under process ${live.owner!.pid} on ${live.owner!.host}; nothing read or saved` }, [], `${Q} train verdict --train ${t.nonce} (once that run finishes)`, run);
+      if (live) return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `command run ${live.id} is still running under process ${live.owner!.pid} on ${live.owner!.host}; nothing read or saved` }, [], `${Q} train verdict --train ${shellArg(t.nonce)} (once that run finishes)`, run);
       if (!t.verdict) {
         reconcile(env, slug, t);
         for (const a of attemptsOf(t)) {
@@ -534,7 +534,7 @@ export function genericVerdict(env: TrainEnv, t: TrainRecord): TrainOut {
   const v = t.verdict;
   if (!v) {
     const waiting = t.gated!.some(p => /not dispatched/.test(p.detail ?? ''));
-    return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `prefix gates still running${waiting ? ' or waiting for their serial turn' : ''}` }, lines, waiting ? `${Q} train build --train ${t.nonce}` : `${Q} train verdict --train ${t.nonce}`, run);
+    return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `prefix gates still running${waiting ? ' or waiting for their serial turn' : ''}` }, lines, waiting ? `${Q} train build --train ${shellArg(t.nonce)}` : `${Q} train verdict --train ${shellArg(t.nonce)}`, run);
   }
   lines.push(`VERDICT: ${v.kind.toUpperCase()} train ${t.nonce} landable=${v.landable}/${t.slots.length}${v.culprit ? ` culprit=#${v.culprit}` : ''}`);
   return v.kind === 'green' ? outOk(lines, genericNext(t), run) : outFailed(verdictFailure(t, v), lines, genericNext(t), run);

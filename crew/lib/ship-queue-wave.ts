@@ -254,7 +254,7 @@ function changed(env: TrainEnv, head: string): { files: string[]; lines: number;
 }
 
 const areaOf = (env: TrainEnv) => (f: string) => areaKey(f, dir => fs.existsSync(path.join(env.ctx.repoRoot, dir, 'SKILL.md.tmpl')));
-const buildCmd = (area: string, pins: Array<{ pr: string; head: string }>) => `${Q} wave build --area ${area} --prs ${pins.map(p => `${p.pr}@${p.head}`).join(',')}`;
+const buildCmd = (area: string, pins: Array<{ pr: string; head: string }>) => `${Q} wave build --area ${shellArg(area)} --prs ${shellArg(pins.map(p => `${p.pr}@${p.head}`).join(','))}`;
 
 function setup(ctx: QueueContext): TrainEnv | TrainOut {
   const fetchErr = fetchBase(ctx);

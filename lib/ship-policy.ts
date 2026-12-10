@@ -13,7 +13,7 @@
  * ship-policy, lib/restamp.ts, lib/tree-receipt.ts, lib/ship-receipt.ts.
  */
 import { spawnSync } from 'node:child_process';
-import { shellArg } from './run-evidence';
+import { shellArg, WORKFLOW_FILE_64 as WORKFLOW_FILE } from './run-evidence';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { defaultBaseBranch, noDefaultBaseLine, usableBase } from './default-base';
@@ -362,8 +362,7 @@ const TRAIN_FIELDS: Record<Exclude<keyof TrainPolicy, 'gates' | 'land'>, (v: unk
   trial_reservation_usd: v => (typeof v === 'number' && v > 0 && v <= 100 ? null : 'must be dollars above 0 and at most 100'),
 };
 
-const WORKFLOW_FILE = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]{1,64}\.ya?ml$/;
-const CHECK_NAME = /^(?!\s)[^\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2060\u206a-\u206f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]{1,100}(?<!\s)$/;
+export const CHECK_NAME = /^(?!\s)[^\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2060\u206a-\u206f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]{1,100}(?<!\s)$/;
 const GENERIC_TRAIN_KEYS = ['gates', 'land', 'max_size', 'fill_hours'];
 
 /** Whether a raw train block uses the generic keys (gates or land), which need TRAIN_GATES_KEY_VERSION. */
@@ -662,7 +661,7 @@ function git(repoRoot: string, args: string[]): { ok: boolean; out: string; err:
 export function resolveBaseBranch(repoRoot: string, explicit?: string): string {
   const explicitBase = explicit?.trim().replace(/^origin\//, '');
   if (explicitBase && usableBase(explicitBase)) return explicitBase;
-  if (explicitBase) process.stderr.write(`gstack: ignoring unusable --base '${explicitBase}': a base name cannot start with '-' or carry whitespace or controls; resolving the default base instead\n`);
+  if (explicitBase) process.stderr.write(`gstack: ignoring unusable --base ${JSON.stringify(explicitBase)}: a base name cannot start with '-' or carry whitespace or controls; resolving the default base instead\n`);
   const found = defaultBaseBranch(repoRoot);
   if (!found.branch && found.skipped) process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);
   return found.branch ?? 'main';

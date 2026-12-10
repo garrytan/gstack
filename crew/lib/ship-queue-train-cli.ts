@@ -7,6 +7,7 @@
  * Loaded by the bin only when one of those paths runs.
  */
 import { EXIT, formatResult } from '../../lib/headless-artifacts';
+import { WORKFLOW_FILE } from '../../lib/run-evidence';
 import { RESULT_CODES } from '../../lib/result-codes';
 import type { QueueContext } from '../../lib/ship-queue';
 import { buildTrain, pruneTrains, trainStatus, type TrainOut } from './ship-queue-train';
@@ -174,7 +175,7 @@ export async function readyMain(ctx: QueueContext, args: string[], base: { pr: s
   if (args.includes('--broad') && !screen) return usage('--broad selects the screen policy; it needs --screen');
   const dispatchCi = flag(args, '--dispatch-ci');
   const workflows = dispatchCi === undefined ? [] : dispatchCi.split(',').map(s => s.trim()).filter(Boolean);
-  if (dispatchCi !== undefined && (!workflows.length || workflows.some(w => !/^(?!-)(?=[A-Za-z0-9_])[\w.()-]+\.ya?ml$/.test(w)))) return usage('--dispatch-ci names workflow files under .github/workflows, comma-separated (free-tests.yml,windows-smoke.yml)');
+  if (dispatchCi !== undefined && (!workflows.length || workflows.some(w => !WORKFLOW_FILE.test(w)))) return usage('--dispatch-ci names workflow files under .github/workflows, comma-separated (free-tests.yml,windows-smoke.yml)');
   const timeoutSec = positive(flag(args, '--timeout'), 2700);
   if (!Number.isFinite(timeoutSec)) return usage('--timeout needs a positive number of seconds');
   const fixer = flag(args, '--fixer');

@@ -86,10 +86,11 @@ export type RunVerdict = { ok: true; evidence: RunEvidence } | { ok: false; reas
 const SHA = /^[0-9a-f]{40}$/;
 const RUN_EVENTS = ['push', 'workflow_dispatch', 'pull_request'];
 const PROFILE_KEYS = ['workflow', 'events', 'jobs', 'artifact', 'max_age_hours', 'os', 'skippable'];
-const WORKFLOW_FILE = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]+\.ya?ml$/;
+export const WORKFLOW_FILE = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]+\.ya?ml$/;
+export const WORKFLOW_FILE_64 = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.()-]{1,64}\.ya?ml$/;
 /** A word pasted into a shell as one argument: left bare when it is plain, single-quoted otherwise (a workflow file named `deploy(staging).yml`). */
 export const shellArg = (s: string) => (/^[\w.\/@][\w.\/@%+=:,-]*$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
-const NAME = /^[A-Za-z0-9_.\/-]{1,128}$/;
+const NAME = /^(?!-)[A-Za-z0-9_.\/-]{1,128}$/;
 /** A profile is named after the lane it clears (`clear --run`), so its name takes the parentheses a workflow file name may carry, as in `deploy(staging).yml/build`; artifact names stay plain. */
 const PROFILE_NAME = /^(?!-)(?=[A-Za-z0-9_])[A-Za-z0-9_.\/()-]{1,128}$/;
 export const DEFAULT_MAX_AGE_HOURS = 24;

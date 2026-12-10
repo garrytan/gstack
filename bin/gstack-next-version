@@ -691,7 +691,7 @@ function fetchGitClaimed(
         warnings.push(
           `origin/${branch}: VERSION unreadable even after a targeted fetch — ` +
             `counted as an UNKNOWN claim; allocation may collide with this branch. ` +
-            `Run \`git fetch origin ${shellArg(`refs/heads/${branch}:refs/remotes/origin/${branch}`)}\` and re-run to verify.`,
+            `Run \`git fetch origin ${shellArg(`+refs/heads/${branch}:refs/remotes/origin/${branch}`)}\` and re-run to verify.`,
         );
       }
     }

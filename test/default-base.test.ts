@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { baseContainsHead, defaultBaseBranch } from '../lib/default-base';
+import { baseContainsHead, defaultBaseBranch, usableBase } from '../lib/default-base';
 import { buildContext } from '../lib/pregate/context';
 import { runScriptSync } from '../lib/script-invocation';
 import { extractReceipt } from '../lib/ship-receipt';
@@ -126,11 +126,26 @@ describe('resolveBaseBranch skips an origin/HEAD that names the checked-out bran
       expect(resolveBaseBranch(fx.control, 'origin/-evil')).toBe('main');
       expect(resolveBaseBranch(fx.control, 'a:b')).toBe('main');
       expect(resolveBaseBranch(fx.control, 'a..b')).toBe('main');
+      expect(usableBase('main')).toBe(true);
+      expect(usableBase('release(x)')).toBe(true);
+      expect(usableBase('-evil')).toBe(false);
+      expect(usableBase('a b')).toBe(false);
+      expect(usableBase('a:b')).toBe(false);
+      expect(usableBase('a..b')).toBe(false);
+      expect(usableBase('a//b')).toBe(false);
+      expect(usableBase('a@{1}')).toBe(false);
+      expect(usableBase('/main')).toBe(false);
+      expect(usableBase('main/')).toBe(false);
+      expect(usableBase('.hidden')).toBe(false);
+      expect(usableBase('foo.lock')).toBe(false);
+      expect(usableBase('')).toBe(false);
       git(fx.control, 'checkout', '-q', 'main');
       try { expect(resolveBaseBranch(fx.control)).toBe('main'); } finally { git(fx.control, 'checkout', '-q', 'pr-branch'); }
     });
     withEnv({ ...fx.env, PATH: `${fx.releaseGh}${path.delimiter}${process.env.PATH}` }, () => expect(resolveBaseBranch(fx.clone)).toBe('release'));
     withEnv({ ...fx.env, PATH: `${fx.dashGh}${path.delimiter}${process.env.PATH}` }, () => expect(resolveBaseBranch(fx.clone)).toBe('main'));
+    git(fx.clone, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/-evil');
+    try { expect(resolveBaseBranch(fx.clone)).toBe('main'); } finally { git(fx.clone, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'); }
   });
 });
 

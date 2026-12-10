@@ -43,6 +43,9 @@ _dc_url() { printf '(%s; %s#%s)' "$1" "$DOCS" "$(gstack_result_anchor "$1")"; }
 # itself says `fix: ...` (the floor, a skipped upgrade, a Node pin).
 _dc_row() {
   local status="$1" id="$2" detail="$3" fix="${4:-}" code="${5:-}"
+  detail=$(printf %s "$detail" | tr '	
+' '   '); fix=$(printf %s "$fix" | tr '	
+' '   ')
   _dc_rows="$_dc_rows$status	$id	$detail	$fix	$code
 "
   [ "$status" = FAIL ] && _dc_failed="${_dc_failed:+$_dc_failed,}$id"
@@ -466,6 +469,7 @@ _dc_check_revision() {
     _dc_row PASS revision "$installed${head:+ ($head)} matches --revision $want$_dc_min_note"
     return
   fi
+  case "$want" in -*) _dc_row FAIL revision "--revision $want starts with '-'" "pass a revision named like a branch or tag, without a leading dash" REVISION_UNMET; return;; esac
   target=$(git -C "$ROOT_REAL" rev-parse --verify --quiet "$want^{commit}" 2>/dev/null | clamp '0-9a-f' 40)
   if [ -n "$target" ] && [ "$target" = "$(git -C "$ROOT_REAL" rev-parse HEAD 2>/dev/null)" ]; then
     _dc_row PASS revision "$installed ($head) is --revision $want$_dc_min_note"

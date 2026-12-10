@@ -76,6 +76,9 @@ describe('gstack-review-plan run by itself stops at its own limit (GST-1855)', (
     sh(work, "git push -q origin 'HEAD:refs/heads/rel\"x'");
     const quotedPlan = spawnSync(PLAN, ['--base', 'rel"x'], { cwd: work, env: { ...env, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
     expect(quotedPlan.stderr).toContain('step="gstack-review-plan --base rel\\"x" reason=timeout');
+    sh(work, "git push -q origin 'HEAD:refs/heads/rel\"x'");
+    const quotedPlan = spawnSync(PLAN, ['--base', 'rel"x'], { cwd: work, env: { ...env, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
+    expect(quotedPlan.stderr).toContain('step="gstack-review-plan --base rel\\"x" reason=timeout');
     const ok = spawnSync(PLAN, ['--base', 'main'], { cwd: work, env, encoding: 'utf8', timeout: 120_000 });
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toContain('REVIEW_PLAN:');

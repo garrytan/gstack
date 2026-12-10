@@ -39,7 +39,7 @@ describe('lib/no-stop: what qualifies', () => {
     expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'one\ntwo', evidence: 'run 1', prior: [], diff: TIMEOUT, root: ROOT })).toMatchObject({ ok: false, reason: expect.stringContaining('one line each') });
     expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'one\rtwo', evidence: 'run 1', prior: [], diff: TIMEOUT, root: ROOT })).toMatchObject({ ok: false });
     expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'r', evidence: 'run\n1', prior: [], diff: TIMEOUT, root: ROOT })).toMatchObject({ ok: false });
-    for (const c of ['\u2028', '\u2029', '\u0085', '\t']) {
+    for (const c of ['\u2028', '\u2029', '\u0085', '\t', '\u0007']) {
       expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'a' + c + 'b', evidence: 'run 1', prior: [], diff: TIMEOUT, root: ROOT }).ok).toBe(false);
       expect(checkNoStop({ cls: 'scoped-fix-check', reason: 'r', evidence: 'run' + c + '1', prior: [], diff: TIMEOUT, root: ROOT }).ok).toBe(false);
     }
