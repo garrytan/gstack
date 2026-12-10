@@ -48,6 +48,9 @@ describe('pass names the plan step and its limit when the plan does not finish (
     quoteSh("git push -q origin 'HEAD:refs/heads/rel\"x'");
     const quoted = spawnSync(DISPATCH, ['pass', '--base', 'rel"x', '--out', path.join(dollarRoot, 'run2'), '--pass', 'timeout-p1'], { cwd: quoteWork, env: { ...dollarEnv, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
     expect(quoted.stderr).toContain('step="gstack-review-plan --base rel\\"x" reason=timeout');
+    quoteSh("git push -q origin 'HEAD:refs/heads/rel`x'");
+    const ticked = spawnSync(DISPATCH, ['pass', '--base', 'rel`x', '--out', path.join(dollarRoot, 'run3'), '--pass', 'timeout-p1'], { cwd: quoteWork, env: { ...dollarEnv, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
+    expect(ticked.stderr).toContain('step="gstack-review-plan --base rel\\`x" reason=timeout');
     expect(r.stderr.trimEnd().endsWith('(REVIEW_PLAN_STOPPED)')).toBe(true);
     expect(r.stdout).not.toContain('MANIFEST:');
     expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
@@ -73,9 +76,6 @@ describe('gstack-review-plan run by itself stops at its own limit (GST-1855)', (
     expect(r.stderr).toContain('step="gstack-review-plan --base main" reason=timeout timeout_ms=1 signal=SIGTERM');
     expect(r.stderr.trimEnd().endsWith('(REVIEW_PLAN_STOPPED)')).toBe(true);
     expect(r.stdout).not.toContain('REVIEW_PLAN:');
-    sh(work, "git push -q origin 'HEAD:refs/heads/rel\"x'");
-    const quotedPlan = spawnSync(PLAN, ['--base', 'rel"x'], { cwd: work, env: { ...env, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
-    expect(quotedPlan.stderr).toContain('step="gstack-review-plan --base rel\\"x" reason=timeout');
     sh(work, "git push -q origin 'HEAD:refs/heads/rel\"x'");
     const quotedPlan = spawnSync(PLAN, ['--base', 'rel"x'], { cwd: work, env: { ...env, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
     expect(quotedPlan.stderr).toContain('step="gstack-review-plan --base rel\\"x" reason=timeout');

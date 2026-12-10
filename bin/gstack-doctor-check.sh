@@ -463,6 +463,7 @@ _dc_check_revision() {
     _dc_row PASS revision "${installed:-unknown}${head:+ ($head)}$_dc_min_note"
     return
   fi
+  case "$want" in -*) _dc_row FAIL revision "--revision $want starts with '-'" "pass a revision named like a branch or tag, without a leading dash" REVISION_UNMET; return;; esac
   if [ "$want" = "$installed" ] || [ "$want" = "v$installed" ]; then
     _dc_row PASS revision "$installed${head:+ ($head)} matches --revision $want$_dc_min_note"
     return

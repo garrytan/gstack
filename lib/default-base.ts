@@ -38,7 +38,7 @@ const commit = (cwd: string, ref: string) => read('git', ['rev-parse', '--verify
 const ancestor = (cwd: string, a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd, timeout: 30_000, stdio: 'ignore' }).status === 0;
 
 /** A base name a printed git command can carry: never option-like, never blank or control-bearing. */
-export const usableBase = (b: string) => b !== '' && !b.startsWith('-') && !b.startsWith('+') && !b.includes('\\') && b !== '@' && !b.endsWith('.') && !/[\s\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u206f\ufeff:]/.test(b) && !b.includes('..') && !b.includes('//') && !b.includes('@{') && !b.startsWith('/') && !b.endsWith('/') && !b.split('/').some(c => c.startsWith('.') || c.endsWith('.lock'));
+export const usableBase = (b: string) => b !== '' && !b.startsWith('-') && !b.startsWith('+') && !b.includes('\\') && b !== '@' && !b.endsWith('.') && !/[\s\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u206f\ufeff:]/.test(b) && spawnSync('git', ['check-ref-format', '--branch', b], { encoding: 'utf8', timeout: 5_000 }).status === 0;
 
 export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['origin']): DefaultBase {
   const current = read('git', ['symbolic-ref', '--quiet', 'HEAD'], cwd, 30_000).replace(/^refs\/heads\//, '');

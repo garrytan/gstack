@@ -118,6 +118,9 @@ describe('gstack-doctor --check', () => {
     const sr = row(spaced, []);
     expect(sr.rows.claude.status).toBe('FAIL');
     expect(sr.rows.claude.rest).toContain(`fix: cd ${spaced.root.replaceAll(' ', '\\ ')} && ./setup --host claude --no-prefix`);
+    const dashRev = row(spaced, ['--revision', '-x']);
+    expect(dashRev.rows.revision.status).toBe('FAIL');
+    expect(dashRev.rows.revision.rest).toContain("starts with '-'");
     expect(r.trailer).toBe('gstack: fail claude');
     expect(JSON.parse(doctor(f, ['--json']).out).for).toBe('installed-hosts:none(claude required)');
   });

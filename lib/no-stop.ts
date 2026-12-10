@@ -172,7 +172,7 @@ export function ledgerPath(cwd: string): string | null {
 export function readLedger(file: string | null): NoStopRecord[] {
   if (!file || !fs.existsSync(file)) return [];
   const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
-  return Array.isArray(rows) ? rows : [];
+  return Array.isArray(rows) ? rows.filter(r => r && typeof r.class === 'string' && typeof r.reason === 'string' && typeof r.evidence === 'string') : [];
 }
 
 export function appendLedger(file: string, record: NoStopRecord): NoStopRecord[] {

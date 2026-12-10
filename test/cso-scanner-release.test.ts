@@ -56,6 +56,7 @@ describe('CSO scanner release inputs', () => {
     //   fails_when=a paren signer is refused, a subdir/dash signer validates, or the row drops the signer; why_new=SIGNER_WORKFLOW widened for parens with no test; seam=scannerBuildMatrix rows; no_claim=attestation verification itself
     const parenSigner = reviewedInputs() as any; parenSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/deploy(x).yml'; expect(scannerBuildMatrix(parenSigner).include).toHaveLength(12);
     expect(scannerBuildMatrix(parenSigner).include.some((r: any) => String(r.baseAttestation?.signerWorkflow).endsWith('.github/workflows/deploy(x).yml'))).toBe(true);
+    const dotRepoSigner = reviewedInputs() as any; dotRepoSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/.github/.github/workflows/release.yml'; expect(scannerBuildMatrix(dotRepoSigner).include).toHaveLength(12);
     const subdirSigner = reviewedInputs() as any; subdirSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/sub/deploy.yml'; expect(() => scannerBuildMatrix(subdirSigner)).toThrow('INVALID_UPSTREAM_EVIDENCE');
     const dashSigner = reviewedInputs() as any; dashSigner.profiles[0].baseImages['linux/amd64'].signerWorkflow = 'example/scanner/.github/workflows/-x.yml'; expect(() => scannerBuildMatrix(dashSigner)).toThrow('INVALID_UPSTREAM_EVIDENCE');
   });
