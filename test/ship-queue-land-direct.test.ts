@@ -669,6 +669,10 @@ describe('land --pin: refusals (nothing merged)', () => {
     refused(fx, missing, 'QUEUE_LAND_CHECKS');
     expect(missing.err).toContain('Check VERSION is not stale vs queue');
     expect(missing.out + missing.err).toContain('cannot be dispatched, so edit the PR title or body to rerun it');
+    fx.write(d => { Object.assign(d.prs['17'], { headRefName: 'fix(x)', headRefOid: pin }); });
+    const paren = land(fx, '17', pin);
+    refused(fx, paren, 'QUEUE_LAND_CHECKS');
+    expect(paren.out + paren.err).toContain("gh workflow run <workflow> --ref 'fix(x)')");
   }, 90_000);
 
   // Value: protects=land never merges a pin whose failed check run sits in an earlier workflow-run attempt that GitHub's default filter=latest hides

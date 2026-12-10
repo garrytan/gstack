@@ -454,6 +454,9 @@ describe('ready --dispatch-ci', () => {
     fx.write(d => { (d.prs['1'] as any).isCrossRepository = false; d.rules['deploy(staging).yml'] = { ci: 'deploy', conclusion: 'failure', headSha: head }; });
     const paren = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
     expect([paren.status, line(paren.out, 'CI_DISPATCH:')]).toEqual([EXIT.refused, expect.stringMatching(/^CI_DISPATCH: 'deploy\(staging\)\.yml' --ref pr-1 run \d+ /)]);
+    fx.write(d => { d.runs.length = 0; d.rules['deploy(staging).yml'] = { fail: true }; });
+    const refusedParen = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen', '--dispatch-ci', 'deploy(staging).yml', '--timeout', '5']);
+    expect([refusedParen.status, refusedParen.err]).toEqual([EXIT.refused, expect.stringContaining("gh workflow run 'deploy(staging).yml' --ref pr-1 failed (HTTP 422: dispatch refused)")]);
   }, 120_000);
 
   // Value: protects=a conflicting PR cut before main gained windows-smoke.yml still gets its free-tests dispatch when the hint names both workflows (GitHub reads the workflow file from the branch, so dispatching the missing one could only fail);

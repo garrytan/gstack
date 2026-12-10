@@ -75,6 +75,10 @@ describe('findCarry', () => {
     expect(why(carry(source([run(4), run(6, { status: 'in_progress', conclusion: null })], { 4: record(4) })))).toBe('no_verified_run');
     expect(why(carry(source([run(4)], { 4: record(4) }, [{ name: 'free-tests', conclusion: 'success', completed_at: '2026-10-30T00:00:00Z' }])))).toBe('no_verified_run');
     expect(why(carry(source([run(4)], { 4: record(4, { files: [] }) })))).toBe('no_tests');
+    const paren = source([run(4, { path: '.github/workflows/deploy(x).yml' })], { 4: record(4, { files: [] }) });
+    paren.profiles['ci-reuse/free-tests'] = { ...PROFILE, workflow: 'deploy(x).yml' };
+    const parenWhy = carry(paren);
+    expect([why(parenWhy), parenWhy.ok ? '' : parenWhy.detail]).toEqual(['no_tests', expect.stringContaining("(gh workflow run 'deploy(x).yml' --ref <branch>)")]);
     expect(why(carry(source([run(4)], { 4: record(4) }), { profiles: ['nope'] }))).toBe('no_profile');
   });
 });
