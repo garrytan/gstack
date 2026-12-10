@@ -1,0 +1,1 @@
+- **Balanced CI test shards:** Added recorded durations for 11 newly added Linux test files and 3 Windows test files to the free-suite timing seeds so CI shard packing stays balanced with zero unseeded files.
