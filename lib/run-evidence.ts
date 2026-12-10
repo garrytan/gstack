@@ -86,7 +86,9 @@ export type RunVerdict = { ok: true; evidence: RunEvidence } | { ok: false; reas
 const SHA = /^[0-9a-f]{40}$/;
 const RUN_EVENTS = ['push', 'workflow_dispatch', 'pull_request'];
 const PROFILE_KEYS = ['workflow', 'events', 'jobs', 'artifact', 'max_age_hours', 'os', 'skippable'];
-const WORKFLOW_FILE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
+const WORKFLOW_FILE = /^[A-Za-z0-9_.()-]+\.ya?ml$/;
+/** A word pasted into a shell as one argument: left bare when it is plain, single-quoted otherwise (a workflow file named `deploy(staging).yml`). */
+export const shellArg = (s: string) => (/^[\w.\/@%+=:,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 const NAME = /^[A-Za-z0-9_.\/-]{1,128}$/;
 export const DEFAULT_MAX_AGE_HOURS = 24;
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
@@ -224,7 +226,7 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
     if (wrong.length) return fail('artifact_mismatch', `${at}'s ${p.artifact} records ${wrong.map(([k, got, want]) => `${k} ${String(got)} (expected ${want})`).join(', ')}`);
     const headTree = deps.commitTree(run.head_sha);
     if (!headTree) return fail('api_error', `git cannot read the tree of ${run.head_sha}`);
-    const baseMoved = `gh workflow run ${p.workflow} --ref ${run.head_branch || '<branch>'}, then gstack-ci-carry wait`;
+    const baseMoved = `gh workflow run ${shellArg(p.workflow)} --ref ${run.head_branch || '<branch>'}, then gstack-ci-carry wait`;
     if (rec.tree !== headTree) {
       const testedMerge = pr && typeof rec.sha === 'string' && SHA.test(rec.sha) && deps.commitTree(rec.sha) === rec.tree;
       if (testedMerge) return fail('tree_mismatch', `${at} tested merge commit ${(rec.sha as string).slice(0, 12)} (tree ${String(rec.tree)}), not its head ${run.head_sha.slice(0, 12)}'s tree ${headTree}: the pull request was behind its base (the base moved after the run, or the branch lacks its tip)`, baseMoved);

@@ -351,8 +351,8 @@ function migrationErrors(value: unknown, out: PolicyError[]): void {
 }
 
 const TRAIN_FIELDS: Record<Exclude<keyof TrainPolicy, 'gates' | 'land'>, (v: unknown) => string | null> = {
-  gate_workflow: v => (typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}\.ya?ml$/.test(v) ? null : 'must be a workflow file name such as evals.yml'),
-  free_workflow: v => (typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}\.ya?ml$/.test(v) ? null : 'must be a workflow file name such as free-tests.yml'),
+  gate_workflow: v => (typeof v === 'string' && /^[A-Za-z0-9_.()-]{1,64}\.ya?ml$/.test(v) ? null : 'must be a workflow file name such as evals.yml'),
+  free_workflow: v => (typeof v === 'string' && /^[A-Za-z0-9_.()-]{1,64}\.ya?ml$/.test(v) ? null : 'must be a workflow file name such as free-tests.yml'),
   full_gate_check: v => (typeof v === 'string' && /^[A-Za-z0-9_./-]{1,64}$/.test(v) ? null : 'must be a check-run name ([A-Za-z0-9_./-]{1,64})'),
   record_artifact: v => (typeof v === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v) ? null : 'must be an artifact name ([A-Za-z0-9_.-]{1,64})'),
   max_size: v => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 6 ? null : 'must be an integer from 1 to 6'),
@@ -361,7 +361,7 @@ const TRAIN_FIELDS: Record<Exclude<keyof TrainPolicy, 'gates' | 'land'>, (v: unk
   trial_reservation_usd: v => (typeof v === 'number' && v > 0 && v <= 100 ? null : 'must be dollars above 0 and at most 100'),
 };
 
-const WORKFLOW_FILE = /^[A-Za-z0-9_.-]{1,64}\.ya?ml$/;
+const WORKFLOW_FILE = /^[A-Za-z0-9_.()-]{1,64}\.ya?ml$/;
 const CHECK_NAME = /^[^\n]{1,100}$/;
 const GENERIC_TRAIN_KEYS = ['gates', 'land', 'max_size', 'fill_hours'];
 
@@ -380,7 +380,7 @@ function nameList(at: string, v: unknown, max: number, item: RegExp, out: Policy
 
 function workflowsGateErrors(o: Record<string, unknown>, at: string, out: PolicyError[]): void {
   const wfs = nameList(`${at}.workflows`, o.workflows, 8, WORKFLOW_FILE, out, 'workflow file names such as ci.yml') ? o.workflows as string[] : [];
-  if (nameList(`${at}.required_jobs`, o.required_jobs, 64, /^[A-Za-z0-9_.-]{1,64}\.ya?ml\/[^\n]{1,100}$/, out, '<workflow file>/<job name> entries')) {
+  if (nameList(`${at}.required_jobs`, o.required_jobs, 64, /^[A-Za-z0-9_.()-]{1,64}\.ya?ml\/[^\n]{1,100}$/, out, '<workflow file>/<job name> entries')) {
     for (const job of o.required_jobs as string[]) {
       const wf = job.slice(0, job.indexOf('/'));
       if (wfs.length && !wfs.includes(wf)) out.push({ code: 'POLICY_INVALID', path: `${at}.required_jobs`, message: `${JSON.stringify(job)} names ${wf}, which is not in workflows` });

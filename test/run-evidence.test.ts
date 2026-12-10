@@ -6,7 +6,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ghRunDeps, parseRunReceipt, parseRunRef, runInventory, runProfileErrors, runReceiptFields, uncoveredFiles, verifyFromRun, verifyRun, type ApiJob, type ApiRun, type RunDeps, type RunProfile, type TreeRecord } from '../lib/run-evidence';
+import { ghRunDeps, parseRunReceipt, parseRunRef, runInventory, runProfileErrors, runReceiptFields, shellArg, uncoveredFiles, verifyFromRun, verifyRun, type ApiJob, type ApiRun, type RunDeps, type RunProfile, type TreeRecord } from '../lib/run-evidence';
 
 const REPO = 'garrytan/gbrain';
 const HEAD = 'a'.repeat(40);
@@ -166,6 +166,16 @@ describe('profiles, coverage and receipts', () => {
     const errors = runProfileErrors({ bad: { workflow: '../x.yml', events: ['pull_request_target'], jobs: [], artifact: '', max_age_hours: 0, os: 'BeOS', extra: 1 } }, { profiles: ['missing'], inventory: 'a\nb' }).map(e => e.path);
     expect(errors).toEqual(expect.arrayContaining(['run_profiles["bad"].extra', 'run_profiles["bad"].workflow', 'run_profiles["bad"].events', 'run_profiles["bad"].jobs', 'run_profiles["bad"].artifact', 'run_profiles["bad"].max_age_hours', 'run_profiles["bad"].os', 'remote_gate_runs.profiles', 'remote_gate_runs.inventory']));
     expect(runProfileErrors({ test: PROFILE }, { profiles: ['test', 'test'], inventory: 'true' })).toEqual([{ path: 'remote_gate_runs.profiles', message: 'names each profile once' }]);
+  });
+
+  // Value: protects=a run profile may name a workflow file with parentheses, and a printed command quotes such a name so it pastes into a shell;
+  //   fails_when=the profile is refused over the parentheses, or a hint prints the bare name; why_new=parenthesized workflow names were refused here and broke pasted hints; seam=none; no_claim=none beyond protects
+  test('workflow file names with parentheses are accepted and shell-quoted in hints', () => {
+    expect(runProfileErrors({ demo: { ...PROFILE, workflow: 'deploy_app(demo).yml' } }, undefined)).toEqual([]);
+    expect(runProfileErrors({ bad: { ...PROFILE, workflow: 'a/b(demo).yml' } }, undefined).map(e => e.path)).toEqual(['run_profiles["bad"].workflow']);
+    expect(shellArg('ci.yml/test')).toBe('ci.yml/test');
+    expect(shellArg('deploy_app(demo).yml/build')).toBe("'deploy_app(demo).yml/build'");
+    expect(shellArg("it's.yml")).toBe("'it'\\''s.yml'");
   });
 
   test('uncoveredFiles lists the inventory files no run recorded', () => {

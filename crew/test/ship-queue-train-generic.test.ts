@@ -120,6 +120,7 @@ describe('generic train policy', () => {
     expect(bad({ land: undefined })).toMatch(/train\.land/);
     expect(bad({ gates: [{ ...WORKFLOWS_GATE, required_jobs: ['test'] }] })).toMatch(/required_jobs/);
     expect(bad({ gates: [{ ...WORKFLOWS_GATE, required_jobs: ['other.yml/test'] }] })).toMatch(/required_jobs/);
+    expect(errs(policyWith({ ...GENERIC, gates: [{ kind: 'workflows', workflows: ['deploy(staging).yml'], required_jobs: ['deploy(staging).yml/test'] }] }))).toEqual([]);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 30, spend_cap_usd: 2 }] })).toMatch(/timeout_sec/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 600, spend_cap_usd: 101 }] })).toMatch(/spend_cap_usd/);
     expect(bad({ gates: [{ kind: 'command', command: 'bun test', timeout_sec: 600, spend_cap_usd: 2, pass_env: ['UBICLOUD_API_KEY'] }] })).toMatch(/pass_env/);
