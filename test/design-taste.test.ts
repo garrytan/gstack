@@ -541,6 +541,60 @@ describe('/design-taste opt-in packaging and deterministic URL hooks', () => {
     expect(tasteSkill).toContain('DESIGN.candidate.md');
     expect(tasteSkill).toContain('gstack-design-md.ts diff');
   });
+
+  test('separates surface aesthetic tokens from operational layout density and preserves above-the-fold compactness', () => {
+    const tasteSkill = fs.readFileSync(path.join(ROOT, 'design-taste', 'SKILL.md'), 'utf8');
+    expect(tasteSkill).toContain('surface aesthetic tokens');
+    expect(tasteSkill).toContain('layout density');
+    expect(tasteSkill).toContain('page archetype');
+    expect(tasteSkill).toContain('above the fold');
+    expect(tasteSkill).toMatch(/dashboards.*tables.*consoles.*editors/i);
+    expect(tasteSkill).toMatch(/compact header/i);
+    expect(tasteSkill).toMatch(/oversized display headings/i);
+    expect(tasteSkill).toMatch(/stacked summary cards/i);
+
+    // An operational view adopting only the compact end of a brochure reference's spacing scale
+    // (skipping 48px/64px/96px marketing hero padding) must still pass deterministic check.
+    const brochureDigestPath = path.join(tmpRoot, 'brochure-ref-digest.json');
+    fs.writeFileSync(brochureDigestPath, JSON.stringify({
+      ...SAMPLE_SITE_DIGEST,
+      spacing: [
+        { value: '64px', weight: 45 },
+        { value: '48px', weight: 38 },
+        { value: '96px', weight: 30 },
+        { value: '16px', weight: 28 },
+        { value: '12px', weight: 24 },
+        { value: '8px', weight: 20 },
+      ],
+    }));
+    const compactAppPath = path.join(tmpRoot, 'compact-ops-app.html');
+    fs.writeFileSync(compactAppPath, `<!doctype html><html lang="en"><head><style>
+      :root {
+        --bg: #fafaf9;
+        --surface: #ffffff;
+        --surface-2: #f4f4f5;
+        --ink: #111827;
+        --ink-muted: #4b5563;
+        --accent: #2563eb;
+        --accent-2: #0d9488;
+        --space-xs: 8px;
+        --space-sm: 12px;
+        --space-md: 16px;
+        --radius-sm: 8px;
+        --radius-md: 16px;
+      }
+      body { background: var(--bg); color: var(--ink); font-family: "Inter", sans-serif; padding: var(--space-md); }
+      h1 { font-family: "Instrument Serif", serif; font-size: 20px; margin: 0 0 var(--space-xs); }
+      .toolbar { display: flex; gap: var(--space-xs); padding: var(--space-sm); background: var(--surface); border-radius: var(--radius-sm); }
+      .badge { background: var(--surface-2); color: var(--ink-muted); border-radius: var(--radius-md); padding: var(--space-xs); }
+      .btn { background: var(--accent); color: #ffffff; border-color: var(--accent-2); }
+      code { font-family: "JetBrains Mono", monospace; }
+    </style></head><body><header class="toolbar"><h1>Revision Register</h1><span class="badge">Active</span><button class="btn">Issue</button></header><table><tr><td><code>DWG-101</code></td></tr></table></body></html>`);
+    const res = checkDesignArtifact(compactAppPath, { digestPath: brochureDigestPath, exactHex: true });
+    expect(res.ok).toBe(true);
+    expect(res.spacing.status).toBe('pass');
+    expect(res.palette.status).toBe('pass');
+  });
 });
 
 describe('Pass-1 hardening regressions (measure check & taste-canvas.js)', () => {
