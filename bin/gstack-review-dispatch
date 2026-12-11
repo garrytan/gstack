@@ -24,7 +24,7 @@ import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { shellArg } from '../lib/run-evidence';
 import { usableBase } from '../lib/default-base';
-const cleanLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
+const cleanLine = (s: unknown) => String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { BRIEF_ROLES, BriefError, briefFile, checkReviewedTree, checkoutRoot, checkoutTree, promptHash, renderBrief, sectionTexts, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
 import { cleanMarkers, collect, fixableRaises, mayBeUnavailable, parseFindings, readJsonl, readLedger, readerKey, recordJudgment, recordSent, appendEvent, verify, type JudgedLine, type MergedLine, type VerifyRow } from '../lib/review-ledger';
 import { buildManifest, chunkCount, chunkOf, manifestPath, markReader, readManifest, renderStage, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
@@ -207,7 +207,7 @@ function render(): number {
  * resolves to no commit, or a base policy that cannot be read or is invalid, refuses. Without --base the base is origin/HEAD's branch as recorded locally (no network lookup).
  */
 function readersAt(root: string, baseFlag: string | undefined, normalized = false): EffectiveReaders {
-  if (baseFlag !== undefined && !normalized && !baseFlag.trim()) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} is not a usable branch name (git check-ref-format refuses it)`);
+  if (baseFlag !== undefined && !baseFlag.trim()) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} is not a usable branch name (git check-ref-format refuses it)`);
   const base = (normalized ? baseFlag?.trim() : baseFlag?.trim().replace(/^origin\//, '')) || git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])?.trim().replace(/^origin\//, '');
   if (baseFlag?.trim() && !base) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} is not a usable branch name (git check-ref-format refuses it)`);
   if (!base) return effectiveReaders(READERS_POLICY_DEFAULT, null);
@@ -462,6 +462,7 @@ function passStep(cmd: string): number {
   if (cmd === 'stage') {
     const stage = flag('--stage') as Stage | undefined;
     if (!stage || !STAGES.includes(stage)) { process.stderr.write(`gstack-review-dispatch stage: --stage ${STAGES.join('|')}\n`); return EXIT.usage; }
+    if (!m.base) { process.stderr.write(`gstack-review-dispatch stage: manifest ${file} records no base; rerun the pass to rebuild it\n`); return EXIT.usage; }
     const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned');
     const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
     if (over) { process.stderr.write(over.line + '\n'); return over.exit; }

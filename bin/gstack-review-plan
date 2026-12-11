@@ -116,8 +116,8 @@ from an error exits 0; exit 1 means no plan could be built (git could not list t
 ${exitTableHelp()}`;
 
 const args = process.argv.slice(2);
-const flag = (n: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
-const has = (n: string) => args.includes(n);
+const flag = (n: string) => { const eq = args.find(a => a.startsWith(`${n}=`)); if (eq) return eq.slice(n.length + 1); const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const has = (n: string) => args.includes(n) || args.some(a => a.startsWith(`${n}=`));
 const list = (n: string) => (flag(n) ?? '').split(',').map(s => s.trim()).filter(Boolean);
 const git = (a: string[]) => { const r = spawnSync('git', ['-c', 'core.quotePath=false', ...a], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? r.stdout : null; };
 

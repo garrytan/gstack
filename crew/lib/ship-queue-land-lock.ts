@@ -50,7 +50,7 @@ export function readLock(root: string, remote = 'origin'): LockRead {
   let value: Partial<LandLock> & { released?: boolean };
   try { value = JSON.parse(body.out); } catch { return { state: 'unreadable', sha, detail: 'lock.json is not JSON' }; }
   if (value?.released === true) return { state: 'released', sha };
-  if (!/^\d+$/.test(String(value?.pr)) || !['stamping', 'pushing', 'waiting', 'merging', 'drift', 'between', 'freeze'].includes(value.phase as string) || typeof value.holder !== 'string' || value.holder === '' || (value.journal !== undefined && typeof value.journal !== 'string') || (value.slot !== undefined && typeof value.slot !== 'number') || (value.train !== undefined && (typeof value.train !== 'string' || value.train === '')) || typeof (value.phase_at ?? value.started_at) !== 'string' || !Number.isFinite(Date.parse(value.phase_at ?? value.started_at ?? ''))) return { state: 'unreadable', sha, detail: 'lock.json names no PR, holder, phase and phase time' };
+  if (typeof value?.pr !== 'string' || !/^\d+$/.test(value.pr) || !['stamping', 'pushing', 'waiting', 'merging', 'drift', 'between', 'freeze'].includes(value.phase as string) || typeof value.holder !== 'string' || value.holder.trim() === '' || typeof value.journal !== 'string' || (value.slot !== undefined && !Number.isInteger(value.slot)) || (value.train !== undefined && (typeof value.train !== 'string' || value.train === '')) || typeof (value.phase_at ?? value.started_at) !== 'string' || !Number.isFinite(Date.parse(value.phase_at ?? value.started_at ?? ''))) return { state: 'unreadable', sha, detail: 'lock.json names no PR, holder, phase and phase time' };
   return { state: 'held', sha, lock: value as LandLock };
 }
 

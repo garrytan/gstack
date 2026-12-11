@@ -208,7 +208,7 @@ export function userConfigRejection(repoRoot: string, file: string): string | nu
 }
 
 export function buildContext(o: BuildContextOptions): ContextLoad {
-  const base = o.base.replace(/^origin\//, '');
+  const base = o.base;
   const baseRef = `origin/${base}`;
   const baseSha = git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`]);
   if (!baseSha.ok || !baseSha.out) return { refused: notAnOriginBranch(o.repoRoot, base) ?? { code: 'POLICY_SOURCE_UNAVAILABLE', message: `${baseRef} is not a resolvable commit` } };

@@ -882,9 +882,10 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
  */
 function cmdCarried(argv: string[]): number {
   const at = argv.indexOf("--base");
-  if (at >= 0 && !argv[at + 1]) { console.error("usage: gstack-evidence carried [--base <branch>] [--json]"); return 2; }
+  const eqBase = argv.find((a) => a.startsWith("--base="))?.slice(7);
+  if (at >= 0 && !argv[at + 1] && eqBase === undefined) { console.error("usage: gstack-evidence carried [--base <branch>] [--json]"); return 2; }
   let policyRef: string;
-  try { policyRef = `origin/${resolveBaseBranch(git(["rev-parse", "--show-toplevel"]) ?? process.cwd(), at >= 0 ? argv[at + 1]! : undefined)}@`; } catch (e) { console.error(`gstack-evidence carried: ${e instanceof Error ? e.message : String(e)}`); return 2; }
+  try { policyRef = `origin/${resolveBaseBranch(git(["rev-parse", "--show-toplevel"]) ?? process.cwd(), eqBase ?? (at >= 0 ? argv[at + 1]! : undefined))}@`; } catch (e) { console.error(`gstack-evidence carried: ${e instanceof Error ? e.message : String(e)}`); return 2; }
   let records: EvidenceRecord[] = [];
   try {
     records = readJsonl<EvidenceRecord>(ledgerPath().file);
@@ -1041,6 +1042,7 @@ function cmdBundle(argv: string[]): number {
   let required: string[] | undefined;
   let imported: Record<string, unknown>[] = [];
   let base: string | undefined;
+  argv = argv.flatMap((a) => { const m = /^(--(?:label|out|require|selection|run-url|base|import))=(.*)$/.exec(a); return m ? [m[1]!, m[2]!] : [a]; });
   const kv = (into: Record<string, string>, raw: string) => { const i = raw.indexOf("="); if (i > 0) into[raw.slice(0, i)] = raw.slice(i + 1); };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -1084,7 +1086,7 @@ function cmdAncestor(argv: string[]): number {
   const repoRoot = git(["rev-parse", "--show-toplevel"]) ?? process.cwd();
   let shas = argv.filter((a) => !a.startsWith("--") && argv[argv.indexOf(a) - 1] !== "--base");
   if (argv.includes("--from-policy")) {
-    const loaded = loadPolicyFromBase(repoRoot, resolveBaseBranch(repoRoot, argv[argv.indexOf("--base") + 1]));
+    const loaded = loadPolicyFromBase(repoRoot, resolveBaseBranch(repoRoot, argv.find((a) => a.startsWith("--base="))?.slice(7) ?? argv[argv.indexOf("--base") + 1]));
     if (isUnavailable(loaded)) { console.error(resultLine("gstack-evidence ancestor", "POLICY_SOURCE_UNAVAILABLE", loaded.detail)); return 3; }
     shas = [...shas, ...loaded.policy.preregistration_shas];
   }
@@ -1108,10 +1110,11 @@ function cmdVerify(argv: string[]): number {
   try { records = readJsonl<Record<string, unknown>>(ledgerPath().file); } catch { records = []; }
   const v = verifyBundle({ repoRoot, bundle: read.bundle, bundlePath: file, rerun: argv.includes("--rerun"), ledgerRecords: records });
   const outIdx = argv.indexOf("--out");
-  if (outIdx >= 0 && argv[outIdx + 1]) {
+  const outFile = argv.find((a) => a.startsWith("--out="))?.slice(6) ?? (outIdx >= 0 ? argv[outIdx + 1] : undefined);
+  if (outFile) {
     const { writeFileSync } = require("fs") as typeof import("fs");
-    mkdirpSync(dirname(argv[outIdx + 1]!));
-    writeFileSync(argv[outIdx + 1]!, JSON.stringify({ ...read.bundle, verification: v }, null, 2) + "\n");
+    mkdirpSync(dirname(outFile));
+    writeFileSync(outFile, JSON.stringify({ ...read.bundle, verification: v }, null, 2) + "\n");
   }
   if (argv.includes("--json")) console.log(JSON.stringify(v)); else process.stdout.write(renderVerification(v));
   for (const c of v.claims) if (c.verdict === "unverified" && c.required) console.error(resultLine("gstack-evidence verify", "EVIDENCE_UNVERIFIED", `${c.label}: ${c.reason}`));

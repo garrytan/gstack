@@ -28,7 +28,7 @@ const HELP = `gstack-base-red — prove a Step 5 failure is the base branch's ow
 
 ${exitTableHelp()}`;
 
-const flag = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+const flag = (args: string[], name: string) => { const eq = args.find(a => a.startsWith(`${name}=`)); if (eq) return eq.slice(name.length + 1); const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const say = (json: boolean, lines: string[], value: unknown) => process.stdout.write(json ? JSON.stringify(value) + '\n' : lines.join('\n') + '\n');
 
 function policyFor(repoRoot: string, base: string, cmd: string) {

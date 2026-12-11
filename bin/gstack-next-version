@@ -462,6 +462,11 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
     if (a === "--base") { base = argv[++i] ?? ""; explicitBase = true; }
     else if (a.startsWith("--base=")) { base = a.slice(7); explicitBase = true; }
     else if (a === "--bump") bump = (argv[++i] ?? "") as Bump;
+    else if (a.startsWith("--bump=")) bump = a.slice(7) as Bump;
+    else if (a.startsWith("--current-version=")) current = a.slice(18);
+    else if (a.startsWith("--workspace-root=")) workspaceRoot = a.slice(17);
+    else if (a.startsWith("--version-path=")) versionPath = a.slice(15);
+    else if (a.startsWith("--exclude-pr=")) { const n = Number(a.slice(13)); excludePR = Number.isFinite(n) && n > 0 ? n : null; }
     else if (a === "--current-version") current = argv[++i] ?? "";
     else if (a === "--workspace-root") workspaceRoot = argv[++i];
     else if (a === "--version-path") versionPath = argv[++i];

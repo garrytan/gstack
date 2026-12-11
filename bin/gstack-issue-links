@@ -52,7 +52,7 @@ const CLOSING_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$after:St
 
 function flags(args: string[], name: string): string[] {
   const out: string[] = [];
-  for (let i = 0; i < args.length; i++) if (args[i] === name && args[i + 1] !== undefined) out.push(args[++i]!);
+  for (let i = 0; i < args.length; i++) if (args[i]!.startsWith(`${name}=`)) out.push(args[i]!.slice(name.length + 1)); else if (args[i] === name && args[i + 1] !== undefined) out.push(args[++i]!);
   return out;
 }
 function git(args: string[], cwd: string): string | undefined {

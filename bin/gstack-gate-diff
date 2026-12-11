@@ -76,6 +76,10 @@ function parseArgs(argv: string[]): Args | string {
       const v = a.slice(9);
       if (v !== 'table' && v !== 'jsonl') return `--format must be table or jsonl, got ${JSON.stringify(v)}`;
       args.format = v;
+    } else if (a.startsWith('--commit=')) {
+      const v = a.slice(9);
+      if (!v || v.startsWith('-')) return '--commit requires a <sha>';
+      args.commit = v;
     } else if (a === '--commit') {
       const v = argv[++i];
       if (!v || v.startsWith('-')) return '--commit requires a <sha>';

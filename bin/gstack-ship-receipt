@@ -723,8 +723,8 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (!headTree) return refused('RECEIPT_CARRY_REFUSED', `git could not read the tree of HEAD ${head.slice(0, 12)}`);
   const headPatch = productPatchAgainstBase(repoRoot, rules, baseRef, head);
   if (typeof headPatch !== 'string') return refused('RECEIPT_CARRY_REFUSED', `git could not compute HEAD's product patch-id: ${headPatch.error}`);
-  const reviewedBase = (recordedBase ?? base).replace(/^origin\//, '');
-  const retarget = reviewedBase !== base.replace(/^origin\//, '');
+  const reviewedBase = recordedBase ?? base;
+  const retarget = reviewedBase !== base;
   let plan: ReturnType<typeof planCarry>;
   let scopedDryRun: string | undefined;
   let recheck: string | undefined;

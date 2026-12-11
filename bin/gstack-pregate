@@ -185,7 +185,7 @@ async function cmdRun(root: string, rest: string[], json: boolean): Promise<numb
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 15_000 }).stdout?.trim();
   const recorded = flag(rest, '--base') === undefined && prev?.head && prev.head === head ? baseBranchOf(prev.base) : null;
   const recordedBase = recorded && usableBase(recorded.replace(/^origin\//, '')) ? recorded : null;
-  if (recorded && !recordedBase) process.stderr.write(`gstack-pregate: the base recorded at this head (${recorded.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ')}) is unusable; using the default base instead\\n`);
+  if (typeof prev?.base === 'string' && prev.base !== undefined && !recordedBase) process.stderr.write(`gstack-pregate: the base recorded at this head (${String(prev.base).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ')}) is unusable; using the default base instead\\n`);
   const base = recordedBase ?? resolveBaseBranch(root, flag(rest, '--base'));
   if (recordedBase) { const fallback = resolveBaseBranch(root); if (fallback !== recordedBase) process.stderr.write(`gstack-pregate: no --base; using ${recordedBase}, the base of the record at this head (${path.relative(root, out)}), not ${fallback}; pass --base to change it\n`); }
   const userConfigPath = defaultUserConfigPath(root);

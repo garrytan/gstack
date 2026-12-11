@@ -103,9 +103,9 @@ export type RegistryLoad = { registry: Registry; errors: RegistryError[]; presen
 
 /** The reviewed registry: `.gstack/generated.json` as committed on origin/<base>; unresolvable base is `unavailable` (never a silent fallback). */
 export function loadRegistryFromBase(repoRoot: string, base: string): RegistryLoad {
-  const ref = `origin/${base.replace(/^origin\//, '')}`;
+  const ref = `origin/${base}`;
   const sha = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
-  if (!sha.ok || !sha.out) return { unavailable: true, base: base.replace(/^origin\//, ''), detail: `${ref} is not a resolvable commit` };
+  if (!sha.ok || !sha.out) return { unavailable: true, base, detail: `${ref} is not a resolvable commit` };
   const show = git(repoRoot, ['show', `${sha.out}:${GENERATED_PATH}`]);
   if (!show.ok) return { registry: { entries: [] }, errors: [], present: false, source: { kind: 'none', label: `${ref}@${sha.out.slice(0, 12)} (no ${GENERATED_PATH})`, sha: sha.out } };
   return { ...parseRegistry(show.out), present: true, source: { kind: 'base', label: `${ref}@${sha.out.slice(0, 12)}:${GENERATED_PATH}`, sha: sha.out } };

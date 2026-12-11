@@ -151,7 +151,7 @@ export function readPause(file: string): PauseRecord | string {
   let raw: unknown;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e: any) { return `cannot read ${file}: ${e.message}`; }
   const p = raw as PauseRecord;
-  if (p?.kind !== 'base-red-pause' || p.schema_version !== 1 || !Array.isArray(p.cases) || !p.cases.length || typeof p.base_sha !== 'string' || typeof p.base !== 'string' || !usableBase(p.base.replace(/^origin\//, '')) || typeof p.expires_at !== 'string' || !Number.isFinite(Date.parse(p.expires_at))) return `${file} is not a base-red pause record`;
+  if (p?.kind !== 'base-red-pause' || p.schema_version !== 1 || !Array.isArray(p.cases) || !p.cases.length || !p.cases.every((c: { id?: unknown; file?: unknown }) => !!c && typeof c.id === 'string' && c.id !== '' && typeof c.file === 'string' && c.file !== '') || typeof p.base_sha !== 'string' || p.base_sha === '' || typeof p.base !== 'string' || !usableBase(p.base.replace(/^origin\//, '')) || typeof p.expires_at !== 'string' || !Number.isFinite(Date.parse(p.expires_at))) return `${file} is not a base-red pause record`;
   return p;
 }
 
