@@ -246,7 +246,9 @@ describe('compact QA browser recipes retain native operations', () => {
     expectTokens(verify, ['`flow = true`'], 'verify');
     for (const contract of ['original reproduction', '`flow = false`', 'Keep the error hook',
       '`GSTACK_STEP_OK` check', 'fresh screenshot names', 'add a suffix if it exists',
-      'Read each `SAVED=` screenshot', 'Functional repairs never load this section']) expect(verify).toContain(contract);
+      'Read each `SAVED=` screenshot', 'Per-requirement final-state check',
+      'Expected final state (DOM / API / network)', 'stays `UNVERIFIED`, never `FIXED`',
+      'Functional repairs never load this section']) expect(verify).toContain(contract);
     expect(verify).not.toContain('const HOOK =');
     expect(verify).not.toContain('Phase 5 Drive-a-flow');
     const orient = method.slice(method.indexOf('### Phase 3: Orient'), method.indexOf('### Phase 4: Explore'));

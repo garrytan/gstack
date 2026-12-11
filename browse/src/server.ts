@@ -42,6 +42,7 @@ import { detachSession } from './cdp-inspector';
 // Bun.spawn used instead of child_process.spawn (compiled bun binaries
 // fail posix_spawn on all executables including /bin/bash)
 import { safeUnlink, safeUnlinkQuiet, safeKill } from './error-handling';
+import { didErrorNotReachPage, formatErrorWithDiagnostics } from './error-diagnostics';
 import {
   findAvailablePort, formatExplicitPortUnavailableError, formatRandomPortUnavailableError,
 } from './port-allocator';
@@ -934,35 +935,13 @@ function findPort(): Promise<number> {
   return findAvailablePort(BROWSE_PORT);
 }
 
-/**
- * Translate Playwright errors into actionable messages for AI agents.
- */
-function wrapError(err: any): string {
-  const msg = err.message || String(err);
-  // Timeout errors
-  if (err.name === 'TimeoutError' || msg.includes('Timeout') || msg.includes('timeout')) {
-    if (msg.includes('locator.click') || msg.includes('locator.fill') || msg.includes('locator.hover')) {
-      return `Element not found or not interactable within timeout. Check your selector or run 'snapshot' for fresh refs.`;
-    }
-    if (msg.includes('page.goto') || msg.includes('Navigation')) {
-      return `Page navigation timed out. The URL may be unreachable or the page may be loading slowly.`;
-    }
-    return `Operation timed out: ${msg.split('\n')[0]}`;
-  }
-  // Multiple elements matched
-  if (msg.includes('resolved to') && msg.includes('elements')) {
-    return `Selector matched multiple elements. Be more specific or use @refs from 'snapshot'.`;
-  }
-  // Pass through other errors
-  return msg;
-}
-
 /** Internal command result — used by handleCommand and chain subcommand routing */
 interface CommandResult {
   status: number;
   result: string;
   headers?: Record<string, string>;
   json?: boolean; // true if result is JSON (errors), false for text/plain
+  didNotReachPage?: boolean; // true only when execution proved the command never reached/mutated the page
 }
 
 /**
@@ -1316,10 +1295,16 @@ async function handleCommandInternalImpl(
     recordError(err.message);
 
     browserManager.incrementFailures();
-    let errorMsg = withRefusal(wrapError(err), startTime);
+    const didNotReachPage = didErrorNotReachPage(err);
+    let activeSession = null;
+    try { activeSession = browserManager.getActiveSession(); } catch { activeSession = null; }
+    let errorMsg = withRefusal(
+      await formatErrorWithDiagnostics(err, { command, args, session: activeSession }),
+      startTime,
+    );
     const hint = browserManager.getFailureHint();
     if (hint) errorMsg += '\n' + hint;
-    return { status: 500, result: JSON.stringify({ error: errorMsg }), json: true };
+    return { status: 500, result: JSON.stringify({ error: errorMsg }), json: true, didNotReachPage };
   }
 }
 

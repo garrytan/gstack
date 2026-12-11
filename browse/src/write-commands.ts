@@ -23,6 +23,7 @@ import { modifyStyle, undoModification, resetModifications, getModificationHisto
 import { withCdpSession } from './cdp-bridge';
 import { handleDeviceCommand, reassertDevice, refuseWhileDevice } from './device-emulation';
 import { TOUCH_COMMANDS, handleTouchCommand } from './touch-commands';
+import { settleAfterAction } from './action-settle';
 
 /**
  * Aggressive page cleanup selectors and heuristics.
@@ -354,11 +355,13 @@ export async function handleWriteCommand(
 
       const resolved = await session.resolveRef(selector);
       try {
-        if ('locator' in resolved) {
-          await resolved.locator.click({ timeout: 5000 });
-        } else {
-          await target.locator(resolved.selector).click({ timeout: 5000 });
-        }
+        await settleAfterAction(page, async () => {
+          if ('locator' in resolved) {
+            await resolved.locator.click({ timeout: 5000 });
+          } else {
+            await target.locator(resolved.selector).click({ timeout: 5000 });
+          }
+        });
       } catch (err: any) {
         // Enhanced error guidance: clicking <option> elements always fails (not visible / timeout)
         const isOption = 'locator' in resolved
@@ -373,8 +376,6 @@ export async function handleWriteCommand(
         }
         throw err;
       }
-      // Wait for network to settle (catches XHR/fetch triggered by clicks)
-      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
       return `Clicked ${selector} → now at ${page.url()}`;
     }
 
@@ -384,15 +385,15 @@ export async function handleWriteCommand(
       if (!selector || !value) throw new Error('Usage: browse fill <selector> <value>');
       const resolved = await session.resolveRef(selector);
       const locator = 'locator' in resolved ? resolved.locator : target.locator(resolved.selector);
-      await locator.fill(value, { timeout: 5000 });
-      // Playwright's fill() only dispatches an `input` event. Frameworks that
-      // validate on `change` (AngularJS ng-change, debounced strength/match
-      // checks — e.g. cPanel's Jupiter theme) never see the update, so a value
-      // that's correct in the DOM can still fail the framework's own
-      // validation. Dispatch `change` too so those listeners fire.
-      await locator.dispatchEvent('change');
-      // Wait for network to settle (form validation XHRs)
-      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
+      await settleAfterAction(page, async () => {
+        await locator.fill(value, { timeout: 5000 });
+        // Playwright's fill() only dispatches an `input` event. Frameworks that
+        // validate on `change` (AngularJS ng-change, debounced strength/match
+        // checks — e.g. cPanel's Jupiter theme) never see the update, so a value
+        // that's correct in the DOM can still fail the framework's own
+        // validation. Dispatch `change` too so those listeners fire.
+        await locator.dispatchEvent('change');
+      });
       return `Filled ${selector}`;
     }
 
@@ -401,13 +402,13 @@ export async function handleWriteCommand(
       const value = valueParts.join(' ');
       if (!selector || !value) throw new Error('Usage: browse select <selector> <value>');
       const resolved = await session.resolveRef(selector);
-      if ('locator' in resolved) {
-        await resolved.locator.selectOption(value, { timeout: 5000 });
-      } else {
-        await target.locator(resolved.selector).selectOption(value, { timeout: 5000 });
-      }
-      // Wait for network to settle (dropdown-triggered requests)
-      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
+      await settleAfterAction(page, async () => {
+        if ('locator' in resolved) {
+          await resolved.locator.selectOption(value, { timeout: 5000 });
+        } else {
+          await target.locator(resolved.selector).selectOption(value, { timeout: 5000 });
+        }
+      });
       return `Selected "${value}" in ${selector}`;
     }
 

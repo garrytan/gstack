@@ -1,0 +1,654 @@
+/**
+ * Unit and live-browser fault-injection tests for browse reliability & speed:
+ *   1. Fast post-action settling (no 2,000ms networkidle stall on polling/SSE apps,
+ *      while preserving full-page navigation waits and action-triggered XHR waits)
+ *   2. Fail-fast chain execution with actions_completed and safe_to_retry semantics
+ *   3. Rich wrapError / formatErrorWithDiagnostics output (top-5 similar visible
+ *      controls on missed locator/ref, intercepting overlay element on blocked click,
+ *      graceful fallback when DOM probing throws or times out)
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { BrowserManager } from '../src/browser-manager';
+import { handleWriteCommand as _handleWriteCommand } from '../src/write-commands';
+import { handleReadCommand as _handleReadCommand } from '../src/read-commands';
+import { handleMetaCommand } from '../src/meta-commands';
+import { settleAfterAction } from '../src/action-settle';
+import {
+  didCommandResultNotReachPage,
+  didErrorNotReachPage,
+  extractInterceptingOverlayFromError,
+  formatErrorWithDiagnostics,
+  formatOverlayDescriptor,
+  isProvablyReadOnlyCommand,
+  rankSimilarControls,
+  wrapError,
+  type VisibleControl,
+} from '../src/error-diagnostics';
+import { WRITE_COMMANDS, READ_COMMANDS, META_COMMANDS } from '../src/commands';
+import { __testInternals__ as serverInternals } from '../src/server';
+
+const handleWriteCommand = (cmd: string, args: string[], b: BrowserManager) =>
+  _handleWriteCommand(cmd, args, b.getActiveSession(), b);
+
+const handleReadCommand = (cmd: string, args: string[], b: BrowserManager) =>
+  _handleReadCommand(cmd, args, b.getActiveSession(), b);
+
+function makeDiagnosticChainExecute(b: BrowserManager, calls?: string[]) {
+  return async (body: { command: string; args?: string[] }) => {
+    const { command: name, args = [] } = body;
+    calls?.push(`${name}:${args.join(' ')}`);
+    try {
+      let result: string;
+      if (WRITE_COMMANDS.has(name)) {
+        result = await _handleWriteCommand(name, args, b.getActiveSession(), b);
+      } else if (READ_COMMANDS.has(name)) {
+        result = await _handleReadCommand(name, args, b.getActiveSession(), b);
+      } else if (META_COMMANDS.has(name)) {
+        result = await handleMetaCommand(name, args, b, async () => {});
+      } else {
+        return { status: 404, result: JSON.stringify({ error: `Unknown command: ${name}` }), didNotReachPage: true };
+      }
+      return { status: 200, result };
+    } catch (err: any) {
+      const didNotReachPage = didErrorNotReachPage(err);
+      let session = null;
+      try { session = b.getActiveSession(); } catch { session = null; }
+      const errorMsg = await formatErrorWithDiagnostics(err, { command: name, args, session });
+      return { status: 500, result: JSON.stringify({ error: errorMsg }), didNotReachPage };
+    }
+  };
+}
+
+let server: ReturnType<typeof Bun.serve>;
+let baseUrl: string;
+let bm: BrowserManager;
+const openSseControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+
+beforeAll(async () => {
+  const encoder = new TextEncoder();
+
+  server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const url = new URL(req.url);
+
+      if (url.pathname === '/sse') {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            openSseControllers.add(controller);
+            controller.enqueue(encoder.encode('data: connected\n\n'));
+          },
+          cancel(controller) {
+            openSseControllers.delete(controller as any);
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            'Connection': 'keep-alive',
+          },
+        });
+      }
+
+      if (url.pathname === '/poll') {
+        return new Response(JSON.stringify({ ts: Date.now() }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.pathname === '/xhr-data') {
+        await new Promise((r) => setTimeout(r, 60));
+        return new Response(JSON.stringify({ status: 'loaded-ok' }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.pathname === '/slow-nav') {
+        await new Promise((r) => setTimeout(r, 150));
+        return new Response(
+          `<!doctype html><html><head><title>Slow Nav Dest</title></head>` +
+          `<body><h1 id="slow-nav-ready">Arrived safely</h1></body></html>`,
+          { headers: { 'Content-Type': 'text/html' } },
+        );
+      }
+
+      if (url.pathname === '/polling-sse.html') {
+        return new Response(
+          `<!doctype html><html><head><title>Polling SSE App</title></head><body>
+            <button id="inc-btn">Increment</button>
+            <span id="counter">0</span>
+            <input id="note-input" type="text" placeholder="Enter note" />
+            <span id="change-flag">clean</span>
+            <select id="plan-select">
+              <option value="free">Free</option>
+              <option value="pro">Pro</option>
+            </select>
+            <button id="xhr-btn">Load XHR</button>
+            <div id="xhr-out"></div>
+            <button id="open-stream-btn">Open Stream</button>
+            <a id="slow-link" href="/slow-nav">Go Slow</a>
+            <script>
+              // Active SSE stream + aggressive 60ms polling loop (defeats networkidle forever)
+              window.__es = new EventSource('/sse');
+              window.__pollTimer = setInterval(() => { fetch('/poll').catch(() => {}); }, 60);
+
+              let count = 0;
+              document.getElementById('inc-btn').addEventListener('click', () => {
+                count += 1;
+                document.getElementById('counter').textContent = String(count);
+              });
+              document.getElementById('note-input').addEventListener('change', (e) => {
+                document.getElementById('change-flag').textContent = 'changed:' + e.target.value;
+              });
+              document.getElementById('xhr-btn').addEventListener('click', async () => {
+                const res = await fetch('/xhr-data');
+                const data = await res.json();
+                document.getElementById('xhr-out').textContent = data.status;
+              });
+              document.getElementById('open-stream-btn').addEventListener('click', () => {
+                fetch('/sse', { headers: { Accept: 'text/event-stream' } }).catch(() => {});
+              });
+            </script>
+          </body></html>`,
+          { headers: { 'Content-Type': 'text/html' } },
+        );
+      }
+
+      if (url.pathname === '/controls.html') {
+        return new Response(
+          `<!doctype html><html><head><title>Controls Page</title></head><body>
+            <button id="submit-order-btn">Submit Order</button>
+            <button id="save-draft-btn">Save Draft</button>
+            <button id="cancel-order">Cancel Order</button>
+            <button id="apply-coupon">Apply Coupon</button>
+            <button id="help-btn">Help</button>
+            <button id="settings-btn">Settings</button>
+            <a id="terms-link" href="/terms">Terms of Service</a>
+            <input id="billing-email" type="email" placeholder="Billing Email" />
+            <input id="account-password" type="password" aria-label="Password" value="super-secret-pw-999" />
+            <select id="shipping-country" aria-label="Shipping Country">
+              <option value="us">United States</option>
+              <option value="ca">Canada</option>
+            </select>
+            <button id="hidden-submit" style="display:none">Hidden Submit Order</button>
+            <button id="zero-size" style="width:0;height:0;padding:0;border:0">Zero Size</button>
+          </body></html>`,
+          { headers: { 'Content-Type': 'text/html' } },
+        );
+      }
+
+      if (url.pathname === '/overlay.html') {
+        return new Response(
+          `<!doctype html><html><head><title>Overlay Page</title><style>
+            #checkout-btn { position: relative; z-index: 1; padding: 12px 24px; }
+            #promo-modal {
+              position: fixed; inset: 0; z-index: 9999;
+              background: rgba(0, 0, 0, 0.7); color: white;
+              display: flex; flex-direction: column; align-items: center; justify-content: center;
+            }
+          </style></head><body>
+            <button id="checkout-btn">Place Order</button>
+            <div id="promo-modal" class="modal-overlay active" role="dialog" aria-modal="true">
+              <p>Subscribe to our newsletter for 10% off</p>
+              <button id="close-promo" aria-label="Close">Close</button>
+            </div>
+          </body></html>`,
+          { headers: { 'Content-Type': 'text/html' } },
+        );
+      }
+
+      return new Response('Not Found', { status: 404 });
+    },
+  });
+
+  baseUrl = `http://127.0.0.1:${server.port}`;
+  bm = new BrowserManager();
+  await bm.launch();
+});
+
+afterAll(async () => {
+  for (const c of openSseControllers) {
+    try { c.close(); } catch {}
+  }
+  openSseControllers.clear();
+  try { await bm.close(); } catch {}
+  try { server.stop(true); } catch {}
+});
+
+// ─── 1. Fast post-action settling (no 2s networkidle stall) ──────────────────
+
+describe('Fast post-action settling (polling / SSE apps)', () => {
+  test('click, fill, and select do not stall 2,000ms on an active polling + SSE page', async () => {
+    await handleWriteCommand('goto', [`${baseUrl}/polling-sse.html`], bm);
+
+    const tClick = Date.now();
+    await handleWriteCommand('click', ['#inc-btn'], bm);
+    const clickMs = Date.now() - tClick;
+    expect(clickMs).toBeLessThan(800);
+    expect(await handleReadCommand('js', ['document.getElementById("counter").textContent'], bm)).toBe('1');
+
+    const tFill = Date.now();
+    await handleWriteCommand('fill', ['#note-input', 'fast-fill'], bm);
+    const fillMs = Date.now() - tFill;
+    expect(fillMs).toBeLessThan(800);
+    expect(await handleReadCommand('js', ['document.getElementById("change-flag").textContent'], bm)).toBe('changed:fast-fill');
+
+    const tSelect = Date.now();
+    await handleWriteCommand('select', ['#plan-select', 'pro'], bm);
+    const selectMs = Date.now() - tSelect;
+    expect(selectMs).toBeLessThan(800);
+    expect(await handleReadCommand('js', ['document.getElementById("plan-select").value'], bm)).toBe('pro');
+
+    // Clicking a button that initiates a new streaming text/event-stream fetch also avoids 2s stall
+    const tStream = Date.now();
+    await handleWriteCommand('click', ['#open-stream-btn'], bm);
+    expect(Date.now() - tStream).toBeLessThan(800);
+  });
+
+  test('click still waits for an action-triggered one-shot XHR on a polling + SSE page', async () => {
+    await handleWriteCommand('goto', [`${baseUrl}/polling-sse.html`], bm);
+    const t0 = Date.now();
+    await handleWriteCommand('click', ['#xhr-btn'], bm);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(await handleReadCommand('js', ['document.getElementById("xhr-out").textContent'], bm)).toBe('loaded-ok');
+  });
+
+  test('click preserves full-page navigation wait when a real document load is triggered', async () => {
+    await handleWriteCommand('goto', [`${baseUrl}/polling-sse.html`], bm);
+    const out = await handleWriteCommand('click', ['#slow-link'], bm);
+    expect(out).toContain('/slow-nav');
+    expect(await handleReadCommand('js', ['document.getElementById("slow-nav-ready")?.textContent'], bm)).toBe('Arrived safely');
+  });
+
+  test('chain ending in write command does not stall 2,000ms on polling + SSE page', async () => {
+    await handleWriteCommand('goto', [`${baseUrl}/polling-sse.html`], bm);
+    const t0 = Date.now();
+    const out = await handleMetaCommand(
+      'chain',
+      [JSON.stringify([['click', '#inc-btn'], ['fill', '#note-input', 'chained']])],
+      bm,
+      async () => {},
+      null,
+      { executeCommand: makeDiagnosticChainExecute(bm) },
+    );
+    expect(Date.now() - t0).toBeLessThan(1200);
+    expect(out).toContain('[click]');
+    expect(out).toContain('[fill]');
+  });
+
+  test('settleAfterAction handles minimal mock page and rethrows action errors without settling', async () => {
+    let ran = false;
+    await settleAfterAction({} as any, async () => { ran = true; });
+    expect(ran).toBe(true);
+
+    const listeners: Record<string, Set<Function>> = {};
+    const mockPage = {
+      url: () => 'http://example.test/',
+      isClosed: () => false,
+      mainFrame: () => ({}),
+      on: (ev: string, fn: Function) => { (listeners[ev] ??= new Set()).add(fn); },
+      off: (ev: string, fn: Function) => { listeners[ev]?.delete(fn); },
+      evaluate: async () => { throw new Error('should not settle after failed action'); },
+    } as any;
+
+    await expect(
+      settleAfterAction(mockPage, async () => { throw new Error('boom'); }),
+    ).rejects.toThrow('boom');
+    for (const set of Object.values(listeners)) {
+      expect(set.size).toBe(0);
+    }
+  });
+});
+
+// ─── 2. Fail-fast chain + actions_completed / safe_to_retry ──────────────────
+
+describe('Fail-fast chain + actions_completed / safe_to_retry', () => {
+  test('stops at first failing step and reports safe_to_retry=true when only read steps ran and failure never reached page', async () => {
+    await handleWriteCommand('goto', [`${baseUrl}/polling-sse.html`], bm);
+    const calls: string[] = [];
+    const flow = JSON.stringify([
+      ['url'],
+      ['click', '@e999'],
+      ['click', '#inc-btn'],
+    ]);
+    const out = await handleMetaCommand('chain', [flow], bm, async () => {}, null, {
+      executeCommand: makeDiagnosticChainExecute(bm, calls),
+    });
+
+    // Step 3 MUST NEVER execute
+    expect(calls).toHaveLength(2);
+    expect(await handleReadCommand('js', ['document.getElementById("counter").textContent'], bm)).toBe('0');
+    expect(out).toContain('[url]');
+    expect(out).toContain('[click] ERROR:');
+    expect(out).toContain('[chain] FAILED at step 2/3 (click); skipped 1 remaining step');
+    expect(out).toContain('actions_completed: 1 (url)');
+    expect(out).toContain('safe_to_retry: true');
+  });
+
+  test('sets safe_to_retry=false after any mutating step completed and never runs later steps', async () => {
+    await handleWriteCommand('goto', [`${baseUrl}/polling-sse.html`], bm);
+    const calls: string[] = [];
+    const flow = JSON.stringify([
+      ['click', '#inc-btn'],
+      ['click', '@e999'],
+      ['click', '#inc-btn'],
+    ]);
+    const out = await handleMetaCommand('chain', [flow], bm, async () => {}, null, {
+      executeCommand: makeDiagnosticChainExecute(bm, calls),
+    });
+
+    expect(calls).toHaveLength(2);
+    // Counter incremented once (step 1), never twice (step 3 skipped)
+    expect(await handleReadCommand('js', ['document.getElementById("counter").textContent'], bm)).toBe('1');
+    expect(out).toContain('[chain] FAILED at step 2/3 (click); skipped 1 remaining step');
+    expect(out).toContain('actions_completed: 1 (click)');
+    expect(out).toContain('safe_to_retry: false');
+  });
+
+  test('sets safe_to_retry=false when js ran before failure or when failing step may have mutated page', async () => {
+    const calls1: string[] = [];
+    const out1 = await handleMetaCommand(
+      'chain',
+      [JSON.stringify([['js', '1 + 1'], ['bogus-cmd']])],
+      bm,
+      async () => {},
+      null,
+      { executeCommand: makeDiagnosticChainExecute(bm, calls1) },
+    );
+    expect(out1).toContain('actions_completed: 1 (js)');
+    expect(out1).toContain('safe_to_retry: false');
+
+    // Step 1 throws mid-js execution -> 0 completed, still NOT safe to retry
+    const calls2: string[] = [];
+    const out2 = await handleMetaCommand(
+      'chain',
+      [JSON.stringify([['js', '(() => { window.__partial = 1; throw new Error("mid-flight"); })()'], ['url']])],
+      bm,
+      async () => {},
+      null,
+      { executeCommand: makeDiagnosticChainExecute(bm, calls2) },
+    );
+    expect(calls2).toHaveLength(1);
+    expect(out2).toContain('actions_completed: 0 (none)');
+    expect(out2).toContain('safe_to_retry: false');
+    expect(out2).toContain('skipped 1 remaining step');
+  });
+
+  test('retry-safety classification unit invariants', () => {
+    expect(isProvablyReadOnlyCommand('text', [])).toBe(true);
+    expect(isProvablyReadOnlyCommand('url', [])).toBe(true);
+    expect(isProvablyReadOnlyCommand('console', [])).toBe(true);
+    expect(isProvablyReadOnlyCommand('console', ['--clear'])).toBe(false);
+    expect(isProvablyReadOnlyCommand('storage', [])).toBe(true);
+    expect(isProvablyReadOnlyCommand('storage', ['set', 'k', 'v'])).toBe(false);
+    expect(isProvablyReadOnlyCommand('text', ['--out', '/tmp/a'])).toBe(false);
+    expect(isProvablyReadOnlyCommand('js', ['document.title'])).toBe(false);
+    expect(isProvablyReadOnlyCommand('eval', ['/tmp/a.js'])).toBe(false);
+    expect(isProvablyReadOnlyCommand('click', ['#a'])).toBe(false);
+
+    // Proven pre-action Playwright timeouts -> true
+    expect(didErrorNotReachPage({
+      name: 'TimeoutError',
+      message: "locator.click: Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator('#missing')",
+    })).toBe(true);
+    expect(didErrorNotReachPage({
+      name: 'TimeoutError',
+      message: "locator.click: Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator('#btn')\n  - <div class=\"modal\"> intercepts pointer events\n  - retrying click action",
+    })).toBe(true);
+    expect(didErrorNotReachPage(new Error('Ref @e7 not found. Run \'snapshot\' to get fresh refs.'))).toBe(true);
+    expect(didErrorNotReachPage(new Error('Ref @e3 (button "Buy") is stale — element no longer exists.'))).toBe(true);
+
+    // Ambiguous or post-dispatch errors -> MUST be false
+    expect(didErrorNotReachPage({
+      name: 'TimeoutError',
+      message: "locator.click: Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator('#btn')\n  - performing click action",
+    })).toBe(false);
+    expect(didErrorNotReachPage({
+      name: 'TimeoutError',
+      message: 'page.goto: Timeout 15000ms exceeded.',
+    })).toBe(false);
+    expect(didErrorNotReachPage(new Error('locator.dispatchEvent: Target closed'))).toBe(false);
+    expect(didErrorNotReachPage(new Error('Something failed'))).toBe(false);
+
+    expect(didCommandResultNotReachPage({ status: 403, result: '{"error":"denied"}' }, 'click', ['#a'])).toBe(true);
+    expect(didCommandResultNotReachPage({ status: 500, result: '{"error":"boom"}', didNotReachPage: false }, 'click', ['#a'])).toBe(false);
+    expect(didCommandResultNotReachPage({ status: 500, result: '{"error":"wrapped"}', didNotReachPage: true }, 'click', ['#a'])).toBe(true);
+  });
+});
+
+// ─── 3. Rich failure diagnostics (top-5 controls & intercepting overlay) ─────
+
+describe('Rich failure diagnostics (wrapError + formatErrorWithDiagnostics)', () => {
+  test('missed locator timeout returns <= 5 similar visible controls, excludes hidden elements and password values', async () => {
+    await handleWriteCommand('goto', [`${baseUrl}/controls.html`], bm);
+    const page = bm.getPage();
+
+    let rawErr: any;
+    try {
+      await page.locator('#submt-order').click({ timeout: 200 });
+    } catch (e) {
+      rawErr = e;
+    }
+    expect(rawErr).toBeDefined();
+    expect(didErrorNotReachPage(rawErr)).toBe(true);
+
+    const formatted = await formatErrorWithDiagnostics(rawErr, {
+      command: 'click',
+      args: ['#submt-order'],
+      session: bm.getActiveSession(),
+    });
+
+    expect(formatted).toContain('Element not found or not interactable within timeout.');
+    expect(formatted).toContain('Similar visible controls (5):');
+    const controlLines = formatted.split('\n').filter((l) => l.startsWith('  - '));
+    expect(controlLines.length).toBeLessThanOrEqual(5);
+    expect(controlLines[0]).toContain('Submit Order');
+    expect(controlLines[0]).toContain('#submit-order-btn');
+    // Must never surface hidden controls or secret input values
+    expect(formatted).not.toContain('hidden-submit');
+    expect(formatted).not.toContain('Hidden Submit Order');
+    expect(formatted).not.toContain('super-secret-pw-999');
+  });
+
+  test('stale and unknown @ref errors include similar visible controls', async () => {
+    await handleWriteCommand('goto', [`${baseUrl}/controls.html`], bm);
+    await handleMetaCommand('snapshot', ['-i'], bm, async () => {});
+
+    // Unknown ref
+    const unknownOut = await formatErrorWithDiagnostics(
+      new Error("Ref @e999 not found. Run 'snapshot' to get fresh refs."),
+      { command: 'click', args: ['@e999'], session: bm.getActiveSession() },
+    );
+    expect(unknownOut).toContain('Ref @e999 not found.');
+    expect(unknownOut).toContain('Similar visible controls (');
+    expect(unknownOut.split('\n').filter((l) => l.startsWith('  - ')).length).toBeLessThanOrEqual(5);
+
+    // Stale ref with name hint ranks matching remaining controls first
+    const staleOut = await formatErrorWithDiagnostics(
+      new Error('Ref @e2 (button "Save Draft") is stale — element no longer exists. Run \'snapshot\' for fresh refs.'),
+      { command: 'click', args: ['@e2'], session: bm.getActiveSession() },
+    );
+    expect(staleOut).toContain('Ref @e2 (button "Save Draft") is stale');
+    const lines = staleOut.split('\n').filter((l) => l.startsWith('  - '));
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.length).toBeLessThanOrEqual(5);
+    expect(lines[0]).toContain('Save Draft');
+  });
+
+  test('intercepted click identifies the blocking overlay (tag, id, class, role, text snippet, dismiss hint)', async () => {
+    await handleWriteCommand('goto', [`${baseUrl}/overlay.html`], bm);
+    const page = bm.getPage();
+
+    let rawErr: any;
+    try {
+      await page.locator('#checkout-btn').click({ timeout: 300 });
+    } catch (e) {
+      rawErr = e;
+    }
+    expect(rawErr).toBeDefined();
+    expect(didErrorNotReachPage(rawErr)).toBe(true);
+
+    const formatted = await formatErrorWithDiagnostics(rawErr, {
+      command: 'click',
+      args: ['#checkout-btn'],
+      session: bm.getActiveSession(),
+    });
+
+    expect(formatted).toContain('Click on "#checkout-btn" was blocked by an intercepting overlay:');
+    expect(formatted).toContain('<div#promo-modal.modal-overlay.active role="dialog" aria-modal="true">');
+    expect(formatted).toContain('Subscribe to our newsletter');
+    expect(formatted).toContain('#close-promo');
+    expect(formatted).toContain('Dismiss or bypass the overlay');
+  });
+
+  test('fails gracefully when DOM inspection throws or times out', async () => {
+    const missErr = Object.assign(
+      new Error("locator.click: Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator('#missing')"),
+      { name: 'TimeoutError' },
+    );
+    const throwingTarget = {
+      evaluate: async () => { throw new Error('Target page, context or browser has been closed'); },
+    } as any;
+
+    const outThrow = await formatErrorWithDiagnostics(missErr, {
+      command: 'click',
+      args: ['#missing'],
+      target: throwingTarget,
+    });
+    expect(outThrow).toBe(
+      "Element not found or not interactable within timeout. Check your selector or run 'snapshot' for fresh refs.",
+    );
+
+    const hangingTarget = {
+      evaluate: () => new Promise(() => {}),
+    } as any;
+    const t0 = Date.now();
+    const outTimeout = await formatErrorWithDiagnostics(missErr, {
+      command: 'click',
+      args: ['#missing'],
+      target: hangingTarget,
+      timeoutMs: 60,
+    });
+    expect(Date.now() - t0).toBeLessThan(300);
+    expect(outTimeout).toContain('Element not found or not interactable within timeout.');
+
+    // Intercepted click still reports call-log overlay element even when live DOM probe throws
+    const interceptedErr = Object.assign(
+      new Error(
+        'locator.click: Timeout 5000ms exceeded.\nCall log:\n' +
+        '  - <div id="cookie-banner" class="consent-wall">Accept Cookies</div> intercepts pointer events\n' +
+        '  - retrying click action',
+      ),
+      { name: 'TimeoutError' },
+    );
+    const outFallback = await formatErrorWithDiagnostics(interceptedErr, {
+      command: 'click',
+      args: ['#submit'],
+      target: throwingTarget,
+    });
+    expect(outFallback).toContain('Click on "#submit" was blocked by an intercepting overlay:');
+    expect(outFallback).toContain('cookie-banner');
+  });
+
+  test('pure unit tests for wrapError, overlay extraction, and rankSimilarControls', () => {
+    const rawOverlayErr = new Error(
+      'locator.click: Timeout 5000ms exceeded.\nCall log:\n' +
+      '  - <div id="paywall" class="wall">Subscribe</div> from <div class="backdrop">…</div> subtree intercepts pointer events',
+    );
+    expect(extractInterceptingOverlayFromError(rawOverlayErr.message)).toContain('<div id="paywall"');
+    expect(wrapError(rawOverlayErr)).toContain('blocked by an intercepting overlay');
+    expect(wrapError(rawOverlayErr)).toContain('paywall');
+
+    expect(formatOverlayDescriptor({
+      tag: 'dialog',
+      id: 'confirm',
+      classes: ['sheet', 'open'],
+      role: 'dialog',
+      ariaModal: true,
+      text: 'Confirm purchase',
+      dismissHint: '"Cancel" (#cancel-btn)',
+    })).toBe('<dialog#confirm.sheet.open role="dialog" aria-modal="true"> "Confirm purchase" (dismiss: "Cancel" (#cancel-btn))');
+
+    const many: VisibleControl[] = Array.from({ length: 12 }, (_, i) => ({
+      tag: 'button',
+      role: 'button',
+      name: `Action ${i}`,
+      selectorHint: `#act-${i}`,
+      inViewport: true,
+    }));
+    many.push({
+      tag: 'input',
+      role: 'textbox',
+      name: 'Email address',
+      id: 'user-email',
+      selectorHint: '#user-email',
+      inViewport: true,
+    });
+    const ranked = rankSimilarControls(many, { selector: '#usr-emial', command: 'fill' }, 5);
+    expect(ranked).toHaveLength(5);
+    expect(ranked[0].id).toBe('user-email');
+  });
+});
+
+// ─── 4. End-to-end server.ts handleCommandInternal wiring ────────────────────
+
+describe('server.ts handleCommandInternal end-to-end diagnostics & chain', () => {
+  const srvBm = serverInternals.browserManager;
+  const dispatch = (command: string, args: string[] = []) =>
+    serverInternals.handleCommandInternal({ command, args }, null);
+
+  beforeAll(async () => {
+    await srvBm.launch();
+  });
+
+  afterAll(async () => {
+    try { await srvBm.close(); } catch {}
+  });
+
+  test('server catch block returns didNotReachPage and top-5 similar controls for missed @ref and propagates into chain', async () => {
+    const nav = await dispatch('goto', [baseUrl + '/controls.html']);
+    expect(nav.status).toBe(200);
+
+    const direct = await dispatch('click', ['@e999']);
+    expect(direct.status).toBe(500);
+    expect(direct.didNotReachPage).toBe(true);
+    const directErr = JSON.parse(direct.result).error;
+    expect(directErr).toContain('Ref @e999 not found.');
+    expect(directErr).toContain('Similar visible controls (5):');
+
+    const chainRes = await dispatch('chain', [
+      JSON.stringify([['url'], ['click', '@e999'], ['click', '#submit-order-btn']]),
+    ]);
+    expect(chainRes.status).toBe(200);
+    expect(chainRes.result).toContain('Similar visible controls (5):');
+    expect(chainRes.result).toContain('[chain] FAILED at step 2/3 (click); skipped 1 remaining step');
+    expect(chainRes.result).toContain('actions_completed: 1 (url)');
+    expect(chainRes.result).toContain('safe_to_retry: true');
+  });
+
+  test('server catch block reports intercepting overlay and proves safe_to_retry=true vs false in real chain', async () => {
+    // Prior mutating step (goto) -> safe_to_retry MUST be false
+    const withPriorMut = await dispatch('chain', [
+      JSON.stringify([['goto', baseUrl + '/overlay.html'], ['click', '#checkout-btn'], ['url']]),
+    ]);
+    expect(withPriorMut.status).toBe(200);
+    expect(withPriorMut.result).toContain('Click on "#checkout-btn" was blocked by an intercepting overlay:');
+    expect(withPriorMut.result).toContain('<div#promo-modal.modal-overlay.active role="dialog" aria-modal="true">');
+    expect(withPriorMut.result).toContain('[chain] FAILED at step 2/3 (click); skipped 1 remaining step');
+    expect(withPriorMut.result).toContain('actions_completed: 1 (goto)');
+    expect(withPriorMut.result).toContain('safe_to_retry: false');
+
+    // Already on /overlay.html with zero prior mutating steps -> intercepted click proved never reached button -> safe_to_retry=true
+    const noPriorMut = await dispatch('chain', [
+      JSON.stringify([['click', '#checkout-btn'], ['url']]),
+    ]);
+    expect(noPriorMut.status).toBe(200);
+    expect(noPriorMut.result).toContain('Click on "#checkout-btn" was blocked by an intercepting overlay:');
+    expect(noPriorMut.result).toContain('[chain] FAILED at step 1/2 (click); skipped 1 remaining step');
+    expect(noPriorMut.result).toContain('actions_completed: 0 (none)');
+    expect(noPriorMut.result).toContain('safe_to_retry: true');
+  }, 20000);
+});
