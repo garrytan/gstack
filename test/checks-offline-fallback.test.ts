@@ -110,8 +110,13 @@ describe('local manifest parsing (Makefile and test runner detection)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-mk-'));
     dirs.push(dir);
     fs.writeFileSync(path.join(dir, 'Makefile'), text);
-    expect(manifestChecks(dir)).toEqual([{ name: 'lint', command: 'make lint', source: 'Makefile' }]);
-    expect(detectLocalTestRunner(dir)).toEqual({ command: 'make test', source: 'Makefile', kind: 'manifest-script' });
+    expect(manifestChecks(dir)).toEqual([{ name: 'lint', command: 'make -f Makefile lint', source: 'Makefile' }]);
+    expect(detectLocalTestRunner(dir)).toEqual({ command: 'make -f Makefile test', source: 'Makefile', kind: 'manifest-script' });
+
+    // A Makefile with check: but no test: uses make -f Makefile check as its test runner without duplicating in manifestChecks.
+    fs.writeFileSync(path.join(dir, 'Makefile'), 'lint:\n\ttrue\ncheck:\n\ttrue\n');
+    expect(manifestChecks(dir)).toEqual([{ name: 'lint', command: 'make -f Makefile lint', source: 'Makefile' }]);
+    expect(detectLocalTestRunner(dir)).toEqual({ command: 'make -f Makefile check', source: 'Makefile', kind: 'manifest-script' });
 
     // Negative control: Makefile with only non-check targets declares nothing.
     fs.writeFileSync(path.join(dir, 'Makefile'), 'all:\n\ttrue\nclean:\n\trm -rf dist\n');
@@ -217,12 +222,12 @@ describe('gstack-checks offline and no-remote local-fallback CLI', () => {
       {
         name: 'Makefile',
         files: {
-          Makefile: 'lint:\n\techo linting\ncheck:\n\techo checking\ntest:\n\techo testing\n',
+          Makefile: 'lint:\n\techo linting\nbuild:\n\techo building\ntest:\n\techo testing\n',
         },
         expectOut: [
-          'CHECK lint make lint  (Makefile)',
-          'CHECK check make check  (Makefile)',
-          'TESTS local fallback against HEAD (policy local-fallback; runner make test  (Makefile))',
+          'CHECK lint make -f Makefile lint  (Makefile)',
+          'CHECK build make -f Makefile build  (Makefile)',
+          'TESTS local fallback against HEAD (policy local-fallback; runner make -f Makefile test  (Makefile))',
           'TRUST untrusted',
         ],
       },
@@ -361,7 +366,7 @@ describe('gstack-checks offline and no-remote local-fallback CLI', () => {
   // Value: protects=editing a Makefile recipe invalidates trust so modified commands never execute silently under prior consent;
   //   fails_when=commandSet ignores Makefile contents when checks or localTestRunner come from Makefile;
   //   seam=real bin/gstack-checks trust/detect/run; no_claim=none
-  test('Makefile consent covers Makefile contents so recipe edits require re-trusting', () => {
+  test('Makefile consent covers Makefile contents and GNUmakefile precedence so shadow files require re-trusting', () => {
     const local = makeLocalRepo({
       Makefile: 'lint:\n\tnode -e "console.log(1)"\ntest:\n\tnode -e "console.log(2)"\n',
     });
@@ -369,6 +374,17 @@ describe('gstack-checks offline and no-remote local-fallback CLI', () => {
     expect(local.checks(['detect']).out).toContain('TRUST trusted');
     write(local.work, 'Makefile', 'lint:\n\tnode -e "console.log(1)"\ntest:\n\tnode -e "console.log(999)"\n');
     expect(local.checks(['detect']).out).toContain('TRUST untrusted');
+    expect(local.checks(['run']).status).toBe(3);
+
+    // Adding a higher-priority GNUmakefile invalidates trust and binds execution via -f GNUmakefile.
+    expect(local.checks(['trust']).status).toBe(0);
+    expect(local.checks(['detect']).out).toContain('TRUST trusted');
+    write(local.work, 'GNUmakefile', 'lint:\n\tnode -e "console.log(42)"\ntest:\n\tnode -e "console.log(43)"\n');
+    const shadowed = local.checks(['detect']);
+    expect(shadowed.status).toBe(0);
+    expect(shadowed.out).toContain('make -f GNUmakefile lint');
+    expect(shadowed.out).toContain('make -f GNUmakefile test');
+    expect(shadowed.out).toContain('TRUST untrusted');
     expect(local.checks(['run']).status).toBe(3);
   }, 60_000);
 
@@ -464,6 +480,28 @@ describe('gstack-checks offline and no-remote local-fallback CLI', () => {
       expect(goFail.out).toContain('CHECK tests FAIL');
     }
 
+    if (Bun.which('go')) {
+      // Go module with packages but zero test files must report ZERO_RUN, never PASS.
+      const goNoTests = makeLocalRepo({
+        'go.mod': 'module example.com/notests\n\ngo 1.21\n',
+        'math.go': 'package notests\n\nfunc Add(a, b int) int { return a + b }\n',
+      });
+      const goZero = goNoTests.checks(['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1', GOWORK: 'off' });
+      expect(goZero.status).toBe(1);
+      expect(goZero.out).toContain('CHECK tests ZERO_RUN');
+
+      // Mixed Go module (one package with tests + one without) passes cleanly.
+      const goMixed = makeLocalRepo({
+        'go.mod': 'module example.com/mixed\n\ngo 1.21\n',
+        'a/a.go': 'package a\n\nfunc One() int { return 1 }\n',
+        'a/a_test.go': 'package a\n\nimport "testing"\n\nfunc TestOne(t *testing.T) { if One() != 1 { t.Fatal("bad") } }\n',
+        'b/b.go': 'package b\n\nfunc Two() int { return 2 }\n',
+      });
+      const goMixedRun = goMixed.checks(['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1', GOWORK: 'off' });
+      expect(goMixedRun.status, goMixedRun.err).toBe(0);
+      expect(goMixedRun.out).toContain('CHECK tests PASS');
+    }
+
     // Zero-run output on exit 0 must report ZERO_RUN (exit 1), never PASS.
     const zeroRepo = makeLocalRepo({
       'package.json': JSON.stringify({ name: 'zero', scripts: { test: 'node -e "console.log(\'no tests ran\')"' } }) + '\n',
@@ -471,5 +509,83 @@ describe('gstack-checks offline and no-remote local-fallback CLI', () => {
     const zeroRun = zeroRepo.checks(['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' });
     expect(zeroRun.status).toBe(1);
     expect(zeroRun.out).toContain('CHECK tests ZERO_RUN');
+
+    // Wrapper exiting 0 while test summary reports failures must report FAIL, never PASS.
+    const pipeMask = makeLocalRepo({
+      'package.json': JSON.stringify({ name: 'masked', scripts: { test: 'node -e "console.log(\'# tests 2\\n# pass 1\\n# fail 1\')"' } }) + '\n',
+    });
+    const maskedRun = pipeMask.checks(['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' });
+    expect(maskedRun.status).toBe(1);
+    expect(maskedRun.out).toContain('CHECK tests FAIL');
   }, 120_000);
+
+  // Value: protects=hardening catches from cross-family review: base-branch false green with no test script, detached HEAD diff against local main,
+  //   explicit --base typo with origin present, unreadable committed base policy blob, and cross-ecosystem unclaimed tests;
+  //   fails_when=any of these silently goes green or falls back when it should refuse;
+  //   seam=real bin/gstack-checks detect/run/status; no_claim=none
+  test('hardening: base-branch no-runner, detached HEAD, --base typo, unreadable base policy, and cross-ecosystem unclaimed tests', () => {
+    // 1. Local-only repo on main with typecheck only (no test script) and committed failing test must NOT report PASS / READY_LOCAL.
+    const onMain = makeLocalRepo({
+      'package.json': JSON.stringify({ name: 'notest', scripts: { typecheck: 'node -e "process.exit(0)"' } }) + '\n',
+      'src/a.js': 'exports.v = 1;\n',
+      'src/a.test.js': "const test = require('node:test'); const assert = require('node:assert'); const { v } = require('./a.js'); test('fails', () => assert.strictEqual(v, 999));\n",
+    });
+    const onMainRun = onMain.checks(['run', '--allow-repo-commands']);
+    expect(onMainRun.status).toBe(1);
+    expect(onMainRun.out).toContain('CHECK typecheck PASS');
+    expect(onMainRun.out).toContain('CHECK tests UNMAPPED');
+    expect(onMain.checks(['status']).status).toBe(1);
+    expect(onMain.checks(['status']).out).toStartWith('NOT_READY');
+
+    // 2. Detached HEAD at a feature commit ahead of local main diffs against local main and selects committed standalone Node test.
+    const detached = makeLocalRepo({
+      'src/a.js': 'exports.v = 1;\n',
+    });
+    detached.git('checkout', '-qb', 'feat');
+    write(detached.work, 'src/a.js', 'exports.v = 2;\n');
+    write(detached.work, 'src/a.test.js', "const test = require('node:test'); const assert = require('node:assert'); const { v } = require('./a.js'); test('v', () => assert.strictEqual(v, 2));\n");
+    detached.git('add', '-A');
+    detached.git('commit', '-qm', 'add test');
+    const featSha = detached.git('rev-parse', 'HEAD');
+    detached.git('checkout', '-q', '--detach', featSha);
+    const detDetached = detached.checks(['detect'], { GSTACK_OFFLINE: '1' });
+    expect(detDetached.status, detDetached.err).toBe(0);
+    expect(detDetached.out).toContain('TESTS local fallback against main (policy local-fallback');
+    expect(detDetached.out).not.toContain('CHECKS: none');
+    const runDetached = detached.checks(['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' });
+    expect(runDetached.status, runDetached.err).toBe(0);
+    expect(runDetached.out).toContain('CHECK tests PASS');
+
+    // 3. Online repo with origin/main present: explicit --base typo still refuses (never silently falls back).
+    const repo = makeFixtureRepo({ prefix: 'gstack-checks-typo-and-corrupt-' });
+    repos.push(repo);
+    const typo = runBin(repo, 'gstack-checks', ['detect', '--base', 'nosuchbranch']);
+    expect(typo.status).toBe(3);
+    expect(typo.err).toContain('POLICY_SOURCE_UNAVAILABLE');
+    expect(typo.out).not.toContain('local fallback');
+
+    // 4. Repo with origin/main present whose committed .gstack/pregate.json blob is unreadable/missing refuses instead of falling back.
+    const blobSha = repo.git('rev-parse', 'origin/main:.gstack/pregate.json');
+    const looseObj = path.join(repo.work, '.git', 'objects', blobSha.slice(0, 2), blobSha.slice(2));
+    if (fs.existsSync(looseObj)) {
+      fs.chmodSync(looseObj, 0o600);
+      fs.rmSync(looseObj);
+      const corrupt = runBin(repo, 'gstack-checks', ['detect', '--base', 'main']);
+      expect(corrupt.status).toBe(3);
+      expect(corrupt.err).toContain('POLICY_SOURCE_UNAVAILABLE');
+      expect(corrupt.out).not.toContain('local fallback');
+    }
+
+    // 5. Cross-ecosystem unclaimed test in a Go repo (changed Python test with no pytest on PATH) must not be discarded by running only go test.
+    const cross = makeLocalRepo({
+      'go.mod': 'module example.com/cross\n\ngo 1.21\n',
+      'math.go': 'package cross\n\nfunc Add(a, b int) int { return a + b }\n',
+      'math_test.go': 'package cross\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal("bad") } }\n',
+    });
+    write(cross.work, 'test_extra.py', 'def test_fail():\n    assert False\n');
+    const crossRun = cross.checks(['run', '--allow-repo-commands', '--only', 'tests'], { GSTACK_OFFLINE: '1', GOWORK: 'off' });
+    // Either pytest ran test_extra.py and failed (status 1, FAIL) or pytest is missing (status 2, ENV) — NEVER exit 0 PASS.
+    expect(crossRun.status).not.toBe(0);
+    expect(crossRun.out).not.toContain('CHECK tests PASS');
+  }, 60_000);
 });

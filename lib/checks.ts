@@ -31,6 +31,7 @@ import { wtreeFingerprint } from './script-invocation';
 import { DEFAULT_CONFIG, PREGATE_CONFIG_PATH, type PregateConfig } from './pregate/config';
 import { DEFAULT_STALL_TIMEOUT_S, buildContext, defaultScratchRoot, defaultUserConfigPath, describeRefusal, touchedFiles, withFingerprint, wtreeRefusal, type ContextRefusal } from './pregate/context';
 import { createScratch, scratchRunId } from './pregate/run-scratch';
+import { isTestFile, listRepoFiles } from './pregate/import-graph';
 import { selectLanes } from './pregate/lane-selection';
 import { lanesCheck, parseSummary, planRuns } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
@@ -123,16 +124,42 @@ export function manifestChecks(root: string): Check[] {
   if (cargo !== null) checks.push({ name: 'build', command: 'cargo check --all-targets', source: 'Cargo.toml' });
   if (cargo !== null && (/^\[(workspace\.)?lints\.clippy\]/m.test(cargo) || ['clippy.toml', '.clippy.toml'].some(f => fs.existsSync(path.join(root, f))))) checks.push({ name: 'lint', command: 'cargo clippy --all-targets', source: 'Cargo.toml' });
   if (fs.existsSync(path.join(root, 'go.mod'))) checks.push({ name: 'vet', command: 'go vet ./...', source: 'go.mod' }, { name: 'build', command: `go build -o ${process.platform === 'win32' ? 'NUL' : '/dev/null'} ./...`, source: 'go.mod' });
-  const makefile = read(path.join(root, 'Makefile'));
-  if (makefile !== null) {
-    const targets = makefileTargets(makefile);
-    if (targets.has('typecheck')) checks.push({ name: 'typecheck', command: 'make typecheck', source: 'Makefile' });
-    if (targets.has('lint')) checks.push({ name: 'lint', command: 'make lint', source: 'Makefile' });
-    if (targets.has('check')) checks.push({ name: 'check', command: 'make check', source: 'Makefile' });
-    if (targets.has('build')) checks.push({ name: 'build', command: 'make build', source: 'Makefile' });
+  const mk = findMakefile(root);
+  if (mk !== null) {
+    const targets = makefileTargets(mk.text);
+    if (targets.has('typecheck')) checks.push({ name: 'typecheck', command: `make -f ${mk.name} typecheck`, source: mk.name });
+    if (targets.has('lint')) checks.push({ name: 'lint', command: `make -f ${mk.name} lint`, source: mk.name });
+    if (targets.has('build')) checks.push({ name: 'build', command: `make -f ${mk.name} build`, source: mk.name });
   }
   const seen = new Set<string>();
   return checks.filter(c => (seen.has(c.name) ? false : (seen.add(c.name), true)));
+}
+
+const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'] as const;
+const isMakefileSource = (source?: string): boolean => source === 'GNUmakefile' || source === 'makefile' || source === 'Makefile';
+
+/** Highest-priority makefile on disk using GNU Make precedence while preserving exact on-disk filename casing. */
+function findMakefile(root: string): { name: string; text: string } | null {
+  let entries: Set<string>;
+  try { entries = new Set(fs.readdirSync(root)); } catch { return null; }
+  for (const name of MAKEFILES) {
+    if (!entries.has(name)) continue;
+    const text = read(path.join(root, name));
+    if (text !== null) return { name, text };
+  }
+  return null;
+}
+
+function makefileDigests(root: string): Array<[string, string]> {
+  let entries: Set<string>;
+  try { entries = new Set(fs.readdirSync(root)); } catch { return []; }
+  const out: Array<[string, string]> = [];
+  for (const name of MAKEFILES) {
+    if (!entries.has(name)) continue;
+    const text = read(path.join(root, name));
+    if (text !== null) out.push([name, sha256(text)]);
+  }
+  return out;
 }
 
 /** Targets declared as Make rules (never variable assignments, define blocks, .PHONY, pattern rules, comments, or recipes). */
@@ -182,8 +209,12 @@ export function detectLocalTestRunner(root: string): LocalTestRunner | null {
   if (pyproject && /\bpytest\b/.test(pyproject)) return { command: 'python3 -m pytest', source: 'pyproject.toml', kind: 'ecosystem-default' };
   if (read(path.join(root, 'Cargo.toml')) !== null) return { command: 'cargo test', source: 'Cargo.toml', kind: 'ecosystem-default' };
   if (fs.existsSync(path.join(root, 'go.mod'))) return { command: 'go test ./...', source: 'go.mod', kind: 'ecosystem-default' };
-  const makefile = read(path.join(root, 'Makefile'));
-  if (makefile !== null && makefileTargets(makefile).has('test')) return { command: 'make test', source: 'Makefile', kind: 'manifest-script' };
+  const mk = findMakefile(root);
+  if (mk !== null) {
+    const targets = makefileTargets(mk.text);
+    if (targets.has('test')) return { command: `make -f ${mk.name} test`, source: mk.name, kind: 'manifest-script' };
+    if (targets.has('check')) return { command: `make -f ${mk.name} check`, source: mk.name, kind: 'manifest-script' };
+  }
   return null;
 }
 
@@ -255,14 +286,14 @@ export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.
 
 /** Every command a run could execute, read without executing any: the checks, the pregate runner and each selection manifest command. */
 export function commandSet(root: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, localTestRunner?: LocalTestRunner | null): string {
-  const usesMakefile = checks.some(c => c.source === 'Makefile') || localTestRunner?.source === 'Makefile';
+  const usesMakefile = checks.some(c => isMakefileSource(c.source)) || isMakefileSource(localTestRunner?.source);
   return sha256(JSON.stringify({
     checks: checks.map(c => [c.name, c.command, c.body ?? '']),
     scripts: packageScripts(root),
     runner: config.runner ?? detectedRunnerInputs(root),
     selection: Object.entries(config.selection ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     ...(localTestRunner ? { localTestRunner: [localTestRunner.command, localTestRunner.body ?? '', localTestRunner.source] } : {}),
-    ...(usesMakefile ? { makefile: sha256(read(path.join(root, 'Makefile')) ?? '') } : {}),
+    ...(usesMakefile ? { makefiles: makefileDigests(root) } : {}),
   }));
 }
 
@@ -438,7 +469,7 @@ function buildLocalFallback(
   const fp = wtreeFingerprint({ cwd: root, env });
   if ('error' in fp) return { refused: describeRefusal(wtreeRefusal(fp), base, 'gstack-checks').line };
   const currentBranch = gitOut(['symbolic-ref', '--quiet', 'HEAD']).replace(/^refs\/heads\//, '');
-  const localBaseSha = currentBranch && currentBranch !== base
+  const localBaseSha = currentBranch !== base
     ? gitOut(['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${base}^{commit}`])
     : '';
   const mergeBase = localBaseSha ? (gitOut(['merge-base', localBaseSha, head]) || head) : head;
@@ -507,18 +538,15 @@ export function load(root: string, base: string | undefined, timeoutMs: number, 
         }, env, gitEnv);
   }
   if (!hasRemoteBase) {
-    const fallback = buildLocalFallback(root, b, timeoutMs, env, gitEnv, `origin/${b} is not a resolvable commit`);
-    if (fallback) return fallback;
-    return refuseChecks(root, b, { code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, env, gitEnv);
-  }
-  const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
-  if ('refused' in loaded) {
-    if (loaded.refused.code === 'POLICY_SOURCE_UNAVAILABLE') {
-      const fallback = buildLocalFallback(root, b, timeoutMs, env, gitEnv, loaded.refused.message);
+    const anyOrigin = !isOfflineEnv(env) && Boolean(base) && (spawnSync('git', ['for-each-ref', '--count=1', 'refs/remotes/origin'], { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).stdout ?? '').trim().length > 0;
+    if (!anyOrigin) {
+      const fallback = buildLocalFallback(root, b, timeoutMs, env, gitEnv, `origin/${b} is not a resolvable commit`);
       if (fallback) return fallback;
     }
-    return refuseChecks(root, b, loaded.refused, env, gitEnv);
+    if (!base) return refuseChecks(root, b, { code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, env, gitEnv);
   }
+  const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
+  if ('refused' in loaded) return refuseChecks(root, b, loaded.refused, env, gitEnv);
   const checks = detectChecks(root);
   return { ctx: loaded.ctx, checks, set: commandSet(root, checks, loaded.ctx.config) };
 }
@@ -607,6 +635,21 @@ function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): 
   return [...keptPre, ...starterSummary, ...budgetTodos(todos, rem - starterSummary.length), ...keptPost];
 }
 
+function isGoZeroRun(raw: string, command: string): boolean {
+  if (!/(?:^|[\s;&|(])go\s+test(?=$|[\s;&|)])/.test(command)) return false;
+  const lines = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '\n').split('\n');
+  const hasRanOk = lines.some(l => /^ok\s+\S+/.test(l) && !/\[no tests to run\]/.test(l));
+  const hasNoTests = lines.some(l => /^\?\s+\S+.*\[no test files\]/.test(l) || /^ok\s+\S+.*\[no tests to run\]/.test(l) || /^testing: warning: no tests to run$/.test(l));
+  return hasNoTests && !hasRanOk;
+}
+
+function coveredByEcosystemRunner(runner: LocalTestRunner, file: string): boolean {
+  if (runner.source === 'go.mod') return /_test\.go$/.test(file);
+  if (runner.source === 'Cargo.toml') return /\.rs$/.test(file);
+  if (runner.source === 'pyproject.toml') return /\.py$/.test(file);
+  return false;
+}
+
 async function runLocalFallbackTests(ctx: PregateContext, runner: LocalTestRunner, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
   const log = path.join(dir, `${TESTS}.log`);
   fs.writeFileSync(log, '', { mode: 0o600 });
@@ -614,7 +657,8 @@ async function runLocalFallbackTests(ctx: PregateContext, runner: LocalTestRunne
   const raw = readRange(log, r.start, r.end);
   const summary = parseSummary(raw, runner.body ?? runner.command);
   if (r.outcome === 'exited' && r.exit === 0) {
-    if (summary.ran === 0) return { name: TESTS, ms: r.ms, log, verdict: 'ZERO_RUN', detail: 'ZERO-RUN: the runner reported 0 tests', lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
+    if (summary.failed !== null && summary.failed > 0) return { name: TESTS, ms: r.ms, log, verdict: 'FAIL', detail: `${summary.failed} failed of ${summary.ran ?? '?'} ran (runner exited 0)`, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
+    if (summary.ran === 0 || isGoZeroRun(raw, runner.body ?? runner.command)) return { name: TESTS, ms: r.ms, log, verdict: 'ZERO_RUN', detail: 'ZERO-RUN: the runner reported 0 tests', lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
     return { name: TESTS, ms: r.ms, log, verdict: 'PASS', detail: summary.ran !== null ? `${summary.ran} tests ran, exit 0` : 'exit 0', lines: [] };
   }
   const base = { name: TESTS, ms: r.ms, log, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
@@ -646,13 +690,27 @@ async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outc
 async function runTestsForLoaded(l: Loaded, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
   const scopedCtx = { ...l.ctx, timeoutMs: Math.min(l.ctx.timeoutMs, timeoutMs) };
   const runner = l.localFallback?.testRunner;
-  if (!runner) return runTests(scopedCtx, maxFailLines);
+  if (!runner) {
+    if (l.localFallback && l.ctx.baseRef === 'HEAD' && l.ctx.touched.length === 0 && listRepoFiles(l.ctx.repoRoot).some(isTestFile)) {
+      return {
+        name: TESTS,
+        verdict: 'UNMAPPED',
+        ms: 0,
+        detail: `no local base branch or manifest test runner to select committed tests on ${l.ctx.base}; declare a test command or work on a branch off ${l.ctx.base}`,
+        lines: [],
+      };
+    }
+    return runTests(scopedCtx, maxFailLines);
+  }
   if (runner.kind === 'ecosystem-default') {
     const sel = selectLanes(scopedCtx);
     if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
-    if (sel.localTests.length > 0 && sel.noLane.length === 0) {
-      const plan = planRuns(scopedCtx, sel.localTests);
-      if (plan.unclaimed.length === 0 && plan.groups.length > 0) return runTests(scopedCtx, maxFailLines);
+    if (sel.localTests.length > 0) {
+      if (sel.localTests.some(f => !coveredByEcosystemRunner(runner, f))) return runTests(scopedCtx, maxFailLines);
+      if (sel.noLane.length === 0) {
+        const plan = planRuns(scopedCtx, sel.localTests);
+        if (plan.unclaimed.length === 0 && plan.groups.length > 0) return runTests(scopedCtx, maxFailLines);
+      }
     }
   }
   return runLocalFallbackTests(scopedCtx, runner, dir, timeoutMs, maxFailLines);
