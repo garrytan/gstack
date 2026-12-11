@@ -109,6 +109,35 @@ describe("smartypants", () => {
       .toBe(`<p>wait --</p><p>run --<code>x</code></p>`);
   });
 
+  // A quote after a dash was always read as opening: a line cut off mid-word
+  // ("going to--") came out with two opening quotes.
+  test("a quote after a dash closes when nothing follows it", () => {
+    expect(smartypants(`<p>"going to--" she said</p>`)).toBe(`<p>“going to--” she said</p>`);
+    expect(smartypants(`<p>'going to--' she said</p>`)).toBe(`<p>‘going to--’ she said</p>`);
+    expect(smartypants(`<p>"wait -" he said</p>`)).toBe(`<p>“wait -” he said</p>`);
+    expect(smartypants(`<p>She said "going to--"</p>`)).toBe(`<p>She said “going to--”</p>`);
+    expect(smartypants(`<p>'wait -'</p><p>x</p>`)).toBe(`<p>‘wait -’</p><p>x</p>`);
+    expect(smartypants(`<p><em>"going to--"</em> she said</p>`)).toBe(`<p><em>“going to--”</em> she said</p>`);
+    expect(smartypants(`<p>"going to--"<br>next</p>`)).toBe(`<p>“going to--”<br>next</p>`);
+  });
+
+  test("a quote after a dash still opens before a word or an inline tag", () => {
+    expect(smartypants(`<p>so-"called" word</p>`)).toBe(`<p>so-“called” word</p>`);
+    expect(smartypants(`<p>wait -"<em>stop</em>" now</p>`)).toBe(`<p>wait -“<em>stop</em>” now</p>`);
+    expect(smartypants(`<p>He said "<em>stop</em>" twice.</p>`)).toBe(`<p>He said “<em>stop</em>” twice.</p>`);
+  });
+
+  test("no boundary marker is left in the output", () => {
+    const out = smartypants(`<p>"a--"</p><p><em>'b -'</em> "d"</p><td>--og</td>`);
+    expect(out).not.toMatch(/[\u0000\u0001]/);
+    expect(out).toBe(`<p>“a--”</p><p><em>‘b -’</em> “d”</p><td>--og</td>`);
+  });
+
+  test("renders a line cut off after a dash with a closing quote", () => {
+    const html = render({ markdown: `"going to--" she said.\n` }).html;
+    expect(html).toContain(`<p>“going to--” she said.</p>`);
+  });
+
   test("a quote after an image or an unknown tag still closes", () => {
     expect(smartypants(`<p>"check out <PR link>" today</p>`)).toBe(`<p>\u201ccheck out <PR link>\u201d today</p>`);
     expect(smartypants(`<p>"see <img src="a.png">" here</p>`)).toBe(`<p>\u201csee <img src="a.png">\u201d here</p>`);

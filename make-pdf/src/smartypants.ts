@@ -80,22 +80,27 @@ const OPENING_CONTEXT_RE = /[\s\(\[\{\-\uff1a\uff08\u3010\u300c\u300e\u3008\u300
  * one-character prefix that stands for that context; any other run keeps the
  * placeholder's own character before it, so "--flag" at the start of a cell
  * stays as it was, and a run that ends before a placeholder keeps that
- * character after it, so "wait --" before a tag does too. No rule changes the
+ * character after it, so "wait --" before a tag does too. That character is
+ * \u0001 when the tag closes an element or starts a block, so a quote just
+ * before it ("going to--"</p>) closes, and \u0000 otherwise, so a quote just
+ * before <em> still opens. No rule changes the
  * character before or after its match, so both come back unchanged and are cut.
  */
 function transformSegments(s: string, preserved: string[]): string {
   let context = " ";
   const parts = s.split(PLACEHOLDER_SPLIT_RE);
+  const zoneAt = (j: number) => preserved[parseInt(parts[j]!.slice("\u0000SMARTPANTS_PRESERVED_".length), 10)] ?? "";
   return parts.map((part, i) => {
     if (i % 2 === 1) {
-      const zone = preserved[parseInt(part.slice("\u0000SMARTPANTS_PRESERVED_".length), 10)] ?? "";
+      const zone = zoneAt(i);
       if (BLOCK_TAG_RE.test(zone)) context = " ";
       else if (!INLINE_TAG_RE.test(zone)) context = "x";
       return part;
     }
     if (!part) return part;
     const prefix = QUOTE_START_RE.test(part) ? context : i === 0 ? "" : "\u0000";
-    const suffix = i < parts.length - 1 ? "\u0000" : "";
+    const next = i < parts.length - 1 ? zoneAt(i + 1) : null;
+    const suffix = next === null ? "" : next.startsWith("</") || BLOCK_TAG_RE.test(next) ? "\u0001" : "\u0000";
     const out = transformText(prefix + part + suffix).slice(prefix.length, suffix ? -1 : undefined);
     context = OPENING_CONTEXT_RE.test(part[part.length - 1]!) ? " " : "x";
     return out;
@@ -137,12 +142,13 @@ function transformText(text: string): string {
   s = s.replace(/(\w)'(\w)/g, "$1\u2019$2");
 
   // Double quotes: open if preceded by whitespace/bol, close if preceded
-  // by word char or punctuation.
-  s = s.replace(/(^|[\s\(\[\{\-\uff1a\uff08\u3010\u300c\u300e\u3008\u300a])"/g, "$1\u201c");     // opening "
+  // by word char or punctuation. A quote followed by whitespace, the end of
+  // the text or a closing tag (\u0001) closes even after a dash: "going to--".
+  s = s.replace(/(^|[\s\(\[\{\-\uff1a\uff08\u3010\u300c\u300e\u3008\u300a])"(?![\s\u0001]|$)/g, "$1\u201c");     // opening "
   s = s.replace(/"/g, "\u201d");                         // remaining " are closing
 
   // Single quotes (after apostrophe pass):
-  s = s.replace(/(^|[\s\(\[\{\-\uff1a\uff08\u3010\u300c\u300e\u3008\u300a])'/g, "$1\u2018");      // opening '
+  s = s.replace(/(^|[\s\(\[\{\-\uff1a\uff08\u3010\u300c\u300e\u3008\u300a])'(?![\s\u0001]|$)/g, "$1\u2018");      // opening '
   s = s.replace(/'/g, "\u2019");                         // remaining ' are closing
 
   return s;
