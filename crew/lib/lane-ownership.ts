@@ -106,7 +106,7 @@ export function renderLaneCheck(c: LaneCheck): string {
   }
   for (const x of c.intersections) {
     const id = x.lane.pr !== null ? `PR #${x.lane.pr} (${x.lane.branch})` : x.lane.branch;
-    lines.push(`LANE_CONFLICT: ${clean(x.file)} planned=${x.planned} in-flight=${clean(id)} hunks=${x.hunks}`);
+    lines.push(`LANE_CONFLICT: ${clean(x.file)} planned=${clean(x.planned)} in-flight=${clean(id)} hunks=${x.hunks}`);
   }
   lines.push(`LANE_CHECK: ${clean(c.verdict)} planned=${c.planned.length} lanes=${c.lanes.length} intersections=${c.intersections.length} unresolved=${c.unresolved.length} base=${clean(c.base)}`);
   return lines.join('\n') + '\n';

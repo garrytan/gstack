@@ -67,7 +67,8 @@ function main(argv: string[]): number {
   if (cmd !== 'check') { process.stderr.write(`gstack-banned-terms: unknown command ${cmd}\n${HELP}\n`); return EXIT.usage; }
 
   const json = rest.includes('--json');
-  const base = resolveBaseBranch(repoRoot, flag(rest, '--base'));
+  let base: string;
+  try { base = resolveBaseBranch(repoRoot, flag(rest, '--base')); } catch (e) { process.stderr.write(`gstack-banned-terms: ${e instanceof Error ? e.message : String(e)}\n`); return EXIT.usage; }
   const policyFrom = flag(rest, '--policy-from') ?? 'base';
   let load = loadBannedTerms(repoRoot, policyFrom === 'head' ? undefined : base);
   if (policyFrom !== 'head' && 'absent' in load) load = loadBannedTerms(repoRoot);

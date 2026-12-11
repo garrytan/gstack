@@ -46,7 +46,8 @@ function classify(args: string[], json: boolean, repoRoot: string): number {
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e: any) { process.stderr.write(`gstack-base-red classify: cannot read ${file}: ${e.message}\n`); return EXIT.usage; }
   const evidence = parseEvidence(raw);
   if (typeof evidence === 'string') { process.stderr.write(`gstack-base-red classify: ${file}: ${evidence}\n`); return EXIT.usage; }
-  const base = resolveBaseBranch(repoRoot, flag(args, '--base'));
+  let base: string;
+  try { base = resolveBaseBranch(repoRoot, flag(args, '--base')); } catch (e) { process.stderr.write(`gstack-base-red classify: ${e instanceof Error ? e.message : String(e)}\n`); return EXIT.usage; }
   const policy = policyFor(repoRoot, base, 'gstack-base-red classify');
   if (policy === 'unavailable') return EXIT.fail;
   const r = classifyBaseRed({ repoRoot, base, head: flag(args, '--head') ?? 'HEAD', evidence, policy });

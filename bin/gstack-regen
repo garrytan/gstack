@@ -63,7 +63,8 @@ function load(root: string, rest: string[], defaultFrom: 'base' | 'head'): Regis
     if (defaultFrom === 'base' && !rest.includes('--allow-repo-commands')) { process.stderr.write('gstack-regen: --registry-from head needs --allow-repo-commands (the working-tree registry is unreviewed)\n'); return EXIT.refused; }
     return loadRegistryFromHead(root);
   }
-  const base = resolveBaseBranch(root, flag(rest, '--base'));
+  let base: string;
+  try { base = resolveBaseBranch(root, flag(rest, '--base')); } catch (e) { process.stderr.write(`gstack-regen: ${e instanceof Error ? e.message : String(e)}\n`); return EXIT.usage; }
   const loaded = loadRegistryFromBase(root, base);
   if (isRegistryUnavailable(loaded)) { process.stderr.write(policyUnavailableLine('gstack-regen', base, loaded.detail).replace('.gstack/ship-policy.json', GENERATED_PATH) + '\n'); return EXIT.refused; }
   return loaded;
@@ -90,7 +91,9 @@ function main(argv: string[]): number {
 
   if (cmd === 'validate' || cmd === 'list') {
     const fromBase = cmd === 'list' && flag(rest, '--registry-from') === 'base';
-    const loaded = fromBase ? loadRegistryFromBase(root, resolveBaseBranch(root, flag(rest, '--base'))) : loadRegistryFromHead(root);
+    let listedBase = '';
+    if (fromBase) { try { listedBase = resolveBaseBranch(root, flag(rest, '--base')); } catch (e) { process.stderr.write(`gstack-regen: ${e instanceof Error ? e.message : String(e)}\n`); return EXIT.usage; } }
+    const loaded = fromBase ? loadRegistryFromBase(root, listedBase) : loadRegistryFromHead(root);
     if (isRegistryUnavailable(loaded)) { process.stderr.write(policyUnavailableLine('gstack-regen', loaded.base, loaded.detail).replace('.gstack/ship-policy.json', GENERATED_PATH) + '\n'); return EXIT.refused; }
     for (const e of loaded.errors) process.stderr.write(resultLine(`gstack-regen ${cmd}`, e.code, `${e.message} at ${e.path || GENERATED_PATH}`) + '\n');
     if (json) { process.stdout.write(JSON.stringify({ valid: loaded.errors.length === 0, present: loaded.present, source: loaded.source, entries: loaded.registry.entries, errors: loaded.errors }) + '\n'); return loaded.errors.length ? EXIT.fail : EXIT.ok; }

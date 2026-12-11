@@ -206,8 +206,12 @@ function skippedWorkflows(names: string[]): string[] {
   return names.filter(n => /\.ya?ml$/.test(n) && !WORKFLOW_FILE.test(n));
 }
 
+let lastSkippedWarning = '';
 function warnSkipped(skipped: string[]): void {
   if (!skipped.length) return;
+  const key = skipped.join('\0');
+  if (key === lastSkippedWarning) return;
+  lastSkippedWarning = key;
   const clean = (n: string) => n.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/g, '?');
   process.stderr.write(`gstack pregate: skipped workflow files whose names no lane can carry (must start [A-Za-z0-9_] and use only [A-Za-z0-9_.()-]): ${skipped.map(clean).join(', ')}\n`);
 }

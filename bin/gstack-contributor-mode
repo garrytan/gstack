@@ -47,7 +47,8 @@ function main(argv: string[]): number {
   let maintainers: string[] = []; let policySource = 'no ship policy';
   if ((flag(rest, '--policy-from') ?? 'base') === 'head') { const l = loadPolicyFromHead(cwd); maintainers = l.policy.maintainers; policySource = l.source.label; }
   else {
-    const base = resolveBaseBranch(cwd, flag(rest, '--base'));
+    let base: string;
+    try { base = resolveBaseBranch(cwd, flag(rest, '--base')); } catch (e) { process.stderr.write(`gstack-contributor-mode: ${e instanceof Error ? e.message : String(e)}\n`); return EXIT.usage; }
     const l = loadPolicyFromBase(cwd, base);
     if (!isUnavailable(l)) { maintainers = l.policy.maintainers; policySource = l.source.label; }
     else policySource = `policy source unavailable (${l.detail})`;

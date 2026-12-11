@@ -50,7 +50,8 @@ if (simulate !== (policyFrom === 'head') || (simulate && cmd !== 'find')) usage(
 const git = (args: string[]) => { const r = spawnSync('git', args, { encoding: 'utf8', timeout: 30_000 }); return r.status === 0 ? r.stdout.trim() : ''; };
 const root = git(['rev-parse', '--show-toplevel']);
 if (!root) usage('not inside a git repository');
-const base = resolveBaseBranch(root, flag('--base'));
+let base: string;
+try { base = resolveBaseBranch(root, flag('--base')); } catch (e) { usage(e instanceof Error ? e.message : String(e)); }
 const loaded = simulate ? loadConfigFromHead(root) : loadConfigFromBase(root, base);
 if (simulate) out(`policy ${isConfigUnavailable(loaded) ? 'unavailable' : loaded.label}; a dry run: nothing is written and nothing clears (a carry reads origin/${base}'s map only)`);
 if (isConfigUnavailable(loaded) || loaded.errors.length) { out(`CI_CARRY: none (profiles_unavailable: ${simulate ? 'the branch\'s' : `origin/${base}'s`} .gstack/pregate.json is unreadable or invalid)`); process.exit(1); }

@@ -33,7 +33,9 @@ function main(argv: string[]): number {
   const repoRoot = root.stdout.trim();
   const i = argv.indexOf('--base');
   const eqBase = argv.find((a) => a.startsWith('--base='))?.slice(7);
-  const r = openRelease({ repoRoot, base: resolveBaseBranch(repoRoot, eqBase ?? (i >= 0 ? argv[i + 1] : undefined)), dryRun: argv.includes('--dry-run') });
+  let relBase: string;
+  try { relBase = resolveBaseBranch(repoRoot, eqBase ?? (i >= 0 ? argv[i + 1] : undefined)); } catch (e) { process.stderr.write(`gstack-release-stamp: ${e instanceof Error ? e.message : String(e)}\n`); return EXIT.usage; }
+  const r = openRelease({ repoRoot, base: relBase, dryRun: argv.includes('--dry-run') });
   for (const line of r.lines) process.stdout.write(line + (line.endsWith('\n') ? '' : '\n'));
   if (!r.ok) {
     process.stderr.write(`gstack-release-stamp: ${r.message}; fix: ${RESULT_CODES[r.code].fix} (${r.code})\n`);

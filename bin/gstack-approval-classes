@@ -69,7 +69,8 @@ function main(argv: string[]): number {
   if (cmd !== 'check') { process.stderr.write(`gstack-approval-classes: unknown command ${cmd}\n${HELP}\n`); return EXIT.usage; }
 
   const json = rest.includes('--json');
-  const base = resolveBaseBranch(repoRoot, flag(rest, '--base'));
+  let base: string;
+  try { base = resolveBaseBranch(repoRoot, flag(rest, '--base')); } catch (e) { process.stderr.write(`gstack-approval-classes: ${e instanceof Error ? e.message : String(e)}\n`); return EXIT.usage; }
   const outcome = runApprovalScan({ repoRoot, base, head: flag(rest, '--head'), diffBase: flag(rest, '--diff-base') });
   if ('unavailable' in outcome) { process.stderr.write(resultLine('gstack-approval-classes', 'APPROVAL_SOURCE_UNAVAILABLE', `${outcome.unavailable}; classes are read only from the base, so nothing was checked`) + '\n'); return EXIT.refused; }
   if ('errors' in outcome) { for (const e of outcome.errors) process.stderr.write(resultLine('gstack-approval-classes', 'APPROVAL_CLASSES_INVALID', `${e.message} at ${e.path || '<root>'} (${outcome.source})`) + '\n'); return EXIT.refused; }

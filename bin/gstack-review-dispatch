@@ -384,7 +384,8 @@ function pass(): number {
     const m = readManifest(file);
     if (m.pass !== id) throw new BriefError(`${file} belongs to pass ${m.pass}, not ${id}`);
     if (m.voices_only && !args.includes('--voices')) throw new BriefError(`${file} holds only Step 11's voices (pass --voices); a reviewer pass needs its own --out`);
-    if (!m.base || m.base !== base) throw new BriefError(`${file} was built for base ${cleanLine(m.base ?? 'none')}, not ${cleanLine(base)}; a resumed pass keeps its recorded base (start a new --out for a new base)`);
+    const storedBase = m.base?.trim().replace(/^(refs\/remotes\/)?origin\//, '');
+    if (!storedBase || storedBase !== base) throw new BriefError(`${file} was built for base ${cleanLine(m.base ?? 'none')}, not ${cleanLine(base)}; a resumed pass keeps its recorded base (start a new --out for a new base)`);
     process.stdout.write([...m.plan_lines.map(cleanLine), `MANIFEST: file=${file} pass=${cleanLine(m.pass)} readers=${m.readers.length} resumed`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }

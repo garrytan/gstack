@@ -191,31 +191,41 @@ export function appendLedger(file: string, record: NoStopRecord, opts?: { lockWa
   if (!record.class || !record.reason.trim() || !record.evidence.trim() || NO_STOP_INVISIBLE.test(record.reason) || NO_STOP_INVISIBLE.test(record.evidence)) throw new Error('a no-stop record needs a class, reason and evidence without invisible characters');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const lock = `${file}.lock`;
-  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const ours = (): boolean => { try { return fs.readFileSync(lock, 'utf8').trim() === token; } catch { return false; } };
-  const deadline = Date.now() + (opts?.lockWaitMs ?? 10_000);
-  for (;;) {
-    try { fs.writeFileSync(lock, `${token}\n`, { flag: 'wx' }); break; }
-    catch {
-      if (Date.now() > deadline) throw new Error(`no-stop ledger at ${file} is locked by another process; retry`);
-      let stale = false;
-      try { stale = Date.now() - fs.statSync(lock).mtimeMs > 30_000; } catch { /* lock vanished or unreadable; the deadline above still bounds the wait */ }
-      if (stale) { try { fs.unlinkSync(lock); } catch { /* a racer released or stole it */ } }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  const same = (r: NoStopRecord) => r.class === record.class && r.reason === record.reason && r.evidence === record.evidence;
+  // Bounded merge-retry: a stealer can rename over ours between our rename and return; verify on disk and re-append on the fresh ledger instead of reporting a lost row as durable.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const ours = (): boolean => { try { return fs.readFileSync(lock, 'utf8').trim() === token; } catch { return false; } };
+    const deadline = Date.now() + (opts?.lockWaitMs ?? 10_000);
+    for (;;) {
+      try { fs.writeFileSync(lock, `${token}\n`, { flag: 'wx' }); break; }
+      catch {
+        if (Date.now() > deadline) throw new Error(`no-stop ledger at ${file} is locked by another process; retry`);
+        try {
+          if (Date.now() - fs.statSync(lock).mtimeMs > 30_000) {
+            const before = fs.readFileSync(lock, 'utf8');
+            if (fs.readFileSync(lock, 'utf8') === before && Date.now() - fs.statSync(lock).mtimeMs > 30_000) fs.unlinkSync(lock);
+          }
+        } catch { /* lock vanished or changed under us; the deadline above still bounds the wait */ }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
     }
-  }
-  try {
-    const existing = readLedger(file);
-    if ((record.class === 'scoped-fix-check' || record.class === 'pregate-flake-rerun') && existing.some(r => r.class === record.class)) throw new Error(`one ${record.class} per branch is recorded already; a second goes to the owner`);
-    const rows = [...existing, record];
-    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
     try {
-      const fd = fs.openSync(tmp, 'w');
-      try { fs.writeSync(fd, JSON.stringify(rows, null, 2) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-      if (!ours()) throw new Error(`no-stop ledger at ${file} is locked by another process; retry`);
-      fs.renameSync(tmp, file);
-    } catch (e) { try { fs.unlinkSync(tmp); } catch { /* already renamed, or never created */ } throw e; }
-    try { const dfd = fs.openSync(path.dirname(file), 'r'); try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); } } catch { /* directory fsync unsupported here */ }
-    return rows;
-  } finally { if (ours()) { try { fs.unlinkSync(lock); } catch { /* released already */ } } }
+      const existing = readLedger(file);
+      if (attempt > 0 && existing.some(same)) return existing;
+      if ((record.class === 'scoped-fix-check' || record.class === 'pregate-flake-rerun') && existing.some(r => r.class === record.class)) throw new Error(`one ${record.class} per branch is recorded already; a second goes to the owner`);
+      const rows = [...existing, record];
+      const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+      try {
+        const fd = fs.openSync(tmp, 'w');
+        try { fs.writeSync(fd, JSON.stringify(rows, null, 2) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+        if (!ours()) { try { fs.unlinkSync(tmp); } catch { /* never created */ } continue; }
+        fs.renameSync(tmp, file);
+      } catch (e) { try { fs.unlinkSync(tmp); } catch { /* already renamed, or never created */ } throw e; }
+      try { const dfd = fs.openSync(path.dirname(file), 'r'); try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); } } catch { /* directory fsync unsupported here */ }
+      const landed = readLedger(file);
+      if (landed.some(same)) return landed;
+    } finally { if (ours()) { try { fs.unlinkSync(lock); } catch { /* released already */ } } }
+  }
+  throw new Error(`no-stop ledger at ${file} is locked by another process; retry`);
 }

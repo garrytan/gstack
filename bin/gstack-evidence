@@ -1091,7 +1091,8 @@ function cmdAncestor(argv: string[]): number {
   const repoRoot = git(["rev-parse", "--show-toplevel"]) ?? process.cwd();
   let shas = argv.filter((a) => !a.startsWith("--") && argv[argv.indexOf(a) - 1] !== "--base");
   if (argv.includes("--from-policy")) {
-    const loaded = loadPolicyFromBase(repoRoot, resolveBaseBranch(repoRoot, argv.find((a) => a.startsWith("--base="))?.slice(7) ?? argv[argv.indexOf("--base") + 1]));
+    const baseArg = argv.find((a) => a.startsWith("--base="))?.slice(7) ?? (argv.includes("--base") ? argv[argv.indexOf("--base") + 1] : undefined);
+    const loaded = loadPolicyFromBase(repoRoot, resolveBaseBranch(repoRoot, baseArg));
     if (isUnavailable(loaded)) { console.error(resultLine("gstack-evidence ancestor", "POLICY_SOURCE_UNAVAILABLE", loaded.detail)); return 3; }
     shas = [...shas, ...loaded.policy.preregistration_shas];
   }
