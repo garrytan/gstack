@@ -190,6 +190,27 @@ describe('gstack-review-log CLI argument ordering', () => {
     expect(nonJsonDash.err).toContain('invalid JSON');
   });
 
+  test('accepts findings filenames starting with -- in both --findings FILE and --findings=FILE forms', () => {
+    const dashFindings = path.join(repo, '--audit.jsonl');
+    fs.writeFileSync(
+      dashFindings,
+      JSON.stringify({ schema_version: 1, run: 'r1', phase: 'review', voice: 'native', title: 'finding', id: 'f-1', severity: 'High', disposition: 'open' }) + '\n',
+    );
+
+    const token1 = startReview();
+    const res1 = runLog(['--finish', token1, '--findings', '--audit.jsonl', derivedPayload]);
+    expect(res1.code, res1.err).toBe(0);
+
+    const token2 = startReview();
+    const res2 = runLog(['--findings=--audit.jsonl', derivedPayload, '--finish', token2]);
+    expect(res2.code, res2.err).toBe(0);
+
+    const rows = readRows();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ status: 'issues_open', findings_open: 1, status_source: 'derived', findings_file: dashFindings });
+    expect(rows[1]).toMatchObject({ status: 'issues_open', findings_open: 1, status_source: 'derived', findings_file: dashFindings });
+  });
+
   test('--help and -h print usage to stdout and exit 0 without creating state files', () => {
     for (const flag of ['--help', '-h']) {
       const res = runLog([flag]);
@@ -330,13 +351,19 @@ describe('gstack-review-log subcommands backwards compatibility', () => {
     expect(s3.code, s3.err).toBe(0);
     expect(s3.out).toContain('FIX_BASE=');
 
+    // Empty --reservation falls through (succeeds uncapped, lets budget logic emit BUDGET_CHECK_SKIPPED when capped)
+    const s4 = runLog(['--start', 'review', '--reservation', '']);
+    expect(s4.code, s4.err).toBe(0);
+    const s5 = runLog(['--start', 'review', '--reservation=']);
+    expect(s5.code, s5.err).toBe(0);
+
     // Usage rejections under --start
     for (const bad of [
       ['--start'],
       ['--start', '--fix-range'],
       ['--start', 'review', '--bogus'],
       ['--start', 'review', '--reservation'],
-      ['--start', 'review', '--reservation', ''],
+      ['--start', 'review', '--reservation', '--fix-range'],
       ['--start', 'review', '--reservation', 'a', '--reservation', 'b'],
       ['--start', 'review', 'extra-skill'],
     ]) {

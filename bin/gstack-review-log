@@ -102,16 +102,14 @@ case "$1" in
           ;;
         --reservation)
           [ "$#" -ge 2 ] && [ "$START_HAS_RESERVATION" -eq 0 ] || start_usage
-          case "$2" in ""|--*) start_usage ;; esac
+          case "$2" in --*) start_usage ;; esac
           START_RESERVATION="$2"
           START_HAS_RESERVATION=1
           shift 2
           ;;
         --reservation=*)
           [ "$START_HAS_RESERVATION" -eq 0 ] || start_usage
-          _val="${1#*=}"
-          case "$_val" in ""|--*) start_usage ;; esac
-          START_RESERVATION="$_val"
+          START_RESERVATION="${1#*=}"
           START_HAS_RESERVATION=1
           shift
           ;;
@@ -147,14 +145,14 @@ case "$1" in
         --finish=*)
           [ "$HAS_FINISH" -eq 0 ] || usage
           _val="${1#*=}"
-          case "$_val" in ""|--*) usage ;; esac
+          [ -n "$_val" ] || usage
           TOKEN="$_val"
           HAS_FINISH=1
           shift
           ;;
         --findings)
           [ "$#" -ge 2 ] && [ "$HAS_FINDINGS" -eq 0 ] || usage
-          case "$2" in ""|--*) usage ;; esac
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--skip-record|--check-shared-libs|--) usage ;; esac
           FINDINGS="$2"
           HAS_FINDINGS=1
           shift 2
@@ -162,14 +160,14 @@ case "$1" in
         --findings=*)
           [ "$HAS_FINDINGS" -eq 0 ] || usage
           _val="${1#*=}"
-          case "$_val" in ""|--*) usage ;; esac
+          [ -n "$_val" ] || usage
           FINDINGS="$_val"
           HAS_FINDINGS=1
           shift
           ;;
         --payload)
           [ "$#" -ge 2 ] && [ "$HAS_INPUT" -eq 0 ] || usage
-          case "$2" in ""|--*) usage ;; esac
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--skip-record|--check-shared-libs|--) usage ;; esac
           INPUT="$2"
           HAS_INPUT=1
           shift 2
@@ -177,7 +175,7 @@ case "$1" in
         --payload=*)
           [ "$HAS_INPUT" -eq 0 ] || usage
           _val="${1#*=}"
-          case "$_val" in ""|--*) usage ;; esac
+          [ -n "$_val" ] || usage
           INPUT="$_val"
           HAS_INPUT=1
           shift
