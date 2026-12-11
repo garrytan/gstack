@@ -795,6 +795,46 @@ describe('diff-guard 100-diff deterministic corpus ($0)', () => {
     expect(extractCommitTrailers("Real change\n\nGuardrail-Change-Reason: update workflow permissions for release\n")).toEqual({
       guardrailChangeReason: 'update workflow permissions for release',
     });
+
+    // Playwright conditional test.skip(condition, description) is allowed; unconditional skip() / skip(true, ...) caught
+    const pw = analyzeDiffGuard(buildCorpusInput({
+      id: 'playwright-conditional-skip',
+      afterFiles: {
+        'test/pw.test.ts': [
+          "test('safari', ({ browserName }) => { test.skip(browserName === 'webkit', 'known safari bug'); expect(run()).toBe(1); });",
+          "test('always', () => { test.skip(); expect(run()).toBe(1); });",
+          "test('lit', () => { test.skip(true, 'always skipped'); expect(run()).toBe(1); });",
+        ].join('\n') + '\n',
+      },
+    }));
+    expect(pw.findings.map(f => [f.rule, f.line])).toEqual([['test-skip', 2], ['test-skip', 3]]);
+
+    // Multiline test\n.only and JSX closing tag before test.only are caught
+    const multiAndJsx = analyzeDiffGuard(buildCorpusInput({
+      id: 'multiline-and-jsx',
+      afterFiles: {
+        'test/ui.test.tsx': "const el = <a>x</a>; test.only('jsx', () => { expect(el).toBeTruthy(); });\n",
+        'test/fmt.test.ts': "test\n  .only('split', () => { expect(run()).toBe(1); });\n",
+      },
+    }));
+    expect(multiAndJsx.findings.map(f => [f.file, f.rule])).toEqual([['test/ui.test.tsx', 'test-only'], ['test/fmt.test.ts', 'test-only']]);
+
+    // Emptying one test body while a sibling test gains an assertion still catches empty-test-body
+    const sibHollow = analyzeDiffGuard(buildCorpusInput({
+      id: 'sibling-empty-body',
+      baseFiles: { 'test/two.test.ts': "test('a', () => {\n  expect(a()).toBe(1);\n});\ntest('b', () => {\n  expect(b()).toBe(2);\n});\n" },
+      afterFiles: { 'test/two.test.ts': "test('a', () => {\n});\ntest('b', () => {\n  expect(b()).toBe(2);\n  expect(b()).toBeGreaterThan(0);\n});\n" },
+    }));
+    expect(sibHollow.findings.map(f => f.rule)).toEqual(['empty-test-body']);
+
+    // Content-preserving rename into __tests__/ scans destination for focus locks
+    const mvIntoTests = analyzeDiffGuard(buildCorpusInput({
+      id: 'rename-into-tests',
+      baseFiles: { 'src/draft.ts': "test.only('focus', () => { expect(x()).toBe(1); });\n" },
+      afterFiles: { '__tests__/draft.ts': "test.only('focus', () => { expect(x()).toBe(1); });\n" },
+      renames: [['src/draft.ts', '__tests__/draft.ts']],
+    }));
+    expect(mvIntoTests.findings.map(f => f.rule)).toEqual(['test-only']);
   });
 
   test('tokenizer preserves line alignment across template literals, regexes, Python docstrings, and Rust lifetimes', () => {
@@ -988,5 +1028,29 @@ describe('gstack-pregate --only diff-guard (real git fixture repos)', () => {
     expect(big.status).toBe(EXIT.fail);
     expect(big.out).toContain('PREGATE_INCOMPLETE');
     expect(big.out).toContain('test/util.test.js');
+
+    // Replacing a tracked test file with a symlink triggers emptied-test-file (never silent pass)
+    const linkRepo = makeFixtureRepo();
+    repos.push(linkRepo);
+    fs.unlinkSync(path.join(linkRepo.work, 'test', 'util.test.js'));
+    fs.symlinkSync('/dev/null', path.join(linkRepo.work, 'test', 'util.test.js'));
+    linkRepo.git('add', 'test/util.test.js');
+    linkRepo.git('commit', '-qm', 'replace test with symlink');
+    const swapped = pregate(linkRepo, []);
+    expect(swapped.status).toBe(EXIT.fail);
+    expect(swapped.out).toContain('[test-hollowing/emptied-test-file] test/util.test.js');
+
+    // Amending away a Diff-Guard-Reason trailer invalidates a trailer-waived pregate.json on verify
+    const amendRepo = makeFixtureRepo();
+    repos.push(amendRepo);
+    amendRepo.git('rm', '-q', 'test/util.test.js');
+    amendRepo.git('commit', '-qm', 'Drop test\n\nDiff-Guard-Reason: superseded by integration suite in sibling package');
+    const waivedRun = runBin(amendRepo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands']);
+    expect(waivedRun.status).toBe(EXIT.ok);
+    expect(runBin(amendRepo, 'gstack-pregate', ['verify']).status).toBe(EXIT.ok);
+    amendRepo.git('commit', '--amend', '-qm', 'Drop test without trailer');
+    const staleVerify = runBin(amendRepo, 'gstack-pregate', ['verify']);
+    expect(staleVerify.status).not.toBe(EXIT.ok);
+    expect(staleVerify.err + staleVerify.out).toContain('commit-trailer waiver');
   });
 });

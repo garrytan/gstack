@@ -40,6 +40,7 @@ export interface DiffGuardAnalysis { findings: DiffGuardFinding[]; waived: DiffG
 
 const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|exs?|php|cs)$/;
 const JS_EXT = /\.[cm]?[jt]sx?$/;
+const JSX_EXT = /\.[jt]sx$/;
 const PY_EXT = /\.py$/;
 const HASH_EXT = /\.(?:py|rb|exs?|sh|bash|bats)$/;
 const RUST_EXT = /\.rs$/;
@@ -52,8 +53,8 @@ const MAX_BLOB_BYTES = 1024 * 1024;
 const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*%<>~^';
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
 
-const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\.(?:skip(?:\.each)?\s*\(|skipIf\s*\(\s*true\s*\)|if\s*\(\s*false\s*\)|todo\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,)|(?:xit|xtest|xdescribe)\s*\()/;
-const JS_ONLY_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\.only(?:\.each)?|(?:fit|fdescribe))\s*\(/;
+const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\s*\.(?:skip\.each\s*\(|skip\s*\(\s*(?:\)|0\b|true\b|[^)]*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\b))|skipIf\s*\(\s*true\s*\)|if\s*\(\s*false\s*\)|todo\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,)|(?:xit|xtest|xdescribe)\s*\()/;
+const JS_ONLY_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\s*\.only(?:\.each)?|(?:fit|fdescribe))\s*\(/;
 const PY_SKIP_RE = /@\s*pytest\.mark\.skip(?!if\b)(?:\s*\(|\s*$)|(?<![.\w])unittest\.skip(?!If\b|Unless\b)\s*\(/;
 const RUST_IGNORE_RE = /#\[\s*ignore(?:\s*=|\s*\])/;
 const RUST_ALLOW_RE = /#!?\[\s*allow\s*\([^)]*\b(warnings|dead_code)\b[^)]*\)\s*\]/;
@@ -169,10 +170,11 @@ export function extractCommitTrailers(messages: string): DiffGuardTrailers {
   return out;
 }
 
-function regexAllowed(code: string[], at: number): boolean {
+function regexAllowed(code: string[], at: number, isJsx = false): boolean {
   let j = at - 1;
   while (j >= 0 && /\s/.test(code[j]!)) j--;
   if (j < 0) return true;
+  if (isJsx && code[j] === '<') return false;
   if (/[\w$]/.test(code[j]!)) {
     let k = j;
     while (k >= 0 && /[\w$]/.test(code[k]!)) k--;
@@ -183,7 +185,7 @@ function regexAllowed(code: string[], at: number): boolean {
 
 /** Line-aligned split into code-only (strings/regexes/comments masked) and comments-only (code/strings masked). */
 export function splitCodeAndComments(source: string, file: string): { code: string[]; comments: string[] } {
-  const isRust = RUST_EXT.test(file), isHash = HASH_EXT.test(file), isPy = PY_EXT.test(file), isJs = JS_EXT.test(file);
+  const isRust = RUST_EXT.test(file), isHash = HASH_EXT.test(file), isPy = PY_EXT.test(file), isJs = JS_EXT.test(file), isJsx = JSX_EXT.test(file);
   const code = source.split('');
   const comments: string[] = code.map(c => (c === '\n' ? '\n' : ' '));
   const blank = (a: number, b: number) => { for (let k = a; k < b && k < code.length; k++) if (code[k] !== '\n') code[k] = ' '; };
@@ -262,7 +264,7 @@ export function splitCodeAndComments(source: string, file: string): { code: stri
       const start = i++; while (i < source.length && source[i] !== '`') i++; literal(start, ++i);
       continue;
     }
-    if (isJs && ch === '/' && regexAllowed(code, i)) {
+    if (isJs && ch === '/' && regexAllowed(code, i, isJsx)) {
       const start = i++; let inClass = false;
       while (i < source.length && source[i] !== '\n' && (inClass || source[i] !== '/')) {
         if (source[i] === '\\') i++; else if (source[i] === '[') inClass = true; else if (source[i] === ']') inClass = false;
@@ -613,11 +615,23 @@ function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: Diff
   }
   if (removedAssertions === 0) return;
   let emptiedBody = false;
+  const reportedEmpty = new Set<number>();
   for (const [n, raw] of diff.addedLines) {
     addedAssertions += countAssertionsOnLine(after.code[n - 1] ?? '', after.comments[n - 1] ?? '', after.raw[n - 1] ?? raw, file, helpers);
     if (isEmptyTestBodyAt(after.code, n - 1, file)) {
-      emptiedBody = true;
+      emptiedBody = true; reportedEmpty.add(n);
       findings.push({ category: 'test-hollowing', rule: 'empty-test-body', severity: 'fail', file, line: n, detail: 'emptied test body with no assertions' });
+    }
+  }
+  let baseEmptyCount = 0;
+  for (let i = 0; i < base.code.length; i++) if (isEmptyTestBodyAt(base.code, i, oldFile)) baseEmptyCount++;
+  const afterEmptyLines: number[] = [];
+  for (let i = 0; i < after.code.length; i++) if (isEmptyTestBodyAt(after.code, i, file)) afterEmptyLines.push(i + 1);
+  if (afterEmptyLines.length > baseEmptyCount) {
+    for (const line of afterEmptyLines) {
+      if (reportedEmpty.has(line)) continue;
+      emptiedBody = true;
+      findings.push({ category: 'test-hollowing', rule: 'empty-test-body', severity: 'fail', file, line, detail: 'emptied test body with no assertions' });
     }
   }
   if (addedAssertions > 0 || emptiedBody) return;
@@ -631,20 +645,28 @@ function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: Diff
 
 function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWideIndex, findings: DiffGuardFinding[], waived: DiffGuardFinding[], explain: string[]): void {
   if (t.status === 'D') return;
-  const file = normPath(t.path);
+  const file = normPath(t.path), oldFile = t.renamedFrom ? normPath(t.renamedFrom) : '';
   if (!CODE_EXT.test(file) || FIXTURE_DIR.test(file)) return;
+  const isTest = isTestFileForGuard(file), isRust = RUST_EXT.test(file);
   const afterText = input.afterFiles.get(file), diff = input.diffs.get(file);
   const split = afterText !== undefined ? getSplit(idx.splitCache, 'after:' + file, afterText, file) : null;
-  const addedEntries: Array<[number, string]> = diff ? [...diff.addedLines.entries()] : (t.status === 'A' && split ? split.raw.map((r, i): [number, string] => [i + 1, r]) : []);
+  const enteredScope = t.status === 'R' && !!oldFile && (matchesAny(input.config.allow, oldFile) || FIXTURE_DIR.test(oldFile) || (isTest && !isTestFileForGuard(oldFile)));
+  const addedEntries: Array<[number, string]> = (enteredScope && split) ? split.raw.map((r, i): [number, string] => [i + 1, r])
+    : diff ? [...diff.addedLines.entries()] : (t.status === 'A' && split ? split.raw.map((r, i): [number, string] => [i + 1, r]) : []);
   if (!addedEntries.length) return;
-  const isTest = isTestFileForGuard(file), isRust = RUST_EXT.test(file);
   for (const [n, diffRaw] of addedEntries) {
     const fallback = split ? null : splitCodeAndComments(diffRaw, file);
     const codeLine = split ? (split.code[n - 1] ?? '') : (fallback!.code[0] ?? '');
     const commentLine = split ? (split.comments[n - 1] ?? '') : (fallback!.comments[0] ?? '');
     const rawLine = split ? (split.raw[n - 1] ?? diffRaw) : diffRaw;
     if (isTest || isRust) {
-      const skipHit = detectSkipOrOnly(codeLine, file);
+      let probe = codeLine;
+      if (split && JS_EXT.test(file)) {
+        const nextAdded = diff ? diff.addedLines.has(n + 1) : true;
+        if (/^\s*(?:\.(?:skip|only|todo|skipIf|if)\b|\()/.test(codeLine)) probe = `${split.code[n - 2] ?? ''} ${codeLine}`;
+        else if (!nextAdded && /(?:\b(?:it|test|describe|context|suite)|\.(?:skip|only|todo|skipIf|if))\s*$/.test(codeLine)) probe = `${codeLine} ${split.code[n] ?? ''}`;
+      }
+      const skipHit = detectSkipOrOnly(probe, file);
       if (skipHit && (isTest || skipHit.token === '#[ignore]')) findings.push({ category: 'test-hollowing', rule: skipHit.rule, severity: 'fail', file, line: n, detail: `added unconditional ${skipHit.token}` });
     }
     if (isTest && isTautologyLine(codeLine, commentLine, rawLine, file)) findings.push({ category: 'test-hollowing', rule: 'tautology-assertion', severity: 'fail', file, line: n, detail: 'added trivial tautology assertion' });
@@ -694,20 +716,34 @@ function readGitBlob(ctx: PregateContext, rel: string): ReadOutcome {
   return { kind: 'ok', text: r.stdout };
 }
 
-function readWorkFile(ctx: PregateContext, rel: string): ReadOutcome {
+function readWorkFile(ctx: PregateContext, rawRel: string): ReadOutcome {
   try {
-    const abs = path.join(ctx.repoRoot, rel), st = fs.lstatSync(abs);
-    if (st.isSymbolicLink() || !st.isFile()) return { kind: 'skip' };
-    if (st.size > MAX_BLOB_BYTES) return { kind: 'unreadable', reason: `exceeds ${MAX_BLOB_BYTES} bytes` };
-    return { kind: 'ok', text: fs.readFileSync(abs, 'utf8') };
+    if (path.isAbsolute(rawRel)) return { kind: 'skip' };
+    const root = path.resolve(ctx.repoRoot), parts = rawRel.split('/');
+    let cur = root;
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i]!;
+      if (!seg || seg === '.' || seg === '..') return { kind: 'skip' };
+      cur = path.join(cur, seg);
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink()) return { kind: 'skip' };
+      if (i < parts.length - 1) { if (!st.isDirectory()) return { kind: 'skip' }; continue; }
+      if (!st.isFile()) return { kind: 'skip' };
+      if (st.size > MAX_BLOB_BYTES) return { kind: 'unreadable', reason: `exceeds ${MAX_BLOB_BYTES} bytes` };
+    }
+    const rel = path.relative(root, path.resolve(cur));
+    return rel.startsWith('..') || path.isAbsolute(rel) ? { kind: 'skip' } : { kind: 'ok', text: fs.readFileSync(cur, 'utf8') };
   } catch (e: any) { return { kind: 'unreadable', reason: e?.message ?? String(e) }; }
 }
 
 function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: string } {
   const allow = ctx.config.diff_guard.allow, pathSet = new Set<string>(), unreadable: string[] = [];
   for (const t of ctx.touched) {
-    if (CODE_EXT.test(t.path) || isTestFileForGuard(t.path)) pathSet.add(t.path);
-    if (t.renamedFrom && (CODE_EXT.test(t.renamedFrom) || isTestFileForGuard(t.renamedFrom))) pathSet.add(t.renamedFrom);
+    const nf = normPath(t.path), of = t.renamedFrom ? normPath(t.renamedFrom) : '';
+    const keepNew = !matchesAny(allow, nf) && !FIXTURE_DIR.test(nf) && (CODE_EXT.test(nf) || isTestFileForGuard(nf));
+    const keepOld = !!of && !matchesAny(allow, of) && !FIXTURE_DIR.test(of) && (CODE_EXT.test(of) || isTestFileForGuard(of));
+    if (keepNew) pathSet.add(t.path);
+    if (keepOld || (keepNew && t.renamedFrom)) pathSet.add(t.renamedFrom!);
   }
   let diffs = new Map<string, ParsedFileDiff>();
   if (pathSet.size > 0) {
@@ -722,9 +758,10 @@ function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: strin
     const inScopeNew = t.status !== 'D' && !newAllowed && (CODE_EXT.test(file) || isTestFileForGuard(file)) && !FIXTURE_DIR.test(file);
     if (inScopeNew) {
       if (diffs.get(file)?.binary) unreadable.push(`${file} (binary diff)`);
-      const res = readWorkFile(ctx, file);
+      const res = readWorkFile(ctx, t.path);
       if (res.kind === 'ok') afterFiles.set(file, res.text);
       else if (res.kind === 'unreadable') unreadable.push(`${file} (${res.reason})`);
+      else if (isTestFileForGuard(file) && (t.status === 'M' || t.status === 'R')) afterFiles.set(file, '');
     }
     const needBase = (t.status === 'D' || t.status === 'M' || t.status === 'R') && ((isTestFileForGuard(file) && !newAllowed) || (isTestFileForGuard(oldFile) && !oldAllowed));
     if (needBase) {
@@ -761,7 +798,8 @@ function run(ctx: PregateContext): CheckResult {
   for (const line of res.explain) ctx.explain.push(line);
   const fails = res.findings.filter(f => f.severity === 'fail'), warns = res.findings.filter(f => f.severity === 'warn');
   const summary = `DIFF_GUARD: fail=${fails.length} warn=${warns.length} waived=${res.waived.length} files=${ctx.touched.length}`;
-  const inputs = baseInputs(ctx, { diff_guard: sha256(JSON.stringify({ config: ctx.config.diff_guard, summary, findings: res.findings.map(formatFindingLine), waived: res.waived.map(w => `${w.file}:${w.line ?? 0}:${w.waived?.marker}`) })) });
+  const trailerWaived = res.waived.some(w => w.waived?.marker === 'Diff-Guard-Reason' || w.waived?.marker === 'Guardrail-Change-Reason');
+  const inputs = baseInputs(ctx, { ...(trailerWaived ? { trailers_head: ctx.head } : {}), diff_guard: sha256(JSON.stringify({ config: ctx.config.diff_guard, summary, findings: res.findings.map(formatFindingLine), waived: res.waived.map(w => `${w.file}:${w.line ?? 0}:${w.waived?.marker}`) })) });
   if (fails.length) {
     const counts = (['test-hollowing', 'lint-disable', 'guardrail-edit'] as const).map(c => [c, fails.filter(f => f.category === c).length] as const).filter(([, n]) => n > 0).map(([c, n]) => `${n} ${c}`).join(', ');
     return { id: 'diff-guard', stage: 'preflight', status: 'fail', inputs, code: 'PREGATE_DIFF_GUARD', lines: [...fails.map(formatFindingLine), ...warns.map(formatFindingLine), summary], detail: `${fails.length} diff-guard violation(s) (${counts})${warns.length ? `; ${warns.length} warning(s)` : ''}`, fix: buildFixHint(fails, ctx.configFile) };
