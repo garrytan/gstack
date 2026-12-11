@@ -3,7 +3,7 @@
  * (lib/first-use-image.ts, lib/first-use-visual-gate.ts, lib/first-use-visual-gate-cli.ts,
  * lib/first-use.ts, lib/first-use-message.ts, bin/gstack-first-use; docs/first-use-check.md).
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -791,6 +791,225 @@ describe('pre-handoff visual & taste gate: fail-closed enforcement and hardening
     fs.writeFileSync(dmgHist, '{not valid json');
     expect(recordVisualGate({ dir: histRun.dir, baseDir: histRun.work, now: new Date(T0.getTime() + 1000), input: validVisualInput(histRun.work, histFp) }))
       .toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('unreadable visual-gate/') } });
+  });
+
+  test('falls back to exclusive write when hard links are unsupported (FUSE) while preserving collision, symlink, and cleanup invariants', async () => {
+    const mockLinkError = (code: string, message: string) =>
+      spyOn(fs, 'linkSync').mockImplementation((() => {
+        throw Object.assign(new Error(message), { code });
+      }) as typeof fs.linkSync);
+    const listTmpFiles = (dir: string) => {
+      const evDir = path.join(dir, 'visual-evidence');
+      return fs.existsSync(evDir) ? fs.readdirSync(evDir).filter(f => f.endsWith('.tmp')) : [];
+    };
+    const shotInput = (fp: string, img: { file: string; digest: string }) => ({
+      screenshots: [{ path: path.basename(img.file), form_factor: 'iPhone 17 Pro (393x852)', screen: 'Home' }],
+      judges: [
+        { model: 'google/gemini-4-carbon', verdict: 'pass', summary: 'Clean', screenshot_sha256s: [img.digest] },
+        { model: 'openai/gpt-6.2-astra', verdict: 'pass', summary: 'Clean', screenshot_sha256s: [img.digest] },
+      ],
+      build_fingerprint: fp,
+    });
+
+    // 1. All hardlink-unsupported error codes fall back cleanly, pass decide(), and leave zero .tmp files.
+    for (const code of ['ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EPERM'] as const) {
+      const r = await createCompletedRun({ platform: 'ios' });
+      const fp = r.manifest.build.fingerprint;
+      const img = writeImg(r.work, `fuse-${code.toLowerCase()}.png`, makePng(393, 852, code));
+      const linkSpy = mockLinkError(code, `${code}: operation not supported on link`);
+      try {
+        const res = recordVisualGate({
+          dir: r.dir,
+          baseDir: r.work,
+          now: T0,
+          input: validVisualInput(r.work, fp, shotInput(fp, img)),
+        });
+        if ('error' in res) throw new Error(`${code}: ${res.error.detail}`);
+        expect(res.receipt.verdict).toBe('pass');
+        const dest = path.join(r.dir, res.receipt.screenshots[0]!.file);
+        expect(sha256(fs.readFileSync(dest))).toBe(img.digest);
+        expect(listTmpFiles(r.dir)).toEqual([]);
+        expect(decide(r.dir, r.build, T0)).toMatchObject({ ok: true, reasons: [] });
+      } finally {
+        linkSpy.mockRestore();
+      }
+    }
+
+    // 2. Idempotent identical-bytes EEXIST on fallback succeeds and keeps the existing file intact.
+    {
+      const r = await createCompletedRun({ platform: 'ios' });
+      const fp = r.manifest.build.fingerprint;
+      const img = writeImg(r.work, 'idempotent.png', makePng(393, 852, 'same'));
+      const linkSpy = mockLinkError('ENOTSUP', 'ENOTSUP: operation not supported on socket');
+      try {
+        const first = recordVisualGate({ dir: r.dir, baseDir: r.work, now: T0, input: validVisualInput(r.work, fp, shotInput(fp, img)) });
+        if ('error' in first) throw new Error(first.error.detail);
+        const second = recordVisualGate({ dir: r.dir, baseDir: r.work, now: new Date(T0.getTime() + 1000), input: validVisualInput(r.work, fp, shotInput(fp, img)) });
+        if ('error' in second) throw new Error(second.error.detail);
+        expect(second.receipt.verdict).toBe('pass');
+        const dest = path.join(r.dir, second.receipt.screenshots[0]!.file);
+        expect(sha256(fs.readFileSync(dest))).toBe(img.digest);
+        expect(listTmpFiles(r.dir)).toEqual([]);
+        expect(decide(r.dir, r.build, new Date(T0.getTime() + 1000))).toMatchObject({ ok: true, reasons: [] });
+      } finally {
+        linkSpy.mockRestore();
+      }
+    }
+
+    // 3. Mismatched-bytes EEXIST collision on fallback refuses without overwriting or deleting existing target.
+    {
+      const r = await createCompletedRun({ platform: 'ios' });
+      const fp = r.manifest.build.fingerprint;
+      const img = writeImg(r.work, 'collision.png', makePng(393, 852, 'real-shot'));
+      const evDir = path.join(r.dir, 'visual-evidence');
+      fs.mkdirSync(evDir, { recursive: true });
+      const dest = path.join(evDir, `1-${img.digest.slice(0, 16)}.png`);
+      const foreignBytes = makePng(393, 852, 'tampered-other');
+      fs.writeFileSync(dest, foreignBytes);
+      const linkSpy = mockLinkError('ENOTSUP', 'ENOTSUP: operation not supported on socket');
+      try {
+        const res = recordVisualGate({ dir: r.dir, baseDir: r.work, now: T0, input: validVisualInput(r.work, fp, shotInput(fp, img)) });
+        expect(res).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('visual evidence collision or invalid target') } });
+        expect(fs.readFileSync(dest).equals(foreignBytes)).toBe(true);
+        expect(listTmpFiles(r.dir)).toEqual([]);
+      } finally {
+        linkSpy.mockRestore();
+      }
+    }
+
+    // 4. Symlink target (live same-bytes AND dangling) at dest is refused on fallback without following or unlinking.
+    {
+      const r = await createCompletedRun({ platform: 'ios' });
+      const fp = r.manifest.build.fingerprint;
+      const img = writeImg(r.work, 'symlink-src.png', makePng(393, 852, 'sym-bytes'));
+      const evDir = path.join(r.dir, 'visual-evidence');
+      fs.mkdirSync(evDir, { recursive: true });
+      const dest = path.join(evDir, `1-${img.digest.slice(0, 16)}.png`);
+      fs.symlinkSync(img.file, dest);
+      const linkSpy = mockLinkError('ENOTSUP', 'ENOTSUP: operation not supported on socket');
+      try {
+        const liveSym = recordVisualGate({ dir: r.dir, baseDir: r.work, now: T0, input: validVisualInput(r.work, fp, shotInput(fp, img)) });
+        expect(liveSym).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('visual evidence collision or invalid target') } });
+        expect(fs.lstatSync(dest).isSymbolicLink()).toBe(true);
+        expect(listTmpFiles(r.dir)).toEqual([]);
+
+        fs.unlinkSync(dest);
+        const outsideTarget = path.join(r.work, 'dangling-target.png');
+        fs.symlinkSync(outsideTarget, dest);
+        const danglingSym = recordVisualGate({ dir: r.dir, baseDir: r.work, now: T0, input: validVisualInput(r.work, fp, shotInput(fp, img)) });
+        expect(danglingSym).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('visual evidence collision or invalid target') } });
+        expect(fs.existsSync(outsideTarget)).toBe(false);
+        expect(fs.lstatSync(dest).isSymbolicLink()).toBe(true);
+        expect(listTmpFiles(r.dir)).toEqual([]);
+      } finally {
+        linkSpy.mockRestore();
+      }
+    }
+
+    // 5. Mid-write failure on fallback cleans up newly created partial dest and .tmp.
+    {
+      const r = await createCompletedRun({ platform: 'ios' });
+      const fp = r.manifest.build.fingerprint;
+      const img = writeImg(r.work, 'midwrite.png', makePng(393, 852, 'partial'));
+      const dest = path.join(r.dir, 'visual-evidence', `1-${img.digest.slice(0, 16)}.png`);
+      const linkSpy = mockLinkError('ENOTSUP', 'ENOTSUP: operation not supported on socket');
+      const writeSpy = spyOn(fs, 'writeSync').mockImplementation((() => {
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }) as typeof fs.writeSync);
+      try {
+        const res = recordVisualGate({ dir: r.dir, baseDir: r.work, now: T0, input: validVisualInput(r.work, fp, shotInput(fp, img)) });
+        expect(res).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('ENOSPC') } });
+        expect(fs.existsSync(dest)).toBe(false);
+        expect(listTmpFiles(r.dir)).toEqual([]);
+      } finally {
+        writeSpy.mockRestore();
+        linkSpy.mockRestore();
+      }
+    }
+
+    // 6. Close-flush error on fallback cleans up newly created dest and .tmp.
+    {
+      const r = await createCompletedRun({ platform: 'ios' });
+      const fp = r.manifest.build.fingerprint;
+      const img = writeImg(r.work, 'close-err.png', makePng(393, 852, 'close-flush'));
+      const dest = path.join(r.dir, 'visual-evidence', `1-${img.digest.slice(0, 16)}.png`);
+      const origClose = fs.closeSync;
+      const origOpen = fs.openSync;
+      let destFd: number | undefined;
+      const openSpy = spyOn(fs, 'openSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+        const fd = (origOpen as (...args: unknown[]) => number)(p, ...rest);
+        if (String(p) === dest) destFd = fd;
+        return fd;
+      }) as typeof fs.openSync);
+      const closeSpy = spyOn(fs, 'closeSync').mockImplementation(((fd: number) => {
+        origClose(fd);
+        if (fd === destFd) throw Object.assign(new Error('EIO: delayed flush error'), { code: 'EIO' });
+      }) as typeof fs.closeSync);
+      const linkSpy = mockLinkError('ENOTSUP', 'ENOTSUP: operation not supported on socket');
+      try {
+        const res = recordVisualGate({ dir: r.dir, baseDir: r.work, now: T0, input: validVisualInput(r.work, fp, shotInput(fp, img)) });
+        expect(res).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('EIO') } });
+        expect(fs.existsSync(dest)).toBe(false);
+        expect(listTmpFiles(r.dir)).toEqual([]);
+      } finally {
+        linkSpy.mockRestore();
+        closeSpy.mockRestore();
+        openSpy.mockRestore();
+      }
+    }
+
+    // 6b. Multi-chunk partial writeSync on fallback loops until all bytes are written intact.
+    {
+      const r = await createCompletedRun({ platform: 'ios' });
+      const fp = r.manifest.build.fingerprint;
+      const img = writeImg(r.work, 'chunked.png', makePng(393, 852, 'chunked'));
+      const dest = path.join(r.dir, 'visual-evidence', `1-${img.digest.slice(0, 16)}.png`);
+      const origWrite = fs.writeSync;
+      const origOpen = fs.openSync;
+      let destFd: number | undefined;
+      let chunks = 0;
+      const openSpy = spyOn(fs, 'openSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+        const fd = (origOpen as (...args: unknown[]) => number)(p, ...rest);
+        if (String(p) === dest) destFd = fd;
+        return fd;
+      }) as typeof fs.openSync);
+      const writeSpy = spyOn(fs, 'writeSync').mockImplementation(((fd: number, buf: NodeJS.ArrayBufferView, offset?: number | null, length?: number | null, position?: number | null) => {
+        if (fd === destFd && typeof offset === 'number' && typeof length === 'number') {
+          chunks++;
+          return origWrite(fd, buf, offset, Math.min(length, 64), position ?? null);
+        }
+        return (origWrite as (...args: unknown[]) => number)(fd, buf, offset, length, position);
+      }) as unknown as typeof fs.writeSync);
+      const linkSpy = mockLinkError('ENOTSUP', 'ENOTSUP: operation not supported on socket');
+      try {
+        const res = recordVisualGate({ dir: r.dir, baseDir: r.work, now: T0, input: validVisualInput(r.work, fp, shotInput(fp, img)) });
+        if ('error' in res) throw new Error(res.error.detail);
+        expect(chunks).toBeGreaterThan(1);
+        expect(sha256(fs.readFileSync(dest))).toBe(img.digest);
+        expect(listTmpFiles(r.dir)).toEqual([]);
+      } finally {
+        linkSpy.mockRestore();
+        writeSpy.mockRestore();
+        openSpy.mockRestore();
+      }
+    }
+
+    // 7. Non-fallback linkSync error (e.g. EIO) does NOT fall back and still cleans up .tmp.
+    {
+      const r = await createCompletedRun({ platform: 'ios' });
+      const fp = r.manifest.build.fingerprint;
+      const img = writeImg(r.work, 'hard-io.png', makePng(393, 852, 'eio'));
+      const dest = path.join(r.dir, 'visual-evidence', `1-${img.digest.slice(0, 16)}.png`);
+      const linkSpy = mockLinkError('EIO', 'EIO: input/output error');
+      try {
+        const res = recordVisualGate({ dir: r.dir, baseDir: r.work, now: T0, input: validVisualInput(r.work, fp, shotInput(fp, img)) });
+        expect(res).toMatchObject({ error: { code: 'FIRST_USE_RECORD_INVALID', detail: expect.stringContaining('EIO') } });
+        expect(fs.existsSync(dest)).toBe(false);
+        expect(listTmpFiles(r.dir)).toEqual([]);
+      } finally {
+        linkSpy.mockRestore();
+      }
+    }
   });
 });
 
