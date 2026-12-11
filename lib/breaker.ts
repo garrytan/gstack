@@ -100,9 +100,10 @@ export class DryRunBlockedError extends Error {
 
 const sanitizeToken = (v: string, fallback: string) => v.replace(/[\x00-\x1f\x7f\s]+/g, '_').replace(/^_+|_+$/g, '') || fallback;
 const sanitizeReason = (v: string) => v.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
-const roundUsd = (v: number) => Math.round(v * 1_000_000) / 1_000_000;
+const SPEND_EPSILON = 1e-12;
 const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const isNonNegFinite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+const formatUsd = (v: number) => (v === 0 ? 0 : Number(v.toPrecision(12)));
 
 function assertNonNegInt(value: number, label: string): number {
   if (!isNonNegInt(value)) throw new BreakerUsageError(`${label} must be a non-negative integer`);
@@ -111,7 +112,7 @@ function assertNonNegInt(value: number, label: string): number {
 
 function assertNonNegFinite(value: number, label: string): number {
   if (!isNonNegFinite(value)) throw new BreakerUsageError(`${label} must be a non-negative finite number`);
-  return roundUsd(value);
+  return value;
 }
 
 export function parseDeadlineEpoch(raw: string | undefined, env?: BreakerEnv): number | null {
@@ -178,27 +179,58 @@ function ensurePrivateDir(dir: string): void {
   }
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException)?.code !== 'ESRCH'; }
+}
+
+function readLockOwner(lockFile: string): { pid: number; token: string } | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(lockFile, 'utf8')) as { pid?: unknown; token?: unknown };
+    if (typeof parsed?.pid === 'number' && typeof parsed?.token === 'string') return { pid: parsed.pid, token: parsed.token };
+  } catch { /* unreadable or missing */ }
+  return null;
+}
+
+function tryReapDeadLock(lockFile: string): boolean {
+  try {
+    const st = fs.lstatSync(lockFile);
+    if (st.isSymbolicLink() || Date.now() - st.mtimeMs <= LOCK_STALE_MS) return false;
+    const owner = readLockOwner(lockFile);
+    if (!owner || isPidAlive(owner.pid)) return false;
+    const reaped = `${lockFile}.reap.${process.pid}.${randomBytes(4).toString('hex')}`;
+    fs.renameSync(lockFile, reaped);
+    try { fs.rmSync(reaped, { force: true }); } catch { /* ignore cleanup */ }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function withFileLock<T>(targetFile: string, fn: () => T): T {
   ensurePrivateDir(path.dirname(targetFile));
-  const lockDir = `${targetFile}.lock`;
+  const lockFile = `${targetFile}.lock`;
+  const token = randomBytes(12).toString('hex');
+  const payload = JSON.stringify({ pid: process.pid, token, createdAt: Date.now() });
   const deadline = Date.now() + LOCK_BUDGET_MS;
   for (;;) {
     try {
-      fs.mkdirSync(lockDir, { mode: 0o700 });
+      fs.writeFileSync(lockFile, payload, { flag: 'wx', mode: 0o600 });
+      if (process.platform !== 'win32') { try { fs.chmodSync(lockFile, 0o600); } catch { /* ignore */ } }
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
-      if (Date.now() > deadline) {
-        try {
-          if (Date.now() - fs.statSync(lockDir).mtimeMs > LOCK_STALE_MS) { fs.rmdirSync(lockDir); continue; }
-        } catch { /* raced with owner cleanup */ }
-        throw new Error(`Breaker state is locked: ${lockDir}`);
-      }
+      if (tryReapDeadLock(lockFile)) continue;
+      if (Date.now() > deadline) throw new Error(`Breaker state is locked: ${lockFile}`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }
   try { return fn(); } finally {
-    try { fs.rmdirSync(lockDir); } catch { /* best-effort unlock */ }
+    const current = readLockOwner(lockFile);
+    if (current && current.pid === process.pid && current.token === token) {
+      try { fs.rmSync(lockFile, { force: true }); } catch { /* best-effort unlock */ }
+    }
   }
 }
 
@@ -216,9 +248,11 @@ function writeAtomicJson(filePath: string, data: BreakerState): void {
   }
 }
 
-function appendDryRunLog(logFile: string, entry: Record<string, unknown>): { ok: true } | { ok: false; error: string } {
+function appendDryRunLog(logFile: string, entry: Record<string, unknown>, ownedDir: boolean): { ok: true } | { ok: false; error: string } {
   try {
-    ensurePrivateDir(path.dirname(logFile));
+    const parent = path.dirname(logFile);
+    if (ownedDir) ensurePrivateDir(parent);
+    else { fs.mkdirSync(parent, { recursive: true }); assertNotSymlink(parent); }
     assertNotSymlink(logFile);
     const existed = fs.existsSync(logFile);
     fs.appendFileSync(logFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
@@ -243,11 +277,12 @@ export function guardSideEffect(action: string, target: string, opts: GuardSideE
   let recordedPath: string | undefined;
   let logError: string | undefined;
   if (opts.recordLog !== false) {
+    const ownedDir = opts.logPath === undefined;
     const targetLog = opts.logPath ?? dryRunLogPath(env);
     const logged = appendDryRunLog(targetLog, {
       ts: new Date().toISOString(), action: safeAction, target: safeTarget,
       ...(safeReason ? { reason: safeReason } : {}), ...(opts.detail ? { detail: opts.detail } : {}),
-    });
+    }, ownedDir);
     if (logged.ok) recordedPath = targetLog; else logError = logged.error;
   }
   if (opts.print !== false) (opts.stdout ?? ((s: string) => process.stdout.write(`${s}\n`)))(line);
@@ -339,8 +374,13 @@ function evaluateLimits(state: BreakerState, env: BreakerEnv, nowMs: number, cus
   if (state.counts.mutations > state.caps.maxMutations) {
     return { kind: 'mutation', count: state.counts.mutations, max: state.caps.maxMutations, reason: sanitizeReason(customReason || 'mutation cap exceeded'), trippedAt };
   }
-  if (state.caps.maxSpendUsd !== null && state.counts.spendUsd > state.caps.maxSpendUsd) {
-    return { kind: 'spend', count: state.counts.spendUsd, max: state.caps.maxSpendUsd, reason: sanitizeReason(customReason || 'spend cap exceeded'), trippedAt };
+  if (state.caps.maxSpendUsd !== null) {
+    const overSpend = state.caps.maxSpendUsd === 0
+      ? state.counts.spendUsd > 0
+      : state.counts.spendUsd > state.caps.maxSpendUsd + SPEND_EPSILON;
+    if (overSpend) {
+      return { kind: 'spend', count: formatUsd(state.counts.spendUsd), max: state.caps.maxSpendUsd, reason: sanitizeReason(customReason || 'spend cap exceeded'), trippedAt };
+    }
   }
   return null;
 }
@@ -356,7 +396,7 @@ export function formatOkLine(state: BreakerState, env: BreakerEnv, initialized =
     `fix_round=${state.counts.fixRounds}/${state.caps.maxFixRounds}`,
     `mutation=${state.counts.mutations}/${state.caps.maxMutations}`,
   ];
-  if (state.caps.maxSpendUsd !== null) parts.push(`spend=${state.counts.spendUsd}/${state.caps.maxSpendUsd}`);
+  if (state.caps.maxSpendUsd !== null) parts.push(`spend=${formatUsd(state.counts.spendUsd)}/${state.caps.maxSpendUsd}`);
   const deadline = effectiveDeadline(state.caps.deadlineEpoch, env);
   if (deadline !== null) parts.push(`deadline=${deadline}`);
   return parts.join(' ');
@@ -427,6 +467,12 @@ export function initBreaker(opts: InitBreakerOptions): BreakerEvalResult {
       maxSpendUsd: nextSpend !== undefined ? nextSpend : null,
       deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : null,
     });
+    const trip = evaluateLimits(state, env, nowMs);
+    if (trip) {
+      state.tripped = trip;
+      writeAtomicJson(filePath, state);
+      return trippedResult(trip, state, filePath);
+    }
     writeAtomicJson(filePath, state);
     return okResult(state, env, filePath, true);
   });
@@ -462,7 +508,7 @@ export function recordBreaker(opts: RecordBreakerOptions): BreakerEvalResult {
     if (opts.kind === 'ci-retry') state.counts.ciRetries += 1;
     else if (opts.kind === 'fix-round') state.counts.fixRounds += 1;
     else if (opts.kind === 'mutation') state.counts.mutations += 1;
-    if (costUsd !== undefined) state.counts.spendUsd = roundUsd(state.counts.spendUsd + costUsd);
+    if (costUsd !== undefined) state.counts.spendUsd = state.counts.spendUsd + costUsd;
 
     state.history.push({ ts: nowIso, kind: opts.kind, ...(costUsd !== undefined ? { costUsd } : {}), ...(opts.reason ? { reason: sanitizeReason(opts.reason) } : {}) });
     if (state.history.length > MAX_HISTORY) state.history = state.history.slice(-MAX_HISTORY);

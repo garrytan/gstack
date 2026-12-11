@@ -37,8 +37,26 @@ _gstack_dry_run="${_gstack_dry_run#"${_gstack_dry_run%%[![:space:]]*}"}"
 _gstack_dry_run="${_gstack_dry_run%"${_gstack_dry_run##*[![:space:]]}"}"
 case "$_gstack_dry_run" in
   1|[Tt][Rr][Uu][Ee])
-    _dry_target="${SUPABASE_URL:+${SUPABASE_URL}/functions/v1/telemetry-ingest}"
-    _dry_target="${_dry_target:-telemetry-ingest}"
+    if [ -n "$SUPABASE_URL" ]; then
+      _dry_scheme="${SUPABASE_URL%%://*}"
+      _dry_rest="${SUPABASE_URL#*://}"
+      _dry_rest="${_dry_rest%%\?*}"
+      _dry_rest="${_dry_rest%%#*}"
+      _dry_authority="${_dry_rest%%/*}"
+      _dry_host="${_dry_authority##*@}"
+      case "$_dry_scheme" in
+        http|https)
+          if [ -n "$_dry_host" ]; then
+            _dry_target="${_dry_scheme}://${_dry_host}/functions/v1/telemetry-ingest"
+          else
+            _dry_target="telemetry-ingest"
+          fi
+          ;;
+        *) _dry_target="telemetry-ingest" ;;
+      esac
+    else
+      _dry_target="telemetry-ingest"
+    fi
     _dry_target="$(printf '%s' "$_dry_target" | tr -d '\000-\037\177' | tr ' \t' '__')"
     if [ -x "$GSTACK_DIR/bin/gstack-breaker" ]; then
       _dry_rc=0

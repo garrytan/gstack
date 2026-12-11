@@ -204,7 +204,7 @@ function landFormLine(repoRoot: string): string {
 function dryRunShipQueue(cmd: string, args: string[]): number | null {
   if (!isDryRun()) return null;
   if (cmd === 'count') return null;
-  if (cmd === 'verify' && !args.includes('--screen') && !args.includes('--train')) return null;
+  if (cmd === 'verify' && !args.includes('--screen') && !args.includes('--train') && !args.includes('--record')) return null;
   if (cmd === 'land' && args.includes('--census')) return null;
   if (cmd === 'gate-ahead' && args.includes('--list') && !args.includes('--record') && !args.includes('--after')) return null;
   if (cmd === 'train') {
@@ -214,7 +214,7 @@ function dryRunShipQueue(cmd: string, args: string[]): number | null {
   }
   if (cmd === 'wave') {
     const sub = args[0];
-    if (!sub || sub.startsWith('-') || sub === 'status' || sub === 'plan') return null;
+    if (!sub || sub.startsWith('-')) return null;
     return guardSideEffect(`ship-queue:wave-${sub}`, flag(args, '--wave') ?? 'wave').exitCode;
   }
   const pr = flag(args, '--pr');

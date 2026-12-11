@@ -180,6 +180,24 @@ describe('isDryRun & guardSideEffect', () => {
     expect(res.line).toBe('DRY_RUN_BLOCKED: action=git-push target=origin/main');
     expect(res.logError).toBeTruthy();
   });
+
+  test('guardSideEffect with caller-supplied logPath does not chmod existing parent directory to 0700', () => {
+    const sharedDir = path.join(tmpDir, 'shared-dir');
+    fs.mkdirSync(sharedDir, { mode: 0o755 });
+    if (process.platform !== 'win32') fs.chmodSync(sharedDir, 0o755);
+    const customLog = path.join(sharedDir, 'dry.jsonl');
+    const res = guardSideEffect('git-push', 'origin/main', {
+      env: makeEnv({ GSTACK_DRY_RUN: '1' }),
+      logPath: customLog,
+      print: false,
+    });
+    expect(res.blocked).toBe(true);
+    expect(fs.existsSync(customLog)).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(sharedDir).mode & 0o777).toBe(0o755);
+      expect(fs.statSync(customLog).mode & 0o777).toBe(0o600);
+    }
+  });
 });
 
 describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
@@ -300,8 +318,14 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     expect(uninitAfter.status).toBe(EXIT_BREAKER_TRIPPED);
     expect(uninitAfter.stdout).toContain('BREAKER_TRIPPED: kind=deadline');
 
+    // init with an already-expired --deadline-epoch trips immediately and persists fail-closed.
+    const expiredInit = runBin(BREAKER_BIN, ['init', '--run', 'exp-init', '--deadline-epoch', '1']);
+    expect(expiredInit.status).toBe(EXIT_BREAKER_TRIPPED);
+    expect(expiredInit.stdout).toContain('BREAKER_TRIPPED: kind=deadline');
+    expect(runBin(BREAKER_BIN, ['check', '--run', 'exp-init']).status).toBe(EXIT_BREAKER_TRIPPED);
+
     // GSTACK_TIME_BUDGET=off disables env GSTACK_DEADLINE_EPOCH, including on runs initialized under an env deadline.
-    expect(runBin(BREAKER_BIN, ['init', '--run', 'dl-off'], { GSTACK_DEADLINE_EPOCH: expiredEpoch }).status).toBe(EXIT_OK);
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'dl-off'], { GSTACK_DEADLINE_EPOCH: futureEpoch }).status).toBe(EXIT_OK);
     const budgetOff = runBin(BREAKER_BIN, ['check', '--run', 'dl-off'], {
       GSTACK_DEADLINE_EPOCH: expiredEpoch,
       GSTACK_TIME_BUDGET: 'off',
@@ -334,6 +358,12 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     const chk = runBin(BREAKER_BIN, ['check', '--run', 'spend-run']);
     expect(chk.status).toBe(EXIT_BREAKER_TRIPPED);
     expect(chk.stdout).toContain('BREAKER_TRIPPED: kind=spend count=5.01/5');
+
+    // Sub-microdollar debits are not truncated to zero and immediately trip a $0 cap.
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'zero-spend', '--max-spend-usd', '0']).status).toBe(EXIT_OK);
+    const tiny = runBin(BREAKER_BIN, ['record', '--run', 'zero-spend', '--kind', 'spend', '--cost-usd', '0.0000004']);
+    expect(tiny.status).toBe(EXIT_BREAKER_TRIPPED);
+    expect(tiny.stdout).toContain('BREAKER_TRIPPED: kind=spend');
   });
 
   test('explicit trip, corrupt state refusal, symlink refusal, path traversal refusal, and check under GSTACK_DRY_RUN=1', () => {
@@ -392,6 +422,26 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     const clearCli = runBin(BREAKER_BIN, ['dry-run-guard', '--action', 'gh-merge', '--target', 'pr#99']);
     expect(clearCli.status).toBe(EXIT_OK);
     expect(clearCli.stdout.trim()).toBe('DRY_RUN: clear action=gh-merge target=pr#99');
+
+    // Lockfile with a dead PID and stale mtime is atomically reaped, while a live PID lock is never stolen.
+    if (process.platform !== 'win32') {
+      const deadState = breakerStatePath('dead-lock-run', env);
+      fs.mkdirSync(path.dirname(deadState), { recursive: true });
+      const deadLock = `${deadState}.lock`;
+      fs.writeFileSync(deadLock, JSON.stringify({ pid: 999_999_999, token: 'dead-tok', createdAt: 1 }));
+      const past = new Date(Date.now() - 30_000);
+      fs.utimesSync(deadLock, past, past);
+      expect(initBreaker({ runId: 'dead-lock-run', env }).exitCode).toBe(EXIT_OK);
+      expect(fs.existsSync(deadLock)).toBe(false);
+
+      const liveState = breakerStatePath('live-lock-run', env);
+      const liveLock = `${liveState}.lock`;
+      fs.writeFileSync(liveLock, JSON.stringify({ pid: process.pid, token: 'live-tok', createdAt: 1 }));
+      fs.utimesSync(liveLock, past, past);
+      expect(() => initBreaker({ runId: 'live-lock-run', env })).toThrow(/Breaker state is locked/);
+      expect(JSON.parse(fs.readFileSync(liveLock, 'utf8')).token).toBe('live-tok');
+      fs.rmSync(liveLock, { force: true });
+    }
   });
 });
 
@@ -477,6 +527,8 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
     expect(nestedHelp.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-queue:land target=pr#42');
 
     for (const [argv, expectedAction, expectedTarget] of [
+      [['wave', 'plan'], 'ship-queue:wave-plan', 'wave'],
+      [['wave', 'status', '--wave', 'w1'], 'ship-queue:wave-status', 'w1'],
       [['wave', 'build', '--wave', 'w1'], 'ship-queue:wave-build', 'w1'],
       [['wave', 'settle', '--wave', 'w1'], 'ship-queue:wave-settle', 'w1'],
       [['train', 'status', '--train', 't1'], 'ship-queue:train-status', 't1'],
@@ -486,6 +538,7 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
       [['train', 'bisect', '--train', 't1'], 'ship-queue:train-bisect', 't1'],
       [['verify', '--pr', '42', '--train', 't1'], 'ship-queue:verify', 'pr#42'],
       [['verify', '--pr', '42', '--screen'], 'ship-queue:verify', 'pr#42'],
+      [['verify', '--pr', '42', '--record', 'attempt.json'], 'ship-queue:verify', 'pr#42'],
     ] as const) {
       const r = runBin(SHIP_QUEUE_BIN, [...argv], { ...shimEnv, GSTACK_DRY_RUN: '1' }, work);
       expect(r.status, argv.join(' ')).toBe(EXIT_DRY_RUN_BLOCKED);
@@ -553,9 +606,19 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
     expect(fs.existsSync(path.join(stateDir, 'analytics', '.last-sync-line'))).toBe(false);
     expect(fs.existsSync(path.join(stateDir, 'analytics', '.last-sync-time'))).toBe(false);
 
-    // Case-insensitive 'TRUE' also blocks
-    const blockedTrue = runBin(TELEMETRY_SYNC_BIN, [], { ...telEnv, GSTACK_DRY_RUN: ' TRUE ' });
-    expect(blockedTrue.status).toBe(EXIT_DRY_RUN_BLOCKED);
+    // Case-insensitive 'TRUE' also blocks, and URL userinfo/query params are stripped from stdout and dry-run log.
+    const blockedCred = runBin(TELEMETRY_SYNC_BIN, [], {
+      ...telEnv,
+      GSTACK_SUPABASE_URL: ['https://user:supersecret', 'proxy.fixture.invalid:8443/base?apikey=leak#frag'].join('@'),
+      GSTACK_DRY_RUN: ' TRUE ',
+    });
+    expect(blockedCred.status).toBe(EXIT_DRY_RUN_BLOCKED);
+    expect(blockedCred.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=telemetry-sync target=https://proxy.fixture.invalid:8443/functions/v1/telemetry-ingest');
+    expect(blockedCred.stdout).not.toContain('supersecret');
+    expect(blockedCred.stdout).not.toContain('leak');
+    const dryLogText = fs.readFileSync(dryRunLogPath(makeEnv()), 'utf8');
+    expect(dryLogText).not.toContain('supersecret');
+    expect(dryLogText).not.toContain('leak');
     expect(fs.existsSync(curlLog)).toBe(false);
 
     // Negative control: unset / '' / '0' performs the normal sync POST and updates cursor.
