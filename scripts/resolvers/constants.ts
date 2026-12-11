@@ -141,7 +141,7 @@ On any error: continue — ${feature} is informational, not a gate.`;
  *      gates later blocks on the echoed value.
  *
  * Mode values: `disabled` (codex_reviews disabled or config unreadable; the
- * send binaries refuse it as consent_missing whatever this block prints) | `helper_unavailable` (the probe is
+ * send binaries refuse it as consent_missing whatever this block prints) | `under_codex` | `offline` | `helper_unavailable` (the probe is
  * missing or not executable) | `not_installed` | `not_authed` |
  * `broken_install` | `sandbox_unavailable` | `model_unusable` | `quota_exhausted` |
  * `unverified` (echoed as `unverified (rate_limited)` after a probe-time 429) | `ready`.
@@ -175,7 +175,7 @@ if [ "$_CODEX_CFG" = "disabled" ] || [ "$_CODEX_CFG" = "unreadable" ]; then
   ${m}="disabled"
 elif { [ -n "\${CODEX_THREAD_ID:-}" ] || [ -n "\${CODEX_SANDBOX:-}" ] || [ "\${GSTACK_ACTIVE_HOST:-}" = codex ]; }; then
   ${m}="under_codex"
-elif [ "\${GSTACK_OFFLINE:-0}" = "1" ]; then
+elif case "$(printf '%s' "\${GSTACK_OFFLINE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" in ""|0|false|off|no) false ;; *) true ;; esac; then
   ${m}="offline"
 elif ! command -v codex >/dev/null 2>&1; then
   ${m}="not_installed"; "$_CODEX_PROBE" log-event codex_cli_missing 2>/dev/null || true
@@ -215,7 +215,7 @@ echo "CODEX_MODE: $${m}"
 
 Branch on the echoed \`CODEX_MODE\`:
 - **\`disabled\`** (or a send's \`consent_missing\` line) — \`codex_reviews\` is off or unreadable. ${disabledLine}
-- **\`offline\`** — \`GSTACK_OFFLINE=1\` is set; skip Codex passes immediately without probing auth or logging \`codex_auth_failed\`. ${nativeRoute}
+- **\`offline\`** — \`GSTACK_OFFLINE\` is set; skip Codex passes immediately without probing auth or logging \`codex_auth_failed\`. ${nativeRoute}
 - **\`helper_unavailable\`** — the probe is missing or not executable; relay the line above (cause and fix). ${nativeRoute}
 - **\`not_installed\`** — Codex CLI absent. Print: "Codex not installed; outside coverage unavailable. Install: \`npm install -g @openai/codex\`." ${nativeRoute}
 - **\`under_codex\`** — stale artifact selected its own harness. Print: "Codex outside review unavailable: harness mismatch; no outside process started. Missing coverage. Repair: setup --host codex." Skip the outside invocation and follow the workflow's native-review instructions below. Conflicting inherited harness markers are not grounds to guess another provider.
