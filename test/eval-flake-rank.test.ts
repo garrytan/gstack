@@ -417,6 +417,7 @@ describe('pass-rates history fetch (injected, no network)', () => {
 
   interface TestZipEntry {
     name: string;
+    nameBytes?: Buffer;
     content?: string | Buffer;
     deflate?: boolean;
     versionMadeBy?: number;
@@ -441,8 +442,8 @@ describe('pass-rates history fetch (injected, no network)', () => {
       const crc = (e.overrideCrc ?? (Bun.hash.crc32(raw) >>> 0)) >>> 0;
       const uncompSize = e.overrideUncompressedSize ?? raw.length;
       const compSize = compressed.length;
-      const nameBytes = Buffer.from(e.name, 'utf8');
-      const localNameBytes = Buffer.from(e.overrideLocalName ?? e.name, 'utf8');
+      const nameBytes = e.nameBytes ?? Buffer.from(e.name, 'utf8');
+      const localNameBytes = e.overrideLocalName !== undefined ? Buffer.from(e.overrideLocalName, 'utf8') : nameBytes;
       const flags = (e.flags ?? 0) | (e.dataDescriptor ? 0x0008 : 0);
 
       let cdExtra = Buffer.alloc(0);
@@ -548,7 +549,7 @@ describe('pass-rates history fetch (injected, no network)', () => {
     const storedBody = formatTrialOutcomes([trial('rule-a', 'passed')]);
     const deflatedBody = formatTrialOutcomes([trial('beh-b', 'failed')]);
     const zip = buildTestZip([
-      { name: 'shards/', content: '', versionMadeBy: (3 << 8) | 20, externalAttr: (0o040755 << 16) | 0x10 },
+      { name: 'shards/', content: '', deflate: true, versionMadeBy: (3 << 8) | 20, externalAttr: (0o040755 << 16) | 0x10 },
       { name: 'trial-outcomes.jsonl', content: storedBody },
       { name: 'shards/s1/trial-outcomes-nested.jsonl', content: deflatedBody, deflate: true, dataDescriptor: true },
       { name: 'shards/s2/meta.json', content: '{"zip64":true}', deflate: true, zip64: true },
@@ -601,6 +602,7 @@ describe('pass-rates history fetch (injected, no network)', () => {
         '.COMPLETE',
         '.complete.',
         'NUL.txt',
+        'trial-outcomes.jsonl:stream',
       ];
       for (const [idx, badName] of badNames.entries()) {
         const artifactName = `trial-outcomes-bad-${idx}`;
@@ -649,25 +651,55 @@ describe('pass-rates history fetch (injected, no network)', () => {
     }
   });
 
-  test('rejects corrupt archives, oversized downloads, and deflate zip bombs', () => {
+  test('rejects corrupt archives, oversized downloads, deflate zip bombs, encoding errors, and collisions', () => {
     const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-corrupt-'));
     try {
       const valid = storedZip({ 'trial-outcomes.jsonl': formatTrialOutcomes([trial('rule-a', 'passed')]) });
-      const bigPayload = Buffer.alloc(64 * 1024, 65);
+      const bigPayload = Buffer.alloc(128 * 1024, 65);
       const bombTruthful = buildTestZip([{ name: 'bomb.jsonl', content: bigPayload, deflate: true }]);
       const bombLyingHeader = buildTestZip([{ name: 'bomb.jsonl', content: bigPayload, deflate: true, overrideUncompressedSize: 10 }]);
       expect(bombTruthful.length).toBeLessThan(1024);
       expect(bombLyingHeader.length).toBeLessThan(1024);
 
-      const cases: Array<{ name: string; buf: Buffer; reportedSize?: number; maxBytes?: number }> = [
+      // Compressible legitimate artifact under maxBytes compressed and within 16x uncompressed succeeds,
+      // while an explicit stricter maxExtractedBytes cap rejects it.
+      const compressibleBody = 'a'.repeat(4096);
+      const compressibleZip = buildTestZip([{ name: 'compressible.jsonl', content: compressibleBody, deflate: true }]);
+      expect(compressibleZip.length).toBeLessThan(1024);
+      const okDirs = downloadRunArtifacts({
+        repo: 'o/r', run: { id: 110 }, cacheDir, maxBytes: 1024,
+        fetcher: singleArtifactFetcher('trial-outcomes-compressible', compressibleZip),
+        match: () => true,
+      });
+      expect(fs.readFileSync(path.join(okDirs[0]!, 'compressible.jsonl'), 'utf8')).toBe(compressibleBody);
+
+      // Distinct legacy CP437 names (UTF-8 flag clear) decode cleanly without colliding.
+      const cp437Zip = buildTestZip([
+        { name: 'a', nameBytes: Buffer.from([0x82, 0x2e, 0x74, 0x78, 0x74]), content: 'first' },
+        { name: 'b', nameBytes: Buffer.from([0x8a, 0x2e, 0x74, 0x78, 0x74]), content: 'second' },
+      ]);
+      const cpDirs = downloadRunArtifacts({
+        repo: 'o/r', run: { id: 111 }, cacheDir,
+        fetcher: singleArtifactFetcher('trial-outcomes-cp437', cp437Zip),
+        match: () => true,
+      });
+      expect(fs.readFileSync(path.join(cpDirs[0]!, 'é.txt'), 'utf8')).toBe('first');
+      expect(fs.readFileSync(path.join(cpDirs[0]!, 'è.txt'), 'utf8')).toBe('second');
+
+      const cases: Array<{ name: string; buf: Buffer; reportedSize?: number; maxBytes?: number; maxExtractedBytes?: number }> = [
         { name: 'not-a-zip', buf: Buffer.from('not a zip file at all') },
         { name: 'truncated', buf: valid.subarray(0, valid.length - 10) },
         { name: 'bad-crc', buf: buildTestZip([{ name: 'a.jsonl', content: 'hello', overrideCrc: 0xdeadbeef }]) },
         { name: 'bad-deflate', buf: buildTestZip([{ name: 'a.jsonl', content: 'hello', deflate: true, overrideCompressedBytes: Buffer.from([0xff, 0xff, 0xff, 0xff]) }]) },
         { name: 'name-mismatch', buf: buildTestZip([{ name: 'a.jsonl', content: 'hello', overrideLocalName: 'b.jsonl' }]) },
+        { name: 'bad-utf8-name', buf: buildTestZip([{ name: 'x', nameBytes: Buffer.from([0xff, 0xfe]), flags: 0x0800, content: 'x' }]) },
+        { name: 'case-collision', buf: buildTestZip([{ name: 'a.jsonl', content: 'one' }, { name: 'A.jsonl', content: 'two' }]) },
+        { name: 'file-dir-collision', buf: buildTestZip([{ name: 'sub', content: 'one' }, { name: 'sub/child.jsonl', content: 'two' }]) },
+        { name: 'dir-with-payload', buf: buildTestZip([{ name: 'sub/', content: '', deflate: true, overrideCompressedBytes: zlib.deflateRawSync(Buffer.from('x')) }]) },
         { name: 'oversized-disk', buf: storedZip({ 'a.jsonl': 'x'.repeat(2048) }), reportedSize: 100, maxBytes: 1024 },
         { name: 'bomb-truthful', buf: bombTruthful, reportedSize: bombTruthful.length, maxBytes: 4096 },
         { name: 'bomb-lying', buf: bombLyingHeader, reportedSize: bombLyingHeader.length, maxBytes: 4096 },
+        { name: 'explicit-extracted-cap', buf: compressibleZip, reportedSize: compressibleZip.length, maxBytes: 1024, maxExtractedBytes: 2048 },
       ];
       for (const tc of cases) {
         const artifactName = `trial-outcomes-${tc.name}`;
@@ -676,11 +708,76 @@ describe('pass-rates history fetch (injected, no network)', () => {
           run: { id: 11 },
           cacheDir,
           maxBytes: tc.maxBytes,
+          maxExtractedBytes: tc.maxExtractedBytes,
           fetcher: singleArtifactFetcher(artifactName, tc.buf, tc.reportedSize),
           match: () => true,
         })).toThrow(/unzip failed/);
         expect(fs.existsSync(path.join(cacheDir, '11', artifactName))).toBe(false);
       }
+    } finally {
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  test('versions cache markers, upgrades legacy caches, and publishes atomically under concurrent cold reads', () => {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'passrates-cache-v2-'));
+    try {
+      const payload = 'x'.repeat(8192);
+      const zip = buildTestZip([{ name: 'data.jsonl', content: payload, deflate: true }]);
+      expect(zip.length).toBeLessThan(1024);
+
+      // 1. Higher-cap caller caches v2 marker; stricter caller rejects cache hit without deleting it.
+      const wideDirs = downloadRunArtifacts({
+        repo: 'o/r', run: { id: 12 }, cacheDir, maxBytes: 1024, maxExtractedBytes: 16384,
+        fetcher: singleArtifactFetcher('trial-outcomes-shared', zip),
+        match: () => true,
+      });
+      expect(wideDirs).toHaveLength(1);
+      expect(() => downloadRunArtifacts({
+        repo: 'o/r', run: { id: 12 }, cacheDir, maxBytes: 1024, maxExtractedBytes: 4096,
+        fetcher: { listRuns: () => [], listArtifacts: () => [{ id: 99, name: 'trial-outcomes-shared', size: zip.length }],
+          downloadZip: () => { throw new Error('must enforce cached marker without redownloading'); } },
+        match: () => true,
+      })).toThrow(/unzip failed.*uncompressed size exceeds limit/);
+      expect(fs.readFileSync(path.join(wideDirs[0]!, 'data.jsonl'), 'utf8')).toBe(payload);
+
+      // 2. Legacy empty .complete marker triggers safe re-extraction and replacement with v2 marker.
+      const legacyDir = path.join(cacheDir, '13', 'trial-outcomes-legacy');
+      fs.mkdirSync(legacyDir, { recursive: true });
+      fs.writeFileSync(path.join(legacyDir, 'stale.txt'), 'old');
+      fs.writeFileSync(path.join(legacyDir, '.complete'), '');
+      let legacyDownloads = 0;
+      const upgraded = downloadRunArtifacts({
+        repo: 'o/r', run: { id: 13 }, cacheDir,
+        fetcher: {
+          listRuns: () => [],
+          listArtifacts: () => [{ id: 100, name: 'trial-outcomes-legacy', size: zip.length }],
+          downloadZip: (_r, _id, dest) => { legacyDownloads++; fs.writeFileSync(dest, zip); },
+        },
+        match: () => true,
+      });
+      expect(legacyDownloads).toBe(1);
+      expect(fs.existsSync(path.join(upgraded[0]!, 'stale.txt'))).toBe(false);
+      expect(fs.readFileSync(path.join(upgraded[0]!, 'data.jsonl'), 'utf8')).toBe(payload);
+      expect(JSON.parse(fs.readFileSync(path.join(upgraded[0]!, '.complete'), 'utf8')).version).toBe(2);
+
+      // 3. Concurrent sibling publishes target while this reader is mid-download: sibling cache survives intact.
+      const racedDir = path.join(cacheDir, '14', 'trial-outcomes-race');
+      const raceFetcher: HistoryFetcher = {
+        listRuns: () => [],
+        listArtifacts: () => [{ id: 101, name: 'trial-outcomes-race', size: zip.length }],
+        downloadZip: (_r, _id, dest) => {
+          fs.writeFileSync(dest, zip);
+          fs.mkdirSync(racedDir, { recursive: true });
+          fs.writeFileSync(path.join(racedDir, 'data.jsonl'), payload);
+          fs.writeFileSync(path.join(racedDir, '.complete'), JSON.stringify({ version: 2, compressedBytes: zip.length, extractedBytes: payload.length }));
+        },
+      };
+      const raced = downloadRunArtifacts({ repo: 'o/r', run: { id: 14 }, cacheDir, fetcher: raceFetcher, match: () => true });
+      expect(raced).toEqual([racedDir]);
+      expect(fs.readFileSync(path.join(racedDir, 'data.jsonl'), 'utf8')).toBe(payload);
+      const leftoverTemps = fs.readdirSync(path.join(cacheDir, '14')).filter(n => n.startsWith('.tmp-'));
+      expect(leftoverTemps).toEqual([]);
     } finally {
       fs.rmSync(cacheDir, { recursive: true, force: true });
     }
