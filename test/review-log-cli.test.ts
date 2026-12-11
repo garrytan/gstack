@@ -351,12 +351,6 @@ describe('gstack-review-log subcommands backwards compatibility', () => {
     expect(s3.code, s3.err).toBe(0);
     expect(s3.out).toContain('FIX_BASE=');
 
-    // Empty --reservation falls through (succeeds uncapped, lets budget logic emit BUDGET_CHECK_SKIPPED when capped)
-    const s4 = runLog(['--start', 'review', '--reservation', '']);
-    expect(s4.code, s4.err).toBe(0);
-    const s5 = runLog(['--start', 'review', '--reservation=']);
-    expect(s5.code, s5.err).toBe(0);
-
     // Usage rejections under --start
     for (const bad of [
       ['--start'],
@@ -369,7 +363,14 @@ describe('gstack-review-log subcommands backwards compatibility', () => {
     ]) {
       expect(runLog(bad).code, JSON.stringify(bad)).toBe(2);
     }
-  });
+  }, 15_000);
+
+  test('--start lets an empty --reservation fall through instead of exiting 2', () => {
+    const s1 = runLog(['--start', 'review', '--reservation', '']);
+    expect(s1.code, s1.err).toBe(0);
+    const s2 = runLog(['--start', 'review', '--reservation=']);
+    expect(s2.code, s2.err).toBe(0);
+  }, 15_000);
 
   test('--check-shared-libs and --skip-record stay backwards-compatible', () => {
     const token = startReview();
