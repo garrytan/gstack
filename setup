@@ -6259,4 +6259,54 @@ if [ "$HARNESS_AUTO" -eq 1 ] && [ "$LOCAL_INSTALL" -eq 0 ] && { [ "$HOST_FLAG_SE
   _HARNESS_OUT="$(_gstack_harness auto 2>&1)" || log "gstack-harness: registration with the harness failed; everything else is installed. Retry: $SOURCE_GSTACK_DIR/bin/gstack-harness auto"
   [ -z "$_HARNESS_OUT" ] || { log ""; log "$_HARNESS_OUT"; log "  Turn this off: ./setup --no-harness-auto (or GSTACK_HARNESS_AUTO=0)"; }
 fi
+# ─── macOS Spotlight hygiene hint (read-only, bounded, unprivileged) ──────────
+_macos_spotlight_hint() {
+  [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] || return 0
+  [ "${GSTACK_SKIP_SPOTLIGHT_HINT:-0}" = "1" ] && return 0
+  command -v mdfind >/dev/null 2>&1 || return 0
+  local threshold="${GSTACK_SPOTLIGHT_HINT_THRESHOLD:-50000}"
+  local per_dir_timeout="${GSTACK_SPOTLIGHT_TIMEOUT_S:-1}"
+  local budget="${GSTACK_SPOTLIGHT_BUDGET_S:-3}"
+  local start_s="$SECONDS" total=0 seen="" rel dir out rc n hint_cmd state_root="${_gstack_sr_root:-}"
+  case "$threshold" in ''|*[!0-9]*) threshold=50000 ;; esac
+  case "$per_dir_timeout" in ''|*[!0-9]*|0) per_dir_timeout=1 ;; esac
+  case "$budget" in ''|*[!0-9]*|0) budget=3 ;; esac
+  for rel in .capy .gstack .gskills .bun .cache .npm .nvm .rustup .cargo .claude .codex Library/Developer __STATE_ROOT__; do
+    if [ "$rel" = "__STATE_ROOT__" ]; then
+      dir="$state_root"
+    else
+      dir="$HOME/$rel"
+    fi
+    [ -n "$dir" ] && [ -d "$dir" ] || continue
+    case "|$seen|" in *"|$dir|"*) continue ;; esac
+    seen="$seen|$dir"
+    [ $((SECONDS - start_s)) -lt "$budget" ] || break
+    rc=0
+    if command -v timeout >/dev/null 2>&1; then
+      out=$(timeout "$per_dir_timeout" mdfind -onlyin "$dir" -count 'kMDItemFSName != ""' 2>/dev/null) || rc=$?
+    elif command -v gtimeout >/dev/null 2>&1; then
+      out=$(gtimeout "$per_dir_timeout" mdfind -onlyin "$dir" -count 'kMDItemFSName != ""' 2>/dev/null) || rc=$?
+    elif command -v perl >/dev/null 2>&1; then
+      out=$(perl -e 'my $t=shift; my $p=fork(); if(!$p){exec @ARGV; exit 127} local $SIG{ALRM}=sub{kill "KILL",$p; exit 124}; alarm $t; waitpid($p,0); exit($? & 127 ? 128 + ($? & 127) : ($? >> 8))' "$per_dir_timeout" mdfind -onlyin "$dir" -count 'kMDItemFSName != ""' 2>/dev/null) || rc=$?
+    else
+      out=$(mdfind -onlyin "$dir" -count 'kMDItemFSName != ""' 2>/dev/null) || rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then
+      n=$(printf '%s' "$out" | tr -cd '0-9')
+      [ -n "$n" ] && total=$((total + n))
+    fi
+    [ "$total" -ge "$threshold" ] && break
+  done
+  if [ "$total" -ge "$threshold" ]; then
+    hint_cmd="${INSTALL_GSTACK_DIR:-${SOURCE_GSTACK_DIR:-}}"
+    if [ -n "$hint_cmd" ]; then
+      hint_cmd="$hint_cmd/bin/gstack-spotlight-privacy --dry-run"
+    else
+      hint_cmd="bin/gstack-spotlight-privacy --dry-run"
+    fi
+    log "Tip: Spotlight is indexing $total+ files in gstack/toolchain folders; preview safe exclusions: $hint_cmd"
+  fi
+  return 0
+}
+_macos_spotlight_hint || true
 printf '%s' "$_SETUP_ROWS" | _setup_ready_line

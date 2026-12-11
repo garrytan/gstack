@@ -20,7 +20,7 @@
 #
 # Rows: install root, rescue refs, state root, bun, hooks, windows bash (on
 # Windows only), codex, codex hooks (when hooks.json holds gstack's), codex probe, artifacts sync, browse bundle, binaries,
-# claude code, session journal, guard log, CLAUDE.md. Each row is
+# claude code, session journal, guard log, CLAUDE.md, spotlight (on macOS only). Each row is
 # `ok`, `warn`, `not configured` or `fail`; a row that is not ok carries a fix
 # line, and every gstack helper in a fix line is an absolute path under this
 # install root. Exit 1 when any row is `fail`, 2 on a usage error, else 0.
@@ -35,8 +35,8 @@
 # the status message or file paths: the message can quote a matched secret.
 # Bash 3.2 plus POSIX tools; it still reports when bun or python3 is missing.
 #
-# Windows is detected from OSTYPE (msys, cygwin). Tests inject it instead:
-# GSTACK_DOCTOR_PLATFORM=windows|posix overrides the detection, and
+# Windows is detected from OSTYPE (msys, cygwin) and macOS from uname -s.
+# Tests inject GSTACK_DOCTOR_PLATFORM=windows|darwin|posix to override, and
 # GSTACK_DOCTOR_BASH_PROBE=<json file> hands bin/gstack-windows-bash.ts the
 # bash discovery inputs (its --probe).
 
@@ -692,6 +692,79 @@ check_claude_md() {
   fi
 }
 
+# _spotlight_mdfind_count DIR TIMEOUT_S — bounded mdfind count for DIR; echoes
+# an integer on stdout, returning 124 on timeout or non-zero on failure.
+_spotlight_mdfind_count() {
+  local dir="$1" limit="$2" out rc
+  if command -v timeout >/dev/null 2>&1; then
+    out=$(timeout "$limit" mdfind -onlyin "$dir" -count 'kMDItemFSName != ""' 2>/dev/null)
+    rc=$?
+  elif command -v gtimeout >/dev/null 2>&1; then
+    out=$(gtimeout "$limit" mdfind -onlyin "$dir" -count 'kMDItemFSName != ""' 2>/dev/null)
+    rc=$?
+  elif command -v perl >/dev/null 2>&1; then
+    out=$(perl -e 'my $t=shift; my $p=fork(); if(!$p){exec @ARGV; exit 127} local $SIG{ALRM}=sub{kill "KILL",$p; exit 124}; alarm $t; waitpid($p,0); exit($? & 127 ? 128 + ($? & 127) : ($? >> 8))' "$limit" mdfind -onlyin "$dir" -count 'kMDItemFSName != ""' 2>/dev/null)
+    rc=$?
+  else
+    out=$(mdfind -onlyin "$dir" -count 'kMDItemFSName != ""' 2>/dev/null)
+    rc=$?
+  fi
+  [ "$rc" -eq 0 ] || return "$rc"
+  out=$(printf '%s' "$out" | tr -cd '0-9')
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+
+# check_spotlight — macOS-only check for heavy Spotlight indexing across
+# high-noise toolchain/agent directories. Bounded per-directory and total wall
+# timeout so gstack-doctor never hangs.
+check_spotlight() {
+  local threshold="${GSTACK_SPOTLIGHT_WARN_THRESHOLD:-50000}"
+  local per_dir_timeout="${GSTACK_SPOTLIGHT_TIMEOUT_S:-2}"
+  local budget="${GSTACK_SPOTLIGHT_BUDGET_S:-5}"
+  local start_s="$SECONDS" total=0 checked=0 timed_out=0 errors=0 seen="" rel dir n rc
+  case "$threshold" in ''|*[!0-9]*) threshold=50000 ;; esac
+  case "$per_dir_timeout" in ''|*[!0-9]*|0) per_dir_timeout=2 ;; esac
+  case "$budget" in ''|*[!0-9]*|0) budget=5 ;; esac
+  if ! command -v mdfind >/dev/null 2>&1; then
+    row ok spotlight "mdfind not available (skipped)"
+    return
+  fi
+  for rel in .capy .gstack .gskills .bun .cache .npm .nvm .rustup .cargo .claude .codex Library/Developer __STATE_ROOT__; do
+    if [ "$rel" = "__STATE_ROOT__" ]; then
+      dir="$STATE_ROOT"
+    else
+      dir="$HOME/$rel"
+    fi
+    [ -n "$dir" ] && [ -d "$dir" ] || continue
+    case "|$seen|" in *"|$dir|"*) continue ;; esac
+    seen="$seen|$dir"
+    if [ $((SECONDS - start_s)) -ge "$budget" ]; then
+      timed_out=$((timed_out + 1))
+      break
+    fi
+    n=$(_spotlight_mdfind_count "$dir" "$per_dir_timeout")
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ -n "$n" ]; then
+      total=$((total + n))
+      checked=$((checked + 1))
+    elif [ "$rc" -eq 124 ]; then
+      timed_out=$((timed_out + 1))
+    else
+      errors=$((errors + 1))
+    fi
+  done
+  if [ "$total" -ge "$threshold" ]; then
+    row warn spotlight "$total indexed files across $checked high-noise toolchain/agent folder(s)" "$BIN/gstack-spotlight-privacy --dry-run"
+  elif [ "$timed_out" -gt 0 ] || [ "$errors" -gt 0 ]; then
+    row ok spotlight "$total indexed files across $checked folder(s) ($timed_out timed out, $errors unreadable)"
+  elif [ "$checked" -eq 0 ]; then
+    row ok spotlight "no high-noise toolchain/agent folders found"
+  else
+    row ok spotlight "$total indexed files across $checked toolchain/agent folder(s)"
+  fi
+}
+
 if ! . "$BIN/gstack-state-root.sh" 2>/dev/null; then
   row fail "state root" "$BIN/gstack-state-root.sh is missing" "reinstall gstack from a fresh checkout of https://github.com/garrytan/gstack, then run its ./setup"
   exit 1
@@ -705,10 +778,15 @@ GSTACK_STATE_ROOT="$STATE_ROOT"
 EXE=""
 case "${OSTYPE:-}" in msys*|cygwin*|win32*) EXE=".exe" ;; esac
 WINDOWS=0
+DARWIN=0
 case "${GSTACK_DOCTOR_PLATFORM:-}" in
   windows) WINDOWS=1 ;;
+  darwin) DARWIN=1 ;;
   posix) ;;
-  *) case "${OSTYPE:-}" in msys*|cygwin*|win32*) WINDOWS=1 ;; esac ;;
+  *)
+    case "${OSTYPE:-}" in msys*|cygwin*|win32*) WINDOWS=1 ;; esac
+    [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] && DARWIN=1
+    ;;
 esac
 
 if [ "$CHECK" -eq 1 ]; then
@@ -734,5 +812,6 @@ check_claude
 check_journal
 check_guard_log
 check_claude_md
+[ "$DARWIN" -eq 1 ] && check_spotlight
 echo "$N_OK ok, $N_WARN warn, $N_NC not configured, $N_FAIL fail"
 [ "$N_FAIL" -eq 0 ]
