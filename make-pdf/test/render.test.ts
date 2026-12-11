@@ -162,7 +162,12 @@ describe("smartypants", () => {
     expect(smartypants(`<p>"going to\u2013"</p>`)).toBe(`<p>\u201cgoing to\u2013\u201d</p>`);
     expect(smartypants(`<p>'going to--' she said</p>`)).toBe(`<p>\u2018going to--\u2019 she said</p>`);
     expect(smartypants(`<p>"He said 'going to--'"</p>`)).toBe(`<p>\u201cHe said \u2018going to--\u2019\u201d</p>`);
+    expect(smartypants(`<p>'He said "Wait--"'</p>`)).toBe(`<p>\u2018He said \u201cWait--\u201d\u2019</p>`);
+    expect(smartypants(`'He said "Wait--"' she added`)).toBe(`\u2018He said \u201cWait--\u201d\u2019 she added`);
     expect(smartypants(`<p>"<em>going to--</em>" she said</p>`)).toBe(`<p>\u201c<em>going to--</em>\u201d she said</p>`);
+    expect(smartypants(`<p><em>"going to--"</em></p>`)).toBe(`<p><em>\u201cgoing to--\u201d</em></p>`);
+    expect(smartypants(`<p><em>"going to--"</em> she said</p>`)).toBe(`<p><em>\u201cgoing to--\u201d</em> she said</p>`);
+    expect(smartypants(`<p>"He said '<em>going to--'</em>"</p>`)).toBe(`<p>\u201cHe said \u2018<em>going to--\u2019</em>\u201d</p>`);
   });
 
   test("preserves opening quotes after dashes when followed by quoted text", () => {
@@ -172,6 +177,11 @@ describe("smartypants", () => {
     expect(smartypants(`<p>foo\u2013"bar"</p>`)).toBe(`<p>foo\u2013\u201cbar\u201d</p>`);
     expect(smartypants(`<p>foo--'bar'</p>`)).toBe(`<p>foo--\u2018bar\u2019</p>`);
     expect(smartypants(`<p>foo--<em>"bar"</em></p>`)).toBe(`<p>foo--<em>\u201cbar\u201d</em></p>`);
+    expect(smartypants(`<p>foo--"<em>bar</em>"</p>`)).toBe(`<p>foo--\u201c<em>bar</em>\u201d</p>`);
+    expect(smartypants(`<p>foo--'<em>bar</em>'</p>`)).toBe(`<p>foo--\u2018<em>bar</em>\u2019</p>`);
+    expect(smartypants(`<p>He called it--"<em>urgent</em>".</p>`)).toBe(`<p>He called it--\u201c<em>urgent</em>\u201d.</p>`);
+    expect(smartypants(`<p>x--"<a href="https://example.com">link</a>"</p>`)).toBe(`<p>x--\u201c<a href="https://example.com">link</a>\u201d</p>`);
+    expect(smartypants(`<p>foo--"'nested'"</p>`)).toBe(`<p>foo--\u201c\u2018nested\u2019\u201d</p>`);
   });
 });
 

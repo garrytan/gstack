@@ -77,37 +77,72 @@ FILTERED="$(awk -F'"' -v cutoff="$CUTOFF" '
     if (cutoff != "" && ts < cutoff) next
 
     if (/"event_type":"skill_run"/) {
+      if (sid_tel != "") {
+        key = skill SUBSEP sid_tel
+        if (key in has_a) next
+        has_a[key] = 1
+      } else {
+        has_a_ts[skill SUBSEP ts] = 1
+      }
       a_n++
       a_line[a_n] = $0
       a_skill[a_n] = skill
-      if (sid_tel != "") has_a[skill SUBSEP sid_tel] = 1
+      a_ts[a_n] = ts
     } else if (/"outcome":/ || /"duration_s":/ || /"session":/) {
+      if (sid_end != "") {
+        key = skill SUBSEP sid_end
+        if (key in has_b) next
+        has_b[key] = 1
+      }
       b_n++
       b_line[b_n] = $0
       b_skill[b_n] = skill
       b_sid[b_n] = sid_end
+      b_ts[b_n] = ts
     } else {
       c_n++
       c_line[c_n] = $0
       c_skill[c_n] = skill
+      c_ts[c_n] = ts
     }
   }
   END {
+    m = 0
     for (i = 1; i <= a_n; i++) {
       print a_line[i]
-      comp[a_skill[i]]++
+      m++
+      comp_skill[m] = a_skill[i]
+      comp_ts[m] = a_ts[i]
     }
     for (i = 1; i <= b_n; i++) {
       if (b_sid[i] != "" && ((b_skill[i] SUBSEP b_sid[i]) in has_a)) continue
+      if (b_sid[i] == "" && ((b_skill[i] SUBSEP b_ts[i]) in has_a_ts)) continue
       print b_line[i]
-      comp[b_skill[i]]++
+      m++
+      comp_skill[m] = b_skill[i]
+      comp_ts[m] = b_ts[i]
     }
-    for (i = 1; i <= c_n; i++) {
-      if (used_c[c_skill[i]] < comp[c_skill[i]]) {
-        used_c[c_skill[i]]++
-        continue
+    for (i = 2; i <= m; i++) {
+      ks = comp_skill[i]; kt = comp_ts[i]; j = i - 1
+      while (j >= 1 && comp_ts[j] > kt) {
+        comp_skill[j + 1] = comp_skill[j]
+        comp_ts[j + 1] = comp_ts[j]
+        j--
       }
-      print c_line[i]
+      comp_skill[j + 1] = ks
+      comp_ts[j + 1] = kt
+    }
+    for (i = 1; i <= m; i++) {
+      best = 0
+      for (k = 1; k <= c_n; k++) {
+        if (!c_used[k] && c_skill[k] == comp_skill[i] && c_ts[k] <= comp_ts[i]) {
+          if (best == 0 || c_ts[k] >= c_ts[best]) best = k
+        }
+      }
+      if (best > 0) c_used[best] = 1
+    }
+    for (k = 1; k <= c_n; k++) {
+      if (!c_used[k]) print c_line[k]
     }
   }
 ' "$JSONL_FILE")"

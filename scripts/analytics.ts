@@ -19,6 +19,7 @@ export interface AnalyticsEvent {
   skill: string;
   ts: string;
   repo?: string;
+  _repo_slug?: string;
   event?: string;
   event_type?: string;
   pattern?: string;
@@ -31,25 +32,110 @@ export interface AnalyticsEvent {
 
 const ANALYTICS_FILE = path.join(resolveStateRoot(), 'analytics', 'skill-usage.jsonl');
 
+function nonEmptyString(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim().length > 0 ? v : undefined;
+}
+
+function compareTs(a: string, b: string): number {
+  const da = Date.parse(a);
+  const db = Date.parse(b);
+  if (!isNaN(da) && !isNaN(db) && da !== db) return da - db;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
- * Return true for skill-start (and legacy single-row) invocation records.
- * Excludes hook_fire/other auxiliary events, telemetry rows (event_type/v/session_id),
- * skill-end rows (outcome/duration_s/session), and rows without a non-empty string skill.
+ * Resolve one canonical invocation per skill run across start, skill-end, and
+ * telemetry skill_run rows, matching bin/gstack-analytics:
+ *   - Skip auxiliary "event" rows, non-skill_run "event_type" rows, synthetic
+ *     _pending_finalize rows, and rows without a valid string skill.
+ *   - Deduplicate telemetry skill_run rows per non-empty (skill, session_id).
+ *   - Deduplicate skill-end rows against telemetry rows by (skill, session_id),
+ *     or by (skill, ts) when session is empty.
+ *   - Pair each completion with the latest unmatched start row for the same
+ *     skill at or before its timestamp (inheriting the start row's repo), while
+ *     keeping unmatched telemetry-only and legacy/aborted start-only rows.
  */
-function isSkillStartEvent(e: AnalyticsEvent): boolean {
-  if (typeof e.skill !== 'string' || e.skill.trim().length === 0) return false;
-  if (e.event !== undefined) return false;
-  if (e.event_type !== undefined) return false;
-  if (
-    e.outcome !== undefined ||
-    e.duration_s !== undefined ||
-    e.session !== undefined ||
-    e.session_id !== undefined ||
-    e.v !== undefined
-  ) {
-    return false;
+function selectSkillInvocations(events: AnalyticsEvent[]): Array<{ skill: string; repo: string }> {
+  const telRows: AnalyticsEvent[] = [];
+  const endRows: AnalyticsEvent[] = [];
+  const startRows: AnalyticsEvent[] = [];
+  const seenTelSession = new Set<string>();
+  const seenTelEmptyTs = new Set<string>();
+  const seenEndSession = new Set<string>();
+
+  for (const e of events) {
+    const skill = nonEmptyString(e.skill);
+    if (!skill || skill === '_pending_finalize') continue;
+    if (e.event !== undefined) continue;
+    if (e.event_type !== undefined && e.event_type !== 'skill_run') continue;
+
+    if (e.event_type === 'skill_run') {
+      const sid = nonEmptyString(e.session_id);
+      if (sid) {
+        const key = `${skill}\0${sid}`;
+        if (seenTelSession.has(key)) continue;
+        seenTelSession.add(key);
+      } else {
+        seenTelEmptyTs.add(`${skill}\0${e.ts}`);
+      }
+      telRows.push(e);
+    } else if (
+      e.outcome !== undefined ||
+      e.duration_s !== undefined ||
+      e.session !== undefined ||
+      e.session_id !== undefined ||
+      e.v !== undefined
+    ) {
+      const sid = nonEmptyString(e.session);
+      if (sid) {
+        const key = `${skill}\0${sid}`;
+        if (seenEndSession.has(key)) continue;
+        seenEndSession.add(key);
+      }
+      endRows.push(e);
+    } else {
+      startRows.push(e);
+    }
   }
-  return true;
+
+  const completions: AnalyticsEvent[] = [...telRows];
+  for (const e of endRows) {
+    const sid = nonEmptyString(e.session);
+    if (sid && seenTelSession.has(`${e.skill}\0${sid}`)) continue;
+    if (!sid && seenTelEmptyTs.has(`${e.skill}\0${e.ts}`)) continue;
+    completions.push(e);
+  }
+  completions.sort((a, b) => compareTs(a.ts, b.ts));
+
+  const usedStart = new Array<boolean>(startRows.length).fill(false);
+  const resolved: Array<{ skill: string; repo: string }> = [];
+
+  for (const c of completions) {
+    let best = -1;
+    for (let k = 0; k < startRows.length; k++) {
+      if (usedStart[k]) continue;
+      const s = startRows[k]!;
+      if (s.skill !== c.skill) continue;
+      if (compareTs(s.ts, c.ts) <= 0 && (best === -1 || compareTs(s.ts, startRows[best]!.ts) >= 0)) {
+        best = k;
+      }
+    }
+    let repo: string | undefined;
+    if (best !== -1) {
+      usedStart[best] = true;
+      repo = nonEmptyString(startRows[best]!.repo);
+    }
+    repo = repo ?? nonEmptyString(c.repo) ?? nonEmptyString(c._repo_slug) ?? 'unknown';
+    resolved.push({ skill: c.skill, repo });
+  }
+
+  for (let k = 0; k < startRows.length; k++) {
+    if (usedStart[k]) continue;
+    const s = startRows[k]!;
+    resolved.push({ skill: s.skill, repo: nonEmptyString(s.repo) ?? 'unknown' });
+  }
+
+  return resolved;
 }
 
 /**
@@ -99,7 +185,7 @@ export function filterByPeriod(events: AnalyticsEvent[], period: string): Analyt
  * Format a report string from a list of events.
  */
 export function formatReport(events: AnalyticsEvent[], period: string = 'all'): string {
-  const skillEvents = events.filter(isSkillStartEvent);
+  const skillEvents = selectSkillInvocations(events);
   const hookEvents = events.filter(e => e.event === 'hook_fire');
 
   const lines: string[] = [];
@@ -121,8 +207,6 @@ export function formatReport(events: AnalyticsEvent[], period: string = 'all'): 
     lines.push('Top Skills');
 
     const sorted = [...skillCounts.entries()].sort((a, b) => b[1] - a[1]);
-    const maxName = Math.max(...sorted.map(([name]) => name.length + 1)); // +1 for /
-    const maxCount = Math.max(...sorted.map(([, count]) => String(count).length));
 
     for (const [name, count] of sorted) {
       const label = `/${name}`;
@@ -136,9 +220,8 @@ export function formatReport(events: AnalyticsEvent[], period: string = 'all'): 
   // By Repo
   const repoSkills = new Map<string, Map<string, number>>();
   for (const e of skillEvents) {
-    const repo = typeof e.repo === 'string' && e.repo.trim().length > 0 ? e.repo : 'unknown';
-    if (!repoSkills.has(repo)) repoSkills.set(repo, new Map());
-    const m = repoSkills.get(repo)!;
+    if (!repoSkills.has(e.repo)) repoSkills.set(e.repo, new Map());
+    const m = repoSkills.get(e.repo)!;
     m.set(e.skill, (m.get(e.skill) || 0) + 1);
   }
 

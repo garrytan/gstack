@@ -76,6 +76,33 @@ describe('bin/gstack-analytics multi-row deduplication and missing-skill guards'
     expect(output).toContain('Events: 1 skill runs');
   });
 
+  test('earlier completion does not consume a later unmatched start', () => {
+    const output = run([
+      '{"v":1,"ts":"2026-12-11T10:00:00Z","event_type":"skill_run","skill":"qa","session_id":"u-1","duration_s":60,"outcome":"success"}',
+      '{"skill":"qa","ts":"2026-12-11T12:00:00Z","repo":"my-app"}',
+    ]);
+    expect(output).toMatch(/\/qa\b[^\n]*2 runs\s+\(avg 1m\)/);
+    expect(output).toContain('Events: 2 skill runs');
+  });
+
+  test('deduplicates retried telemetry completions for the same session_id and empty-session runs', () => {
+    const output = run([
+      // Retried completion with same session_id
+      '{"skill":"ship","ts":"2026-12-11T10:00:00Z","repo":"my-app"}',
+      '{"skill":"ship","duration_s":"120","outcome":"success","session":"s-dup","ts":"2026-12-11T10:02:00Z"}',
+      '{"v":1,"ts":"2026-12-11T10:02:00Z","event_type":"skill_run","skill":"ship","session_id":"s-dup","duration_s":120,"outcome":"success"}',
+      '{"v":1,"ts":"2026-12-11T10:02:05Z","event_type":"skill_run","skill":"ship","session_id":"s-dup","duration_s":120,"outcome":"success"}',
+      // Empty session id across start + end + telemetry
+      '{"skill":"review","ts":"2026-12-11T11:00:00Z","repo":"my-app"}',
+      '{"skill":"review","duration_s":"60","outcome":"success","session":"","ts":"2026-12-11T11:01:00Z"}',
+      '{"v":1,"ts":"2026-12-11T11:01:00Z","event_type":"skill_run","skill":"review","session_id":"","duration_s":60,"outcome":"success"}',
+    ]);
+    expect(output).toMatch(/\/ship\b[^\n]*1 runs\s+\(avg 2m\)/);
+    expect(output).toMatch(/\/review\b[^\n]*1 runs\s+\(avg 1m\)/);
+    expect(output).toContain('Total time: 3m');
+    expect(output).toContain('Events: 2 skill runs');
+  });
+
   test('ignores missing/empty/non-string skill, _pending_finalize, and non-skill events in both all and 7d modes', () => {
     const recent = new Date(Date.now() - 60_000).toISOString();
     const rows = [

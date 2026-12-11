@@ -258,6 +258,31 @@ describe('formatReport', () => {
     expect(report).toContain('unknown: qa(1)');
     expect(report).toContain('Total: 2 skill invocations, 0 hook fires');
   });
+
+  test('counts telemetry-only runs, preserves later unmatched starts, and deduplicates retried completions and empty sessions', () => {
+    const content = [
+      // Unattended telemetry-only run at 10:00 (no start row)
+      '{"v":1,"ts":"2026-03-18T10:00:00Z","event_type":"skill_run","skill":"qa","session_id":"u-1","duration_s":30,"outcome":"success","_repo_slug":"app-a"}',
+      // Later unmatched start at 12:00 must NOT be consumed by the 10:00 completion
+      '{"skill":"qa","ts":"2026-03-18T12:00:00Z","repo":"app-b"}',
+      // Retried completion for same (skill, session_id) counts once
+      '{"skill":"ship","ts":"2026-03-18T13:00:00Z","repo":"app-a"}',
+      '{"skill":"ship","duration_s":"60","outcome":"success","session":"r-1","ts":"2026-03-18T13:01:00Z"}',
+      '{"v":1,"ts":"2026-03-18T13:01:00Z","event_type":"skill_run","skill":"ship","session_id":"r-1","duration_s":60,"outcome":"success"}',
+      '{"v":1,"ts":"2026-03-18T13:02:00Z","event_type":"skill_run","skill":"ship","session_id":"r-1","duration_s":60,"outcome":"success"}',
+      // Empty session id run counts once
+      '{"skill":"review","ts":"2026-03-18T14:00:00Z","repo":"app-a"}',
+      '{"skill":"review","duration_s":"45","outcome":"success","session":"","ts":"2026-03-18T14:01:00Z"}',
+      '{"v":1,"ts":"2026-03-18T14:01:00Z","event_type":"skill_run","skill":"review","session_id":"","duration_s":45,"outcome":"success"}',
+    ].join('\n');
+
+    const report = formatReport(parseJSONL(content));
+    expect(report).toContain('/qa');
+    expect(report).toContain('2 invocations');
+    expect(report).toContain('app-a: qa(1) ship(1) review(1)');
+    expect(report).toContain('app-b: qa(1)');
+    expect(report).toContain('Total: 4 skill invocations, 0 hook fires');
+  });
 });
 
 describe('integration via runScript helper', () => {
