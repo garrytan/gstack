@@ -588,4 +588,122 @@ describe('gstack-checks offline and no-remote local-fallback CLI', () => {
     expect(crossRun.status).not.toBe(0);
     expect(crossRun.out).not.toContain('CHECK tests PASS');
   }, 60_000);
+
+  // Value: protects=polyglot Go+JS changes run both go test and the JS test (worst verdict wins), extra runners invalidate trust and appear in detect/consent,
+  //   Makefile FIFO reads never hang, multiple Health Stack test rows all execute, Health Stack make commands hash top-level Makefiles,
+  //   unrelated docs edits on local main stay UNMAPPED without a test script, and non-phony make test no-op returns ZERO_RUN;
+  //   fails_when=any of these edge cases silently passes, hangs, or runs an undisclosed runner;
+  //   seam=real bin/gstack-checks detect/trust/run/quick/status; no_claim=none
+  test('polyglot routing, grant binding, FIFO safety, multi Health Stack tests, README-on-main guard, and make no-op', () => {
+    // 1. Polyglot Go+JS: broken f.go in noLane alongside passing a.test.js must FAIL both run and quick (never UNMAPPED PASS), and adding a non-Go test invalidates a Go-only trust grant.
+    if (Bun.which('go')) {
+      const poly = makeLocalRepo({
+        'go.mod': 'module example.com/poly\n\ngo 1.21\n',
+        'f.go': 'package poly\n\nfunc Val() int { return 1 }\n',
+        'f_test.go': 'package poly\n\nimport "testing"\n\nfunc TestVal(t *testing.T) { if Val() != 1 { t.Fatal("bad") } }\n',
+        'a.test.js': "const test = require('node:test'); const assert = require('node:assert'); test('ok', () => assert.strictEqual(1, 1));\n",
+      });
+      const goEnv = { GSTACK_OFFLINE: '1', GOWORK: 'off' };
+      expect(poly.checks(['trust'], goEnv).status).toBe(0);
+      expect(poly.checks(['detect'], goEnv).out).toContain('TRUST trusted');
+
+      poly.git('checkout', '-qb', 'feat');
+      write(poly.work, 'f.go', 'package poly\n\nfunc Val() int { return 2 }\n');
+      write(poly.work, 'a.test.js', "const test = require('node:test'); const assert = require('node:assert'); test('ok', () => assert.strictEqual(2, 2));\n");
+      poly.git('commit', '-qam', 'break go and touch js test');
+
+      // Adding a.test.js introduces a per-file JS runner not in the Go-only grant -> detect shows it and trust is invalidated.
+      const detPoly = poly.checks(['detect'], goEnv);
+      expect(detPoly.status, detPoly.err).toBe(0);
+      expect(detPoly.out).toContain('per-file:');
+      expect(detPoly.out).toContain('TRUST untrusted');
+      const consentErr = poly.checks(['run'], goEnv);
+      expect(consentErr.status).toBe(3);
+      expect(consentErr.err).toContain('tests (per-file):');
+
+      // After trusting the combined set, both run and quick catch the Go failure.
+      expect(poly.checks(['trust'], goEnv).status).toBe(0);
+      const quickBroken = poly.checks(['quick'], goEnv);
+      expect(quickBroken.status).toBe(1);
+      expect(quickBroken.out).toContain('VERIFY FAIL: tests');
+      const stBroken = poly.checks(['status'], goEnv);
+      expect(stBroken.status).toBe(1);
+      expect(stBroken.out).toStartWith('NOT_READY');
+
+      // Fixing f.go while keeping both .go and .test.js touched turns both run and quick green.
+      write(poly.work, 'f.go', 'package poly\n\nfunc Val() int { return 1 }\n');
+      const quickFixed = poly.checks(['quick'], goEnv);
+      expect(quickFixed.status, quickFixed.err).toBe(0);
+      expect(quickFixed.out.trim().split('\n').at(-1)).toMatch(/^VERIFY PASS: vet, build, tests in [\d.]+s$/);
+      expect(poly.checks(['status'], goEnv).out).toContain('READY_LOCAL');
+    }
+
+    // 2. Adding a Python test to a trusted Go repo invalidates trust and advertises pytest before executing anything.
+    const goPy = makeLocalRepo({
+      'go.mod': 'module example.com/gopy\n\ngo 1.21\n',
+      'f.go': 'package gopy\n\nfunc Val() int { return 1 }\n',
+    });
+    expect(goPy.checks(['trust'], { GSTACK_OFFLINE: '1' }).status).toBe(0);
+    write(goPy.work, 'test_added.py', 'def test_one():\n    assert True\n');
+    const detPy = goPy.checks(['detect'], { GSTACK_OFFLINE: '1' });
+    expect(detPy.status, detPy.err).toBe(0);
+    expect(detPy.out).toContain('python3 -m pytest {files}');
+    expect(detPy.out).toContain('TRUST untrusted');
+    expect(goPy.checks(['run'], { GSTACK_OFFLINE: '1' }).status).toBe(3);
+
+    // 3. Unrelated README edit on local main with no test script and committed failing tests stays UNMAPPED (never READY_LOCAL).
+    const readmeMain = makeLocalRepo({
+      'package.json': JSON.stringify({ name: 'notest', scripts: { typecheck: 'node -e "process.exit(0)"' } }) + '\n',
+      'README.md': '# Demo\n',
+      'src/a.js': 'exports.v = 1;\n',
+      'src/a.test.js': "const test = require('node:test'); const assert = require('node:assert'); const { v } = require('./a.js'); test('fails', () => assert.strictEqual(v, 999));\n",
+    });
+    write(readmeMain.work, 'README.md', '# Demo updated\n');
+    const rmRun = readmeMain.checks(['run', '--allow-repo-commands']);
+    expect(rmRun.status).toBe(1);
+    expect(rmRun.out).toContain('CHECK tests UNMAPPED');
+    expect(readmeMain.checks(['status']).status).toBe(1);
+    expect(readmeMain.checks(['status']).out).toStartWith('NOT_READY');
+
+    // 4. Multiple Health Stack test/tests rows all execute (a failing second row fails the run), and a Health Stack make command hashes top-level Makefiles.
+    const multiHs = makeLocalRepo({
+      'CLAUDE.md': '# Demo\n\n## Health Stack\n- test: node -e "console.log(1)"\n- tests: node -e "process.exit(1)"\n',
+    });
+    const detMulti = multiHs.checks(['detect']);
+    expect(detMulti.status, detMulti.err).toBe(0);
+    expect(detMulti.out).toContain('node -e "console.log(1)" && node -e "process.exit(1)"');
+    const runMulti = multiHs.checks(['run', '--allow-repo-commands']);
+    expect(runMulti.status).toBe(1);
+    expect(runMulti.out).toContain('CHECK tests FAIL');
+
+    const hsMake = makeLocalRepo({
+      'CLAUDE.md': '# Demo\n\n## Health Stack\n- test: make test\n',
+      Makefile: '.PHONY: test\ntest:\n\tnode -e "console.log(1)"\n',
+    });
+    expect(hsMake.checks(['trust']).status).toBe(0);
+    expect(hsMake.checks(['detect']).out).toContain('TRUST trusted');
+    write(hsMake.work, 'Makefile', '.PHONY: test\ntest:\n\tnode -e "console.log(2)"\n');
+    expect(hsMake.checks(['detect']).out).toContain('TRUST untrusted');
+
+    // 5. Non-phony make test with existing test/ directory reports ZERO_RUN instead of PASS.
+    if (Bun.which('make')) {
+      const noOpMake = makeLocalRepo({
+        Makefile: 'test:\n\tnode -e "console.log(1)"\n',
+        'test/placeholder.txt': 'dir exists\n',
+      });
+      const noOpRun = noOpMake.checks(['run', '--allow-repo-commands']);
+      expect(noOpRun.status).toBe(1);
+      expect(noOpRun.out).toContain('CHECK tests ZERO_RUN');
+    }
+
+    // 6. FIFO named Makefile never hangs detect or trust (POSIX only).
+    if (process.platform !== 'win32' && Bun.which('mkfifo')) {
+      const fifoRepo = makeLocalRepo({ 'README.md': '# fifo\n' });
+      const mk = spawnSync('mkfifo', [path.join(fifoRepo.work, 'Makefile')], { encoding: 'utf8', timeout: 5_000 });
+      expect(mk.status).toBe(0);
+      const detFifo = fifoRepo.checks(['detect']);
+      expect(detFifo.status, detFifo.err).toBe(0);
+      expect(detFifo.out).toContain('CHECKS: none');
+    }
+  }, 120_000);
 });

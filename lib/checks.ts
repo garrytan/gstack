@@ -31,19 +31,30 @@ import { wtreeFingerprint } from './script-invocation';
 import { DEFAULT_CONFIG, PREGATE_CONFIG_PATH, type PregateConfig } from './pregate/config';
 import { DEFAULT_STALL_TIMEOUT_S, buildContext, defaultScratchRoot, defaultUserConfigPath, describeRefusal, touchedFiles, withFingerprint, wtreeRefusal, type ContextRefusal } from './pregate/context';
 import { createScratch, scratchRunId } from './pregate/run-scratch';
-import { isTestFile, listRepoFiles } from './pregate/import-graph';
 import { selectLanes } from './pregate/lane-selection';
-import { lanesCheck, parseSummary, planRuns } from './pregate/checks/lanes';
+import { lanesCheck } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
 import { defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
+import {
+  findMakefile,
+  formatLocalRunner,
+  invokesMake,
+  isMakefileSource,
+  makefileDigests,
+  makefileTargets,
+  mergeTestOutcomes,
+  planLocalFallbackTests,
+  runLocalFallbackTests,
+  type LocalFallback,
+  type LocalTestRunner,
+} from './checks-fallback';
 export { isOfflineEnv } from './default-base';
+export { formatLocalRunner, makefileTargets, type LocalFallback, type LocalTestRunner, type LocalTestStep } from './checks-fallback';
 
 /** body: the package.json script behind a '<pm> run x' command, shown by detect; trust hashes the whole scripts map. */
 export interface Check { name: string; command: string; source: string; body?: string }
-export interface LocalTestRunner { command: string; source: string; body?: string; kind: 'manifest-script' | 'ecosystem-default' }
-export interface LocalFallback { reason: string; testRunner: LocalTestRunner | null }
 export type Verdict = 'PASS' | 'FAIL' | 'ZERO_RUN' | 'UNMAPPED' | 'TOO_BROAD' | 'ENV' | 'TIMEOUT' | 'INCOMPLETE';
 export interface Outcome { name: string; verdict: Verdict; ms: number; detail: string; lines: string[]; log?: string; notCovered?: string[] }
 /** basis: the base commit and policy the selection was made against, so a moved base or changed policy is not READY. */
@@ -135,55 +146,6 @@ export function manifestChecks(root: string): Check[] {
   return checks.filter(c => (seen.has(c.name) ? false : (seen.add(c.name), true)));
 }
 
-const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'] as const;
-const isMakefileSource = (source?: string): boolean => source === 'GNUmakefile' || source === 'makefile' || source === 'Makefile';
-
-/** Highest-priority makefile on disk using GNU Make precedence while preserving exact on-disk filename casing. */
-function findMakefile(root: string): { name: string; text: string } | null {
-  let entries: Set<string>;
-  try { entries = new Set(fs.readdirSync(root)); } catch { return null; }
-  for (const name of MAKEFILES) {
-    if (!entries.has(name)) continue;
-    const text = read(path.join(root, name));
-    if (text !== null) return { name, text };
-  }
-  return null;
-}
-
-function makefileDigests(root: string): Array<[string, string]> {
-  let entries: Set<string>;
-  try { entries = new Set(fs.readdirSync(root)); } catch { return []; }
-  const out: Array<[string, string]> = [];
-  for (const name of MAKEFILES) {
-    if (!entries.has(name)) continue;
-    const text = read(path.join(root, name));
-    if (text !== null) out.push([name, sha256(text)]);
-  }
-  return out;
-}
-
-/** Targets declared as Make rules (never variable assignments, define blocks, .PHONY, pattern rules, comments, or recipes). */
-export function makefileTargets(text: string): Set<string> {
-  const targets = new Set<string>();
-  let inDefine = false;
-  for (const rawLine of text.split(/\r?\n/)) {
-    if (inDefine) {
-      if (/^[ \t]*endef(?:[ \t]|#|$)/.test(rawLine)) inDefine = false;
-      continue;
-    }
-    if (/^(?:(?:export|override|private)[ \t]+)*define[ \t]/.test(rawLine)) { inDefine = true; continue; }
-    if (!rawLine || rawLine[0] === '\t' || rawLine[0] === ' ' || rawLine[0] === '#') continue;
-    const m = /^([A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+)*)[ \t]*(?::(?![:=])|::(?!=))(.*)$/.exec(rawLine);
-    if (!m) continue;
-    const rhs = m[2]!.replace(/#.*$/, '');
-    if (/^[ \t]*(?:export[ \t]+|override[ \t]+|private[ \t]+)?[A-Za-z0-9_.-]+[ \t]*(?:\+|:|\?|::|:::)?=/.test(rhs)) continue;
-    for (const name of m[1]!.split(/[ \t]+/)) {
-      if (name && !name.startsWith('.')) targets.add(name);
-    }
-  }
-  return targets;
-}
-
 /** Local test runner declared in CLAUDE.md Health Stack or repository manifests, without inventing commands. */
 export function detectLocalTestRunner(root: string): LocalTestRunner | null {
   const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
@@ -198,8 +160,17 @@ export function detectLocalTestRunner(root: string): LocalTestRunner | null {
     return script && typeof scripts[script] === 'string' ? { ...runner, body: scripts[script] } : runner;
   };
   if (!declaredVerify(claude)) {
-    const stackTest = healthStack(claude, true).find(c => c.name === 'test' || c.name === TESTS);
-    if (stackTest) return withBody({ command: stackTest.command, source: stackTest.source, kind: 'manifest-script' });
+    const stackTests = healthStack(claude, true).filter(c => /^(?:test|tests)(?:-\d+)?$/.test(c.name));
+    if (stackTests.length === 1) return withBody({ command: stackTests[0]!.command, source: stackTests[0]!.source, kind: 'manifest-script' });
+    if (stackTests.length > 1) {
+      const steps = stackTests.map(c => withBody({ command: c.command, source: c.source, kind: 'manifest-script' }));
+      return {
+        command: steps.map(s => s.command).join(' && '),
+        source: steps[0]!.source,
+        kind: 'manifest-script',
+        steps: steps.map(s => ({ command: s.command, ...(s.body !== undefined ? { body: s.body } : {}) })),
+      };
+    }
   }
   const testScript = scripts.test;
   if (typeof testScript === 'string' && testScript.trim() && !/[\r\n]/.test(testScript) && !/no test specified/i.test(testScript)) {
@@ -285,14 +256,18 @@ export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.
 }
 
 /** Every command a run could execute, read without executing any: the checks, the pregate runner and each selection manifest command. */
-export function commandSet(root: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, localTestRunner?: LocalTestRunner | null): string {
-  const usesMakefile = checks.some(c => isMakefileSource(c.source)) || isMakefileSource(localTestRunner?.source);
+export function commandSet(root: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, localTestRunner?: LocalTestRunner | null, extraRunners?: readonly string[]): string {
+  const usesMakefile = checks.some(c => isMakefileSource(c.source) || invokesMake(c.body ?? c.command))
+    || isMakefileSource(localTestRunner?.source)
+    || invokesMake(localTestRunner?.body ?? localTestRunner?.command)
+    || (localTestRunner?.steps?.some(s => invokesMake(s.body ?? s.command)) ?? false);
   return sha256(JSON.stringify({
     checks: checks.map(c => [c.name, c.command, c.body ?? '']),
     scripts: packageScripts(root),
     runner: config.runner ?? detectedRunnerInputs(root),
     selection: Object.entries(config.selection ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-    ...(localTestRunner ? { localTestRunner: [localTestRunner.command, localTestRunner.body ?? '', localTestRunner.source] } : {}),
+    ...(localTestRunner ? { localTestRunner: [localTestRunner.command, localTestRunner.body ?? '', localTestRunner.source, ...(localTestRunner.steps?.map(s => [s.command, s.body ?? '']) ?? [])] } : {}),
+    ...(extraRunners?.length ? { extraRunners: [...extraRunners].sort() } : {}),
     ...(usesMakefile ? { makefiles: makefileDigests(root) } : {}),
   }));
 }
@@ -338,7 +313,7 @@ export function isTrusted(root: string, set: string, env: NodeJS.ProcessEnv = pr
 }
 
 /** Record root -> command-set hash (0600, atomic, one row per repo) and log the grant beside the verify-gate grants. */
-export function recordTrust(root: string, set: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, env: NodeJS.ProcessEnv = process.env, localTestRunner?: LocalTestRunner | null): void {
+export function recordTrust(root: string, set: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, env: NodeJS.ProcessEnv = process.env, localTestRunner?: LocalTestRunner | null, extraRunners?: readonly string[]): void {
   const store = trustStore(env);
   const keys = trustKeys(root);
   const key = keys[0];
@@ -349,7 +324,9 @@ export function recordTrust(root: string, set: string, checks: readonly Check[],
   fs.renameSync(tmp, store);
   const sec = path.join(resolveStateRoot(env), 'security');
   fs.mkdirSync(sec, { recursive: true });
-  const grant = { ts: new Date().toISOString(), root: key, set_sha256: set, checks: checks.map(c => c.command), runner: localTestRunner?.command ?? config.runner ?? 'detected', selection: config.selection ?? {}, tty: !!process.stdin.isTTY };
+  const baseRunner = localTestRunner?.command ?? config.runner ?? 'detected';
+  const runnerLabel = extraRunners?.length ? `${baseRunner} + ${extraRunners.join(' | ')}` : baseRunner;
+  const grant = { ts: new Date().toISOString(), root: key, set_sha256: set, checks: checks.map(c => c.command), runner: runnerLabel, selection: config.selection ?? {}, tty: !!process.stdin.isTTY };
   fs.appendFileSync(path.join(sec, 'checks-trust-grants.jsonl'), JSON.stringify(grant) + '\n', { mode: 0o600 });
 }
 
@@ -510,11 +487,12 @@ function buildLocalFallback(
   };
   const checks = detectChecks(root);
   const testRunner = detectLocalTestRunner(root);
+  const plan = planLocalFallbackTests(ctx, testRunner, false);
   return {
     ctx,
     checks,
-    set: commandSet(root, checks, ctx.config, testRunner),
-    localFallback: { reason, testRunner },
+    set: commandSet(root, checks, ctx.config, testRunner, plan.extraRunners),
+    localFallback: { reason, testRunner, extraRunners: plan.extraRunners },
   };
 }
 
@@ -635,44 +613,6 @@ function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): 
   return [...keptPre, ...starterSummary, ...budgetTodos(todos, rem - starterSummary.length), ...keptPost];
 }
 
-function isGoZeroRun(raw: string, command: string): boolean {
-  if (!/(?:^|[\s;&|(])go\s+test(?=$|[\s;&|)])/.test(command)) return false;
-  const lines = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '\n').split('\n');
-  const hasRanOk = lines.some(l => /^ok\s+\S+/.test(l) && !/\[no tests to run\]/.test(l));
-  const hasNoTests = lines.some(l => /^\?\s+\S+.*\[no test files\]/.test(l) || /^ok\s+\S+.*\[no tests to run\]/.test(l) || /^testing: warning: no tests to run$/.test(l));
-  return hasNoTests && !hasRanOk;
-}
-
-function coveredByEcosystemRunner(runner: LocalTestRunner, file: string): boolean {
-  if (runner.source === 'go.mod') return /_test\.go$/.test(file);
-  if (runner.source === 'Cargo.toml') return /\.rs$/.test(file);
-  if (runner.source === 'pyproject.toml') return /\.py$/.test(file);
-  return false;
-}
-
-async function runLocalFallbackTests(ctx: PregateContext, runner: LocalTestRunner, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
-  const log = path.join(dir, `${TESTS}.log`);
-  fs.writeFileSync(log, '', { mode: 0o600 });
-  const r = await supervise({ command: runner.command, cwd: ctx.repoRoot, env: { ...ctx.env, CI: ctx.env.CI ?? '1' }, log, deadline: Date.now() + timeoutMs, stallMs: ctx.stallTimeoutMs, label: TESTS, progress: () => {} });
-  const raw = readRange(log, r.start, r.end);
-  const summary = parseSummary(raw, runner.body ?? runner.command);
-  if (r.outcome === 'exited' && r.exit === 0) {
-    if (summary.failed !== null && summary.failed > 0) return { name: TESTS, ms: r.ms, log, verdict: 'FAIL', detail: `${summary.failed} failed of ${summary.ran ?? '?'} ran (runner exited 0)`, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
-    if (summary.ran === 0 || isGoZeroRun(raw, runner.body ?? runner.command)) return { name: TESTS, ms: r.ms, log, verdict: 'ZERO_RUN', detail: 'ZERO-RUN: the runner reported 0 tests', lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
-    return { name: TESTS, ms: r.ms, log, verdict: 'PASS', detail: summary.ran !== null ? `${summary.ran} tests ran, exit 0` : 'exit 0', lines: [] };
-  }
-  const base = { name: TESTS, ms: r.ms, log, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
-  if (r.outcome === 'timeout' || r.outcome === 'stalled') return { ...base, verdict: 'TIMEOUT', detail: r.outcome === 'stalled' ? `no output for ${ctx.stallTimeoutMs / 1000} s` : `over ${timeoutMs / 1000} s` };
-  if (r.outcome === 'spawn-failed') return { ...base, verdict: 'ENV', detail: r.error ?? 'could not start' };
-  const rawTail = raw.trim().split('\n').slice(-25).join('\n');
-  const missingPytest = summary.ran === null && runner.command === 'python3 -m pytest' && /No module named ['"]?pytest['"]?/i.test(rawTail)
-    ? { kind: 'missing-binary' as const, evidence: 'pytest module not importable by python3' }
-    : null;
-  const envCause = missingPytest ?? (summary.ran === null ? classifyCommandEnvironment(runner.command, rawTail, r.exit, ctx.env) : null);
-  const detail = r.exit === null ? `killed by ${r.signal ?? 'a signal'}` : `exit ${r.exit}`;
-  return envCause ? { ...base, verdict: 'ENV', detail: `${envCause.kind}: ${envCause.evidence}` } : { ...base, verdict: 'FAIL', detail };
-}
-
 async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
   const started = Date.now();
   const sel = selectLanes(ctx);
@@ -689,31 +629,35 @@ async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outc
 
 async function runTestsForLoaded(l: Loaded, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
   const scopedCtx = { ...l.ctx, timeoutMs: Math.min(l.ctx.timeoutMs, timeoutMs) };
-  const runner = l.localFallback?.testRunner;
-  if (!runner) {
-    if (l.localFallback && l.ctx.baseRef === 'HEAD' && l.ctx.touched.length === 0 && listRepoFiles(l.ctx.repoRoot).some(isTestFile)) {
-      return {
-        name: TESTS,
-        verdict: 'UNMAPPED',
-        ms: 0,
-        detail: `no local base branch or manifest test runner to select committed tests on ${l.ctx.base}; declare a test command or work on a branch off ${l.ctx.base}`,
-        lines: [],
-      };
-    }
-    return runTests(scopedCtx, maxFailLines);
+  if (!l.localFallback) return runTests(scopedCtx, maxFailLines);
+  const runner = l.localFallback.testRunner;
+  const plan = planLocalFallbackTests(scopedCtx, runner, true);
+  if (plan.mode === 'unmapped-no-base') {
+    return {
+      name: TESTS,
+      verdict: 'UNMAPPED',
+      ms: 0,
+      detail: `no local base branch or manifest test runner to select committed tests on ${l.ctx.base}; declare a test command or work on a branch off ${l.ctx.base}`,
+      lines: [],
+    };
   }
-  if (runner.kind === 'ecosystem-default') {
-    const sel = selectLanes(scopedCtx);
-    if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
-    if (sel.localTests.length > 0) {
-      if (sel.localTests.some(f => !coveredByEcosystemRunner(runner, f))) return runTests(scopedCtx, maxFailLines);
-      if (sel.noLane.length === 0) {
-        const plan = planRuns(scopedCtx, sel.localTests);
-        if (plan.unclaimed.length === 0 && plan.groups.length > 0) return runTests(scopedCtx, maxFailLines);
-      }
-    }
+  if (plan.mode === 'too-broad') {
+    return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${plan.count} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
   }
-  return runLocalFallbackTests(scopedCtx, runner, dir, timeoutMs, maxFailLines);
+  if (plan.mode === 'pregate-only') {
+    const pregateCtx = plan.otherTouched ? { ...scopedCtx, touched: plan.otherTouched } : scopedCtx;
+    return runTests(pregateCtx, maxFailLines);
+  }
+  if (plan.mode === 'both' && runner) {
+    const deadline = Date.now() + timeoutMs;
+    const eco = await runLocalFallbackTests(scopedCtx, runner, dir, timeoutMs, maxFailLines);
+    const remaining = deadline - Date.now();
+    const other: Outcome = remaining <= 0
+      ? { name: TESTS, verdict: 'TIMEOUT', ms: 0, detail: "not started: the run's time budget ran out", lines: [] }
+      : await runTests({ ...scopedCtx, touched: plan.otherTouched, timeoutMs: Math.min(scopedCtx.timeoutMs, remaining) }, maxFailLines);
+    return mergeTestOutcomes(eco, other, maxFailLines);
+  }
+  return runLocalFallbackTests(scopedCtx, runner!, dir, timeoutMs, maxFailLines);
 }
 
 /** No declared check, no pregate policy and no test the no-policy selection finds: there is nothing to run, and nothing executes to find that out. */
