@@ -498,7 +498,7 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
     }
     if (!base) base = "main";
   }
-  base = base.replace(/^origin\//, "");
+  if (explicitBase) base = base.replace(/^origin\//, "");
   if (explicitBase && !usableBase(base)) {
     console.error(`Error: --base must be a usable branch name (got ${JSON.stringify(base)})`);
     process.exit(2);

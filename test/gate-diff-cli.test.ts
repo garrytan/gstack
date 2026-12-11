@@ -147,6 +147,10 @@ describe('gstack-gate-diff arguments and exit contract', () => {
     const odd = run(dir, ['rel;echo pwned']);
     expect(odd.status).toBe(2);
     expect(odd.stdout.trim()).toBe("GATE_ERROR=no_base ref=rel;echo_pwned fix=git fetch origin '+rel;echo pwned:refs/remotes/origin/rel;echo pwned'");
+    const empty = run(dir, ['']);
+    expect(empty.status).toBe(2);
+    expect(empty.stdout).toContain('GATE_ERROR=internal');
+    expect(empty.stdout).toContain('empty base argument');
   });
 
   // Value: protects=a local base branch that is related to HEAD but behind its remote-tracking twin yields to the twin, so

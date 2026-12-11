@@ -172,13 +172,18 @@ export function ledgerPath(cwd: string): string | null {
   return path.resolve(cwd, dir.stdout.trim(), `no-stop-${branchKey(branch.stdout.trim())}.json`);
 }
 
+/** One well-formed ledger row: string class/reason/evidence, non-blank, no invisible characters. */
+export function isNoStopRecord(r: unknown): r is NoStopRecord {
+  return !!r && typeof r === 'object' && typeof (r as NoStopRecord).class === 'string' && typeof (r as NoStopRecord).reason === 'string' && typeof (r as NoStopRecord).evidence === 'string' && (r as NoStopRecord).reason.trim() !== '' && (r as NoStopRecord).evidence.trim() !== '' && !NO_STOP_INVISIBLE.test((r as NoStopRecord).reason) && !NO_STOP_INVISIBLE.test((r as NoStopRecord).evidence);
+}
+
 export function readLedger(file: string | null, opts?: { lenient?: boolean }): NoStopRecord[] {
   if (!file || !fs.existsSync(file)) return [];
   const unreadable = (why: string) => new Error(`no-stop ledger at ${file} is unreadable (${why}); restore it or remove it, then retry`);
   let rows: unknown;
   try { rows = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw unreadable(e instanceof Error ? e.message : String(e)); }
   if (!Array.isArray(rows)) { if (opts?.lenient) return []; throw unreadable('not a JSON array'); }
-  const ok = (r: unknown): r is NoStopRecord => !!r && typeof r === 'object' && typeof (r as NoStopRecord).class === 'string' && typeof (r as NoStopRecord).reason === 'string' && typeof (r as NoStopRecord).evidence === 'string' && (r as NoStopRecord).reason.trim() !== '' && (r as NoStopRecord).evidence.trim() !== '' && !NO_STOP_INVISIBLE.test((r as NoStopRecord).reason) && !NO_STOP_INVISIBLE.test((r as NoStopRecord).evidence);
+  const ok = isNoStopRecord;
   if (!rows.every(ok)) { if (opts?.lenient) return rows.filter(ok); throw unreadable('rows that are not {class, reason, evidence} records'); }
   return rows;
 }
@@ -193,10 +198,10 @@ export function appendLedger(file: string, record: NoStopRecord, opts?: { lockWa
   for (;;) {
     try { fs.writeFileSync(lock, `${token}\n`, { flag: 'wx' }); break; }
     catch {
-      let stale = false;
-      try { stale = Date.now() - fs.statSync(lock).mtimeMs > 30_000; } catch { /* lock vanished or unreadable; the deadline below still bounds the wait */ }
-      if (stale) { try { fs.unlinkSync(lock); } catch { /* a racer released or stole it */ } }
       if (Date.now() > deadline) throw new Error(`no-stop ledger at ${file} is locked by another process; retry`);
+      let stale = false;
+      try { stale = Date.now() - fs.statSync(lock).mtimeMs > 30_000; } catch { /* lock vanished or unreadable; the deadline above still bounds the wait */ }
+      if (stale) { try { fs.unlinkSync(lock); } catch { /* a racer released or stole it */ } }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }

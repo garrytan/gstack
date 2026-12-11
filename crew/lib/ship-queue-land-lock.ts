@@ -23,6 +23,7 @@ type Released = { released: true; by: string; at: string };
 const isSha = (s: string | undefined) => /^[0-9a-f]{40,64}$/.test(s ?? '');
 /** How a lock names its owner in every message: `#<pr>`, or `train <nonce> slot <i> (#<pr>)`. */
 const clean = (s: unknown) => String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
+const tok = (s: unknown) => clean(s).replace(/\\s+/g, '_');
 export const lockLabel = (lock: LandLock): string => (lock.train ? `train ${clean(lock.train)} slot ${clean(String(lock.slot ?? ''))} (#${clean(String(lock.pr))})` : `#${clean(String(lock.pr))}`);
 /** The same owner kind, identity and journal: a resume of this run's journal, never just the same PR. */
 export const ownsLock = (lock: LandLock, owner: LockOwner, journal: string): boolean =>
@@ -49,7 +50,7 @@ export function readLock(root: string, remote = 'origin'): LockRead {
   let value: Partial<LandLock> & { released?: boolean };
   try { value = JSON.parse(body.out); } catch { return { state: 'unreadable', sha, detail: 'lock.json is not JSON' }; }
   if (value?.released === true) return { state: 'released', sha };
-  if (!/^\d+$/.test(String(value?.pr)) || typeof value.phase !== 'string' || typeof value.holder !== 'string') return { state: 'unreadable', sha, detail: 'lock.json names no PR, holder and phase' };
+  if (!/^\d+$/.test(String(value?.pr)) || typeof value.phase !== 'string' || typeof value.holder !== 'string' || (value.train !== undefined && typeof value.train !== 'string') || !Number.isFinite(Date.parse(value.phase_at ?? value.started_at ?? ''))) return { state: 'unreadable', sha, detail: 'lock.json names no PR, holder, phase and phase time' };
   return { state: 'held', sha, lock: value as LandLock };
 }
 
@@ -120,11 +121,11 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
     if (allowed) lines.push(allowed);
     else {
       const age = o.now().getTime() - Date.parse(current.phase_at ?? current.started_at);
-      if (!o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `${lockLabel(current)} holds the land lock (${clean(current.holder)}, phase ${clean(current.phase)}, since ${clean(current.started_at)})` }, lines };
-      lines.push(`LOCK_HOLDER: ${lockLabel(current)} holder=${clean(current.holder)} phase=${clean(current.phase)} since=${clean(current.started_at)}`);
+      if (!o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `${lockLabel(current)} holds the land lock (${tok(current.holder)}, phase ${tok(current.phase)}, since ${tok(current.started_at)})` }, lines };
+      lines.push(`LOCK_HOLDER: ${lockLabel(current)} holder=${tok(current.holder)} phase=${tok(current.phase)} since=${tok(current.started_at)}`);
       const refusal = unbreakable(current, o, age);
       if (refusal) return { failure: refusal, lines };
-      lines.push(`LOCK: broke ${lockLabel(current)}'s lock (${clean(current.holder)}, phase ${clean(current.phase)})`);
+      lines.push(`LOCK: broke ${lockLabel(current)}'s lock (${tok(current.holder)}, phase ${tok(current.phase)})`);
     }
   }
   const startedAt = own?.started_at ?? o.now().toISOString();

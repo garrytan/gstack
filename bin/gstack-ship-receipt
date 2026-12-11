@@ -31,6 +31,7 @@
  * Query commands: no GSTACK_RESULT line. Logic: lib/ship-receipt.ts.
  */
 import { spawnSync } from 'node:child_process';
+import { isNoStopRecord } from '../lib/no-stop';
 import { shellArg } from '../lib/run-evidence';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -163,9 +164,8 @@ function noStopArg(raw: string | undefined): ShipReceipt['no_stop'] {
   if (raw === undefined) return undefined;
   const parsed = JSON.parse(raw.startsWith('@') ? fs.readFileSync(raw.slice(1), 'utf8') : raw);
   if (!Array.isArray(parsed)) throw new Error('--no-stop expects a JSON array of {class, reason, evidence}');
-  const invisible = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]/;
   for (const r of parsed) {
-    if (!r || typeof r.class !== 'string' || typeof r.reason !== 'string' || typeof r.evidence !== 'string' || !r.reason.trim() || !r.evidence.trim() || invisible.test(r.reason) || invisible.test(r.evidence)) throw new Error('--no-stop rows need a class, reason and evidence without invisible characters');
+    if (!isNoStopRecord(r)) throw new Error('--no-stop rows need a class, reason and evidence without invisible characters');
   }
   return parsed.length ? parsed : undefined;
 }

@@ -38,6 +38,16 @@ const render = (ls: Line[]) => ls.map(l => JSON.stringify(l)).join('\n') + '\n';
 const isCell = (l: Line, kind: string, action: string) => l.category === 'state-matrix' && l.cell?.kind === kind && l.cell?.action === action;
 
 describe('gstack-state-matrix detect', () => {
+  test('a dash-leading or empty --diff-base refuses as a usage error, never reaching git diff', () => {
+    const r = repo();
+    const d = run(r.work, ['detect', '--diff-base', '--output=/tmp/x']);
+    expect(d.status).toBe(EXIT.usage);
+    expect(d.err).toContain('is not a usable ref');
+    const e = run(r.work, ['detect', '--diff-base', '']);
+    expect(e.status).toBe(EXIT.usage);
+    expect(e.err).toContain('is not a usable ref');
+  });
+
   test('the #6792-shaped diff is a state machine; the dispatch line is shell-safe', () => {
     const r = repo();
     const d = run(r.work, ['detect', '--base', 'main']);

@@ -807,12 +807,19 @@ export function push(argv: readonly string[], cwd: string): Report {
 }
 
 export async function release(argv: readonly string[], cwd: string): Promise<{ text: string; exit: number }> {
-  const [cmd, ...rest] = argv;
+  const normalized: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === '--base' && argv[i + 1] !== undefined) normalized.push(a, argv[++i]!.replace(/^origin\//, ''));
+    else if (a.startsWith('--base=')) normalized.push(`--base=${a.slice(7).replace(/^origin\//, '')}`);
+    else normalized.push(a);
+  }
+  const [cmd, ...rest] = normalized;
   const { flag, has } = flagReader(rest);
   if (!cmd || cmd === '--help' || cmd === '-h' || has('--help')) return { text: RELEASE_HELP + '\n', exit: cmd ? 0 : 2 };
   const usage = (m: string) => ({ text: `gstack-ship-release: ${m}\n`, exit: 2 });
   if (cmd !== 'push' && !flag('--base')) return usage(`${cmd} needs --base <base>`);
-  if (cmd !== 'push' && flag('--base') !== undefined && !usableBase(flag('--base')!.replace(/^origin\//, ''))) return usage(`unusable --base ${JSON.stringify(flag('--base'))}: is not a usable branch name (git check-ref-format refuses it)`);
+  if (flag('--base') !== undefined && !usableBase(flag('--base')!.replace(/^origin\//, ''))) return usage(`unusable --base ${JSON.stringify(flag('--base'))}: is not a usable branch name (git check-ref-format refuses it)`);
   if (cmd === 'push' && !flag('--branch')) return usage('push needs --branch <the branch Step 1 saved>');
   if (cmd === 'accept' && !(lanes(rest) as unknown[]).length) return usage('accept needs at least one --lane <label>=<command> (the Step 5 lanes)');
   if (typeof lanes(rest) === 'string') return usage(lanes(rest) as string);

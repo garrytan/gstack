@@ -82,6 +82,7 @@ function parseArgs(argv: string[]): Args | string {
       args.commit = v;
     } else if (a.startsWith('-')) return `unknown option ${a}`;
     else if (a === '') return 'empty base argument';
+    else if (a === '') return 'empty base argument';
     else if (args.base !== undefined) return `unexpected extra argument ${a}`;
     else args.base = a;
   }
@@ -143,7 +144,7 @@ function main(argv: string[]): number {
       return 2;
     }
     if (!firstParent(sha, root)) {
-      process.stdout.write(`GATE_ERROR=no_base ref=${sha.slice(0, 12)}^ fix=${noBaseFix(`${sha}^`, root)}\n`);
+      process.stdout.write(`GATE_ERROR=no_base ref=${sha.slice(0, 12)}^ fix=${clean(noBaseFix(`${sha}^`, root))}\n`);
       return 2;
     }
     files = diffCommit(sha, root);
@@ -176,7 +177,7 @@ function main(argv: string[]): number {
     const self = mb === head ? baseContainsHead(root, base.ref) : null;
     if (self) {
       console.error(resultLine('gstack-gate-diff', 'BASE_CONTAINS_HEAD', self));
-      process.stdout.write(`GATE_ERROR=base_contains_head ref=${baseRef}\n`);
+      process.stdout.write(`GATE_ERROR=base_contains_head ref=${token(baseRef)}\n`);
       return 2;
     }
     files = [...diffWorkingTree(mb, root), ...untrackedAsAdded(root, root)];

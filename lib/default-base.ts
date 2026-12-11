@@ -54,7 +54,7 @@ export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['or
     if (!target.startsWith(prefix)) continue;
     const branch = target.slice(prefix.length);
     if (usableBase(branch) && branch !== current && upstream !== `${remote}/${branch}` && commit(cwd, target) !== headSha) return { branch, remote };
-    skipped ??= { remote, branch };
+    if (usableBase(branch)) skipped ??= { remote, branch };
   }
   const pr = current ? read('gh', ['pr', 'view', '--json', 'baseRefName,isCrossRepository', '-q', PR_BASE], cwd, 5_000).split('\n')[0] : '';
   if (pr && usableBase(pr)) return { branch: pr, skipped };
@@ -70,7 +70,8 @@ export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['or
 
 /** Why there is no default base: a remote HEAD named the checked-out branch and nothing past it resolved. */
 export function noDefaultBaseLine({ remote, branch }: { remote: string; branch: string }): string {
-  return `${remote}/HEAD names the checked-out branch ${branch}, and no PR base, ${remote}/main or ${remote}/master resolves; pass the base explicitly or run git remote set-head ${shellArg(remote)} <base>`;
+  const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]|\s+/g, '_');
+  return `${clean(remote)}/HEAD names the checked-out branch ${clean(branch)}, and no PR base, ${clean(remote)}/main or ${clean(remote)}/master resolves; pass the base explicitly or run git remote set-head ${shellArg(remote)} <base>`;
 }
 
 /**
