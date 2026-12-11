@@ -15,7 +15,7 @@ let stateDir: string;
 let baseEnv: NodeJS.ProcessEnv;
 
 beforeEach(() => {
-  scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-revlog-cli-'));
+  scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-revlog-cli-')));
   repo = path.join(scratch, 'repo');
   stateDir = path.join(scratch, 'state');
   fs.mkdirSync(repo, { recursive: true });
