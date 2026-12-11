@@ -13,5 +13,16 @@ Use fresh screenshot names, with `issue-NNN-after.jpg` for the result (add a suf
 Read each `SAVED=` screenshot.
 Compare the snapshot tree, `DIFF` and `CONSOLE_ERRORS=` with the before evidence.
 
+## Per-requirement final-state check
+
+Before marking a browser defect fixed, verify each requirement in the fix against
+objective final state rather than narrative prose ("it worked", "looks fixed"):
+
+| Requirement | Expected final state (DOM / API / network) | Observed value (`DIFF`, snapshot, status, or `CONSOLE_ERRORS=`) | Verdict |
+|---|---|---|---|
+
+- Every row needs a concrete observed value from the post-fix run (visible DOM text/state, HTTP status or response body, URL, or `CONSOLE_ERRORS=[]`), not a summary of actions taken.
+- Any requirement lacking an observed final-state check stays `UNVERIFIED`, never `FIXED`.
+
 On fallback, apply browser-setup's `$B` mapping to the same checks.
 Functional repairs never load this section.

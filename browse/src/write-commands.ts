@@ -23,6 +23,8 @@ import { modifyStyle, undoModification, resetModifications, getModificationHisto
 import { withCdpSession } from './cdp-bridge';
 import { handleDeviceCommand, reassertDevice, refuseWhileDevice } from './device-emulation';
 import { TOUCH_COMMANDS, handleTouchCommand } from './touch-commands';
+import { settleAfterAction } from './action-settle';
+import { markErrorReachedPage } from './error-diagnostics';
 
 /**
  * Aggressive page cleanup selectors and heuristics.
@@ -354,17 +356,20 @@ export async function handleWriteCommand(
 
       const resolved = await session.resolveRef(selector);
       try {
-        if ('locator' in resolved) {
-          await resolved.locator.click({ timeout: 5000 });
-        } else {
-          await target.locator(resolved.selector).click({ timeout: 5000 });
-        }
+        await settleAfterAction(page, async () => {
+          if ('locator' in resolved) {
+            await resolved.locator.click({ timeout: 5000 });
+          } else {
+            await target.locator(resolved.selector).click({ timeout: 5000 });
+          }
+        });
       } catch (err: any) {
         // Enhanced error guidance: clicking <option> elements always fails (not visible / timeout)
+        const optionCheckTimeoutMs = 500;
         const isOption = 'locator' in resolved
-          ? await resolved.locator.evaluate(el => el.tagName === 'OPTION').catch(() => false)
+          ? await resolved.locator.evaluate(el => el.tagName === 'OPTION', undefined, { timeout: optionCheckTimeoutMs }).catch(() => false)
           : await target.locator(resolved.selector).evaluate(
-              el => el.tagName === 'OPTION'
+              el => el.tagName === 'OPTION', undefined, { timeout: optionCheckTimeoutMs },
             ).catch(() => false);
         if (isOption) {
           throw new Error(
@@ -373,8 +378,6 @@ export async function handleWriteCommand(
         }
         throw err;
       }
-      // Wait for network to settle (catches XHR/fetch triggered by clicks)
-      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
       return `Clicked ${selector} → now at ${page.url()}`;
     }
 
@@ -384,15 +387,19 @@ export async function handleWriteCommand(
       if (!selector || !value) throw new Error('Usage: browse fill <selector> <value>');
       const resolved = await session.resolveRef(selector);
       const locator = 'locator' in resolved ? resolved.locator : target.locator(resolved.selector);
-      await locator.fill(value, { timeout: 5000 });
-      // Playwright's fill() only dispatches an `input` event. Frameworks that
-      // validate on `change` (AngularJS ng-change, debounced strength/match
-      // checks — e.g. cPanel's Jupiter theme) never see the update, so a value
-      // that's correct in the DOM can still fail the framework's own
-      // validation. Dispatch `change` too so those listeners fire.
-      await locator.dispatchEvent('change');
-      // Wait for network to settle (form validation XHRs)
-      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
+      await settleAfterAction(page, async () => {
+        await locator.fill(value, { timeout: 5000 });
+        // Playwright's fill() only dispatches an `input` event. Frameworks that
+        // validate on `change` (AngularJS ng-change, debounced strength/match
+        // checks — e.g. cPanel's Jupiter theme) never see the update, so a value
+        // that's correct in the DOM can still fail the framework's own
+        // validation. Dispatch `change` too so those listeners fire.
+        try {
+          await locator.dispatchEvent('change');
+        } catch (changeErr) {
+          throw markErrorReachedPage(changeErr);
+        }
+      });
       return `Filled ${selector}`;
     }
 
@@ -401,13 +408,13 @@ export async function handleWriteCommand(
       const value = valueParts.join(' ');
       if (!selector || !value) throw new Error('Usage: browse select <selector> <value>');
       const resolved = await session.resolveRef(selector);
-      if ('locator' in resolved) {
-        await resolved.locator.selectOption(value, { timeout: 5000 });
-      } else {
-        await target.locator(resolved.selector).selectOption(value, { timeout: 5000 });
-      }
-      // Wait for network to settle (dropdown-triggered requests)
-      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
+      await settleAfterAction(page, async () => {
+        if ('locator' in resolved) {
+          await resolved.locator.selectOption(value, { timeout: 5000 });
+        } else {
+          await target.locator(resolved.selector).selectOption(value, { timeout: 5000 });
+        }
+      });
       return `Selected "${value}" in ${selector}`;
     }
 
@@ -415,11 +422,13 @@ export async function handleWriteCommand(
       const selector = args[0];
       if (!selector) throw new Error('Usage: browse hover <selector>');
       const resolved = await session.resolveRef(selector);
-      if ('locator' in resolved) {
-        await resolved.locator.hover({ timeout: 5000 });
-      } else {
-        await target.locator(resolved.selector).hover({ timeout: 5000 });
-      }
+      await settleAfterAction(page, async () => {
+        if ('locator' in resolved) {
+          await resolved.locator.hover({ timeout: 5000 });
+        } else {
+          await target.locator(resolved.selector).hover({ timeout: 5000 });
+        }
+      });
       return `Hovered ${selector}`;
     }
 
@@ -441,10 +450,10 @@ export async function handleWriteCommand(
       if (selector) {
         const resolved = await session.resolveRef(selector);
         const locator = 'locator' in resolved ? resolved.locator : target.locator(resolved.selector);
-        await locator.pressSequentially(text, { timeout: 5000 });
+        await settleAfterAction(page, () => locator.pressSequentially(text, { timeout: 5000 }));
         return `Typed ${text.length} characters into ${selector}`;
       }
-      await page.keyboard.type(text);
+      await settleAfterAction(page, () => page.keyboard.type(text));
       const first = rest[0];
       const selectorLike = /^([#.][A-Za-z_-]|\[[^\]]+\]$|[A-Za-z][\w-]*[#.[][A-Za-z_-])/.test(first) || rest.includes('>');
       return selectorLike
@@ -455,7 +464,7 @@ export async function handleWriteCommand(
     case 'press': {
       const key = args[0];
       if (!key) throw new Error('Usage: browse press <key> (e.g., Enter, Tab, Escape)');
-      await page.keyboard.press(key);
+      await settleAfterAction(page, () => page.keyboard.press(key));
       return `Pressed ${key}`;
     }
 
