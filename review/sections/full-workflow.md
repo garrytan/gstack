@@ -416,7 +416,7 @@ Suppress only when all conditions hold: the user skipped the same unchanged find
 Matching explicitly skipped shared-code advice requires the complete procedure below.
 Failed/unknown eligibility requires fresh source review, never ordinary suppression.
 
-> **STOP.** Before Step 5.0 skip reuse, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
+> **STOP.** Before 5.0 skip reuse, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 If N > 0, print once: "Suppressed N findings from prior reviews (previously skipped by user)"; do not repeat the items. Otherwise skip the summary.

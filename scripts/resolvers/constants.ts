@@ -156,6 +156,9 @@ On any error: continue — ${feature} is informational, not a gate.`;
  *   - `codex-only` (diff adversarial): disabled gates only the Codex passes; the
  *     free Claude adversarial subagent still runs.
  */
+/** POSIX shell predicate matching bin/gstack-codex-probe: trims ASCII control whitespace across newlines, lowercases, and treats GSTACK_NO_VOICE=1|true or CODEX_MODE=disabled as explicit opt-out. */
+export const GSTACK_NO_VOICE_SHELL_COND = `{ case "$(printf '%s' "\${GSTACK_NO_VOICE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in 1|true) true ;; *) false ;; esac || [ "$(printf '%s' "\${CODEX_MODE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" = "disabled" ]; }`;
+
 /** POSIX shell predicate matching isOfflineEnv() / gstack-codex-probe: trims ASCII control whitespace across newlines, lowercases, and treats anything except "", 0, false, off, no as offline. */
 export const GSTACK_OFFLINE_SHELL_COND = `case "$(printf '%s' "\${GSTACK_OFFLINE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in ""|0|false|off|no) false ;; *) true ;; esac`;
 
@@ -174,7 +177,7 @@ _CODEX_PROBE=${CODEX_PROBE_PATH}
 _CODEX_CFG=$(~/.claude/skills/gstack/bin/gstack-config get --stored codex_reviews 2>/dev/null)
 _gstack_helper_error=""
 [ -x "$_CODEX_PROBE" ] || _gstack_helper_error="gstack: cannot load gstack-codex-probe; re-run ./setup. https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#sourced-helper-location"
-if [ "$_CODEX_CFG" = "disabled" ] || [ "$_CODEX_CFG" = "unreadable" ]; then
+if ${GSTACK_NO_VOICE_SHELL_COND} || [ "$_CODEX_CFG" = "disabled" ] || [ "$_CODEX_CFG" = "unreadable" ]; then
   ${m}="disabled"
 elif { [ -n "\${CODEX_THREAD_ID:-}" ] || [ -n "\${CODEX_SANDBOX:-}" ] || [ "\${GSTACK_ACTIVE_HOST:-}" = codex ]; }; then
   ${m}="under_codex"
