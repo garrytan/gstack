@@ -138,7 +138,7 @@ describe('gstack-doctor --check', () => {
     write(path.join(spaced.state, 'installs.tsv'), '');
     const sr = row(spaced, []);
     expect(sr.rows.claude.status).toBe('FAIL');
-    expect(sr.rows.claude.rest).toContain(`fix: cd ${spaced.root.replaceAll(' ', '\\ ')} && ./setup --host claude --no-prefix`);
+    expect(sr.rows.claude.rest).toContain(`fix: cd ${bashPath(spaced.root)} && ./setup --host claude --no-prefix`);
     const dashRev = row(spaced, ['--revision', '-x']);
     expect(dashRev.rows.revision.status).toBe('FAIL');
     expect(dashRev.rows.revision.rest).toContain("starts with '-'");

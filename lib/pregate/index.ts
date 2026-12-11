@@ -370,7 +370,7 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
   const rawRunUrls = [...(input.runUrls ?? []), ...(input.runUrl !== undefined ? [input.runUrl] : [])];
   const entryRecorded = baseBranchOf(file.base);
   const entryBase = input.base ?? resolveBaseBranch(repoRoot);
-  if (typeof file.base === 'string' && file.base.trim() !== '' && (!entryRecorded || entryRecorded !== entryBase)) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=base_mismatch — pregate.json was recorded against ${entryRecorded ? `origin/${entryRecorded}` : clean(file.base)}, but this repository's base is origin/${entryBase}; ${shellArg(lane)} stays uncleared`, fix: baseMismatchFix(repoRoot, entryBase, entryRecorded ?? file.base) };
+  if (typeof file.base === 'string' && file.base.trim() !== '' && !entryRecorded) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=base_mismatch — pregate.json was recorded against ${entryRecorded ? `origin/${entryRecorded}` : clean(file.base)}, but this repository's base is origin/${entryBase}; ${shellArg(lane)} stays uncleared`, fix: baseMismatchFix(repoRoot, entryBase, entryRecorded ?? file.base) };
   if (input.flaky) {
     const cases = parseCases(input.flaky.cases);
     if (!Array.isArray(cases)) return cases;

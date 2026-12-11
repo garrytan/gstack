@@ -26,7 +26,7 @@ describe('discoverLanes skipped-workflow warning', () => {
       const wfDir = path.join(dir, '.github', 'workflows');
       fs.mkdirSync(wfDir, { recursive: true });
       fs.writeFileSync(path.join(wfDir, 'bad name.yml'), 'name: x\n');
-      fs.writeFileSync(path.join(wfDir, 'a\nb.yml'), 'name: x\n');
+      if (process.platform !== 'win32') fs.writeFileSync(path.join(wfDir, 'a\nb.yml'), 'name: x\n');
       const written: string[] = [];
       const original = process.stderr.write.bind(process.stderr);
       process.stderr.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
@@ -34,8 +34,10 @@ describe('discoverLanes skipped-workflow warning', () => {
       const out = written.join('');
       expect(out).toContain('skipped workflow files whose names no lane can carry');
       expect(out).toContain('bad name.yml');
-      expect(out).toContain('a?b.yml');
-      expect(out).not.toContain('a\nb.yml');
+      if (process.platform !== 'win32') {
+        expect(out).toContain('a?b.yml');
+        expect(out).not.toContain('a\nb.yml');
+      }
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });
