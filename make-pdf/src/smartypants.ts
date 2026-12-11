@@ -69,7 +69,32 @@ const PLACEHOLDER_SPLIT_RE = /(\u0000SMARTPANTS_PRESERVED_\d+\u0000)/;
 const BLOCK_TAG_RE = /^<\/?(?:address|article|aside|blockquote|br|caption|dd|div|dl|dt|figcaption|figure|footer|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)\b/i;
 const INLINE_TAG_RE = /^<\/?(?:a|abbr|b|cite|del|dfn|em|i|ins|mark|q|s|small|span|strong|sub|sup|u)\b/i;
 const QUOTE_START_RE = /^(?:["']|&quot;|&#39;|&apos;|&#x27;)/;
-const OPENING_CONTEXT_RE = /[\s\(\[\{\-\uff1a\uff08\u3010\u300c\u300e\u3008\u300a]/;
+const QUOTE_END_RE = /(?:["']|&quot;|&#39;|&apos;|&#x27;)$/;
+const OPENING_CONTEXT_RE = /[\s\(\[\{\uff1a\uff08\u3010\u300c\u300e\u3008\u300a]/;
+const DASH_CONTEXT_RE = /[\-\u2013\u2014]/;
+const CLOSING_AFTER_QUOTE_RE = /[\s,.;:!?\)\]\}\u201d]/;
+
+function nextVisibleContext(parts: string[], preserved: string[], index: number): string {
+  for (let j = index + 1; j < parts.length; j++) {
+    const p = parts[j]!;
+    if (!p) continue;
+    if (j % 2 === 1) {
+      const zone = preserved[parseInt(p.slice("\u0000SMARTPANTS_PRESERVED_".length), 10)] ?? "";
+      if (BLOCK_TAG_RE.test(zone)) return "\u0000";
+      if (INLINE_TAG_RE.test(zone)) continue;
+      return "x";
+    }
+    if (CLOSING_AFTER_QUOTE_RE.test(p[0]!)) return "\u0000";
+    const m = p.match(QUOTE_START_RE);
+    if (m) {
+      const rest = p.slice(m[0].length);
+      if (!rest) continue;
+      return CLOSING_AFTER_QUOTE_RE.test(rest[0]!) ? "\u0000" : "x";
+    }
+    return "x";
+  }
+  return "\u0000";
+}
 
 /**
  * Transform each run of text between placeholders, reading a quote at the
@@ -95,9 +120,12 @@ function transformSegments(s: string, preserved: string[]): string {
     }
     if (!part) return part;
     const prefix = QUOTE_START_RE.test(part) ? context : i === 0 ? "" : "\u0000";
-    const suffix = i < parts.length - 1 ? "\u0000" : "";
+    const suffix = i < parts.length - 1
+      ? (QUOTE_END_RE.test(part) ? nextVisibleContext(parts, preserved, i) : "\u0000")
+      : "";
     const out = transformText(prefix + part + suffix).slice(prefix.length, suffix ? -1 : undefined);
-    context = OPENING_CONTEXT_RE.test(part[part.length - 1]!) ? " " : "x";
+    const lastChar = part[part.length - 1]!;
+    context = OPENING_CONTEXT_RE.test(lastChar) ? " " : DASH_CONTEXT_RE.test(lastChar) ? "-" : "x";
     return out;
   }).join("");
 }
@@ -136,13 +164,16 @@ function transformText(text: string): string {
   // "don't", "it's", "they're", "Garry's"
   s = s.replace(/(\w)'(\w)/g, "$1\u2019$2");
 
-  // Double quotes: open if preceded by whitespace/bol, close if preceded
-  // by word char or punctuation.
-  s = s.replace(/(^|[\s\(\[\{\-\uff1a\uff08\u3010\u300c\u300e\u3008\u300a])"/g, "$1\u201c");     // opening "
+  // Double quotes: open after whitespace/bol/opening punctuation, or after a
+  // dash unless followed by whitespace, a placeholder sentinel, end-of-string,
+  // or closing punctuation; all remaining quotes close.
+  s = s.replace(/(^|[\s\(\[\{\uff1a\uff08\u3010\u300c\u300e\u3008\u300a])"/g, "$1\u201c");     // opening "
+  s = s.replace(/([\-\u2013\u2014])"(?!(?:[\s\u0000,.;:!?\)\]\}]|$|'(?=[\s\u0000,.;:!?\)\]\}]|$)))/g, "$1\u201c"); // opening " after dash
   s = s.replace(/"/g, "\u201d");                         // remaining " are closing
 
   // Single quotes (after apostrophe pass):
-  s = s.replace(/(^|[\s\(\[\{\-\uff1a\uff08\u3010\u300c\u300e\u3008\u300a])'/g, "$1\u2018");      // opening '
+  s = s.replace(/(^|[\s\(\[\{\u201c\uff1a\uff08\u3010\u300c\u300e\u3008\u300a])'/g, "$1\u2018"); // opening '
+  s = s.replace(/([\-\u2013\u2014])'(?![\s\u0000,.;:!?\)\]\}\u201d]|$)/g, "$1\u2018");         // opening ' after dash
   s = s.replace(/'/g, "\u2019");                         // remaining ' are closing
 
   return s;

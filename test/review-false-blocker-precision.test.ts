@@ -3303,6 +3303,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     const baseCleanEnv = {
       ...process.env,
       GSTACK_NO_VOICE: '',
+      GSTACK_OFFLINE: '',
       CODEX_MODE: '',
       CLAUDECODE: '',
       CODEX_THREAD_ID: '',

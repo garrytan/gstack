@@ -4,7 +4,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { boundFailureLines, cancelActive } from '../lib/pregate/supervise';
-import { MAX_FAIL_LINES, QUICK_RED_LINES, TESTS, healthDimensions, isTrusted, ledgerPath, load, nothingToRun, quickLine, readLedger, recordTrust, runChecks, status, type Loaded } from '../lib/checks';
+import { MAX_FAIL_LINES, QUICK_RED_LINES, TESTS, formatLocalRunner, healthDimensions, isTrusted, ledgerPath, load, nothingToRun, quickLine, readLedger, recordTrust, runChecks, status, type Loaded } from '../lib/checks';
 
 const USAGE = `Usage: gstack-checks <detect|trust|run|status|quick> [options]
 
@@ -16,8 +16,8 @@ const USAGE = `Usage: gstack-checks <detect|trust|run|status|quick> [options]
   run [--only a,b] [--allow-repo-commands] [--timeout <s>]
                          run the checks and the tests pregate selects for the change; one line per check:
                          CHECK <name> PASS|FAIL|ZERO_RUN|UNMAPPED|TOO_BROAD|ENV|TIMEOUT|INCOMPLETE <secs>
-  status                 READY_FOR_SHIP when the last run passed every check at this tree, else NOT_READY;
-                         runs nothing
+  status                 READY_FOR_SHIP when the last run passed every check at this tree (or READY_LOCAL
+                         under local-fallback without remote base policy), else NOT_READY; runs nothing
   quick [--timeout <s>]  the pre-commit pass: run's checks and tests with no consent prompt, ending with one line,
                          VERIFY PASS|FAIL|skipped: <what>; untrusted commands or no pregate context
                          skip instead of stopping; exit 1 only on FAIL, and a TIMEOUT
@@ -91,14 +91,22 @@ async function main(argv: string[]): Promise<number> {
   if (verb === 'detect') {
     for (const c of l.checks) process.stdout.write(`CHECK ${c.name} ${c.command}${c.body ? ` (runs: ${c.body})` : ''}  (${c.source})\n`);
     if (!l.checks.length) process.stdout.write('CHECKS: tests only (no gstack:verify: line, Health Stack section or manifest check)\n');
-    const selection = Object.values(l.ctx.config.selection ?? {});
-    process.stdout.write(`TESTS pregate selection against ${l.ctx.baseRef} (policy ${l.ctx.configLabel}; runner ${l.ctx.config.runner ?? 'detected per file'}${selection.length ? `; selection commands: ${selection.join(' | ')}` : ''})\n`);
+    if (l.localFallback) {
+      const tr = l.localFallback.testRunner;
+      const extra = l.localFallback.extraRunners;
+      const baseLabel = tr ? `${formatLocalRunner(tr)}  (${tr.source})` : 'detected per file';
+      const runnerLabel = extra.length ? `${baseLabel}; per-file: ${extra.join(' | ')}` : baseLabel;
+      process.stdout.write(`TESTS local fallback against ${l.ctx.baseRef} (policy ${l.ctx.configLabel}; runner ${runnerLabel})\n`);
+    } else {
+      const selection = Object.values(l.ctx.config.selection ?? {});
+      process.stdout.write(`TESTS pregate selection against ${l.ctx.baseRef} (policy ${l.ctx.configLabel}; runner ${l.ctx.config.runner ?? 'detected per file'}${selection.length ? `; selection commands: ${selection.join(' | ')}` : ''})\n`);
+    }
     process.stdout.write(`TRUST ${trusted ? 'trusted' : 'untrusted (run gstack-checks trust after the user agrees, or pass --allow-repo-commands)'}\n`);
     return 0;
   }
   if (verb === 'trust') {
-    recordTrust(root, l.set, l.checks, l.ctx.config);
-    process.stdout.write(`gstack-checks: trusted ${l.checks.length} check(s) and the pregate test commands for ${root}\n`);
+    recordTrust(root, l.set, l.checks, l.ctx.config, process.env, l.localFallback?.testRunner, l.localFallback?.extraRunners);
+    process.stdout.write(`gstack-checks: trusted ${l.checks.length} check(s) and the ${l.localFallback ? 'local fallback' : 'pregate'} test commands for ${root}\n`);
     return 0;
   }
   if (verb === 'status') {
@@ -109,7 +117,13 @@ async function main(argv: string[]): Promise<number> {
   if (!trusted && !args.includes('--allow-repo-commands')) {
     process.stderr.write(`gstack-checks: these commands are not trusted for ${root}; nothing was run (CHECKS_CONSENT_REQUIRED)\n`);
     for (const c of l.checks) process.stderr.write(`  ${c.name}: ${c.command}\n`);
-    process.stderr.write(`  tests: ${l.ctx.config.runner ?? 'the runner pregate detects'} on the files pregate selects${Object.keys(l.ctx.config.selection ?? {}).length ? ' (and its selection manifest commands)' : ''}\n`);
+    const tr = l.localFallback?.testRunner;
+    process.stderr.write(tr
+      ? `  tests: ${formatLocalRunner(tr)} (${tr.source})\n`
+      : `  tests: ${l.ctx.config.runner ?? 'the runner pregate detects'} on the files pregate selects${Object.keys(l.ctx.config.selection ?? {}).length ? ' (and its selection manifest commands)' : ''}\n`);
+    if (l.localFallback?.extraRunners.length) {
+      process.stderr.write(`  tests (per-file): ${l.localFallback.extraRunners.join(' | ')}\n`);
+    }
     process.stderr.write('fix: ask the user, then gstack-checks trust; or pass --allow-repo-commands when the session was launched to run them\n');
     return 3;
   }

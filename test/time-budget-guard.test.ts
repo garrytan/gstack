@@ -467,6 +467,7 @@ describe('outside-voice and claude-code deadline skip (pre-diff, zero spawn)', (
         GSTACK_STATE_ROOT: state,
         GSTACK_DEADLINE_EPOCH: String(nowSec + 180),
         GSTACK_ACTIVE_HOST: 'claude',
+        GSTACK_OFFLINE: '',
         CODEX_THREAD_ID: '',
         CODEX_SANDBOX: '',
       },

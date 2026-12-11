@@ -1,1 +1,4 @@
-{"sha":"73825dcfca89781e9fd17249167d5743fabb55554483121d1e63c6fb8269a817","replay":"review-residual-defensive-cleanup"}
+{
+  "sha": "c136d31e23c83413488abf729891a4b3079f699b7afc7b3b1d7b486fb287d86e",
+  "replay": "review-offline-codex-and-pre-clean-verify"
+}
