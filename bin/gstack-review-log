@@ -5,7 +5,7 @@
 #
 # Before reading a diff: gstack-review-log --start SKILL [--fix-range] [--reservation ID]
 #   (e.g., review or edge-case-audit; legacy adversarial-review accepted;
-#    flags and SKILL may appear in any order after --start)
+#    --fix-range and --reservation ID may appear in any order after SKILL)
 # Under a /ship token cap (docs/ship-budget.md): --start SKILL --reservation ID
 #   with the RESERVATION id gstack-ship-budget check printed for this dispatch
 #   batch; refuses (exit 1, BUDGET_CHECK_SKIPPED) without an unspent one, and
@@ -33,7 +33,7 @@ set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 
 print_usage() {
-  echo 'Usage: gstack-review-log [--finish TOKEN] [--findings FILE] [--payload JSON | [--] JSON]   (flags may appear before or after JSON)'
+  echo 'Usage: gstack-review-log [--finish TOKEN] [--findings FILE] (--payload JSON | [--] JSON)   (flags may appear before or after JSON)'
   echo '       gstack-review-log --start SKILL [--fix-range] [--reservation ID]'
   echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
   echo '       gstack-review-log --check-shared-libs TOKEN < finding.json'
@@ -67,7 +67,6 @@ HAS_FINISH=0
 FINDINGS=""
 HAS_FINDINGS=0
 START_SKILL=""
-START_HAS_SKILL=0
 START_FIX=""
 START_RESERVATION=""
 START_HAS_RESERVATION=0
@@ -93,7 +92,10 @@ case "$1" in
     ;;
   --start)
     MODE=start
-    shift
+    [ "$#" -ge 2 ] || start_usage
+    case "$2" in ""|--*) start_usage ;; esac
+    START_SKILL="$2"
+    shift 2
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --fix-range)
@@ -109,22 +111,17 @@ case "$1" in
           ;;
         --reservation=*)
           [ "$START_HAS_RESERVATION" -eq 0 ] || start_usage
-          START_RESERVATION="${1#*=}"
+          _val="${1#*=}"
+          case "$_val" in --*) start_usage ;; esac
+          START_RESERVATION="$_val"
           START_HAS_RESERVATION=1
           shift
           ;;
-        --*)
-          start_usage
-          ;;
         *)
-          [ "$START_HAS_SKILL" -eq 0 ] || start_usage
-          START_SKILL="$1"
-          START_HAS_SKILL=1
-          shift
+          start_usage
           ;;
       esac
     done
-    [ "$START_HAS_SKILL" -eq 1 ] && [ -n "$START_SKILL" ] || start_usage
     ;;
   --check-shared-libs)
     [ "$#" -eq 2 ] || usage
@@ -145,7 +142,7 @@ case "$1" in
         --finish=*)
           [ "$HAS_FINISH" -eq 0 ] || usage
           _val="${1#*=}"
-          [ -n "$_val" ] || usage
+          case "$_val" in ""|--*) usage ;; esac
           TOKEN="$_val"
           HAS_FINISH=1
           shift

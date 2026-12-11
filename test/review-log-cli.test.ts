@@ -324,7 +324,7 @@ describe('gstack-review-log CLI usage rejections and binding safety', () => {
 });
 
 describe('gstack-review-log subcommands backwards compatibility', () => {
-  test('--start accepts --fix-range and --reservation in any order after --start and rejects bad usage with exit 2', () => {
+  test('--start requires SKILL first, accepts --fix-range and --reservation in any order after SKILL, and rejects bad usage with exit 2', () => {
     // Seed a completed fixing pass so --fix-range has a valid base.
     const t1 = startReview(['--start', 'review']);
     fs.writeFileSync(path.join(repo, 'app.ts'), 'export const value = 2;\n');
@@ -336,28 +336,32 @@ describe('gstack-review-log subcommands backwards compatibility', () => {
     expect(fin1.code, fin1.err).toBe(0);
     gitIn(repo, 'commit -q -am fix');
 
-    // --fix-range before SKILL
-    const s1 = runLog(['--start', '--fix-range', 'review']);
+    // --fix-range before --reservation
+    const s1 = runLog(['--start', 'review', '--fix-range', '--reservation', 'res-1']);
     expect(s1.code, s1.err).toBe(0);
     expect(s1.out).toContain('FIX_BASE=');
 
-    // --reservation before --fix-range before SKILL (no budget marker, reservation accepted cleanly)
-    const s2 = runLog(['--start', '--reservation', 'res-1', '--fix-range', 'review']);
+    // --reservation before --fix-range
+    const s2 = runLog(['--start', 'review', '--reservation', 'res-1', '--fix-range']);
     expect(s2.code, s2.err).toBe(0);
     expect(s2.out).toContain('FIX_BASE=');
 
-    // SKILL before --reservation=ID before --fix-range
+    // --reservation=ID before --fix-range
     const s3 = runLog(['--start', 'review', '--reservation=res-2', '--fix-range']);
     expect(s3.code, s3.err).toBe(0);
     expect(s3.out).toContain('FIX_BASE=');
 
-    // Usage rejections under --start
+    // Usage rejections under --start (including flags before SKILL)
     for (const bad of [
       ['--start'],
+      ['--start', ''],
       ['--start', '--fix-range'],
+      ['--start', '--fix-range', 'review'],
+      ['--start', '--reservation', 'res-1', 'review'],
       ['--start', 'review', '--bogus'],
       ['--start', 'review', '--reservation'],
       ['--start', 'review', '--reservation', '--fix-range'],
+      ['--start', 'review', '--reservation=--fix-range'],
       ['--start', 'review', '--reservation', 'a', '--reservation', 'b'],
       ['--start', 'review', 'extra-skill'],
     ]) {
