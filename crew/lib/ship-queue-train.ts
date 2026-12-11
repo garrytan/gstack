@@ -283,7 +283,7 @@ export function nextFor(t: TrainRecord): string {
     case 'built': case 'pushed': case 'free-pending': case 'free-green': case 'dispatch-absent': return `${Q} train build --train ${shellArg(n)}`;
     case 'dispatch-unknown': return `${Q} train status --train ${shellArg(n)}`;
     case 'gate-pending': return `${Q} train verdict --train ${shellArg(n)}`;
-    case 'green': case 'merging': return unmerged.length ? `${Q} verify --pr ${unmerged[0]!.pr} --train ${shellArg(n)}` : `${Q} train prune --train ${shellArg(n)}`;
+    case 'green': case 'merging': return unmerged.length ? `${Q} verify --pr ${shellArg(String(unmerged[0]!.pr))} --train ${shellArg(n)}` : `${Q} train prune --train ${shellArg(n)}`;
     case 'red': return `${Q} train bisect --train ${shellArg(n)} --spend-cap <usd>`;
     case 'incomplete': return `${Q} train verdict --train ${shellArg(n)}`;
     case 'attributed': {

@@ -299,17 +299,20 @@ function commandLive(a: AttemptRecord, g: TrainGate | undefined): boolean {
 function trainLease(t: TrainRecord): { release: () => void } | QueueFailure {
   const file = path.join(trainDir(t.nonce), 'gate.lock');
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  const mine = JSON.stringify({ pid: process.pid, host: os.hostname() });
+  const releaseIfMine = (raw: string) => { try { if (fs.readFileSync(file, 'utf8') === raw) fs.rmSync(file, { force: true }); } catch { /* already gone */ } };
   for (let i = 0; i < 2; i++) {
     try {
-      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, host: os.hostname() }), { flag: 'wx' });
-      return { release: () => fs.rmSync(file, { force: true }) };
+      fs.writeFileSync(file, mine, { flag: 'wx' });
+      return { release: () => releaseIfMine(mine) };
     } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
     let o: { pid?: unknown; host?: unknown } | null = null;
-    try { o = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { o = null; }
+    let raw = '';
+    try { raw = fs.readFileSync(file, 'utf8'); o = JSON.parse(raw); } catch { o = null; }
     const age = Date.now() - (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
     const held = !o ? age < 10_000 : o.host === os.hostname() ? pidAlive(o.pid) : age < 6 * 3600_000;
     if (held) return { code: 'QUEUE_TRAIN_PENDING', message: `another train build or verdict (process ${String(o?.pid ?? '?')} on ${String(o?.host ?? '?')}) holds ${file}; nothing read or sent` };
-    fs.rmSync(file, { force: true });
+    releaseIfMine(raw);
   }
   return { code: 'QUEUE_TRAIN_PENDING', message: `${file} changed hands twice while this process waited; nothing read or sent` };
 }

@@ -10,6 +10,7 @@
  * and live-train rules.
  */
 import { git, type QueueFailure } from './ship-queue-gate';
+import { shellArg } from '../../lib/run-evidence';
 
 export const LAND_LOCK_REF = 'refs/notes/gstack-land';
 export const PUSH_STALE_MS = 10 * 60_000;
@@ -90,7 +91,7 @@ export interface AcquireOptions {
 /** Why --break-lock may not break a foreign lock, or null when it may. */
 function unbreakable(lock: LandLock, o: AcquireOptions, age: number): QueueFailure | null {
   const label = lockLabel(lock);
-  if (lock.phase === 'drift' || lock.drift_of) return { code: 'QUEUE_LAND_DRIFT', message: `#${lock.drift_of ?? lock.pr} holds a drift lock; --break-lock never breaks it, only its repair PR's land takes it over`, fix: `gstack-ship-queue land --pr ${lock.drift_of ?? lock.pr} --repair` };
+  if (lock.phase === 'drift' || lock.drift_of) return { code: 'QUEUE_LAND_DRIFT', message: `#${lock.drift_of ?? lock.pr} holds a drift lock; --break-lock never breaks it, only its repair PR's land takes it over`, fix: `gstack-ship-queue land --pr ${shellArg(String(lock.drift_of ?? lock.pr))} --repair` };
   if (lock.phase === 'freeze') return { code: 'QUEUE_TRAIN_FROZEN', message: `${label} holds the land lock for a frozen queue; --break-lock never breaks it, only the repair train the freeze admits takes it over` };
   if (lock.train && (o.liveTrain?.(lock.train) ?? true) && !o.breakTrainLock) return { code: 'QUEUE_LAND_LOCKED', message: `${label} is a live train run's lock (phase ${lock.phase}); --break-lock refused without --break-train-lock` };
   if ((lock.phase === 'pushing' || lock.phase === 'merging') && age < PUSH_STALE_MS) return { code: 'QUEUE_LAND_LOCKED', message: `${label}'s holder is mid-${lock.phase === 'pushing' ? 'push' : 'merge'} (${Math.round(age / 1000)} s ago); --break-lock refused` };

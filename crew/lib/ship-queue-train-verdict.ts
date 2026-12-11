@@ -89,7 +89,8 @@ const costText = (a: AttemptRecord) => {
   const unknown = a.panels.filter(p => p.cost_usd === null).length;
   return ` cost=$${a.cost_usd.toFixed(2)}${unknown ? ` known + ${unknown} of ${a.panels.length} case(s) cost unknown` : ''}`;
 };
-const attemptLine = (a: AttemptRecord) => `ATTEMPT: ${a.id} ${a.purpose} run ${a.run?.id ?? '-'} ${a.outcome ?? a.state}${a.red_cases.length ? ` red=${a.red_cases.join(',')}` : ''}${costText(a)}${a.detail ? ` (${a.detail})` : ''}`;
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
+const attemptLine = (a: AttemptRecord) => `ATTEMPT: ${a.id} ${a.purpose} run ${a.run?.id ?? '-'} ${a.outcome ?? a.state}${a.red_cases.length ? ` red=${a.red_cases.map(clean).join(',')}` : ''}${costText(a)}${a.detail ? ` (${clean(a.detail)})` : ''}`;
 
 function casePrice(env: TrainEnv, red: AttemptRecord, id: string): number {
   return red.panels.find(p => p.case === id)?.cost_usd ?? env.train.trial_reservation_usd;

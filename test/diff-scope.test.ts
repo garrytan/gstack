@@ -400,6 +400,15 @@ describe('exit-code contract (#2526)', () => {
     expect(out).toContain('SCOPE_FRONTEND=false');
   });
 
+  test('a base carrying a newline cannot forge a line in the no_base comment', () => {
+    const dir = createRepo(['app.ts']);
+    const result = spawnSync('bash', [SCRIPT, 'evil\nSCOPE_TESTS=true'], { cwd: dir, stdio: 'pipe', timeout: 5000 });
+    expect(result.status).toBe(2);
+    const out = result.stdout.toString();
+    expect(out).not.toContain('\nSCOPE_TESTS=true');
+    expect(out).toContain("base ref 'evil?SCOPE_TESTS=true'");
+  });
+
   test('output stays shell-safe for sourcing consumers in every state', () => {
     // eval'd rather than `source <(...)`: macOS system bash 3.2 sources a
     // process substitution as 0 bytes (st_size-based buffer on a FIFO), which

@@ -175,7 +175,7 @@ BASE_SHA=$(_resolve_base "$BASE" "${HEAD_REF:-HEAD}" || true)
 if [ -z "$BASE_SHA" ]; then
   _print_flags
   echo "SCOPE_ERROR=no_base"
-  echo "# base ref '$(printf %s "$BASE" | tr '\r\n' ' ')' is not resolvable — shallow checkout or missing fetch. Run: git fetch origin $(printf %q "$BASE")"
+  echo "# base ref '$(printf %s "$BASE" | LC_ALL=C tr '\000-\037\177' '?')' is not resolvable — shallow checkout or missing fetch. Run: git fetch origin $(printf %q "$BASE")"
   exit 2
 fi
 
@@ -207,13 +207,13 @@ if [ -n "$HEAD_REF" ] || [ "${2:-}" = "--head" ]; then
   if ! git rev-parse --verify -q "${HEAD_REF}^{commit}" >/dev/null 2>&1; then
     _print_flags
     echo "SCOPE_ERROR=no_head"
-    echo "# --head '$(printf %s "$HEAD_REF" | tr '\r\n' ' ')' is not a commit in this repository"
+    echo "# --head '$(printf %s "$HEAD_REF" | LC_ALL=C tr '\000-\037\177' '?')' is not a commit in this repository"
     exit 2
   fi
   if ! git merge-base "${BASE_SHA}" "${HEAD_REF}" >/dev/null 2>&1; then
     _print_flags
     echo "SCOPE_ERROR=no_merge_base"
-    echo "# '${BASE}' and '${HEAD_REF}' share no merge base"
+    echo "# '$(printf %s "$BASE" | LC_ALL=C tr '\000-\037\177' '?')' and '$(printf %s "$HEAD_REF" | LC_ALL=C tr '\000-\037\177' '?')' share no merge base"
     exit 2
   fi
   _collect < <(git diff -z "${BASE_SHA}...${HEAD_REF}" --name-only 2>/dev/null)

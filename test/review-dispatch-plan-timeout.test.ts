@@ -45,13 +45,11 @@ describe('pass names the plan step and its limit when the plan does not finish (
     const dollarOut = path.join(dollarRoot, 'run');
     const dollar = spawnSync(DISPATCH, ['pass', '--base', 'rel$x', '--out', dollarOut, '--pass', 'timeout-p1'], { cwd: dollarWork, env: { ...dollarEnv, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
     expect(dollar.stderr).toContain('step="gstack-review-plan --base rel\\$x" reason=timeout');
-    const quoteWork = path.join(dollarRoot, 'work');
-    const quoteSh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: quoteWork, env: dollarEnv, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`); };
-    quoteSh("git push -q origin 'HEAD:refs/heads/rel\"x'");
-    const quoted = spawnSync(DISPATCH, ['pass', '--base', 'rel"x', '--out', path.join(dollarRoot, 'run2'), '--pass', 'timeout-p1'], { cwd: quoteWork, env: { ...dollarEnv, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
+    dollarSh(dollarWork, "git push -q origin 'HEAD:refs/heads/rel\"x'");
+    const quoted = spawnSync(DISPATCH, ['pass', '--base', 'rel"x', '--out', path.join(dollarRoot, 'run2'), '--pass', 'timeout-p1'], { cwd: dollarWork, env: { ...dollarEnv, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
     expect(quoted.stderr).toContain('step="gstack-review-plan --base rel\\"x" reason=timeout');
-    quoteSh("git push -q origin 'HEAD:refs/heads/rel`x'");
-    const ticked = spawnSync(DISPATCH, ['pass', '--base', 'rel`x', '--out', path.join(dollarRoot, 'run3'), '--pass', 'timeout-p1'], { cwd: quoteWork, env: { ...dollarEnv, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
+    dollarSh(dollarWork, "git push -q origin 'HEAD:refs/heads/rel`x'");
+    const ticked = spawnSync(DISPATCH, ['pass', '--base', 'rel`x', '--out', path.join(dollarRoot, 'run3'), '--pass', 'timeout-p1'], { cwd: dollarWork, env: { ...dollarEnv, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' }, encoding: 'utf8', timeout: 120_000 });
     expect(ticked.stderr).toContain('step="gstack-review-plan --base rel\\`x" reason=timeout');
     expect(r.stderr.trimEnd().endsWith('(REVIEW_PLAN_STOPPED)')).toBe(true);
     expect(r.stdout).not.toContain('MANIFEST:');

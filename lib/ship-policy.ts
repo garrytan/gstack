@@ -662,7 +662,7 @@ function git(repoRoot: string, args: string[]): { ok: boolean; out: string; err:
 export function resolveBaseBranch(repoRoot: string, explicit?: string): string {
   const explicitBase = explicit?.trim().replace(/^origin\//, '');
   if (explicitBase && usableBase(explicitBase)) return explicitBase;
-  if (explicit !== undefined && explicit !== '') throw new Error(`unusable --base ${JSON.stringify(explicit)}: a base name cannot start with '-' or carry whitespace or controls`);
+  if (explicit !== undefined && explicit !== '') throw new Error(`unusable --base ${JSON.stringify(explicit)}: is not a usable branch name (git check-ref-format refuses it)`);
   const found = defaultBaseBranch(repoRoot);
   if (!found.branch && found.skipped) process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);
   return found.branch ?? 'main';

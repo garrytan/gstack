@@ -166,13 +166,14 @@ const PASSING = ['success', 'skipped', 'neutral'];
  * item 7). It only warns: the verdict is latestRunPerName's. A rerun in the same suite prints nothing.
  */
 function supersededLines(runs: Array<Record<string, unknown>>, judged: Array<Record<string, unknown>>): string[] {
+  const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
   const winners = new Map(judged.map(r => [checkKey(r), r] as const).filter(([k]) => k !== null));
   return runs.flatMap(r => {
     const key = checkKey(r);
     const by = key === null ? undefined : winners.get(key);
     if (!by || by === r || r.status !== 'completed' || PASSING.includes(String(r.conclusion))) return [];
     if (by.status !== 'completed' || !PASSING.includes(String(by.conclusion)) || suiteOf(r) === suiteOf(by)) return [];
-    return [`CI_SUPERSEDED: ${String(r.name)} red run ${String(r.id ?? '?')} replaced by ${String(by.id ?? '?')} (suite ${suiteOf(r) || '?'} → ${suiteOf(by) || '?'})`];
+    return [`CI_SUPERSEDED: ${clean(String(r.name))} red run ${String(r.id ?? '?')} replaced by ${String(by.id ?? '?')} (suite ${clean(suiteOf(r)) || '?'} → ${clean(suiteOf(by)) || '?'})`];
   });
 }
 
