@@ -37,7 +37,7 @@ file never do. Exit 2 is usage.`;
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
-const all = (n: string) => argv.flatMap((a, i) => (a === n && argv[i + 1] !== undefined ? [argv[i + 1]!] : []));
+const all = (n: string) => argv.flatMap((a, i) => (a === n && argv[i + 1] !== undefined ? [argv[i + 1]!] : a.startsWith(`${n}=`) ? [a.slice(n.length + 1)] : []));
 const flag = (n: string) => all(n).at(-1);
 const simulate = argv.includes('--simulate');
 const out = (s: string) => process.stdout.write(`${simulate ? 'SIMULATION: ' : ''}${s}\n`);

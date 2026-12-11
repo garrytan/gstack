@@ -659,7 +659,7 @@ export async function waveMain(ctx: QueueContext, args: string[]): Promise<numbe
     return usage(`unknown wave subcommand ${sub}`);
   } catch (error) {
     process.stderr.write(`gstack-ship-queue wave ${sub}: unexpected failure: ${redactCause(error instanceof Error ? error.message : String(error))}\n`);
-    process.stdout.write(`NEXT: ${Q} wave status${wave ? ` --wave ${wave}` : ''} (the record shows what was written before the failure)\n`);
+    process.stdout.write(`NEXT: ${Q} wave status${wave ? ` --wave ${shellArg(wave)}` : ''} (the record shows what was written before the failure)\n`);
     process.stdout.write(formatResult('ship-queue', 'interrupted', wave ? wavePath(wave) : 'none') + '\n');
     return EXIT.fail;
   }

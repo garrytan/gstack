@@ -34,6 +34,7 @@ function main(argv: string[]): number {
   let base: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
+    if (['--planned', '--planned-file', '--branch', '--pr', '--base'].includes(a) && (argv[i + 1] === undefined || argv[i + 1]!.startsWith('-'))) { process.stderr.write(`gstack-lane-check: ${a} needs a value\n${HELP}\n`); return EXIT.usage; }
     if (a === '--planned') planned.push(...(argv[++i] ?? '').split(','));
     else if (a === '--planned-file') {
       const file = argv[++i];

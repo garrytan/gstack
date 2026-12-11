@@ -308,6 +308,9 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
   const list = file.requires_remote ?? [];
   const target = list.find(r => r.lane === lane);
   if (!target) return { refused: 'usage', message: `no requires-remote obligation named ${lane}; obligations: ${list.map(r => r.lane).join(', ') || '(none)'}` };
+  const recordedBase = baseBranchOf(file.base);
+  const repoBase = resolveBaseBranch(repoRoot);
+  if ((typeof file.base === 'string' && !recordedBase) || (recordedBase && recordedBase !== repoBase)) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${clean(recordedBase ?? file.base ?? '')}, but this repository's base is origin/${repoBase}; ${lane} stays uncleared`, fix: baseMismatchFix(repoRoot, repoBase, recordedBase ?? '') };
   if (input.flaky) {
     const cases = parseCases(input.flaky.cases);
     if (!Array.isArray(cases)) return cases;

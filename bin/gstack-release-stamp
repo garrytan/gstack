@@ -32,7 +32,8 @@ function main(argv: string[]): number {
   if (root.status !== 0) { process.stderr.write('gstack-release-stamp: not inside a git repository\n'); return EXIT.usage; }
   const repoRoot = root.stdout.trim();
   const i = argv.indexOf('--base');
-  const r = openRelease({ repoRoot, base: resolveBaseBranch(repoRoot, i >= 0 ? argv[i + 1] : undefined), dryRun: argv.includes('--dry-run') });
+  const eqBase = argv.find((a) => a.startsWith('--base='))?.slice(7);
+  const r = openRelease({ repoRoot, base: resolveBaseBranch(repoRoot, eqBase ?? (i >= 0 ? argv[i + 1] : undefined)), dryRun: argv.includes('--dry-run') });
   for (const line of r.lines) process.stdout.write(line + (line.endsWith('\n') ? '' : '\n'));
   if (!r.ok) {
     process.stderr.write(`gstack-release-stamp: ${r.message}; fix: ${RESULT_CODES[r.code].fix} (${r.code})\n`);

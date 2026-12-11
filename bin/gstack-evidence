@@ -454,7 +454,9 @@ async function cmdRun(argv: string[]): Promise<number> {
   let label = "default";
   const li = argv.indexOf("--label");
   const sep = argv.indexOf("--");
-  if (li >= 0 && li + 1 < argv.length && (sep < 0 || li < sep)) label = argv[li + 1];
+  const labelEqAt = argv.findIndex((a) => a.startsWith("--label="));
+  if (labelEqAt >= 0 && (sep < 0 || labelEqAt < sep)) label = argv[labelEqAt]!.slice(8);
+  else if (li >= 0 && li + 1 < argv.length && (sep < 0 || li < sep)) label = argv[li + 1];
   if (sep < 0 || sep + 1 >= argv.length) {
     console.error("usage: gstack-evidence run [--reuse [--max-age <hours>]] --label <L> -- <cmd...>");
     return 2;
@@ -462,9 +464,10 @@ async function cmdRun(argv: string[]): Promise<number> {
   const opts = argv.slice(0, sep);
   const reuse = opts.includes("--reuse") && !opts.includes("--no-reuse");
   const maxAgeAt = opts.indexOf("--max-age");
-  const reuseMaxAge = maxAgeAt >= 0 ? Number(opts[maxAgeAt + 1]) : 24;
+  const maxAgeEq = opts.find((a) => a.startsWith("--max-age="))?.slice(10);
+  const reuseMaxAge = maxAgeEq !== undefined ? Number(maxAgeEq) : maxAgeAt >= 0 ? Number(opts[maxAgeAt + 1]) : 24;
   if (!Number.isFinite(reuseMaxAge) || reuseMaxAge <= 0) {
-    console.error(`gstack-evidence: --max-age must be a positive number of hours, got: ${JSON.stringify(opts[maxAgeAt + 1])}`);
+    console.error(`gstack-evidence: --max-age must be a positive number of hours, got: ${JSON.stringify(maxAgeEq ?? opts[maxAgeAt + 1])}`);
     return 2;
   }
   const cmdArgv = argv.slice(sep + 1);
@@ -748,6 +751,7 @@ function reusableCiRow(label: string, want: Partial<EvidenceRecord>, remainder: 
  * row is written only when that run passes at the same tree.
  */
 async function cmdRecordCi(argv: string[]): Promise<number> {
+  argv = argv.flatMap((a) => { const m = /^(--(?:label|base))=(.*)$/.exec(a); return m ? [m[1]!, m[2]!] : [a]; });
   const sep = argv.indexOf("--");
   const opts = sep < 0 ? argv : argv.slice(0, sep);
   const get = (name: string) => { const i = opts.indexOf(name); return i >= 0 ? opts[i + 1] : undefined; };
@@ -975,16 +979,16 @@ function cmdCheck(argv: string[]): number {
   let allowPaths: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--label") wanted.push({ label: ledgerLabel(argv[++i] ?? "") });
-    else if (a === "--expect-cmd") {
+    if (a === "--label" || a.startsWith("--label=")) wanted.push({ label: ledgerLabel(a.startsWith("--label=") ? a.slice(8) : argv[++i] ?? "") });
+    else if (a === "--expect-cmd" || a.startsWith("--expect-cmd=")) {
       if (wanted.length === 0) {
         console.error("gstack-evidence: --expect-cmd requires a preceding --label");
         return 2;
       }
-      wanted[wanted.length - 1].expectCmd = argv[++i] ?? "";
+      wanted[wanted.length - 1].expectCmd = a.startsWith("--expect-cmd=") ? a.slice(13) : argv[++i] ?? "";
     } else if (a === "--all") all = true;
-    else if (a === "--max-age") {
-      maxAgeHours = Number(argv[++i]);
+    else if (a === "--max-age" || a.startsWith("--max-age=")) {
+      maxAgeHours = Number(a.startsWith("--max-age=") ? a.slice(10) : argv[++i]);
       if (!Number.isFinite(maxAgeHours) || maxAgeHours <= 0) {
         // A typo must never silently drop the age gate (fail open) on a
         // freshness checker: it is a usage error.
