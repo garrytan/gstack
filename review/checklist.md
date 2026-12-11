@@ -38,6 +38,14 @@ Pre-Landing Review: N issues (X critical, Y informational)
 
 If no issues found: `Pre-Landing Review: No issues found.`
 
+**Before reporting `No issues found.` / `status: clean` on a non-trivial diff**, explicitly verify four high-signal regression classes against the actual diff and surrounding callers:
+1. **Sentinel & edge types:** language sentinels and empty/special values (`Ellipsis`/`...`, `Symbol`, `None`/`null`/`undefined` vs falsy).
+2. **Side-effect & monkeypatch contracts:** mutated globals/env (`process.env`), module-attribute lookups vs bound imports, and preserved default kwargs/options.
+3. **Call-ordering invariants:** required side effects, callbacks, or hooks firing in the right order relative to early returns or thrown errors.
+4. **Unintended guard-clause broadening:** existing branch/guard conditions widened or narrowed beyond the task's scope.
+
+Report only concrete defects demonstrated by the diff and callers — never pad with speculative nits; `status: clean` is right once these checks pass.
+
 Be terse. For each issue: one line describing the problem, one line with the fix. No preamble, no summaries, no "looks good overall."
 
 ---
