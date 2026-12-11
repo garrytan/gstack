@@ -75,7 +75,7 @@ Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-st
 - **`INFORMATIONAL` (never `CRITICAL`):** nits/docs/guesses; simplification (`advisory:true`, ASK-only/no AUTO-FIX: scope creep, moving parts, CC>10).
 - **One root cause = one finding** (max severity).
 
-**Before `status: clean` (0 findings):** check diff+callers: sentinels (`Ellipsis`/`...`, `Symbol`, `None`/`null` vs falsy), side-effects/patch (`process.env`, module attrs, default kwargs), call order before throws/returns, widened guards; concrete bugs only.
+**Before `status: clean` (0 findings):** check diff: sentinels (`Ellipsis`/`Symbol`/`None` vs falsy), side-effects (`process.env`, module/default kwargs), call order before throws/returns, widened guards; concrete bugs only.
 **Evidence-Backed Blocker Gate:** `path:line`, quote, trigger+trace
 **Read-Only Sandbox Calibration:** traced bugs stay `CRITICAL`
 **Focused Specialists:** opt-in `--army`/`--deep`/`--all-specialists`/`--<specialist>` (`review-army.md`)
@@ -90,11 +90,11 @@ Read `git diff "$DIFF_BASE"`, each file from `git ls-files --others --exclude-st
 `Pre-Landing Review: N issues (X critical, Y informational)`/`No issues found.`; `[CRITICAL|INFORMATIONAL] (N/10) path:line - bug`; `Gate edits: <summary|none>`
 
 ## Step 5: Fix-First Review
-Read-only: report/stop. Interactive: 4.7–4.8 (inline: keep 4.7 smoke)
+Read-only: report/stop. Interactive: 4.7–4.8 (Step 4.7/Step 4.8; inline: keep 4.7 smoke)
 {{SECTION:shared-code-reuse}}
 
 ## Step 5.8: Persist Eng Review result
 `full-workflow.md`/`--findings`; inline: `gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"completed":<B>,"converged":<B>}' --finish <tok>` (`clean` iff 0 defects+`completed:true`; +`edge-case-audit` `"source":"in-host"`)
 
 ## Important Rules
-Verify `path:line`; `NO FINDINGS` > false blockers; no commit/push/PR.
+Verify `path:line`; `NO FINDINGS` > false blockers; no commit/push/PR (`/gstack-ship`).
