@@ -1,12 +1,13 @@
 /**
- * Fast, safe post-action settling for write commands (click, fill, select).
+ * Fast, safe post-action settling for write commands (click, fill, select, press).
  *
  * Replaces unconditional 2,000ms waitForLoadState('networkidle') calls that
  * stall for the full timeout on pages with active polling or SSE streams.
  *
  * Semantics:
- *   1. If the action triggers a real main-frame navigation, wait for the new
- *      document to commit and reach 'domcontentloaded' (bounded by navTimeoutMs).
+ *   1. If the action triggers a real main-frame navigation (including POST -> 302
+ *      redirect chains), wait for the destination document to commit and reach
+ *      'domcontentloaded' (bounded by navTimeoutMs).
  *   2. If the action itself initiates short-lived XHR/fetch requests (excluding
  *      EventSource / text/event-stream), wait for only those specific requests
  *      to finish (bounded by requestCapMs) and flush one page macrotask so
@@ -18,7 +19,7 @@
 import type { Frame, Page, Request, Response } from 'playwright';
 
 export interface SettleAfterActionOptions {
-  /** Max wait for XHR/fetch requests initiated during the action (ms). Default: 400. */
+  /** Max wait for XHR/fetch requests initiated during the action (ms). Default: 600. */
   requestCapMs?: number;
   /** Max wait for a triggered full-page document load (ms). Default: 2000. */
   navTimeoutMs?: number;
@@ -45,6 +46,33 @@ function isTrackableActionRequest(req: Request): boolean {
     // Ignore header inspection errors on aborted requests
   }
   return true;
+}
+
+async function waitUntil(
+  waiters: Set<() => void>,
+  isDone: () => boolean,
+  capMs: number,
+): Promise<boolean> {
+  const start = Date.now();
+  while (!isDone()) {
+    const remaining = capMs - (Date.now() - start);
+    if (remaining <= 0) return false;
+    const p = new Promise<void>((resolve) => { waiters.add(resolve); });
+    if (isDone()) return true;
+    const ok = await waitWithCap(p, remaining);
+    if (!ok) return isDone();
+  }
+  return true;
+}
+
+function isNonCommittingNavResponse(res: Response): boolean {
+  const status = typeof res.status === 'function' ? res.status() : 200;
+  if (status === 204 || status === 205) return true;
+  try {
+    return (res.headers()['content-disposition'] || '').toLowerCase().includes('attachment');
+  } catch {
+    return false;
+  }
 }
 
 function waitWithCap(promise: Promise<void>, capMs: number): Promise<boolean> {
@@ -109,18 +137,24 @@ export async function settleAfterAction(
   let fullDocNavStarted = false;
   let mainFrameNavigated = false;
   let pendingNavRequest: Request | null = null;
-  let navRequestDone = false;
+  let navRequestAbortedOrEmpty = false;
+  const redirectNavRequests = new Set<Request>();
   const pendingTriggered = new Set<Request>();
 
-  let resolveDrained: (() => void) | null = null;
-  const drainedPromise = new Promise<void>((resolve) => { resolveDrained = resolve; });
+  const drainWaiters = new Set<() => void>();
+  const navWaiters = new Set<() => void>();
 
-  let resolveNavCommit: (() => void) | null = null;
-  const navCommitPromise = new Promise<void>((resolve) => { resolveNavCommit = resolve; });
+  const notifyDrain = () => {
+    if (!acceptingNewRequests && (pendingTriggered.size === 0 || fullDocNavStarted)) {
+      for (const fn of drainWaiters) fn();
+      drainWaiters.clear();
+    }
+  };
 
-  const checkDrained = () => {
-    if (pendingTriggered.size === 0 || fullDocNavStarted) {
-      resolveDrained?.();
+  const notifyNav = () => {
+    if (mainFrameNavigated || navRequestAbortedOrEmpty) {
+      for (const fn of navWaiters) fn();
+      navWaiters.clear();
     }
   };
 
@@ -129,8 +163,8 @@ export async function settleAfterAction(
     if (isMainNav) {
       fullDocNavStarted = true;
       pendingNavRequest = req;
-      navRequestDone = false;
-      resolveDrained?.();
+      navRequestAbortedOrEmpty = false;
+      notifyDrain();
       return;
     }
     if (!acceptingNewRequests) return;
@@ -140,25 +174,45 @@ export async function settleAfterAction(
 
   const onResponse = (res: Response) => {
     const req = res.request();
+    if (req === pendingNavRequest) {
+      const status = typeof res.status === 'function' ? res.status() : 200;
+      if (status >= 300 && status < 400) {
+        redirectNavRequests.add(req);
+      } else if (isNonCommittingNavResponse(res)) {
+        navRequestAbortedOrEmpty = true;
+        notifyNav();
+      }
+      return;
+    }
     if (!pendingTriggered.has(req)) return;
     try {
       const ct = res.headers()['content-type'] || '';
       if (ct.toLowerCase().includes('text/event-stream')) {
         pendingTriggered.delete(req);
-        checkDrained();
+        notifyDrain();
       }
     } catch {
       // Ignore header inspection errors
     }
   };
 
-  const onRequestDone = (req: Request) => {
-    if (req === pendingNavRequest) {
-      navRequestDone = true;
-      resolveNavCommit?.();
+  const onRequestFinished = (req: Request) => {
+    if (pendingTriggered.delete(req)) {
+      notifyDrain();
+    }
+  };
+
+  const onRequestFailed = (req: Request) => {
+    if (req === pendingNavRequest && !redirectNavRequests.has(req)) {
+      let redirected = false;
+      try { redirected = typeof req.redirectedTo === 'function' && req.redirectedTo() !== null; } catch {}
+      if (!redirected) {
+        navRequestAbortedOrEmpty = true;
+        notifyNav();
+      }
     }
     if (pendingTriggered.delete(req)) {
-      checkDrained();
+      notifyDrain();
     }
   };
 
@@ -169,23 +223,21 @@ export async function settleAfterAction(
     if ((!mainFrame || frame === mainFrame) && (pendingNavRequest !== null || fullDocNavStarted)) {
       fullDocNavStarted = true;
       mainFrameNavigated = true;
-      resolveNavCommit?.();
-      resolveDrained?.();
+      notifyNav();
+      notifyDrain();
     }
   };
 
   page.on('request', onRequest);
   page.on('response', onResponse);
-  page.on('requestfinished', onRequestDone);
-  page.on('requestfailed', onRequestDone);
+  page.on('requestfinished', onRequestFinished);
+  page.on('requestfailed', onRequestFailed);
   page.on('framenavigated', onFrameNavigated);
 
   try {
     await action();
     if (isClosed(page)) return;
 
-    // Give click/change handlers one page macrotask to kick off synchronous or
-    // microtask-queued fetch()/location changes before closing the capture window.
     if (!fullDocNavStarted) {
       const flushStatus = await flushPageMacrotask(page);
       if (flushStatus === 'navigated') fullDocNavStarted = true;
@@ -197,8 +249,8 @@ export async function settleAfterAction(
 
     const waitForTriggeredNav = async () => {
       const navStart = Date.now();
-      if (pendingNavRequest && !mainFrameNavigated && !navRequestDone) {
-        await waitWithCap(navCommitPromise, navTimeoutMs);
+      if (pendingNavRequest) {
+        await waitUntil(navWaiters, () => mainFrameNavigated || navRequestAbortedOrEmpty, navTimeoutMs);
       }
       if (isClosed(page)) return;
       const remaining = Math.max(0, navTimeoutMs - (Date.now() - navStart));
@@ -213,7 +265,7 @@ export async function settleAfterAction(
     }
 
     if (pendingTriggered.size > 0) {
-      const drained = await waitWithCap(drainedPromise, requestCapMs);
+      const drained = await waitUntil(drainWaiters, () => pendingTriggered.size === 0 || fullDocNavStarted, requestCapMs) && !fullDocNavStarted;
       if (isClosed(page)) return;
       if (fullDocNavStarted) {
         await waitForTriggeredNav();
@@ -227,10 +279,12 @@ export async function settleAfterAction(
       }
     }
   } finally {
+    drainWaiters.clear();
+    navWaiters.clear();
     page.off('request', onRequest);
     page.off('response', onResponse);
-    page.off('requestfinished', onRequestDone);
-    page.off('requestfailed', onRequestDone);
+    page.off('requestfinished', onRequestFinished);
+    page.off('requestfailed', onRequestFailed);
     page.off('framenavigated', onFrameNavigated);
   }
 }

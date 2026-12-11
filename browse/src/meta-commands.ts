@@ -618,7 +618,7 @@ export async function handleMetaCommand(
           results.push(`${vp.name} (${vp.width}x${vp.height}): ${screenshotPath}`);
         }
       } finally {
-        // Always restore original viewport even if a screenshot throws mid-loop
+        // Restore original viewport even if a screenshot throws mid-loop
         if (originalViewport) {
           await page.setViewportSize(originalViewport).catch(() => {});
         }

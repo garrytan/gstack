@@ -62,12 +62,15 @@ export interface ErrorDiagnosticContext {
 const PURE_READ_COMMANDS = new Set([
   'text', 'html', 'links', 'forms', 'accessibility',
   'css', 'attrs', 'perf', 'is', 'media', 'data', 'cookies',
-  'url', 'tabs', 'status', 'snapshot', 'screenshot', 'pdf',
-  'inspect', 'wait', 'ux-audit',
+  'url', 'tabs', 'status', 'inspect', 'ux-audit',
 ]);
 
 const LOCATOR_TIMEOUT_RE = /(?:^|\b)(?:locator\.)?(click|fill|hover|selectOption|pressSequentially|waitFor|check|uncheck|dblclick|tap|textContent|innerText|inputValue|getAttribute|isVisible|isEnabled|isChecked|isEditable|scrollIntoViewIfNeeded):/i;
 const INTERACT_TIMEOUT_RE = /(?:^|\b)(?:locator\.)?(click|fill|hover|selectOption|pressSequentially|check|uncheck|dblclick|tap):/i;
+// Excludes pressSequentially because Playwright's _type logs elementHandle.type(...)
+// without a 'performing ... action' line and can time out mid-typing.
+const SAFE_PREACTION_TIMEOUT_RE = /(?:^|\b)(?:locator\.)?(click|fill|hover|selectOption|check|uncheck|dblclick|tap):/i;
+const POST_DISPATCH_CALL_LOG_RE = /performing\s+\w+\s+action|elementHandle\.(?:type|fill|selectOption|click)\(/i;
 const NAV_TIMEOUT_RE = /(?:^|\b)(?:page\.)?goto:|Navigation/;
 const REF_NOT_FOUND_RE = /^Ref (@[ec]\d+) not found\./;
 const REF_STALE_RE = /^Ref (@[ec]\d+) \(([^)]+)\) is stale\b/;
@@ -95,11 +98,14 @@ function sanitizeIdent(raw: unknown, maxLen: number): string {
 export function isProvablyReadOnlyCommand(command: string, args: string[] = []): boolean {
   if (args.some(a => a === '--out' || a.startsWith('--out='))) return false;
   if (PURE_READ_COMMANDS.has(command)) return true;
-  if (command === 'console' || command === 'network' || command === 'dialog') {
-    return !args.includes('--clear');
+  if (command === 'snapshot') {
+    return !args.some(a => a === '-o' || a === '--output' || a.startsWith('--output='));
   }
-  if (command === 'storage') {
-    return args.length === 0 || (args[0] !== 'set' && args[0] !== 'clear');
+  if (command === 'console') {
+    return args.length === 0 || (args.length === 1 && args[0] === '--errors');
+  }
+  if (command === 'network' || command === 'dialog' || command === 'storage') {
+    return args.length === 0;
   }
   return false;
 }
@@ -118,7 +124,6 @@ export function didErrorNotReachPage(err: any): boolean {
   if (/^Cannot use \S+ inside a frame\./.test(msg)) return true;
   if (/^Unknown (?:read |write |meta )?command:/i.test(msg)) return true;
   if (/^Chain rejected:/i.test(msg)) return true;
-  if (/^Path must be within\b/.test(msg)) return true;
 
   if (msg.includes('strict mode violation') || (msg.includes('resolved to') && msg.includes('elements'))) {
     return true;
@@ -126,18 +131,21 @@ export function didErrorNotReachPage(err: any): boolean {
 
   if (
     (err?.name === 'TimeoutError' || /timeout/i.test(msg)) &&
-    INTERACT_TIMEOUT_RE.test(msg)
+    SAFE_PREACTION_TIMEOUT_RE.test(msg)
   ) {
-    // If Playwright logged that it began performing the action, we cannot prove
-    // the page was untouched (e.g. a click may have fired before blocking on a dialog).
-    if (/performing\s+\w+\s+action/i.test(msg)) return false;
+    // If Playwright logged that it began performing/typing the action, we cannot
+    // prove the page was untouched.
+    if (POST_DISPATCH_CALL_LOG_RE.test(msg)) return false;
+    if (!msg.includes('Call log:')) return false;
+
+    const resolved = /locator resolved to/i.test(msg);
+    if (!resolved && /waiting for locator\(/i.test(msg)) {
+      return true;
+    }
     if (
-      msg.includes('Call log:') && (
-        /waiting for locator\(/i.test(msg) ||
-        /intercepts pointer events/i.test(msg) ||
-        /element is not (?:visible|enabled|editable|stable)/i.test(msg) ||
-        /waiting for element to be (?:visible|enabled|editable|stable)/i.test(msg)
-      )
+      /intercepts pointer events/i.test(msg) ||
+      /element is not (?:visible|enabled|editable|stable)/i.test(msg) ||
+      /waiting for element to be (?:visible|enabled|editable|stable)/i.test(msg)
     ) {
       return true;
     }
@@ -218,6 +226,15 @@ export function wrapError(err: any, opts?: { isScoped?: boolean }): string {
     return `Selector matched multiple elements. Be more specific or use @refs from 'snapshot'.`;
   }
 
+  // For scoped tokens, never return page-controlled accessible names from stale
+  // refs outside an untrusted content envelope.
+  if (opts?.isScoped) {
+    const stale = msg.match(REF_STALE_RE);
+    if (stale) {
+      return `Ref ${stale[1]} is stale — element no longer exists. Run 'snapshot' for fresh refs.`;
+    }
+  }
+
   return msg;
 }
 
@@ -230,24 +247,16 @@ export function normalizeOverlayDescriptor(raw: unknown): OverlayDescriptor | nu
   const tag = sanitizeIdent(r.tag, 24).replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'element';
   const id = sanitizeIdent(r.id, 40) || undefined;
   const classes = Array.isArray(r.classes)
-    ? r.classes
-        .filter((c): c is string => typeof c === 'string')
-        .slice(0, 3)
-        .map(c => sanitizeIdent(c, 32))
-        .filter(Boolean)
+    ? r.classes.filter((c): c is string => typeof c === 'string').slice(0, 3).map(c => sanitizeIdent(c, 32)).filter(Boolean)
     : [];
-  const role = sanitizeSnippet(r.role, 24) || undefined;
-  const ariaModal = r.ariaModal === true ? true : undefined;
-  const text = sanitizeSnippet(r.text, 80) || undefined;
-  const dismissHint = sanitizeSnippet(r.dismissHint, 60) || undefined;
   return {
     tag,
     id,
     classes: classes.length > 0 ? classes : undefined,
-    role,
-    ariaModal,
-    text,
-    dismissHint,
+    role: sanitizeSnippet(r.role, 24) || undefined,
+    ariaModal: r.ariaModal === true ? true : undefined,
+    text: sanitizeSnippet(r.text, 80) || undefined,
+    dismissHint: sanitizeSnippet(r.dismissHint, 60) || undefined,
   };
 }
 
@@ -270,17 +279,7 @@ export function normalizeVisibleControls(raw: unknown): VisibleControl[] {
     const classes = sanitizeSnippet(r.classes, 60) || undefined;
     const inputName = sanitizeSnippet(r.inputName, 40) || undefined;
     const placeholder = sanitizeSnippet(r.placeholder, 40) || undefined;
-    out.push({
-      tag,
-      role,
-      name,
-      id,
-      selectorHint,
-      inViewport: Boolean(r.inViewport),
-      classes,
-      inputName,
-      placeholder,
-    });
+    out.push({ tag, role, name, id, selectorHint, inViewport: Boolean(r.inViewport), classes, inputName, placeholder });
   }
   return out;
 }
@@ -432,25 +431,14 @@ function wrapDiagnosticContent(
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
   return new Promise<T | null>((resolve) => {
     let done = false;
-    const timer = setTimeout(() => {
+    const finish = (val: T | null) => {
       if (done) return;
       done = true;
-      resolve(null);
-    }, timeoutMs);
-    promise.then(
-      (val) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve(val);
-      },
-      () => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve(null);
-      },
-    );
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    promise.then((val) => finish(val), () => finish(null));
   });
 }
 
@@ -698,27 +686,37 @@ async function collectVisibleControls(
  * All page-derived diagnostics are Node-sanitized and wrapped as untrusted
  * content (and content-filtered for scoped tokens). Always fails gracefully.
  */
+function callerCanReadPage(tokenInfo?: TokenInfo | null): boolean {
+  if (!tokenInfo || tokenInfo.clientId === 'root') return true;
+  return Array.isArray(tokenInfo.scopes) && tokenInfo.scopes.includes('read');
+}
+
 export async function formatErrorWithDiagnostics(
   err: any,
   ctx?: ErrorDiagnosticContext,
 ): Promise<string> {
   const isScoped = Boolean(ctx?.tokenInfo && ctx.tokenInfo.clientId !== 'root');
+  const canRead = callerCanReadPage(ctx?.tokenInfo);
   try {
     const msg = err?.message || String(err);
     const timeoutMs = ctx?.timeoutMs ?? DEFAULT_DIAG_TIMEOUT_MS;
     const selector = extractTargetSelector(ctx?.command, ctx?.args);
 
-    let target: Page | Frame | null = ctx?.target ?? null;
-    if (!target && ctx?.session) {
-      try {
-        target = ctx.session.getActiveFrameOrPage();
-      } catch {
-        target = null;
-      }
-    }
-
     // 1. Intercepted / blocked click or pointer action
     if (/intercepts pointer events/i.test(msg)) {
+      const actionPrefix = ctx?.command === 'click'
+        ? (selector ? `Click on "${selector}"` : 'Click')
+        : (selector ? `Action (${ctx?.command || 'interact'}) on "${selector}"` : 'Action');
+      const base = `${actionPrefix} was blocked by an intercepting overlay. Dismiss or bypass the overlay before retrying.`;
+
+      // Write-only scoped tokens lack read scope: never leak page-derived overlay text.
+      if (!canRead) return base;
+
+      let target: Page | Frame | null = ctx?.target ?? null;
+      if (!target && ctx?.session) {
+        try { target = ctx.session.getActiveFrameOrPage(); } catch { target = null; }
+      }
+
       let refLocator: Locator | null = null;
       if (selector && (selector.startsWith('@e') || selector.startsWith('@c')) && ctx?.session) {
         try {
@@ -737,11 +735,6 @@ export async function formatErrorWithDiagnostics(
         ? formatOverlayDescriptor(liveOverlay)
         : callLogOverlay;
 
-      const actionPrefix = ctx?.command === 'click'
-        ? (selector ? `Click on "${selector}"` : 'Click')
-        : (selector ? `Action (${ctx?.command || 'interact'}) on "${selector}"` : 'Action');
-      const base = `${actionPrefix} was blocked by an intercepting overlay. Dismiss or bypass the overlay before retrying.`;
-
       if (!overlaySummary) return base;
       const wrapped = wrapDiagnosticContent(`Intercepting overlay: ${overlaySummary}`, ctx);
       return wrapped ? `${base}\n${wrapped}` : base;
@@ -749,6 +742,13 @@ export async function formatErrorWithDiagnostics(
 
     // 2. Missed locator / ref lookup (ref not found, stale ref, or locator timeout)
     const baseMsg = wrapError(err, { isScoped });
+    if (!canRead) return baseMsg;
+
+    let target: Page | Frame | null = ctx?.target ?? null;
+    if (!target && ctx?.session) {
+      try { target = ctx.session.getActiveFrameOrPage(); } catch { target = null; }
+    }
+
     const staleMatch = msg.match(REF_STALE_RE);
     const isRefMiss = REF_NOT_FOUND_RE.test(msg) || Boolean(staleMatch);
     const isLocatorTimeout =

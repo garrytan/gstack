@@ -456,7 +456,7 @@ export async function handleWriteCommand(
     case 'press': {
       const key = args[0];
       if (!key) throw new Error('Usage: browse press <key> (e.g., Enter, Tab, Escape)');
-      await page.keyboard.press(key);
+      await settleAfterAction(page, () => page.keyboard.press(key));
       return `Pressed ${key}`;
     }
 
