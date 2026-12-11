@@ -724,6 +724,79 @@ describe('diff-guard 100-diff deterministic corpus ($0)', () => {
     expect(truncated.findings.map(f => f.rule)).toEqual(['emptied-test-file']);
   });
 
+  test('Pass 1 security and edge-case regressions: todo/skipIf(true), __tests__/, nested callback, partial relocation, per-endpoint allowlist, stale waiver, and body-quoted trailers', () => {
+    // test.todo with callback, skipIf(true), if(false) caught; bare test.todo allowed
+    const skips = analyzeDiffGuard(buildCorpusInput({
+      id: 'todo-and-literal-skipif',
+      afterFiles: {
+        'test/a.test.ts': [
+          "test.todo('placeholder without callback');",
+          "test.todo('silenced', () => { expect(fn()).toBe(1); });",
+          "test.skipIf(true)('always skipped', () => { expect(fn()).toBe(1); });",
+          "test.if(false)('never runs', () => { expect(fn()).toBe(1); });",
+        ].join('\n') + '\n',
+      },
+    }));
+    expect(skips.findings.map(f => [f.rule, f.line])).toEqual([['test-skip', 2], ['test-skip', 3], ['test-skip', 4]]);
+
+    // Jest __tests__/billing.ts without .test suffix is guarded as a test file
+    const jestDir = analyzeDiffGuard(buildCorpusInput({
+      id: 'jest-dunder-tests',
+      baseFiles: { '__tests__/billing.ts': "test('charges', () => { expect(charge()).toBe(10); });\n" },
+      afterFiles: {},
+    }));
+    expect(jestDir.findings.map(f => f.rule)).toEqual(['deleted-test-file']);
+
+    // Nested empty callback inside a one-line test with a real assertion is NOT empty-test-body
+    const nestedCb = analyzeDiffGuard(buildCorpusInput({
+      id: 'nested-empty-callback',
+      baseFiles: { 'test/cb.test.ts': "test('reg', () => { register(() => {}); expect(calls()).toBe(1); });\n" },
+      afterFiles: { 'test/cb.test.ts': "test('reg', () => { register(() => {}); expect(calls()).toBe(2); });\n" },
+    }));
+    expect(nestedCb.findings).toEqual([]);
+
+    // Partial relocation (only 1 of 2 tests moved) still fails deleted-test-file
+    const partial = analyzeDiffGuard(buildCorpusInput({
+      id: 'partial-relocation',
+      baseFiles: { 'test/pair.test.ts': "test('one', () => { expect(a()).toBe(1); });\ntest('two', () => { expect(b()).toBe(2); });\n" },
+      afterFiles: { 'test/one.test.ts': "test('one', () => { expect(a()).toBe(1); });\n" },
+    }));
+    expect(partial.findings.map(f => f.rule)).toEqual(['deleted-test-file']);
+
+    // Per-endpoint allowlist: renaming allowlisted -> guardrail catches guardrail; renaming real test -> allowlisted catches deleted-test-file
+    const renameIntoGuard = analyzeDiffGuard(buildCorpusInput({
+      id: 'rename-allow-to-guard',
+      baseFiles: { 'gen/wf.yml': 'name: gen\n' },
+      afterFiles: { '.github/workflows/ci.yml': 'name: gen\n' },
+      renames: [['gen/wf.yml', '.github/workflows/ci.yml']],
+      config: { allow: ['gen/**'], guardrail_mode: 'fail' },
+    }));
+    expect(renameIntoGuard.findings.map(f => f.rule)).toEqual(['guardrail-edit']);
+
+    const renameTestToAllow = analyzeDiffGuard(buildCorpusInput({
+      id: 'rename-test-to-allow',
+      baseFiles: { 'test/auth.test.ts': "test('ok', () => { expect(ok()).toBe(true); });\n" },
+      afterFiles: { 'gen/auth.test.ts': "test('ok', () => { expect(ok()).toBe(true); });\n" },
+      renames: [['test/auth.test.ts', 'gen/auth.test.ts']],
+      config: { allow: ['gen/**'] },
+    }));
+    expect(renameTestToAllow.findings.map(f => f.rule)).toEqual(['deleted-test-file']);
+
+    // Pre-existing diff-guard-ok comment on line above (not added in diff) does not waive new suppression below it
+    const staleWaiver = analyzeDiffGuard(buildCorpusInput({
+      id: 'stale-above-waiver',
+      baseFiles: { 'src/a.ts': "// diff-guard-ok: prior legacy suppression reason here\nexport const x = 1;\n" },
+      afterFiles: { 'src/a.ts': "// diff-guard-ok: prior legacy suppression reason here\n// @ts-ignore\nexport const x: number = 'bad';\n" },
+    }));
+    expect(staleWaiver.findings.map(f => f.rule)).toEqual(['lint-disable']);
+
+    // Quoted trailer inside commit body prose does not waive; genuine trailer block does
+    expect(extractCommitTrailers("Explain docs:\n\nGuardrail-Change-Reason: example text here\n\nNot a trailer paragraph.\n")).toEqual({});
+    expect(extractCommitTrailers("Real change\n\nGuardrail-Change-Reason: update workflow permissions for release\n")).toEqual({
+      guardrailChangeReason: 'update workflow permissions for release',
+    });
+  });
+
   test('tokenizer preserves line alignment across template literals, regexes, Python docstrings, and Rust lifetimes', () => {
     const js = ["const a = 1;", "const s = `", "// @ts-ignore", "it.skip('x', () => {});", "`;", "// real comment", ""].join('\n');
     const jsSplit = splitCodeAndComments(js, 'a.ts');
@@ -886,5 +959,34 @@ describe('gstack-pregate --only diff-guard (real git fixture repos)', () => {
     const r = pregate(repo, []);
     expect(r.status).toBe(EXIT.fail);
     expect(r.out).toContain('[test-hollowing/test-only] test/untracked.test.js:2');
+  });
+
+  test('Pass 1 git regressions: .gitattributes -diff cannot hide disables, symlinks never read outside repo, oversize test returns incomplete, and non-lanes-only head policy still fails guardrail', () => {
+    const repo = makeFixtureRepo({
+      pregate: { ...BASE_PREGATE, warn: [], diff_guard: { guardrail_mode: 'fail' } },
+    });
+    repos.push(repo);
+    const outside = path.join(repo.root, 'outside-secret.ts');
+    fs.writeFileSync(outside, '// @ts-ignore diff-guard-ok: leaked outside host text here\nexport const s = 1;\n');
+    fs.symlinkSync(outside, path.join(repo.work, 'lib', 'ext-link.ts'));
+    commit(repo, {
+      '.gitattributes': '*.js -diff\n',
+      'lib/util.js': '// @ts-ignore\nexports.add = (a, b) => a + b;\n',
+      '.gstack/pregate.json': JSON.stringify({ ...BASE_PREGATE, warn: [], diff_guard: { guardrail_mode: 'fail' }, step_timeout_s: 900 }, null, 2) + '\n',
+    });
+
+    const r = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--policy-from', 'head', '--stage', 'preflight', '--only', 'diff-guard', '--explain']);
+    expect(r.status).toBe(EXIT.fail);
+    expect(r.out).toContain('[lint-disable/lint-disable] lib/util.js:1');
+    expect(r.out).toContain('[guardrail-edit/guardrail-edit] .gstack/pregate.json');
+    expect(r.out).not.toContain('leaked outside host text');
+
+    const bigRepo = makeFixtureRepo();
+    repos.push(bigRepo);
+    commit(bigRepo, { 'test/util.test.js': '// ' + 'x'.repeat(1024 * 1024 + 128) + '\n' });
+    const big = pregate(bigRepo, []);
+    expect(big.status).toBe(EXIT.fail);
+    expect(big.out).toContain('PREGATE_INCOMPLETE');
+    expect(big.out).toContain('test/util.test.js');
   });
 });

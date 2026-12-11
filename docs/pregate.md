@@ -2543,10 +2543,12 @@ timing cause and fix it, never raise the bound).
 for three deterministic bypass classes:
 
 1. **Test hollowing and unconditional skipping (fail closed):**
-   - Newly added unconditional skips or focus locks in test files (plus
-     `#[ignore]` in Rust files): `it.skip(`, `test.skip(`, `describe.skip(`,
-     `xit(`, `xtest(`, `xdescribe(`, `it.only(`, `test.only(`, `describe.only(`,
-     `fit(`, `fdescribe(`, `@pytest.mark.skip`, `unittest.skip(`, `#[ignore]`.
+   - Newly added unconditional skips or focus locks in test files (including
+     `__tests__/` modules and `#[ignore]` in Rust files): `it.skip(`, `test.skip(`,
+     `describe.skip(`, `test.skipIf(true)`, `test.if(false)`, `test.todo(...)`
+     with a callback, `xit(`, `xtest(`, `xdescribe(`, `it.only(`, `test.only(`,
+     `describe.only(`, `fit(`, `fdescribe(`, `@pytest.mark.skip`, `unittest.skip(`,
+     `#[ignore]`.
      Conditional platform/environment guards (`describe.skipIf(...)`,
      `test.skipIf(...)`, `it.skipIf(...)`, `pytest.mark.skipif(...)`,
      `unittest.skipIf(...)`, `unittest.skipUnless(...)`) and text inside strings,
@@ -2570,8 +2572,8 @@ for three deterministic bypass classes:
      `biome-ignore`, `oxlint-disable`, `# type: ignore`, `# noqa`,
      `#[allow(warnings)]`, and `#[allow(dead_code)]`.
    - Escape: add `diff-guard-ok: <reason>` (`>= 10` non-whitespace chars) in a
-     comment on the same line or the line immediately above. `--explain` records
-     every waived suppression.
+     comment on the same line or on a newly added line immediately above.
+     `--explain` records every waived suppression.
 
 3. **Unwaived edits to guardrail files (warn by default; fail when strict):**
    - Protected built-in globs: `.gstack/**` (excluding `.gstack/tmp/**`),

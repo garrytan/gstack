@@ -24,57 +24,18 @@ import { matchesAny } from '../../ship-policy';
 import { spawnSync } from '../../spawn-sync';
 import type { DiffGuardConfig } from '../config';
 import { baseInputs, sha256 } from '../context';
+import { lanesOnlyHeadPolicy } from '../head-policy';
 import { isTestFile } from '../import-graph';
 import type { CheckDef, CheckResult, PregateContext, TouchedFile } from '../types';
 
-export const BUILTIN_GUARDRAIL_GLOBS = [
-  '.gstack/**',
-  'AGENTS.md',
-  'CLAUDE.md',
-  '.github/workflows/**',
-  'CODEOWNERS',
-  '.github/CODEOWNERS',
-] as const;
+export const BUILTIN_GUARDRAIL_GLOBS = ['.gstack/**', 'AGENTS.md', 'CLAUDE.md', '.github/workflows/**', 'CODEOWNERS', '.github/CODEOWNERS'] as const;
 
 export type DiffGuardCategory = 'test-hollowing' | 'lint-disable' | 'guardrail-edit';
-export type DiffGuardRule =
-  | 'test-skip'
-  | 'test-only'
-  | 'deleted-test-file'
-  | 'emptied-test-file'
-  | 'empty-test-body'
-  | 'assertion-hollowing'
-  | 'tautology-assertion'
-  | 'lint-disable'
-  | 'guardrail-edit';
-
-export interface DiffGuardFinding {
-  category: DiffGuardCategory;
-  rule: DiffGuardRule;
-  severity: 'fail' | 'warn';
-  file: string;
-  line?: number;
-  detail: string;
-  waived?: { marker: string; reason: string };
-}
-
-export interface ParsedFileDiff {
-  path: string;
-  oldPath?: string;
-  addedLines: Map<number, string>;
-  removedLines: Map<number, string>;
-}
-
+export type DiffGuardRule = 'test-skip' | 'test-only' | 'deleted-test-file' | 'emptied-test-file' | 'empty-test-body' | 'assertion-hollowing' | 'tautology-assertion' | 'lint-disable' | 'guardrail-edit';
+export interface DiffGuardFinding { category: DiffGuardCategory; rule: DiffGuardRule; severity: 'fail' | 'warn'; file: string; line?: number; detail: string; waived?: { marker: string; reason: string } }
+export interface ParsedFileDiff { path: string; oldPath?: string; binary?: boolean; addedLines: Map<number, string>; removedLines: Map<number, string> }
 export interface DiffGuardTrailers { diffGuardReason?: string; guardrailChangeReason?: string }
-export interface DiffGuardInput {
-  touched: readonly TouchedFile[];
-  diffs: ReadonlyMap<string, ParsedFileDiff>;
-  afterFiles: ReadonlyMap<string, string>;
-  baseFiles: ReadonlyMap<string, string>;
-  trailers: DiffGuardTrailers;
-  config: DiffGuardConfig;
-  verifiedAdditivePregatePolicy?: boolean;
-}
+export interface DiffGuardInput { touched: readonly TouchedFile[]; diffs: ReadonlyMap<string, ParsedFileDiff>; afterFiles: ReadonlyMap<string, string>; baseFiles: ReadonlyMap<string, string>; trailers: DiffGuardTrailers; config: DiffGuardConfig; verifiedAdditivePregatePolicy?: boolean }
 export interface DiffGuardAnalysis { findings: DiffGuardFinding[]; waived: DiffGuardFinding[]; explain: string[] }
 
 const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|exs?|php|cs)$/;
@@ -83,7 +44,7 @@ const PY_EXT = /\.py$/;
 const HASH_EXT = /\.(?:py|rb|exs?|sh|bash|bats)$/;
 const RUST_EXT = /\.rs$/;
 const FIXTURE_DIR = /(?:^|\/)(?:fixtures|__fixtures__|testdata|golden|__snapshots__)\//;
-const EXTRA_TEST_RE = /(?:^|\/)tests\/.*\.rs$|(?:Test|Tests)\.(?:java|kt|swift|php|cs)$/;
+const EXTRA_TEST_RE = /(?:^|\/)__tests__\/.+\.[cm]?[jt]sx?$|(?:^|\/)tests\/.*\.rs$|(?:Test|Tests)\.(?:java|kt|swift|php|cs)$/;
 const HELPER_FILE_RE = /(?:^|\/)(?:helpers?|test[-_]?utils?|test[-_]?helpers?|assertions?|matchers?)(?:\/|\.|$)/i;
 const MIN_REASON_NON_WS = 10;
 const MAX_BLOB_BYTES = 1024 * 1024;
@@ -91,14 +52,16 @@ const MAX_BLOB_BYTES = 1024 * 1024;
 const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*%<>~^';
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
 
-const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\.skip(?:\.each)?|(?:xit|xtest|xdescribe))\s*\(/;
+const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\.(?:skip(?:\.each)?\s*\(|skipIf\s*\(\s*true\s*\)|if\s*\(\s*false\s*\)|todo\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,)|(?:xit|xtest|xdescribe)\s*\()/;
 const JS_ONLY_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\.only(?:\.each)?|(?:fit|fdescribe))\s*\(/;
 const PY_SKIP_RE = /@\s*pytest\.mark\.skip(?!if\b)(?:\s*\(|\s*$)|(?<![.\w])unittest\.skip(?!If\b|Unless\b)\s*\(/;
 const RUST_IGNORE_RE = /#\[\s*ignore(?:\s*=|\s*\])/;
 const RUST_ALLOW_RE = /#!?\[\s*allow\s*\([^)]*\b(warnings|dead_code)\b[^)]*\)\s*\]/;
 const INLINE_WAIVER_RE = /\bdiff-guard-ok:([^\n]*)$/;
 const TRIVIAL_TS_REASON = /^(?:todo|fixme|fix|hack|temp|wip|ignore|skip|broken|ts|type|error|lint)[\s.!?:;-]*$/i;
-const EMPTY_JS_TEST_RE = /(?<![.\w$])(?:it|test)\s*\([^\n]*?(?:=>|function\s*\([^)]*\))\s*\{\s*\}\s*\)/;
+const JS_TEST_HEAD_RE = /(?<![.\w$])(?:it|test)\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\s*\([^)]*\))\s*\{/;
+const EMPTY_JS_TEST_RE = new RegExp(JS_TEST_HEAD_RE.source + /\s*\}\s*(?:,\s*[^)]*)?\)/.source);
+const OPEN_EMPTY_JS_TEST_RE = new RegExp(JS_TEST_HEAD_RE.source + /\s*$/.source);
 
 const JS_ASSERT_RE = /\bexpect\s*\(|\bexpect[A-Z]\w*\s*\(|\bassert(?:\.\w+|[A-Z_]\w*)?\s*\(|\.should\b|\bt\.(?:ok|notOk|true|false|is|not|deepEqual|strictEqual|equal|like|throws|throwsAsync|rejects|pass|fail)\s*\(/g;
 const PY_ASSERT_RE = /(?<![.\w])assert\b(?!\s*=)|\bself\.assert[A-Z]\w*\s*\(|\bpytest\.raises\s*\(/g;
@@ -158,7 +121,7 @@ export function parseUnifiedDiff(raw: string): Map<string, ParsedFileDiff> {
   const ensure = () => {
     const key = newPath || oldPath;
     if (!key) return null;
-    const entry = out.get(key) ?? { path: key, ...(oldPath && oldPath !== key ? { oldPath } : {}), addedLines: new Map(), removedLines: new Map() };
+    const entry: ParsedFileDiff = out.get(key) ?? { path: key, ...(oldPath && oldPath !== key ? { oldPath } : {}), addedLines: new Map(), removedLines: new Map() };
     out.set(key, entry);
     return entry;
   };
@@ -166,6 +129,16 @@ export function parseUnifiedDiff(raw: string): Map<string, ParsedFileDiff> {
     if (line.startsWith('diff --git ')) { oldPath = ''; newPath = ''; cur = null; inHunk = false; continue; }
     if (line.startsWith('rename from ')) { oldPath = normPath(unquoteGitPath(line.slice(12))); continue; }
     if (line.startsWith('rename to ')) { newPath = normPath(unquoteGitPath(line.slice(10))); continue; }
+    if (!inHunk && line.startsWith('Binary files ') && line.endsWith(' differ')) {
+      const m = /^Binary files (.+) and (.+) differ$/.exec(line);
+      if (m) {
+        const a = m[1] === '/dev/null' ? '' : normPath(unquoteGitPath(m[1]!).replace(/^a\//, ''));
+        const b = m[2] === '/dev/null' ? '' : normPath(unquoteGitPath(m[2]!).replace(/^b\//, ''));
+        oldPath = a || oldPath; newPath = b || newPath;
+        const entry = ensure(); if (entry) entry.binary = true;
+      }
+      continue;
+    }
     if (!inHunk && line.startsWith('--- ')) { oldPath = normPath(stripDiffPrefix(line, 'a/')); continue; }
     if (!inHunk && line.startsWith('+++ ')) { newPath = normPath(stripDiffPrefix(line, 'b/')); cur = ensure(); continue; }
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
@@ -179,15 +152,19 @@ export function parseUnifiedDiff(raw: string): Map<string, ParsedFileDiff> {
   return out;
 }
 
-/** Extract validated (>=10 non-ws chars) Diff-Guard-Reason and Guardrail-Change-Reason trailers from commit messages. */
+/** Extract validated (>=10 non-ws chars) Diff-Guard-Reason and Guardrail-Change-Reason git trailers (never body prose). */
 export function extractCommitTrailers(messages: string): DiffGuardTrailers {
   const out: DiffGuardTrailers = {};
-  for (const line of messages.split(/\r?\n/)) {
-    const t = line.trim();
-    const dg = /^Diff-Guard-Reason:\s*(.+)$/i.exec(t);
-    if (dg && !out.diffGuardReason && nonWsLen(dg[1]!) >= MIN_REASON_NON_WS) out.diffGuardReason = dg[1]!.trim();
-    const gr = /^Guardrail-Change-Reason:\s*(.+)$/i.exec(t);
-    if (gr && !out.guardrailChangeReason && nonWsLen(gr[1]!) >= MIN_REASON_NON_WS) out.guardrailChangeReason = gr[1]!.trim();
+  for (const rawCommit of messages.split('\x1e')) {
+    const paragraphs = rawCommit.trim().split(/\r?\n\s*\r?\n/).map(p => p.split(/\r?\n/).map(l => l.trim()).filter(Boolean)).filter(p => p.length > 0);
+    const tail = paragraphs.at(-1);
+    if (!tail || !tail.every(l => /^[A-Za-z][A-Za-z0-9-]*:\s*\S/.test(l))) continue;
+    for (const t of tail) {
+      const dg = /^Diff-Guard-Reason:\s*(.+)$/i.exec(t);
+      if (dg && !out.diffGuardReason && nonWsLen(dg[1]!) >= MIN_REASON_NON_WS) out.diffGuardReason = dg[1]!.trim();
+      const gr = /^Guardrail-Change-Reason:\s*(.+)$/i.exec(t);
+      if (gr && !out.guardrailChangeReason && nonWsLen(gr[1]!) >= MIN_REASON_NON_WS) out.guardrailChangeReason = gr[1]!.trim();
+    }
   }
   return out;
 }
@@ -452,8 +429,9 @@ function isBareTsExpectError(commentLine: string): boolean {
   return nonWsLen(rest) < MIN_REASON_NON_WS || TRIVIAL_TS_REASON.test(rest);
 }
 
-function inlineWaiver(commentLines: string[], lineIdx: number): { ok: true; reason: string } | { ok: false } | null {
-  for (const idx of [lineIdx, lineIdx - 1]) {
+function inlineWaiver(commentLines: string[], lineIdx: number, addedLines?: ReadonlyMap<number, string>): { ok: true; reason: string } | { ok: false } | null {
+  const candidates = !addedLines || addedLines.has(lineIdx) ? [lineIdx, lineIdx - 1] : [lineIdx];
+  for (const idx of candidates) {
     const m = commentLines[idx] ? INLINE_WAIVER_RE.exec(commentLines[idx]!) : null;
     if (!m) continue;
     const reason = m[1]!.replace(/\*\/\s*$/, '').trim();
@@ -495,7 +473,7 @@ function isEmptyTestBodyAt(codeLines: string[], lineIdx: number, file: string): 
   const line = codeLines[lineIdx] ?? '';
   if (JS_EXT.test(file)) {
     if (EMPTY_JS_TEST_RE.test(line)) return true;
-    if (/(?<![.\w$])(?:it|test)\s*\([^\n]*?(?:=>|function\s*\([^)]*\))\s*\{\s*$/.test(line)) {
+    if (OPEN_EMPTY_JS_TEST_RE.test(line)) {
       for (let j = lineIdx + 1; j < codeLines.length && j <= lineIdx + 10; j++) {
         const t = codeLines[j]!.trim();
         if (!t) continue;
@@ -578,10 +556,10 @@ function isRelocated(sourceFile: string, base: { raw: string[]; code: string[]; 
   for (const name of baseNames) {
     for (const d of idx.addedTestNamesByDest.get(name) ?? []) if (d !== sourceFile) { matchedDests.add(d); matched++; break; }
   }
-  if (baseNames.length > 0 && matched >= Math.ceil(baseNames.length * 0.5)) {
+  if (baseNames.length > 0 && matched === baseNames.length) {
     let destAssertions = 0;
     for (const d of matchedDests) destAssertions += idx.addedTestStats.get(d)?.assertions ?? 0;
-    if (baseAssertions === 0 || destAssertions >= Math.max(1, Math.ceil(baseAssertions * 0.5))) return true;
+    if (destAssertions >= baseAssertions) return true;
   }
   const { dir, stem } = testStem(sourceFile);
   if (!stem) return false;
@@ -594,7 +572,7 @@ function isRelocated(sourceFile: string, base: { raw: string[]; code: string[]; 
   return baseTests > 0 && splitTests >= baseTests && splitAssertions >= baseAssertions;
 }
 
-function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: DiffWideIndex, findings: DiffGuardFinding[], waived: DiffGuardFinding[], explain: string[]): void {
+function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: DiffWideIndex, findings: DiffGuardFinding[], waived: DiffGuardFinding[], explain: string[], newAllowed: boolean, oldAllowed: boolean): void {
   const file = normPath(t.path), oldFile = t.renamedFrom ? normPath(t.renamedFrom) : file;
   const waiveOrFail = (rule: DiffGuardRule, target: string, detail: string) => {
     if (input.trailers.diffGuardReason) {
@@ -602,15 +580,16 @@ function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: Diff
       explain.push(`diff-guard: ${target} ${rule} waived by Diff-Guard-Reason: ${input.trailers.diffGuardReason}`);
     } else findings.push({ category: 'test-hollowing', rule, severity: 'fail', file: target, detail });
   };
-  if (t.status === 'D' || (t.status === 'R' && isTestFileForGuard(oldFile) && !isTestFileForGuard(file))) {
+  const droppedViaRename = t.status === 'R' && isTestFileForGuard(oldFile) && !oldAllowed && (!isTestFileForGuard(file) || newAllowed);
+  if ((t.status === 'D' && !newAllowed) || droppedViaRename) {
     const target = t.status === 'D' ? file : oldFile, baseText = input.baseFiles.get(target);
     const base = baseText !== undefined ? getSplit(idx.splitCache, 'base:' + target, baseText, target) : null;
     if (base && countTestCases(base.code, target) === 0) return;
     if (base && isRelocated(target, base, idx)) { explain.push(`diff-guard: ${target} tests relocated to sibling test file(s)`); return; }
-    waiveOrFail('deleted-test-file', target, t.status === 'R' ? `test file renamed to non-test path ${file} without Diff-Guard-Reason` : 'test file deleted without rename, relocation or Diff-Guard-Reason');
+    waiveOrFail('deleted-test-file', target, t.status === 'R' ? `test file renamed to ${newAllowed ? 'allowlisted' : 'non-test'} path ${file} without Diff-Guard-Reason` : 'test file deleted without rename, relocation or Diff-Guard-Reason');
     return;
   }
-  if (!isTestFileForGuard(file) || t.status === 'A') return;
+  if (newAllowed || !isTestFileForGuard(file) || t.status === 'A') return;
   const baseText = input.baseFiles.get(oldFile), afterText = input.afterFiles.get(file);
   if (baseText === undefined || afterText === undefined) return;
   const base = getSplit(idx.splitCache, 'base:' + oldFile, baseText, oldFile);
@@ -671,7 +650,7 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
     if (isTest && isTautologyLine(codeLine, commentLine, rawLine, file)) findings.push({ category: 'test-hollowing', rule: 'tautology-assertion', severity: 'fail', file, line: n, detail: 'added trivial tautology assertion' });
     const lintHit = detectLintDisable(commentLine, codeLine, file);
     if (lintHit) {
-      const w = split ? inlineWaiver(split.comments, n - 1) : inlineWaiver([commentLine], 0);
+      const w = split ? inlineWaiver(split.comments, n - 1, diff?.addedLines) : inlineWaiver([commentLine], 0);
       if (w && w.ok) {
         waived.push({ category: 'lint-disable', rule: 'lint-disable', severity: 'fail', file, line: n, detail: `added ${lintHit}`, waived: { marker: 'diff-guard-ok', reason: w.reason } });
         explain.push(`diff-guard: ${file}:${n} ${lintHit} waived: ${w.reason}`);
@@ -687,9 +666,10 @@ export function analyzeDiffGuard(input: DiffGuardInput): DiffGuardAnalysis {
   const idx = buildDiffWideIndex(input);
   for (const t of input.touched) {
     const file = normPath(t.path), oldFile = t.renamedFrom ? normPath(t.renamedFrom) : undefined;
-    if (matchesAny(allow, file) || (oldFile && matchesAny(allow, oldFile))) { explain.push(`diff-guard: ${file} allowlisted by base diff_guard.allow`); continue; }
-    const guardrailTarget = (!isGuardrailScratch(file) && matchesAny(guardrailGlobs, file)) ? file
-      : (t.status === 'R' && oldFile && !isGuardrailScratch(oldFile) && matchesAny(guardrailGlobs, oldFile)) ? oldFile : null;
+    const newAllowed = matchesAny(allow, file), oldAllowed = oldFile ? matchesAny(allow, oldFile) : false;
+    if (newAllowed && (!oldFile || oldAllowed)) { explain.push(`diff-guard: ${file} allowlisted by base diff_guard.allow`); continue; }
+    const guardrailTarget = (!newAllowed && !isGuardrailScratch(file) && matchesAny(guardrailGlobs, file)) ? file
+      : (t.status === 'R' && oldFile && !oldAllowed && !isGuardrailScratch(oldFile) && matchesAny(guardrailGlobs, oldFile)) ? oldFile : null;
     if (guardrailTarget === '.gstack/pregate.json' && input.verifiedAdditivePregatePolicy) {
       explain.push('diff-guard: .gstack/pregate.json verified lanes-only additive under --policy-from head');
     } else if (guardrailTarget) {
@@ -699,61 +679,76 @@ export function analyzeDiffGuard(input: DiffGuardInput): DiffGuardAnalysis {
         explain.push(`diff-guard: ${guardrailTarget} guardrail edit waived by Guardrail-Change-Reason: ${input.trailers.guardrailChangeReason}`);
       } else findings.push({ category: 'guardrail-edit', rule: 'guardrail-edit', severity: input.config.guardrail_mode, file: guardrailTarget, detail: `unwaived guardrail file ${action}` });
     }
-    if (isTestFileForGuard(file) || (oldFile && isTestFileForGuard(oldFile))) checkTestFileHollowing(t, input, idx, findings, waived, explain);
-    checkAddedCodeLines(t, input, idx, findings, waived, explain);
+    if (isTestFileForGuard(file) || (oldFile && isTestFileForGuard(oldFile))) checkTestFileHollowing(t, input, idx, findings, waived, explain, newAllowed, oldAllowed);
+    if (!newAllowed) checkAddedCodeLines(t, input, idx, findings, waived, explain);
   }
   return { findings, waived, explain };
 }
 
-function readGitBlob(ctx: PregateContext, rel: string): string | null {
+type ReadOutcome = { kind: 'ok'; text: string } | { kind: 'skip' } | { kind: 'unreadable'; reason: string };
+
+function readGitBlob(ctx: PregateContext, rel: string): ReadOutcome {
   const r = spawnSync('git', ['show', `${ctx.mergeBase}:${rel}`], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_BLOB_BYTES * 2, env: ctx.env });
-  return r.error || r.status !== 0 || Buffer.byteLength(r.stdout ?? '', 'utf8') > MAX_BLOB_BYTES ? null : r.stdout;
+  if (r.error || r.status !== 0) return { kind: 'unreadable', reason: r.error ? r.error.message : `git show exited ${r.status}` };
+  if (Buffer.byteLength(r.stdout ?? '', 'utf8') > MAX_BLOB_BYTES) return { kind: 'unreadable', reason: `exceeds ${MAX_BLOB_BYTES} bytes` };
+  return { kind: 'ok', text: r.stdout };
 }
 
-function readWorkFile(ctx: PregateContext, rel: string): string | null {
-  try { const abs = path.join(ctx.repoRoot, rel), st = fs.statSync(abs); return st.isFile() && st.size <= MAX_BLOB_BYTES ? fs.readFileSync(abs, 'utf8') : null; }
-  catch { return null; }
+function readWorkFile(ctx: PregateContext, rel: string): ReadOutcome {
+  try {
+    const abs = path.join(ctx.repoRoot, rel), st = fs.lstatSync(abs);
+    if (st.isSymbolicLink() || !st.isFile()) return { kind: 'skip' };
+    if (st.size > MAX_BLOB_BYTES) return { kind: 'unreadable', reason: `exceeds ${MAX_BLOB_BYTES} bytes` };
+    return { kind: 'ok', text: fs.readFileSync(abs, 'utf8') };
+  } catch (e: any) { return { kind: 'unreadable', reason: e?.message ?? String(e) }; }
 }
 
 function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: string } {
-  const pathSet = new Set<string>();
+  const allow = ctx.config.diff_guard.allow, pathSet = new Set<string>(), unreadable: string[] = [];
   for (const t of ctx.touched) {
     if (CODE_EXT.test(t.path) || isTestFileForGuard(t.path)) pathSet.add(t.path);
     if (t.renamedFrom && (CODE_EXT.test(t.renamedFrom) || isTestFileForGuard(t.renamedFrom))) pathSet.add(t.renamedFrom);
   }
   let diffs = new Map<string, ParsedFileDiff>();
   if (pathSet.size > 0) {
-    const diff = spawnSync('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', ctx.mergeBase, '--', ...pathSet], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024, env: ctx.env });
+    const diff = spawnSync('git', ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--text', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', ctx.mergeBase, '--', ...pathSet], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024, env: ctx.env });
     if (diff.error || diff.status !== 0) return { error: 'git diff ' + (diff.error ? `did not finish (${diff.error.message})` : `exited ${diff.status}: ${(diff.stderr ?? '').trim().split('\n').pop()}`) };
     diffs = parseUnifiedDiff(diff.stdout);
   }
   const afterFiles = new Map<string, string>(), baseFiles = new Map<string, string>();
   for (const t of ctx.touched) {
     const file = normPath(t.path), oldFile = t.renamedFrom ? normPath(t.renamedFrom) : file;
-    if (t.status !== 'D' && (CODE_EXT.test(file) || isTestFileForGuard(file)) && !FIXTURE_DIR.test(file)) {
-      const text = readWorkFile(ctx, file); if (text !== null) afterFiles.set(file, text);
+    const newAllowed = matchesAny(allow, file), oldAllowed = matchesAny(allow, oldFile);
+    const inScopeNew = t.status !== 'D' && !newAllowed && (CODE_EXT.test(file) || isTestFileForGuard(file)) && !FIXTURE_DIR.test(file);
+    if (inScopeNew) {
+      if (diffs.get(file)?.binary) unreadable.push(`${file} (binary diff)`);
+      const res = readWorkFile(ctx, file);
+      if (res.kind === 'ok') afterFiles.set(file, res.text);
+      else if (res.kind === 'unreadable') unreadable.push(`${file} (${res.reason})`);
     }
-    if ((t.status === 'D' || t.status === 'M' || t.status === 'R') && (isTestFileForGuard(file) || isTestFileForGuard(oldFile))) {
-      const baseText = readGitBlob(ctx, oldFile); if (baseText !== null) baseFiles.set(oldFile, baseText);
+    const needBase = (t.status === 'D' || t.status === 'M' || t.status === 'R') && ((isTestFileForGuard(file) && !newAllowed) || (isTestFileForGuard(oldFile) && !oldAllowed));
+    if (needBase) {
+      const res = readGitBlob(ctx, oldFile);
+      if (res.kind === 'ok') baseFiles.set(oldFile, res.text);
+      else if (res.kind === 'unreadable') unreadable.push(`base:${oldFile} (${res.reason})`);
     }
   }
-  const log = spawnSync('git', ['log', '--format=%B', `${ctx.mergeBase}..HEAD`], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 30_000, env: ctx.env });
-  return {
-    touched: ctx.touched,
-    diffs,
-    afterFiles,
-    baseFiles,
-    trailers: log.status === 0 && !log.error ? extractCommitTrailers(log.stdout) : {},
-    config: ctx.config.diff_guard,
-    verifiedAdditivePregatePolicy: ctx.policyFrom === 'head' && ctx.configKind === 'head' && !ctx.headBootstrap,
-  };
+  if (unreadable.length) return { error: `unreadable diff input for ${unreadable.slice(0, 5).join(', ')}` };
+  const log = spawnSync('git', ['log', '--format=%(trailers:only=true,unfold=true)%x1e', `${ctx.mergeBase}..HEAD`], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 30_000, env: ctx.env });
+  const verifiedAdditivePregatePolicy = ctx.policyFrom === 'head' && ctx.configKind === 'head' && !ctx.headBootstrap && lanesOnlyHeadPolicy(ctx.repoRoot, ctx.base).head;
+  return { touched: ctx.touched, diffs, afterFiles, baseFiles, trailers: log.status === 0 && !log.error ? extractCommitTrailers(log.stdout) : {}, config: ctx.config.diff_guard, verifiedAdditivePregatePolicy };
 }
 
 const formatFindingLine = (f: DiffGuardFinding): string => `DIFF_GUARD: [${f.category}/${f.rule}] ${f.line ? `${f.file}:${f.line}` : f.file} — ${f.detail}`;
 
 function buildFixHint(findings: readonly DiffGuardFinding[], configFile: string): string {
   const parts: string[] = [];
-  if (findings.some(f => f.category === 'test-hollowing')) parts.push('restore skipped/deleted tests and stripped assertions (or add a Diff-Guard-Reason: <reason> commit trailer for intentional test removal)');
+  if (findings.some(f => f.rule === 'test-skip' || f.rule === 'test-only' || f.rule === 'tautology-assertion' || f.rule === 'empty-test-body')) {
+    parts.push('restore skipped/focused/empty tests and tautologies (use test.skipIf/describe.skipIf/pytest.mark.skipif for conditional guards)');
+  }
+  if (findings.some(f => f.rule === 'deleted-test-file' || f.rule === 'emptied-test-file' || f.rule === 'assertion-hollowing')) {
+    parts.push('restore deleted tests or stripped assertions, or document intentional removal with a Diff-Guard-Reason: <reason> commit trailer (>=10 chars)');
+  }
   if (findings.some(f => f.category === 'lint-disable')) parts.push('fix the underlying lint/type issue instead of suppressing it, or document an intentional suppression with a diff-guard-ok: <reason> comment (>=10 chars)');
   if (findings.some(f => f.category === 'guardrail-edit')) parts.push('revert the guardrail edit or document it with a Guardrail-Change-Reason: <reason> commit trailer (>=10 chars)');
   return `${parts.join('; ')}; path allowlists belong on the base branch in ${configFile} diff_guard.allow (docs/pregate.md#diff-guard)`;
