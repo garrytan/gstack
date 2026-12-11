@@ -246,7 +246,6 @@ async function main(argv: string[]): Promise<number> {
     },
   });
   const pr = flag(args, '--pr');
-  if (pr !== undefined && !/^\d+$/.test(pr)) return usage('--pr needs a PR number');
   const explicitBase = flag(args, '--base');
   let prBase: string | undefined;
   if (pr && /^\d+$/.test(pr) && cmd === 'ready') {
