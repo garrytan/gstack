@@ -2,7 +2,7 @@
 name: design-review
 preamble-tier: 4
 version: 2.0.0
-description: "Designer's eye QA: finds and fixes visual/spacing issues (for pre-code plan review, use /plan-design-review; not for 1-line color tweaks). (gstack)"
+description: "Designer's eye QA: fixes live visual/spacing issues; --build checks UI while you build it (for plans, use /plan-design-review; not 1-line tweaks). (gstack)"
 allowed-tools:
   - Bash
   - Read

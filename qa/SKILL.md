@@ -2,7 +2,7 @@
 name: qa
 preamble-tier: 4
 version: 2.0.0
-description: Use when QA testing and fixing web sites, APIs, CLIs, background jobs, workers, and webhooks (for report-only without edits, use /qa-only). (gstack)
+description: Use when you test the site, API, CLI, background jobs, workers, or webhooks and fix bugs (for report-only without edits, use /qa-only). (gstack)
 allowed-tools:
   - Bash
   - Read

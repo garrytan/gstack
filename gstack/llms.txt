@@ -10,7 +10,7 @@ Conventions:
 
 ## Skills
 
-- [/autoplan](autoplan/SKILL.md): Auto-review pipeline for feature plans and RFCs before coding: CEO, design, eng, DX (for code diffs/PRs, use /review).
+- [/autoplan](autoplan/SKILL.md): Auto-review pipeline for feature plans/RFCs before coding: CEO, design, eng, DX (for PR code diffs, use /review).
 - [/benchmark](benchmark/SKILL.md): Web performance regression detection.
 - [/benchmark-models](benchmark-models/SKILL.md): Cross-model benchmark for gstack skills.
 - [/browse](browse/SKILL.md): Drive a real browser via Aside: open pages, click flows, take screenshots, check console.
@@ -25,13 +25,13 @@ Conventions:
 - [/design-consultation](design-consultation/SKILL.md): Design consultation: researches your space, proposes a complete design system, and previews fonts and colors.
 - [/design-html](design-html/SKILL.md): Design finalization: generates production-quality Pretext-native HTML/CSS.
 - [/design-motion](design-motion/SKILL.md): Design motion: animate UI in code, or loop an approved design as MP4/GIF.
-- [/design-review](design-review/SKILL.md): Designer's eye QA: finds and fixes visual/spacing issues (for pre-code plan review, use /plan-design-review; not for 1-line color tweaks).
+- [/design-review](design-review/SKILL.md): Designer's eye QA: fixes live visual/spacing issues; --build checks UI while you build it (for plans, use /plan-design-review; not 1-line tweaks).
 - [/design-shotgun](design-shotgun/SKILL.md): Design shotgun: generate AI design variants, open a comparison board, get feedback, iterate.
 - [/design-taste](design-taste/SKILL.md): Measure a URL or image into a taste specimen canvas with verified tokens and DESIGN.md.
 - [/deslop-shared-libs](deslop-shared-libs/SKILL.md): Find duplicated utilities and deduplicate shared code in recent work (report-only).
 - [/devex-review](devex-review/SKILL.md): Live developer experience audit.
 - [/diagram](diagram/SKILL.md): Turn English or mermaid into a diagram triplet: source, editable .excalidraw file, and rendered SVG + PNG.
-- [/digital-twin](digital-twin/SKILL.md): Build local stateful service fakes for external APIs, webhooks, OAuth, billing without live keys (to test live staging apps/workers and fix, use /qa).
+- [/digital-twin](digital-twin/SKILL.md): Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live keys or mocks.
 - [/document-generate](document-generate/SKILL.md): Generate missing documentation from scratch for a feature, module, or entire project.
 - [/document-release](document-release/SKILL.md): Release documentation audit.
 - [/eval-plan](eval-plan/SKILL.md): Preregister a paid eval (bars, arms, decoys, stop rules), dry-run it at zero cost, then run a three-item priced pilot whose spend table gates approval.
@@ -60,7 +60,7 @@ Conventions:
 - [/plan-eng-review](plan-eng-review/SKILL.md): Use when planning a feature or reviewing a plan: locks in architecture, data flow, edge cases, tests.
 - [/plan-tune](plan-tune/SKILL.md): Self-tuning question sensitivity + developer psychographic for gstack (v1: observational).
 - [/port](port/SKILL.md): Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large rewrites.
-- [/qa](qa/SKILL.md): Use when QA testing and fixing web sites, APIs, CLIs, background jobs, workers, and webhooks (for report-only without edits, use /qa-only).
+- [/qa](qa/SKILL.md): Use when you test the site, API, CLI, background jobs, workers, or webhooks and fix bugs (for report-only without edits, use /qa-only).
 - [/qa-only](qa-only/SKILL.md): Report browser/API/CLI/job/worker/webhook bugs without editing code (to fix bugs, use /qa).
 - [/retro](retro/SKILL.md): Weekly engineering retrospective.
 - [/review](review/SKILL.md): Use when you review a diff before it lands: local changes, a branch or a PR.

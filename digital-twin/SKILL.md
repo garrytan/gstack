@@ -2,7 +2,7 @@
 name: digital-twin
 preamble-tier: 1
 version: 0.1.0
-description: Build local stateful service fakes for external APIs, webhooks, OAuth, billing without live keys (to test live staging apps/workers and fix, use /qa). (gstack)
+description: "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live keys or mocks. Use for: digital twin. (gstack)"
 allowed-tools:
   - Bash
   - Read

@@ -232,7 +232,7 @@
       "name": "design-review",
       "dir": "design-review",
       "pack": "design",
-      "description": "Designer's eye QA: finds and fixes visual/spacing issues (for pre-code plan review, use /plan-design-review; not for 1-line color tweaks). (gstack)",
+      "description": "Designer's eye QA: fixes live visual/spacing issues; --build checks UI while you build it (for plans, use /plan-design-review; not 1-line tweaks). (gstack)",
       "path": "design-review/SKILL.md",
       "template_path": "design-review/SKILL.md.tmpl"
     },
@@ -280,7 +280,7 @@
       "name": "digital-twin",
       "dir": "digital-twin",
       "pack": "dev-tools",
-      "description": "Build local stateful service fakes for external APIs, webhooks, OAuth, billing without live keys (to test live staging apps/workers and fix, use /qa). (gstack)",
+      "description": "Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live keys or mocks. Use for: digital twin. (gstack)",
       "path": "digital-twin/SKILL.md",
       "template_path": "digital-twin/SKILL.md.tmpl"
     },
