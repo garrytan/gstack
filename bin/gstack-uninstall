@@ -533,9 +533,10 @@ _host_skill_dir_is_gstack_only() {
 }
 
 # Succeeds only when a non-Claude host runtime root (…/skills/gstack) is
-# provably gstack-managed and contains no unowned top-level user files/dirs.
+# provably gstack-managed and contains no unowned user files or subdirectories
+# at the top level or nested inside allowlisted real subdirectories.
 _host_runtime_root_is_gstack_only() {
-  local _dir="$1" _e _bn
+  local _dir="$1" _e _rel _top _src_root="" _cand _sp
   [ -d "$_dir" ] && [ ! -L "$_dir" ] && [ -r "$_dir" ] && [ -x "$_dir" ] || return 1
   if [ -L "$_dir/SKILL.md" ]; then
     _symlink_points_to_gstack "$_dir/SKILL.md" 1 || return 1
@@ -546,23 +547,60 @@ _host_runtime_root_is_gstack_only() {
       return 1
     fi
   fi
+  for _sp in "$_dir/.source-path" "$_dir/.gstack-owned"; do
+    if [ -f "$_sp" ] && [ ! -L "$_sp" ]; then
+      IFS= read -r _cand < "$_sp" 2>/dev/null || _cand=""
+      if [ -n "$_cand" ] && [ -d "$_cand" ] && [ -f "$_cand/VERSION" ] && [ -f "$_cand/setup" ] && [ -f "$_cand/bin/gstack-relink" ]; then
+        _src_root="$_cand"
+        break
+      fi
+    fi
+  done
+  if [ -z "$_src_root" ] && [ -d "$GSTACK_DIR" ] && [ -f "$GSTACK_DIR/VERSION" ] && [ -f "$GSTACK_DIR/setup" ] && [ -f "$GSTACK_DIR/bin/gstack-relink" ]; then
+    _src_root="$GSTACK_DIR"
+  fi
   while IFS= read -r -d '' _e; do
-    _bn="${_e##*/}"
-    case "$_bn" in .git|.gstack) continue ;; esac
+    _rel="${_e#"$_dir"/}"
+    _top="${_rel%%/*}"
     if [ -L "$_e" ]; then
-      _symlink_points_to_gstack "$_e" 1 || return 1
+      _symlink_points_to_gstack "$_e" 1 "$_src_root" || return 1
       continue
     fi
-    case "$_bn" in
-      SKILL.md|.source-path|.gstack-owned|ETHOS.md|VERSION|bin|lib|browse|careful|crew|design|design-html|digital-twin|docs|document-release|extension|freeze|gstack-upgrade|hosts|make-pdf|office-hours|packs|plan-design-review|plan-devex-review|qa|references|review|scripts|supabase|agents|sections|templates)
+    if [ -d "$_e" ]; then
+      [ -r "$_e" ] && [ -x "$_e" ] || return 1
+      case "$_top" in
+        bin|lib|browse|careful|crew|design|design-html|digital-twin|docs|document-release|extension|freeze|gstack-upgrade|hosts|make-pdf|office-hours|packs|plan-design-review|plan-devex-review|qa|references|review|scripts|supabase|agents|sections|templates)
+          if [ "$_rel" = "$_top" ]; then
+            continue
+          fi
+          if [ -n "$_src_root" ] && [ -d "$_src_root/$_rel" ]; then
+            continue
+          fi
+          case "$_rel" in
+            */sections|*/sections/*|*/references|*/references/*|*/templates|*/templates/*|*/assets|*/assets/*|*/agents|*/bin|*/migrations)
+              continue
+              ;;
+          esac
+          ;;
+      esac
+      return 1
+    fi
+    if [ -f "$_e" ]; then
+      case "$_rel" in
+        SKILL.md|.source-path|.gstack-owned|ETHOS.md|VERSION|agents/openai.yaml)
+          continue
+          ;;
+      esac
+      if _has_generated_banner "$_e"; then
         continue
-        ;;
-    esac
-    if [ -f "$_e" ] && _has_generated_banner "$_e"; then
-      continue
+      fi
+      if [ -n "$_src_root" ] && [ -f "$_src_root/$_rel" ]; then
+        continue
+      fi
+      return 1
     fi
     return 1
-  done < <(find "$_dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  done < <(find "$_dir" -mindepth 1 \( -name .git -o -name .gstack \) -prune -o -print0 2>/dev/null)
   return 0
 }
 
@@ -744,7 +782,7 @@ _build_plan() {
   _plan_host_skills_dir "$HOME/.gemini/skills" "gemini"
 
   if [ -n "$_GIT_ROOT" ] && [ "$KEEP_STATE" -eq 0 ]; then
-    if [ -d "$_GIT_ROOT/.gstack" ]; then
+    if [ -d "$_GIT_ROOT/.gstack" ] && [ "$(_path_id "$_GIT_ROOT/.gstack")" != "$(_path_id "$STATE_DIR")" ]; then
       _plan_add proj_state "$_GIT_ROOT/.gstack" "$_GIT_ROOT/.gstack/" "$_GIT_ROOT/.gstack/ (browse state + reports; git-tracked files are kept)" "none" ""
     fi
     if [ -d "$_GIT_ROOT/.gstack-worktrees" ] || [ -L "$_GIT_ROOT/.gstack-worktrees" ]; then
@@ -950,7 +988,7 @@ _check_deletion_targets() {
   [ -n "$_refusals" ] || return 0
   printf '%s' "$_refusals" >&2
   [ -z "${1:-}" ] || echo "$1" >&2
-  echo "fix: commit and push that work or move it out of the folder being deleted, unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall" >&2
+  echo "fix: commit and push that work or move it out of the folder being deleted, untrack cleanly tracked files with git rm --cached <path> (or remove them by hand), unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall" >&2
   exit 2
 }
 

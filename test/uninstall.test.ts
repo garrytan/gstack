@@ -1948,5 +1948,47 @@ describe('ownership-verified deletion plan, preview parity, local Claude cleanup
     expect(fs.readFileSync(userCmd, 'utf-8')).toBe('# my own opencode slash command\n');
     expect(r.stderr).toContain(userCmd);
   });
+
+  test('a user file nested inside an allowlisted subdir of ~/.codex/skills/gstack survives and keeps the root listed', () => {
+    const codexRoot = path.join(home, '.codex', 'skills', 'gstack');
+    fs.mkdirSync(path.join(codexRoot, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(codexRoot, 'SKILL.md'), genSkillMd('gstack'));
+    fs.writeFileSync(path.join(codexRoot, '.source-path'), install + '\n');
+    const nestedNote = path.join(codexRoot, 'references', 'my-notes.md');
+    fs.writeFileSync(nestedNote, '# personal nested notes\n');
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(nestedNote, 'utf-8')).toBe('# personal nested notes\n');
+    expect(r.stderr).toContain('left in place');
+    expect(r.stderr).toContain(codexRoot);
+  });
+
+  test('when $HOME itself is a git repo, ~/.gstack still runs state_dir preflight and removal instead of being shadowed by proj_state', () => {
+    // Initialize $HOME as a dotfiles git repo and place an unpushed git repo inside ~/.gstack
+    git(['init', '-q', '-b', 'main'], home);
+    const stateDir = path.join(home, '.gstack');
+    const nestedRepo = path.join(stateDir, 'repos', 'unpushed');
+    fs.mkdirSync(nestedRepo, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'config.yaml'), 'auto_upgrade: true\n');
+    git(['init', '-q', '-b', 'main'], nestedRepo);
+    fs.writeFileSync(path.join(nestedRepo, 'work.txt'), 'unpushed\n');
+    git(['add', 'work.txt'], nestedRepo);
+    git(['commit', '-q', '-m', 'unpushed work'], nestedRepo);
+
+    // 1. Unpushed nested repo under ~/.gstack must refuse before deleting anything
+    const refused = runUninstall(['--force'], { cwd: home });
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain('refusing to delete');
+    expect(refused.stderr).toContain(stateDir);
+    expect(fs.existsSync(path.join(nestedRepo, 'work.txt'))).toBe(true);
+    expect(fs.existsSync(path.join(stateDir, 'config.yaml'))).toBe(true);
+
+    // 2. Once the nested repo is gone (clean ~/.gstack), ~/.gstack is removed as state_dir
+    fs.rmSync(nestedRepo, { recursive: true, force: true });
+    const removed = runUninstall(['--force'], { cwd: home });
+    expect(removed.status, removed.stderr).toBe(0);
+    expect(fs.existsSync(stateDir)).toBe(false);
+  });
 });
 
