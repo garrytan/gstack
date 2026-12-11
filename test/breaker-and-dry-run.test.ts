@@ -207,6 +207,11 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     expect(extra.status).toBe(EXIT_BREAKER_TRIPPED);
     expect(extra.stdout.trim()).toBe('BREAKER_TRIPPED: kind=ci-retry count=4/3 reason=still red');
 
+    // Re-running init on a tripped run cannot clear the trip (only explicit reset can).
+    const reinit = runBin(BREAKER_BIN, ['init', '--run', 'ci-red']);
+    expect(reinit.status).toBe(EXIT_BREAKER_TRIPPED);
+    expect(reinit.stdout.trim()).toBe('BREAKER_TRIPPED: kind=ci-retry count=4/3 reason=still red');
+
     // State file exists atomically with 0600 permissions and no temp/lock residue.
     const stateFile = breakerStatePath('ci-red', makeEnv());
     expect(fs.existsSync(stateFile)).toBe(true);
@@ -274,10 +279,41 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     expect(stillTripped.status).toBe(EXIT_BREAKER_TRIPPED);
     expect(stillTripped.stdout).toContain('BREAKER_TRIPPED: kind=deadline');
 
-    // Malformed GSTACK_DEADLINE_EPOCH fails closed with exit 2.
+    // Malformed GSTACK_DEADLINE_EPOCH and 13-digit ms epochs fail closed with exit 2.
     const badEnv = runBin(BREAKER_BIN, ['check', '--run', 'dl-run'], { GSTACK_DEADLINE_EPOCH: 'not-an-epoch' });
     expect(badEnv.status).toBe(EXIT_USAGE);
     expect(badEnv.stderr).toContain('Invalid GSTACK_DEADLINE_EPOCH');
+
+    const msEpoch = runBin(BREAKER_BIN, ['check', '--run', 'dl-run'], { GSTACK_DEADLINE_EPOCH: String(Date.now()) });
+    expect(msEpoch.status).toBe(EXIT_USAGE);
+    expect(msEpoch.stderr).toContain('Invalid GSTACK_DEADLINE_EPOCH');
+
+    // Recovery: status and reset still work when GSTACK_DEADLINE_EPOCH is malformed.
+    expect(runBin(BREAKER_BIN, ['status', '--run', 'dl-run'], { GSTACK_DEADLINE_EPOCH: 'not-an-epoch' }).status).toBe(EXIT_OK);
+    expect(runBin(BREAKER_BIN, ['reset', '--run', 'dl-run'], { GSTACK_DEADLINE_EPOCH: 'not-an-epoch' }).status).toBe(EXIT_OK);
+
+    // Uninitialized run tripped by expired GSTACK_DEADLINE_EPOCH persists fail-closed across subsequent checks.
+    const uninitTrip = runBin(BREAKER_BIN, ['check', '--run', 'uninit-dl'], { GSTACK_DEADLINE_EPOCH: expiredEpoch });
+    expect(uninitTrip.status).toBe(EXIT_BREAKER_TRIPPED);
+    expect(uninitTrip.stdout).toContain('BREAKER_TRIPPED: kind=deadline');
+    const uninitAfter = runBin(BREAKER_BIN, ['check', '--run', 'uninit-dl']);
+    expect(uninitAfter.status).toBe(EXIT_BREAKER_TRIPPED);
+    expect(uninitAfter.stdout).toContain('BREAKER_TRIPPED: kind=deadline');
+
+    // GSTACK_TIME_BUDGET=off disables env GSTACK_DEADLINE_EPOCH.
+    const budgetOff = runBin(BREAKER_BIN, ['check', '--run', 'dl-off'], {
+      GSTACK_DEADLINE_EPOCH: expiredEpoch,
+      GSTACK_TIME_BUDGET: 'off',
+    });
+    expect(budgetOff.status).toBe(EXIT_OK);
+
+    // reset preserves a still-future init --deadline-epoch while clearing counters.
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'keep-dl', '--deadline-epoch', futureEpoch]).status).toBe(EXIT_OK);
+    expect(runBin(BREAKER_BIN, ['record', '--run', 'keep-dl', '--kind', 'ci-retry']).status).toBe(EXIT_OK);
+    expect(runBin(BREAKER_BIN, ['reset', '--run', 'keep-dl']).status).toBe(EXIT_OK);
+    const afterKeepReset = JSON.parse(runBin(BREAKER_BIN, ['status', '--run', 'keep-dl']).stdout);
+    expect(afterKeepReset.caps.deadlineEpoch).toBe(Number(futureEpoch));
+    expect(afterKeepReset.counts.ciRetries).toBe(0);
   });
 
   test('spend cap breach -> BREAKER_TRIPPED kind=spend with exact decimal accounting', () => {
@@ -331,6 +367,14 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     const badRun = runBin(BREAKER_BIN, ['init', '--run', '../escape']);
     expect(badRun.status).toBe(EXIT_USAGE);
 
+    // Re-running init on an untripped run preserves existing counts rather than resetting them.
+    expect(initBreaker({ runId: 'preserve-counts', maxCiRetries: 3, env }).exitCode).toBe(EXIT_OK);
+    expect(recordBreaker({ runId: 'preserve-counts', kind: 'ci-retry', env }).exitCode).toBe(EXIT_OK);
+    expect(recordBreaker({ runId: 'preserve-counts', kind: 'ci-retry', env }).exitCode).toBe(EXIT_OK);
+    const reinitUntripped = initBreaker({ runId: 'preserve-counts', maxCiRetries: 3, env });
+    expect(reinitUntripped.exitCode).toBe(EXIT_OK);
+    expect(reinitUntripped.state?.counts.ciRetries).toBe(2);
+
     // check under GSTACK_DRY_RUN=1 exits 78 without permanently tripping the run.
     initBreaker({ runId: 'dry-chk', env });
     const dryChk = runBin(BREAKER_BIN, ['check', '--run', 'dry-chk'], { GSTACK_DRY_RUN: '1' });
@@ -368,22 +412,30 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
     expect(finishRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:finish target=main');
     expect(runGit(work, ['rev-parse', 'HEAD'])).toBe(head);
 
-    // Restore VERSION and verify version write is blocked too
+    // Restore VERSION and verify version, accept, and nested -h cannot bypass dry-run
     fs.writeFileSync(path.join(work, 'VERSION'), versionBefore);
     const verRes = runBin(SHIP_RELEASE_BIN, ['version', '--base', 'main', '--bump', 'micro'], { GSTACK_DRY_RUN: 'true' }, work);
     expect(verRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
     expect(verRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:version target=main');
     expect(fs.readFileSync(path.join(work, 'VERSION'), 'utf8')).toBe(versionBefore);
 
+    const acceptRes = runBin(SHIP_RELEASE_BIN, ['accept', '--base', 'main', '--lane', 'tests=true'], { GSTACK_DRY_RUN: '1' }, work);
+    expect(acceptRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
+    expect(acceptRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:accept target=main');
+
+    const nestedH = runBin(SHIP_RELEASE_BIN, ['push', '--branch', 'feat/sample', '-h'], { GSTACK_DRY_RUN: '1' }, work);
+    expect(nestedH.status).toBe(EXIT_DRY_RUN_BLOCKED);
+    expect(nestedH.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:push target=feat/sample');
+
     // Zero remote mutations happened
     expect(runGit(bare, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(remoteBefore);
     // Dry-run intents logged
     const entries = fs.readFileSync(dryRunLogPath(makeEnv()), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    expect(entries.map(e => e.action)).toEqual(['ship-release:push', 'ship-release:finish', 'ship-release:version']);
+    expect(entries.map(e => e.action)).toEqual(['ship-release:push', 'ship-release:finish', 'ship-release:version', 'ship-release:accept', 'ship-release:push']);
 
-    // Help still works under GSTACK_DRY_RUN=1
-    const helpRes = runBin(SHIP_RELEASE_BIN, ['--help'], { GSTACK_DRY_RUN: '1' }, work);
-    expect(helpRes.status).toBe(EXIT_OK);
+    // Top-level and nested --help still work under GSTACK_DRY_RUN=1 (matching lib/ship-release.ts)
+    expect(runBin(SHIP_RELEASE_BIN, ['--help'], { GSTACK_DRY_RUN: '1' }, work).status).toBe(EXIT_OK);
+    expect(runBin(SHIP_RELEASE_BIN, ['push', '--help'], { GSTACK_DRY_RUN: '1' }, work).status).toBe(EXIT_OK);
 
     // Negative control: unset / '0' runs normal release flow (not blocked by dry-run).
     for (const val of [undefined, '', '0']) {
@@ -418,10 +470,31 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
     expect(stampRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
     expect(stampRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-queue:stamp target=pr#42');
 
-    // Zero gh calls and zero remote mutations!
+    // Nested --help / -h cannot bypass dry-run, and composite train/wave mutators are blocked fail-closed.
+    const nestedHelp = runBin(SHIP_QUEUE_BIN, ['land', '--pr', '42', '--pin', head, '--help'], { ...shimEnv, GSTACK_DRY_RUN: '1' }, work);
+    expect(nestedHelp.status).toBe(EXIT_DRY_RUN_BLOCKED);
+    expect(nestedHelp.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-queue:land target=pr#42');
+
+    for (const [argv, expectedAction, expectedTarget] of [
+      [['wave', 'build', '--wave', 'w1'], 'ship-queue:wave-build', 'w1'],
+      [['wave', 'settle', '--wave', 'w1'], 'ship-queue:wave-settle', 'w1'],
+      [['train', 'watch', '--train', 't1', '--land'], 'ship-queue:train-watch', 't1'],
+      [['train', 'forget', '--train', 't1'], 'ship-queue:train-forget', 't1'],
+      [['train', 'bisect', '--train', 't1'], 'ship-queue:train-bisect', 't1'],
+    ] as const) {
+      const r = runBin(SHIP_QUEUE_BIN, [...argv], { ...shimEnv, GSTACK_DRY_RUN: '1' }, work);
+      expect(r.status, argv.join(' ')).toBe(EXIT_DRY_RUN_BLOCKED);
+      expect(r.stdout.trim(), argv.join(' ')).toBe(`DRY_RUN_BLOCKED: action=${expectedAction} target=${expectedTarget}`);
+    }
+
+    // Zero gh calls and zero remote mutations across all dry-run-blocked commands!
     expect(fs.existsSync(ghLog)).toBe(false);
     expect(runGit(bare, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(remoteBefore);
     expect(runGit(work, ['rev-parse', 'HEAD'])).toBe(head);
+
+    // Read-only subcommand help still exits 0 under GSTACK_DRY_RUN=1.
+    expect(runBin(SHIP_QUEUE_BIN, ['train', '--help'], { ...shimEnv, GSTACK_DRY_RUN: '1' }, work).status).toBe(EXIT_OK);
+    expect(runBin(SHIP_QUEUE_BIN, ['wave', '--help'], { ...shimEnv, GSTACK_DRY_RUN: '1' }, work).status).toBe(EXIT_OK);
 
     // Negative control: unset / '0' reaches normal ship-queue execution (invokes gh shim).
     for (const val of [undefined, '0']) {

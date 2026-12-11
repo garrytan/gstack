@@ -114,18 +114,23 @@ function assertNonNegFinite(value: number, label: string): number {
   return roundUsd(value);
 }
 
-export function parseDeadlineEpoch(raw: string | undefined): number | null {
+export function parseDeadlineEpoch(raw: string | undefined, env?: BreakerEnv): number | null {
+  if (env?.GSTACK_TIME_BUDGET?.trim().toLowerCase() === 'off') return null;
   if (raw === undefined) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (!/^[1-9]\d{0,12}$/.test(trimmed)) {
-    throw new BreakerUsageError(`Invalid GSTACK_DEADLINE_EPOCH: ${JSON.stringify(raw)} (expected positive integer epoch seconds)`);
+  if (!/^[1-9]\d{0,10}$/.test(trimmed)) {
+    throw new BreakerUsageError(`Invalid GSTACK_DEADLINE_EPOCH: ${JSON.stringify(raw)} (expected Unix epoch seconds, 1-11 digits)`);
   }
   const epoch = Number(trimmed);
   if (!Number.isSafeInteger(epoch) || epoch <= 0) {
     throw new BreakerUsageError(`Invalid GSTACK_DEADLINE_EPOCH: ${JSON.stringify(raw)}`);
   }
   return epoch;
+}
+
+function safeEnvDeadline(env: BreakerEnv): number | null {
+  try { return parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env); } catch { return null; }
 }
 
 export function validateRunId(runId: string): string {
@@ -311,8 +316,8 @@ function readState(filePath: string, runId: string): ReadStateResult {
   }
 }
 
-function effectiveDeadline(capsDeadline: number | null, env: BreakerEnv): number | null {
-  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH);
+function effectiveDeadline(capsDeadline: number | null, env: BreakerEnv, lenientEnv = false): number | null {
+  const envDeadline = lenientEnv ? safeEnvDeadline(env) : parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
   if (capsDeadline !== null && envDeadline !== null) return Math.min(capsDeadline, envDeadline);
   return capsDeadline ?? envDeadline;
 }
@@ -372,24 +377,59 @@ function corruptResult(statePath: string, reason: string): BreakerEvalResult {
 export function initBreaker(opts: InitBreakerOptions): BreakerEvalResult {
   const env = opts.env ?? process.env;
   const runId = validateRunId(opts.runId);
-  const nowIso = new Date(opts.nowMs ?? Date.now()).toISOString();
-  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH);
-  let deadlineEpoch: number | null = envDeadline;
-  if (opts.deadlineEpoch !== undefined && opts.deadlineEpoch !== null) {
-    deadlineEpoch = assertNonNegInt(opts.deadlineEpoch, 'deadlineEpoch');
-    if (deadlineEpoch <= 0) throw new BreakerUsageError('deadlineEpoch must be a positive integer');
+  const nowMs = opts.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
+  let explicitDeadline: number | null | undefined;
+  if (opts.deadlineEpoch !== undefined) {
+    if (opts.deadlineEpoch === null) explicitDeadline = null;
+    else {
+      const d = assertNonNegInt(opts.deadlineEpoch, 'deadlineEpoch');
+      if (d <= 0 || d > 99_999_999_999) throw new BreakerUsageError('deadlineEpoch must be Unix epoch seconds (1-11 digits)');
+      explicitDeadline = d;
+    }
   }
-  const caps: BreakerCaps = {
-    maxCiRetries: opts.maxCiRetries !== undefined ? assertNonNegInt(opts.maxCiRetries, 'maxCiRetries') : DEFAULT_BREAKER_CAPS.maxCiRetries,
-    maxFixRounds: opts.maxFixRounds !== undefined ? assertNonNegInt(opts.maxFixRounds, 'maxFixRounds') : DEFAULT_BREAKER_CAPS.maxFixRounds,
-    maxMutations: opts.maxMutations !== undefined ? assertNonNegInt(opts.maxMutations, 'maxMutations') : DEFAULT_BREAKER_CAPS.maxMutations,
-    maxSpendUsd: opts.maxSpendUsd !== undefined && opts.maxSpendUsd !== null ? assertNonNegFinite(opts.maxSpendUsd, 'maxSpendUsd') : null,
-    deadlineEpoch,
-  };
+  const nextCi = opts.maxCiRetries !== undefined ? assertNonNegInt(opts.maxCiRetries, 'maxCiRetries') : undefined;
+  const nextFix = opts.maxFixRounds !== undefined ? assertNonNegInt(opts.maxFixRounds, 'maxFixRounds') : undefined;
+  const nextMut = opts.maxMutations !== undefined ? assertNonNegInt(opts.maxMutations, 'maxMutations') : undefined;
+  const nextSpend = opts.maxSpendUsd !== undefined
+    ? (opts.maxSpendUsd === null ? null : assertNonNegFinite(opts.maxSpendUsd, 'maxSpendUsd'))
+    : undefined;
   const filePath = breakerStatePath(runId, env);
-  const state = defaultState(runId, nowIso, caps);
-  withFileLock(filePath, () => writeAtomicJson(filePath, state));
-  return okResult(state, env, filePath, true);
+
+  return withFileLock(filePath, () => {
+    const existing = readState(filePath, runId);
+    if (existing.kind === 'corrupt') return corruptResult(filePath, existing.reason);
+    if (existing.kind === 'ok') {
+      const state = existing.state;
+      if (state.tripped) return trippedResult(state.tripped, state, filePath);
+      state.caps = {
+        maxCiRetries: nextCi ?? state.caps.maxCiRetries,
+        maxFixRounds: nextFix ?? state.caps.maxFixRounds,
+        maxMutations: nextMut ?? state.caps.maxMutations,
+        maxSpendUsd: nextSpend !== undefined ? nextSpend : state.caps.maxSpendUsd,
+        deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : (state.caps.deadlineEpoch ?? envDeadline),
+      };
+      state.updatedAt = nowIso;
+      const trip = evaluateLimits(state, env, nowMs);
+      if (trip) {
+        state.tripped = trip;
+        writeAtomicJson(filePath, state);
+        return trippedResult(trip, state, filePath);
+      }
+      writeAtomicJson(filePath, state);
+      return okResult(state, env, filePath, false);
+    }
+    const state = defaultState(runId, nowIso, {
+      maxCiRetries: nextCi ?? DEFAULT_BREAKER_CAPS.maxCiRetries,
+      maxFixRounds: nextFix ?? DEFAULT_BREAKER_CAPS.maxFixRounds,
+      maxMutations: nextMut ?? DEFAULT_BREAKER_CAPS.maxMutations,
+      maxSpendUsd: nextSpend !== undefined ? nextSpend : null,
+      deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : envDeadline,
+    });
+    writeAtomicJson(filePath, state);
+    return okResult(state, env, filePath, true);
+  });
 }
 
 export function recordBreaker(opts: RecordBreakerOptions): BreakerEvalResult {
@@ -402,7 +442,7 @@ export function recordBreaker(opts: RecordBreakerOptions): BreakerEvalResult {
   }
   const costUsd = opts.costUsd !== undefined ? assertNonNegFinite(opts.costUsd, 'costUsd') : undefined;
   if (opts.kind === 'spend' && costUsd === undefined) throw new BreakerUsageError('record --kind spend requires --cost-usd <amount>');
-  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH);
+  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
   const filePath = breakerStatePath(runId, env);
 
   return withFileLock(filePath, () => {
@@ -445,7 +485,7 @@ export function tripBreaker(opts: TripBreakerOptions): BreakerEvalResult {
   if (!(BREAKER_TRIP_KINDS as readonly string[]).includes(rawKind) || rawKind === 'corrupt') {
     throw new BreakerUsageError(`Invalid trip kind: ${rawKind}`);
   }
-  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH);
+  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
   const filePath = breakerStatePath(runId, env);
 
   return withFileLock(filePath, () => {
@@ -469,16 +509,16 @@ export function checkBreaker(opts: CheckBreakerOptions): BreakerEvalResult {
   const runId = validateRunId(opts.runId);
   const nowMs = opts.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH);
+  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
   const filePath = breakerStatePath(runId, env);
 
-  const evalState = (): BreakerEvalResult => {
+  const evalLocked = (): BreakerEvalResult => {
     const existing = readState(filePath, runId);
     if (existing.kind === 'corrupt') return corruptResult(filePath, existing.reason);
-    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso);
+    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso, { deadlineEpoch: envDeadline });
     const trip = evaluateLimits(state, env, nowMs);
     if (trip) {
-      if (existing.kind === 'ok' && !state.tripped) {
+      if (!state.tripped) {
         state.tripped = trip;
         state.updatedAt = nowIso;
         writeAtomicJson(filePath, state);
@@ -492,7 +532,12 @@ export function checkBreaker(opts: CheckBreakerOptions): BreakerEvalResult {
     return okResult(state, env, filePath);
   };
 
-  return fs.existsSync(filePath) ? withFileLock(filePath, evalState) : evalState();
+  if (fs.existsSync(filePath)) return withFileLock(filePath, evalLocked);
+  const probe = readState(filePath, runId);
+  if (probe.kind === 'corrupt') return corruptResult(filePath, probe.reason);
+  const temp = defaultState(runId, nowIso, { deadlineEpoch: envDeadline });
+  if (evaluateLimits(temp, env, nowMs)) return withFileLock(filePath, evalLocked);
+  return evalLocked();
 }
 
 export function statusBreaker(opts: StatusBreakerOptions): BreakerStatusResult {
@@ -504,7 +549,7 @@ export function statusBreaker(opts: StatusBreakerOptions): BreakerStatusResult {
   const existing = readState(filePath, runId);
   const dryRun = isDryRun(env);
   if (existing.kind === 'corrupt') {
-    const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH);
+    const envDeadline = safeEnvDeadline(env);
     return {
       ok: false, exitCode: EXIT_BREAKER_TRIPPED, runId, exists: true, corrupt: true, corruptReason: existing.reason,
       statePath: filePath, tripped: true,
@@ -516,8 +561,9 @@ export function statusBreaker(opts: StatusBreakerOptions): BreakerStatusResult {
   }
   const exists = existing.kind === 'ok';
   const state = exists ? existing.state : defaultState(runId, new Date(nowMs).toISOString());
-  const deadline = effectiveDeadline(state.caps.deadlineEpoch, env);
-  const trip = state.tripped ?? evaluateLimits(state, env, nowMs);
+  const deadline = effectiveDeadline(state.caps.deadlineEpoch, env, true);
+  const safeEnv = safeEnvDeadline(env) === null && env.GSTACK_DEADLINE_EPOCH?.trim() ? { ...env, GSTACK_DEADLINE_EPOCH: undefined } : env;
+  const trip = state.tripped ?? evaluateLimits(state, safeEnv, nowMs);
   return {
     ok: true, exitCode: EXIT_OK, runId, exists, corrupt: false, statePath: filePath, tripped: trip !== null, trip,
     caps: state.caps, counts: state.counts, effectiveDeadlineEpoch: deadline,
@@ -529,8 +575,10 @@ export function statusBreaker(opts: StatusBreakerOptions): BreakerStatusResult {
 export function resetBreaker(opts: ResetBreakerOptions): BreakerEvalResult {
   const env = opts.env ?? process.env;
   const runId = validateRunId(opts.runId);
-  const nowIso = new Date(opts.nowMs ?? Date.now()).toISOString();
-  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH);
+  const nowMs = opts.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const nowEpoch = Math.floor(nowMs / 1000);
+  const envDeadline = safeEnvDeadline(env);
   const filePath = breakerStatePath(runId, env);
 
   return withFileLock(filePath, () => {
@@ -539,8 +587,11 @@ export function resetBreaker(opts: ResetBreakerOptions): BreakerEvalResult {
       if (existing.kind !== 'missing') fs.rmSync(filePath, { force: true });
       return { ok: true, tripped: false, dryRunBlocked: false, exitCode: EXIT_OK, line: `BREAKER: reset run=${runId} deleted=true`, state: null, statePath: filePath };
     }
+    const savedDeadline = existing.kind === 'ok' && existing.state.caps.deadlineEpoch !== null && existing.state.caps.deadlineEpoch > nowEpoch
+      ? existing.state.caps.deadlineEpoch
+      : envDeadline;
     const caps: BreakerCaps = existing.kind === 'ok'
-      ? { ...existing.state.caps, deadlineEpoch: envDeadline }
+      ? { ...existing.state.caps, deadlineEpoch: savedDeadline }
       : { ...DEFAULT_BREAKER_CAPS, deadlineEpoch: envDeadline };
     if (existing.kind === 'corrupt') fs.rmSync(filePath, { force: true });
     const fresh = defaultState(runId, nowIso, caps);

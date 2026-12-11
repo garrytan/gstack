@@ -9,8 +9,8 @@ import { guardSideEffect, isDryRun } from '../lib/breaker';
 
 const argv = process.argv.slice(2);
 const [cmd, ...rest] = argv;
-const wantsHelp = !cmd || cmd === '--help' || cmd === '-h' || rest.includes('--help') || rest.includes('-h');
-if (!wantsHelp && isDryRun() && (cmd === 'push' || cmd === 'finish' || cmd === 'commit' || cmd === 'version')) {
+const wantsHelp = !cmd || cmd === '--help' || cmd === '-h' || rest.includes('--help');
+if (!wantsHelp && isDryRun() && (cmd === 'push' || cmd === 'finish' || cmd === 'version' || cmd === 'accept')) {
   const flagVal = (name: string) => { const i = rest.indexOf(name); return i >= 0 && rest[i + 1] && !rest[i + 1]!.startsWith('-') ? rest[i + 1] : undefined; };
   const target = cmd === 'push' ? (flagVal('--branch') ?? 'origin') : (flagVal('--base') ?? 'HEAD');
   process.exit(guardSideEffect(`ship-release:${cmd}`, target).exitCode);
