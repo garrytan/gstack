@@ -18,8 +18,9 @@ import { resolveStateRoot } from '../lib/state-root';
 export interface AnalyticsEvent {
   skill: string;
   ts: string;
-  repo: string;
+  repo?: string;
   event?: string;
+  event_type?: string;
   pattern?: string;
 }
 
@@ -67,7 +68,11 @@ export function filterByPeriod(events: AnalyticsEvent[], period: string): Analyt
  * Format a report string from a list of events.
  */
 export function formatReport(events: AnalyticsEvent[], period: string = 'all'): string {
-  const skillEvents = events.filter(e => e.event !== 'hook_fire');
+  // A run is counted by the row gstack-skill-start writes. The same run's
+  // gstack-skill-end row, its telemetry row (event_type) and Codex probe rows
+  // (event) carry no repo, and counting them would tally one run three times.
+  const skillEvents = events.filter((e): e is AnalyticsEvent & { repo: string } =>
+    typeof e.repo === 'string' && e.event === undefined && e.event_type === undefined);
   const hookEvents = events.filter(e => e.event === 'hook_fire');
 
   const lines: string[] = [];

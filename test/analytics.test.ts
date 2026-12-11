@@ -4,7 +4,7 @@ import type { AnalyticsEvent } from '../scripts/analytics';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { execSync } from 'child_process';
+import { execSync, spawnSync } from 'child_process';
 
 const TMP_DIR = path.join(os.tmpdir(), 'analytics-test');
 const SCRIPT = path.resolve(import.meta.dir, '../scripts/analytics.ts');
@@ -273,5 +273,64 @@ describe('integration via runScript helper', () => {
     expect(output).toContain('git_force_push');
     expect(output).toContain('1 fire');
     expect(output).toContain('Total: 1 skill invocation, 3 hook fires');
+  });
+});
+
+// Since skill-end and telemetry rows share skill-usage.jsonl, one skill run
+// writes three rows and only the start row carries `repo`. The report sorted
+// an undefined repo and crashed.
+describe('rows written by today\'s skill runs', () => {
+  const RUN_ROWS = [
+    '{"skill":"review","ts":"2026-03-18T10:00:00Z","repo":"app"}',
+    '{"skill":"review","duration_s":"42","outcome":"success","browse":"false","session":"s1","ts":"2026-03-18T10:01:00Z"}',
+    '{"v":1,"ts":"2026-03-18T10:01:00Z","event_type":"skill_run","skill":"review","session_id":"s1","duration_s":42,"outcome":"success","_repo_slug":"app","_branch":"main"}',
+  ];
+
+  test('one run counts once and groups under its repo', () => {
+    const report = formatReport(parseJSONL(RUN_ROWS.join('\n')));
+    expect(report).toContain('/review');
+    expect(report).toContain('1 invocation');
+    expect(report).toContain('app: review(1)');
+    expect(report).toContain('Total: 1 skill invocation, 0 hook fires');
+  });
+
+  test('end, telemetry and Codex probe rows alone count as no run', () => {
+    const report = formatReport(parseJSONL([
+      RUN_ROWS[1],
+      RUN_ROWS[2],
+      '{"skill":"codex","event":"timeout","duration_s":"300","ts":"2026-03-18T11:00:00Z"}',
+    ].join('\n')));
+    expect(report).not.toContain('By Repo');
+    expect(report).not.toContain('Top Skills');
+    expect(report).toContain('Total: 0 skill invocations, 0 hook fires');
+  });
+
+  test('a start row whose repo is not a string is skipped', () => {
+    const report = formatReport(parseJSONL([
+      '{"skill":"qa","ts":"2026-03-18T10:00:00Z","repo":null}',
+      '{"skill":"ship","ts":"2026-03-18T10:00:00Z","repo":"app"}',
+    ].join('\n')));
+    expect(report).toContain('app: ship(1)');
+    expect(report).not.toContain('/qa');
+    expect(report).toContain('Total: 1 skill invocation, 0 hook fires');
+  });
+
+  test('the real script reports a state folder holding these rows', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'analytics-home-'));
+    try {
+      fs.mkdirSync(path.join(home, 'analytics'), { recursive: true });
+      fs.writeFileSync(path.join(home, 'analytics', 'skill-usage.jsonl'), RUN_ROWS.join('\n') + '\n');
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+      delete env.GSTACK_STATE_ROOT;
+      delete env.GSTACK_STATE_DIR;
+      env.GSTACK_HOME = home;
+      const res = spawnSync(process.execPath, ['run', SCRIPT, '--period', 'all'], { env, encoding: 'utf-8', timeout: 30_000 });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toContain('app: review(1)');
+      expect(res.stdout).toContain('Total: 1 skill invocation, 0 hook fires');
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });
