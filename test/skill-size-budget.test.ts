@@ -285,7 +285,55 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     );
   });
 
-  test('catalog token estimate stays compressed (v1.45 target ≤ 7000)', () => {
+  test('extractDescription parses YAML scalars and stops at hyphenated and block keys', () => {
+    const inlineMd = [
+      '---',
+      'name: sample',
+      'description: "Short inline description. (gstack)"',
+      'allowed-tools:',
+      '  - Bash',
+      'triggers:',
+      '  - sample trigger',
+      'hooks:',
+      '  PreToolUse: []',
+      'contract:',
+      '  version: 1',
+      'gbrain:',
+      '  schema: 1',
+      '---',
+      '# Body',
+    ].join('\n');
+    expect(extractDescription(inlineMd)).toBe('Short inline description. (gstack)');
+
+    const blockMd = [
+      '---',
+      'name: sample',
+      'description: |+',
+      '  First line of block description.',
+      '  Second line of block description. (gstack)',
+      'allowed-tools:',
+      '  - Read',
+      'triggers:',
+      '  - sample trigger',
+      '---',
+      '# Body',
+    ].join('\n');
+    expect(extractDescription(blockMd)).toBe('First line of block description.\nSecond line of block description. (gstack)');
+
+    const foldedPlainMd = [
+      '---',
+      'name: sample',
+      'description: First line',
+      '  continued on second line. (gstack)',
+      'allowed-tools:',
+      '  - Read',
+      '---',
+      '# Body',
+    ].join('\n');
+    expect(extractDescription(foldedPlainMd)).toBe('First line continued on second line. (gstack)');
+  });
+
+  test('catalog token estimate stays compressed around true descriptions (target ≤ 2300)', () => {
     // Measure COMMITTED content (git show HEAD:), not the live tree. Under
     // the parallel free-suite runner, sibling workers regenerate real
     // SKILL.md files mid-run (gen-skill-docs regen tests), so the live-tree
@@ -309,10 +357,10 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     }
     const catalogTokens = Math.round(descriptionBytes / 4);
     const trackedCount = trackedPaths.length;
-    const v145Target = 7000;
-    if (catalogTokens <= v145Target) {
+    const catalogTarget = 2300;
+    if (catalogTokens <= catalogTarget) {
       // eslint-disable-next-line no-console
-      console.log(`[skill-size-budget] catalog OK: ~${catalogTokens} tokens (target ≤${v145Target}, ${trackedCount} tracked skills)`);
+      console.log(`[skill-size-budget] catalog OK: ~${catalogTokens} tokens (target ≤${catalogTarget}, ${trackedCount} tracked skills)`);
       return;
     }
     const overrideReason = process.env.GSTACK_SIZE_BUDGET_OVERRIDE_REASON?.trim();
@@ -320,12 +368,12 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       logBudgetOverride({
         scope: 'skill-size-budget-catalog',
         reason: overrideReason,
-        details: { target: v145Target, observed: catalogTokens },
+        details: { target: catalogTarget, observed: catalogTokens },
       });
       return;
     }
     throw new Error(
-      `Catalog token estimate regressed past v1.45 target: ${catalogTokens} tokens > ${v145Target}. ` +
+      `Catalog token estimate regressed past target: ${catalogTokens} tokens > ${catalogTarget}. ` +
       `T4 catalog trim should keep this under control. Override: set GSTACK_SIZE_BUDGET_OVERRIDE_REASON to allow.`,
     );
   });

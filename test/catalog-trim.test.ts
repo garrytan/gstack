@@ -256,6 +256,38 @@ describe('buildTrimmedDescription', () => {
     const lead = 'x'.repeat(200) + '.';
     expect(buildTrimmedDescription(parts(lead), ['review my changes'])).toBe(lead + ' (gstack)');
   });
+
+  test('preserves a short negative-trigger boundary sentence when it fits with triggers under 160 chars', () => {
+    const out = buildTrimmedDescription(
+      parts('Find low-value tests.', 'Report-only unless you approve a batch. Use when auditing tests.'),
+      ['audit the test suite', 'find low-value tests'],
+    );
+    expect(out).toBe('Find low-value tests. Report-only unless you approve a batch. Use for: audit the test suite, find low-value tests. (gstack)');
+    expect(out.length).toBeLessThanOrEqual(160);
+  });
+
+  test('does not duplicate a boundary when the lead already carries one', () => {
+    const out = buildTrimmedDescription(
+      parts('Find duplicates (report-only).', 'Recommendations only. Use when deduplicating.'),
+      ['find code worth sharing'],
+    );
+    expect(out).toBe('Find duplicates (report-only). Use for: find code worth sharing. (gstack)');
+  });
+
+  test('skips a boundary sentence when keeping it would starve the first trigger or exceed 160 chars', () => {
+    const lead = 'Ship it: merge the base, run tests, review the diff, bump VERSION and CHANGELOG, push and create a PR.';
+    const out = buildTrimmedDescription(
+      parts(lead, 'Deploying is /land-and-deploy.'),
+      ['ship it', 'create a pr', 'push to main'],
+    );
+    expect(out).toBe(`${lead} Use for: ship it, create a pr, push to main. (gstack)`);
+    expect(out.length).toBeLessThanOrEqual(160);
+  });
+
+  test('does not repeat a trigger-sentence lead after appending a boundary sentence', () => {
+    const out = buildTrimmedDescription(parts('Use when testing.', 'Not for deployment.'));
+    expect(out).toBe('Use when testing. Not for deployment. (gstack)');
+  });
 });
 
 describe('applyCatalogTrim', () => {

@@ -6,11 +6,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
+  DIFF_PATHSPECS,
   applyPythonKnockout,
   applyTsJsKnockout,
   extractPythonFunctions,
   extractTsJsFunctions,
   formatKnockoutSummary,
+  parseUnifiedDiffHunks,
+  resolveDiffHunks,
   runKnockout,
   type KnockoutReport,
 } from '../lib/test-knockout';
@@ -129,6 +132,76 @@ describe('extractTsJsFunctions', () => {
       const out = applyTsJsKnockout(tsx, fn);
       expect(() => transpiler.transformSync(out)).not.toThrow();
     }
+  });
+
+  test('computes exact endLine across template interpolations and multiline concise arrows', () => {
+    const src = [
+      'export function withTemplate(name: string): string {',
+      '  const msg = `hello ${name}`;',
+      '  const nested = `outer ${`inner ${name}`}`;',
+      '  return msg + nested;',
+      '}',
+      '',
+      'export const multilineTpl = (who: string) => `',
+      '  line one ${who}',
+      '  line two',
+      '`;',
+      '',
+      'export const blockArrow = (x: number) => {',
+      '  return x + 1;',
+      '};',
+    ].join('\n');
+
+    const fns = extractTsJsFunctions(src, 'src/spans.ts', 'ts');
+    expect(fns.map((f) => ({ name: f.name, line: f.line, endLine: f.endLine }))).toEqual([
+      { name: 'withTemplate', line: 1, endLine: 5 },
+      { name: 'multilineTpl', line: 7, endLine: 10 },
+      { name: 'blockArrow', line: 12, endLine: 14 },
+    ]);
+  });
+});
+
+describe('parseUnifiedDiffHunks', () => {
+  test('parses multi-hunk ranges, pure deletions, spaces, C-quoted UTF-8 paths, and ignores fake headers inside hunk payloads', () => {
+    const diff = [
+      'diff --git a/src/my file.ts b/src/my file.ts',
+      '--- a/src/my file.ts\t',
+      '+++ b/src/my file.ts\t',
+      '@@ -3,0 +4,2 @@',
+      '+// added line 4',
+      '++++ b/fake-injected.ts',
+      '@@ -12,2 +13,0 @@',
+      '-const deadA = 1;',
+      '-@@ -99,1 +99,1 @@',
+      'diff --git a/src/top.ts b/src/top.ts',
+      '--- a/src/top.ts',
+      '+++ b/src/top.ts',
+      '@@ -1,2 +0,0 @@',
+      '-// removed header 1',
+      '-// removed header 2',
+      'diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"',
+      '--- "a/src/caf\\303\\251.ts"',
+      '+++ "b/src/caf\\303\\251.ts"',
+      '@@ -7 +7 @@',
+      '-return 1;',
+      '+return 2;',
+      'diff --git a/src/gone.ts b/src/gone.ts',
+      '--- a/src/gone.ts',
+      '+++ /dev/null',
+      '@@ -1,2 +0,0 @@',
+      '-export function gone() {}',
+      '-',
+      '',
+    ].join('\n');
+
+    const parsed = parseUnifiedDiffHunks(diff);
+    expect([...parsed.keys()]).toEqual(['src/my file.ts', 'src/top.ts', 'src/café.ts']);
+    expect(parsed.get('src/my file.ts')).toEqual([
+      { start: 4, end: 5 },
+      { start: 13, end: 14 },
+    ]);
+    expect(parsed.get('src/top.ts')).toEqual([{ start: 1, end: 1 }]);
+    expect(parsed.get('src/café.ts')).toEqual([{ start: 7, end: 7 }]);
   });
 });
 
@@ -287,6 +360,7 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     expect(runCli(['--file', 'src/missing.ts', '--cmd', 'true'], dir).status).toBe(2);
     expect(runCli(['--file', '../outside.ts', '--cmd', 'true'], dir).status).toBe(2);
     expect(runCli(['--diff', '--output=/tmp/should-not-write', '--cmd', 'true'], dir).status).toBe(2);
+    expect(runCli(['--diff-base', '--output=/tmp/should-not-write', '--cmd', 'true'], dir).status).toBe(2);
     expect(runCli(['--file', 'src/math.ts', '--cmd', bunTestCmd('test/math.test.ts'), '--timeout', '0'], dir).status).toBe(2);
 
     // Bounded timeout + process-group cleanup
@@ -352,6 +426,165 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     expect(subRun.status).toBe(0);
     expect((JSON.parse(subRun.stdout) as KnockoutReport).files).toEqual(['math.ts']);
     expect(snapshotTree(dir)).toEqual(before);
+  });
+
+  test('--diff-base scopes mutations to functions intersecting diff hunks (5-fn tail edit, pure deletion, top-level-only edit, explicit files override)', async () => {
+    const dir = mkTmp('gstack-ko-hunks-');
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    const git = (args: string[]) => {
+      const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 15_000 });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+
+    const baseSource = [
+      '// module header',
+      "import { helper } from './helper';",
+      '',
+      'export function fn1(x: number): number {',
+      '  return x + 1;',
+      '}',
+      '',
+      'export function fn2(x: number): number {',
+      '  const unusedStep = x * 10;',
+      '  return x + 2;',
+      '}',
+      '',
+      'export function fn3(x: number): number {',
+      '  return x + 3;',
+      '}',
+      '',
+      'export function fn4(x: number): number {',
+      '  return x + 4;',
+      '}',
+      '',
+      'export function fn5(x: number): number {',
+      '  const msg = `val=${x}`;',
+      '  return helper(msg.length);',
+      '}',
+      '',
+    ].join('\n');
+
+    fs.writeFileSync(path.join(dir, 'src', 'helper.ts'), 'export function helper(n: number): number {\n  return n + 1;\n}\n');
+    fs.writeFileSync(path.join(dir, 'src', 'five.ts'), baseSource);
+    fs.writeFileSync(path.join(dir, 'test', 'five.test.ts'), [
+      "import { expect, test } from 'bun:test';",
+      "import { fn2, fn5 } from '../src/five';",
+      "test('covers fn2 and fn5', () => {",
+      '  expect(fn2(1)).toBe(3);',
+      '  expect(fn5(5)).toBeGreaterThan(0);',
+      '});',
+      '',
+    ].join('\n'));
+    git(['init', '-q']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test User']);
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'init']);
+
+    // 1. Touch ONLY fn5 (at the bottom, after a template literal) — fn1..fn4 must NOT be mutated, even with maxFunctions: 2
+    fs.writeFileSync(path.join(dir, 'src', 'five.ts'), baseSource.replace('return helper(msg.length);', 'return helper(msg.length) + 1;'));
+    const tailReport = await runKnockout({
+      root: dir,
+      diffBase: 'HEAD',
+      cmd: bunTestCmd('test/five.test.ts'),
+      maxFunctions: 2,
+      timeoutMs: 30_000,
+    });
+    expect(tailReport.ok).toBe(true);
+    expect(tailReport.files).toEqual(['src/five.ts']);
+    expect(tailReport.results.map((r) => [r.name, r.status])).toEqual([['fn5', 'KILLED']]);
+    expect(tailReport.summary.truncated).toBe(0);
+
+    // CLI --diff-base alias produces the same scoped result
+    const cliAlias = runCli(['--diff-base', 'HEAD', '--cmd', bunTestCmd('test/five.test.ts'), '--json'], dir);
+    expect(cliAlias.status).toBe(0);
+    expect((JSON.parse(cliAlias.stdout) as KnockoutReport).results.map((r) => r.name)).toEqual(['fn5']);
+
+    // 2. Explicit files: [...] without diffBase preserves full-file discovery (all 5 functions)
+    const explicitOnly = await runKnockout({
+      root: dir,
+      files: ['src/five.ts'],
+      cmd: bunTestCmd('test/five.test.ts'),
+      timeoutMs: 30_000,
+    });
+    expect(explicitOnly.results.map((r) => r.name)).toEqual(['fn1', 'fn2', 'fn3', 'fn4', 'fn5']);
+
+    // Explicit files: [...] combined with diffBase keeps full-file discovery for explicit files while filtering diff-only files
+    fs.writeFileSync(path.join(dir, 'src', 'helper.ts'), '// top comment\nexport function helper(n: number): number {\n  return n + 1;\n}\n');
+    const mixedReport = await runKnockout({
+      root: dir,
+      files: ['src/five.ts'],
+      diffBase: 'HEAD',
+      cmd: bunTestCmd('test/five.test.ts'),
+      timeoutMs: 30_000,
+    });
+    expect(mixedReport.results.map((r) => r.name)).toEqual(['fn1', 'fn2', 'fn3', 'fn4', 'fn5']);
+    git(['checkout', '--', 'src/helper.ts']);
+
+    // 3. Pure-deletion hunk inside fn2 marks ONLY enclosing fn2 as touched
+    fs.writeFileSync(path.join(dir, 'src', 'five.ts'), baseSource.replace('  const unusedStep = x * 10;\n', ''));
+    const delHunks = resolveDiffHunks(dir, 'HEAD');
+    expect(delHunks.get('src/five.ts')).toEqual([{ start: 8, end: 9 }]);
+    const delReport = await runKnockout({
+      root: dir,
+      diffBase: 'HEAD',
+      cmd: bunTestCmd('test/five.test.ts'),
+      timeoutMs: 30_000,
+    });
+    expect(delReport.ok).toBe(true);
+    expect(delReport.results.map((r) => [r.name, r.status])).toEqual([['fn2', 'KILLED']]);
+
+    // 4. Edit ONLY top-level imports/comments -> 0 targets mutated
+    fs.writeFileSync(path.join(dir, 'src', 'five.ts'), baseSource.replace('// module header', '// updated header\nconst TOP_CONST = 1;'));
+    const topOnlyReport = await runKnockout({
+      root: dir,
+      diffBase: 'HEAD',
+      cmd: bunTestCmd('test/five.test.ts'),
+      timeoutMs: 30_000,
+    });
+    expect(topOnlyReport.ok).toBe(true);
+    expect(topOnlyReport.files).toEqual(['src/five.ts']);
+    expect(topOnlyReport.results).toEqual([]);
+    expect(topOnlyReport.summary.total).toBe(0);
+
+    // 5. Files marked -diff in .gitattributes and unrelated large non-source files do not drop targets or bloat diff output
+    git(['checkout', '--', 'src/five.ts']);
+    fs.writeFileSync(path.join(dir, '.gitattributes'), '*.js -diff\n');
+    fs.writeFileSync(path.join(dir, 'src', 'attr.js'), 'export function untouched() { return 1; }\n\nexport function edited() { return 2; }\n');
+    fs.writeFileSync(path.join(dir, 'data.csv'), 'header\n');
+    git(['add', '.gitattributes', 'src/attr.js', 'data.csv']);
+    git(['commit', '-q', '-m', 'add gitattributes and data']);
+    fs.writeFileSync(path.join(dir, 'src', 'attr.js'), 'export function untouched() { return 1; }\n\nexport function edited() { return 3; }\n');
+    fs.writeFileSync(path.join(dir, 'data.csv'), 'x'.repeat(200_000) + '\n');
+    // Verify git itself excludes non-source CSV before language filtering
+    const rawDiff = spawnSync(
+      'git',
+      ['-c', 'core.quotepath=false', 'diff', '-U0', '--text', '--no-textconv', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--diff-filter=ACMR', '--end-of-options', 'HEAD', '--', ...DIFF_PATHSPECS],
+      { cwd: dir, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(rawDiff.status, rawDiff.stderr).toBe(0);
+    expect(rawDiff.stdout).not.toContain('data.csv');
+    expect(rawDiff.stdout).toContain('src/attr.js');
+
+    const attrHunks = resolveDiffHunks(dir, 'HEAD');
+    expect([...attrHunks.keys()]).toEqual(['src/attr.js']);
+    expect(attrHunks.get('src/attr.js')).toEqual([{ start: 3, end: 3 }]);
+
+    // Inherited Git pathspec env vars must not disable matching on nested files
+    for (const envVar of ['GIT_LITERAL_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']) {
+      const prev = process.env[envVar];
+      process.env[envVar] = '1';
+      try {
+        const hunksWithEnv = resolveDiffHunks(dir, 'HEAD');
+        expect([...hunksWithEnv.keys()], envVar).toEqual(['src/attr.js']);
+        expect(hunksWithEnv.get('src/attr.js'), envVar).toEqual([{ start: 3, end: 3 }]);
+      } finally {
+        if (prev === undefined) delete process.env[envVar];
+        else process.env[envVar] = prev;
+      }
+    }
   });
 });
 
@@ -429,5 +662,73 @@ describe.skipIf(!PY_BIN)('bin/gstack-test-knockout end-to-end (Python)', () => {
     const greetMut = applyPythonKnockout(fs.readFileSync(path.join(dir, 'calc.py'), 'utf8'), greetFn);
     expect(greetMut).toContain('return n');
     expect(greetMut).not.toContain('reif');
+  });
+
+  test('--diff-base mutates only the Python function intersecting a diff hunk', async () => {
+    const dir = mkTmp('gstack-ko-py-hunks-');
+    const git = (args: string[]) => {
+      const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 15_000 });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    const basePy = [
+      '"""Multi-function module."""',
+      '',
+      'def first(x: int) -> int:',
+      '    return x + 1',
+      '',
+      'def middle(x: int) -> int:',
+      '    step = x * 2',
+      '    return step + 1',
+      '',
+      'def last(x: int) -> int:',
+      '    return x + 9',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(dir, 'ops.py'), basePy);
+    fs.writeFileSync(path.join(dir, 'test_ops.py'), [
+      'import unittest',
+      'import ops',
+      '',
+      'class TestOps(unittest.TestCase):',
+      '    def test_middle(self):',
+      '        self.assertGreater(ops.middle(3), 0)',
+      '',
+      'if __name__ == "__main__":',
+      '    unittest.main()',
+      '',
+    ].join('\n'));
+    git(['init', '-q']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test User']);
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'init']);
+
+    // Edit only the middle function
+    fs.writeFileSync(path.join(dir, 'ops.py'), basePy.replace('return step + 1', 'return step + 2'));
+    const report = await runKnockout({
+      root: dir,
+      diffBase: 'HEAD',
+      cmd: `${PY_BIN} test_ops.py`,
+      timeoutMs: 30_000,
+    });
+    expect(report.ok).toBe(true);
+    expect(report.files).toEqual(['ops.py']);
+    expect(report.results.map((r) => [r.name, r.status])).toEqual([['middle', 'KILLED']]);
+
+    // Pure deletion inside middle still targets only middle
+    const withExtraLine = basePy.replace('    return step + 1', '    _extra = step\n    return step + 1');
+    fs.writeFileSync(path.join(dir, 'ops.py'), withExtraLine);
+    git(['add', 'ops.py']);
+    git(['commit', '-q', '-m', 'add extra line']);
+    fs.writeFileSync(path.join(dir, 'ops.py'), basePy);
+    const pyDelReport = await runKnockout({
+      root: dir,
+      diffBase: 'HEAD',
+      cmd: `${PY_BIN} test_ops.py`,
+      timeoutMs: 30_000,
+    });
+    expect(pyDelReport.ok).toBe(true);
+    expect(pyDelReport.results.map((r) => [r.name, r.status])).toEqual([['middle', 'KILLED']]);
   });
 });

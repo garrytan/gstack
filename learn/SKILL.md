@@ -2,7 +2,7 @@
 name: learn
 preamble-tier: 2
 version: 1.1.0
-description: "Manage project learnings. Use for: show learnings, learn my taste."
+description: "Manage project learnings. Use for: show learnings, learn my taste. (gstack)"
 triggers:
   - show learnings
   - learn my taste

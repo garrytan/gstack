@@ -33,7 +33,7 @@ import { FULL_PREAMBLE_REFERENCE_PATH, HOT_PATH_PREAMBLE_MAX_BYTES } from './res
 import { OPT_IN_MANIFEST_FILE, renderOptInManifestJson } from '../lib/skill-packs';
 import { addLoadGrant } from './resolvers/load-injection';
 import { extractVoiceTriggers } from './resolvers/voice-triggers';
-import { cutWords, frontmatterList, triggerList, triggerSentence, withTriggerLead } from '../lib/skill-triggers';
+import { boundarySentence, cutWords, frontmatterList, hasBoundaryClause, triggerList, triggerSentence, withTriggerLead } from '../lib/skill-triggers';
 import { ALL_HOST_NAMES, resolveHostArg, getHostConfig } from '../hosts/index';
 import type { HostConfig } from './host-config';
 
@@ -407,13 +407,25 @@ export function splitCatalogDescription(description: string): CatalogParts {
 const CATALOG_WHEN_MAX = 64;
 const CATALOG_DESCRIPTION_MAX = 160;
 
-/** Build the catalog-trimmed `description:` block: the lead, then the when-to-use clause when it fits and adds something. */
+/** Build the catalog-trimmed `description:` block: the lead, a short scope/negative-trigger boundary when it fits without starving triggers, then the when-to-use clause. */
 export function buildTrimmedDescription(parts: CatalogParts, triggers: string[] = []): string {
-  const lead = parts.lead.trim();
+  const originalLead = parts.lead.trim();
+  let lead = originalLead;
   const suffix = parts.hasGstackTag ? ' (gstack)' : '';
+  const sentence = triggerSentence(`${originalLead} ${parts.routingProse}`);
+  const extraTriggerSentence = sentence && sentence !== originalLead ? sentence : '';
+  if (!hasBoundaryClause(lead)) {
+    const boundary = boundarySentence(parts.routingProse);
+    if (boundary && boundary !== lead) {
+      const combined = `${lead} ${boundary}`;
+      const firstTrigger = triggers.length ? triggerList(triggers.slice(0, 1), CATALOG_WHEN_MAX) : '';
+      const minWhenRoom = firstTrigger ? Math.max(20, firstTrigger.length) : (extraTriggerSentence ? 20 : 0);
+      const rem = CATALOG_DESCRIPTION_MAX - combined.length - suffix.length - (minWhenRoom > 0 ? 1 : 0);
+      if (rem >= minWhenRoom) lead = combined;
+    }
+  }
   const room = Math.min(CATALOG_WHEN_MAX, CATALOG_DESCRIPTION_MAX - lead.length - suffix.length - 1);
-  const sentence = triggerSentence(`${lead} ${parts.routingProse}`);
-  const when = room < 20 ? '' : triggerList(triggers, room) || (sentence && sentence !== lead ? cutWords(sentence, room) : '');
+  const when = room < 20 ? '' : triggerList(triggers, room) || (extraTriggerSentence ? cutWords(extraTriggerSentence, room) : '');
   return when ? `${lead} ${when}${suffix}` : `${lead}${suffix}`;
 }
 
