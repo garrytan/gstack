@@ -2339,6 +2339,24 @@ or export the variable your provider's `env_key` names.
 
 **Expected result.** `CODEX_MODE: ready`.
 
+<a id="codex-mode-offline"></a>
+### `CODEX_MODE: offline`
+
+**Meaning.** `GSTACK_OFFLINE` is set to an active value (anything other than
+empty, `0`, `false`, `off`, or `no`, such as `GSTACK_OFFLINE=1`). Both
+`gstack-codex-probe preflight` and skill preflight blocks skip Codex CLI,
+authentication, sandbox, and model checks without logging `codex_auth_failed`.
+Explicit opt-out (`GSTACK_NO_VOICE=1`, `CODEX_MODE=disabled`, or
+`codex_reviews=disabled`) and running inside the same harness (`under_codex` /
+`under_current_harness`) still take precedence. Outside coverage is reported as unavailable, never as a pass;
+workflows with a native fallback use it, and standalone `/review` skips the
+Codex pass cleanly.
+
+**Fix.** To re-enable outside Codex reviews, unset `GSTACK_OFFLINE` (or set
+`GSTACK_OFFLINE=0`) and re-run the review.
+
+**Expected result.** `CODEX_MODE: ready`.
+
 <a id="outside-review-disabled"></a>
 ### `Codex review skipped (codex_reviews disabled)` / `CODEX_MODE: disabled`
 
