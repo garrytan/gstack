@@ -17,6 +17,8 @@
  *                 downgrades only a touched file with no lane, after the
  *                 selected tests ran: a red lane stays `fail`)
  *   strays.allow  root files or new top-level directories that are intentional
+ *   diff_guard    `{ allow?, guardrail_globs?, guardrail_mode? }`: base-only
+ *                 allowlist, extra guardrail globs, and warn|fail guardrail mode
  *   local         `<workflow.yml>/<job>` lanes a local run satisfies (a
  *                 platform-agnostic toolchain, or a repo whose CI is off):
  *                 their tests run here instead of becoming requires-remote
@@ -108,6 +110,7 @@ export interface PregateConfig {
   selection: Record<string, string>;
   warn: string[];
   strays: { allow: string[] };
+  diff_guard: DiffGuardConfig;
   local: string[];
   guards: Guard[];
   serial_patterns: string[];
@@ -123,6 +126,9 @@ export interface PregateConfig {
   /** Folder globs whose Playwright specs stay out of the local lane (#4709); never another test. */
   local_skip: string[];
 }
+export type DiffGuardGuardrailMode = 'warn' | 'fail';
+export interface DiffGuardConfig { allow: string[]; guardrail_globs: string[]; guardrail_mode: DiffGuardGuardrailMode }
+export const DEFAULT_DIFF_GUARD: DiffGuardConfig = { allow: [], guardrail_globs: [], guardrail_mode: 'warn' };
 export interface Guard { id: string; when: string[]; command: string; fix?: string; timeout_s?: number }
 /** A shape entry: a finding id or category, scoped by path globs and/or regexes anchored at the finding. */
 export interface PatternEntry { finding: string; paths?: string[]; pattern?: string; patterns?: string[]; reason: string }
@@ -132,12 +138,13 @@ export type AllowlistEntry = PatternEntry | PinEntry;
 export const isPinEntry = (e: AllowlistEntry): e is PinEntry => 'files' in e;
 /** An entry's regexes: `patterns`, or `pattern` alone; none for a pin or a paths-only entry. */
 export const entryPatterns = (e: AllowlistEntry): string[] => isPinEntry(e) ? [] : e.patterns ?? (e.pattern !== undefined ? [e.pattern] : []);
-export const DEFAULT_CONFIG: PregateConfig = { runner: null, dependencies: {}, empty_lanes: [], selection: {}, warn: [], strays: { allow: [] }, local: [], guards: [], serial_patterns: DEFAULT_SERIAL_PATTERNS, price_file: null, stall_timeout_s: null, timeout_s: null, step_timeout_s: null, remote_gate: null, allowlist: [], run_profiles: {}, remote_gate_runs: null, ship_lanes_from: {}, local_skip: [] };
+export const DEFAULT_CONFIG: PregateConfig = { runner: null, dependencies: {}, empty_lanes: [], selection: {}, warn: [], strays: { allow: [] }, diff_guard: DEFAULT_DIFF_GUARD, local: [], guards: [], serial_patterns: DEFAULT_SERIAL_PATTERNS, price_file: null, stall_timeout_s: null, timeout_s: null, step_timeout_s: null, remote_gate: null, allowlist: [], run_profiles: {}, remote_gate_runs: null, ship_lanes_from: {}, local_skip: [] };
 export interface ConfigError { code: ResultCodeName; path: string; message: string }
 
 export const MAX_LIST = 256;
 const MAX_COMMAND = 512;
-const KEYS = ['runner', 'dependencies', 'empty_lanes', 'selection', 'warn', 'strays', 'local', 'guards', 'serial_patterns', 'price_file', 'sealed', 'stall_timeout_s', 'timeout_s', 'step_timeout_s', 'remote_gate', 'allowlist', 'run_profiles', 'remote_gate_runs', 'ship_lanes_from', 'local_skip'];
+const KEYS = ['runner', 'dependencies', 'empty_lanes', 'selection', 'warn', 'strays', 'diff_guard', 'local', 'guards', 'serial_patterns', 'price_file', 'sealed', 'stall_timeout_s', 'timeout_s', 'step_timeout_s', 'remote_gate', 'allowlist', 'run_profiles', 'remote_gate_runs', 'ship_lanes_from', 'local_skip'];
+const DIFF_GUARD_KEYS = ['allow', 'guardrail_globs', 'guardrail_mode'] as const;
 const LANE_ID = /^[A-Za-z0-9_.-]+\.ya?ml\/[A-Za-z0-9_-]+$/;
 const MAX_GUARDS = 32;
 const GUARD_KEYS = ['id', 'when', 'command', 'fix', 'timeout_s'];
@@ -404,11 +411,29 @@ export function validateConfig(raw: unknown, knownChecks: readonly string[] = []
       }
     }
   }
+  if ('diff_guard' in obj) diffGuardErrors(obj.diff_guard, errors);
   if ('local' in obj) {
     if (!Array.isArray(obj.local) || obj.local.some(l => typeof l !== 'string')) errors.push({ code: 'PREGATE_CONFIG_INVALID', path: 'local', message: 'must be an array of <workflow file>/<job id>' });
     else (obj.local as string[]).forEach((l, i) => { if (!LANE_ID.test(l)) errors.push({ code: 'PREGATE_CONFIG_INVALID', path: `local[${i}]`, message: `${JSON.stringify(l)} must be <workflow file>/<job id>` }); });
   }
   return errors;
+}
+
+function diffGuardErrors(raw: unknown, errors: ConfigError[]): void {
+  const bad = (p: string, message: string) => errors.push({ code: 'PREGATE_CONFIG_INVALID', path: p, message });
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { bad('diff_guard', 'must be { allow?: [globs], guardrail_globs?: [globs], guardrail_mode?: "warn" | "fail" }'); return; }
+  const d = raw as Record<string, unknown>;
+  for (const k of Object.keys(d)) if (!(DIFF_GUARD_KEYS as readonly string[]).includes(k)) bad(`diff_guard.${k}`, `unknown key; valid keys: ${DIFF_GUARD_KEYS.join(', ')}`);
+  for (const key of ['allow', 'guardrail_globs'] as const) {
+    if (!(key in d)) continue;
+    const list = d[key];
+    if (!Array.isArray(list) || list.some(g => typeof g !== 'string')) { bad(`diff_guard.${key}`, 'must be an array of globs'); continue; }
+    if (list.length > MAX_LIST) bad(`diff_guard.${key}`, `more than ${MAX_LIST} entries`);
+    (list as string[]).forEach((g, i) => { const why = globError(g); if (why) bad(`diff_guard.${key}[${i}]`, `${JSON.stringify(g)} ${why}`); });
+  }
+  if ('guardrail_mode' in d && d.guardrail_mode !== 'warn' && d.guardrail_mode !== 'fail') {
+    bad('diff_guard.guardrail_mode', 'must be "warn" or "fail"');
+  }
 }
 
 /** The keys that declare lanes: with either present, a touched file with no lane is PREGATE_NO_LANE. */
@@ -421,7 +446,7 @@ export function parseConfig(text: string, knownChecks: readonly string[] = []): 
   const errors = validateConfig(raw, knownChecks);
   if (errors.length) return { config: DEFAULT_CONFIG, errors, declaresLanes: false };
   const o = raw as Partial<PregateConfig>;
-  return { declaresLanes: LANE_KEYS.some(k => k in o), config: { $schema: o.$schema, runner: o.runner ?? null, dependencies: o.dependencies ?? {}, empty_lanes: o.empty_lanes ?? [], selection: o.selection ?? {}, warn: o.warn ?? [], strays: { allow: o.strays?.allow ?? [] }, local: o.local ?? [], guards: o.guards ?? [], serial_patterns: o.serial_patterns ?? DEFAULT_SERIAL_PATTERNS, price_file: o.price_file ?? null, stall_timeout_s: o.stall_timeout_s ?? null, timeout_s: o.timeout_s ?? null, step_timeout_s: o.step_timeout_s ?? null, remote_gate: o.remote_gate ?? null, allowlist: o.allowlist ?? [], run_profiles: o.run_profiles ?? {}, remote_gate_runs: o.remote_gate_runs ?? null, ship_lanes_from: o.ship_lanes_from ?? {}, local_skip: o.local_skip ?? [] }, errors: [] };
+  return { declaresLanes: LANE_KEYS.some(k => k in o), config: { $schema: o.$schema, runner: o.runner ?? null, dependencies: o.dependencies ?? {}, empty_lanes: o.empty_lanes ?? [], selection: o.selection ?? {}, warn: o.warn ?? [], strays: { allow: o.strays?.allow ?? [] }, diff_guard: { allow: o.diff_guard?.allow ?? [], guardrail_globs: o.diff_guard?.guardrail_globs ?? [], guardrail_mode: o.diff_guard?.guardrail_mode ?? 'warn' }, local: o.local ?? [], guards: o.guards ?? [], serial_patterns: o.serial_patterns ?? DEFAULT_SERIAL_PATTERNS, price_file: o.price_file ?? null, stall_timeout_s: o.stall_timeout_s ?? null, timeout_s: o.timeout_s ?? null, step_timeout_s: o.step_timeout_s ?? null, remote_gate: o.remote_gate ?? null, allowlist: o.allowlist ?? [], run_profiles: o.run_profiles ?? {}, remote_gate_runs: o.remote_gate_runs ?? null, ship_lanes_from: o.ship_lanes_from ?? {}, local_skip: o.local_skip ?? [] }, errors: [] };
 }
 
 export type ConfigLoad = { config: PregateConfig; errors: ConfigError[]; present: boolean; label: string; kind: 'base' | 'head' | 'user' | 'none'; /** sha256 of the user file's bytes (kind 'user' only). */ digest?: string; /** The policy has a LANE_KEYS key; absent under kind 'none'. */ declaresLanes?: boolean } | { unavailable: true; base: string; detail: string };
@@ -514,6 +539,7 @@ export function explainConfig(): string {
     `warn: check ids downgraded to warn; never ${NON_DOWNGRADABLE.join(', ')}; lanes downgrades only a touched file with no lane, after the selected tests ran (a red lane stays fail)`,
     `lane requirements: a policy with any of ${LANE_KEYS.join(', ')} (even empty) makes a touched file with no lane PREGATE_NO_LANE; a policy with none of them (timeout_s only, say) keeps the no-policy warning (PREGATE_NO_POLICY) and starter`,
     'strays.allow: root files or new top-level directories that are intentional',
+    'diff_guard: { allow?: [globs], guardrail_globs?: [globs], guardrail_mode?: "warn" | "fail" }: base-branch allowlist, extra guardrail globs beyond .gstack/**, AGENTS.md, CLAUDE.md, .github/workflows/**, CODEOWNERS and .github/CODEOWNERS, and whether unwaived guardrail edits warn (default) or fail without a Guardrail-Change-Reason commit trailer (docs/pregate.md#diff-guard)',
     'local_skip: folder globs ending in /** (apps/web/e2e/**) whose Playwright specs the local lane leaves out, for e2e trees that need servers CI starts; any other test under the glob still runs, the remote gate and test_backend still owe the specs, it does not declare lanes, and only a base-branch or user-owned policy counts',
     'local: <workflow.yml>/<job> lanes a local run satisfies (platform-agnostic toolchain, or CI off); their tests run here, not requires-remote',
     'guards: [{ id, when: [globs], command, fix?, timeout_s? }]: each guard whose globs match a touched file runs in its own process (--allow-repo-commands); a failure fails pregate with the guard id and fix; never downgradable',

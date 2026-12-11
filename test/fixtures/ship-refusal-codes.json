@@ -134,6 +134,7 @@
     "WTREE_UNAVAILABLE"
   ],
   "codes": {
+    "PREGATE_DIFF_GUARD": "R56: safety guard (exempt from evidence): Tier-1 pregate diff-guard catches test hollowing/skipping, weakened lint/type disables, and unwaived guardrail edits from base-commit policy, verified by a 100-diff corpus (>=95% catch, <=2% FP)",
     "PREGATE_PIN_REFUSED": "R56: a security guard (exempt from evidence): gstack-pregate pin refuses to print a pin for bytes the secrets check could not trust, for a configured credential's value, or for a provider-format key not named with --accept (GST-4446)"
   }
 }
