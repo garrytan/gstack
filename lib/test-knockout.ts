@@ -55,7 +55,8 @@ interface PyFn extends KnockoutTarget { spanStart?: number; insertLine: number; 
 
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 const JS_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs']);
-const DIFF_PATHSPECS = [...TS_EXTS, ...JS_EXTS, '.py'].map((ext) => `:(icase)*${ext}`);
+export const DIFF_PATHSPECS = [...TS_EXTS, ...JS_EXTS, '.py'].map((ext) => `:(icase)*${ext}`);
+const GIT_PATHSPEC_ENV = new Set(['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']);
 const VENV_DIRS = new Set(['.venv', 'venv']);
 const CACHE_SKIP = new Set(['.cache', '.vite', '.turbo', '.parcel-cache']);
 const SKIP_DIRS = new Set(['.git', '__pycache__', '.pytest_cache', '.mypy_cache', '.tox', '.next', 'coverage']);
@@ -578,10 +579,14 @@ export function parseUnifiedDiffHunks(diffText: string): Map<string, DiffHunk[]>
 
 export function resolveDiffHunks(root: string, diffBase: string): Map<string, DiffHunk[]> {
   if (diffBase.startsWith('-')) throw new Error(`Invalid --diff ref (must not start with '-'): ${diffBase}`);
+  const gitEnv: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!GIT_PATHSPEC_ENV.has(k.toUpperCase())) gitEnv[k] = v;
+  }
   const res = spawnSync(
     'git',
     ['-c', 'core.quotepath=false', 'diff', '-U0', '--text', '--no-textconv', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--diff-filter=ACMR', '--end-of-options', diffBase, '--', ...DIFF_PATHSPECS],
-    { cwd: root, encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 * 1024 },
+    { cwd: root, encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv },
   );
   if (res.status !== 0) throw new Error(`git diff failed for base "${diffBase}": ${(res.stderr || res.error?.message || '').trim()}`);
   const filtered = new Map<string, DiffHunk[]>();

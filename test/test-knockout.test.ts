@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
+  DIFF_PATHSPECS,
   applyPythonKnockout,
   applyTsJsKnockout,
   extractPythonFunctions,
@@ -557,9 +558,33 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     git(['commit', '-q', '-m', 'add gitattributes and data']);
     fs.writeFileSync(path.join(dir, 'src', 'attr.js'), 'export function untouched() { return 1; }\n\nexport function edited() { return 3; }\n');
     fs.writeFileSync(path.join(dir, 'data.csv'), 'x'.repeat(200_000) + '\n');
+    // Verify git itself excludes non-source CSV before language filtering
+    const rawDiff = spawnSync(
+      'git',
+      ['-c', 'core.quotepath=false', 'diff', '-U0', '--text', '--no-textconv', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--diff-filter=ACMR', '--end-of-options', 'HEAD', '--', ...DIFF_PATHSPECS],
+      { cwd: dir, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(rawDiff.status, rawDiff.stderr).toBe(0);
+    expect(rawDiff.stdout).not.toContain('data.csv');
+    expect(rawDiff.stdout).toContain('src/attr.js');
+
     const attrHunks = resolveDiffHunks(dir, 'HEAD');
     expect([...attrHunks.keys()]).toEqual(['src/attr.js']);
     expect(attrHunks.get('src/attr.js')).toEqual([{ start: 3, end: 3 }]);
+
+    // Inherited Git pathspec env vars must not disable matching on nested files
+    for (const envVar of ['GIT_LITERAL_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']) {
+      const prev = process.env[envVar];
+      process.env[envVar] = '1';
+      try {
+        const hunksWithEnv = resolveDiffHunks(dir, 'HEAD');
+        expect([...hunksWithEnv.keys()], envVar).toEqual(['src/attr.js']);
+        expect(hunksWithEnv.get('src/attr.js'), envVar).toEqual([{ start: 3, end: 3 }]);
+      } finally {
+        if (prev === undefined) delete process.env[envVar];
+        else process.env[envVar] = prev;
+      }
+    }
   });
 });
 
