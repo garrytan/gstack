@@ -1,0 +1,4 @@
+{
+  "bytes": 28,
+  "why": "Add single-wait anti-polling, light fan-out, and idempotency notes"
+}

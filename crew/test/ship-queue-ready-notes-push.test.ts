@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../../lib/headless-artifacts';
 import { CHECK_IDS } from '../../lib/pregate/index';
-import { cleanup, runBin } from '../../test/helpers/restamp-fixture';
+import { BASE_POLICY, cleanup, runBin } from '../../test/helpers/restamp-fixture';
 import { line, openPr, queue, repoKey, trainFixture, type TrainFixture } from '../../test/helpers/ship-queue-train-fixture';
 
 const NOTES = 'refs/notes/gstack-trains';
@@ -80,6 +80,70 @@ describe('ready refuses a READY note that never reached origin', () => {
     const again = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']);
     expect(again.status).toBe(EXIT.ok);
     expect(remoteNotes(fx)).toBe(localNotes(fx));
+  }, 120_000);
+
+  test('rerunning ready at the same head and base is idempotent: no new notes commit, no push, ready_at and updated_at preserved', () => {
+    const { fx, head, pregate } = readyFixture();
+    const first = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T12:00:00Z' });
+    expect(first.status, first.err).toBe(EXIT.ok);
+    const tipBefore = remoteNotes(fx);
+    const receiptFile = path.join(fx.state, 'ship-queue', 'ready', repoKey(fx), `1-${head}.json`);
+    const savedBefore = fs.readFileSync(receiptFile, 'utf8');
+    hook(fx, 'pre-receive', 'echo "unexpected second push" >&2; exit 1');
+    const second = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T12:05:00Z' });
+    expect(second.status, second.err).toBe(EXIT.ok);
+    expect(line(second.out, 'READY_RECEIPT:')).toContain('already recorded');
+    expect(remoteNotes(fx)).toBe(tipBefore);
+    expect(localNotes(fx)).toBe(tipBefore);
+    expect(fs.readFileSync(receiptFile, 'utf8')).toBe(savedBefore);
+  }, 120_000);
+
+  test('rerunning ready under plain changelog_fragments (no train block) is also idempotent when origin already holds the note', () => {
+    const fx = trainFixture({ ...BASE_POLICY, changelog_fragments: { dir: 'changelog.d' }, min_gstack_version: '1.91.336.0' });
+    fixtures.push(fx);
+    const head = openPr(fx, '1');
+    fx.write(d => { d.ci[head] = [{ status: 'completed', conclusion: 'success' }]; });
+    const tree = runBin(fx.repo, 'gstack-wtree', []).out.trim();
+    const pregate = path.join(fx.repo.root, 'pregate.json');
+    fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, tree, head, verdict: 'pass', checks: FULL_CHECKS }));
+    const first = queue(fx, ['ready', '--pr', '1', '--pregate', pregate], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T12:00:00Z' });
+    expect(first.status, first.err).toBe(EXIT.ok);
+    const tipBefore = remoteNotes(fx);
+    const receiptFile = path.join(fx.state, 'ship-queue', 'ready', repoKey(fx), `1-${head}.json`);
+    const savedBefore = fs.readFileSync(receiptFile, 'utf8');
+    hook(fx, 'pre-receive', 'echo "unexpected second push" >&2; exit 1');
+    const second = queue(fx, ['ready', '--pr', '1', '--pregate', pregate], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T12:05:00Z' });
+    expect(second.status, second.err).toBe(EXIT.ok);
+    expect(line(second.out, 'READY_RECEIPT:')).toContain('already recorded');
+    expect(remoteNotes(fx)).toBe(tipBefore);
+    expect(fs.readFileSync(receiptFile, 'utf8')).toBe(savedBefore);
+  }, 120_000);
+
+  test('rerunning ready pushes again when origin lost the note or when origin/main moved', () => {
+    const { fx, head, pregate } = readyFixture();
+    const first = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T12:00:00Z' });
+    expect(first.status, first.err).toBe(EXIT.ok);
+    fx.repo.git('push', '-q', 'origin', `:refs/notes/gstack-trains`);
+    expect(remoteNotes(fx)).toBe('');
+    const restored = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T12:05:00Z' });
+    expect(restored.status, restored.err).toBe(EXIT.ok);
+    expect(line(restored.out, 'READY_RECEIPT:')).toEndWith(`(notes pushed to origin ${NOTES})`);
+    expect(remoteNotes(fx)).toBe(localNotes(fx));
+    const receiptFile = path.join(fx.state, 'ship-queue', 'ready', repoKey(fx), `1-${head}.json`);
+    expect(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).ready_at).toBe('2026-10-18T12:00:00.000Z');
+    const tipAfterRestore = remoteNotes(fx);
+    const back = fx.repo.git('rev-parse', '--abbrev-ref', 'HEAD');
+    fx.repo.git('checkout', '-q', '-B', 'advance-base', 'origin/main');
+    fs.writeFileSync(path.join(fx.repo.work, 'unrelated.txt'), 'moved\n');
+    fx.repo.git('add', 'unrelated.txt');
+    fx.repo.git('commit', '-qm', 'move base');
+    fx.repo.git('push', '-q', 'origin', 'HEAD:main');
+    fx.repo.git('checkout', '-q', back);
+    const moved = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T12:10:00Z' });
+    expect(moved.status, moved.err).toBe(EXIT.ok);
+    expect(line(moved.out, 'READY_RECEIPT:')).toEndWith(`(notes pushed to origin ${NOTES})`);
+    expect(remoteNotes(fx)).not.toBe(tipAfterRestore);
+    expect(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).ready_at).toBe('2026-10-18T12:00:00.000Z');
   }, 120_000);
 });
 
