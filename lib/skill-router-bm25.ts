@@ -124,6 +124,7 @@ export interface Bm25SkillIndex {
   readonly skills: readonly IndexedSkill[];
   readonly avgdl: Record<FieldName, number>;
   readonly idf: ReadonlyMap<string, number>;
+  readonly bm25Idf: ReadonlyMap<string, number>;
   readonly explicitMap: ReadonlyMap<string, IndexedSkill>;
 }
 
@@ -143,7 +144,7 @@ const FIELD_B: Record<FieldName, number> = {
   body: 0.75,
 };
 
-const BM25_FLOOR = 22.0;
+const BM25_FLOOR = 13.5;
 const BODY_EXCERPT_CHARS = 3000;
 const PROMPT_HEAD_CHARS = 4000;
 const PROMPT_TAIL_CHARS = 1000;
@@ -225,7 +226,10 @@ function boundPromptWindow(prompt: string): string {
 export function tokenizeLexical(text: string): string[] {
   const cleaned = stripFencedCode(text)
     .replace(/\bhttps?:\/\/\S+/gi, ' ')
-    .replace(/(?:^|\s)[.~]?\/?[a-z0-9_-]+(?:\/[a-z0-9._-]+)+/gi, ' ')
+    .replace(
+      /(?:^|\s)(?:(?:\.{1,2}|~)?\/[a-z0-9._-]+(?:\/[a-z0-9._-]+)*|[a-z0-9_-]+\/[a-z0-9._-]+(?:\/[a-z0-9._-]+)+|[a-z0-9_-]+\/[a-z0-9._-]+\.[a-z0-9]{1,8})(?=$|[\s.,;:!?)\]}"'`])/gi,
+      ' ',
+    )
     .toLowerCase()
     .replace(/\bpull[- ]requests?\b/g, 'pr');
   const raw = cleaned.match(/[a-z0-9]+/g) ?? [];
@@ -399,6 +403,7 @@ function countTerms(tokens: readonly string[]): Map<string, number> {
 export function buildBm25Index(entries: ReadonlyArray<SkillCatalogEntry>): Bm25SkillIndex {
   const skills: IndexedSkill[] = [];
   const metaDf = new Map<string, number>();
+  const allDf = new Map<string, number>();
   const totals: Record<FieldName, number> = { name: 0, triggers: 0, description: 0, headings: 0, body: 0 };
 
   for (const entry of entries) {
@@ -429,6 +434,8 @@ export function buildBm25Index(entries: ReadonlyArray<SkillCatalogEntry>): Bm25S
     };
     const metaTerms = new Set([...fieldTokens.name, ...fieldTokens.triggers, ...fieldTokens.description]);
     for (const term of metaTerms) metaDf.set(term, (metaDf.get(term) ?? 0) + 1);
+    const allTerms = new Set([...metaTerms, ...fieldTokens.headings, ...fieldTokens.body]);
+    for (const term of allTerms) allDf.set(term, (allDf.get(term) ?? 0) + 1);
 
     const phrases: TriggerPhrase[] = [];
     for (let i = 0; i < cleanTriggers.length; i++) {
@@ -452,6 +459,10 @@ export function buildBm25Index(entries: ReadonlyArray<SkillCatalogEntry>): Bm25S
   for (const [term, df] of metaDf) {
     idf.set(term, Math.log((n - df + 0.5) / (df + 0.5) + 1));
   }
+  const bm25Idf = new Map<string, number>();
+  for (const [term, df] of allDf) {
+    bm25Idf.set(term, Math.log((n - df + 0.5) / (df + 0.5) + 1));
+  }
 
   const explicitMap = new Map<string, IndexedSkill>();
   for (const item of skills) {
@@ -468,7 +479,7 @@ export function buildBm25Index(entries: ReadonlyArray<SkillCatalogEntry>): Bm25S
     }
   }
 
-  return { size: n, skills, avgdl, idf, explicitMap };
+  return { size: n, skills, avgdl, idf, bm25Idf, explicitMap };
 }
 
 /** Return a cached BM25F index built from a repository's SKILL.md catalog. */
@@ -499,7 +510,7 @@ export function appendAdvisoryTailHint(prompt: string, match: SkillRouteMatch | 
 }
 
 function resolveExplicitSlash(index: Bm25SkillIndex, prompt: string): IndexedSkill | null {
-  const prose = stripFencedCode(boundPromptWindow(prompt));
+  const prose = boundPromptWindow(stripFencedCode(prompt));
   EXPLICIT_SLASH_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = EXPLICIT_SLASH_RE.exec(prose)) !== null) {
@@ -521,10 +532,10 @@ function resolveConfig(overrides?: Partial<Bm25RouterConfig>): Bm25RouterConfig 
   };
 }
 
-function idfFor(index: Bm25SkillIndex, term: string): number {
-  const existing = index.idf.get(term);
+function idfFrom(table: ReadonlyMap<string, number>, size: number, term: string): number {
+  const existing = table.get(term);
   if (existing !== undefined) return existing;
-  return Math.log((index.size + 0.5) / 0.5 + 1);
+  return Math.log((size + 0.5) / 0.5 + 1);
 }
 
 function scoreSkill(
@@ -548,11 +559,11 @@ function scoreSkill(
         tfWeighted += FIELD_WEIGHTS[f] * (tf / (1 - FIELD_B[f] + FIELD_B[f] * (item.fieldLengths[f] / index.avgdl[f])));
       }
     }
-    const wIdf = idfFor(index, term);
-    if (tfWeighted > 0) bm25 += wIdf * ((tfWeighted * (k1 + 1)) / (tfWeighted + k1));
+    const wBm25Idf = idfFrom(index.bm25Idf, index.size, term);
+    if (tfWeighted > 0) bm25 += wBm25Idf * ((tfWeighted * (k1 + 1)) / (tfWeighted + k1));
     if (item.metaTerms.has(term)) {
       matchedMetaTerms++;
-      idfMass += wIdf;
+      idfMass += idfFrom(index.idf, index.size, term);
     }
   }
 
@@ -561,7 +572,7 @@ function scoreSkill(
     let hitWeight = 0;
     let totalWeight = 0;
     for (const term of phrase.tokens) {
-      const w = idfFor(index, term);
+      const w = idfFrom(index.idf, index.size, term);
       totalWeight += w;
       if (querySet.has(term)) hitWeight += w;
     }
@@ -621,15 +632,15 @@ export function evaluateSkillRoute(
     return { match, gatedOutByModel: false, rejectedReason: null, topCandidates: [], margin: Number.POSITIVE_INFINITY };
   }
 
-  const windowed = boundPromptWindow(trimmed);
-  const queryTerms = [...new Set(tokenizeLexical(windowed))];
+  const proseWindow = boundPromptWindow(stripFencedCode(trimmed));
+  const queryTerms = [...new Set(tokenizeLexical(proseWindow))];
   if (queryTerms.length === 0) {
     return { match: null, gatedOutByModel: false, rejectedReason: 'empty_query', topCandidates: [], margin: 0 };
   }
 
   const cfg = resolveConfig(options.config);
   const querySet = new Set(queryTerms);
-  const queryLower = stripFencedCode(windowed).toLowerCase();
+  const queryLower = proseWindow.toLowerCase();
   const queryTrigrams = buildTrigramVector(queryTerms.join(' '));
 
   const rawScores: Array<Omit<SkillScoreDetail, 'bm25Norm' | 'score'>> = [];

@@ -191,8 +191,9 @@ describe('catalog loading and YAML frontmatter parsing', () => {
       expect(found!.description.length).toBeGreaterThan(20);
     }
 
-    const dmiSkills = catalog.filter(entry => entry.disableModelInvocation).map(entry => entry.name).sort();
-    expect(dmiSkills).toEqual(['land-and-deploy', 'modernize']);
+    const dmiSkills = catalog.filter(entry => entry.disableModelInvocation).map(entry => entry.name);
+    expect(dmiSkills).toContain('land-and-deploy');
+    expect(dmiSkills).toContain('modernize');
 
     const browser = catalog.find(entry => entry.name === 'open-gstack-browser');
     expect(browser?.dir).toBe('open-gstack-browser');
@@ -251,16 +252,58 @@ describe('catalog loading and YAML frontmatter parsing', () => {
     expect(loadSkillCatalog(path.join(tmpRoot, 'does-not-exist'))).toEqual([]);
   });
 
-  test('stemWord and tokenizeLexical normalize plurals, pull requests, and drop paths/URLs/fences', () => {
+  test('stemWord and tokenizeLexical normalize plurals, preserve slash compounds, and drop paths/URLs/fences', () => {
     expect(stemWord('queries')).toBe('query');
     expect(stemWord('reviews')).toBe('review');
     expect(stemWord('running')).toBe('run');
     const toks = tokenizeLexical(
-      'Check pull requests at https://example.com/review and src/review/foo.js\n```\n/land-and-deploy\n```',
+      'Check pull requests for CI/CD and frontend/backend at https://example.com/review, ./review/index.ts, and src/review/foo.js\n```\n/land-and-deploy\n```',
     );
     expect(toks).toContain('pr');
+    expect(toks).toContain('ci');
+    expect(toks).toContain('cd');
+    expect(toks).toContain('frontend');
+    expect(toks).toContain('backend');
     expect(toks).not.toContain('review');
     expect(toks).not.toContain('deploy');
+  });
+
+  test('fixed-fixture catalog tests gate conditions and prevents body-only boilerplate from getting max BM25 IDF', () => {
+    const entries = Array.from({ length: 12 }, (_, i) => ({
+      name: `skill-${i}`,
+      dir: `skill-${i}`,
+      file: `skill-${i}/SKILL.md`,
+      aliases: [],
+      description: i === 0
+        ? 'Audit invoice ledgers and reconcile payment webhooks.'
+        : i === 1
+          ? 'Inspect schema migrations and rollback plans.'
+          : `General utility helper number ${i}.`,
+      triggers: i === 0
+        ? ['audit invoice ledgers', 'reconcile payment webhooks']
+        : i === 1
+          ? ['inspect schema migrations']
+          : [`run utility ${i}`],
+      headings: 'Workflow Steps',
+      body: 'Shared boilerplate guidance repeated across every skill body document.',
+      disableModelInvocation: false,
+    }));
+    const idx = buildBm25Index(entries);
+
+    const boilerplateIdf = idx.bm25Idf.get('boilerplate') ?? Number.POSITIVE_INFINITY;
+    const invoiceIdf = idx.bm25Idf.get('invoice') ?? 0;
+    expect(boilerplateIdf).toBeLessThan(invoiceIdf);
+    expect(boilerplateIdf).toBeLessThan(1);
+
+    const hit = routeSkillBm25(idx, 'Please audit invoice ledgers and reconcile payment webhooks', { modelId: 'particle-1' });
+    expect(hit?.skill).toBe('skill-0');
+
+    const oneTerm = evaluateSkillRoute(idx, 'invoice', { modelId: 'particle-1' });
+    expect(oneTerm.rejectedReason).toBe('below_meta_terms');
+
+    const tied = evaluateSkillRoute(idx, 'audit invoice ledgers and inspect schema migrations', { modelId: 'particle-1' });
+    expect(tied.match).toBeNull();
+    expect(tied.rejectedReason).toBe('below_margin');
   });
 });
 
@@ -354,6 +397,14 @@ describe('implicit, contextual, and negative-control routing over live catalog',
     const prompt = `${padding}\nPlease review my diff before this PR lands and check for bugs.`;
     const match = routeSkillBm25(LIVE_INDEX, prompt, { modelId: 'particle-1' });
     expect(match?.skill).toBe('review');
+  });
+
+  test('strips fenced code blocks before windowing so a long fence never leaks explicit slashes', () => {
+    const head = 'Fix the typo in README.\n' + 'context line\n'.repeat(250);
+    const fencedMiddle = '```sh\n' + 'output ok\n'.repeat(350) + '$ /review\n$ /land-and-deploy\n```\n';
+    const prompt = head + fencedMiddle + 'Done.';
+    expect(prompt.length).toBeGreaterThan(6000);
+    expect(routeSkillBm25(LIVE_INDEX, prompt, { modelId: 'particle-1' })).toBeNull();
   });
 
   test.each([

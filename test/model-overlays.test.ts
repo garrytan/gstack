@@ -484,16 +484,17 @@ describe('model-overlay-particle', () => {
 
   test('particle.md carries a compact structured /review checklist isolated to particle', () => {
     const out = generateModelOverlay(makeCtx('particle'));
-    expect(out).toContain('Compact `/review` checklist');
-    expect(out).toContain('callers, and tests in');
-    expect(out).toContain('write no scratch files');
-    expect(out).toContain('data/state loss');
-    expect(out).toContain('boundary,');
-    expect(out).toContain('auth, and path validation');
-    expect(out).toContain('caller-contract mismatches');
-    expect(out).toContain('error handling');
-    expect(out).toContain('structured `file:line` findings');
-    expect(out).toContain('verified zero-finding summary');
+    const flat = out.replace(/\s+/g, ' ');
+    expect(flat).toContain('Compact `/review` checklist');
+    expect(flat).toContain('On bounded diffs');
+    expect(flat).toContain('changed files, callers, and tests in parallel');
+    expect(flat).toContain('write no repo scratch files');
+    expect(flat).toContain('data/state loss');
+    expect(flat).toContain('boundary, auth, and path validation');
+    expect(flat).toContain('caller-contract mismatches');
+    expect(flat).toContain('error handling');
+    expect(flat).toContain('structured `file:line` findings');
+    expect(flat).toContain('verified zero-finding summary');
 
     for (const other of ['claude', 'gemini', 'gpt'] as const) {
       expect(generateModelOverlay(makeCtx(other))).not.toContain('Compact `/review` checklist');
