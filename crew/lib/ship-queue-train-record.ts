@@ -365,6 +365,12 @@ function readRemoteReadyNote(repoRoot: string, remote: string, receipt: ReadyRec
   return parsed?.kind === 'ready' ? parsed : null;
 }
 
+/** Compare-and-swap fast-forward of the local notes ref; fails closed if a concurrent writer moved the ref. */
+export function tryFastForwardNotesRef(repoRoot: string, remoteTip: string, expectedLocalTip: string): boolean {
+  const expectedOld = expectedLocalTip || '0'.repeat(remoteTip.length);
+  return git(repoRoot, ['update-ref', NOTES_REF, remoteTip, expectedOld]).ok;
+}
+
 /**
  * Idempotently persist a READY receipt: when the remote already holds an equivalent READY note for (pr, head)
  * with the same semantic payload and the local notes ref has no unpushed or diverged commits, preserve the
@@ -386,12 +392,14 @@ export function persistReadyReceipt(
     const remoteTip = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out.trim();
     const localMatchesOrBehind = !localTip || (!!remoteTip && git(repoRoot, ['merge-base', '--is-ancestor', localTip, remoteTip]).ok);
     if (localMatchesOrBehind) {
-      const file = recordPath(remoteRec);
-      const localText = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-      const expectedText = JSON.stringify(remoteRec, null, 2) + '\n';
-      if (localText !== expectedText) writeJsonAtomic(file, remoteRec);
-      if (remoteTip && localTip !== remoteTip) git(repoRoot, ['update-ref', NOTES_REF, remoteTip]);
-      return { pushed: true, unchanged: true, detail: `notes current on ${remote} ${NOTES_REF}; already recorded`, receipt: remoteRec };
+      const refSynced = !remoteTip || localTip === remoteTip || tryFastForwardNotesRef(repoRoot, remoteTip, localTip);
+      if (refSynced) {
+        const file = recordPath(remoteRec);
+        const localText = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+        const expectedText = JSON.stringify(remoteRec, null, 2) + '\n';
+        if (localText !== expectedText) writeJsonAtomic(file, remoteRec);
+        return { pushed: true, unchanged: true, detail: `notes current on ${remote} ${NOTES_REF}; already recorded`, receipt: remoteRec };
+      }
     }
     const p = persist(repoRoot, [remoteRec], opts);
     return { ...p, unchanged: false, receipt: remoteRec };

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../../lib/headless-artifacts';
+import { tryFastForwardNotesRef } from '../lib/ship-queue-train-record';
 import { CHECK_IDS } from '../../lib/pregate/index';
 import { BASE_POLICY, cleanup, runBin } from '../../test/helpers/restamp-fixture';
 import { line, openPr, queue, repoKey, trainFixture, type TrainFixture } from '../../test/helpers/ship-queue-train-fixture';
@@ -189,6 +190,46 @@ describe('ready refuses a READY note that never reached origin', () => {
     expect(pr1?.screen?.choice).toBe('no-screen');
     expect(pr1?.ready_at).toBe('2026-10-18T13:00:00.000Z');
     expect(pr2?.screen?.choice).toBe('no-screen');
+  }, 120_000);
+
+  test('compare-and-swap fast-forward refuses to overwrite a concurrent local note and retry preserves both notes', () => {
+    const fx = trainFixture();
+    fixtures.push(fx);
+    const head1 = openPr(fx, '1', { file: 'a.txt', text: 'pr 1\n' });
+    const head2 = openPr(fx, '2', { file: 'b.txt', text: 'pr 2\n' });
+    fx.repo.git('checkout', '-q', 'pr-1');
+    const tree1 = runBin(fx.repo, 'gstack-wtree', []).out.trim();
+    const pregate1 = path.join(fx.repo.root, 'pregate-1.json');
+    fs.writeFileSync(pregate1, JSON.stringify({ schema_version: 1, tree: tree1, head: head1, verdict: 'pass', checks: FULL_CHECKS }));
+    fx.write(d => { d.ci[head1] = [{ status: 'completed', conclusion: 'success' }]; d.ci[head2] = [{ status: 'completed', conclusion: 'success' }]; });
+
+    // 1. Push READY for PR #1 so origin holds remoteTip.
+    const r1 = queue(fx, ['ready', '--pr', '1', '--pregate', pregate1, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T14:00:00Z' });
+    expect(r1.status, r1.err).toBe(EXIT.ok);
+    const remoteTip = remoteNotes(fx);
+    expect(remoteTip).toMatch(/^[0-9a-f]{40}$/);
+
+    // 2. Simulate absent local ref raced by a concurrent writer adding a note for PR #2.
+    fx.repo.git('update-ref', '-d', NOTES);
+    const noteObj = fx.repo.git('rev-parse', 'HEAD');
+    const notePayload = JSON.stringify({ schema: 1, kind: 'ready', repo_key: repoKey(fx), pr: '2', head: head2, base_sha: fx.repo.git('rev-parse', 'origin/main').trim(), screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, ready_at: '2026-10-18T14:01:00.000Z', updated_at: '2026-10-18T14:01:00.000Z' });
+    fx.repo.git('notes', `--ref=${NOTES}`, 'add', '-f', '-m', notePayload, noteObj.trim());
+    const concurrentTip = fx.repo.git('rev-parse', NOTES).trim();
+
+    // 3. Stale CAS (expecting absent ref '' or stale OID) MUST fail and keep concurrentTip intact.
+    expect(tryFastForwardNotesRef(fx.repo.root, remoteTip, '')).toBe(false);
+    expect(fx.repo.git('rev-parse', NOTES).trim()).toBe(concurrentTip);
+    const fakeStale = '1'.repeat(remoteTip.length);
+    expect(tryFastForwardNotesRef(fx.repo.root, remoteTip, fakeStale)).toBe(false);
+    expect(fx.repo.git('rev-parse', NOTES).trim()).toBe(concurrentTip);
+
+    // 4. Retrying READY for PR #1 now sees diverged local notes, falls through to persist(), and preserves the concurrent note on origin.
+    const r1Retry = queue(fx, ['ready', '--pr', '1', '--pregate', pregate1, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T14:02:00Z' });
+    expect(r1Retry.status, r1Retry.err).toBe(EXIT.ok);
+    const originNotes = fx.repo.git('--git-dir', fx.repo.origin, 'notes', `--ref=${NOTES}`, 'list');
+    const parsed = originNotes.trim().split('\n').map(l => JSON.parse(fx.repo.git('--git-dir', fx.repo.origin, 'cat-file', 'blob', l.split(' ')[0])));
+    expect(parsed.find((n: any) => n.kind === 'ready' && n.pr === '1' && n.head === head1)?.ready_at).toBe('2026-10-18T14:00:00.000Z');
+    expect(parsed.find((n: any) => n.kind === 'ready' && n.pr === '2' && n.head === head2)?.ready_at).toBe('2026-10-18T14:01:00.000Z');
   }, 120_000);
 });
 
