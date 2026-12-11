@@ -112,17 +112,17 @@ function record(args: string[], json: boolean): number {
     if (json) process.stdout.write(JSON.stringify({ ok: false, class: cls, reason: v.reason }) + '\n');
     return EXIT.refused;
   }
+  appendLedger(file, v.record);
   const lines = [`NO_STOP: ${cls} recorded (${v.detail})`, `NO_STOP_FILE: ${file}`];
   let grantId: string | undefined;
   if (cls === 'scoped-fix-check') {
     const head = git(['rev-parse', 'HEAD']).stdout.trim();
     const g = grant(head, v.detail, file);
-    if (typeof g !== 'string') { process.stderr.write(`gstack-no-stop record: the grant was not recorded (${g.error}); stop for the owner\n`); return EXIT.fail; }
+    if (typeof g !== 'string') { process.stderr.write(`gstack-no-stop record: the grant was not recorded (${g.error}); the no-stop record was recorded without it, so a retry stops for the owner; stop here\n`); return EXIT.fail; }
     grantId = g;
     lines.push(`GRANT: ${g}`, `NEXT: gstack-review-plan --grant ${shellArg(g)} --range-base ${shellArg(rangeBase)} (one scoped fix-check; a blocking finding there goes to the owner)`);
   }
   if (cls === 'test-timeout-fix') lines.push(`GATE_DISPOSITION: kept reason="no-stop test-timeout-fix: ${v.record.reason.replace(/([\\"$`])/g, '\\$1')}"`);
-  appendLedger(file, v.record);
   process.stdout.write(json ? JSON.stringify({ ok: true, record: v.record, detail: v.detail, file, ...(grantId ? { grant: grantId } : {}) }) + '\n' : lines.join('\n') + '\n');
   return EXIT.ok;
 }

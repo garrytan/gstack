@@ -29,7 +29,7 @@
  */
 import * as fs from 'node:fs';
 const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
-const token = (s: string) => clean(s).replace(/\\s+/g, '_');
+const token = (s: string) => clean(s).replace(/\s+/g, '_');
 import { shellArg } from '../lib/run-evidence';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -81,6 +81,7 @@ function parseArgs(argv: string[]): Args | string {
       if (!v || v.startsWith('-')) return '--commit requires a <sha>';
       args.commit = v;
     } else if (a.startsWith('-')) return `unknown option ${a}`;
+    else if (a === '') return 'empty base argument';
     else if (args.base !== undefined) return `unexpected extra argument ${a}`;
     else args.base = a;
   }

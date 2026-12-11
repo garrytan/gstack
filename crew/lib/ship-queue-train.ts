@@ -242,7 +242,7 @@ export function baseOverlap(repoRoot: string, base: string, baseSha: string, hea
   if (!verdict) return { touched, conflicts: null, unknown: false, line: `BASE_OVERLAP: ${baseOverlapLine(base, baseSha, touched)}` };
   const m = mergeStep(repoRoot, baseSha, head, policy);
   const conflicts = 'conflicts' in m ? m.conflicts : null;
-  const said = conflicts ? `the train's merge onto ${base} conflicts beyond the CHANGELOG and the stamp files (${conflicts.join(', ')})` : `the train's merge onto ${base} is clean`;
+  const said = conflicts ? `the train's merge onto ${base} conflicts beyond the CHANGELOG and the stamp files (${conflicts.map(clean).join(', ')})` : `the train's merge onto ${base} is clean`;
   return { touched, conflicts, unknown: false, line: `BASE_OVERLAP: ${baseOverlapLine(base, baseSha, touched)}; ${said}` };
 }
 
@@ -434,7 +434,7 @@ async function newTrain(env: TrainEnv, o: BuildOptions): Promise<{ t: TrainRecor
   if ('stoppedAt' in chain) {
     const without = order.train.filter(s => s.pr !== chain.stoppedAt);
     return outFailed({ code: 'QUEUE_TRAIN_CONFLICT', message: `#${chain.stoppedAt} conflicts with the prefix before it` }, [...lines,
-      `QUEUE_TRAIN_CONFLICT: train ${key.slice(0, 12)} stopped at #${chain.stoppedAt} (conflicts: ${chain.conflicts.join(', ')}) after merging ${chain.merged.map(p => '#' + p).join(',') || '(none)'}; nothing dispatched, no branch pushed; fix: ${Q} train build ${prsArgs(without, !!explicit)}`],
+      `QUEUE_TRAIN_CONFLICT: train ${clean(key.slice(0, 12))} stopped at #${clean(String(chain.stoppedAt))} (conflicts: ${chain.conflicts.map(clean).join(', ')}) after merging ${chain.merged.map(p => '#' + clean(String(p))).join(',') || '(none)'}; nothing dispatched, no branch pushed; fix: ${Q} train build ${prsArgs(without, !!explicit)}`],
     without.length ? `${Q} train build ${prsArgs(without, !!explicit)}` : 'none', 'none');
   }
   lines.push(`MERGE_CHECK: T1..T${order.train.length} merge clean onto ${env.ctx.base}@${baseSha.slice(0, 12)} (dry run in object storage; nothing pushed)`);

@@ -10,6 +10,7 @@
  * Neither writes anything.
  */
 import { loadPolicyFromBase, isUnavailable, TRAIN_GATES_KEY_VERSION, globToRegExp, type ShipPolicy } from '../../lib/ship-policy';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import type { QueueContext } from '../../lib/ship-queue';
 import { git } from './ship-queue-gate';
 import { versionAtRef } from '../../lib/restamp';
@@ -168,11 +169,11 @@ function workflowFindings(w: WorkflowFacts): string[] {
 export function trainInit(ctx: QueueContext, o: { command?: string; timeoutSec?: number; spendCap?: number }): TrainOut {
   const r = readRepo(ctx);
   if ('exit' in r) return r;
-  const lines: string[] = [`INIT: ${r.slug ?? 'repository'} base ${r.base}; ${r.workflows.length} workflow file(s); protection ${r.strict === null ? 'unreadable' : r.strict ? 'strict (up to date required)' : 'not strict'}; required checks ${r.required.join(', ') || '(none)'}`];
+  const lines: string[] = [`INIT: ${r.slug ?? 'repository'} base ${r.base}; ${r.workflows.length} workflow file(s); protection ${r.strict === null ? 'unreadable' : r.strict ? 'strict (up to date required)' : 'not strict'}; required checks ${r.required.map(clean).join(', ') || '(none)'}`];
   const refused = versionRule(r, lines);
   if (refused) return refused;
   const mapped = r.required.map(check => ({ check, w: r.workflows.find(w => defines(w, check)) }));
-  for (const m of mapped.filter(x => !x.w)) lines.push(`UNMAPPED: required check "${m.check}" is no job of a workflow on ${r.base} (a status context or an app check); land still requires it green`);
+  for (const m of mapped.filter(x => !x.w)) lines.push(`UNMAPPED: required check "${clean(m.check)}" is no job of a workflow on ${r.base} (a status context or an app check); land still requires it green`);
   const byWorkflow = new Map<string, string[]>();
   for (const m of mapped.filter(x => x.w)) byWorkflow.set(m.w!.file, [...(byWorkflow.get(m.w!.file) ?? []), `${m.w!.file}/${m.check}`]);
   const gates: unknown[] = [];

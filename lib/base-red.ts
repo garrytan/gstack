@@ -13,6 +13,7 @@
  * head and returns once they pass there, and `/ship --resume` re-runs Step 5.
  */
 import * as fs from 'node:fs';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import * as path from 'node:path';
 import type { ShipReceipt } from './headless-artifacts';
 import { type BaseRedPolicy } from './ship-policy';
@@ -125,8 +126,8 @@ export function classifyBaseRed(o: { repoRoot: string; base: string; head: strin
 
 export function classifyLines(r: ClassifyResult): string[] {
   return [
-    ...r.cases.map(c => c.verdict === 'BASE_RED' ? `BASE_RED: ${c.id} (${c.file}) base=${r.base_sha.slice(0, 12)}` : `IN_BRANCH: ${c.id} (${c.file}): ${c.reason}`),
-    `BASE_RED_VERDICT: ${r.code === 'BASE_RED' ? 'base-red' : 'in-branch'} lane=${r.lane} base=origin/${r.base}@${r.base_sha.slice(0, 12) || '-'} (${r.code}: ${r.detail})`,
+    ...r.cases.map(c => c.verdict === 'BASE_RED' ? `BASE_RED: ${clean(c.id)} (${clean(c.file)}) base=${clean(r.base_sha.slice(0, 12))}` : `IN_BRANCH: ${clean(c.id)} (${clean(c.file)}): ${clean(c.reason)}`),
+    `BASE_RED_VERDICT: ${r.code === 'BASE_RED' ? 'base-red' : 'in-branch'} lane=${clean(r.lane)} base=origin/${clean(r.base)}@${clean(r.base_sha.slice(0, 12) || '-')} (${clean(r.code)}: ${clean(r.detail)})`,
   ];
 }
 

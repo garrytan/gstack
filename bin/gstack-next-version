@@ -450,6 +450,7 @@ function markActiveSiblings(siblings: Sibling[], baseVersion: Version): Sibling[
 
 function parseArgs(argv: string[]): { base: string; bump: Bump; current: string; workspaceRoot?: string; excludePR: number | null; versionPath?: string; help: boolean } {
   let base = "";
+  let explicitBase = false;
   let bump: Bump | "" = "";
   let current = "";
   let workspaceRoot: string | undefined;
@@ -458,7 +459,7 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
   let help = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--base") base = argv[++i] ?? "";
+    if (a === "--base") { base = argv[++i] ?? ""; explicitBase = true; }
     else if (a === "--bump") bump = (argv[++i] ?? "") as Bump;
     else if (a === "--current-version") current = argv[++i] ?? "";
     else if (a === "--workspace-root") workspaceRoot = argv[++i];
@@ -480,6 +481,7 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
     try {
       const head = execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
       base = head.replace("refs/remotes/origin/", "");
+      if (base && !usableBase(base)) base = "";
     } catch {
       // fall through to the rev-parse probes
     }
@@ -496,11 +498,12 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
     }
     if (!base) base = "main";
   }
-  if (!usableBase(base.replace(/^origin\//, ""))) {
+  base = base.replace(/^origin\//, "");
+  if (explicitBase && !usableBase(base)) {
     console.error(`Error: --base must be a usable branch name (got ${JSON.stringify(base)})`);
     process.exit(2);
   }
-  base = base.replace(/^origin\//, "");
+  if (!usableBase(base)) base = "main";
   if (!bump) {
     console.error("Error: --bump is required (major|minor|patch|micro)");
     process.exit(2);

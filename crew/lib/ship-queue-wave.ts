@@ -284,8 +284,8 @@ export function wavePlan(ctx: QueueContext, o: { trigger: number; min: number; m
     if (!ci.green) { lines.push(`NOT_GREEN: #${r.pr} (${ci.line}; left out until CI is green at the READY head)`); continue; }
     if (!ensureCommit(env, r.head, r.pr)) { unreadable.push(`#${r.pr} (head ${short(r.head)} not fetchable)`); continue; }
     const onBase = mergeStep(env.ctx.repoRoot, `${env.remote}/${env.ctx.base}`, r.head, env.policy.policy);
-    if ('conflicts' in onBase && onBase.conflicts.some(f => f.startsWith('('))) { unreadable.push(`#${r.pr} (merge onto ${env.ctx.base} unreadable: ${onBase.conflicts.join(', ')})`); continue; }
-    if ('conflicts' in onBase) { lines.push(`NOT_MERGEABLE: #${r.pr} (conflicts with ${env.remote}/${env.ctx.base} at ${short(r.head)} in ${onBase.conflicts.join(', ')}; left out until the head merges cleanly onto ${env.ctx.base})`); continue; }
+    if ('conflicts' in onBase && onBase.conflicts.some(f => f.startsWith('('))) { unreadable.push(`#${r.pr} (merge onto ${env.ctx.base} unreadable: ${onBase.conflicts.map(clean).join(', ')})`); continue; }
+    if ('conflicts' in onBase) { lines.push(`NOT_MERGEABLE: #${r.pr} (conflicts with ${env.remote}/${env.ctx.base} at ${short(r.head)} in ${onBase.conflicts.map(clean).join(', ')}; left out until the head merges cleanly onto ${env.ctx.base})`); continue; }
     const c = changed(env, r.head);
     if (!c) { unreadable.push(`#${r.pr} (diff unreadable)`); continue; }
     live.push({ pr: r.pr, head: r.head, ...c });
@@ -362,7 +362,7 @@ function chainFrom(env: TrainEnv, w: WaveRecord, start: number, pred: string, li
     const c = w.constituents[i]!;
     const m = mergeCommit(repo, pred, c.head, env.policy.policy, `wave ${w.nonce}: merge #${c.pr} (${short(c.head)})`);
     if ('commit' in m) { c.merge_commit = m.commit; pred = m.commit; lines.push(`MERGED: #${c.pr} at ${short(c.head)} -> ${short(m.commit)}`); continue; }
-    const conflictLine = `QUEUE_WAVE_CONFLICT: #${c.pr} conflicts with the wave so far (${m.conflicts.join(', ')})`;
+    const conflictLine = `QUEUE_WAVE_CONFLICT: #${clean(String(c.pr))} conflicts with the wave so far (${m.conflicts.map(clean).join(', ')})`;
     if (dryRun) return outFailed(fail('QUEUE_WAVE_CONFLICT', `#${c.pr} conflicts with the wave so far`), [...lines, conflictLine, 'DRY-RUN: no record, no worktree, nothing pushed'], `build the wave without --dry-run to resolve it in a worktree, or leave #${c.pr} out`, 'none');
     const worktree = worktreeOf(w);
     fs.rmSync(worktree, { recursive: true, force: true });
@@ -416,13 +416,13 @@ function commentOnce(ctx: QueueContext, pr: string, mark: string, body: string):
 function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean): TrainOut {
   const repo = env.ctx.repoRoot;
   const remote = git(repo, ['ls-remote', env.remote, `refs/heads/${w.branch}`]);
-  if (!remote.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `cannot read ${env.remote} refs/heads/${w.branch}: ${remote.err.slice(0, 120)}`), lines, `${Q} wave build --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
+  if (!remote.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `cannot read ${env.remote} refs/heads/${clean(w.branch)}: ${clean(remote.err.slice(0, 120))}`), lines, `${Q} wave build --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   const at = remote.out.split(/\s/)[0] || null;
-  if (dryRun) return outOk([...lines, `DRY-RUN: would push ${short(w.head!)} to ${w.branch}`], `${Q} wave build --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
-  if (at && at !== w.head) return outFailed(fail('QUEUE_WAVE_MOVED', `${w.branch} already exists at ${short(at)}, not the built head ${short(w.head!)}; nothing overwritten`), lines, `${Q} wave status --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
+  if (dryRun) return outOk([...lines, `DRY-RUN: would push ${short(w.head!)} to ${clean(w.branch)}`], `${Q} wave build --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
+  if (at && at !== w.head) return outFailed(fail('QUEUE_WAVE_MOVED', `${clean(w.branch)} already exists at ${short(at)}, not the built head ${short(w.head!)}; nothing overwritten`), lines, `${Q} wave status --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   if (!at) {
     const p = git(repo, ['push', '-q', `--force-with-lease=refs/heads/${w.branch}:`, env.remote, `${w.head}:refs/heads/${w.branch}`]);
-    if (!p.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `git push ${w.branch} failed (${p.err.replace(/\s+/g, ' ').slice(0, 160)}); the record says built, nothing else changed`), lines, `${Q} wave build --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
+    if (!p.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `git push ${clean(w.branch)} failed (${p.err.replace(/\s+/g, ' ').slice(0, 160)}); the record says built, nothing else changed`), lines, `${Q} wave build --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   }
   w.state = 'pushed';
   w.effects.push({ at: nowIso(), what: `pushed ${w.branch} at ${short(w.head!)}` });
@@ -432,7 +432,7 @@ function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean)
   const body = path.join(queueRoot(), 'waves', `${w.nonce}-pr-body.md`);
   fs.writeFileSync(body, [`## Wave ${w.nonce}`, '', `One slot and one version for ${w.constituents.length} PRs in area \`${w.area}\`, each merged unchanged with a merge commit:`, '',
     ...w.constituents.map(c => `- #${c.pr} at ${c.head}`), '', 'Each constituent is closed with a link to this PR after it lands (`gstack-ship-queue wave settle`).', ''].join('\n'));
-  return outOk([...lines, `PUSHED: ${w.branch} at ${w.head} (${saved.detail})`, `FROZEN_NOTICE: ${notices.join(' ')}`, `PR_BODY: ${body}`],
+  return outOk([...lines, `PUSHED: ${clean(w.branch)} at ${w.head} (${clean(saved.detail)})`, `FROZEN_NOTICE: ${notices.join(' ')}`, `PR_BODY: ${body}`],
     `open the wave PR (gh pr create --base ${shellArg(env.ctx.base)} --head ${shellArg(w.branch)} --title "Merge ${w.constituents.length} related changes together (${w.constituents.map(c => ('#' + String(c.pr)).replace(/["$`\\]/g, '\\$&')).join(', ')})" --body-file ${shellArg(body)} or the host's PR tool), run /ship on it, then ${Q} ready --pr <wave pr> --screen|--no-screen`, wavePath(w.nonce));
 }
 
@@ -452,7 +452,7 @@ function continueWave(env: TrainEnv, w: WaveRecord, dryRun: boolean): TrainOut {
   if (problem) return outRefused(problem.failure, [], `${Q} wave build --wave ${shellArg(w.nonce)} --drop <pr>`, wavePath(w.nonce));
   c.merge_commit = parents[0]!;
   c.resolved = w.conflict.files;
-  const lines = [`RESOLVED: #${pr} -> ${short(parents[0]!)} (integrator resolution of ${w.conflict.files.join(', ')})`];
+  const lines = [`RESOLVED: #${clean(String(pr))} -> ${short(parents[0]!)} (integrator resolution of ${w.conflict.files.map(clean).join(', ')})`];
   if (!dryRun) { git(env.ctx.repoRoot, ['worktree', 'remove', '--force', worktree]); w.conflict = null; }
   return chainFrom(env, w, idx + 1, parents[0]!, lines, dryRun, null);
 }
@@ -539,12 +539,12 @@ export function waveSettle(ctx: QueueContext, o: { wave: string; dryRun: boolean
   let prs: Array<{ number: number; state: string; headRefOid: string; baseRefName?: string; mergeCommit?: { oid?: string } | null }> = [];
   try { prs = JSON.parse(list.out); } catch {}
   const merged = list.ok ? prs.find(p => p.state === 'MERGED' && p.mergeCommit?.oid && p.baseRefName === w.base.ref) : undefined;
-  if (!merged) return outRefused(fail('QUEUE_WAVE_NOT_MERGED', list.ok ? `no merged PR has head branch ${w.branch}` : `gh cannot list PRs for ${w.branch}: ${(list.err ?? '').slice(0, 120)}`), [], `land the wave PR through its train, then ${Q} wave settle --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
+  if (!merged) return outRefused(fail('QUEUE_WAVE_NOT_MERGED', list.ok ? `no merged PR has head branch ${clean(w.branch)}` : `gh cannot list PRs for ${clean(w.branch)}: ${(list.err ?? '').slice(0, 120)}`), [], `land the wave PR through its train, then ${Q} wave settle --wave ${shellArg(w.nonce)}`, wavePath(w.nonce));
   const mergeSha = merged.mergeCommit!.oid!;
   const repo = ctx.repoRoot;
   if (!ensureCommit(env, merged.headRefOid, String(merged.number)) || !git(repo, ['cat-file', '-e', `${mergeSha}^{commit}`]).ok) return outRefused(fail('QUEUE_PROOF_MISSING', `cannot fetch #${merged.number}'s head or merge commit`), [], 'none', wavePath(w.nonce));
   if (!git(repo, ['merge-base', '--is-ancestor', mergeSha, `${env.remote}/${w.base.ref}`]).ok) {
-    return outRefused(fail('QUEUE_WAVE_NOT_MERGED', `#${merged.number}'s merge ${short(mergeSha)} is not on ${env.remote}/${w.base.ref}`), [], 'none', wavePath(w.nonce));
+    return outRefused(fail('QUEUE_WAVE_NOT_MERGED', `#${merged.number}'s merge ${short(mergeSha)} is not on ${env.remote}/${clean(w.base.ref)}`), [], 'none', wavePath(w.nonce));
   }
   const mergedTree = git(repo, ['rev-parse', `${mergeSha}^{tree}`]).out;
   const onParent = git(repo, ['merge-tree', '--write-tree', `${mergeSha}^1`, merged.headRefOid]);

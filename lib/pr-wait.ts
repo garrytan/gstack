@@ -61,7 +61,7 @@ interface State { reported: string[]; summaries: Record<string, string>; base_oi
  */
 export function baseOverlapLine(base: string, baseOid: string, touched: readonly string[]): string {
   const more = touched.length > 5 ? ` and ${touched.length - 5} more` : '';
-  return `${base} moved to ${baseOid.slice(0, 7)} and touches files in this PR: ${touched.slice(0, 5).join(', ')}${more}`;
+  return `${base} moved to ${baseOid.slice(0, 7)} and touches files in this PR: ${touched.slice(0, 5).map(f => f.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ')).join(', ')}${more}`;
 }
 
 export const PR_WAIT_USAGE = `gstack-pr-wait <pr> [--repo owner/name] [--until green|ready|any-change] [--interval SECONDS] [--timeout MINUTES] [--exclude CHECK,...]

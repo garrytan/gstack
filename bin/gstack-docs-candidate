@@ -210,7 +210,7 @@ function recordProblems(record: any): string[] {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return ['not a JSON object'];
   const problems: string[] = [];
   if (record.schema_version !== 1) problems.push('missing or wrong schema_version (want 1)');
-  if (typeof record.base !== 'string') problems.push('missing or wrong base (want the base commit SHA string)');
+  if (typeof record.base !== 'string' || !/^[0-9a-f]{40,64}$/i.test(record.base)) problems.push('missing or wrong base (want the base commit SHA string)');
   if (!record.hashes || typeof record.hashes !== 'object' || Array.isArray(record.hashes)) problems.push('missing or wrong hashes (want an object of path -> blob id)');
   return problems;
 }

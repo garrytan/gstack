@@ -271,7 +271,7 @@ function gateEvidence(ctx: QueueContext, pr: string, head: string, attempt: Atte
  * `--policy-from head`.
  */
 function mirrorGap(file: PregateFile, base: string): string | null {
-  if (!(file.base ?? '').startsWith(`origin/${base}@`)) return `recorded against ${file.base ?? 'no base'}, not origin/${base}`;
+  if (!(file.base ?? '').startsWith(`origin/${base}@`)) return `recorded against ${(file.base ?? 'no base').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ')}, not origin/${base}`;
   if (file.policy?.startsWith('head ')) return 'recorded under the unreviewed head policy';
   const missing = CHECKS.filter(c => c.stage === 'tests' && !file.checks.some(k => k.id === c.id)).map(c => c.id);
   return missing.length ? `a run without the tests stage (${missing.join(', ')})` : null;

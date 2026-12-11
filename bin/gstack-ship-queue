@@ -31,6 +31,7 @@
  * (loaded only on the train paths).
  */
 import { spawnSync } from 'node:child_process';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import * as path from 'node:path';
 import { ghSpawnSync } from '../lib/gh-poll';
 import { EXIT, exitTableHelp, formatResult } from '../lib/headless-artifacts';
@@ -112,7 +113,7 @@ function gateAhead(ctx: QueueContext, args: string[]): number {
   if (!pr) return usage('gate-ahead needs --pr <n> (records are keyed by PR)');
   if (args.includes('--list')) {
     const all = listAttempts(ctx.repoRoot, pr);
-    for (const a of all) process.stdout.write(`ATTEMPT: ${a.attempt} state=${a.state} gated_tree=${a.gated_tree} predecessor=#${a.predecessor_pr}@${a.predecessor_head.slice(0, 12)}${a.result ? ` exit=${a.result.exit}` : ''}${a === all.at(-1) ? ' current' : ''}\n`);
+    for (const a of all) process.stdout.write(`ATTEMPT: ${clean(String(a.attempt))} state=${clean(a.state)} gated_tree=${clean(a.gated_tree)} predecessor=#${clean(String(a.predecessor_pr))}@${clean(a.predecessor_head.slice(0, 12))}${a.result ? ` exit=${a.result.exit}` : ''}${a === all.at(-1) ? ' current' : ''}\n`);
     if (!all.length) process.stdout.write(`ATTEMPT: none for #${pr}\n`);
     return EXIT.ok;
   }
@@ -184,7 +185,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'land') {
     const l = await import('../lib/ship-queue-land');
     if (args.includes('--census')) return finish('land', l.census(ctx));
-    if (!pr || !/^\d+$/.test(pr)) return usage('land needs --pr <number> (or --census)');
+    if (!pr) return usage('land needs --pr <number> (or --census)');
     if (args.includes('--pin')) {
       const pin = flag(args, '--pin') ?? '';
       if (!/^[0-9a-f]{40,64}$/.test(pin)) return usage('--pin needs the full head sha the READY names');
@@ -193,7 +194,7 @@ async function main(argv: string[]): Promise<number> {
     const timeout = flag(args, '--timeout');
     return finish('land', l.land(ctx, { pr, repair: args.includes('--repair'), dryRun: args.includes('--dry-run'), noWait: args.includes('--no-wait'), breakLock: args.includes('--break-lock'), breakTrainLock: args.includes('--break-train-lock'), allowRepoCommands: args.includes('--allow-repo-commands'), waitTimeoutMin: timeout && /^\d+$/.test(timeout) ? Number(timeout) : undefined }));
   }
-  if (!pr || !/^\d+$/.test(pr)) return usage(`${cmd} needs --pr <number>`);
+  if (!pr) return usage(`${cmd} needs --pr <number>`);
   const gateExit = flag(args, '--gate-exit');
   if (gateExit !== undefined && !/^-?\d+$/.test(gateExit)) return usage('--gate-exit needs an exit code');
   const gate = { gateExit: gateExit === undefined ? undefined : Number(gateExit), gateLog: flag(args, '--gate-log') };

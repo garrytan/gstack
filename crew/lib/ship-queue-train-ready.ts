@@ -134,7 +134,7 @@ function screenMerge(env: TrainEnv, o: ReadyOptions, head: string, baseSha: stri
   }
   const m = mergeCommit(ctx.repoRoot, baseSha, head, env.policy.policy, `screen #${o.pr}: merge ${head.slice(0, 12)} onto ${ctx.base} ${baseSha.slice(0, 12)}`);
   if ('conflicts' in m) {
-    return outRefused({ code: 'QUEUE_SCREEN_STALE_REF', message: `#${o.pr} conflicts with ${ctx.base}@${baseSha.slice(0, 12)} beyond the CHANGELOG and the stamp files (${m.conflicts.join(', ')}); GitHub's merge ref lags too (${lag})` }, [],
+    return outRefused({ code: 'QUEUE_SCREEN_STALE_REF', message: `#${o.pr} conflicts with ${ctx.base}@${baseSha.slice(0, 12)} beyond the CHANGELOG and the stamp files (${m.conflicts.map(clean).join(', ')}); GitHub's merge ref lags too (${clean(lag)})` }, [],
       `resolve the conflict with ${ctx.base}, push, run /ship, then ${Q} ready --pr ${shellArg(o.pr)} --screen`, 'none');
   }
   const branch = screenBranch(o.pr, head);
@@ -215,7 +215,7 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   const red = extractReceipt(info.body).receipt?.base_red;
   const again = `gstack-base-red classify on the current base, /ship, then ${Q} ready --pr ${shellArg(o.pr)} --no-screen --base-red --fixer ${shellArg(o.baseRed!.fixer ?? '')}`;
   if (!red) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `#${o.pr}'s receipt carries no base_red condition; ready --base-red is only for a paused /ship` }, lines, `${Q} ready --pr ${shellArg(o.pr)} --no-screen`, 'none');
-  if (red.base !== baseSha) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `the condition was classified at ${red.base.slice(0, 12)} and ${ctx.base} is now ${baseSha.slice(0, 12)}; a base move reclassifies, never trusts` }, lines, again, 'none');
+  if (red.base !== baseSha) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `the condition was classified at ${clean(red.base.slice(0, 12))} and ${ctx.base} is now ${baseSha.slice(0, 12)}; a base move reclassifies, never trusts` }, lines, again, 'none');
   if (!(Date.parse(red.expires_at) >= Date.parse(nowIso()))) return outRefused({ code: 'BASE_RED_PAUSE_EXPIRED', message: `the condition expired at ${clean(red.expires_at)}` }, lines, again, 'none');
   const shipped = bindTrainReceipt(ctx.repoRoot, `refs/remotes/${env.remote}/${ctx.base}`, info.body, o.pr, [head], true);
   lines.push(shipped.line, ...(shipped.depthLine ? [shipped.depthLine] : []));
@@ -276,7 +276,7 @@ export async function trainReady(ctx: QueueContext, o: ReadyOptions): Promise<Tr
   if (overlap.conflicts && o.screen !== 'screen') {
     // The fix follows the crew template (captain/templates/CREW.md rule 14): a lane merges the base into a READY PR only on
     // the controller's word, so the refusal is reported and the merge waits for that word.
-    return outRefused({ code: 'QUEUE_TRAIN_CONFLICT', message: `#${o.pr} conflicts with ${ctx.base}@${baseSha.slice(0, 12)} beyond the CHANGELOG and the stamp files (${overlap.conflicts.join(', ')}); the train would stop at this PR` },
+    return outRefused({ code: 'QUEUE_TRAIN_CONFLICT', message: `#${o.pr} conflicts with ${ctx.base}@${baseSha.slice(0, 12)} beyond the CHANGELOG and the stamp files (${overlap.conflicts.map(clean).join(', ')}); the train would stop at this PR` },
       lines, `report the conflict to the controller; on its word merge ${ctx.base} into the pin (never rebase), resolve, push, run /ship, then ${Q} ready --pr ${shellArg(o.pr)} --screen|--no-screen`, 'none');
   }
   if (!loadReady(env.repo.keys, o.pr, head)) rebuildFromNotes(ctx.repoRoot, env.remote);
