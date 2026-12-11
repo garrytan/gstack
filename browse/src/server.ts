@@ -1083,7 +1083,7 @@ async function handleCommandInternalImpl(
   // Capture authorized tab/session/frame synchronously before any await so error
   // diagnostics never probe a different client's tab after a concurrent tab switch.
   const preTabId = (() => { try { return browserManager.getActiveTabId(); } catch { return null; } })();
-  const preSession = preTabId !== null && browserManager.hasTab(preTabId) ? browserManager.getSession(preTabId) : null;
+  const preSession = (() => { try { return preTabId !== null && browserManager.hasTab(preTabId) ? browserManager.getSession(preTabId) : null; } catch { return null; } })();
   const preTarget = (() => { try { return preSession?.getActiveFrameOrPage() ?? null; } catch { return null; } })();
 
   // Activity: emit command_start (skipped for chain subcommands)
