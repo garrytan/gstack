@@ -18,6 +18,7 @@
  * base_red is not used: it proves a failure by reproducing it on the base, and a timing flake passes there.
  */
 import { createHash } from 'node:crypto';
+const clean = (s: unknown) => String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 import { locate, readRecord } from '../approval-record';
@@ -84,12 +85,12 @@ export function parseCases(cases: string[]): string[] | FlakyRefusal {
 export function describeExceptions(file: PregateFile): string | null {
   const list = file.exceptions ?? [];
   if (!list.length) return null;
-  return `pass-with-exception (${list.flatMap(e => e.cases).join(', ')}; grant ${list.map(e => e.grant).join(', ')})`;
+  return `pass-with-exception (${list.flatMap(e => e.cases).map(clean).join(', ')}; grant ${list.map(e => clean(e.grant)).join(', ')})`;
 }
 
 /** READY's line for each exception: it waives the pregate obligation, never a required CI check. */
 export function flakyExceptionLines(file: PregateFile): string[] {
-  return (file.exceptions ?? []).map(e => `FLAKY_EXCEPTION: ${e.lane} cases=${e.cases.join(' | ')} run=${e.runs.join(',')} grant=${e.grant} by=${e.by} (pregate only; every required CI check still needs its own green run at this head)`);
+  return (file.exceptions ?? []).map(e => `FLAKY_EXCEPTION: ${clean(e.lane)} cases=${e.cases.map(clean).join(' | ')} run=${e.runs.map((r) => clean(String(r))).join(',')} grant=${clean(e.grant)} by=${clean(e.by)} (pregate only; every required CI check still needs its own green run at this head)`);
 }
 
 /** verify's offline check: every exception receipt has its entry, bound to this head and tree, with an intact binding; null when all hold. */
@@ -124,7 +125,7 @@ export function redRunChanged(deps: RunDeps, id: number, attempt: number): strin
 
 /** verify's ok-line suffix naming each exception. */
 export function exceptionSummary(file: PregateFile): string {
-  return (file.exceptions ?? []).map(e => `flaky exception ${e.cases.join(', ')} (grant ${e.grant}, by ${e.by}, run ${e.runs.join(',')})`).join('; ');
+  return (file.exceptions ?? []).map(e => `flaky exception ${e.cases.map(clean).join(', ')} (grant ${clean(e.grant)}, by ${clean(e.by)}, run ${e.runs.map((r) => clean(String(r))).join(',')})`).join('; ');
 }
 
 const invalid = (lane: string, reason: string, detail: string, fix?: string): FlakyRefusal => ({ refused: 'PREGATE_RECEIPT_INVALID', message: `FLAKY_EXCEPTION: refused reason=${reason} — ${detail}; ${lane} stays uncleared`, ...(fix ? { fix } : {}) });

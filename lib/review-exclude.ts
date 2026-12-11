@@ -472,7 +472,7 @@ function excerptOf(out: string, specs: readonly string[]): { text: string; whole
  * section joins `text` and its item is listed in `whole` for the caller's keep command.
  */
 export function readSelection(root: string, diffBase: string, pathspecs: readonly string[], keep: readonly string[] = [], excerpt: readonly string[] = [], timeoutMs = REVIEW_DIFF_TIMEOUT_MS): ReaderDiff {
-  if (!diffBase || diffBase.startsWith('-') || /[\s\u0000-\u001f\u007f-\u009f]/.test(diffBase)) return { ok: false, reason: 'git-exit', exit: null, stderr: 'unusable diff base', timeoutMs };
+  if (typeof diffBase !== 'string' || !diffBase || diffBase.startsWith('-') || /[\s\u0000-\u001f\u007f-\u009f]/.test(diffBase)) return { ok: false, reason: 'git-exit', exit: null, stderr: 'unusable diff base', timeoutMs };
   let text = '';
   let raw = '';
   let full = false;

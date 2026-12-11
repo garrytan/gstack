@@ -78,6 +78,7 @@
 // (accepting the pre-v1.67 1:1 mirror as in-sync until the next write).
 
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { usableBase } from '../lib/default-base';
 import { execFileSync } from "node:child_process";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { bunIsolationArgs } from "../lib/bun-isolation";
@@ -282,14 +283,15 @@ function syncNpmLockfiles(dir: string, version: string, root: string): string[] 
 }
 
 function baseVersion(cwd: string, base: string, versionRel: string): string {
+  if (!usableBase(base.replace(/^origin\//, ''))) fail(`unusable --base ${JSON.stringify(base)}: is not a usable branch name (git check-ref-format refuses it)`, 2);
   // Verify the base ref resolves, mirroring the Step 12 guard.
   try {
-    execFileSync("git", ["rev-parse", "--verify", `origin/${base}`], { cwd, stdio: "ignore" });
+    execFileSync("git", ["rev-parse", "--verify", `origin/${base.replace(/^origin\//, '')}`], { cwd, stdio: "ignore" });
   } catch {
-    fail(`Unable to resolve origin/${base}. Run 'git fetch origin' or verify the base branch exists.`, 2);
+    fail(`Unable to resolve origin/${base.replace(/^origin\//, '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ')}. Run 'git fetch origin' or verify the base branch exists.`, 2);
   }
   try {
-    const out = execFileSync("git", ["show", `origin/${base}:${versionRel}`], { cwd }).toString();
+    const out = execFileSync("git", ["show", `origin/${base.replace(/^origin\//, '')}:${versionRel}`], { cwd }).toString();
     return extractVersion(out, versionRel) || DEFAULT;
   } catch {
     // VERSION absent on base (new repo / new file) → treat as 0.0.0.0.

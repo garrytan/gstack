@@ -32,6 +32,8 @@ const HELP = `gstack-banned-terms — scan a diff for banned terms outside their
 ${exitTableHelp()}`;
 
 function flag(args: string[], name: string): string | undefined {
+  const eq = args.find((a) => a.startsWith(`${name}=`));
+  if (eq) return eq.slice(name.length + 1);
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 }
@@ -78,6 +80,7 @@ function main(argv: string[]): number {
   else {
     const diffBase = flag(rest, '--diff-base') ?? (() => { const mb = spawnSync('git', ['merge-base', baseArg('gstack-banned-terms', base, repoRoot), 'HEAD'], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 }); return mb.status === 0 ? mb.stdout.trim() : undefined; })();
     if (!diffBase) { process.stderr.write(`gstack-banned-terms: no merge base with ${base}; pass --diff-base <sha> or --files <csv>\n`); return EXIT.usage; }
+    if (diffBase.startsWith('-') || /[\s\u0000-\u001f\u007f-\u009f]/.test(diffBase)) { process.stderr.write(`gstack-banned-terms: --diff-base ${JSON.stringify(diffBase)} is not a usable ref\n`); return EXIT.usage; }
     const diff = spawnSync('git', ['diff', '--unified=0', '--no-color', diffBase], { cwd: repoRoot, encoding: 'utf8', timeout: 120_000, maxBuffer: 256 * 1024 * 1024 });
     if (diff.status !== 0) { process.stderr.write(`gstack-banned-terms: git diff ${diffBase} failed\n`); return EXIT.fail; }
     files = addedLines(diff.stdout);

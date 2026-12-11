@@ -304,7 +304,7 @@ const PROGRAM_FILE = path.join(ROOT, 'lib', 'capy-review-pass.js');
 const PROGRAM_VERSION = 1;
 const git = (a: string[]) => { const r = spawnSync('git', a, { encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }); return r.status === 0 ? r.stdout : null; };
 const mergeBaseWith = (base: string) => [`origin/${base}`, base].map(ref => git(['merge-base', ref, 'HEAD'])?.trim()).find(Boolean);
-const readerLine = (m: Manifest, r: PassReader) => `READER: ${cleanLine(r.reader)} stage=${cleanLine(r.stage)} state=${cleanLine(r.state)} title="${cleanLine(r.title)}"${r.sha256 ? ` sha256=${cleanLine(r.sha256)} bytes=${r.bytes} chunks=${r.chunks}` : ''}${r.path ? ` path=${cleanLine(r.path)}` : ''}`;
+const readerLine = (m: Manifest, r: PassReader) => `READER: ${cleanLine(r.reader)} stage=${cleanLine(r.stage)} state=${cleanLine(r.state)} title="${cleanLine(r.title).replace(/([\\"])/g, '\\$1')}"${r.sha256 ? ` sha256=${cleanLine(r.sha256)} bytes=${r.bytes} chunks=${r.chunks}` : ''}${r.path ? ` path=${cleanLine(r.path)}` : ''}`;
 /** Each selection is read once per process: the ceiling check and the outside voice's embedded diff share it. */
 const selections = new Map<string, ReaderDiff>();
 const selectionOf = (base: string, exclude: string | undefined, keep: readonly string[] = [], excerpt: readonly string[] = []) => {

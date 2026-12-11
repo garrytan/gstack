@@ -15,6 +15,7 @@
  * branch, so the dispatch could only fail.
  */
 import * as fs from 'node:fs';
+import { baseBranchOf } from '../../lib/pregate/remote-receipt';
 const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import * as path from 'node:path';
 import { pollDelayMs } from '../../lib/gh-poll';
@@ -79,6 +80,8 @@ export async function dispatchCi(ctx: QueueContext, o: DispatchCiOptions): Promi
   if (!fs.existsSync(pregateFile)) return { lines };
   const read = readPregateFile(pregateFile);
   if (!read.file) return { lines };
+  const recordedBase = baseBranchOf(read.file.base);
+  if (typeof read.file.base === 'string' && (!recordedBase || recordedBase !== ctx.base)) return { lines, failure: { code: 'QUEUE_NOT_READY', message: `the pregate record was made against origin/${clean(recordedBase ?? read.file.base)} but the queue base is origin/${ctx.base}; rerun pregate on this base before clearing` } };
   let file: PregateFile = read.file;
   let changed = false;
   for (const lane of (file.requires_remote ?? []).filter(l => !l.receipt && concluded.has(l.workflow))) {

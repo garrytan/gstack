@@ -751,7 +751,8 @@ function reusableCiRow(label: string, want: Partial<EvidenceRecord>, remainder: 
  * row is written only when that run passes at the same tree.
  */
 async function cmdRecordCi(argv: string[]): Promise<number> {
-  argv = argv.flatMap((a) => { const m = /^(--(?:label|base))=(.*)$/.exec(a); return m ? [m[1]!, m[2]!] : [a]; });
+  const sep0 = argv.indexOf("--");
+  argv = [...argv.slice(0, sep0 < 0 ? argv.length : sep0).flatMap((a) => { const m = /^(--(?:label|base))=(.*)$/.exec(a); return m ? [m[1]!, m[2]!] : [a]; }), ...(sep0 >= 0 ? argv.slice(sep0) : [])];
   const sep = argv.indexOf("--");
   const opts = sep < 0 ? argv : argv.slice(0, sep);
   const get = (name: string) => { const i = opts.indexOf(name); return i >= 0 ? opts[i + 1] : undefined; };
