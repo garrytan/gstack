@@ -1446,6 +1446,33 @@ checked-out HEAD, when the receipt records `gstack_version` without
 `class` one of the four no-stop defaults. /gstack-ship passes the branch's
 `gstack-no-stop` ledger here ([review-policy.md#no-stop](review-policy.md#no-stop)).
 
+<a id="run-manifest"></a>
+**`run_manifest`.** Optional tamper-evident traceability record linking a
+session, commit, pull request, issue, prompt digest, model, and spend into
+eval regression suites (`lib/run-manifest.ts`). Populated on
+`gstack-ship-receipt write` whenever any of `--prompt-sha <sha>` (or
+`--skill-file <path>` plus repeatable `--overlay <path>` and optional
+`--root <dir>`), `--resolved-model <model>`, `--base-sha <sha>`,
+`--cost-usd <n>`, `--issue-id <id>`, or `--session-id <id>` is passed.
+`--spend-usd` remains intact on top-level `spend_usd` and also serves as the
+fallback for `run_manifest.cost_usd` when `--cost-usd` is omitted. Every
+`run_manifest` carries `manifest_sha`, the SHA-256 of the sorted canonical
+JSON of its other fields, so post-hoc edits to any field fail
+`validateReceipt` and `gstack-ship-receipt verify`. `prompt_sha` hashes the
+exact bytes of `SKILL.md` and sorted active overlays using null- and
+length-prefixed framing (`gstack-prompt-sha\0v1\0<count>\0` plus
+`v1\0<role>\0<relpath>\0<bytes>\0<raw>\0`), so a 1-byte change to any file
+changes the digest deterministically. Use `gstack-ship-receipt manifest-hash
+--skill-file <path> [--overlay <path>...] [--expected <sha>] [--json]` to
+compute or check `prompt_sha` with zero side effects, and
+`gstack-ship-receipt verify (--pr <n> | --body <file>) [--skill-file <path>
+[--overlay <path>...]] [--json]` to verify a receipt's manifest and optional
+on-disk prompt bytes; legacy receipts without `run_manifest` continue to pass
+`verify` cleanly. `gstack-telemetry-log` accepts the matching optional flags
+(`--prompt-sha`, `--resolved-model`, `--base-sha`, `--cost-usd`,
+`--issue-id`, `--pr`, `--head`) and appends them to `skill-usage.jsonl`
+only when provided.
+
 **`review_loop_exception`.** Removed in GST-3562 part 4. `write --review-loop-exception`
 refuses with [`REVIEW_LOOP_EXCEPTION_INVALID`](../crew/docs/troubleshooting.md#review-loop-exception-invalid)
 and writes nothing: an open finding at the round cap ships only as a

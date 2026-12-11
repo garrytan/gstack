@@ -76,6 +76,7 @@ import { hasReceiptFooter, isReceiptFooterEnabled, removeReceiptFooter, syncRece
 import { readMechanicalLines } from '../lib/ship-mechanical';
 import { patchId, productPatchAgainstBase, productRules, productSpec, verifiedOutputs } from '../lib/ship-receipt-patch';
 import { runCalls } from '../lib/ship-clock';
+import { computePromptSha, runManifestFromCli, verifyRunManifest, type RunManifest } from '../lib/run-manifest';
 
 const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block (docs/ship-policy.md#ship-receipt)
 
@@ -128,6 +129,11 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
   docs-caps [--base <ref>]            /ship Step 14.5: one DOCS_CAP: <path> <bytes>/<max> ok|over line per docs.caps entry of the
                                       reviewed policy (origin/<base>'s .gstack/ship-policy.json; --policy <file> reads that file
                                       instead); any over (or absent) file exits 1 (DOCS_AUDIT_BLOCKED)
+  verify --pr <n> [--repo <r>] | --body <file> [--skill-file <path> [--overlay <path>...] [--root <dir>]] [--json]
+                                      verify receipt schema and (when present) run_manifest integrity (manifest_sha, plus prompt_sha
+                                      against disk when --skill-file is supplied); legacy receipts without run_manifest pass cleanly
+  manifest-hash --skill-file <path> [--overlay <path>...] [--root <dir>] [--expected <sha>] [--json]
+                                      compute deterministic prompt_sha over SKILL.md and sorted active overlay files (zero side effects)
 
 write flags: --pr --head --base --version --gated-tree --predecessor --gate <json|@file> --ci <json|@file> --spend-usd
   --calls <n> | --budget-record <rec> (calls=: the run's calls from the call log since gstack-ship-budget start; lib/ship-clock.ts)
@@ -182,6 +188,8 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   targeted verdict does (#3859) (RECEIPT_INVALID, RECEIPT_CARRY_REFUSED).
   --approval-run <autoplan run dir> (repeatable; resolves plan-sha citations) (W2: a class declared in origin/<base>'s
   .gstack/approval-classes.json with hits needs a citation that resolves and binds to its effects: APPROVAL_CITATION_MISSING)
+  --prompt-sha <sha> | --skill-file <path> [--overlay <path>...] [--root <dir>] --resolved-model <model> --base-sha <sha>
+  --cost-usd <n> --issue-id <id> --session-id <id> (all optional; attach tamper-evident run_manifest with manifest_sha)
   --out <file> --body <pr-body.md>. Defaults: head=HEAD, base=origin/HEAD's branch, version=the
   version source at HEAD ("none" when HEAD has no version source, no policy stamp file and no CHANGELOG), session_kind=$GSTACK_SESSION_KIND (gstack-session-kind), tree/gate_reuse/gated_tree/predecessor
   from --receipt when given.
@@ -407,7 +415,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     return EXIT.fail;
   }
   if (approval.kind === 'ok' && approval.note) process.stderr.write(approval.note + '\n');
-  let input: Partial<ShipReceipt> & { docs?: unknown };
+  let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest };
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
     const loopRaw = jsonArg(flag(rest, '--review-loop'));
@@ -428,13 +436,31 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     for (const t of byReview) process.stderr.write(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const open = ruledOpen.filter(id => !byTrailer.some(t => t.id === id) && !byReview.some(t => t.id === id));
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }
+    const prRaw = flag(rest, '--pr');
+    const prVal = prRaw !== undefined ? Number(prRaw) : undefined;
+    const spendRaw = flag(rest, '--spend-usd');
+    const spendVal = spendRaw !== undefined ? (Number.isFinite(Number(spendRaw)) ? Number(spendRaw) : spendRaw) : undefined;
+    const runManifest = runManifestFromCli({
+      promptSha: flag(rest, '--prompt-sha'),
+      skillFile: flag(rest, '--skill-file'),
+      overlays: flags(rest, '--overlay'),
+      rootDir: flag(rest, '--root'),
+      resolvedModel: flag(rest, '--resolved-model'),
+      baseSha: flag(rest, '--base-sha'),
+      costUsdRaw: flag(rest, '--cost-usd'),
+      fallbackSpendUsd: spendVal,
+      issueId: flag(rest, '--issue-id'),
+      sessionId: flag(rest, '--session-id'),
+      pr: typeof prVal === 'number' && Number.isInteger(prVal) && prVal >= 1 ? prVal : undefined,
+      head: headSha ?? head,
+    });
     input = {
-      schema_version: 1, pr: flag(rest, '--pr') !== undefined ? Number(flag(rest, '--pr')) : undefined, head,
+      schema_version: 1, pr: prVal, head,
       version: flag(rest, '--version') ?? receiptVersion(repoRoot, head, base), base,
       gated_tree: flag(rest, '--gated-tree') ?? tree?.gated_tree, predecessor: flag(rest, '--predecessor') ?? tree?.predecessor?.recorded_head ?? undefined,
       tree: tree?.tree, gate_reuse: tree ? `${tree.gate_reuse} (${tree.gate_reuse_reason})` : undefined,
       gate: jsonArg(flag(rest, '--gate')), ci: jsonArg(flag(rest, '--ci')), ci_carried: carried,
-      spend_usd: flag(rest, '--spend-usd') !== undefined ? (Number.isFinite(Number(flag(rest, '--spend-usd'))) ? Number(flag(rest, '--spend-usd')) : flag(rest, '--spend-usd')) : undefined,
+      spend_usd: spendVal,
       calls: callsArg(rest),
       session_kind: sessionKind, artifacts_consumed: flag(rest, '--artifacts-consumed'), run: runFlag(rest), thread: flag(rest, '--thread'),
       policy: flag(rest, '--policy') ?? tree?.policy, queue_mode: flag(rest, '--queue-mode'), preregistration: flag(rest, '--preregistration'), history: flag(rest, '--history'),
@@ -448,6 +474,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       docs_audit_read: excludeBound.read,
       no_stop: noStopArg(flag(rest, '--no-stop')),
       outside_voice: outsideVoiceArg(flag(rest, '--outside-voice')),
+      ...(runManifest ? { run_manifest: runManifest } : {}),
     };
   } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: ${e.message}\n`); return EXIT.usage; }
   if (input.pr !== undefined && !Number.isInteger(input.pr)) { process.stderr.write('gstack-ship-receipt write: --pr must be an integer\n'); return EXIT.usage; }
@@ -1471,12 +1498,99 @@ function cmdAbandoned(rest: string[]): number {
   return EXIT.ok;
 }
 
+function cmdManifestHash(rest: string[], json: boolean): number {
+  const skillFile = flag(rest, '--skill-file');
+  if (!skillFile) {
+    process.stderr.write('gstack-ship-receipt manifest-hash: --skill-file <path> is required\n');
+    return EXIT.usage;
+  }
+  const overlays = flags(rest, '--overlay');
+  const rootDir = flag(rest, '--root');
+  const expected = flag(rest, '--expected');
+  let res: ReturnType<typeof computePromptSha>;
+  try {
+    res = computePromptSha({ skillPath: skillFile, overlayPaths: overlays, rootDir });
+  } catch (e: any) {
+    process.stderr.write(`gstack-ship-receipt manifest-hash: ${e?.message ?? String(e)}\n`);
+    return EXIT.fail;
+  }
+  const ok = expected === undefined || res.prompt_sha === expected;
+  if (json) {
+    process.stdout.write(JSON.stringify({ ok, ...(expected !== undefined ? { expected } : {}), ...res }) + '\n');
+  } else {
+    process.stdout.write(`${res.prompt_sha}\n`);
+  }
+  if (!ok) {
+    process.stderr.write(`gstack-ship-receipt manifest-hash: prompt_sha mismatch (expected ${expected}, computed ${res.prompt_sha})\n`);
+    return EXIT.fail;
+  }
+  return EXIT.ok;
+}
+
+function cmdVerify(rest: string[], json: boolean): number {
+  const skillFile = flag(rest, '--skill-file');
+  const overlays = flags(rest, '--overlay');
+  if (overlays.length > 0 && !skillFile) {
+    process.stderr.write('gstack-ship-receipt verify: --overlay requires --skill-file\n');
+    return EXIT.usage;
+  }
+  const rootDir = flag(rest, '--root');
+  const read = readBody(rest);
+  if (!read.ok) {
+    process.stderr.write(`gstack-ship-receipt verify: ${read.why}; fix: ${read.fix}\n`);
+    return read.why.includes('is required') ? EXIT.usage : EXIT.fail;
+  }
+  const ex = extractReceipt(read.body);
+  if (!ex.found) {
+    process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_MISSING', read.pr ? `PR #${read.pr}` : (flag(rest, '--body') ?? 'body')) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, found: false, legacy: false, mismatches: [], errors: [] }) + '\n');
+    return EXIT.fail;
+  }
+  if (!ex.receipt) {
+    for (const e of ex.errors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, mismatches: [], errors: ex.errors }) + '\n');
+    return EXIT.fail;
+  }
+  const manifest = (ex.receipt as unknown as Record<string, unknown>).run_manifest;
+  const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
+  if (manifest === undefined) {
+    if (nonManifestErrors.length > 0) {
+      for (const e of nonManifestErrors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
+      if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, mismatches: [], errors: nonManifestErrors }) + '\n');
+      return EXIT.fail;
+    }
+    if (skillFile !== undefined) {
+      const mismatches = [{ field: 'run_manifest', expected: 'present', actual: undefined, reason: 'receipt has no run_manifest to verify against --skill-file' }];
+      process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', 'receipt has no run_manifest to verify against --skill-file') + '\n');
+      if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, receipt: ex.receipt, mismatches, errors: [] }) + '\n');
+      return EXIT.fail;
+    }
+    process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: true, receipt: ex.receipt, mismatches: [] }) + '\n' : 'MANIFEST_VERIFY: legacy (no run_manifest)\n');
+    return EXIT.ok;
+  }
+  const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
+  const ok = verified.ok && nonManifestErrors.length === 0;
+  if (!ok) {
+    for (const e of nonManifestErrors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
+    for (const m of verified.mismatches) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${m.field}: ${m.reason}`) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, mismatches: verified.mismatches, errors: ex.errors, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}) }) + '\n');
+    return EXIT.fail;
+  }
+  const m = manifest as RunManifest;
+  const parts = [`manifest_sha=${m.manifest_sha.slice(0, 12)}`];
+  if (m.prompt_sha) parts.push(`prompt_sha=${m.prompt_sha.slice(0, 12)}`);
+  process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: false, receipt: ex.receipt, run_manifest: m, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}), mismatches: [] }) + '\n' : `MANIFEST_VERIFY: ok ${parts.join(' ')}\n`);
+  return EXIT.ok;
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   if (cmd === 'write') return cmdWrite(rest, json);
   if (cmd === 'read') return cmdRead(rest, json);
+  if (cmd === 'verify') return cmdVerify(rest, json);
+  if (cmd === 'manifest-hash') return cmdManifestHash(rest, json);
   if (cmd === 'result') return cmdResult(rest, json);
   if (cmd === 'census') return cmdCensus(rest, json);
   if (cmd === 'carry') return cmdCarry(rest, json);

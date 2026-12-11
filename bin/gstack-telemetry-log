@@ -60,6 +60,8 @@ NO_SWEEP=""
 # Next-telemetry fields (docs/privacy.md): fixed lists, a random session id, versions.
 HOST=""; MODEL_FAMILY=""; INVOKED=""; EXIT_REASON=""; CHECKS=""; ROUTING=""
 HARNESS_SESSION=""; FROM_VERSION=""; UPGRADE_ERROR=""
+# Optional immutable run-manifest traceability fields (included only when provided)
+PROMPT_SHA=""; RESOLVED_MODEL=""; BASE_SHA=""; COST_USD=""; ISSUE_ID=""; PR_NUM=""; HEAD_SHA=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -89,6 +91,13 @@ while [ $# -gt 0 ]; do
     --harness-session) HARNESS_SESSION="$2"; shift 2 ;;
     --from-version)    FROM_VERSION="$2"; shift 2 ;;
     --upgrade-error)   UPGRADE_ERROR="$2"; shift 2 ;;
+    --prompt-sha)      PROMPT_SHA="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --resolved-model)  RESOLVED_MODEL="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --base-sha)        BASE_SHA="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --cost-usd)        COST_USD="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --issue-id)        ISSUE_ID="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --pr)              PR_NUM="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    --head)            HEAD_SHA="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
     *) shift ;;
   esac
 done
@@ -385,7 +394,28 @@ case "$HARNESS_SESSION" in *[!0-9a-f]*|'') ;; *) [ ${#HARNESS_SESSION} -eq 16 ] 
 FROM_FIELD="null"
 if printf '%s' "$FROM_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$'; then FROM_FIELD="\"$FROM_VERSION\""; fi
 
-printf '{"v":1,"ts":"%s","event_type":"%s","skill":"%s","session_id":"%s","gstack_version":"%s","os":"%s","arch":"%s","duration_s":%s,"outcome":"%s","error_class":%s,"error_message":%s,"failed_step":%s,"used_browse":%s,"sessions":%s,"installation_id":%s,"source":"%s","security_url_domain":%s,"security_payload_hash":%s,"security_confidence":%s,"security_layer":%s,"security_verdict":%s,"host":%s,"model_family":%s,"invoked":%s,"exit_reason":%s,"checks":%s,"routing":%s,"harness_session_id":%s,"from_version":%s,"upgrade_error":%s,"_repo_slug":"%s","_branch":"%s"}\n' \
+# Optional run-manifest traceability fields — appended only when explicitly provided and valid
+MANIFEST_SUFFIX=""
+case "$PROMPT_SHA" in *[!0-9a-f]*|'') ;; *) [ ${#PROMPT_SHA} -eq 64 ] && MANIFEST_SUFFIX="${MANIFEST_SUFFIX},\"prompt_sha\":\"$PROMPT_SHA\"" ;; esac
+if [ -n "$RESOLVED_MODEL" ]; then
+  _rm="$(printf '%s' "$RESOLVED_MODEL" | LC_ALL=C tr -d '"\\\000-\037\177' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | head -c 200)"
+  [ -n "$_rm" ] && MANIFEST_SUFFIX="${MANIFEST_SUFFIX},\"resolved_model\":\"$_rm\""
+fi
+case "$BASE_SHA" in *[!0-9a-f]*|'') ;; *) [ ${#BASE_SHA} -eq 40 ] && MANIFEST_SUFFIX="${MANIFEST_SUFFIX},\"base_sha\":\"$BASE_SHA\"" ;; esac
+if [ -n "$COST_USD" ] && printf '%s' "$COST_USD" | grep -qE '^[0-9]{1,12}(\.[0-9]{1,8})?$'; then
+  _cu="$(printf '%s' "$COST_USD" | sed -E 's/^0+([0-9])/\1/')"
+  [ -n "$_cu" ] && MANIFEST_SUFFIX="${MANIFEST_SUFFIX},\"cost_usd\":$_cu"
+fi
+if [ -n "$ISSUE_ID" ] && printf '%s' "$ISSUE_ID" | grep -qE '^[A-Za-z0-9#][A-Za-z0-9._/#-]{0,127}$' && printf '%s' "$ISSUE_ID" | grep -qE '[A-Za-z0-9]'; then
+  case "$ISSUE_ID" in
+    *..*|*//*|/*|*/) ;;
+    *) MANIFEST_SUFFIX="${MANIFEST_SUFFIX},\"issue_id\":\"$ISSUE_ID\"" ;;
+  esac
+fi
+case "$PR_NUM" in ''|0*|*[!0-9]*) ;; *) [ ${#PR_NUM} -le 12 ] && MANIFEST_SUFFIX="${MANIFEST_SUFFIX},\"pr\":$PR_NUM" ;; esac
+case "$HEAD_SHA" in *[!0-9a-f]*|'') ;; *) [ ${#HEAD_SHA} -eq 40 ] && MANIFEST_SUFFIX="${MANIFEST_SUFFIX},\"head\":\"$HEAD_SHA\"" ;; esac
+
+printf '{"v":1,"ts":"%s","event_type":"%s","skill":"%s","session_id":"%s","gstack_version":"%s","os":"%s","arch":"%s","duration_s":%s,"outcome":"%s","error_class":%s,"error_message":%s,"failed_step":%s,"used_browse":%s,"sessions":%s,"installation_id":%s,"source":"%s","security_url_domain":%s,"security_payload_hash":%s,"security_confidence":%s,"security_layer":%s,"security_verdict":%s,"host":%s,"model_family":%s,"invoked":%s,"exit_reason":%s,"checks":%s,"routing":%s,"harness_session_id":%s,"from_version":%s,"upgrade_error":%s,"_repo_slug":"%s","_branch":"%s"%s}\n' \
   "$TS" "$EVENT_TYPE" "$SKILL" "$SESSION_ID" "$GSTACK_VERSION" "$OS" "$ARCH" \
   "$DUR_FIELD" "$OUTCOME" "$ERR_FIELD" "$ERR_MSG_FIELD" "$STEP_FIELD" \
   "$BROWSE_BOOL" "${SESSIONS:-1}" \
@@ -393,7 +423,7 @@ printf '{"v":1,"ts":"%s","event_type":"%s","skill":"%s","session_id":"%s","gstac
   "$SEC_DOMAIN_FIELD" "$SEC_HASH_FIELD" "$SEC_CONF_FIELD" "$SEC_LAYER_FIELD" "$SEC_VERDICT_FIELD" \
   "$HOST_FIELD" "$MODEL_FIELD" "$INVOKED_FIELD" "$EXIT_FIELD" "$CHECKS_FIELD" "$ROUTING_FIELD" \
   "$HSESS_FIELD" "$FROM_FIELD" "$UPGRADE_ERR_FIELD" \
-  "$REPO_SLUG" "$BRANCH" >> "$JSONL_FILE" 2>/dev/null || true
+  "$REPO_SLUG" "$BRANCH" "$MANIFEST_SUFFIX" >> "$JSONL_FILE" 2>/dev/null || true
 
 # ─── Trigger sync if tier is not off ─────────────────────────
 SYNC_CMD="$GSTACK_DIR/bin/gstack-telemetry-sync"
