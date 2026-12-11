@@ -3,7 +3,7 @@
  * gstack-gate-diff — list the gate edits in a candidate so a human can
  * disposition each one (W1 of docs/designs/HONEST_WORK_GATE_INTEGRITY.md).
  *
- *   gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha> | --head <sha>] [--help]
+ *   gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha> | --head <sha>] [--verbose] [--help]
  *
  * The tool produces the inventory and the tags; it never judges and never
  * suppresses. stdout, first line always:
@@ -42,7 +42,7 @@ import { resolveStateRoot } from '../lib/state-root';
 import { runScriptSync, wtreeFingerprint } from '../lib/script-invocation';
 
 const BIN_DIR = path.dirname(Bun.fileURLToPath(import.meta.url));
-const USAGE = `usage: gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha> | --head <sha>] [--help]
+const USAGE = `usage: gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha> | --head <sha>] [--verbose] [--help]
 
 Lists every hunk in a test, CI, runner/lint-config, snapshot or golden path of the
 candidate (merge-base of <base-ref> and HEAD -> working tree + untracked files;
@@ -52,7 +52,8 @@ and prints the read-level listing after one GATE_SUMMARY: line. --commit <sha>
 scans that commit's first-parent delta instead of the working tree. --head <sha>
 scans merge-base(<base-ref>, <sha>) -> <sha> from commit objects alone, never the
 working tree, so a fetched pull request is read as data; CLAUDE.md still comes from
-the checkout.
+the checkout. --verbose (or GSTACK_GATE_DIFF_VERBOSE=1) lists unmatched non-gate
+paths on stderr; by default unmatched paths are counted in GATE_SUMMARY only.
 Exit 0 with or without hunks; 2 only for an unresolvable base (GATE_ERROR=no_base)
 or a tool failure (GATE_ERROR=internal). Full jsonl artifact path is in the summary.`;
 
@@ -61,14 +62,16 @@ interface Args {
   format: 'table' | 'jsonl' | 'summary';
   commit?: string;
   head?: string;
+  verbose: boolean;
   help: boolean;
 }
 
 function parseArgs(argv: string[]): Args | string {
-  const args: Args = { format: 'table', help: false };
+  const args: Args = { format: 'table', verbose: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') args.help = true;
+    else if (a === '--verbose') args.verbose = true;
     else if (a === '--format') {
       const v = argv[++i];
       if (v !== 'table' && v !== 'jsonl' && v !== 'summary') return `--format must be table, jsonl or summary, got ${JSON.stringify(v ?? '')}`;
@@ -223,7 +226,8 @@ function main(argv: string[]): number {
   streamFiles(scanner.addFile);
   const result = scanner.finish();
   writeArtifact(artifact, result.hunks);
-  for (const line of renderDiagnostics(result)) console.error(line);
+  const verbose = parsed.verbose || process.env.GSTACK_GATE_DIFF_VERBOSE === '1';
+  for (const line of renderDiagnostics(result, { verbose })) console.error(line);
   if (parsed.format === 'jsonl') {
     process.stdout.write(renderSummaryLine(result.summary) + '\n');
     for (const h of result.hunks) process.stdout.write(JSON.stringify(toJsonRecord(h)) + '\n');

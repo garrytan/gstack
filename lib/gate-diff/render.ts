@@ -68,12 +68,23 @@ export function renderSummaryJsonl(r: ScanResult): string {
   return out.join('\n') + '\n';
 }
 
-/** stderr diagnostics: unsupported paths and a bounded unmatched list. */
-export function renderDiagnostics(r: ScanResult, cap = 50): string[] {
+export interface RenderDiagnosticsOptions {
+  /** Include per-path `unmatched:` lines on stderr (off by default). */
+  verbose?: boolean;
+  /** Maximum `unmatched:` paths to list when `verbose` is true (default 50). */
+  cap?: number;
+}
+
+/** stderr diagnostics: unsupported paths, partial-read warning, and (when verbose) a bounded unmatched list. */
+export function renderDiagnostics(r: ScanResult, opts: RenderDiagnosticsOptions = {}): string[] {
+  const verbose = opts.verbose === true;
+  const cap = opts.cap ?? 50;
   const out: string[] = [];
   for (const u of r.unsupportedPaths) out.push(`gstack-gate-diff: unsupported (${u.reason}): ${u.path}`);
-  for (const p of r.unmatchedPaths.slice(0, cap)) out.push(`gstack-gate-diff: unmatched: ${p}`);
-  if (r.unmatchedPaths.length > cap) out.push(`gstack-gate-diff: unmatched: … ${r.unmatchedPaths.length - cap} more`);
+  if (verbose) {
+    for (const p of r.unmatchedPaths.slice(0, cap)) out.push(`gstack-gate-diff: unmatched: ${p}`);
+    if (r.unmatchedPaths.length > cap) out.push(`gstack-gate-diff: unmatched: … ${r.unmatchedPaths.length - cap} more`);
+  }
   if (r.summary.unread > 0) out.push(`gstack-gate-diff: partial — ${r.summary.inspected} of ${r.summary.eligible} eligible hunks read (cap ${r.summary.inspected} reached)`);
   return out;
 }
