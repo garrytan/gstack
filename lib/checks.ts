@@ -21,16 +21,18 @@
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { slugFromEnvironment } from './bin-context';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 import { gbrainConfigDir } from './gbrain-exec';
 import { wtreeFingerprint } from './script-invocation';
-import type { PregateConfig } from './pregate/config';
-import { buildContext, defaultUserConfigPath, describeRefusal, withFingerprint, type ContextRefusal } from './pregate/context';
+import { DEFAULT_CONFIG, PREGATE_CONFIG_PATH, type PregateConfig } from './pregate/config';
+import { DEFAULT_STALL_TIMEOUT_S, buildContext, defaultScratchRoot, defaultUserConfigPath, describeRefusal, touchedFiles, withFingerprint, wtreeRefusal, type ContextRefusal } from './pregate/context';
+import { createScratch, scratchRunId } from './pregate/run-scratch';
 import { selectLanes } from './pregate/lane-selection';
-import { lanesCheck } from './pregate/checks/lanes';
+import { lanesCheck, parseSummary, planRuns } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
@@ -39,6 +41,8 @@ export { isOfflineEnv } from './default-base';
 
 /** body: the package.json script behind a '<pm> run x' command, shown by detect; trust hashes the whole scripts map. */
 export interface Check { name: string; command: string; source: string; body?: string }
+export interface LocalTestRunner { command: string; source: string; body?: string; kind: 'manifest-script' | 'ecosystem-default' }
+export interface LocalFallback { reason: string; testRunner: LocalTestRunner | null }
 export type Verdict = 'PASS' | 'FAIL' | 'ZERO_RUN' | 'UNMAPPED' | 'TOO_BROAD' | 'ENV' | 'TIMEOUT' | 'INCOMPLETE';
 export interface Outcome { name: string; verdict: Verdict; ms: number; detail: string; lines: string[]; log?: string; notCovered?: string[] }
 /** basis: the base commit and policy the selection was made against, so a moved base or changed policy is not READY. */
@@ -119,8 +123,68 @@ export function manifestChecks(root: string): Check[] {
   if (cargo !== null) checks.push({ name: 'build', command: 'cargo check --all-targets', source: 'Cargo.toml' });
   if (cargo !== null && (/^\[(workspace\.)?lints\.clippy\]/m.test(cargo) || ['clippy.toml', '.clippy.toml'].some(f => fs.existsSync(path.join(root, f))))) checks.push({ name: 'lint', command: 'cargo clippy --all-targets', source: 'Cargo.toml' });
   if (fs.existsSync(path.join(root, 'go.mod'))) checks.push({ name: 'vet', command: 'go vet ./...', source: 'go.mod' }, { name: 'build', command: `go build -o ${process.platform === 'win32' ? 'NUL' : '/dev/null'} ./...`, source: 'go.mod' });
+  const makefile = read(path.join(root, 'Makefile'));
+  if (makefile !== null) {
+    const targets = makefileTargets(makefile);
+    if (targets.has('typecheck')) checks.push({ name: 'typecheck', command: 'make typecheck', source: 'Makefile' });
+    if (targets.has('lint')) checks.push({ name: 'lint', command: 'make lint', source: 'Makefile' });
+    if (targets.has('check')) checks.push({ name: 'check', command: 'make check', source: 'Makefile' });
+    if (targets.has('build')) checks.push({ name: 'build', command: 'make build', source: 'Makefile' });
+  }
   const seen = new Set<string>();
   return checks.filter(c => (seen.has(c.name) ? false : (seen.add(c.name), true)));
+}
+
+/** Targets declared as Make rules (never variable assignments, define blocks, .PHONY, pattern rules, comments, or recipes). */
+export function makefileTargets(text: string): Set<string> {
+  const targets = new Set<string>();
+  let inDefine = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (inDefine) {
+      if (/^[ \t]*endef(?:[ \t]|#|$)/.test(rawLine)) inDefine = false;
+      continue;
+    }
+    if (/^(?:(?:export|override|private)[ \t]+)*define[ \t]/.test(rawLine)) { inDefine = true; continue; }
+    if (!rawLine || rawLine[0] === '\t' || rawLine[0] === ' ' || rawLine[0] === '#') continue;
+    const m = /^([A-Za-z0-9_.-]+(?:[ \t]+[A-Za-z0-9_.-]+)*)[ \t]*(?::(?![:=])|::(?!=))(.*)$/.exec(rawLine);
+    if (!m) continue;
+    const rhs = m[2]!.replace(/#.*$/, '');
+    if (/^[ \t]*(?:export[ \t]+|override[ \t]+|private[ \t]+)?[A-Za-z0-9_.-]+[ \t]*(?:\+|:|\?|::|:::)?=/.test(rhs)) continue;
+    for (const name of m[1]!.split(/[ \t]+/)) {
+      if (name && !name.startsWith('.')) targets.add(name);
+    }
+  }
+  return targets;
+}
+
+/** Local test runner declared in CLAUDE.md Health Stack or repository manifests, without inventing commands. */
+export function detectLocalTestRunner(root: string): LocalTestRunner | null {
+  const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
+  let scripts: Record<string, string> = {};
+  const pkgText = read(path.join(root, 'package.json'));
+  if (pkgText) {
+    try { scripts = JSON.parse(pkgText).scripts ?? {}; } catch { /* unreadable package.json declares nothing */ }
+  }
+  const withBody = (runner: LocalTestRunner): LocalTestRunner => {
+    if (runner.body !== undefined) return runner;
+    const script = /^(?:npm|pnpm|yarn|bun)\s+run\s+([\w:.-]+)/.exec(runner.command)?.[1];
+    return script && typeof scripts[script] === 'string' ? { ...runner, body: scripts[script] } : runner;
+  };
+  if (!declaredVerify(claude)) {
+    const stackTest = healthStack(claude, true).find(c => c.name === 'test' || c.name === TESTS);
+    if (stackTest) return withBody({ command: stackTest.command, source: stackTest.source, kind: 'manifest-script' });
+  }
+  const testScript = scripts.test;
+  if (typeof testScript === 'string' && testScript.trim() && !/[\r\n]/.test(testScript) && !/no test specified/i.test(testScript)) {
+    return { command: `${packageManager(root).run} test`, source: 'package.json', body: testScript, kind: 'manifest-script' };
+  }
+  const pyproject = read(path.join(root, 'pyproject.toml'));
+  if (pyproject && /\bpytest\b/.test(pyproject)) return { command: 'python3 -m pytest', source: 'pyproject.toml', kind: 'ecosystem-default' };
+  if (read(path.join(root, 'Cargo.toml')) !== null) return { command: 'cargo test', source: 'Cargo.toml', kind: 'ecosystem-default' };
+  if (fs.existsSync(path.join(root, 'go.mod'))) return { command: 'go test ./...', source: 'go.mod', kind: 'ecosystem-default' };
+  const makefile = read(path.join(root, 'Makefile'));
+  if (makefile !== null && makefileTargets(makefile).has('test')) return { command: 'make test', source: 'Makefile', kind: 'manifest-script' };
+  return null;
 }
 
 /** The non-test checks, in order of authority: a gstack:verify: declaration, a Health Stack section, the manifests. */
@@ -190,8 +254,16 @@ export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.
 }
 
 /** Every command a run could execute, read without executing any: the checks, the pregate runner and each selection manifest command. */
-export function commandSet(root: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>): string {
-  return sha256(JSON.stringify({ checks: checks.map(c => [c.name, c.command, c.body ?? '']), scripts: packageScripts(root), runner: config.runner ?? detectedRunnerInputs(root), selection: Object.entries(config.selection ?? {}).sort(([a], [b]) => a.localeCompare(b)) }));
+export function commandSet(root: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, localTestRunner?: LocalTestRunner | null): string {
+  const usesMakefile = checks.some(c => c.source === 'Makefile') || localTestRunner?.source === 'Makefile';
+  return sha256(JSON.stringify({
+    checks: checks.map(c => [c.name, c.command, c.body ?? '']),
+    scripts: packageScripts(root),
+    runner: config.runner ?? detectedRunnerInputs(root),
+    selection: Object.entries(config.selection ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    ...(localTestRunner ? { localTestRunner: [localTestRunner.command, localTestRunner.body ?? '', localTestRunner.source] } : {}),
+    ...(usesMakefile ? { makefile: sha256(read(path.join(root, 'Makefile')) ?? '') } : {}),
+  }));
 }
 
 /** Every package.json script: a check or script can call any of them (npm run a && npm run b, yarn a, nested runs), so trust covers the whole map. */
@@ -235,7 +307,7 @@ export function isTrusted(root: string, set: string, env: NodeJS.ProcessEnv = pr
 }
 
 /** Record root -> command-set hash (0600, atomic, one row per repo) and log the grant beside the verify-gate grants. */
-export function recordTrust(root: string, set: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, env: NodeJS.ProcessEnv = process.env): void {
+export function recordTrust(root: string, set: string, checks: readonly Check[], config: Pick<PregateConfig, 'runner' | 'selection'>, env: NodeJS.ProcessEnv = process.env, localTestRunner?: LocalTestRunner | null): void {
   const store = trustStore(env);
   const keys = trustKeys(root);
   const key = keys[0];
@@ -246,7 +318,7 @@ export function recordTrust(root: string, set: string, checks: readonly Check[],
   fs.renameSync(tmp, store);
   const sec = path.join(resolveStateRoot(env), 'security');
   fs.mkdirSync(sec, { recursive: true });
-  const grant = { ts: new Date().toISOString(), root: key, set_sha256: set, checks: checks.map(c => c.command), runner: config.runner ?? 'detected', selection: config.selection ?? {}, tty: !!process.stdin.isTTY };
+  const grant = { ts: new Date().toISOString(), root: key, set_sha256: set, checks: checks.map(c => c.command), runner: localTestRunner?.command ?? config.runner ?? 'detected', selection: config.selection ?? {}, tty: !!process.stdin.isTTY };
   fs.appendFileSync(path.join(sec, 'checks-trust-grants.jsonl'), JSON.stringify(grant) + '\n', { mode: 0o600 });
 }
 
@@ -276,7 +348,7 @@ export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' 
 
 /** deadline (epoch ms) bounds the whole run: each check gets the time left, and one that cannot start before it is a TIMEOUT. */
 export interface RunOptions { root: string; only?: string[]; timeoutMs: number; deadline?: number; maxFailLines?: number; env?: NodeJS.ProcessEnv }
-export interface Loaded { ctx: PregateContext; checks: Check[]; set: string }
+export interface Loaded { ctx: PregateContext; checks: Check[]; set: string; localFallback?: LocalFallback }
 const basisOf = (ctx: PregateContext) => sha256(JSON.stringify([ctx.baseRef, ctx.baseSha, ctx.configLabel, ctx.configDigest ?? '']));
 
 function hasOriginRemote(root: string, gitEnv: NodeJS.ProcessEnv): boolean {
@@ -334,24 +406,119 @@ export function resolveChecksBase(root: string, explicit?: string, env: NodeJS.P
   return 'main';
 }
 
+function openLocalScratch(root: string, env: NodeJS.ProcessEnv, explain: string[]): string {
+  const runId = scratchRunId();
+  try { return createScratch(defaultScratchRoot(root, env), runId); }
+  catch (e: any) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `gstack-checks-${runId}-`));
+    explain.push(`scratch: state root not writable (${e?.message ?? e}); using ${dir}`);
+    return dir;
+  }
+}
+
+/**
+ * Local-only fallback context for gstack-checks when origin/<base> is unavailable (offline or no remote).
+ * Never reads an unreviewed working-tree .gstack/pregate.json and marks configLabel as 'local-fallback'
+ * so status never claims remote base policy parity. Returns null when HEAD has no commits yet.
+ */
+function buildLocalFallback(
+  root: string,
+  base: string,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+  gitEnv: NodeJS.ProcessEnv,
+  reason: string,
+): Loaded | { refused: string } | null {
+  const gitOut = (args: string[]): string => {
+    const r = spawnSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+    return r.status === 0 ? (r.stdout ?? '').trim() : '';
+  };
+  const head = gitOut(['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}']);
+  if (!head) return null;
+  const fp = wtreeFingerprint({ cwd: root, env });
+  if ('error' in fp) return { refused: describeRefusal(wtreeRefusal(fp), base, 'gstack-checks').line };
+  const currentBranch = gitOut(['symbolic-ref', '--quiet', 'HEAD']).replace(/^refs\/heads\//, '');
+  const localBaseSha = currentBranch && currentBranch !== base
+    ? gitOut(['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${base}^{commit}`])
+    : '';
+  const mergeBase = localBaseSha ? (gitOut(['merge-base', localBaseSha, head]) || head) : head;
+  const baseRef = localBaseSha && mergeBase !== head ? base : 'HEAD';
+  const baseSha = baseRef === base ? localBaseSha : head;
+  const explain = [`policy: local-fallback (${reason})`];
+  const scratch = openLocalScratch(root, env, explain);
+  const ctx: PregateContext = {
+    repoRoot: root,
+    base,
+    baseRef,
+    baseSha,
+    mergeBase,
+    head,
+    wtree: fp.tree,
+    touched: touchedFiles(root, mergeBase),
+    config: DEFAULT_CONFIG,
+    configLabel: 'local-fallback',
+    configKind: 'none',
+    policyDeclaresLanes: false,
+    scratch,
+    configFile: PREGATE_CONFIG_PATH,
+    registry: { entries: [] },
+    registryLabel: 'local-fallback (no .gstack/generated.json)',
+    lanes: [],
+    platform: process.platform,
+    allowRepoCommands: true,
+    timeoutMs,
+    timeoutSource: '--timeout',
+    stallTimeoutMs: DEFAULT_STALL_TIMEOUT_S * 1000,
+    progress: () => {},
+    cores: Number.MAX_SAFE_INTEGER,
+    testBackend: 'local',
+    policyFrom: 'base',
+    remote: null,
+    env,
+    explain,
+  };
+  const checks = detectChecks(root);
+  const testRunner = detectLocalTestRunner(root);
+  return {
+    ctx,
+    checks,
+    set: commandSet(root, checks, ctx.config, testRunner),
+    localFallback: { reason, testRunner },
+  };
+}
+
 /** The pregate context /build-check runs under: the base policy, tests local whatever the core count, no remote gate, quiet progress. */
 export function load(root: string, base: string | undefined, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Loaded | { refused: string } {
   const b = resolveChecksBase(root, base, env);
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const hasRef = (ref: string) => spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', ref], { cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000 }).status === 0;
   const hasRemoteBase = hasRef(`refs/remotes/origin/${b}^{commit}`);
-  if (!hasRemoteBase && (!base || hasRef(`origin/${b}^{commit}`))) {
+  const hasSpoofedOrigin = hasRef(`refs/tags/origin/${b}^{commit}`) || hasRef(`refs/heads/origin/${b}^{commit}`);
+  if (hasSpoofedOrigin) {
+    return refuseChecks(root, b, hasRemoteBase
+      ? {
+          code: 'POLICY_SOURCE_UNAVAILABLE',
+          message: `origin/${b} is ambiguous with a local tag or branch`,
+          fix: `remove or rename the conflicting local tag or branch named origin/${b} so it resolves unambiguously to refs/remotes/origin/${b}`,
+        }
+      : {
+          code: 'POLICY_SOURCE_UNAVAILABLE',
+          message: `origin/${b} is not a resolvable commit`,
+        }, env, gitEnv);
+  }
+  if (!hasRemoteBase) {
+    const fallback = buildLocalFallback(root, b, timeoutMs, env, gitEnv, `origin/${b} is not a resolvable commit`);
+    if (fallback) return fallback;
     return refuseChecks(root, b, { code: 'POLICY_SOURCE_UNAVAILABLE', message: `origin/${b} is not a resolvable commit` }, env, gitEnv);
   }
-  if (hasRemoteBase && (hasRef(`refs/tags/origin/${b}^{commit}`) || hasRef(`refs/heads/origin/${b}^{commit}`))) {
-    return refuseChecks(root, b, {
-      code: 'POLICY_SOURCE_UNAVAILABLE',
-      message: `origin/${b} is ambiguous with a local tag or branch`,
-      fix: `remove or rename the conflicting local tag or branch named origin/${b} so it resolves unambiguously to refs/remotes/origin/${b}`,
-    }, env, gitEnv);
-  }
   const loaded = buildContext({ repoRoot: root, base: b, policyFrom: 'base', allowRepoCommands: true, timeoutMs, cores: Number.MAX_SAFE_INTEGER, testBackend: 'local', remote: null, userConfigPath: defaultUserConfigPath(root), env, progress: () => {} });
-  if ('refused' in loaded) return refuseChecks(root, b, loaded.refused, env, gitEnv);
+  if ('refused' in loaded) {
+    if (loaded.refused.code === 'POLICY_SOURCE_UNAVAILABLE') {
+      const fallback = buildLocalFallback(root, b, timeoutMs, env, gitEnv, loaded.refused.message);
+      if (fallback) return fallback;
+    }
+    return refuseChecks(root, b, loaded.refused, env, gitEnv);
+  }
   const checks = detectChecks(root);
   return { ctx: loaded.ctx, checks, set: commandSet(root, checks, loaded.ctx.config) };
 }
@@ -440,6 +607,28 @@ function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): 
   return [...keptPre, ...starterSummary, ...budgetTodos(todos, rem - starterSummary.length), ...keptPost];
 }
 
+async function runLocalFallbackTests(ctx: PregateContext, runner: LocalTestRunner, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
+  const log = path.join(dir, `${TESTS}.log`);
+  fs.writeFileSync(log, '', { mode: 0o600 });
+  const r = await supervise({ command: runner.command, cwd: ctx.repoRoot, env: { ...ctx.env, CI: ctx.env.CI ?? '1' }, log, deadline: Date.now() + timeoutMs, stallMs: ctx.stallTimeoutMs, label: TESTS, progress: () => {} });
+  const raw = readRange(log, r.start, r.end);
+  const summary = parseSummary(raw, runner.body ?? runner.command);
+  if (r.outcome === 'exited' && r.exit === 0) {
+    if (summary.ran === 0) return { name: TESTS, ms: r.ms, log, verdict: 'ZERO_RUN', detail: 'ZERO-RUN: the runner reported 0 tests', lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
+    return { name: TESTS, ms: r.ms, log, verdict: 'PASS', detail: summary.ran !== null ? `${summary.ran} tests ran, exit 0` : 'exit 0', lines: [] };
+  }
+  const base = { name: TESTS, ms: r.ms, log, lines: readFailureExcerpt(log, r.start, r.end, maxFailLines) };
+  if (r.outcome === 'timeout' || r.outcome === 'stalled') return { ...base, verdict: 'TIMEOUT', detail: r.outcome === 'stalled' ? `no output for ${ctx.stallTimeoutMs / 1000} s` : `over ${timeoutMs / 1000} s` };
+  if (r.outcome === 'spawn-failed') return { ...base, verdict: 'ENV', detail: r.error ?? 'could not start' };
+  const rawTail = raw.trim().split('\n').slice(-25).join('\n');
+  const missingPytest = summary.ran === null && runner.command === 'python3 -m pytest' && /No module named ['"]?pytest['"]?/i.test(rawTail)
+    ? { kind: 'missing-binary' as const, evidence: 'pytest module not importable by python3' }
+    : null;
+  const envCause = missingPytest ?? (summary.ran === null ? classifyCommandEnvironment(runner.command, rawTail, r.exit, ctx.env) : null);
+  const detail = r.exit === null ? `killed by ${r.signal ?? 'a signal'}` : `exit ${r.exit}`;
+  return envCause ? { ...base, verdict: 'ENV', detail: `${envCause.kind}: ${envCause.evidence}` } : { ...base, verdict: 'FAIL', detail };
+}
+
 async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
   const started = Date.now();
   const sel = selectLanes(ctx);
@@ -454,9 +643,24 @@ async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outc
   return { name: TESTS, ms: Date.now() - started, ...v, ...(r.log ? { log: r.log } : {}), lines };
 }
 
+async function runTestsForLoaded(l: Loaded, dir: string, timeoutMs: number, maxFailLines: number): Promise<Outcome> {
+  const scopedCtx = { ...l.ctx, timeoutMs: Math.min(l.ctx.timeoutMs, timeoutMs) };
+  const runner = l.localFallback?.testRunner;
+  if (!runner) return runTests(scopedCtx, maxFailLines);
+  if (runner.kind === 'ecosystem-default') {
+    const sel = selectLanes(scopedCtx);
+    if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
+    if (sel.localTests.length > 0 && sel.noLane.length === 0) {
+      const plan = planRuns(scopedCtx, sel.localTests);
+      if (plan.unclaimed.length === 0 && plan.groups.length > 0) return runTests(scopedCtx, maxFailLines);
+    }
+  }
+  return runLocalFallbackTests(scopedCtx, runner, dir, timeoutMs, maxFailLines);
+}
+
 /** No declared check, no pregate policy and no test the no-policy selection finds: there is nothing to run, and nothing executes to find that out. */
 export function nothingToRun(l: Loaded): boolean {
-  return !l.checks.length && l.ctx.configKind === 'none' && !Object.keys(l.ctx.config.selection ?? {}).length && selectLanes(l.ctx).localTests.length === 0;
+  return !l.checks.length && !l.localFallback?.testRunner && l.ctx.configKind === 'none' && !Object.keys(l.ctx.config.selection ?? {}).length && selectLanes(l.ctx).localTests.length === 0;
 }
 
 /** Run the checks (filtered by only) and the pregate-selected tests, then write the ledger. The caller has already checked consent. */
@@ -470,7 +674,7 @@ export async function runChecks(l: Loaded, o: RunOptions): Promise<{ outcomes: O
   const maxFailLines = o.maxFailLines ?? MAX_FAIL_LINES;
   const spent = (name: string): Outcome => ({ name, verdict: 'TIMEOUT', ms: 0, detail: 'not started: the run\'s time budget ran out', lines: [] });
   for (const check of l.checks) if (want(check.name)) outcomes.push(left() > 0 ? await runCommand(l.ctx, check, dir, left(), maxFailLines) : spent(check.name));
-  if (want(TESTS)) outcomes.push(left() > 0 ? await runTests({ ...l.ctx, timeoutMs: Math.min(l.ctx.timeoutMs, left()) }, maxFailLines) : spent(TESTS));
+  if (want(TESTS)) outcomes.push(left() > 0 ? await runTestsForLoaded(l, dir, left(), maxFailLines) : spent(TESTS));
   const after = wtreeFingerprint({ cwd: o.root, env: o.env });
   const moved = 'error' in after || after.tree !== l.ctx.wtree;
   const final = moved ? outcomes.map(x => (x.verdict === 'PASS' ? { ...x, verdict: 'INCOMPLETE' as Verdict, detail: 'the working tree changed during the run; rerun' } : x)) : outcomes;
@@ -508,5 +712,8 @@ export function status(l: Loaded, ledger: Ledger | null): { ready: boolean; line
   const needed = [...l.checks.map(c => c.name), TESTS];
   const gaps = needed.map(n => [n, ledger.results.filter(r => r.name === n).map(r => r.verdict).find(v => v !== 'PASS') ?? (ledger.results.some(r => r.name === n) ? 'PASS' : 'not run')] as const).filter(([, v]) => v !== 'PASS');
   if (gaps.length) return notReady(gaps.map(([n, v]) => `${n}=${v}`).join(' '));
+  if (l.localFallback) {
+    return { ready: true, line: `READY_LOCAL tree=${tree} checks=${needed.join(',')} policy=${l.ctx.configLabel} not_covered=remote-base-policy` };
+  }
   return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${needed.join(',')} not_covered=${ledger.notCovered.join(',') || 'none'}` };
 }
