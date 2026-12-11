@@ -179,7 +179,7 @@ export function missingIssueLines(body: string, issues: NonNullable<ShipReceipt[
 }
 
 /** Receipt fields come from the PR body, so anything printed from one stays on its own line, control characters included. */
-const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g, ' ');
+const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 
 /** The first lines of the completion message to the coordinator: identifiers only. */
 export function receiptSummaryLine(r: ShipReceipt): string {

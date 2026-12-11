@@ -289,7 +289,7 @@ function settleLock(s: Slot, out: TrainOut): TrainOut {
   let line: string;
   if (activeFreeze(s.env.repo.keys)) line = keep('freeze', 'LOCK: freeze (kept for the repair train the freeze admits; --break-lock never breaks it)');
   else if (midway && (out.exit === 0 || !s.lock.effect)) line = keep('between', `LOCK: between (train ${s.t.nonce} keeps the land lock for its next slot)`);
-  else if (out.exit !== 0 && s.lock.effect) line = `LOCK: kept in phase ${held.lock.phase}; ${s.rerun} resumes it`;
+  else if (out.exit !== 0 && s.lock.effect) line = `LOCK: kept in phase ${held.lock.phase.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ')}; ${s.rerun} resumes it`;
   else line = held.release() ? 'LOCK: released' : 'LOCK: release push failed (the next lander takes it over)';
   return { ...out, lines: [...out.lines, line] };
 }
@@ -300,7 +300,7 @@ export async function trainLand(ctx: QueueContext, o: TrainLandOptions): Promise
   if ('code' in env) return outRefused(env, [], 'none', 'none');
   if (fetchErr) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: fetchErr }, [], 'none', 'none');
   const t = findTrain(env, o.train);
-  if (!t) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${o.train} here or in refs/notes/gstack-trains` }, [], `${Q} train status`, 'none');
+  if (!t) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${o.train.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ')} here or in refs/notes/gstack-trains` }, [], `${Q} train status`, 'none');
   const run = trainFile(t.nonce);
   const i = t.slots.findIndex(s => s.pr === o.pr);
   if (i < 0) return outRefused({ code: 'QUEUE_GATE_MISSING', message: `train ${t.nonce} does not include #${o.pr}` }, [], nextFor(t), run);

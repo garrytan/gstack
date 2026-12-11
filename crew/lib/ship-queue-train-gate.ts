@@ -272,7 +272,7 @@ async function dispatchWorkflows(env: TrainEnv, slug: string, t: TrainRecord, un
       a.run = found ? { id: found.databaseId, url: found.url } : null;
       effect(t, `gate ${u.gate} ${u.workflow} on T${p.index}: ${found ? `run ${found.databaseId}` : 'dispatch unconfirmed'} (nonce ${a.nonce})`);
       save(env, t, a);
-      lines.push(`DISPATCH: ${shellArg(u.workflow)} on ${p.ref} ${found ? `run ${found.databaseId}` : 'unconfirmed'} nonce ${a.nonce}`);
+      lines.push(`DISPATCH: ${shellArg(u.workflow)} on ${clean(p.ref)} ${found ? `run ${found.databaseId}` : 'unconfirmed'} nonce ${clean(a.nonce)}`);
       if (serial) break;
     }
   }
@@ -494,15 +494,15 @@ const VERDICT_STATE = { green: 'green', attributed: 'attributed', 'red-on-main':
 function verdictFailure(t: TrainRecord, v: GenericVerdict): QueueFailure {
   if (v.kind === 'attributed') {
     return t.slots[0]?.fixes_base_red?.length && v.culprit === t.slots[0]!.pr && t.slots.some(s => s.base_red)
-      ? { code: 'QUEUE_TRAIN_BASE_RED', message: `fixer #${v.culprit}'s prefix T1 is red (${t.gated![1]!.red.join(', ')}); its conditional PRs cannot ride without it` }
-      : { code: 'QUEUE_TRAIN_RED', message: `T${v.landable + 1} is the first red prefix after a green one: #${v.culprit} is held${v.landable ? `; slots 1..${v.landable} may land` : ''}` };
+      ? { code: 'QUEUE_TRAIN_BASE_RED', message: `fixer #${clean(String(v.culprit))}'s prefix T1 is red (${t.gated![1]!.red.map(clean).join(', ')}); its conditional PRs cannot ride without it` }
+      : { code: 'QUEUE_TRAIN_RED', message: `T${v.landable + 1} is the first red prefix after a green one: #${clean(String(v.culprit))} is held${v.landable ? `; slots 1..${v.landable} may land` : ''}` };
   }
   if (v.kind === 'red-on-main') {
     const fixes = t.slots[0]?.fixes_base_red;
-    return { code: 'QUEUE_TRAIN_RED_ON_MAIN', message: `T0 (main ${t.base.sha.slice(0, 12)}) is red on ${t.gated![0]!.red.join(', ') || 'its gate'}${fixes?.length ? `, not exactly slot 1's FIXES_BASE_RED (${fixes.join(', ')})` : ''}` };
+    return { code: 'QUEUE_TRAIN_RED_ON_MAIN', message: `T0 (main ${clean(t.base.sha.slice(0, 12))}) is red on ${t.gated![0]!.red.map(clean).join(', ') || 'its gate'}${fixes?.length ? `, not exactly slot 1's FIXES_BASE_RED (${fixes.map(clean).join(', ')})` : ''}` };
   }
   if (v.kind === 'unattributed') return { code: 'QUEUE_TRAIN_UNATTRIBUTED', message: 'a red prefix is followed by a green one, so no slot is the culprit; a generic train gets no unchanged rebuild' };
-  return { code: 'QUEUE_TRAIN_INCOMPLETE', message: `a prefix gate is incomplete: ${t.gated!.find(p => p.outcome === 'INCOMPLETE')?.detail ?? 'see the PREFIX lines'}` };
+  return { code: 'QUEUE_TRAIN_INCOMPLETE', message: `a prefix gate is incomplete: ${clean(t.gated!.find(p => p.outcome === 'INCOMPLETE')?.detail ?? 'see the PREFIX lines')}` };
 }
 
 /** `train verdict` for a generic train: read every run, settle reruns, then classify the prefixes. */
@@ -532,15 +532,15 @@ export function genericVerdict(env: TrainEnv, t: TrainRecord): TrainOut {
     } finally { lease.release(); }
   }
   const lines = [
-    ...t.gated!.map(p => `PREFIX: T${p.index} ${p.outcome ?? 'PENDING'} ${p.commit.slice(0, 12)} ${clean(p.ref)}${p.red.length ? ` red=${p.red.map(clean).join(',')}` : ''}${p.detail ? ` (${clean(p.detail)})` : ''}`),
-    ...attemptsOf(t).filter(a => a.flaky?.length).map(a => `FLAKY: T${a.prefixes[0]} ${a.workflow} ${a.flaky!.map(clean).join(', ')} (run ${a.run?.id ?? '-'}; flake recorded on ${clean(a.id)})`),
+    ...t.gated!.map(p => `PREFIX: T${p.index} ${clean(p.outcome ?? 'PENDING')} ${clean(p.commit.slice(0, 12))} ${clean(p.ref)}${p.red.length ? ` red=${p.red.map(clean).join(',')}` : ''}${p.detail ? ` (${clean(p.detail)})` : ''}`),
+    ...attemptsOf(t).filter(a => a.flaky?.length).map(a => `FLAKY: T${a.prefixes[0]} ${clean(a.workflow)} ${a.flaky!.map(clean).join(', ')} (run ${a.run?.id ?? '-'}; flake recorded on ${clean(a.id)})`),
   ];
   const v = t.verdict;
   if (!v) {
     const waiting = t.gated!.some(p => /not dispatched/.test(p.detail ?? ''));
     return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `prefix gates still running${waiting ? ' or waiting for their serial turn' : ''}` }, lines, waiting ? `${Q} train build --train ${shellArg(t.nonce)}` : `${Q} train verdict --train ${shellArg(t.nonce)}`, run);
   }
-  lines.push(`VERDICT: ${v.kind.toUpperCase()} train ${t.nonce} landable=${v.landable}/${t.slots.length}${v.culprit ? ` culprit=#${v.culprit}` : ''}`);
+  lines.push(`VERDICT: ${clean(v.kind.toUpperCase())} train ${clean(t.nonce)} landable=${v.landable}/${t.slots.length}${v.culprit ? ` culprit=#${clean(String(v.culprit))}` : ''}`);
   return v.kind === 'green' ? outOk(lines, genericNext(t), run) : outFailed(verdictFailure(t, v), lines, genericNext(t), run);
 }
 

@@ -29,6 +29,7 @@
  */
 import * as fs from 'node:fs';
 const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
+const token = (s: string) => clean(s).replace(/\\s+/g, '_');
 import { shellArg } from '../lib/run-evidence';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -137,7 +138,7 @@ function main(argv: string[]): number {
   if (parsed.commit) {
     const sha = resolvesToCommit(parsed.commit, root);
     if (!sha) {
-      process.stdout.write(`GATE_ERROR=no_base ref=${clean(parsed.commit)} fix=${clean(noBaseFix(parsed.commit, root))}\n`);
+      process.stdout.write(`GATE_ERROR=no_base ref=${token(parsed.commit)} fix=${clean(noBaseFix(parsed.commit, root))}\n`);
       return 2;
     }
     if (!firstParent(sha, root)) {
@@ -154,21 +155,21 @@ function main(argv: string[]): number {
     if ('skipped' in found) {
       const { remote, branch } = found.skipped;
       console.error(`gstack-gate-diff: ${noDefaultBaseLine(found.skipped)}`);
-      process.stdout.write(`GATE_ERROR=no_base ref=${remote}/HEAD target=${remote}/${branch} fix=git remote set-head ${shellArg(remote)} <base>\n`);
+      process.stdout.write(`GATE_ERROR=no_base ref=${token(`${remote}/HEAD`)} target=${token(`${remote}/${branch}`)} fix=git remote set-head ${shellArg(remote)} <base>\n`);
       return 2;
     }
     const baseRef = found.ref;
     const head = headSha(root);
     const base = resolveBase(baseRef, root, head ?? undefined);
     if (!base || !head) {
-      process.stdout.write(`GATE_ERROR=no_base ref=${clean(baseRef)} fix=${clean(noBaseFix(baseRef, root))}\n`);
+      process.stdout.write(`GATE_ERROR=no_base ref=${token(baseRef)} fix=${clean(noBaseFix(baseRef, root))}\n`);
       return 2;
     }
     const note = baseNote(baseRef, base);
     if (note) console.error(`gstack-gate-diff: ${note}`);
     const mb = mergeBase(base.sha, head, root);
     if (!mb) {
-      process.stdout.write(`GATE_ERROR=no_base ref=${clean(baseRef)} fix=${clean(noBaseFix(baseRef, root))}\n`);
+      process.stdout.write(`GATE_ERROR=no_base ref=${token(baseRef)} fix=${clean(noBaseFix(baseRef, root))}\n`);
       return 2;
     }
     const self = mb === head ? baseContainsHead(root, base.ref) : null;

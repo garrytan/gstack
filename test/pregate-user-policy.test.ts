@@ -16,8 +16,29 @@ import { loadConfigFromUser, validateConfig } from '../lib/pregate/config';
 import { buildContext, sha256, userConfigRejection } from '../lib/pregate/context';
 import { CHECK_IDS, runPregate, verifyPregate } from '../lib/pregate/index';
 import { clearHint } from '../lib/pregate/checks/lanes';
-import { parseWorkflow } from '../lib/pregate/workflows';
+import { discoverLanes, parseWorkflow } from '../lib/pregate/workflows';
 import { BASE_PREGATE, BIN, cleanup, cloneFixture, commit, fixtureTemplate, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
+
+describe('discoverLanes skipped-workflow warning', () => {
+  test('warns on stderr naming each skipped file, sanitized', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pregate-skip-'));
+    try {
+      const wfDir = path.join(dir, '.github', 'workflows');
+      fs.mkdirSync(wfDir, { recursive: true });
+      fs.writeFileSync(path.join(wfDir, 'bad name.yml'), 'name: x\n');
+      fs.writeFileSync(path.join(wfDir, 'a\nb.yml'), 'name: x\n');
+      const written: string[] = [];
+      const original = process.stderr.write.bind(process.stderr);
+      process.stderr.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
+      try { discoverLanes(dir); } finally { process.stderr.write = original; }
+      const out = written.join('');
+      expect(out).toContain('skipped workflow files whose names no lane can carry');
+      expect(out).toContain('bad name.yml');
+      expect(out).toContain('a?b.yml');
+      expect(out).not.toContain('a\nb.yml');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
 import { runScriptSync } from '../lib/script-invocation';
 
 const repos: FixtureRepo[] = [];

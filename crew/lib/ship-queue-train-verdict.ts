@@ -103,7 +103,7 @@ export function bisectReservation(env: TrainEnv, t: TrainRecord, red: AttemptRec
 }
 
 function unknownDispatch(t: TrainRecord, a: AttemptRecord): TrainOut {
-  return outPending({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `the ${a.purpose} dispatch ${a.id} (nonce ${a.nonce}) is unconfirmed` }, [attemptLine(a)], `${Q} train status --train ${shellArg(t.nonce)}`, trainFile(t.nonce));
+  return outPending({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `the ${clean(a.purpose)} dispatch ${clean(a.id)} (nonce ${clean(a.nonce)}) is unconfirmed` }, [attemptLine(a)], `${Q} train status --train ${shellArg(t.nonce)}`, trainFile(t.nonce));
 }
 
 /** `train verdict`: read the current gate attempt's run and record; print every attempt, so a rebuild reports both runs. */
@@ -111,13 +111,13 @@ export function trainVerdict(ctx: QueueContext, o: { train: string }): TrainOut 
   const env = trainEnv(ctx);
   if ('code' in env) return outRefused(env, [], 'none', 'none');
   const t = findTrain(env, o.train);
-  if (!t) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${o.train} here or in refs/notes/gstack-trains` }, [], `${Q} train status`, 'none');
+  if (!t) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${clean(o.train)} here or in refs/notes/gstack-trains` }, [], `${Q} train status`, 'none');
   const run = trainFile(t.nonce);
   if (t.gated) return env.train.gates ? genericVerdict(env, t) : outRefused({ code: 'QUEUE_TRAIN_OFF', message: `train ${t.nonce} has gated prefixes, but the base policy's train block no longer declares gates` }, [], 'none', run);
   const a = gateAttempts(t).at(-1);
   if (!a) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `train ${t.nonce} has no gate dispatch yet` }, [], nextFor(t), run);
   if (a.state === 'dispatching' || a.state === 'unknown') return unknownDispatch(t, a);
-  if (a.state === 'absent') return outRefused({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `the dispatch ${a.nonce} never started (train status found no run)` }, [attemptLine(a)], `${Q} train build --train ${shellArg(t.nonce)}`, run);
+  if (a.state === 'absent') return outRefused({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `the dispatch ${clean(a.nonce)} never started (train status found no run)` }, [attemptLine(a)], `${Q} train build --train ${shellArg(t.nonce)}`, run);
   const slug = repoSlug(ctx);
   if (!a.outcome || a.outcome === 'PENDING') {
     const view = slug && a.run ? runView(ctx, slug, a.run.id) : null;
@@ -214,7 +214,7 @@ function bisectOutcome(env: TrainEnv, t: TrainRecord, b: BisectRecord): TrainOut
   persist(env.ctx.repoRoot, [b], { remote: env.remote });
   save(env, t);
   const run = trainFile(t.nonce);
-  const lines = [...Object.entries(c.patterns).map(([id, s]) => `PATTERN: ${id} ${s.split('').map((x, i) => `T${i}=${x}`).join(' ')}`), `BISECT: spent $${b.spent_usd.toFixed(2)} of cap $${b.spend_cap.toFixed(2)}`];
+  const lines = [...Object.entries(c.patterns).map(([id, s]) => `PATTERN: ${clean(id)} ${s.split('').map((x, i) => `T${i}=${clean(x)}`).join(' ')}`), `BISECT: spent $${b.spent_usd.toFixed(2)} of cap $${b.spend_cap.toFixed(2)}`];
   if (c.kind === 'attributed') return outOk([...lines, `BISECT: ATTRIBUTED ${c.prs.map(p => '#' + p).join(',')}`], nextFor(t), run);
   if (c.kind === 'red-on-main') return outFailed({ code: 'QUEUE_TRAIN_RED_ON_MAIN', message: `${b.cases.map(clean).join(', ')} red on every prefix, T0 (main) included` }, [...lines, 'BISECT: RED_ON_MAIN'], nextFor(t), run);
   return outFailed({ code: 'QUEUE_TRAIN_UNATTRIBUTED', message: c.all_green ? 'every prefix was green: the red is unattributed; recovery: the one preregistered rebuild' : 'the pattern is not monotone: recovery: a repair lane, then a changed train' },
@@ -250,7 +250,7 @@ export async function trainBisect(ctx: QueueContext, o: { train: string; spendCa
   const env = trainEnv(ctx);
   if ('code' in env) return outRefused(env, [], 'none', 'none');
   const t = findTrain(env, o.train);
-  if (!t) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${o.train} here or in refs/notes/gstack-trains` }, [], `${Q} train status`, 'none');
+  if (!t) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${clean(o.train)} here or in refs/notes/gstack-trains` }, [], `${Q} train status`, 'none');
   const run = trainFile(t.nonce);
   if (t.gated) return outRefused({ code: 'QUEUE_TRAIN_REBUILD_REFUSED', message: `train ${t.nonce} gated every prefix; its verdict already names the culprit, so there is nothing to bisect` }, [], nextFor(t), run);
   const red = gateAttempts(t).at(-1);
@@ -283,7 +283,7 @@ export async function trainBisect(ctx: QueueContext, o: { train: string; spendCa
   let reserved = b.spent_usd;
   for (const p of pending) if (reserved + perPrefix <= o.spendCap + 1e-9) { admitted.push(p); reserved += perPrefix; }
   const higher = Math.ceil((b.spent_usd + perPrefix * pending.length) * 100) / 100;
-  const lines = [`BISECT: cases ${b.cases.join(',')} prefixes ${pending.map(p => 'T' + p.index).join(',')} need results; $${perPrefix.toFixed(2)} reserved per prefix; spent $${b.spent_usd.toFixed(2)}, cap $${o.spendCap.toFixed(2)}`,
+  const lines = [`BISECT: cases ${b.cases.map(clean).join(',')} prefixes ${pending.map(p => 'T' + p.index).join(',')} need results; $${perPrefix.toFixed(2)} reserved per prefix; spent $${b.spent_usd.toFixed(2)}, cap $${o.spendCap.toFixed(2)}`,
     `BISECT: launch ${admitted.map(p => 'T' + p.index).join(',') || '(none)'}${admitted.length < pending.length ? `; ${pending.length - admitted.length} prefix(es) wait for a higher cap` : ''}`];
   if (o.dryRun) return outOk([...lines, 'DRY-RUN: nothing dispatched'], `${Q} train bisect --train ${shellArg(t.nonce)} --spend-cap ${o.spendCap}`, run);
   persist(ctx.repoRoot, [b], { remote: env.remote });
@@ -318,7 +318,7 @@ export async function trainRebuild(ctx: QueueContext, o: { train: string; infra:
   const env = trainEnv(ctx);
   if ('code' in env) return outRefused(env, [], 'none', 'none');
   const t = findTrain(env, o.train);
-  if (!t) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${o.train} here or in refs/notes/gstack-trains` }, [], `${Q} train status`, 'none');
+  if (!t) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${clean(o.train)} here or in refs/notes/gstack-trains` }, [], `${Q} train status`, 'none');
   const run = trainFile(t.nonce);
   if (t.gated) return outRefused({ code: 'QUEUE_TRAIN_REBUILD_REFUSED', message: `train ${t.nonce} gated every prefix; a generic train gets no unchanged rebuild (repair the red cases or change the order)` }, [], nextFor(t), run);
   const gates = gateAttempts(t);
@@ -342,5 +342,5 @@ export async function trainRebuild(ctx: QueueContext, o: { train: string; infra:
   t.state = a.state === 'dispatched' ? 'gate-pending' : 'dispatch-unknown';
   save(env, t);
   if (a.state !== 'dispatched') return unknownDispatch(t, a);
-  return outOk([...gateAttempts(t).map(attemptLine), `REBUILD: ${a.purpose} of the unchanged train ${t.nonce} (head ${t.head.slice(0, 12)}); both runs are reported`], nextFor(t), run);
+  return outOk([...gateAttempts(t).map(attemptLine), `REBUILD: ${clean(a.purpose)} of the unchanged train ${clean(t.nonce)} (head ${clean(t.head.slice(0, 12))}); both runs are reported`], nextFor(t), run);
 }

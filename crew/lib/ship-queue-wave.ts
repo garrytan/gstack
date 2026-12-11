@@ -19,6 +19,7 @@
  * the wave (QUEUE_WAVE_MOVED) and fixes go on the wave branch as integrator commits.
  */
 import { randomBytes } from 'node:crypto';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { shellArg } from '../../lib/run-evidence';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -298,11 +299,11 @@ export function wavePlan(ctx: QueueContext, o: { trigger: number; min: number; m
   });
   lines.push(`WAVE_ADVISED: ${live.length} READY PRs over the wave trigger ${o.trigger}; group by area into waves of ${o.min}-${o.max} (Garry R46)`);
   for (const g of plan.groups) {
-    lines.push(`WAVE_GROUP: area=${g.area} prs=${g.prs.map(p => '#' + p.pr).join(',')} integrator=#${g.integrator} (most changed lines)`);
+    lines.push(`WAVE_GROUP: area=${clean(g.area)} prs=${g.prs.map(p => '#' + clean(String(p.pr))).join(',')} integrator=#${clean(String(g.integrator))} (most changed lines)`);
     lines.push(`  build: ${buildCmd(g.area, g.prs)}`);
   }
-  for (const c of plan.oversize) lines.push(`WAVE_OVERSIZE: area=${c.area} prs=${c.prs.map(p => '#' + p.pr).join(',')} (${c.prs.length} PRs whose changes conflict, over the wave maximum ${o.max}; kept whole with no build command: land part of it as single slots, then run wave plan again)`);
-  if (plan.solo.length) lines.push(`SOLO: ${plan.solo.map(p => '#' + p).join(',')} (no area group of ${o.min}+; they ride as single slots)`);
+  for (const c of plan.oversize) lines.push(`WAVE_OVERSIZE: area=${clean(c.area)} prs=${c.prs.map(p => '#' + clean(String(p.pr))).join(',')} (${c.prs.length} PRs whose changes conflict, over the wave maximum ${o.max}; kept whole with no build command: land part of it as single slots, then run wave plan again)`);
+  if (plan.solo.length) lines.push(`SOLO: ${plan.solo.map(p => '#' + clean(String(p))).join(',')} (no area group of ${o.min}+; they ride as single slots)`);
   const first = plan.groups[0];
   return outOk(lines, first ? `#${first.integrator}'s owner integrates: ${buildCmd(first.area, first.prs)}` : `${Q} train build --prs <pins>`, 'none');
 }
@@ -503,12 +504,12 @@ export function waveStatus(ctx: QueueContext, o: { wave?: string }): TrainOut {
   if (!o.wave) {
     const all = listWaves(env.repo.keys);
     if (!all.length) return outOk(['WAVE: none recorded'], `${Q} wave plan`, 'none');
-    return outOk(all.map(w => `WAVE: ${w.nonce} ${w.state} area=${w.area} ${pinsOf(w)} branch=${w.branch}${w.superseded_by ? ` superseded_by=${w.superseded_by}` : ''}`), `${Q} wave status --wave <nonce>`, 'none');
+    return outOk(all.map(w => `WAVE: ${clean(w.nonce)} ${clean(w.state)} area=${clean(w.area)} ${pinsOf(w)} branch=${clean(w.branch)}${w.superseded_by ? ` superseded_by=${clean(w.superseded_by)}` : ''}`), `${Q} wave status --wave <nonce>`, 'none');
   }
   const w = loadWave(o.wave);
-  if (!w || !env.repo.keys.includes(w.repo_key)) return outRefused(fail('QUEUE_WAVE_UNKNOWN', `no wave record ${o.wave}`), [], `${Q} wave status`, 'none');
-  const lines = [`WAVE: ${w.nonce} ${w.state} area=${w.area} base=${short(w.base.sha)} branch=${w.branch} head=${w.head ? short(w.head) : 'none'}`];
-  if (w.conflict) lines.push(`CONFLICT: #${w.conflict.pr} (${w.conflict.files.join(', ')}) in ${w.conflict.worktree}`);
+  if (!w || !env.repo.keys.includes(w.repo_key)) return outRefused(fail('QUEUE_WAVE_UNKNOWN', `no wave record ${clean(o.wave)}`), [], `${Q} wave status`, 'none');
+  const lines = [`WAVE: ${clean(w.nonce)} ${clean(w.state)} area=${clean(w.area)} base=${short(w.base.sha)} branch=${clean(w.branch)} head=${w.head ? short(w.head) : 'none'}`];
+  if (w.conflict) lines.push(`CONFLICT: #${clean(String(w.conflict.pr))} (${w.conflict.files.map(clean).join(', ')}) in ${clean(w.conflict.worktree)}`);
   const tip = git(env.ctx.repoRoot, ['ls-remote', env.remote, `refs/heads/${w.branch}`]).out.split(/\s/)[0];
   if (tip && git(env.ctx.repoRoot, ['fetch', '--no-tags', '-q', env.remote, `+refs/heads/${w.branch}:refs/gstack/wave/${w.nonce}`]).ok) {
     const chain = waveChain(env.ctx.repoRoot, w, tip, `${env.remote}/${env.ctx.base}`);
@@ -518,7 +519,7 @@ export function waveStatus(ctx: QueueContext, o: { wave?: string }): TrainOut {
     const p = constituentProblem(ctx, c.pr, c.head);
     lines.push(`CONSTITUENT: #${c.pr} pin=${short(c.head)} ${p ? `${p.failure.code}: ${p.failure.message}` : 'open at its pin'}`);
   }
-  for (const s of w.settled) lines.push(`SETTLED: #${s.pr} ${s.outcome} at ${s.at}`);
+  for (const s of w.settled) lines.push(`SETTLED: #${clean(String(s.pr))} ${clean(s.outcome)} at ${clean(s.at)}`);
   const next = w.state === 'conflict' ? `${Q} wave build --wave ${shellArg(w.nonce)} --continue` : w.state === 'built' ? `${Q} wave build --wave ${shellArg(w.nonce)}` : w.state === 'pushed' ? `after the wave PR merges: ${Q} wave settle --wave ${shellArg(w.nonce)}` : 'none';
   return outOk(lines, next, wavePath(w.nonce));
 }
@@ -533,7 +534,7 @@ export function waveSettle(ctx: QueueContext, o: { wave: string; dryRun: boolean
   const env = setup(ctx);
   if ('exit' in env) return env;
   const w = loadWave(o.wave);
-  if (!w || !env.repo.keys.includes(w.repo_key)) return outRefused(fail('QUEUE_WAVE_UNKNOWN', `no wave record ${o.wave}`), [], `${Q} wave status`, 'none');
+  if (!w || !env.repo.keys.includes(w.repo_key)) return outRefused(fail('QUEUE_WAVE_UNKNOWN', `no wave record ${clean(o.wave)}`), [], `${Q} wave status`, 'none');
   const list = ctx.gh(['pr', 'list', '--head', w.branch, '--state', 'all', '--json', 'number,state,headRefOid,mergeCommit,baseRefName']);
   let prs: Array<{ number: number; state: string; headRefOid: string; baseRefName?: string; mergeCommit?: { oid?: string } | null }> = [];
   try { prs = JSON.parse(list.out); } catch {}

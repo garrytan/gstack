@@ -500,6 +500,7 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
     console.error(`Error: --base must be a usable branch name (got ${JSON.stringify(base)})`);
     process.exit(2);
   }
+  base = base.replace(/^origin\//, "");
   if (!bump) {
     console.error("Error: --bump is required (major|minor|patch|micro)");
     process.exit(2);

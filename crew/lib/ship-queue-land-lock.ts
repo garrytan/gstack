@@ -94,8 +94,8 @@ function unbreakable(lock: LandLock, o: AcquireOptions, age: number): QueueFailu
   const label = lockLabel(lock);
   if (lock.phase === 'drift' || lock.drift_of) return { code: 'QUEUE_LAND_DRIFT', message: `#${clean(String(lock.drift_of ?? lock.pr))} holds a drift lock; --break-lock never breaks it, only its repair PR's land takes it over`, fix: `gstack-ship-queue land --pr ${shellArg(String(lock.drift_of ?? lock.pr))} --repair` };
   if (lock.phase === 'freeze') return { code: 'QUEUE_TRAIN_FROZEN', message: `${label} holds the land lock for a frozen queue; --break-lock never breaks it, only the repair train the freeze admits takes it over` };
-  if (lock.train && (o.liveTrain?.(lock.train) ?? true) && !o.breakTrainLock) return { code: 'QUEUE_LAND_LOCKED', message: `${label} is a live train run's lock (phase ${lock.phase}); --break-lock refused without --break-train-lock` };
-  if ((lock.phase === 'pushing' || lock.phase === 'merging') && age < PUSH_STALE_MS) return { code: 'QUEUE_LAND_LOCKED', message: `${label}'s holder is mid-${lock.phase === 'pushing' ? 'push' : 'merge'} (${Math.round(age / 1000)} s ago); --break-lock refused` };
+  if (lock.train && (o.liveTrain?.(lock.train) ?? true) && !o.breakTrainLock) return { code: 'QUEUE_LAND_LOCKED', message: `${label} is a live train run's lock (phase ${clean(lock.phase)}); --break-lock refused without --break-train-lock` };
+  if ((lock.phase === 'pushing' || lock.phase === 'merging') && age < PUSH_STALE_MS) return { code: 'QUEUE_LAND_LOCKED', message: `${label}'s holder is mid-${clean(lock.phase) === 'pushing' ? 'push' : 'merge'} (${Math.round(age / 1000)} s ago); --break-lock refused` };
   if (lock.phase === 'between' && age < PUSH_STALE_MS) return { code: 'QUEUE_LAND_LOCKED', message: `${label} is between slots (${Math.round(age / 1000)} s ago); --break-lock refused until it is ${PUSH_STALE_MS / 60_000} minutes old` };
   return null;
 }
@@ -113,18 +113,18 @@ export function acquireLandLock(o: AcquireOptions): { held: HeldLandLock; lines:
   let current: LandLock | null = read.state === 'held' ? read.lock : null;
   const own = current && ownsLock(current, o.owner, o.journal) ? current : null;
   if (read.state === 'unreadable') {
-    if (!o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `the land lock at ${read.sha.slice(0, 12)} cannot be read (${read.detail}); --break-lock replaces it` }, lines };
-    lines.push(`LOCK: broke an unreadable lock at ${read.sha.slice(0, 12)} (${read.detail})`);
+    if (!o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `the land lock at ${read.sha.slice(0, 12)} cannot be read (${clean(read.detail)}); --break-lock replaces it` }, lines };
+    lines.push(`LOCK: broke an unreadable lock at ${read.sha.slice(0, 12)} (${clean(read.detail)})`);
   } else if (current && !own) {
     const allowed = o.takeover?.(current) ?? null;
     if (allowed) lines.push(allowed);
     else {
       const age = o.now().getTime() - Date.parse(current.phase_at ?? current.started_at);
-      if (!o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `${lockLabel(current)} holds the land lock (${current.holder}, phase ${current.phase}, since ${current.started_at})` }, lines };
-      lines.push(`LOCK_HOLDER: ${lockLabel(current)} holder=${current.holder} phase=${current.phase} since=${current.started_at}`);
+      if (!o.breakLock) return { failure: { code: 'QUEUE_LAND_LOCKED', message: `${lockLabel(current)} holds the land lock (${clean(current.holder)}, phase ${clean(current.phase)}, since ${clean(current.started_at)})` }, lines };
+      lines.push(`LOCK_HOLDER: ${lockLabel(current)} holder=${clean(current.holder)} phase=${clean(current.phase)} since=${clean(current.started_at)}`);
       const refusal = unbreakable(current, o, age);
       if (refusal) return { failure: refusal, lines };
-      lines.push(`LOCK: broke ${lockLabel(current)}'s lock (${current.holder}, phase ${current.phase})`);
+      lines.push(`LOCK: broke ${lockLabel(current)}'s lock (${clean(current.holder)}, phase ${clean(current.phase)})`);
     }
   }
   const startedAt = own?.started_at ?? o.now().toISOString();

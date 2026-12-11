@@ -15,6 +15,7 @@
  * scripts/eval-bg.ts's nonce.
  */
 import { randomBytes } from 'node:crypto';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { shellArg } from '../../lib/run-evidence';
 import { DISPATCH_INPUTS, awaitNonceRun, dispatchWorkflow, listDispatchRuns, makeNonce, runForNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
 import { carryReleasedParent, changelogDamage, mergeChangelogs, parseChangelog, type ChangelogSection } from '../../lib/changelog-check';
@@ -460,19 +461,19 @@ async function newTrain(env: TrainEnv, o: BuildOptions): Promise<{ t: TrainRecor
 
 export function frozenLines(f: NonNullable<ReturnType<typeof activeFreeze>>): string[] {
   return [
-    `QUEUE_TRAIN_FROZEN: train ${f.train} merged ${f.merged.map(p => '#' + p).join(',') || '(none)'}; main ${f.main.sha.slice(0, 12)} tree ${f.main.tree.slice(0, 12)}; backstop ${f.backstop ? `${f.backstop.state} run ${f.backstop.run ?? 'unknown'} (nonce ${f.backstop.nonce})` : 'not dispatched'}`,
-    `freeze: ${f.reason}; unmerged ${f.unmerged.map(u => '#' + u.pr).join(',') || '(none)'}; repair ${f.repair ? `#${f.repair.pr}@${f.repair.head.slice(0, 12)}` : 'none admitted'}`,
-    ...(f.unreadable?.length ? [`unreadable: ${f.unreadable.map(u => `#${u.pr}@${u.head.slice(0, 12)}`).join(', ')} (GitHub did not answer at the freeze; neither merged nor unmerged)`] : []),
+    `QUEUE_TRAIN_FROZEN: train ${clean(f.train)} merged ${f.merged.map(p => '#' + clean(String(p))).join(',') || '(none)'}; main ${clean(f.main.sha.slice(0, 12))} tree ${clean(f.main.tree.slice(0, 12))}; backstop ${f.backstop ? `${clean(f.backstop.state)} run ${f.backstop.run ?? 'unknown'} (nonce ${clean(f.backstop.nonce)})` : 'not dispatched'}`,
+    `freeze: ${clean(f.reason)}; unmerged ${f.unmerged.map(u => '#' + clean(String(u.pr))).join(',') || '(none)'}; repair ${f.repair ? `#${clean(String(f.repair.pr))}@${clean(f.repair.head.slice(0, 12))}` : 'none admitted'}`,
+    ...(f.unreadable?.length ? [`unreadable: ${f.unreadable.map(u => `#${clean(String(u.pr))}@${clean(u.head.slice(0, 12))}`).join(', ')} (GitHub did not answer at the freeze; neither merged nor unmerged)`] : []),
   ];
 }
 
 function describe(t: TrainRecord): string[] {
   return [
-    `TRAIN: ${t.nonce} state=${t.state} prs=${t.slots.map(s => '#' + s.pr).join(',')} head=${t.head} tree=${t.tree}`,
-    `base: origin/${t.base.ref}@${t.base.sha}`,
-    ...t.prefixes.map(p => `PREFIX: T${p.index} ${p.commit} tree=${p.tree}${p.pr ? ` (+#${p.pr})` : ' (main)'}`),
-    ...t.slots.map((s, i) => `SLOT: ${i + 1} #${s.pr} head=${s.head} ${s.screen.choice === 'screen' ? `screened (${s.screen.policy ?? 'narrow'}${s.screen.run ? `, run ${s.screen.run}` : ''})` : 'unscreened'} ready_at=${s.ready_at}${s.base_red ? ` conditional(fixer #${s.base_red.fixer})` : ''}${s.fixes_base_red ? ` FIXES_BASE_RED: ${s.fixes_base_red.join(',')}` : ''}`),
-    ...(t.gated ?? []).map(p => `GATED: T${p.index} ${p.ref} ${p.commit} tree=${p.tree}`),
+    `TRAIN: ${clean(t.nonce)} state=${clean(t.state)} prs=${t.slots.map(s => '#' + clean(String(s.pr))).join(',')} head=${clean(t.head)} tree=${clean(t.tree)}`,
+    `base: origin/${clean(t.base.ref)}@${clean(t.base.sha)}`,
+    ...t.prefixes.map(p => `PREFIX: T${p.index} ${clean(p.commit)} tree=${clean(p.tree)}${p.pr ? ` (+#${clean(String(p.pr))})` : ' (main)'}`),
+    ...t.slots.map((s, i) => `SLOT: ${i + 1} #${clean(String(s.pr))} head=${clean(s.head)} ${s.screen.choice === 'screen' ? `screened (${clean(s.screen.policy ?? 'narrow')}${s.screen.run ? `, run ${s.screen.run}` : ''})` : 'unscreened'} ready_at=${clean(s.ready_at)}${s.base_red ? ` conditional(fixer #${clean(String(s.base_red.fixer))})` : ''}${s.fixes_base_red ? ` FIXES_BASE_RED: ${s.fixes_base_red.map(clean).join(',')}` : ''}`),
+    ...(t.gated ?? []).map(p => `GATED: T${p.index} ${clean(p.ref)} ${clean(p.commit)} tree=${clean(p.tree)}`),
   ];
 }
 
@@ -631,13 +632,13 @@ export function trainStatus(ctx: QueueContext, o: { train?: string }): TrainOut 
         }
       }
       const view = slug && a.run && !a.outcome ? runView(ctx, slug, a.run.id) : null;
-      lines.push(`ATTEMPT: ${a.id} ${a.purpose} state=${a.state} nonce=${a.nonce} run=${a.run?.id ?? '-'}${view ? ` ${view.status}/${view.conclusion ?? '-'}` : ''} outcome=${a.outcome ?? '-'}`);
+      lines.push(`ATTEMPT: ${clean(a.id)} ${clean(a.purpose)} state=${clean(a.state)} nonce=${clean(a.nonce)} run=${a.run?.id ?? '-'}${view ? ` ${clean(view.status)}/${clean(view.conclusion ?? '-')}` : ''} outcome=${clean(a.outcome ?? '-')}`);
     }
     if (slug && !t.gated && (t.state === 'green' || t.state === 'merging')) {
       const c = checkRun(ctx, t.head, env.train.full_gate_check);
-      lines.push(`CHECK: ${env.train.full_gate_check} on ${t.head.slice(0, 12)}: ${c ? `${c.status}/${c.conclusion ?? '-'}` : 'missing'}`);
+      lines.push(`CHECK: ${clean(env.train.full_gate_check)} on ${clean(t.head.slice(0, 12))}: ${c ? `${clean(c.status)}/${clean(c.conclusion ?? '-')}` : 'missing'}`);
     }
-    lines.push(`NEXT(${t.nonce}): ${nextFor(t)}`);
+    lines.push(`NEXT(${clean(t.nonce)}): ${nextFor(t)}`);
   }
   if (!trains.length) lines.push('TRAIN: none live');
   const freeze = activeFreeze(env.repo.keys);

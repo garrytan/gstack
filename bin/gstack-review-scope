@@ -17,6 +17,7 @@
  * Logic: lib/review-scope.ts.
  */
 import { spawnSync } from 'node:child_process';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -155,7 +156,7 @@ function cmdDefer(rest: string[], json: boolean): number {
   let findings: ScopedFinding[];
   try { findings = readFindings(flag(rest, '--findings'), 'classified findings') as ScopedFinding[]; } catch (e: any) { return refuse('defer', 'REVIEW_SCOPE_INPUT', e.message); }
   const records: DeferredRecord[] = findings.filter(f => f.scope === 'defer').map(deferredRecord);
-  for (const r of records) process.stderr.write(`DEFERRED: ${r.severity} ${r.path}\n`);
+  for (const r of records) process.stderr.write(`DEFERRED: ${clean(r.severity)} ${clean(r.path)}\n`);
   if (!records.length) process.stderr.write('DEFERRED: none\n');
   const out = flag(rest, '--out');
   if (out) fs.writeFileSync(out, JSON.stringify(records, null, 2) + '\n');
@@ -214,8 +215,8 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (log.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `git log for Review-Finding trailers failed: ${(log.stderr ?? '').trim().split('\n')[0] ?? ''}`);
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const summary = summarizeReviewLoop(rows, since, ledgers, files.map(f => ledgerPass(f, keyOf(f))), trailers);
-  for (const u of summary.unbound ?? []) process.stderr.write(`REVIEW_SCOPE_UNBOUND: ${u}\n`);
-  for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${v}\n`);
+  for (const u of summary.unbound ?? []) process.stderr.write(`REVIEW_SCOPE_UNBOUND: ${clean(String(u))}\n`);
+  for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${clean(String(v))}\n`);
   const line = reviewLoopLine(summary);
   // A /ship invocation always runs Step 9 once; zero matching rows means the wrong --since or a review log written elsewhere, never a loop to record.
   if (summary.passes === 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `no review-log row of this branch is a via:ship review at or after ${since}; check REVIEW_SINCE (${line})`);

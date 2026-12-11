@@ -23,6 +23,7 @@
  * followed by a green gate on a later commit (the hold, on_red hold-release).
  */
 import * as fs from 'node:fs';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { shellArg } from '../../lib/run-evidence';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -186,13 +187,13 @@ function follow(env: GateEnv, workflow: string, nonce: string, known: number | n
     if (!run) {
       const runs = ghJson<{ workflow_runs?: Run[] }>(env, ['api', '-X', 'GET', `repos/${env.repo}/actions/workflows/${workflow}/runs`, '-f', 'event=workflow_dispatch', '-f', 'per_page=30']);
       run = runs?.workflow_runs?.find(r => (r.display_title ?? '').includes(`eval-bg ${nonce}]`)) ?? null;
-      if (run) lines.push(`RELEASE: run ${run.id} ${run.html_url ?? ''}`.trim());
+      if (run) lines.push(`RELEASE: run ${run.id} ${clean(run.html_url ?? '')}`.trim());
     } else if (run.status === 'completed') return run;
     if (env.now() >= env.deadline) break;
     env.sleep(pollDelayMs(env.pollMs));
     if (run) run = ghJson<Run>(env, ['api', `repos/${env.repo}/actions/runs/${run.id}`]) ?? run;
   }
-  lines.push(`RELEASE: ${run ? `run ${run.id} is still ${run.status}` : `no run for nonce ${nonce} yet`} at the deadline; the record stays resumable`);
+  lines.push(`RELEASE: ${run ? `run ${run.id} is still ${clean(run.status)}` : `no run for nonce ${clean(nonce)} yet`} at the deadline; the record stays resumable`);
   return run;
 }
 
@@ -288,21 +289,21 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
     flaky: [...new Set(flakes.split('\n').flatMap(l => { try { const f = JSON.parse(l); return typeof f?.case === 'string' ? [f.case] : []; } catch { return []; } }))].sort(),
   });
   save(env, rec, lines);
-  if (rec.flaky.length) lines.push(`RELEASE: flaky (failed once, passed its one rule-16 rerun in run ${run.id}): ${rec.flaky.join(', ')}`);
+  if (rec.flaky.length) lines.push(`RELEASE: flaky (failed once, passed its one rule-16 rerun in run ${run.id}): ${rec.flaky.map(clean).join(', ')}`);
   if (rec.verdict === 'GREEN') {
     lines.push(`RELEASE: green sha=${sha} stable=${c.stable ?? 'none'} run=${run.id} cost=${usd(rec.cost_usd)}`,
       `RELEASE: ${gate.check_name} success goes on ${short(sha)}; crew/scripts/release-cut.ts moves ${gate.stable_ref} on its own schedule and floor`);
     return out('gated', sha);
   }
   if (rec.verdict === 'RED') return finishRed(env, c, rec, lines, out);
-  lines.push(`RELEASE: incomplete sha=${sha} run=${run.id} (${rec.detail})${rec.attempts < MAX_RELEASE_ATTEMPTS ? '; the next run re-dispatches it once' : ''}`);
+  lines.push(`RELEASE: incomplete sha=${sha} run=${run.id} (${clean(rec.detail)})${rec.attempts < MAX_RELEASE_ATTEMPTS ? '; the next run re-dispatches it once' : ''}`);
   return out('failed', sha);
 }
 
 function finishRed(env: GateEnv, c: Context, rec: ReleaseRecord, lines: string[], out: (a: GateAction, s: string | null) => GateOut): GateOut {
   bisectRecord(env, c, rec, { dryRun: false }, lines);
   lines.push(`RELEASE: red sha=${rec.sha} first_bad=${rec.bisect?.first_bad ?? 'unknown'} run=${rec.run?.id ?? '-'}`,
-    `RELEASE: hold: crew/scripts/release-cut.ts refuses to move ${c.gate.stable_ref} until a gate on a later commit is green (red: ${rec.red_cases.join(', ')}); land the revert or the fix-forward`);
+    `RELEASE: hold: crew/scripts/release-cut.ts refuses to move ${c.gate.stable_ref} until a gate on a later commit is green (red: ${rec.red_cases.map(clean).join(', ')}); land the revert or the fix-forward`);
   return out('held', rec.sha);
 }
 
@@ -415,9 +416,9 @@ export function gateStatus(env: GateEnv, o: { gate: ReleaseGatePolicy | null; la
   const hold = activeHold(c.records, c.isAncestor);
   lines.push(
     `STABLE: ${o.gate.stable_ref} ${c.stable ?? 'absent'} (crew/scripts/release-cut.ts moves it; the gate never does)`,
-    `LAST_GATE: ${last ? `${last.verdict} sha=${last.sha} run=${last.run?.id ?? '-'} at=${last.created_at} cost=${usd(last.cost_usd)}${last.flaky.length ? ` flaky=${last.flaky.join(',')}` : ''}` : 'none'}`,
+    `LAST_GATE: ${last ? `${clean(last.verdict)} sha=${last.sha} run=${last.run?.id ?? '-'} at=${clean(last.created_at)} cost=${usd(last.cost_usd)}${last.flaky.length ? ` flaky=${last.flaky.map(clean).join(',')}` : ''}` : 'none'}`,
     `PENDING: ${pending ?? 'unknown'} commit(s) on ${o.gate.branch} ${short(head)} since ${short(base)}`,
-    `HOLD: ${hold ? `red on ${hold.sha} since ${hold.created_at} (red: ${hold.red_cases.join(', ')}; first_bad=${hold.bisect?.first_bad ?? 'unknown'}, bisect ${hold.bisect?.state ?? 'not run'}); release-cut refuses until a gate on a later commit is green` : 'none'}`,
+    `HOLD: ${hold ? `red on ${hold.sha} since ${clean(hold.created_at)} (red: ${hold.red_cases.map(clean).join(', ')}; first_bad=${hold.bisect?.first_bad ?? 'unknown'}, bisect ${clean(hold.bisect?.state ?? 'not run')}); release-cut refuses until a gate on a later commit is green` : 'none'}`,
   );
   return { action: hold ? 'held' : 'skipped', sha: SHA.test(head) ? head : null, lines };
 }

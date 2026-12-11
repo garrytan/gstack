@@ -53,6 +53,10 @@ describe('lib/no-stop: what qualifies', () => {
     const old = new Date(Date.now() - 60_000);
     fs.utimesSync(`${stale}.lock`, old, old);
     expect(appendLedger(stale, { class: 'autoplan-regate', reason: 'r', evidence: 'e' }).length).toBe(1);
+    expect(() => appendLedger(stale, { class: 'autoplan-regate', reason: 'bad\nreason', evidence: 'e' })).toThrow(/invisible/);
+    const single = path.join(tmp, 'singleton-ledger.json');
+    appendLedger(single, { class: 'scoped-fix-check', reason: 'r', evidence: 'e' });
+    expect(() => appendLedger(single, { class: 'scoped-fix-check', reason: 'r2', evidence: 'e2' })).toThrow(/already/);
     expect(fs.existsSync(`${stale}.lock`)).toBe(false);
   });
 

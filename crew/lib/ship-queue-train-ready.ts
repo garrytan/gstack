@@ -19,6 +19,7 @@
  * conflict is QUEUE_SCREEN_STALE_REF.
  */
 import { randomBytes } from 'node:crypto';
+const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { DISPATCH_INPUTS, awaitNonceRun, dedupeKey, dispatchWorkflow, findDuplicateRun, listDispatchRuns, makeNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
 import { EXIT } from '../../lib/headless-artifacts';
 import { ready, type QueueContext } from '../../lib/ship-queue';
@@ -163,13 +164,13 @@ async function dispatchScreen(env: TrainEnv, o: ReadyOptions, slug: string | nul
     const choice: ScreenChoice = { choice: 'screen', policy, nonce: /eval-bg (\S+?)\]/.exec(existing.displayTitle)?.[1] ?? nonce, run: existing.databaseId, merge_sha: mergeSha };
     recordVerdict(choice, prior);
     const lines = verdictLines(o.pr, existing.databaseId, prior);
-    if (prior.kind === 'red') return outRefused({ code: 'QUEUE_SCREEN_RED', message: `the screen of #${o.pr} at merge ${mergeSha.slice(0, 12)} (run ${existing.databaseId}) is RED on ${prior.red.join(', ') || 'its gate binding'}; a red screen is not re-dispatched at the same merge SHA` },
+    if (prior.kind === 'red') return outRefused({ code: 'QUEUE_SCREEN_RED', message: `the screen of #${o.pr} at merge ${mergeSha.slice(0, 12)} (run ${existing.databaseId}) is RED on ${prior.red.map(clean).join(', ') || 'its gate binding'}; a red screen is not re-dispatched at the same merge SHA` },
       lines, `repair, push a new head, run /ship, then ${Q} ready --pr ${shellArg(o.pr)} --screen`, 'none');
     if (prior.kind !== 'not-run' && prior.kind !== 'incomplete') {
       return { choice, lines: [...lines, `SCREEN_DISPATCH: following run ${existing.databaseId} (same merge SHA, base and policy; no duplicate)`] };
     }
   }
-  const notFollowing = existing && prior ? ` (not following ${prior.detail}: a screen that ${prior.kind === 'not-run' ? 'planned nothing' : 'bound no verdict'} is not a screen)` : '';
+  const notFollowing = existing && prior ? ` (not following ${clean(prior.detail)}: a screen that ${prior.kind === 'not-run' ? 'planned nothing' : 'bound no verdict'} is not a screen)` : '';
   const found = dispatchWorkflow(dispatch, env.ctx.base, exec, slug) ? await awaitNonceRun(dispatch.workflow, nonce, exec, slug) : null;
   if (!found) return outPending({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `no ${dispatch.workflow} run named ${nonce} appeared after the screen dispatch` }, [], `${Q} ready --pr ${shellArg(o.pr)} --screen${o.broad ? ' --broad' : ''} (adopts the run by its key once it appears)`, 'none');
   return { choice: { choice: 'screen', policy, nonce, run: found.databaseId, merge_sha: mergeSha }, lines: [`SCREEN_DISPATCH: ${shellArg(dispatch.workflow)} run ${found.databaseId} ${found.url} nonce ${nonce}${notFollowing}`] };
@@ -215,7 +216,7 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   const again = `gstack-base-red classify on the current base, /ship, then ${Q} ready --pr ${shellArg(o.pr)} --no-screen --base-red --fixer ${shellArg(o.baseRed!.fixer ?? '')}`;
   if (!red) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `#${o.pr}'s receipt carries no base_red condition; ready --base-red is only for a paused /ship` }, lines, `${Q} ready --pr ${shellArg(o.pr)} --no-screen`, 'none');
   if (red.base !== baseSha) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `the condition was classified at ${red.base.slice(0, 12)} and ${ctx.base} is now ${baseSha.slice(0, 12)}; a base move reclassifies, never trusts` }, lines, again, 'none');
-  if (!(Date.parse(red.expires_at) >= Date.parse(nowIso()))) return outRefused({ code: 'BASE_RED_PAUSE_EXPIRED', message: `the condition expired at ${red.expires_at}` }, lines, again, 'none');
+  if (!(Date.parse(red.expires_at) >= Date.parse(nowIso()))) return outRefused({ code: 'BASE_RED_PAUSE_EXPIRED', message: `the condition expired at ${clean(red.expires_at)}` }, lines, again, 'none');
   const shipped = bindTrainReceipt(ctx.repoRoot, `refs/remotes/${env.remote}/${ctx.base}`, info.body, o.pr, [head], true);
   lines.push(shipped.line, ...(shipped.depthLine ? [shipped.depthLine] : []));
   if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, lines, `run /ship on ${head.slice(0, 12)}, then ready again`, 'none');
@@ -225,7 +226,7 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   const base_red = { cases: red.cases, fixer: o.baseRed!.fixer!, base: red.base, expires_at: red.expires_at };
   const receipt: ReadyReceipt = { schema: 1, kind: 'ready', repo_key: env.repo.key, pr: o.pr, head, base_sha: baseSha, ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, base_red, ...(plan.record ? { plan: plan.record } : {}) };
   lines.unshift(`READY #${o.pr} ${head} CONDITIONAL`, 'screen: no-screen');
-  lines.push(`BASE_RED: ${red.cases.join(', ')} base=${red.base.slice(0, 12)} fixer=#${base_red.fixer} expires=${red.expires_at} (CI and the pregate ran on the broken base; the train gates every prefix and lands this PR only through an update commit with green checks)`);
+  lines.push(`BASE_RED: ${red.cases.map(clean).join(', ')} base=${clean(red.base.slice(0, 12))} fixer=#${clean(String(base_red.fixer))} expires=${clean(red.expires_at)} (CI and the pregate ran on the broken base; the train gates every prefix and lands this PR only through an update commit with green checks)`);
   if (o.dryRun) return outOk([...lines, 'DRY-RUN: no READY receipt written'], `${Q} ready --pr ${shellArg(o.pr)} --no-screen --base-red --fixer ${shellArg(base_red.fixer)}`, 'none');
   const refused = recordReceipt(env, receipt, lines, `${Q} ready --pr ${shellArg(o.pr)} --no-screen --base-red --fixer ${shellArg(base_red.fixer)}`);
   if (refused) return refused;
@@ -286,7 +287,7 @@ export async function trainReady(ctx: QueueContext, o: ReadyOptions): Promise<Tr
     lines.push(...verdictLines(o.pr, prior.screen.run, read));
     if (recordVerdict(prior.screen, read) && !o.dryRun) { prior.updated_at = nowIso(); persist(ctx.repoRoot, [prior], { remote: env.remote }); }
     if (read.kind === 'red') {
-      return outRefused({ code: 'QUEUE_SCREEN_RED', message: `the screen recorded for ${head.slice(0, 12)} (run ${prior.screen.run}) is RED on ${read.red.join(', ') || 'its gate binding'}; this head is not READY under any screen choice` },
+      return outRefused({ code: 'QUEUE_SCREEN_RED', message: `the screen recorded for ${head.slice(0, 12)} (run ${prior.screen.run}) is RED on ${read.red.map(clean).join(', ') || 'its gate binding'}; this head is not READY under any screen choice` },
         lines, `repair, push a new head, run /ship, then ${Q} ready --pr ${shellArg(o.pr)} --screen`, readyPath(env.repo.key, o.pr, head));
     }
   }
@@ -310,7 +311,7 @@ export async function trainReady(ctx: QueueContext, o: ReadyOptions): Promise<Tr
   lines.splice(lines.findIndex(l => l.startsWith('READY ')) + 1, 0, screenLine(choice));
   const now = nowIso();
   const receipt: ReadyReceipt = { schema: 1, kind: 'ready', repo_key: env.repo.key, pr: o.pr, head, base_sha: baseSha, ready_at: prior?.ready_at ?? now, screen: choice, updated_at: now, ...(o.fixesBaseRed ? { fixes_base_red: o.fixesBaseRed } : {}), ...(plan.record ? { plan: plan.record } : {}) };
-  if (o.fixesBaseRed) lines.push(`FIXES_BASE_RED: ${o.fixesBaseRed.join(', ')} (T0 may be red on exactly these gate cases while this PR rides at slot 1)`);
+  if (o.fixesBaseRed) lines.push(`FIXES_BASE_RED: ${o.fixesBaseRed.map(clean).join(', ')} (T0 may be red on exactly these gate cases while this PR rides at slot 1)`);
   if (o.dryRun) return outOk([...lines, 'DRY-RUN: no READY receipt written, nothing dispatched'], `${Q} ready --pr ${shellArg(o.pr)} --${o.screen}${o.broad ? ' --broad' : ''}`, 'none');
   const refused = recordReceipt(env, receipt, lines, `${Q} ready --pr ${shellArg(o.pr)} --${o.screen}${o.broad ? ' --broad' : ''}${o.fixesBaseRed ? ` --fixes-base-red ${shellArg(o.fixesBaseRed.join(','))}` : ''}`);
   if (refused) return refused;
@@ -342,9 +343,9 @@ export function verifyScreen(ctx: QueueContext, o: { pr: string }): TrainOut {
   const again = `${Q} verify --pr ${shellArg(o.pr)} --screen`;
   switch (read.kind) {
     case 'green': return outOk(lines, `${Q} train build --prs ${shellArg(`${o.pr}@${head}`)},...`, run);
-    case 'pending': return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `the screen run ${receipt.screen.run} has not finished (${read.detail})` }, lines, again, run);
-    case 'red': return { ...outRefused({ code: 'QUEUE_SCREEN_RED', message: `the screen of #${o.pr} at ${head.slice(0, 12)} (run ${receipt.screen.run}) is RED on ${read.red.join(', ') || 'its gate binding'}` }, lines, `repair, push a new head, run /ship, then ${Q} ready --pr ${shellArg(o.pr)} --screen`, run), exit: EXIT.fail };
-    case 'not-run': return outRefused({ code: 'QUEUE_SCREEN_NOT_RUN', message: `the screen of #${o.pr} (run ${receipt.screen.run}) concluded success with no slice: ${read.detail}; it is not a screen, and this head is not screened` }, lines, `${Q} ready --pr ${shellArg(o.pr)} --screen (dispatches a fresh screen)`, run);
-    default: return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `the screen of #${o.pr} (run ${receipt.screen.run}) has no verdict to read: ${read.detail}` }, lines, read.kind === 'incomplete' ? `${Q} ready --pr ${shellArg(o.pr)} --screen (dispatches a fresh screen)` : again, run);
+    case 'pending': return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `the screen run ${receipt.screen.run} has not finished (${clean(read.detail)})` }, lines, again, run);
+    case 'red': return { ...outRefused({ code: 'QUEUE_SCREEN_RED', message: `the screen of #${o.pr} at ${head.slice(0, 12)} (run ${receipt.screen.run}) is RED on ${read.red.map(clean).join(', ') || 'its gate binding'}` }, lines, `repair, push a new head, run /ship, then ${Q} ready --pr ${shellArg(o.pr)} --screen`, run), exit: EXIT.fail };
+    case 'not-run': return outRefused({ code: 'QUEUE_SCREEN_NOT_RUN', message: `the screen of #${o.pr} (run ${receipt.screen.run}) concluded success with no slice: ${clean(read.detail)}; it is not a screen, and this head is not screened` }, lines, `${Q} ready --pr ${shellArg(o.pr)} --screen (dispatches a fresh screen)`, run);
+    default: return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `the screen of #${o.pr} (run ${receipt.screen.run}) has no verdict to read: ${clean(read.detail)}` }, lines, read.kind === 'incomplete' ? `${Q} ready --pr ${shellArg(o.pr)} --screen (dispatches a fresh screen)` : again, run);
   }
 }

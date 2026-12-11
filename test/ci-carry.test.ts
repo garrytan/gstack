@@ -3,10 +3,16 @@
  * for running a lane again. The dependencies are fakes, so nothing here reaches GitHub.
  */
 import { describe, expect, test } from 'bun:test';
-import { findCarry, shipLanesErrors, waitForRun } from '../lib/ci-carry';
+import { findCarry, perFileCommand, shipLanesErrors, waitForRun } from '../lib/ci-carry';
 import { validateConfig } from '../lib/pregate/config';
 import { receiptSummaryLine, validateReceipt } from '../lib/ship-receipt';
 import type { ApiJob, ApiRun, RunDeps, RunProfile, RunSource, TreeRecord } from '../lib/run-evidence';
+
+describe('perFileCommand', () => {
+  test('dollar-pattern file names stay literal through the {files} replacement', () => {
+    expect(perFileCommand('bun test {files}', ['$&x.ts', 'a$b.ts', "it's.ts"])).toBe("bun test './$&x.ts' './a$b.ts' './it'\\''s.ts'");
+  });
+});
 
 const REPO = 'garrytan/gstack';
 const HEAD = 'a'.repeat(40);

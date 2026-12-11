@@ -459,7 +459,7 @@ function cmdResult(rest: string[], json: boolean): number {
   const bound = bindReceipt(body, pr, [head], { conditional: true });
   if (!bound.ok) return refused(bound.code, bound.message);
   const red = bound.receipt.base_red;
-  if (red) process.stderr.write(`SHIP_PAUSED: base-red cases=${red.cases.length} base=${red.base.slice(0, 12)} lane=${red.lane} expires=${red.expires_at}; gstack-base-red wait --pause <file>, then /ship --resume <record>\n`);
+  if (red) process.stderr.write(`SHIP_PAUSED: base-red cases=${red.cases.length} base=${red.base.slice(0, 12)} lane=${red.lane.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ')} expires=${red.expires_at.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ')}; gstack-base-red wait --pause <file>, then /ship --resume <record>\n`);
   return writeRunRecord({ receipt: bound.receipt, head, pr, source, repoRoot, out: flag(rest, '--out'), json, line: bound.line, incomplete, status: red ? 'incomplete' : 'complete' });
 }
 
@@ -710,7 +710,8 @@ function cmdCarry(rest: string[], json: boolean): number {
   const fromTree = fromKnown ? git(['rev-parse', `${from}^{tree}`], repoRoot) : undefined;
   const covered = [...(receipt.head_tree ? [receipt.head_tree] : fromTree ? [fromTree] : []), ...(receipt.carry?.trees ?? [])];
   if (!ancestor && !covered.length) return refused('RECEIPT_CARRY_REFUSED', `the receipt's head ${from.slice(0, 12)} is not an ancestor of HEAD ${head.slice(0, 12)} (rebased or force-pushed), and the receipt records no tree to compare; merge the base in next time, and run /ship now`);
-  const base = flag(rest, '--base') !== undefined ? resolveBaseBranch(repoRoot, flag(rest, '--base')) : receipt.base && usableBase(receipt.base.replace(/^origin\//, '')) ? resolveBaseBranch(repoRoot, receipt.base) : resolveBaseBranch(repoRoot);
+  const recordedBase = receipt.base && usableBase(receipt.base.replace(/^origin\//, '')) ? resolveBaseBranch(repoRoot, receipt.base) : null;
+  const base = flag(rest, '--base') !== undefined ? resolveBaseBranch(repoRoot, flag(rest, '--base')) : recordedBase ?? resolveBaseBranch(repoRoot);
   const baseRef = `origin/${base.replace(/^origin\//, '')}`;
   const headBase = git(['merge-base', baseRef, head], repoRoot);
   if (!headBase) return refused('RECEIPT_CARRY_REFUSED', `cannot resolve the merge base of ${baseRef} (fetch it first)`);
@@ -719,7 +720,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (!headTree) return refused('RECEIPT_CARRY_REFUSED', `git could not read the tree of HEAD ${head.slice(0, 12)}`);
   const headPatch = productPatchAgainstBase(repoRoot, rules, baseRef, head);
   if (typeof headPatch !== 'string') return refused('RECEIPT_CARRY_REFUSED', `git could not compute HEAD's product patch-id: ${headPatch.error}`);
-  const reviewedBase = usableBase(receipt.base.replace(/^origin\//, '')) ? receipt.base.replace(/^origin\//, '') : base.replace(/^origin\//, '');
+  const reviewedBase = (recordedBase ?? base).replace(/^origin\//, '');
   const retarget = reviewedBase !== base.replace(/^origin\//, '');
   let plan: ReturnType<typeof planCarry>;
   let scopedDryRun: string | undefined;

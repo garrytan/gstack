@@ -10,7 +10,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../../lib/headless-artifacts';
-import { acquireLandLock, LAND_LOCK_REF, readLock, writeLock, type LandLock, type LockOwner } from '../lib/ship-queue-land-lock';
+import { acquireLandLock, LAND_LOCK_REF, lockLabel, readLock, writeLock, type LandLock, type LockOwner } from '../lib/ship-queue-land-lock';
 import { BASE_POLICY, cleanup, makeFixtureRepo, type FixtureRepo } from '../../test/helpers/restamp-fixture';
 import { flakyGit } from '../../test/helpers/flaky-git';
 import { coordinatorClone } from '../../test/helpers/ship-queue-fixture';
@@ -23,6 +23,11 @@ const fixtures: TrainFixture[] = [];
 afterEach(() => {
   while (repos.length) cleanup(repos.pop()!);
   while (fixtures.length) cleanup(fixtures.pop()!.repo);
+});
+
+test('lockLabel cleans record fields a crafted lock note can carry', () => {
+  expect(lockLabel({ train: 'a\nb', slot: 1, pr: '7\nQUEUE_LAND_LOCKED forged' } as unknown as LandLock)).toBe('train a b slot 1 (#7 QUEUE_LAND_LOCKED forged)');
+  expect(lockLabel({ pr: '7\nx' } as unknown as LandLock)).toBe('#7 x');
 });
 
 const T0 = Date.parse('2026-10-31T12:00:00Z');

@@ -138,7 +138,7 @@ function main(argv: string[]): number {
     if (!src || !file) { process.stderr.write(`gstack-no-stop import: ${src ? 'not inside a git checkout' : '--from <file> is required'}\n`); return EXIT.usage; }
     const have = readLedger(file);
     const rows = readLedger(src, { lenient: true });
-    const eligible = rows.filter(r => r.class === 'autoplan-regate' && r.reason && AUTOPLAN_EVIDENCE.test(r.evidence ?? '') && !NO_STOP_INVISIBLE.test(r.reason) && !NO_STOP_INVISIBLE.test(r.evidence ?? ''));
+    const eligible = rows.filter(r => r.class === 'autoplan-regate' && r.reason && AUTOPLAN_EVIDENCE.test(r.evidence ?? ''));
     const fresh = eligible.filter(r => !have.some(h => JSON.stringify(h) === JSON.stringify(r)));
     for (const r of fresh) appendLedger(file, r);
     const skipped = rows.length - eligible.length;
