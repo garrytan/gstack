@@ -560,15 +560,14 @@ describe('gstack-checks on a fixture repo', () => {
     expect(spawnSync('git', ['commit', '-qm', 'init'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
 
     const offDetect = runBin(repo, 'gstack-checks', ['detect'], {}, offlineMaster);
-    expect(offDetect.status).toBe(3);
-    expect(offDetect.err).toContain('origin/master is not a resolvable commit');
-    expect(offDetect.err).toContain('no origin remote is configured, so origin/master is unavailable');
+    expect(offDetect.status, offDetect.err).toBe(0);
+    expect(offDetect.out).toContain('CHECKS: none');
+    expect(offDetect.err).not.toContain('POLICY_SOURCE_UNAVAILABLE');
     expect(offDetect.err).not.toMatch(/git\s+fetch/i);
-    expect(offDetect.err).not.toContain('origin/main is not a resolvable commit');
 
     const offQuick = runBin(repo, 'gstack-checks', ['quick'], {}, offlineMaster);
     expect(offQuick.status).toBe(0);
-    expect(offQuick.out).toMatch(/^VERIFY skipped: no origin\/master to compare against .*\(POLICY_SOURCE_UNAVAILABLE\)\n$/);
+    expect(offQuick.out).toContain('VERIFY skipped: the repo declares no checks or tests');
 
     // A local tag or branch named origin/master must never spoof refs/remotes/origin/master (offline or online).
     expect(spawnSync('git', ['tag', 'origin/master'], { cwd: offlineMaster, env: gitEnv, timeout: 30_000 }).status).toBe(0);
@@ -602,7 +601,7 @@ describe('gstack-checks on a fixture repo', () => {
       repo.git('branch', '-D', 'origin/master');
     }
 
-    // Negative control: offline main-only checkout still references origin/main.
+    // Negative control: offline main-only checkout falls back cleanly to CHECKS: none, and still refuses a spoofed origin/main tag.
     const offlineMain = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-offline-main-'));
     dirs.push(offlineMain);
     expect(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: offlineMain, env: gitEnv, timeout: 30_000 }).status).toBe(0);
@@ -611,8 +610,12 @@ describe('gstack-checks on a fixture repo', () => {
     expect(spawnSync('git', ['commit', '-qm', 'init'], { cwd: offlineMain, env: gitEnv, timeout: 30_000 }).status).toBe(0);
 
     const offMainDetect = runBin(repo, 'gstack-checks', ['detect'], {}, offlineMain);
-    expect(offMainDetect.status).toBe(3);
-    expect(offMainDetect.err).toContain('origin/main is not a resolvable commit');
+    expect(offMainDetect.status, offMainDetect.err).toBe(0);
+    expect(offMainDetect.out).toContain('CHECKS: none');
+    expect(spawnSync('git', ['tag', 'origin/main'], { cwd: offlineMain, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    const spoofedMain = runBin(repo, 'gstack-checks', ['detect'], {}, offlineMain);
+    expect(spoofedMain.status).toBe(3);
+    expect(spoofedMain.err).toContain('origin/main is not a resolvable commit');
   }, 60_000);
 });
 
@@ -649,47 +652,44 @@ describe('offline mode (GSTACK_OFFLINE) and missing origin remote', () => {
     expect(spawnSync('git', ['add', '-A'], { cwd: unfetched, env: gitEnv, timeout: 30_000 }).status).toBe(0);
     expect(spawnSync('git', ['commit', '-qm', 'init'], { cwd: unfetched, env: gitEnv, timeout: 30_000 }).status).toBe(0);
 
-    // Online mode (GSTACK_OFFLINE unset or 0) preserves the existing git fetch fix hint verbatim.
-    for (const env of [{ GSTACK_OFFLINE: '' }, { GSTACK_OFFLINE: '0' }, { GSTACK_OFFLINE: 'false' }]) {
-      const onlineDefault = runBin(repo, 'gstack-checks', ['detect'], env, unfetched);
-      expect(onlineDefault.status).toBe(3);
-      expect(onlineDefault.err).toContain('(POLICY_SOURCE_UNAVAILABLE)');
-      expect(onlineDefault.err).toContain('origin/main is not a resolvable commit');
-      expect(onlineDefault.err).toContain('fix: git fetch origin main --depth=1 (the working-tree copy is never used silently)');
+    // When origin/main is unfetched and HEAD exists, both online and offline detect fall back cleanly to local manifests (exit 0, CHECKS: none when empty).
+    for (const env of [{ GSTACK_OFFLINE: '' }, { GSTACK_OFFLINE: '0' }, { GSTACK_OFFLINE: 'false' }, { GSTACK_OFFLINE: '1' }, { GSTACK_OFFLINE: 'true' }]) {
+      const detDefault = runBin(repo, 'gstack-checks', ['detect'], env, unfetched);
+      expect(detDefault.status, detDefault.err).toBe(0);
+      expect(detDefault.out).toContain('CHECKS: none');
+      expect(detDefault.err).not.toContain('POLICY_SOURCE_UNAVAILABLE');
+      expect(detDefault.out + detDefault.err).not.toMatch(/git\s+fetch/i);
 
-      const onlineExplicit = runBin(repo, 'gstack-checks', ['detect', '--base', 'main'], env, unfetched);
-      expect(onlineExplicit.status).toBe(3);
-      expect(onlineExplicit.err).toContain('fix: git fetch origin main --depth=1 (the working-tree copy is never used silently)');
-    }
-
-    // Offline mode (GSTACK_OFFLINE=1 or true) stays fail-closed (exit 3, POLICY_SOURCE_UNAVAILABLE) with zero git fetch hints.
-    for (const env of [{ GSTACK_OFFLINE: '1' }, { GSTACK_OFFLINE: 'true' }]) {
-      const offDefault = runBin(repo, 'gstack-checks', ['detect'], env, unfetched);
-      expect(offDefault.status).toBe(3);
-      expect(offDefault.out).toBe('');
-      expect(offDefault.err).toContain('(POLICY_SOURCE_UNAVAILABLE)');
-      expect(offDefault.err).toContain('origin/main is not a resolvable commit');
-      expect(offDefault.err).toContain('GSTACK_OFFLINE');
-      expect(offDefault.err).not.toMatch(/git\s+fetch/i);
-
-      const offExplicit = runBin(repo, 'gstack-checks', ['detect', '--base', 'main'], env, unfetched);
-      expect(offExplicit.status).toBe(3);
-      expect(offExplicit.out).toBe('');
-      expect(offExplicit.err).toContain('(POLICY_SOURCE_UNAVAILABLE)');
-      expect(offExplicit.err).toContain('origin/main is not a resolvable commit');
-      expect(offExplicit.err).toContain('GSTACK_OFFLINE');
-      expect(offExplicit.err).not.toMatch(/git\s+fetch/i);
+      const detExplicit = runBin(repo, 'gstack-checks', ['detect', '--base', 'main'], env, unfetched);
+      expect(detExplicit.status, detExplicit.err).toBe(0);
+      expect(detExplicit.out).toContain('CHECKS: none');
+      expect(detExplicit.err).not.toContain('POLICY_SOURCE_UNAVAILABLE');
 
       const offRun = runBin(repo, 'gstack-checks', ['run'], env, unfetched);
       expect(offRun.status).toBe(3);
-      expect(offRun.err).toContain('(POLICY_SOURCE_UNAVAILABLE)');
+      expect(offRun.out).toContain('CHECKS: none');
+      expect(offRun.err).not.toContain('POLICY_SOURCE_UNAVAILABLE');
       expect(offRun.err).not.toMatch(/git\s+fetch/i);
 
       const offQuick = runBin(repo, 'gstack-checks', ['quick'], env, unfetched);
       expect(offQuick.status).toBe(0);
-      expect(offQuick.out).toMatch(/^VERIFY skipped: no origin\/main to compare against .*\(POLICY_SOURCE_UNAVAILABLE\)\n$/);
+      expect(offQuick.out).toContain('VERIFY skipped: the repo declares no checks or tests');
       expect(offQuick.out + offQuick.err).not.toMatch(/git\s+fetch/i);
     }
+
+    // Unborn repository (zero commits): cannot build a HEAD fallback, so online mode keeps the git fetch hint and GSTACK_OFFLINE=1 suppresses it.
+    const unborn = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-unborn-'));
+    dirs.push(unborn);
+    expect(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: unborn, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['remote', 'add', 'origin', repo.origin], { cwd: unborn, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    const unbornOnline = runBin(repo, 'gstack-checks', ['detect'], { GSTACK_OFFLINE: '' }, unborn);
+    expect(unbornOnline.status).toBe(3);
+    expect(unbornOnline.err).toContain('fix: git fetch origin main --depth=1 (the working-tree copy is never used silently)');
+    const unbornOffline = runBin(repo, 'gstack-checks', ['detect'], { GSTACK_OFFLINE: '1' }, unborn);
+    expect(unbornOffline.status).toBe(3);
+    expect(unbornOffline.err).toContain('(POLICY_SOURCE_UNAVAILABLE)');
+    expect(unbornOffline.err).toContain('GSTACK_OFFLINE');
+    expect(unbornOffline.err).not.toMatch(/git\s+fetch/i);
 
     // When origin/main IS already present locally, GSTACK_OFFLINE=1 succeeds cleanly; an ambiguous tag/branch still refuses without git fetch.
     const okOffline = runBin(repo, 'gstack-checks', ['detect'], { GSTACK_OFFLINE: '1' });
@@ -724,24 +724,31 @@ describe('offline mode (GSTACK_OFFLINE) and missing origin remote', () => {
     expect(spawnSync('git', ['commit', '-qm', 'init'], { cwd: localOnly, env: gitEnv, timeout: 30_000 }).status).toBe(0);
 
     const noRemoteDefault = runBin(repo, 'gstack-checks', ['detect'], {}, localOnly);
-    expect(noRemoteDefault.status).toBe(3);
-    expect(noRemoteDefault.err).toContain('(POLICY_SOURCE_UNAVAILABLE)');
-    expect(noRemoteDefault.err).toContain('origin/master is not a resolvable commit');
-    expect(noRemoteDefault.err).toContain('no origin remote is configured');
+    expect(noRemoteDefault.status, noRemoteDefault.err).toBe(0);
+    expect(noRemoteDefault.out).toContain('CHECKS: none');
+    expect(noRemoteDefault.err).not.toContain('POLICY_SOURCE_UNAVAILABLE');
     expect(noRemoteDefault.err).not.toMatch(/git\s+fetch/i);
 
     const noRemoteExplicit = runBin(repo, 'gstack-checks', ['detect', '--base', 'master'], {}, localOnly);
-    expect(noRemoteExplicit.status).toBe(3);
-    expect(noRemoteExplicit.err).toContain('no origin remote is configured');
+    expect(noRemoteExplicit.status, noRemoteExplicit.err).toBe(0);
+    expect(noRemoteExplicit.out).toContain('CHECKS: none');
     expect(noRemoteExplicit.err).not.toMatch(/git\s+fetch/i);
 
-    // Once an origin remote is configured, online mode restores the git fetch hint and GSTACK_OFFLINE=1 suppresses it.
-    expect(spawnSync('git', ['remote', 'add', 'origin', repo.origin], { cwd: localOnly, env: gitEnv, timeout: 30_000 }).status).toBe(0);
-    const onlineWithOrigin = runBin(repo, 'gstack-checks', ['detect'], { GSTACK_OFFLINE: '' }, localOnly);
+    // On an unborn repo without commits, missing origin suppresses git fetch; adding origin restores it online and GSTACK_OFFLINE=1 suppresses it.
+    const unbornLocal = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-unborn-local-'));
+    dirs.push(unbornLocal);
+    expect(spawnSync('git', ['init', '-q', '-b', 'master'], { cwd: unbornLocal, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    const noOriginUnborn = runBin(repo, 'gstack-checks', ['detect'], {}, unbornLocal);
+    expect(noOriginUnborn.status).toBe(3);
+    expect(noOriginUnborn.err).toContain('no origin remote is configured');
+    expect(noOriginUnborn.err).not.toMatch(/git\s+fetch/i);
+
+    expect(spawnSync('git', ['remote', 'add', 'origin', repo.origin], { cwd: unbornLocal, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    const onlineWithOrigin = runBin(repo, 'gstack-checks', ['detect'], { GSTACK_OFFLINE: '' }, unbornLocal);
     expect(onlineWithOrigin.status).toBe(3);
     expect(onlineWithOrigin.err).toContain('git fetch origin master --depth=1');
 
-    const offlineWithOrigin = runBin(repo, 'gstack-checks', ['detect'], { GSTACK_OFFLINE: '1' }, localOnly);
+    const offlineWithOrigin = runBin(repo, 'gstack-checks', ['detect'], { GSTACK_OFFLINE: '1' }, unbornLocal);
     expect(offlineWithOrigin.status).toBe(3);
     expect(offlineWithOrigin.err).toContain('GSTACK_OFFLINE');
     expect(offlineWithOrigin.err).not.toMatch(/git\s+fetch/i);
@@ -781,8 +788,9 @@ describe('offline mode (GSTACK_OFFLINE) and missing origin remote', () => {
     );
 
     const res = runBin(repo, 'gstack-checks', ['detect'], { GSTACK_OFFLINE: '1', PATH: `${shimDir}:${origPath}` }, unfetched);
-    expect(res.status).toBe(3);
-    expect(res.err).toContain('(POLICY_SOURCE_UNAVAILABLE)');
+    expect(res.status, res.err).toBe(0);
+    expect(res.out).toContain('CHECKS: none');
+    expect(res.err).not.toContain('POLICY_SOURCE_UNAVAILABLE');
     expect(res.err).not.toMatch(/git\s+fetch/i);
 
     const calls = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n') : [];
