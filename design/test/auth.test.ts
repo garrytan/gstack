@@ -8,6 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -135,6 +136,47 @@ describe("saveApiKey", () => {
     expect(mode).toBe(0o600);
     // No group/other read/write/exec bits.
     expect(mode & 0o077).toBe(0);
+  });
+});
+
+describe("without HOME (PowerShell, cmd, native Windows Codex)", () => {
+  // configPath used `process.env.HOME || "~"`: with HOME unset, "~" is a plain
+  // folder name resolved against the current directory, so the key went into
+  // <project>/~/.gstack/ and a key planted there by a cloned repo was read back.
+  test("does not read a key file planted in the project's ./~/.gstack", () => {
+    const planted = path.join(tmpDir, "~", ".gstack");
+    fs.mkdirSync(planted, { recursive: true });
+    fs.writeFileSync(path.join(planted, "openai.json"), JSON.stringify({ api_key: "sk-planted-in-project" }));
+    const originalProfile = process.env.USERPROFILE;
+    delete process.env.HOME;
+    process.env.USERPROFILE = tmpHome;
+    try {
+      expect(resolveApiKeyInfo()?.key).not.toBe("sk-planted-in-project");
+    } finally {
+      if (originalProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = originalProfile;
+    }
+  });
+
+  // Windows only: there USERPROFILE points os.homedir() at a temp folder. On
+  // Linux and macOS nothing redirects os.homedir() once HOME is unset, so this
+  // test would write into the real home folder.
+  test.skipIf(process.platform !== "win32")("saveApiKey writes to the home folder, never into the project", () => {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k.toUpperCase() !== "HOME") env[k] = v;
+    env.USERPROFILE = tmpHome;
+    const authPath = path.resolve(import.meta.dir, "..", "src", "auth.ts");
+    const run = spawnSync(process.execPath, ["-e", `require(${JSON.stringify(authPath)}).saveApiKey("sk-from-setup")`], {
+      cwd: tmpDir,
+      env,
+      encoding: "utf-8",
+    });
+
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(fs.existsSync(path.join(tmpDir, "~"))).toBe(false);
+    const saved = JSON.parse(fs.readFileSync(path.join(tmpHome, ".gstack", "openai.json"), "utf-8"));
+    expect(saved.api_key).toBe("sk-from-setup");
   });
 });
 

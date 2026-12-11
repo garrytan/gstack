@@ -17,6 +17,7 @@
  */
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 
 type ApiKeySource = "config" | "env";
@@ -46,7 +47,7 @@ export interface ApiKeyResolution {
 }
 
 function configPath(provider: ProviderName = "openai"): string {
-  return path.join(process.env.HOME || "~", ".gstack", PROVIDERS[provider].file);
+  return path.join(process.env.HOME || os.homedir(), ".gstack", PROVIDERS[provider].file);
 }
 
 function readEnvValue(filePath: string, key: string): string | null {
