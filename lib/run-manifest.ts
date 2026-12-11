@@ -474,20 +474,24 @@ export function verifyReceiptManifestBinding(
     });
   }
   if (opts.pr !== undefined) {
-    if (typeof receipt.pr === 'number' && receipt.pr !== opts.pr) {
+    if (typeof receipt.pr !== 'number' || receipt.pr !== opts.pr) {
       mismatches.push({
         field: 'pr',
         expected: opts.pr,
         actual: receipt.pr,
-        reason: `receipt.pr (${receipt.pr}) does not match requested PR #${opts.pr}`,
+        reason: receipt.pr === undefined
+          ? `receipt is missing pr; cannot bind to requested PR #${opts.pr}`
+          : `receipt.pr (${receipt.pr}) does not match requested PR #${opts.pr}`,
       });
     }
-    if (typeof manifest.pr === 'number' && manifest.pr !== opts.pr) {
+    if (typeof manifest.pr !== 'number' || manifest.pr !== opts.pr) {
       mismatches.push({
         field: 'pr',
         expected: opts.pr,
         actual: manifest.pr,
-        reason: `run_manifest.pr (${manifest.pr}) does not match requested PR #${opts.pr}`,
+        reason: manifest.pr === undefined
+          ? `run_manifest is missing pr; cannot bind to requested PR #${opts.pr}`
+          : `run_manifest.pr (${manifest.pr}) does not match requested PR #${opts.pr}`,
       });
     }
   }
@@ -607,8 +611,8 @@ export function buildTelemetryRunManifestRecord(raw: TelemetryManifestInput): Te
     fields.pr = Number(raw.pr);
     hasManifestValue = true;
   }
-  if (typeof raw.head === 'string' && GIT_SHA_RE.test(raw.head)) {
-    fields.head = raw.head;
+  if (typeof raw.head === 'string' && GIT_SHA_RE.test(raw.head.toLowerCase())) {
+    fields.head = raw.head.toLowerCase();
     hasManifestValue = true;
   }
 
@@ -624,21 +628,28 @@ export function buildTelemetryRunManifestRecord(raw: TelemetryManifestInput): Te
 }
 
 /**
- * Append a local-only run-manifests.jsonl sidecar entry with strict 0600 file
- * mode. Never throws on bad inputs; returns true when a record was appended.
+ * Append a local-only run-manifests.jsonl sidecar entry to a regular file with
+ * strict 0600 permissions enforced on the open descriptor before writing.
+ * Refuses symlinks and never throws; returns true only when a record is appended.
  */
 export function appendTelemetryRunManifest(filePath: string, raw: TelemetryManifestInput): boolean {
-  const record = buildTelemetryRunManifestRecord(raw);
-  if (!record) return false;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const fd = fs.openSync(filePath, 'a', 0o600);
   try {
-    fs.writeSync(fd, JSON.stringify(record) + '\n', undefined, 'utf8');
-  } finally {
-    fs.closeSync(fd);
+    const record = buildTelemetryRunManifestRecord(raw);
+    if (!record) return false;
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(filePath, flags, 0o600);
+    try {
+      if (!fs.fstatSync(fd).isFile()) return false;
+      if (process.platform !== 'win32') {
+        fs.fchmodSync(fd, 0o600);
+      }
+      fs.writeSync(fd, JSON.stringify(record) + '\n', undefined, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    return true;
+  } catch {
+    return false;
   }
-  if (process.platform !== 'win32') {
-    try { fs.chmodSync(filePath, 0o600); } catch {}
-  }
-  return true;
 }

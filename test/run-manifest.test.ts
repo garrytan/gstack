@@ -12,6 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import {
+  appendTelemetryRunManifest,
   buildRunManifest,
   buildTelemetryRunManifestRecord,
   computeManifestSha,
@@ -436,11 +437,37 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
     expect(runBin(repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--skill-file']).status).toBe(EXIT.usage);
     expect(runBin(repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--skill-file', '--json']).status).toBe(EXIT.usage);
 
-    // verify --pr refuses when the PR body's receipt/manifest belongs to another PR
-    const wrongPrEnv = ghShim(repo, { 99: { body: fs.readFileSync(bodyFile, 'utf8') } });
+    // verify --pr checks live headRefOid and PR binding (passes on match, fails on wrong PR, stale head, or unbound receipt)
+    const prBodyText = fs.readFileSync(bodyFile, 'utf8');
+    const okPrEnv = ghShim(repo, { 42: { body: prBodyText, headRefOid: headSha } });
+    expect(runBin(repo, 'gstack-ship-receipt', ['verify', '--pr', '42', '--json'], okPrEnv).status).toBe(EXIT.ok);
+
+    const stalePrEnv = ghShim(repo, { 42: { body: prBodyText, headRefOid: OTHER_HEAD } });
+    const vStalePr = runBin(repo, 'gstack-ship-receipt', ['verify', '--pr', '42', '--json'], stalePrEnv);
+    expect(vStalePr.status).toBe(EXIT.fail);
+    expect(JSON.parse(vStalePr.out).mismatches.some((m: any) => m.field === 'head')).toBe(true);
+
+    const wrongPrEnv = ghShim(repo, { 99: { body: prBodyText, headRefOid: headSha } });
     const vWrongPr = runBin(repo, 'gstack-ship-receipt', ['verify', '--pr', '99', '--json'], wrongPrEnv);
     expect(vWrongPr.status).toBe(EXIT.fail);
     expect(JSON.parse(vWrongPr.out).mismatches.some((m: any) => m.field === 'pr')).toBe(true);
+
+    // Unbound receipt (written without --pr) fails verify --pr
+    const unboundBody = path.join(repo.root, 'unbound-body.md');
+    fs.writeFileSync(unboundBody, '## Summary\n\nUnbound.\n');
+    const wUnbound = runBin(repo, 'gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.2.4.0', '--session-kind', 'unattended',
+      '--head', 'HEAD', '--resolved-model', resolvedModel, '--body', unboundBody, '--json',
+    ]);
+    expect(wUnbound.status).toBe(EXIT.ok);
+    const unboundParsed = JSON.parse(wUnbound.out);
+    expect(unboundParsed.head).toBe(headSha);
+    expect(unboundParsed.run_manifest.head).toBe(headSha);
+
+    const unboundPrEnv = ghShim(repo, { 42: { body: fs.readFileSync(unboundBody, 'utf8'), headRefOid: headSha } });
+    const vUnboundPr = runBin(repo, 'gstack-ship-receipt', ['verify', '--pr', '42', '--json'], unboundPrEnv);
+    expect(vUnboundPr.status).toBe(EXIT.fail);
+    expect(JSON.parse(vUnboundPr.out).mismatches.some((m: any) => m.field === 'pr')).toBe(true);
 
     // 4. Negative-control privacy check: NONE of the 7 manifest fields appear in skill-usage.jsonl
     const usageLines = fs.readFileSync(path.join(stateDir, 'analytics', 'skill-usage.jsonl'), 'utf8')
@@ -571,6 +598,23 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
     expect(sidecarLines[0].resolved_model).toBe(unicodeModel);
     expect(sidecarLines[0].cost_usd).toBe(0.00025);
     expect(sidecarLines[0].session_id).toBe('uni-1');
+
+    // appendTelemetryRunManifest refuses symlinks, tightens 0644 -> 0600 before writing, and never throws
+    const secDir = mkTmp('run-manifest-sec-');
+    const targetFile = path.join(secDir, 'target.txt');
+    const linkPath = path.join(secDir, 'run-manifests.jsonl');
+    fs.writeFileSync(targetFile, 'untouched\n', { mode: 0o644 });
+    fs.symlinkSync(targetFile, linkPath);
+    expect(appendTelemetryRunManifest(linkPath, { ts: '2026-12-11T00:00:00Z', skill: 'ship', resolved_model: 'm1' })).toBe(false);
+    expect(fs.readFileSync(targetFile, 'utf8')).toBe('untouched\n');
+
+    const looseFile = path.join(secDir, 'loose.jsonl');
+    fs.writeFileSync(looseFile, '', { mode: 0o644 });
+    expect(appendTelemetryRunManifest(looseFile, { ts: '2026-12-11T00:00:00Z', skill: 'ship', resolved_model: 'm1' })).toBe(true);
+    expect(fs.statSync(looseFile).mode % 0o1000).toBe(0o600);
+
+    // Directory path as file -> returns false without throwing
+    expect(appendTelemetryRunManifest(secDir, { ts: '2026-12-11T00:00:00Z', skill: 'ship', resolved_model: 'm1' })).toBe(false);
   });
 
   test('gstack-ship-receipt write refuses invalid manifest arguments and missing operands without modifying body', () => {

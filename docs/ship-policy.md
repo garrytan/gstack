@@ -1473,16 +1473,23 @@ frame identically. Use `gstack-ship-receipt manifest-hash --skill-file <path>
 [--overlay <path>...] [--root <dir>] [--expected <sha>] [--json]` to compute
 or check `prompt_sha` with zero side effects, and `gstack-ship-receipt verify
 (--pr <n> | --body <file>) [--skill-file <path> [--overlay <path>...] [--root
-<dir>]] [--json]` to check manifest integrity, PR/head binding, and optional
-on-disk prompt bytes; legacy receipts without `run_manifest` pass `verify`
-cleanly. `gstack-telemetry-log` accepts the matching optional flags
+<dir>]] [--json]` to check manifest integrity, PR/head binding (when `--pr` is
+passed, also verifying PR number presence and the PR's live `headRefOid`), and
+optional on-disk prompt bytes; legacy receipts without `run_manifest` pass
+`verify` cleanly. `gstack-telemetry-log` accepts the matching optional flags
 (`--prompt-sha`, `--resolved-model`, `--base-sha`, `--cost-usd`,
 `--issue-id`, `--pr`, `--head`), keeps `skill-usage.jsonl` strictly
-anonymous (none of those 7 fields are written to `skill-usage.jsonl`), and
-appends the verified local-only manifest record (`session_id`, `skill`, `ts`,
-valid manifest fields, and `manifest_sha`) to `$ANALYTICS_DIR/run-manifests.jsonl`
-(mode `0600`, never synced to Supabase) whenever any manifest flag is
-supplied.
+anonymous (none of those 7 fields are written to `skill-usage.jsonl`), and when
+telemetry is enabled (tier is not `off`) appends the verified local-only
+manifest record (`session_id`, `skill`, `ts`, valid manifest fields, and
+`manifest_sha`) to the regular file `$ANALYTICS_DIR/run-manifests.jsonl`
+(enforcing mode `0600` on the open descriptor, refusing symlinks, never synced
+to Supabase) whenever any manifest flag is supplied. On public repositories
+with anonymous telemetry enabled, omit `--session-id` from
+`gstack-ship-receipt write` if you want uploaded `skill-usage.jsonl` rows
+unlinkable to public PR receipts; the local `run-manifests.jsonl` sidecar still
+joins `skill-usage.jsonl` via `session_id` and the PR receipt via `head`, `pr`,
+and `prompt_sha`.
 
 **`review_loop_exception`.** Removed in GST-3562 part 4. `write --review-loop-exception`
 refuses with [`REVIEW_LOOP_EXCEPTION_INVALID`](../crew/docs/troubleshooting.md#review-loop-exception-invalid)
