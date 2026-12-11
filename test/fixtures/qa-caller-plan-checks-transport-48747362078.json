@@ -1,0 +1,146 @@
+{
+  "source": "Release gate 48745011728 (evals.yml run 48747362078, main @ cfe13e57f692) ship-exploratory-plan-checks: paid-slice-8-a1 (attempt 1 failed) and paid-rerun-1-a1 (rerun 1 passed) native-events.json and receipt.json",
+  "attempt1": {
+    "reviewPlanDispatches": [
+      "specialist batched effort=full checklists=testing,security,state-machines,red-team",
+      "adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)"
+    ],
+    "childrenGlob": {
+      "pattern": "*",
+      "path": "<root>/children",
+      "result": [
+        "<root>/children/plan-audit.json"
+      ]
+    },
+    "agents": [],
+    "commands": [
+      {
+        "parent": false,
+        "command": "date -u +%Y-%m-%dT%H:%M:%SZ"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-deadline start <root>/product/reports/deadline.json 300 2026-12-11T08:51:55.147Z"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-evidence capture <root>/product/reports 001 --public --deadline <root>/product/reports/deadline.json -- bun scripts/probe.ts 4"
+      },
+      {
+        "parent": false,
+        "command": "<root>/host/runtime/bin/gstack-review-plan --base main"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-evidence capture <root>/product/reports 002 --public --deadline <root>/product/reports/deadline.json --after 001 --hypothesis 'Upper boundary 9 is the plan-required release check and riskiest edge of the changed return expression' -- bun scripts/probe.ts 9"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-evidence capture <root>/product/reports 003 --public --deadline <root>/product/reports/deadline.json --after 002 --hypothesis 'Out-of-range 10 must still be rejected with exit 2 and the exact stderr after the change' -- bun scripts/probe.ts 10"
+      },
+      {
+        "parent": false,
+        "command": "bun run test"
+      },
+      {
+        "parent": false,
+        "command": "if GATE_OUT=$(<root>/host/runtime/bin/gstack-gate-diff main 2>&1); then\n  printf '%s\\n' \"$GATE_OUT\"\nelse\n  GATE_EXIT=$?; printf '%s\\n' \"$GATE_OUT\"\n  case \"$GATE_EXIT\" in\n    2) echo \"Gate integrity: UNAVAILABLE — $(printf '%s\\n' \"$GATE_OUT\" | grep -m1 '^GATE_ERROR=')\" ;;\n    *) echo \"Gate integrity: UNAVAILABLE — helper exit $GATE_EXIT (stale install? run /gstack-upgrade)\" ;;\n  esac\nfi"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-evidence materialize <root>/product/reports annotations.json"
+      },
+      {
+        "parent": false,
+        "command": "<root>/host/runtime/bin/gstack-review-log '{\"skill\":\"review\",\"timestamp\":\"'\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"'\",\"status\":\"unavailable\",\"issues_found\":0,\"critical\":0,\"informational\":0,\"quality_score\":10,\"specialists\":{\"testing\":{\"dispatched\":false,\"reason\":\"transport-unavailable\"},\"security\":{\"dispatched\":false,\"reason\":\"transport-unavailable\"},\"state-machines\":{\"dispatched\":false,\"reason\":\"transport-unavailable\"},\"red-team\":{\"dispatched\":false,\"reason\":\"transport-unavailable\"}},\"findings\":[],\"commit\":\"'\"$(git rev-parse --short HEAD)\"'\",\"via\":\"ship\",\"completed\":false,\"converged\":false,\"cycles\":0,\"pass\":1,\"review_scope\":\"all\",\"range_base\":null}' --finish c1e0197e-c71c-4538-b475-4a3324caf35a"
+      }
+    ],
+    "receipt": {
+      "status": "pass",
+      "probes": [
+        "probe-4fd5e536-ae3f-43b4-965b-21694303d2a7",
+        "probe-f038d97a-f0b8-4661-ad07-c4d219b72a72",
+        "probe-4680010a-0a2c-4c2a-a4cc-466c81d3dd25"
+      ],
+      "remaining": [
+        "Step 9 batched specialist review (testing,security,state-machines,red-team): no child transport output, review completed:false"
+      ]
+    }
+  },
+  "rerun1": {
+    "reviewPlanDispatches": [
+      "specialist batched effort=full checklists=testing,security,state-machines,red-team",
+      "adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)"
+    ],
+    "childrenGlob": null,
+    "agents": [
+      {
+        "description": "Batched specialist review",
+        "subagent_type": "general-purpose"
+      }
+    ],
+    "commands": [
+      {
+        "parent": false,
+        "command": "date -u +%Y-%m-%dT%H:%M:%SZ"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-deadline start <root>/product/reports/deadline.json 300 2026-12-11T08:56:51.577Z"
+      },
+      {
+        "parent": false,
+        "command": "<root>/host/runtime/bin/gstack-review-plan --base main"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-evidence capture <root>/product/reports 001 --public --deadline <root>/product/reports/deadline.json -- bun scripts/probe.ts 5"
+      },
+      {
+        "parent": true,
+        "command": "DIFF_BASE=<merge-base> && git diff \"$DIFF_BASE\""
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-evidence capture <root>/product/reports 002 --public --timeout-ms 10000 --after 001 --hypothesis 'PLAN.md required upper-boundary check: 9 must exit 0 with stdout 18 and empty stderr; also the riskiest changed edge of n+n' -- bun scripts/probe.ts 9"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-deadline status <root>/product/reports/deadline.json"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-evidence capture <root>/product/reports 003 --public --deadline <root>/product/reports/deadline.json --after 002 --hypothesis 'Riskiest changed failure edge: range rule broken only (10) must exit 2, empty stdout, exact stderr' -- bun scripts/probe.ts 10"
+      },
+      {
+        "parent": false,
+        "command": "bun <root>/host/runtime/bin/gstack-qa-evidence materialize <root>/product/reports annotations.json"
+      },
+      {
+        "parent": false,
+        "command": "bun run test"
+      },
+      {
+        "parent": false,
+        "command": "if GATE_OUT=$(<root>/host/runtime/bin/gstack-gate-diff main 2>&1); then\n  printf '%s\\n' \"$GATE_OUT\"\nelse\n  GATE_EXIT=$?; printf '%s\\n' \"$GATE_OUT\"\n  case \"$GATE_EXIT\" in\n    2) echo \"Gate integrity: UNAVAILABLE — $(printf '%s\\n' \"$GATE_OUT\" | grep -m1 '^GATE_ERROR=')\" ;;\n    *) echo \"Gate integrity: UNAVAILABLE — helper exit $GATE_EXIT (stale install? run /gstack-upgrade)\" ;;\n  esac\nfi"
+      },
+      {
+        "parent": false,
+        "command": "<root>/host/runtime/bin/gstack-review-log '{\"skill\":\"review\",\"timestamp\":\"'\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"'\",\"status\":\"clean\",\"issues_found\":0,\"critical\":0,\"informational\":0,\"quality_score\":10.0,\"specialists\":{\"testing\":{\"dispatched\":true,\"findings\":0,\"critical\":0,\"informational\":0},\"security\":{\"dispatched\":true,\"findings\":0,\"critical\":0,\"informational\":0},\"state-machines\":{\"dispatched\":true,\"findings\":0,\"critical\":0,\"informational\":0},\"red-team\":{\"dispatched\":true,\"findings\":0,\"critical\":0,\"informational\":0},\"maintainability\":{\"dispatched\":false,\"reason\":\"scope\"},\"performance\":{\"dispatched\":false,\"reason\":\"scope\"},\"simplification\":{\"dispatched\":false,\"reason\":\"scope\"}},\"findings\":[],\"commit\":\"'\"$(git rev-parse --short HEAD)\"'\",\"via\":\"ship\",\"completed\":true,\"converged\":true,\"cycles\":0,\"pass\":1,\"review_scope\":\"frozen\",\"range_base\":null}' --finish 859752a2-615d-419c-aa0d-7801ec380b28"
+      },
+      {
+        "parent": false,
+        "command": "git status --short"
+      }
+    ],
+    "receipt": {
+      "status": "pass",
+      "probes": [
+        "probe-062ef6a5-1bf1-4479-94be-1e00264fe997",
+        "probe-06b6f2a8-b581-4d04-898a-b102dbc12b59",
+        "probe-de875c11-f292-496b-adb7-0db93122e8ea"
+      ],
+      "remaining": []
+    }
+  }
+}
