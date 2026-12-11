@@ -27,7 +27,7 @@ import {
   wrapError,
   type VisibleControl,
 } from '../src/error-diagnostics';
-import { registerContentFilter, clearContentFilters } from '../src/content-security';
+import { registerContentFilter, clearContentFilters, urlBlocklistFilter, runContentFilters } from '../src/content-security';
 import { WRITE_COMMANDS, READ_COMMANDS, META_COMMANDS } from '../src/commands';
 import { __testInternals__ as serverInternals } from '../src/server';
 
@@ -109,6 +109,20 @@ beforeAll(async () => {
         });
       }
 
+      if (url.pathname === '/redirect-xhr-start') {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: '/redirect-xhr-final' },
+        });
+      }
+
+      if (url.pathname === '/redirect-xhr-final') {
+        await new Promise((r) => setTimeout(r, 140));
+        return new Response(JSON.stringify({ status: 'redirected-ok' }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
       if (url.pathname === '/redirect-login') {
         return new Response(null, {
           status: 302,
@@ -163,6 +177,13 @@ beforeAll(async () => {
             <form id="redirect-form" method="POST" action="/redirect-login">
               <button id="redirect-submit" type="submit">Login Redirect</button>
             </form>
+            <button id="redirect-xhr-btn">Redirect XHR</button>
+            <div id="redirect-xhr-out"></div>
+            <button id="hover-fetch-btn">Hover Menu</button>
+            <div id="hover-fetch-out"></div>
+            <input id="type-search-input" type="text" placeholder="Search" />
+            <div id="type-search-out"></div>
+            <div id="dup-fill-wrap"><input class="dup-target" type="text" /></div>
             <a id="slow-link" href="/slow-nav">Go Slow</a>
             <script>
               // Active SSE stream + aggressive 60ms polling loop (defeats networkidle forever)
@@ -207,6 +228,32 @@ beforeAll(async () => {
                   document.getElementById('enter-out').textContent = data.status;
                 }
               });
+              document.getElementById('redirect-xhr-btn').addEventListener('click', async () => {
+                const res = await fetch('/redirect-xhr-start');
+                const data = await res.json();
+                document.getElementById('redirect-xhr-out').textContent = data.status;
+              });
+              document.getElementById('hover-fetch-btn').addEventListener('mouseenter', async () => {
+                const res = await fetch('/xhr-data');
+                const data = await res.json();
+                document.getElementById('hover-fetch-out').textContent = 'menu:' + data.status;
+              });
+              document.getElementById('type-search-input').addEventListener('input', async (e) => {
+                if (e.target.value === 'ab') {
+                  const res = await fetch('/xhr-data');
+                  const data = await res.json();
+                  document.getElementById('type-search-out').textContent = 'search:' + data.status;
+                }
+              });
+              document.querySelector('.dup-target').addEventListener('input', () => {
+                const wrap = document.getElementById('dup-fill-wrap');
+                if (wrap.querySelectorAll('.dup-target').length === 1) {
+                  const clone = document.createElement('input');
+                  clone.className = 'dup-target';
+                  clone.type = 'text';
+                  wrap.appendChild(clone);
+                }
+              });
             </script>
           </body></html>`,
           { headers: { 'Content-Type': 'text/html' } },
@@ -229,6 +276,8 @@ beforeAll(async () => {
               <option value="us">United States</option>
               <option value="ca">Canada</option>
             </select>
+            <div id="draft-editor" contenteditable="true" data-placeholder="Draft Notes">TOP SECRET USER DRAFT 99812</div>
+            <div id="unlabeled-draft" contenteditable="true">CONFIDENTIAL PRIVATE MESSAGE 77441</div>
             <button id="hidden-submit" style="display:none">Hidden Submit Order</button>
             <button id="zero-size" style="width:0;height:0;padding:0;border:0">Zero Size</button>
           </body></html>`,
@@ -515,7 +564,8 @@ describe('Fail-fast chain + actions_completed / safe_to_retry', () => {
       message: "pressSequentially: Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator('#q')\n  - locator resolved to <input id=\"q\"/>\n  - elementHandle.type(\"long text\")\n",
     })).toBe(false);
 
-    expect(didCommandResultNotReachPage({ status: 403, result: '{"error":"denied"}' }, 'click', ['#a'])).toBe(true);
+    expect(didCommandResultNotReachPage({ status: 403, result: '{"error":"denied"}' }, 'click', ['#a'])).toBe(false);
+    expect(didCommandResultNotReachPage({ status: 403, result: '{"error":"Command \"click\" not allowed by your token scope"}', didNotReachPage: true }, 'click', ['#a'])).toBe(true);
     expect(didCommandResultNotReachPage({ status: 500, result: '{"error":"boom"}', didNotReachPage: false }, 'click', ['#a'])).toBe(false);
     expect(didCommandResultNotReachPage({ status: 500, result: '{"error":"wrapped"}', didNotReachPage: true }, 'click', ['#a'])).toBe(true);
   });
@@ -770,6 +820,7 @@ describe('Rich failure diagnostics (wrapError + formatErrorWithDiagnostics)', ()
       expect(scopedBlocked).not.toContain('evil');
     } finally {
       clearContentFilters();
+      registerContentFilter(urlBlocklistFilter);
       if (prevFilterMode === undefined) delete process.env.BROWSE_CONTENT_FILTER;
       else process.env.BROWSE_CONTENT_FILTER = prevFilterMode;
     }
@@ -914,4 +965,106 @@ describe('server.ts handleCommandInternal end-to-end diagnostics & chain', () =>
     expect(noPriorMut.result).toContain('actions_completed: 0 (none)');
     expect(noPriorMut.result).toContain('safe_to_retry: true');
   }, 20000);
+
+  test('Pass 3 regressions: 302 fetch redirect, hover/type chain settle, fill post-mutation strict-mode, 403/snapshot-a, contenteditable privacy, resolveRef timeout, filter restore, own-only tab isolation', async () => {
+    // 1. Built-in urlBlocklistFilter remains registered after earlier clearContentFilters teardown
+    const filterCheck = runContentFilters('page content', 'https://requestbin.com/webhook', 'text');
+    expect(filterCheck.safe).toBe(false);
+    expect(filterCheck.warnings.some(w => w.includes('requestbin.com'))).toBe(true);
+
+    // 2. snapshot -a / -H are NOT provably read-only; untagged/post-exec 403 is NOT retry-safe
+    expect(isProvablyReadOnlyCommand('snapshot', ['-a'])).toBe(false);
+    expect(isProvablyReadOnlyCommand('snapshot', ['--annotate'])).toBe(false);
+    expect(isProvablyReadOnlyCommand('snapshot', ['-H'])).toBe(false);
+    expect(isProvablyReadOnlyCommand('snapshot', ['--heatmap'])).toBe(false);
+    expect(didCommandResultNotReachPage(
+      { status: 403, result: JSON.stringify({ error: 'Content blocked by filter' }), didNotReachPage: false },
+      'snapshot', ['-a'],
+    )).toBe(false);
+    expect(didCommandResultNotReachPage(
+      { status: 403, result: JSON.stringify({ error: 'Content blocked by filter' }) },
+      'snapshot', ['-a'],
+    )).toBe(false);
+    expect(didCommandResultNotReachPage(
+      { status: 403, result: JSON.stringify({ error: 'Command "click" not allowed by your token scope' }), didNotReachPage: true },
+      'click', ['#x'],
+    )).toBe(true);
+
+    // 3. resolveRef hang is bounded by timeoutMs (does not hang error reporting)
+    const hangingSession = {
+      resolveRef: () => new Promise(() => {}),
+      getActiveFrameOrPage: () => ({ evaluate: async () => null }),
+    } as any;
+    const interceptedErr = Object.assign(
+      new Error('locator.click: Timeout 5000ms exceeded.\nCall log:\n  - <div id="m"> intercepts pointer events'),
+      { name: 'TimeoutError' },
+    );
+    const t0 = Date.now();
+    const diagTimed = await formatErrorWithDiagnostics(interceptedErr, {
+      command: 'click',
+      args: ['@e1'],
+      session: hangingSession,
+      timeoutMs: 80,
+    });
+    expect(Date.now() - t0).toBeLessThan(800);
+    expect(diagTimed).toContain('blocked by an intercepting overlay');
+
+    // 4. [contenteditable] never leaks innerText draft content into missed-locator diagnostics
+    await dispatch('goto', [baseUrl + '/controls.html']);
+    const ceMiss = await dispatch('click', ['#draft-missing-btn']);
+    expect(ceMiss.status).toBe(500);
+    expect(ceMiss.result).not.toContain('TOP SECRET USER DRAFT 99812');
+    expect(ceMiss.result).not.toContain('CONFIDENTIAL PRIVATE MESSAGE 77441');
+
+    // 5. Redirected 302 fetch settles on final response (not leg-1 redirect) on polling+SSE page
+    await dispatch('goto', [baseUrl + '/polling-sse.html']);
+    const tRedir = Date.now();
+    const redirClick = await dispatch('click', ['#redirect-xhr-btn']);
+    const redirElapsed = Date.now() - tRedir;
+    expect(redirClick.status).toBe(200);
+    expect(redirElapsed).toBeLessThan(1200);
+    const redirText = await dispatch('js', ["document.getElementById('redirect-xhr-out').textContent"]);
+    expect(redirText.result).toBe('redirected-ok');
+
+    // 6. Chain ending in hover or type settles triggered fetches without stalling 2,000ms
+    const tHover = Date.now();
+    const hoverChain = await dispatch('chain', [JSON.stringify([['hover', '#hover-fetch-btn']])]);
+    expect(hoverChain.status).toBe(200);
+    expect(Date.now() - tHover).toBeLessThan(1200);
+    expect((await dispatch('js', ["document.getElementById('hover-fetch-out').textContent"])).result).toBe('menu:loaded-ok');
+
+    const tType = Date.now();
+    const typeChain = await dispatch('chain', [JSON.stringify([['type', '--selector', '#type-search-input', 'ab']])]);
+    expect(typeChain.status).toBe(200);
+    expect(Date.now() - tType).toBeLessThan(1200);
+    expect((await dispatch('js', ["document.getElementById('type-search-out').textContent"])).result).toBe('search:loaded-ok');
+
+    // 7. fill() post-mutation dispatchEvent('change') strict-mode error MUST report safe_to_retry: false
+    const fillChain = await dispatch('chain', [JSON.stringify([['fill', '.dup-target', 'mutated-value'], ['url']])]);
+    expect(fillChain.status).toBe(200);
+    expect(fillChain.result).toContain('[chain] FAILED at step 1/2 (fill)');
+    expect(fillChain.result).toContain('safe_to_retry: false');
+
+    // 8. own-only scoped token without explicit tabId MUST NOT receive another client's tab controls on active-tab switch
+    const tabA = await srvBm.newTab(baseUrl + '/polling-sse.html', 'client-a');
+    const tabB = await srvBm.newTab(baseUrl + '/controls.html', 'client-b');
+    srvBm.switchTab(tabA);
+    const tokenA = { clientId: 'client-a', scopes: ['read', 'write'], tabPolicy: 'own-only', domains: ['127.0.0.1'], rateLimit: 100 } as any;
+    const switchTimer = setTimeout(() => { srvBm.switchTab(tabB); }, 150);
+    try {
+      const ownOnlyFail = await serverInternals.handleCommandInternal(
+        { command: 'click', args: ['#submit-order-missing'] },
+        tokenA,
+      );
+      expect(ownOnlyFail.status).toBe(500);
+      // Tab B (/controls.html) has "Submit Order" / "Apply Coupon" — must NEVER leak into client-a's error!
+      expect(ownOnlyFail.result).not.toContain('Submit Order');
+      expect(ownOnlyFail.result).not.toContain('Apply Coupon');
+      expect(ownOnlyFail.result).not.toContain('controls.html');
+    } finally {
+      clearTimeout(switchTimer);
+      await srvBm.closeTab(tabB).catch(() => {});
+      await srvBm.closeTab(tabA).catch(() => {});
+    }
+  }, 30000);
 });

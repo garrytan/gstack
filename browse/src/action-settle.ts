@@ -140,12 +140,14 @@ export async function settleAfterAction(
   let navRequestAbortedOrEmpty = false;
   const redirectNavRequests = new Set<Request>();
   const pendingTriggered = new Set<Request>();
+  const trackedOriginals = new Set<Request>();
+  const pendingRedirectHandoffs = new Map<Request, ReturnType<typeof setTimeout>>();
 
   const drainWaiters = new Set<() => void>();
   const navWaiters = new Set<() => void>();
 
   const notifyDrain = () => {
-    if (!acceptingNewRequests && (pendingTriggered.size === 0 || fullDocNavStarted)) {
+    if (!acceptingNewRequests && ((pendingTriggered.size === 0 && pendingRedirectHandoffs.size === 0) || fullDocNavStarted)) {
       for (const fn of drainWaiters) fn();
       drainWaiters.clear();
     }
@@ -158,6 +160,18 @@ export async function settleAfterAction(
     }
   };
 
+  const findTrackedRedirectAncestor = (req: Request): Request | null => {
+    if (typeof req.redirectedFrom !== 'function') return null;
+    let cur = req.redirectedFrom();
+    let hops = 0;
+    while (cur && hops < 10) {
+      if (trackedOriginals.has(cur)) return cur;
+      cur = typeof cur.redirectedFrom === 'function' ? cur.redirectedFrom() : null;
+      hops++;
+    }
+    return null;
+  };
+
   const onRequest = (req: Request) => {
     const isMainNav = req.isNavigationRequest() && (!mainFrame || req.frame() === mainFrame);
     if (isMainNav) {
@@ -167,8 +181,17 @@ export async function settleAfterAction(
       notifyDrain();
       return;
     }
-    if (!acceptingNewRequests) return;
+    const ancestor = findTrackedRedirectAncestor(req);
+    if (!acceptingNewRequests && !ancestor) return;
     if (!isTrackableActionRequest(req)) return;
+    if (ancestor) {
+      const handoffTimer = pendingRedirectHandoffs.get(ancestor);
+      if (handoffTimer) {
+        clearTimeout(handoffTimer);
+        pendingRedirectHandoffs.delete(ancestor);
+      }
+    }
+    trackedOriginals.add(req);
     pendingTriggered.add(req);
   };
 
@@ -186,10 +209,20 @@ export async function settleAfterAction(
     }
     if (!pendingTriggered.has(req)) return;
     try {
-      const ct = res.headers()['content-type'] || '';
+      const headers = res.headers();
+      const ct = headers['content-type'] || '';
       if (ct.toLowerCase().includes('text/event-stream')) {
         pendingTriggered.delete(req);
         notifyDrain();
+        return;
+      }
+      const status = typeof res.status === 'function' ? res.status() : 200;
+      if (status >= 300 && status < 400 && headers['location'] && !pendingRedirectHandoffs.has(req)) {
+        const timer = setTimeout(() => {
+          pendingRedirectHandoffs.delete(req);
+          notifyDrain();
+        }, 120);
+        pendingRedirectHandoffs.set(req, timer);
       }
     } catch {
       // Ignore header inspection errors
@@ -264,8 +297,8 @@ export async function settleAfterAction(
       return;
     }
 
-    if (pendingTriggered.size > 0) {
-      const drained = await waitUntil(drainWaiters, () => pendingTriggered.size === 0 || fullDocNavStarted, requestCapMs) && !fullDocNavStarted;
+    if (pendingTriggered.size > 0 || pendingRedirectHandoffs.size > 0) {
+      const drained = await waitUntil(drainWaiters, () => (pendingTriggered.size === 0 && pendingRedirectHandoffs.size === 0) || fullDocNavStarted, requestCapMs) && !fullDocNavStarted;
       if (isClosed(page)) return;
       if (fullDocNavStarted) {
         await waitForTriggeredNav();
@@ -279,6 +312,8 @@ export async function settleAfterAction(
       }
     }
   } finally {
+    for (const timer of pendingRedirectHandoffs.values()) clearTimeout(timer);
+    pendingRedirectHandoffs.clear();
     drainWaiters.clear();
     navWaiters.clear();
     page.off('request', onRequest);

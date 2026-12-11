@@ -1,20 +1,7 @@
 /**
- * Actionable error diagnostics and retry-safety classification for browse commands.
- *
- * Responsibilities:
- *   1. wrapError(err): synchronous Playwright error translation (enveloping any
- *      page-controlled call-log snippet as untrusted content).
- *   2. formatErrorWithDiagnostics(err, ctx): bounded, fault-tolerant live page
- *      diagnostics:
- *        - Missed locator/ref lookup -> up to 5 similar visible interactive controls
- *        - Intercepted/blocked click -> intercepting overlay element descriptor
- *      All page-derived values are type-checked, length-capped, and sanitized on
- *      the Node side, then wrapped as untrusted content (and content-filtered
- *      for scoped tokens).
- *   3. Retry-safety proofs for fail-fast chain execution:
- *        - isProvablyReadOnlyCommand(command, args)
- *        - didErrorNotReachPage(err)
- *        - didCommandResultNotReachPage(cr, command, args)
+ * Actionable error diagnostics and retry-safety classification for browse commands:
+ * synchronous wrapError, bounded DOM diagnostics (missed locator + intercepting
+ * overlay, Node-sanitized & untrusted-wrapped), and fail-fast chain retry proofs.
  */
 
 import type { Frame, Locator, Page } from 'playwright';
@@ -99,7 +86,10 @@ export function isProvablyReadOnlyCommand(command: string, args: string[] = []):
   if (args.some(a => a === '--out' || a.startsWith('--out='))) return false;
   if (PURE_READ_COMMANDS.has(command)) return true;
   if (command === 'snapshot') {
-    return !args.some(a => a === '-o' || a === '--output' || a.startsWith('--output='));
+    return !args.some(a =>
+      a === '-o' || a === '--output' || a.startsWith('--output=') ||
+      a === '-a' || a === '--annotate' || a === '-H' || a === '--heatmap',
+    );
   }
   if (command === 'console') {
     return args.length === 0 || (args.length === 1 && args[0] === '--errors');
@@ -110,11 +100,20 @@ export function isProvablyReadOnlyCommand(command: string, args: string[] = []):
   return false;
 }
 
+/** Tag an error thrown after a command already mutated page state so retry proofs never mark it safe. */
+export function markErrorReachedPage<T>(err: T): T {
+  if (err && typeof err === 'object') {
+    (err as any).__browseReachedPage = true;
+  }
+  return err;
+}
+
 /**
  * Inspect a raw error BEFORE wrapping to prove whether the failing command
  * never reached or mutated the page. Defaults to false unless proven.
  */
 export function didErrorNotReachPage(err: any): boolean {
+  if (err && typeof err === 'object' && err.__browseReachedPage === true) return false;
   const msg = err?.message || String(err || '');
   if (!msg) return false;
 
@@ -166,16 +165,21 @@ export function didCommandResultNotReachPage(
 ): boolean {
   if (isProvablyReadOnlyCommand(command, args)) return true;
   if (cr.didNotReachPage === true) return true;
-  if (cr.status === 400 || cr.status === 403 || cr.status === 404) return true;
   if (cr.didNotReachPage === false) return false;
+  if (cr.status === 400 || cr.status === 404) return true;
 
   // Fallback when executeCommand is a direct test stub that does not populate
   // didNotReachPage: accept only deterministic pre-action error messages.
+  // Never treat an untagged 403 as pre-execution because post-execution content
+  // filters also return 403 after file-writing commands such as snapshot -a/-H.
   let errMsg = cr.result;
   try {
     errMsg = JSON.parse(cr.result).error || cr.result;
   } catch {
     // plain text error
+  }
+  if (cr.status === 403) {
+    return /not allowed by your token scope|requires the "write" scope|Domain not allowed|Tab not owned by your agent|BROWSE_SESSION_ROOT_ONLY/i.test(errMsg);
   }
   if (didErrorNotReachPage({ message: errMsg })) return true;
   if (/was blocked by an intercepting overlay/i.test(errMsg)) return true;
@@ -629,7 +633,9 @@ async function collectVisibleControls(
             label = labelledBy.split(/\s+/).map(id => document.getElementById(id)?.textContent || '').join(' ');
           }
         }
-        if (!label && (tag === 'input' || tag === 'select' || tag === 'textarea')) {
+        const isEditable = tag === 'input' || tag === 'select' || tag === 'textarea' ||
+          el.isContentEditable || el.getAttribute('contenteditable') === 'true' || el.getAttribute('contenteditable') === '';
+        if (!label && isEditable) {
           if (el.id) {
             const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
             if (lbl) label = lbl.textContent || '';
@@ -641,9 +647,11 @@ async function collectVisibleControls(
           if (!label && (inputType === 'submit' || inputType === 'button' || inputType === 'reset')) {
             label = el.getAttribute('value') || '';
           }
-          if (!label) label = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '';
+          if (!label) {
+            label = el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || el.getAttribute('title') || el.getAttribute('name') || '';
+          }
         }
-        if (!label && tag !== 'input' && tag !== 'select' && tag !== 'textarea') {
+        if (!label && !isEditable) {
           label = el.innerText || el.textContent || el.getAttribute('title') || '';
         }
 
@@ -720,8 +728,8 @@ export async function formatErrorWithDiagnostics(
       let refLocator: Locator | null = null;
       if (selector && (selector.startsWith('@e') || selector.startsWith('@c')) && ctx?.session) {
         try {
-          const resolved = await ctx.session.resolveRef(selector);
-          if ('locator' in resolved) refLocator = resolved.locator;
+          const resolved = await withTimeout(ctx.session.resolveRef(selector), timeoutMs);
+          if (resolved && 'locator' in resolved) refLocator = resolved.locator;
         } catch {
           refLocator = null;
         }

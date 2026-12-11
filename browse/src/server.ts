@@ -962,7 +962,7 @@ async function handleCommandInternalImpl(
   const rawCommand = body.command;
 
   if (!rawCommand) {
-    return { status: 400, result: JSON.stringify({ error: 'Missing "command" field' }), json: true };
+    return { status: 400, result: JSON.stringify({ error: 'Missing "command" field' }), json: true, didNotReachPage: true };
   }
 
   // ─── Alias canonicalization (before scope, watch, tab-ownership, dispatch) ─
@@ -975,14 +975,14 @@ async function handleCommandInternalImpl(
 
   // ─── Recursion guard: reject nested chains ──────────────────
   if (command === 'chain' && (opts?.chainDepth ?? 0) > 0) {
-    return { status: 400, result: JSON.stringify({ error: 'Nested chain commands are not allowed' }), json: true };
+    return { status: 400, result: JSON.stringify({ error: 'Nested chain commands are not allowed' }), json: true, didNotReachPage: true };
   }
 
   // ─── Scope check (for scoped tokens) ──────────────────────────
   if (tokenInfo && tokenInfo.clientId !== 'root') {
     if (!checkScope(tokenInfo, command)) {
       return {
-        status: 403, json: true,
+        status: 403, json: true, didNotReachPage: true,
         result: JSON.stringify({
           error: `Command "${command}" not allowed by your token scope`,
           hint: `Your scopes: ${tokenInfo.scopes.join(', ')}. Ask the user to re-pair without --restrict for full page access, or with --control for browser control commands.`,
@@ -995,7 +995,7 @@ async function handleCommandInternalImpl(
     // Require write scope so an admin-but-not-write token can't write files.
     if (hasOutArg(args) && !tokenInfo.scopes.includes('write')) {
       return {
-        status: 403, json: true,
+        status: 403, json: true, didNotReachPage: true,
         result: JSON.stringify({
           error: `"--out" writes to disk and requires the "write" scope`,
           hint: `Your scopes: ${tokenInfo.scopes.join(', ')}. Re-pair with write access to use --out.`,
@@ -1007,7 +1007,7 @@ async function handleCommandInternalImpl(
     if ((command === 'goto' || command === 'newtab') && args[0]) {
       if (!checkDomain(tokenInfo, args[0])) {
         return {
-          status: 403, json: true,
+          status: 403, json: true, didNotReachPage: true,
           result: JSON.stringify({
             error: `Domain not allowed by your token scope`,
             hint: `Allowed domains: ${tokenInfo.domains?.join(', ') || 'none configured'}`,
@@ -1021,7 +1021,7 @@ async function handleCommandInternalImpl(
       const rateResult = checkRate(tokenInfo);
       if (!rateResult.allowed) {
         return {
-          status: 429, json: true,
+          status: 429, json: true, didNotReachPage: true,
           result: JSON.stringify({
             error: 'Rate limit exceeded',
             hint: `Max ${tokenInfo.rateLimit} requests/second. Retry after ${rateResult.retryAfterMs}ms.`,
@@ -1049,7 +1049,7 @@ async function handleCommandInternalImpl(
     const targetTab = browserManager.getActiveTabId();
     if (!browserManager.checkTabAccess(targetTab, tokenInfo.clientId, { isWrite: isWriteInvocation(command, args), ownOnly: true })) {
       return {
-        status: 403, json: true,
+        status: 403, json: true, didNotReachPage: true,
         result: JSON.stringify({
           error: 'Tab not owned by your agent. Use newtab to create your own tab.',
           hint: `Tab ${targetTab} is owned by ${browserManager.getTabOwner(targetTab) || 'root'}. Your agent: ${tokenInfo.clientId}.`,
@@ -1075,10 +1075,16 @@ async function handleCommandInternalImpl(
   // `--out` invocations count as mutations (they write the result to disk).
   if (browserManager.isWatching() && isWriteInvocation(command, args)) {
     return {
-      status: 400, json: true,
+      status: 400, json: true, didNotReachPage: true,
       result: JSON.stringify({ error: 'Cannot run mutation commands while watching. Run `$B watch stop` first.' }),
     };
   }
+
+  // Capture authorized tab/session/frame synchronously before any await so error
+  // diagnostics never probe a different client's tab after a concurrent tab switch.
+  const preTabId = (() => { try { return browserManager.getActiveTabId(); } catch { return null; } })();
+  const preSession = preTabId !== null && browserManager.hasTab(preTabId) ? browserManager.getSession(preTabId) : null;
+  const preTarget = (() => { try { return preSession?.getActiveFrameOrPage() ?? null; } catch { return null; } })();
 
   // Activity: emit command_start (skipped for chain subcommands)
   const startTime = Date.now();
@@ -1212,7 +1218,7 @@ async function handleCommandInternalImpl(
       // match via Levenshtein (≤ 2 distance, ≥ 4 chars input), and appends an upgrade
       // hint if the command is listed in NEW_IN_VERSION.
       return {
-        status: 400, json: true,
+        status: 400, json: true, didNotReachPage: true,
         result: JSON.stringify({
           error: buildUnknownCommandError(rawCommand, ALL_COMMANDS),
           hint: `Available commands: ${[...READ_COMMANDS, ...WRITE_COMMANDS, ...META_COMMANDS].sort().join(', ')}`,
@@ -1233,7 +1239,7 @@ async function handleCommandInternalImpl(
         );
         if (filterResult.blocked) {
           recordError(filterResult.message);
-          return { status: 403, json: true, result: JSON.stringify({ error: filterResult.message }) };
+          return { status: 403, json: true, result: JSON.stringify({ error: filterResult.message }), didNotReachPage: false };
         }
         // Datamark text command output only (not html, forms, or structured data)
         if (command === 'text') {
@@ -1296,12 +1302,14 @@ async function handleCommandInternalImpl(
 
     browserManager.incrementFailures();
     const didNotReachPage = didErrorNotReachPage(err);
-    let activeSession = null;
-    try { activeSession = browserManager.getActiveSession(); } catch { activeSession = null; }
+    const isOwnOnly = Boolean(tokenInfo && tokenInfo.clientId !== 'root' && tokenInfo.tabPolicy === 'own-only');
+    const canUsePre = preTabId !== null && preSession !== null && browserManager.hasTab(preTabId) && (!isOwnOnly || browserManager.checkTabAccess(preTabId, tokenInfo!.clientId, { isWrite: false, ownOnly: true }));
+    const diagSession = canUsePre ? preSession : (!isOwnOnly ? (() => { try { return browserManager.getActiveSession(); } catch { return null; } })() : null);
+    const diagOrigin = (() => { try { return diagSession ? diagSession.getPage().url() : ''; } catch { return ''; } })();
     let diagMsg: string;
     try {
       diagMsg = await formatErrorWithDiagnostics(err, {
-        command, args, session: activeSession, tokenInfo, originUrl: browserManager.getCurrentUrl(),
+        command, args, session: diagSession, target: canUsePre ? preTarget : null, tokenInfo, originUrl: diagOrigin,
       });
     } catch {
       diagMsg = wrapError(err, { isScoped: Boolean(tokenInfo && tokenInfo.clientId !== 'root') });
