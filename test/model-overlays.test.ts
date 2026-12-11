@@ -481,4 +481,23 @@ describe('model-overlay-particle', () => {
     expect(out).toContain('frontier model');
     expect(readOverlay('particle')).toBe(raw.trim());
   });
+
+  test('particle.md carries a compact structured /review checklist isolated to particle', () => {
+    const out = generateModelOverlay(makeCtx('particle'));
+    const flat = out.replace(/\s+/g, ' ');
+    expect(flat).toContain('Compact `/review` checklist');
+    expect(flat).toContain('On bounded diffs');
+    expect(flat).toContain('changed files, callers, and tests in parallel');
+    expect(flat).toContain('write no repo scratch files');
+    expect(flat).toContain('data/state loss');
+    expect(flat).toContain('boundary, auth, and path validation');
+    expect(flat).toContain('caller-contract mismatches');
+    expect(flat).toContain('error handling');
+    expect(flat).toContain('structured `file:line` findings');
+    expect(flat).toContain('verified zero-finding summary');
+
+    for (const other of ['claude', 'gemini', 'gpt'] as const) {
+      expect(generateModelOverlay(makeCtx(other))).not.toContain('Compact `/review` checklist');
+    }
+  });
 });
