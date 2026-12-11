@@ -20,7 +20,7 @@ import { rerunMarker } from './run-evidence';
 import { stampFileKind, versionStampOnly } from './pregate/stamp-only';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { outsideVoiceProblem } from './outside-voice-record';
-import { validateRunManifest, type RunManifest } from './run-manifest';
+import { validateRunManifest, verifyReceiptManifestBinding, type RunManifest } from './run-manifest';
 
 export const RECEIPT_FENCE = 'gstack-ship-receipt';
 
@@ -82,6 +82,9 @@ export function validateReceipt(receipt: unknown): ValidationError[] {
   if (manifest !== undefined) {
     for (const msg of validateRunManifest(manifest).errors) {
       errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.run_manifest', message: msg });
+    }
+    for (const m of verifyReceiptManifestBinding(receipt as Record<string, unknown>)) {
+      errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.run_manifest', message: m.reason });
     }
   }
   return errors;

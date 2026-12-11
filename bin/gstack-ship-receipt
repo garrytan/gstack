@@ -76,7 +76,7 @@ import { hasReceiptFooter, isReceiptFooterEnabled, removeReceiptFooter, syncRece
 import { readMechanicalLines } from '../lib/ship-mechanical';
 import { patchId, productPatchAgainstBase, productRules, productSpec, verifiedOutputs } from '../lib/ship-receipt-patch';
 import { runCalls } from '../lib/ship-clock';
-import { computePromptSha, runManifestFromCli, verifyRunManifest, type RunManifest } from '../lib/run-manifest';
+import { computePromptSha, findMissingFlagOperands, runManifestFromCli, verifyReceiptManifestBinding, verifyRunManifest, type RunManifest } from '../lib/run-manifest';
 
 const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block (docs/ship-policy.md#ship-receipt)
 
@@ -130,8 +130,9 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       reviewed policy (origin/<base>'s .gstack/ship-policy.json; --policy <file> reads that file
                                       instead); any over (or absent) file exits 1 (DOCS_AUDIT_BLOCKED)
   verify --pr <n> [--repo <r>] | --body <file> [--skill-file <path> [--overlay <path>...] [--root <dir>]] [--json]
-                                      verify receipt schema and (when present) run_manifest integrity (manifest_sha, plus prompt_sha
-                                      against disk when --skill-file is supplied); legacy receipts without run_manifest pass cleanly
+                                      verify receipt schema, PR/head binding, and (when present) run_manifest integrity checksum
+                                      (manifest_sha, plus prompt_sha against disk when --skill-file is supplied; pass the same --root
+                                      used at write/manifest-hash); legacy receipts without run_manifest pass cleanly
   manifest-hash --skill-file <path> [--overlay <path>...] [--root <dir>] [--expected <sha>] [--json]
                                       compute deterministic prompt_sha over SKILL.md and sorted active overlay files (zero side effects)
 
@@ -189,7 +190,7 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   --approval-run <autoplan run dir> (repeatable; resolves plan-sha citations) (W2: a class declared in origin/<base>'s
   .gstack/approval-classes.json with hits needs a citation that resolves and binds to its effects: APPROVAL_CITATION_MISSING)
   --prompt-sha <sha> | --skill-file <path> [--overlay <path>...] [--root <dir>] --resolved-model <model> --base-sha <sha>
-  --cost-usd <n> --issue-id <id> --session-id <id> (all optional; attach tamper-evident run_manifest with manifest_sha)
+  --cost-usd <n> --issue-id <id> --session-id <id> (all optional; attach canonical run_manifest with manifest_sha integrity checksum)
   --out <file> --body <pr-body.md>. Defaults: head=HEAD, base=origin/HEAD's branch, version=the
   version source at HEAD ("none" when HEAD has no version source, no policy stamp file and no CHANGELOG), session_kind=$GSTACK_SESSION_KIND (gstack-session-kind), tree/gate_reuse/gated_tree/predecessor
   from --receipt when given.
@@ -440,6 +441,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const prVal = prRaw !== undefined ? Number(prRaw) : undefined;
     const spendRaw = flag(rest, '--spend-usd');
     const spendVal = spendRaw !== undefined ? (Number.isFinite(Number(spendRaw)) ? Number(spendRaw) : spendRaw) : undefined;
+    const missingManifestOperands = findMissingFlagOperands(rest, [
+      '--prompt-sha', '--skill-file', '--overlay', '--root', '--resolved-model', '--base-sha', '--cost-usd', '--issue-id', '--session-id',
+    ]);
+    if (missingManifestOperands.length > 0) {
+      throw new Error(`${missingManifestOperands.join(', ')} requires a value`);
+    }
     const runManifest = runManifestFromCli({
       promptSha: flag(rest, '--prompt-sha'),
       skillFile: flag(rest, '--skill-file'),
@@ -1499,6 +1506,11 @@ function cmdAbandoned(rest: string[]): number {
 }
 
 function cmdManifestHash(rest: string[], json: boolean): number {
+  const missing = findMissingFlagOperands(rest, ['--skill-file', '--overlay', '--root', '--expected']);
+  if (missing.length > 0) {
+    process.stderr.write(`gstack-ship-receipt manifest-hash: ${missing.join(', ')} requires a value\n`);
+    return EXIT.usage;
+  }
   const skillFile = flag(rest, '--skill-file');
   if (!skillFile) {
     process.stderr.write('gstack-ship-receipt manifest-hash: --skill-file <path> is required\n');
@@ -1528,6 +1540,11 @@ function cmdManifestHash(rest: string[], json: boolean): number {
 }
 
 function cmdVerify(rest: string[], json: boolean): number {
+  const missing = findMissingFlagOperands(rest, ['--body', '--pr', '--repo', '--skill-file', '--overlay', '--root']);
+  if (missing.length > 0) {
+    process.stderr.write(`gstack-ship-receipt verify: ${missing.join(', ')} requires a value\n`);
+    return EXIT.usage;
+  }
   const skillFile = flag(rest, '--skill-file');
   const overlays = flags(rest, '--overlay');
   if (overlays.length > 0 && !skillFile) {
@@ -1551,12 +1568,20 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, mismatches: [], errors: ex.errors }) + '\n');
     return EXIT.fail;
   }
-  const manifest = (ex.receipt as unknown as Record<string, unknown>).run_manifest;
+  const receiptObj = ex.receipt as unknown as Record<string, unknown>;
+  const manifest = receiptObj.run_manifest;
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
+  const requestedPr = read.pr ? Number(read.pr) : undefined;
   if (manifest === undefined) {
     if (nonManifestErrors.length > 0) {
       for (const e of nonManifestErrors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
       if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, mismatches: [], errors: nonManifestErrors }) + '\n');
+      return EXIT.fail;
+    }
+    if (requestedPr !== undefined && typeof receiptObj.pr === 'number' && receiptObj.pr !== requestedPr) {
+      const mismatches = [{ field: 'pr', expected: requestedPr, actual: receiptObj.pr, reason: `receipt.pr (${receiptObj.pr}) does not match requested PR #${requestedPr}` }];
+      process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', mismatches[0]!.reason) + '\n');
+      if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, receipt: ex.receipt, mismatches, errors: [] }) + '\n');
       return EXIT.fail;
     }
     if (skillFile !== undefined) {
@@ -1569,11 +1594,13 @@ function cmdVerify(rest: string[], json: boolean): number {
     return EXIT.ok;
   }
   const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
-  const ok = verified.ok && nonManifestErrors.length === 0;
+  const bindingMismatches = verifyReceiptManifestBinding(receiptObj, { pr: requestedPr });
+  const allMismatches = [...verified.mismatches, ...bindingMismatches];
+  const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;
   if (!ok) {
     for (const e of nonManifestErrors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
-    for (const m of verified.mismatches) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${m.field}: ${m.reason}`) + '\n');
-    if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, mismatches: verified.mismatches, errors: ex.errors, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}) }) + '\n');
+    for (const m of allMismatches) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${m.field}: ${m.reason}`) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, mismatches: allMismatches, errors: ex.errors, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}) }) + '\n');
     return EXIT.fail;
   }
   const m = manifest as RunManifest;

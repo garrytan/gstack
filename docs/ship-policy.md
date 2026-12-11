@@ -1447,31 +1447,42 @@ checked-out HEAD, when the receipt records `gstack_version` without
 `gstack-no-stop` ledger here ([review-policy.md#no-stop](review-policy.md#no-stop)).
 
 <a id="run-manifest"></a>
-**`run_manifest`.** Optional tamper-evident traceability record linking a
-session, commit, pull request, issue, prompt digest, model, and spend into
-eval regression suites (`lib/run-manifest.ts`). Populated on
-`gstack-ship-receipt write` whenever any of `--prompt-sha <sha>` (or
-`--skill-file <path>` plus repeatable `--overlay <path>` and optional
-`--root <dir>`), `--resolved-model <model>`, `--base-sha <sha>`,
-`--cost-usd <n>`, `--issue-id <id>`, or `--session-id <id>` is passed.
-`--spend-usd` remains intact on top-level `spend_usd` and also serves as the
-fallback for `run_manifest.cost_usd` when `--cost-usd` is omitted. Every
-`run_manifest` carries `manifest_sha`, the SHA-256 of the sorted canonical
-JSON of its other fields, so post-hoc edits to any field fail
-`validateReceipt` and `gstack-ship-receipt verify`. `prompt_sha` hashes the
-exact bytes of `SKILL.md` and sorted active overlays using null- and
-length-prefixed framing (`gstack-prompt-sha\0v1\0<count>\0` plus
-`v1\0<role>\0<relpath>\0<bytes>\0<raw>\0`), so a 1-byte change to any file
-changes the digest deterministically. Use `gstack-ship-receipt manifest-hash
---skill-file <path> [--overlay <path>...] [--expected <sha>] [--json]` to
-compute or check `prompt_sha` with zero side effects, and
-`gstack-ship-receipt verify (--pr <n> | --body <file>) [--skill-file <path>
-[--overlay <path>...]] [--json]` to verify a receipt's manifest and optional
-on-disk prompt bytes; legacy receipts without `run_manifest` continue to pass
-`verify` cleanly. `gstack-telemetry-log` accepts the matching optional flags
+**`run_manifest`.** Optional traceability record linking a session, commit,
+pull request, issue, prompt digest, model, and spend into eval regression
+suites (`lib/run-manifest.ts`). Populated on `gstack-ship-receipt write`
+whenever any of `--prompt-sha <sha>` (or `--skill-file <path>` plus
+repeatable `--overlay <path>` and optional `--root <dir>`),
+`--resolved-model <model>`, `--base-sha <sha>`, `--cost-usd <n>`,
+`--issue-id <id>`, or `--session-id <id>` is passed. `--spend-usd` remains
+intact on top-level `spend_usd` and also serves as the fallback for
+`run_manifest.cost_usd` when `--cost-usd` is omitted. Every `run_manifest`
+carries `manifest_sha`, an unkeyed SHA-256 integrity checksum over the sorted
+canonical JSON of its other fields, plus PR and head binding checked by
+`validateReceipt` and `gstack-ship-receipt verify` (carried receipts keep the
+original reviewed head in `carry.from` while still rejecting manifests copied
+from unrelated PRs or commits). Because `manifest_sha` is an unkeyed digest
+stored alongside the fields, it catches accidental edits, drift, and
+single-field changes without recomputation rather than replacing a keyed
+signature against an actor who can rewrite both fields and digest together.
+`prompt_sha` hashes the exact bytes of `SKILL.md` and sorted active overlays
+using null- and length-prefixed framing (`gstack-prompt-sha\0v1\0<count>\0`
+plus `v1\0<role>\0<relpath>\0<bytes>\0<raw>\0`), so a 1-byte edit to any
+file changes the digest deterministically; pass the same `--root` (or omit it
+consistently) across `manifest-hash`, `write`, and `verify` so relative paths
+frame identically. Use `gstack-ship-receipt manifest-hash --skill-file <path>
+[--overlay <path>...] [--root <dir>] [--expected <sha>] [--json]` to compute
+or check `prompt_sha` with zero side effects, and `gstack-ship-receipt verify
+(--pr <n> | --body <file>) [--skill-file <path> [--overlay <path>...] [--root
+<dir>]] [--json]` to check manifest integrity, PR/head binding, and optional
+on-disk prompt bytes; legacy receipts without `run_manifest` pass `verify`
+cleanly. `gstack-telemetry-log` accepts the matching optional flags
 (`--prompt-sha`, `--resolved-model`, `--base-sha`, `--cost-usd`,
-`--issue-id`, `--pr`, `--head`) and appends them to `skill-usage.jsonl`
-only when provided.
+`--issue-id`, `--pr`, `--head`), keeps `skill-usage.jsonl` strictly
+anonymous (none of those 7 fields are written to `skill-usage.jsonl`), and
+appends the verified local-only manifest record (`session_id`, `skill`, `ts`,
+valid manifest fields, and `manifest_sha`) to `$ANALYTICS_DIR/run-manifests.jsonl`
+(mode `0600`, never synced to Supabase) whenever any manifest flag is
+supplied.
 
 **`review_loop_exception`.** Removed in GST-3562 part 4. `write --review-loop-exception`
 refuses with [`REVIEW_LOOP_EXCEPTION_INVALID`](../crew/docs/troubleshooting.md#review-loop-exception-invalid)

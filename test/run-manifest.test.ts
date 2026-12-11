@@ -1,9 +1,9 @@
 /**
  * Immutable run-manifest and deterministic prompt_sha tests:
  *   - computePromptSha framing, sorting, 1-byte tamper sensitivity
- *   - buildRunManifest / validateRunManifest / verifyRunManifest strictness
- *   - gstack-ship-receipt write / manifest-hash / verify (including legacy receipts)
- *   - gstack-telemetry-log optional manifest fields & end-to-end join
+ *   - buildRunManifest / validateRunManifest / verifyRunManifest / receipt binding
+ *   - gstack-ship-receipt write / manifest-hash / verify (including legacy receipts & missing operands)
+ *   - gstack-telemetry-log strictly anonymous skill-usage.jsonl + local-only 0600 run-manifests.jsonl sidecar & 3-way join
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -13,14 +13,18 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import {
   buildRunManifest,
+  buildTelemetryRunManifestRecord,
   computeManifestSha,
   computePromptSha,
+  findMissingFlagOperands,
+  parseCostUsd,
   validateRunManifest,
+  verifyReceiptManifestBinding,
   verifyRunManifest,
   type RunManifest,
 } from '../lib/run-manifest';
 import { carryReceipt, extractReceipt, renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
-import { cleanup, makeFixtureRepo, makePr, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { cleanup, ghShim, makeFixtureRepo, makePr, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -50,6 +54,8 @@ setDefaultTimeout(30_000);
 const VALID_SHA256 = 'a'.repeat(64);
 const VALID_BASE = '1'.repeat(40);
 const VALID_HEAD = '2'.repeat(40);
+const OTHER_HEAD = '9'.repeat(40);
+const MANIFEST_KEYS = ['prompt_sha', 'resolved_model', 'base_sha', 'cost_usd', 'issue_id', 'pr', 'head'] as const;
 
 describe('computePromptSha', () => {
   test('hashes SKILL.md + sorted overlays deterministically and is invariant to overlay arg order', () => {
@@ -86,19 +92,16 @@ describe('computePromptSha', () => {
 
     const baseline = computePromptSha({ skillPath: skill, overlayPaths: [ov], rootDir: dir });
 
-    // Flip 1 byte in SKILL.md
     fs.writeFileSync(skill, '# Ship Skill v2\n');
     const skillChanged = computePromptSha({ skillPath: skill, overlayPaths: [ov], rootDir: dir });
     expect(skillChanged.prompt_sha).not.toBe(baseline.prompt_sha);
 
-    // Restore SKILL.md and flip 1 byte in overlay
     fs.writeFileSync(skill, origSkill);
     fs.writeFileSync(ov, 'active overlay contenT\n');
     const ovChanged = computePromptSha({ skillPath: skill, overlayPaths: [ov], rootDir: dir });
     expect(ovChanged.prompt_sha).not.toBe(baseline.prompt_sha);
     expect(ovChanged.prompt_sha).not.toBe(skillChanged.prompt_sha);
 
-    // Restoring exact bytes reproduces exact baseline prompt_sha
     fs.writeFileSync(ov, origOv);
     const restored = computePromptSha({ skillPath: skill, overlayPaths: [ov], rootDir: dir });
     expect(restored.prompt_sha).toBe(baseline.prompt_sha);
@@ -116,7 +119,6 @@ describe('computePromptSha', () => {
     const h2 = computePromptSha({ skillPath: 'SKILL.md', overlayPaths: ['ov.md'], rootDir: d2 });
     expect(h1.prompt_sha).not.toBe(h2.prompt_sha);
 
-    // Embedded frame-like bytes in a single file cannot collide with two files
     const d3 = mkTmp();
     fs.writeFileSync(path.join(d3, 'SKILL.md'), 'abc\x00v1\x00overlay\x00ov.md\x003\x00def');
     const h3 = computePromptSha({ skillPath: 'SKILL.md', rootDir: d3 });
@@ -130,7 +132,7 @@ describe('computePromptSha', () => {
   });
 });
 
-describe('buildRunManifest, validateRunManifest, verifyRunManifest', () => {
+describe('buildRunManifest, validateRunManifest, verifyRunManifest, and receipt binding', () => {
   test('builds a frozen deterministic manifest and validates cleanly', () => {
     const m1 = buildRunManifest({
       prompt_sha: VALID_SHA256,
@@ -161,7 +163,7 @@ describe('buildRunManifest, validateRunManifest, verifyRunManifest', () => {
     expect(verifyRunManifest(m1).ok).toBe(true);
   });
 
-  test('strict validation rejects invalid prompt_sha, base_sha, cost_usd, resolved_model, issue_id, pr, and unknown fields', () => {
+  test('strict validation rejects invalid fields, multiline values, and parses shared cost_usd forms', () => {
     expect(() => buildRunManifest({})).toThrow(/at least one manifest field/);
     expect(() => buildRunManifest({ prompt_sha: 'abc123' })).toThrow(/prompt_sha/);
     expect(() => buildRunManifest({ prompt_sha: 'A'.repeat(64) })).toThrow(/prompt_sha/);
@@ -175,24 +177,47 @@ describe('buildRunManifest, validateRunManifest, verifyRunManifest', () => {
     expect(() => buildRunManifest({ issue_id: '' })).toThrow(/issue_id/);
     expect(() => buildRunManifest({ issue_id: '../etc/passwd' })).toThrow(/issue_id/);
     expect(() => buildRunManifest({ issue_id: 'PROJ-1; rm -rf /' })).toThrow(/issue_id/);
+    expect(() => buildRunManifest({ issue_id: 'PROJ-1\nPROJ-2' })).toThrow(/issue_id/);
     expect(() => buildRunManifest({ pr: 0 })).toThrow(/pr/);
     expect(() => buildRunManifest({ pr: 1.5 })).toThrow(/pr/);
 
-    // Zero cost and -0 normalize cleanly
+    expect(parseCostUsd('1e-6')).toBe(1e-6);
+    expect(parseCostUsd('0')).toBe(0);
+    expect(parseCostUsd('1\n2')).toBeUndefined();
+    expect(parseCostUsd('-1')).toBeUndefined();
+    expect(parseCostUsd('0x10')).toBeUndefined();
+
+    expect(findMissingFlagOperands(['--skill-file', 'a.md', '--expected'], ['--skill-file', '--expected'])).toEqual(['--expected']);
+    expect(findMissingFlagOperands(['--expected', '--json'], ['--expected'])).toEqual(['--expected']);
+    expect(findMissingFlagOperands(['--cost-usd', '-1'], ['--cost-usd'])).toEqual([]);
+
     const zero = buildRunManifest({ cost_usd: -0, issue_id: '#123' });
     expect(Object.is(zero.cost_usd, 0)).toBe(true);
     expect(validateRunManifest(zero).ok).toBe(true);
 
-    // Direct validateRunManifest rejects untrimmed resolved_model and unknown fields
     const untrimmed: Record<string, unknown> = { resolved_model: ' claude-opus-5-5 ' };
     untrimmed.manifest_sha = computeManifestSha(untrimmed);
     expect(validateRunManifest(untrimmed).ok).toBe(false);
 
     const extra: Record<string, unknown> = { ...zero, extra_field: 'tamper' };
     expect(validateRunManifest(extra).ok).toBe(false);
+
+    // Telemetry sidecar builder accepts valid scientific notation & quoted/Unicode model, drops multiline bad fields
+    const rec = buildTelemetryRunManifestRecord({
+      ts: '2026-12-11T00:00:00Z',
+      skill: 'ship',
+      session_id: 'sess-u1',
+      cost_usd: '1e-6',
+      resolved_model: 'provider/"quoted"-\u03b1',
+      issue_id: 'PROJ-1\n{"evil":1}',
+    });
+    expect(rec).not.toBeNull();
+    expect(rec!.cost_usd).toBe(1e-6);
+    expect(rec!.resolved_model).toBe('provider/"quoted"-\u03b1');
+    expect(rec!.issue_id).toBeUndefined();
   });
 
-  test('detects 1-field tamper in run_manifest and 1-byte disk tamper via verifyRunManifest', () => {
+  test('detects single-field manifest edits, 1-byte disk drift, and receipt PR/head mismatch while preserving carries', () => {
     const dir = mkTmp();
     const skill = path.join(dir, 'SKILL.md');
     const ov = path.join(dir, 'ov.md');
@@ -207,39 +232,43 @@ describe('buildRunManifest, validateRunManifest, verifyRunManifest', () => {
       cost_usd: 0.42,
       issue_id: 'ENG-101',
       session_id: 'sess-tamper-1',
+      pr: 42,
+      head: VALID_HEAD,
     });
 
-    // Clean check against disk
     const okDisk = verifyRunManifest(manifest, { skillPath: skill, overlayPaths: [ov], rootDir: dir });
     expect(okDisk.ok).toBe(true);
     expect(okDisk.mismatches).toEqual([]);
     expect(okDisk.computed_prompt_sha).toBe(prompt_sha);
 
-    // Flip 1 field in run_manifest -> manifest_sha tamper detected
     const tamperedCost: RunManifest = { ...manifest, cost_usd: 0.43 };
     expect(validateRunManifest(tamperedCost).ok).toBe(false);
-    const vTamper = verifyRunManifest(tamperedCost);
-    expect(vTamper.ok).toBe(false);
-    expect(vTamper.mismatches.some(m => m.field === 'manifest_sha')).toBe(true);
+    expect(verifyRunManifest(tamperedCost).mismatches.some(m => m.field === 'manifest_sha')).toBe(true);
 
-    // Flip 1 field (issue_id) -> manifest_sha tamper detected
     const tamperedIssue: RunManifest = { ...manifest, issue_id: 'ENG-102' };
     expect(verifyRunManifest(tamperedIssue).mismatches.some(m => m.field === 'manifest_sha')).toBe(true);
 
-    // Flip 1 byte in overlay on disk -> prompt_sha mismatch detected
     fs.writeFileSync(ov, 'overlay body v2\n');
     const vDisk = verifyRunManifest(manifest, { skillPath: skill, overlayPaths: [ov], rootDir: dir });
     expect(vDisk.ok).toBe(false);
     expect(vDisk.mismatches.some(m => m.field === 'prompt_sha')).toBe(true);
 
-    // Receipt validator also rejects tampered run_manifest and accepts legacy receipts without one
-    const legacy = { schema_version: 1 as const, head: VALID_HEAD, base: 'main' };
+    const legacy = { schema_version: 1 as const, pr: 42, head: VALID_HEAD, base: 'main' };
     expect(validateReceipt(legacy)).toEqual([]);
     const withManifest = { ...legacy, run_manifest: manifest };
     expect(validateReceipt(withManifest)).toEqual([]);
     expect(validateReceipt({ ...legacy, run_manifest: tamperedCost }).length).toBeGreaterThan(0);
 
-    // Carrying a receipt to a new head preserves run_manifest and its manifest_sha intact
+    // Intact manifest copied from another PR or another head is rejected
+    const wrongPrReceipt = { schema_version: 1 as const, pr: 99, head: VALID_HEAD, base: 'main', run_manifest: manifest };
+    expect(verifyReceiptManifestBinding(wrongPrReceipt).some(m => m.field === 'pr')).toBe(true);
+    expect(validateReceipt(wrongPrReceipt).length).toBeGreaterThan(0);
+
+    const wrongHeadReceipt = { schema_version: 1 as const, pr: 42, head: OTHER_HEAD, base: 'main', run_manifest: manifest };
+    expect(verifyReceiptManifestBinding(wrongHeadReceipt).some(m => m.field === 'head')).toBe(true);
+    expect(validateReceipt(wrongHeadReceipt).length).toBeGreaterThan(0);
+
+    // Carrying a receipt to a new head preserves run_manifest (bound to carry.from) and still validates
     const carried = carryReceipt(
       withManifest,
       '3'.repeat(40),
@@ -248,6 +277,10 @@ describe('buildRunManifest, validateRunManifest, verifyRunManifest', () => {
     );
     expect((carried as any).run_manifest).toEqual(manifest);
     expect(validateReceipt(carried)).toEqual([]);
+
+    // Carried receipt with an unrelated manifest head is still rejected
+    const foreignManifest = buildRunManifest({ prompt_sha, pr: 42, head: OTHER_HEAD });
+    expect(validateReceipt({ ...carried, run_manifest: foreignManifest }).length).toBeGreaterThan(0);
   });
 });
 
@@ -284,7 +317,7 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
     });
   }
 
-  test('gstack-ship-receipt manifest-hash computes deterministic prompt_sha with zero side effects', () => {
+  test('gstack-ship-receipt manifest-hash computes deterministic prompt_sha with zero side effects and rejects missing operands', () => {
     const repo = mkRepo();
     const skill = path.join(repo.root, 'SKILL.md');
     const ov = path.join(repo.root, 'ov.md');
@@ -304,9 +337,14 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
     ]);
     expect(mismatch.status).toBe(EXIT.fail);
     expect(JSON.parse(mismatch.out).ok).toBe(false);
+
+    // Trailing options with missing operands fail with usage instead of silently weakening checks
+    expect(runBin(repo, 'gstack-ship-receipt', ['manifest-hash', '--skill-file', skill, '--expected']).status).toBe(EXIT.usage);
+    expect(runBin(repo, 'gstack-ship-receipt', ['manifest-hash', '--skill-file', skill, '--expected', '--json']).status).toBe(EXIT.usage);
+    expect(runBin(repo, 'gstack-ship-receipt', ['manifest-hash', '--skill-file', skill, '--overlay']).status).toBe(EXIT.usage);
   });
 
-  test('end-to-end join across gstack-telemetry-log and gstack-ship-receipt, tamper detection, and legacy verify', () => {
+  test('end-to-end 3-way join (anonymous skill-usage.jsonl + local 0600 run-manifests.jsonl + ship-receipt), tamper & binding checks, and legacy verify', () => {
     const repo = mkRepo();
     const stateDir = mkTmp('run-manifest-tel-');
     const baseSha = repo.git('rev-parse', 'main');
@@ -331,11 +369,11 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
 
     const sessionId = 'sess-e2e-42';
     const resolvedModel = 'google/gemini-4-neon';
-    const issueId = 'PROJ-777';
+    const issueId = 'org/private-repo#777';
     const prNum = 42;
-    const costUsd = 1.75;
+    const costUsd = '1e-6';
 
-    // 1. Log telemetry event with matching manifest fields
+    // 1. Log telemetry event with matching manifest fields (including repo-qualified issue_id and scientific cost)
     const tel = runTelemetry(stateDir, [
       '--skill', 'ship',
       '--duration', '95',
@@ -344,7 +382,7 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
       '--prompt-sha', promptSha,
       '--resolved-model', resolvedModel,
       '--base-sha', baseSha,
-      '--cost-usd', String(costUsd),
+      '--cost-usd', costUsd,
       '--issue-id', issueId,
       '--pr', String(prNum),
       '--head', headSha,
@@ -366,7 +404,7 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
       '--overlay', overlay2,
       '--resolved-model', resolvedModel,
       '--base-sha', baseSha,
-      '--cost-usd', String(costUsd),
+      '--cost-usd', costUsd,
       '--issue-id', issueId,
       '--session-id', sessionId,
       '--body', bodyFile,
@@ -394,35 +432,69 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
     expect(verified.legacy).toBe(false);
     expect(verified.computed_prompt_sha).toBe(promptSha);
 
-    // 4. Assert exact join between telemetry JSONL event and ship receipt run_manifest
-    const jsonl = fs.readFileSync(path.join(stateDir, 'analytics', 'skill-usage.jsonl'), 'utf8')
+    // Missing operand on verify --skill-file fails with usage rather than skipping disk verification
+    expect(runBin(repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--skill-file']).status).toBe(EXIT.usage);
+    expect(runBin(repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--skill-file', '--json']).status).toBe(EXIT.usage);
+
+    // verify --pr refuses when the PR body's receipt/manifest belongs to another PR
+    const wrongPrEnv = ghShim(repo, { 99: { body: fs.readFileSync(bodyFile, 'utf8') } });
+    const vWrongPr = runBin(repo, 'gstack-ship-receipt', ['verify', '--pr', '99', '--json'], wrongPrEnv);
+    expect(vWrongPr.status).toBe(EXIT.fail);
+    expect(JSON.parse(vWrongPr.out).mismatches.some((m: any) => m.field === 'pr')).toBe(true);
+
+    // 4. Negative-control privacy check: NONE of the 7 manifest fields appear in skill-usage.jsonl
+    const usageLines = fs.readFileSync(path.join(stateDir, 'analytics', 'skill-usage.jsonl'), 'utf8')
       .trim()
       .split('\n')
       .map(l => JSON.parse(l));
-    const event = jsonl.find((e: any) => e.session_id === sessionId);
-    expect(event).toBeDefined();
+    const usageEvent = usageLines.find((e: any) => e.session_id === sessionId);
+    expect(usageEvent).toBeDefined();
+    for (const k of MANIFEST_KEYS) {
+      expect(k in usageEvent).toBe(false);
+    }
+
+    // 5. Local-only sidecar run-manifests.jsonl exists with strict 0600 permissions and joins cleanly 3 ways
+    const manifestSidecarPath = path.join(stateDir, 'analytics', 'run-manifests.jsonl');
+    expect(fs.existsSync(manifestSidecarPath)).toBe(true);
+    expect(fs.statSync(manifestSidecarPath).mode % 0o1000).toBe(0o600);
+
+    const manifestRows = fs.readFileSync(manifestSidecarPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map(l => JSON.parse(l));
+    const sidecar = manifestRows.find((e: any) => e.session_id === sessionId);
+    expect(sidecar).toBeDefined();
 
     const rm: RunManifest = receipt.run_manifest;
-    expect(event.session_id).toBe(rm.session_id);
-    expect(event.base_sha).toBe(rm.base_sha);
-    expect(event.head).toBe(rm.head);
-    expect(event.head).toBe(receipt.head);
-    expect(event.pr).toBe(rm.pr);
-    expect(event.pr).toBe(receipt.pr);
-    expect(event.issue_id).toBe(rm.issue_id);
-    expect(event.prompt_sha).toBe(rm.prompt_sha);
-    expect(event.resolved_model).toBe(rm.resolved_model);
-    expect(event.cost_usd).toBe(rm.cost_usd);
+    expect(usageEvent.session_id).toBe(sidecar.session_id);
+    expect(sidecar.session_id).toBe(rm.session_id);
+    expect(sidecar.base_sha).toBe(rm.base_sha);
+    expect(sidecar.head).toBe(rm.head);
+    expect(sidecar.head).toBe(receipt.head);
+    expect(sidecar.pr).toBe(rm.pr);
+    expect(sidecar.pr).toBe(receipt.pr);
+    expect(sidecar.issue_id).toBe(rm.issue_id);
+    expect(sidecar.prompt_sha).toBe(rm.prompt_sha);
+    expect(sidecar.resolved_model).toBe(rm.resolved_model);
+    expect(sidecar.cost_usd).toBe(rm.cost_usd);
+    expect(sidecar.cost_usd).toBe(1e-6);
+    expect(sidecar.manifest_sha).toBe(rm.manifest_sha);
 
-    // 5. Tamper 1 field in the written PR body -> verify and read both fail
+    // 6. Tamper 1 field inside run_manifest -> manifest_sha mismatch; tamper top-level receipt.pr -> pr binding mismatch
     const tamperedBody = path.join(repo.root, 'pr-body-tampered.md');
-    fs.writeFileSync(tamperedBody, fs.readFileSync(bodyFile, 'utf8').replace('"cost_usd": 1.75', '"cost_usd": 9.99'));
+    fs.writeFileSync(tamperedBody, fs.readFileSync(bodyFile, 'utf8').replace(issueId, 'org/private-repo#778'));
     const vTampered = runBin(repo, 'gstack-ship-receipt', ['verify', '--body', tamperedBody, '--json']);
     expect(vTampered.status).toBe(EXIT.fail);
     expect(JSON.parse(vTampered.out).mismatches.some((m: any) => m.field === 'manifest_sha')).toBe(true);
     expect(runBin(repo, 'gstack-ship-receipt', ['read', '--body', tamperedBody]).status).toBe(EXIT.fail);
 
-    // 6. Tamper 1 byte in an overlay on disk -> verify with --skill-file catches prompt_sha drift
+    const mismatchedPrBody = path.join(repo.root, 'pr-body-wrong-pr.md');
+    fs.writeFileSync(mismatchedPrBody, fs.readFileSync(bodyFile, 'utf8').replace('"pr": 42', '"pr": 43'));
+    const vPrMismatch = runBin(repo, 'gstack-ship-receipt', ['verify', '--body', mismatchedPrBody, '--json']);
+    expect(vPrMismatch.status).toBe(EXIT.fail);
+    expect(JSON.parse(vPrMismatch.out).mismatches.some((m: any) => m.field === 'pr')).toBe(true);
+
+    // 7. Tamper 1 byte in an overlay on disk -> verify with --skill-file catches prompt_sha drift
     fs.writeFileSync(overlay1, 'Overlay strict mode!\n');
     const vDrift = runBin(repo, 'gstack-ship-receipt', [
       'verify', '--body', bodyFile, '--skill-file', skillFile, '--overlay', overlay1, '--overlay', overlay2, '--json',
@@ -430,7 +502,7 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
     expect(vDrift.status).toBe(EXIT.fail);
     expect(JSON.parse(vDrift.out).mismatches.some((m: any) => m.field === 'prompt_sha')).toBe(true);
 
-    // 7. Legacy receipt without run_manifest continues to pass verify and read cleanly
+    // 8. Legacy receipt without run_manifest continues to pass verify and read cleanly
     const legacyBody = path.join(repo.root, 'legacy-body.md');
     fs.writeFileSync(legacyBody, '## Summary\n\nLegacy PR.\n');
     const legacyWrite = runBin(repo, 'gstack-ship-receipt', [
@@ -443,7 +515,6 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
     expect(legacyVerify.status).toBe(EXIT.ok);
     expect(JSON.parse(legacyVerify.out)).toMatchObject({ ok: true, legacy: true, mismatches: [] });
 
-    // Hand-built historical receipt block without run_manifest also passes verify
     const ancientBody = path.join(repo.root, 'ancient-body.md');
     fs.writeFileSync(ancientBody, renderReceiptBlock({ schema_version: 1, pr: 7, head: headSha, base: 'main' }));
     const ancientVerify = runBin(repo, 'gstack-ship-receipt', ['verify', '--body', ancientBody, '--json']);
@@ -452,39 +523,57 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
     expect(extractReceipt(fs.readFileSync(ancientBody, 'utf8')).errors).toEqual([]);
   });
 
-  test('gstack-telemetry-log omits manifest keys when absent and never exits non-zero on missing/bad manifest flags', () => {
+  test('gstack-telemetry-log keeps skill-usage.jsonl clean, rejects multiline/malformed manifest args, and preserves quoted/Unicode models', () => {
     const stateDir = mkTmp('run-manifest-tel-compat-');
 
-    // Legacy call: no manifest flags -> none of the manifest keys appear
+    // Legacy call: no manifest flags -> no sidecar created, none of the manifest keys in skill-usage.jsonl
     const base = runTelemetry(stateDir, ['--skill', 'qa', '--duration', '12', '--outcome', 'success', '--session-id', 'legacy-1']);
     expect(base.status).toBe(0);
+    expect(fs.existsSync(path.join(stateDir, 'analytics', 'run-manifests.jsonl'))).toBe(false);
 
-    // Malformed values + dangling flag at end of argv -> exit 0, valid JSON, bad values omitted
+    // Multiline & malformed manifest values + dangling flag -> exit 0, no split JSONL lines, no bogus sidecar
     const bad = runTelemetry(stateDir, [
       '--skill', 'qa', '--outcome', 'success', '--session-id', 'bad-1',
       '--prompt-sha', 'not-a-sha',
       '--base-sha', 'short',
-      '--cost-usd', '-5',
-      '--issue-id', '../etc/passwd',
+      '--cost-usd', '1\n{"forged":true}',
+      '--issue-id', 'PROJ-1\nPROJ-2',
       '--pr', '0',
       '--head', 'zzzz',
       '--resolved-model',
     ]);
     expect(bad.status).toBe(0);
+    expect(fs.existsSync(path.join(stateDir, 'analytics', 'run-manifests.jsonl'))).toBe(false);
 
-    const lines = fs.readFileSync(path.join(stateDir, 'analytics', 'skill-usage.jsonl'), 'utf8')
+    // Quoted + multi-byte UTF-8 model string (180 multi-byte chars) serializes intact without corruption
+    const unicodeModel = 'org/"model"-' + '\u03b1'.repeat(180);
+    const uni = runTelemetry(stateDir, [
+      '--skill', 'qa', '--outcome', 'success', '--session-id', 'uni-1',
+      '--resolved-model', unicodeModel,
+      '--cost-usd', '2.5e-4',
+    ]);
+    expect(uni.status).toBe(0);
+
+    const usageLines = fs.readFileSync(path.join(stateDir, 'analytics', 'skill-usage.jsonl'), 'utf8')
       .trim()
       .split('\n')
       .map(l => JSON.parse(l));
-    expect(lines).toHaveLength(2);
-    for (const row of lines) {
-      for (const k of ['prompt_sha', 'resolved_model', 'base_sha', 'cost_usd', 'issue_id', 'pr', 'head']) {
-        expect(k in row).toBe(false);
-      }
+    expect(usageLines).toHaveLength(3);
+    for (const row of usageLines) {
+      for (const k of MANIFEST_KEYS) expect(k in row).toBe(false);
     }
+
+    const sidecarLines = fs.readFileSync(path.join(stateDir, 'analytics', 'run-manifests.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(l => JSON.parse(l));
+    expect(sidecarLines).toHaveLength(1);
+    expect(sidecarLines[0].resolved_model).toBe(unicodeModel);
+    expect(sidecarLines[0].cost_usd).toBe(0.00025);
+    expect(sidecarLines[0].session_id).toBe('uni-1');
   });
 
-  test('gstack-ship-receipt write refuses invalid manifest arguments and writes nothing', () => {
+  test('gstack-ship-receipt write refuses invalid manifest arguments and missing operands without modifying body', () => {
     const repo = mkRepo();
     makePr(repo, 'feat-bad-flags', { expects: '1.2.4.0' });
     const body = path.join(repo.root, 'body.md');
@@ -495,9 +584,13 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
       ['--base-sha', 'not-a-sha'],
       ['--cost-usd', '-1'],
       ['--cost-usd', 'NaN'],
+      ['--cost-usd', '1\n2'],
       ['--resolved-model', '   '],
       ['--issue-id', '../bad'],
+      ['--issue-id', 'PROJ-1\nPROJ-2'],
       ['--overlay', 'some.md'],
+      ['--cost-usd'],
+      ['--prompt-sha', '--json'],
     ];
     for (const extra of badCases) {
       const r = runBin(repo, 'gstack-ship-receipt', [

@@ -1,7 +1,7 @@
 /**
  * Immutable run-manifest and deterministic prompt hashing for ship receipts
- * and local telemetry events. Links session -> base/head -> PR -> issue ->
- * prompt_sha -> cost_usd with tamper-evident SHA-256 framing.
+ * and local telemetry sidecar records. Links session -> base/head -> PR ->
+ * issue -> prompt_sha -> cost_usd with canonical SHA-256 integrity digests.
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -11,6 +11,8 @@ export const PROMPT_SHA_RE = /^[0-9a-f]{64}$/;
 export const GIT_SHA_RE = /^[0-9a-f]{40}$/;
 export const ISSUE_ID_RE = /^[A-Za-z0-9#][A-Za-z0-9._/#-]{0,127}$/;
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
+const COST_USD_RE = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const POS_INT_RE = /^[1-9]\d{0,11}$/;
 
 export const MANIFEST_FIELD_KEYS = [
   'base_sha',
@@ -99,6 +101,25 @@ export interface RunManifestCliFlags {
   head?: string;
 }
 
+export interface TelemetryManifestInput {
+  ts: string;
+  skill: string;
+  session_id?: string;
+  prompt_sha?: string;
+  resolved_model?: string;
+  base_sha?: string;
+  cost_usd?: string;
+  issue_id?: string;
+  pr?: string;
+  head?: string;
+}
+
+export interface TelemetryManifestRecord extends RunManifest {
+  v: 1;
+  ts: string;
+  skill: string;
+}
+
 function cmpCodePoint(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -109,17 +130,47 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 export function isSafeIssueId(v: unknown): v is string {
   if (typeof v !== 'string' || v.length === 0 || v.length > 128 || v !== v.trim()) return false;
+  if (/[\x00-\x1f\x7f]/.test(v)) return false;
   if (!ISSUE_ID_RE.test(v) || !/[A-Za-z0-9]/.test(v)) return false;
   return !v.includes('..') && !v.includes('//') && !v.startsWith('/') && !v.endsWith('/');
 }
 
 export function isSafeSessionId(v: unknown): v is string {
   if (typeof v !== 'string' || v.length === 0 || v.length > 128 || v !== v.trim()) return false;
+  if (/[\x00-\x1f\x7f]/.test(v)) return false;
   return SESSION_ID_RE.test(v) && !v.includes('..');
 }
 
 export function isValidResolvedModel(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0 && v.length <= 200 && v === v.trim() && !/[\x00-\x1f\x7f]/.test(v);
+}
+
+/** Strict shared parser for --cost-usd across ship-receipt and telemetry-log. */
+export function parseCostUsd(raw: unknown): number | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (/[\x00-\x1f\x7f]/.test(raw)) return undefined;
+  const trimmed = raw.trim();
+  if (!COST_USD_RE.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return undefined;
+  return Object.is(parsed, -0) ? 0 : parsed;
+}
+
+/** Reject value-bearing CLI options present with a missing operand (end-of-argv or followed by --flag). */
+export function findMissingFlagOperands(args: readonly string[], valueFlags: readonly string[]): string[] {
+  const wanted = new Set(valueFlags);
+  const missing: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (!wanted.has(arg)) continue;
+    const next = args[i + 1];
+    if (next === undefined || next.startsWith('--')) {
+      missing.push(arg);
+    } else {
+      i += 1;
+    }
+  }
+  return missing;
 }
 
 function canonicalRelPath(absFile: string, relRoot: string): string {
@@ -151,7 +202,8 @@ function readPromptFile(rawPath: string, baseDir: string | undefined, label: str
 /**
  * Deterministic SHA-256 over the exact bytes of SKILL.md and any sorted active
  * overlay files using null- and length-prefixed framing so boundaries can never
- * collide across files or OS path separators.
+ * collide across files or OS path separators. Callers hashing and verifying
+ * the same files must pass the same rootDir (or both omit it).
  */
 export function computePromptSha(opts: ComputePromptShaOptions): PromptShaResult {
   const baseDir = opts.rootDir ? path.resolve(opts.rootDir) : undefined;
@@ -257,8 +309,8 @@ function collectFieldErrors(obj: Record<string, unknown>, checkUnknown: boolean)
 }
 
 /**
- * Build a frozen, tamper-evident run manifest with canonical sorted keys and
- * a SHA-256 manifest_sha digest over all non-digest fields.
+ * Build a frozen run manifest with canonical sorted keys and an unkeyed
+ * SHA-256 manifest_sha integrity checksum over all non-digest fields.
  */
 export function buildRunManifest(input: RunManifestInput): Readonly<RunManifest> {
   if (!isPlainObject(input)) throw new Error('invalid run manifest: input must be an object');
@@ -312,7 +364,7 @@ export function validateRunManifest(manifest: unknown): RunManifestValidation {
 
 /**
  * Recompute manifest_sha and (when skillPath is supplied) prompt_sha against
- * disk, returning structured mismatches for any tamper or drift.
+ * disk, returning structured mismatches for any drift or single-field edit.
  */
 export function verifyRunManifest(manifest: unknown, opts: VerifyRunManifestOptions = {}): VerifyRunManifestResult {
   if (!isPlainObject(manifest)) {
@@ -402,6 +454,66 @@ export function verifyRunManifest(manifest: unknown, opts: VerifyRunManifestOpti
 }
 
 /**
+ * Bind a receipt's run_manifest to the receipt's own PR and head (and optional
+ * requested PR number), preserving the original run head on carried receipts.
+ */
+export function verifyReceiptManifestBinding(
+  receipt: Record<string, unknown>,
+  opts: { pr?: number } = {},
+): RunManifestMismatch[] {
+  const mismatches: RunManifestMismatch[] = [];
+  const manifest = receipt.run_manifest;
+  if (!isPlainObject(manifest)) return mismatches;
+
+  if (typeof receipt.pr === 'number' && typeof manifest.pr === 'number' && receipt.pr !== manifest.pr) {
+    mismatches.push({
+      field: 'pr',
+      expected: receipt.pr,
+      actual: manifest.pr,
+      reason: `run_manifest.pr (${manifest.pr}) does not match receipt.pr (${receipt.pr})`,
+    });
+  }
+  if (opts.pr !== undefined) {
+    if (typeof receipt.pr === 'number' && receipt.pr !== opts.pr) {
+      mismatches.push({
+        field: 'pr',
+        expected: opts.pr,
+        actual: receipt.pr,
+        reason: `receipt.pr (${receipt.pr}) does not match requested PR #${opts.pr}`,
+      });
+    }
+    if (typeof manifest.pr === 'number' && manifest.pr !== opts.pr) {
+      mismatches.push({
+        field: 'pr',
+        expected: opts.pr,
+        actual: manifest.pr,
+        reason: `run_manifest.pr (${manifest.pr}) does not match requested PR #${opts.pr}`,
+      });
+    }
+  }
+
+  if (typeof manifest.head === 'string' && typeof receipt.head === 'string') {
+    const receiptHead = receipt.head.toLowerCase();
+    const carryFrom = isPlainObject(receipt.carry) && typeof receipt.carry.from === 'string'
+      ? receipt.carry.from.toLowerCase()
+      : undefined;
+    const allowedHeads = carryFrom ? [carryFrom, receiptHead] : [receiptHead];
+    if (!allowedHeads.includes(manifest.head.toLowerCase())) {
+      mismatches.push({
+        field: 'head',
+        expected: carryFrom ?? receiptHead,
+        actual: manifest.head,
+        reason: carryFrom
+          ? `run_manifest.head (${manifest.head}) does not match receipt head (${receiptHead}) or carried origin (${carryFrom})`
+          : `run_manifest.head (${manifest.head}) does not match receipt.head (${receiptHead})`,
+      });
+    }
+  }
+
+  return mismatches;
+}
+
+/**
  * Parse CLI manifest flags into a built RunManifest, or return undefined when
  * no manifest-specific flags were passed (preserving legacy receipt output).
  */
@@ -433,14 +545,13 @@ export function runManifestFromCli(cli: RunManifestCliFlags): Readonly<RunManife
 
   let cost_usd: number | undefined;
   if (cli.costUsdRaw !== undefined) {
-    const trimmed = cli.costUsdRaw.trim();
-    const parsed = trimmed.length > 0 ? Number(trimmed) : Number.NaN;
-    if (!Number.isFinite(parsed) || parsed < 0) {
+    const parsed = parseCostUsd(cli.costUsdRaw);
+    if (parsed === undefined) {
       throw new Error(`--cost-usd must be a finite non-negative number, got ${JSON.stringify(cli.costUsdRaw)}`);
     }
     cost_usd = parsed;
   } else if (typeof cli.fallbackSpendUsd === 'number' && Number.isFinite(cli.fallbackSpendUsd) && cli.fallbackSpendUsd >= 0) {
-    cost_usd = cli.fallbackSpendUsd;
+    cost_usd = Object.is(cli.fallbackSpendUsd, -0) ? 0 : cli.fallbackSpendUsd;
   }
 
   const head = typeof cli.head === 'string' && GIT_SHA_RE.test(cli.head.toLowerCase()) ? cli.head.toLowerCase() : undefined;
@@ -456,4 +567,78 @@ export function runManifestFromCli(cli: RunManifestCliFlags): Readonly<RunManife
     ...(pr !== undefined ? { pr } : {}),
     ...(head !== undefined ? { head } : {}),
   });
+}
+
+/**
+ * Build a local-only run-manifests.jsonl sidecar record from telemetry CLI
+ * flags using the exact same validation contract as gstack-ship-receipt.
+ * Malformed optional values are omitted safely; returns null if no manifest
+ * field is valid so callers never emit an empty or corrupted line.
+ */
+export function buildTelemetryRunManifestRecord(raw: TelemetryManifestInput): TelemetryManifestRecord | null {
+  const fields: RunManifestInput = {};
+  let hasManifestValue = false;
+
+  if (typeof raw.prompt_sha === 'string' && PROMPT_SHA_RE.test(raw.prompt_sha)) {
+    fields.prompt_sha = raw.prompt_sha;
+    hasManifestValue = true;
+  }
+  if (typeof raw.resolved_model === 'string') {
+    const trimmed = raw.resolved_model.trim();
+    if (isValidResolvedModel(trimmed)) {
+      fields.resolved_model = trimmed;
+      hasManifestValue = true;
+    }
+  }
+  if (typeof raw.base_sha === 'string' && GIT_SHA_RE.test(raw.base_sha)) {
+    fields.base_sha = raw.base_sha;
+    hasManifestValue = true;
+  }
+  const cost = parseCostUsd(raw.cost_usd);
+  if (cost !== undefined) {
+    fields.cost_usd = cost;
+    hasManifestValue = true;
+  }
+  if (typeof raw.issue_id === 'string' && isSafeIssueId(raw.issue_id)) {
+    fields.issue_id = raw.issue_id;
+    hasManifestValue = true;
+  }
+  if (typeof raw.pr === 'string' && POS_INT_RE.test(raw.pr)) {
+    fields.pr = Number(raw.pr);
+    hasManifestValue = true;
+  }
+  if (typeof raw.head === 'string' && GIT_SHA_RE.test(raw.head)) {
+    fields.head = raw.head;
+    hasManifestValue = true;
+  }
+
+  if (!hasManifestValue) return null;
+  if (typeof raw.session_id === 'string' && isSafeSessionId(raw.session_id)) {
+    fields.session_id = raw.session_id;
+  }
+
+  const manifest = buildRunManifest(fields);
+  const ts = typeof raw.ts === 'string' ? raw.ts.replace(/[\x00-\x1f\x7f]/g, '') : '';
+  const skill = typeof raw.skill === 'string' ? raw.skill.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200) : '';
+  return { v: 1, ts, skill, ...manifest };
+}
+
+/**
+ * Append a local-only run-manifests.jsonl sidecar entry with strict 0600 file
+ * mode. Never throws on bad inputs; returns true when a record was appended.
+ */
+export function appendTelemetryRunManifest(filePath: string, raw: TelemetryManifestInput): boolean {
+  const record = buildTelemetryRunManifestRecord(raw);
+  if (!record) return false;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const fd = fs.openSync(filePath, 'a', 0o600);
+  try {
+    fs.writeSync(fd, JSON.stringify(record) + '\n', undefined, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(filePath, 0o600); } catch {}
+  }
+  return true;
 }
