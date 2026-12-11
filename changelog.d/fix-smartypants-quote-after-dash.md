@@ -1,0 +1,1 @@
+- `make-pdf` now closes a quote that follows a dash: a line cut off mid-word such as `"going to--" she said` prints with a closing curly quote instead of a second opening one, in double and single quotes, at the end of a paragraph and inside emphasis. Contributed by @Barack-zero-to-one
