@@ -149,6 +149,30 @@ describe("smartypants", () => {
     // it should remain intact. We're lenient here — acceptable either way.
     expect(out).toMatch(/--verbose|—verbose/);
   });
+
+  test("closes quotes after dashes before whitespace, tags, end-of-string, or closing punctuation", () => {
+    expect(smartypants(`<p>"going to--" she said</p>`)).toBe(`<p>\u201cgoing to--\u201d she said</p>`);
+    expect(smartypants(`<p>"going to--"</p>`)).toBe(`<p>\u201cgoing to--\u201d</p>`);
+    expect(smartypants(`<p>"going to--", she said</p>`)).toBe(`<p>\u201cgoing to--\u201d, she said</p>`);
+    expect(smartypants(`<p>"going to--".</p>`)).toBe(`<p>\u201cgoing to--\u201d.</p>`);
+    expect(smartypants(`"going to--"`)).toBe(`\u201cgoing to--\u201d`);
+    expect(smartypants(`<p>("going to--"; "wait--"! "why--"? ["ok--"] {"done--"} "next--":)</p>`))
+      .toBe(`<p>(\u201cgoing to--\u201d; \u201cwait--\u201d! \u201cwhy--\u201d? [\u201cok--\u201d] {\u201cdone--\u201d} \u201cnext--\u201d:)</p>`);
+    expect(smartypants(`<p>"going to\u2014" she said</p>`)).toBe(`<p>\u201cgoing to\u2014\u201d she said</p>`);
+    expect(smartypants(`<p>"going to\u2013"</p>`)).toBe(`<p>\u201cgoing to\u2013\u201d</p>`);
+    expect(smartypants(`<p>'going to--' she said</p>`)).toBe(`<p>\u2018going to--\u2019 she said</p>`);
+    expect(smartypants(`<p>"He said 'going to--'"</p>`)).toBe(`<p>\u201cHe said \u2018going to--\u2019\u201d</p>`);
+    expect(smartypants(`<p>"<em>going to--</em>" she said</p>`)).toBe(`<p>\u201c<em>going to--</em>\u201d she said</p>`);
+  });
+
+  test("preserves opening quotes after dashes when followed by quoted text", () => {
+    expect(smartypants(`<p>foo--"bar"</p>`)).toBe(`<p>foo--\u201cbar\u201d</p>`);
+    expect(smartypants(`<p>--"hello"</p>`)).toBe(`<p>--\u201chello\u201d</p>`);
+    expect(smartypants(`<p>foo\u2014"bar"</p>`)).toBe(`<p>foo\u2014\u201cbar\u201d</p>`);
+    expect(smartypants(`<p>foo\u2013"bar"</p>`)).toBe(`<p>foo\u2013\u201cbar\u201d</p>`);
+    expect(smartypants(`<p>foo--'bar'</p>`)).toBe(`<p>foo--\u2018bar\u2019</p>`);
+    expect(smartypants(`<p>foo--<em>"bar"</em></p>`)).toBe(`<p>foo--<em>\u201cbar\u201d</em></p>`);
+  });
 });
 
 // ─── sanitizer ──────────────────────────────────────────────
