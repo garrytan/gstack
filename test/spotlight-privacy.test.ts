@@ -19,6 +19,7 @@ import {
   MDFIND_COUNT_QUERY,
   buildRevertCommand,
   checkProtectedPath,
+  resolveBunInvocation,
   formatPlistBuddyValue,
   parsePlistBuddyExclusions,
   toVolumeRelativePath,
@@ -313,7 +314,12 @@ describe('lib/spotlight-privacy helpers', () => {
       '/Users/alice/Library/Application Support/Cursor/Cache',
     );
     expect(toVolumeRelativePath('/Users/alice/my\\cache')).toBe('/Users/alice/my\\cache');
-    expect(buildRevertCommand('/tmp/bk.plist', DEFAULT_SPOTLIGHT_PLIST)).toBe(`sudo ${CLI_BIN_PATH} --revert /tmp/bk.plist`);
+    expect(buildRevertCommand('/tmp/bk.plist', DEFAULT_SPOTLIGHT_PLIST)).toBe(
+      `sudo ${resolveBunInvocation()} --revert /tmp/bk.plist`,
+    );
+    expect(buildRevertCommand('/tmp/bk.plist', DEFAULT_SPOTLIGHT_PLIST, '/Users/my user/.bun/bin/bun')).toBe(
+      `sudo '/Users/my user/.bun/bin/bun' --no-env-file --config=/dev/null ${CLI_BIN_PATH} --revert /tmp/bk.plist`,
+    );
     expect(formatPlistBuddyValue('/Users/alice/.cache')).toBe('/Users/alice/.cache');
     expect(formatPlistBuddyValue('/Users/alice/Library/Application Support/Cursor/Cache')).toBe(
       '"/Users/alice/Library/Application Support/Cursor/Cache"',
@@ -501,7 +507,7 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     const first = runCli(['--apply', '--extra', extraDir], mock);
     expect(first.status, first.stdout + first.stderr).toBe(0);
     expect(first.stdout).toContain('Backup (0600):');
-    expect(first.stdout).toContain(`Revert: ${CLI_BIN_PATH} --revert `);
+    expect(first.stdout).toContain(`Revert: ${resolveBunInvocation()} --revert `);
     expect(first.stdout).toContain('searchable=true (142 items)');
     expect(first.stdout).toContain('report 0 indexed items');
 
@@ -580,7 +586,7 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     });
     expect(failed.status).toBe(1);
     expect(failed.stdout).toContain('Backup (0600):');
-    expect(failed.stdout).toContain(`Revert: ${CLI_BIN_PATH} --revert `);
+    expect(failed.stdout).toContain(`Revert: ${resolveBunInvocation()} --revert `);
     expect(fs.existsSync(mock.launchctlLog)).toBe(false);
     expect(fs.existsSync(mock.killallLog)).toBe(false);
 
@@ -658,6 +664,91 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     expect(revRes.stdout).toContain('symlink');
   });
 
+  test('printed sudo apply and revert commands invoke absolute Bun executable under restricted sudo PATH', () => {
+    const mock = makeMockEnv({ initialExclusions: [] });
+    fs.mkdirSync(path.join(mock.home, '.cache'), { recursive: true });
+
+    const dry = runCli(['--dry-run'], mock);
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain(process.execPath);
+    expect(dry.stdout).toContain('--no-env-file --config=/dev/null');
+    expect(dry.stdout).toContain(`${resolveBunInvocation()} --apply`);
+
+    const applied = runCli(['--apply'], mock);
+    expect(applied.status, applied.stderr).toBe(0);
+    const revertLine = applied.stdout.split('\n').find((l) => l.startsWith('Revert: '));
+    expect(revertLine).toBeTruthy();
+    expect(revertLine!).toContain(resolveBunInvocation());
+
+    const helpCheck = spawnSync(process.execPath, [...bunIsolationArgs(), CLI_BIN_PATH, '--help'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { PATH: '/usr/bin:/bin', HOME: mock.home },
+    });
+    expect(helpCheck.status, helpCheck.stderr).toBe(0);
+    expect(helpCheck.stdout).toContain('gstack-spotlight-privacy — exclude high-noise dev & agent folders');
+  });
+
+  test('pathless --revert under sudo resolves caller default state root when HOME=/var/root and honors explicit GSTACK_STATE_ROOT', () => {
+    const mock = makeMockEnv({ initialExclusions: [] });
+    const callerHome = path.join(mock.base, 'caller-home');
+    fs.mkdirSync(path.join(callerHome, '.cache'), { recursive: true });
+    const callerStateRoot = path.join(callerHome, '.gstack');
+    const originalPlist = fs.readFileSync(mock.plistPath, 'utf8');
+
+    const applied = runCli(['--apply', '--json'], mock, {
+      HOME: callerHome,
+      GSTACK_STATE_ROOT: callerStateRoot,
+    });
+    expect(applied.status, applied.stderr).toBe(0);
+    const applyJson = JSON.parse(applied.stdout);
+    expect(applyJson.backupPath).toStartWith(path.join(callerStateRoot, 'backups', 'spotlight-privacy'));
+    expect(fs.readFileSync(mock.plistPath, 'utf8')).toContain('.cache');
+
+    const sudoEnv: NodeJS.ProcessEnv = {
+      ...mock.env,
+      HOME: '/var/root',
+      GSTACK_SPOTLIGHT_EUID: '0',
+      GSTACK_SPOTLIGHT_HOME: callerHome,
+    };
+    delete sudoEnv.GSTACK_STATE_ROOT;
+    delete sudoEnv.GSTACK_HOME;
+    delete sudoEnv.GSTACK_STATE_DIR;
+    const reverted = spawnSync(process.execPath, [...bunIsolationArgs(), CLI_BIN_PATH, '--revert', '--json'], {
+      cwd: mock.work,
+      encoding: 'utf8',
+      timeout: 20_000,
+      env: sudoEnv,
+    });
+    expect(reverted.status, reverted.stderr || reverted.stdout).toBe(0);
+    const revJson = JSON.parse(reverted.stdout);
+    expect(revJson.backupPath).toBe(applyJson.backupPath);
+    expect(fs.readFileSync(mock.plistPath, 'utf8')).toBe(originalPlist);
+
+    // Explicit GSTACK_STATE_ROOT still takes precedence over resolved caller home
+    const emptyState = path.join(mock.base, 'explicit-empty-state');
+    const explicitRev = spawnSync(process.execPath, [...bunIsolationArgs(), CLI_BIN_PATH, '--revert', '--json'], {
+      cwd: mock.work,
+      encoding: 'utf8',
+      timeout: 20_000,
+      env: { ...sudoEnv, GSTACK_STATE_ROOT: emptyState },
+    });
+    expect(explicitRev.status).toBe(1);
+    expect(JSON.parse(explicitRev.stdout).error).toContain(path.join(emptyState, 'backups', 'spotlight-privacy'));
+
+    // Unresolvable SUDO_USER with HOME=/var/root and no explicit state root errors clearly instead of checking /var/root/.gstack
+    const badSudoEnv: NodeJS.ProcessEnv = { ...sudoEnv, SUDO_USER: 'nonexistent_gstack_sudo_user_xyz' };
+    delete badSudoEnv.GSTACK_SPOTLIGHT_HOME;
+    const badRev = spawnSync(process.execPath, [...bunIsolationArgs(), CLI_BIN_PATH, '--revert', '--json'], {
+      cwd: mock.work,
+      encoding: 'utf8',
+      timeout: 20_000,
+      env: badSudoEnv,
+    });
+    expect(badRev.status).toBe(1);
+    expect(JSON.parse(badRev.stdout).error).toContain('cannot determine target user home');
+  });
+
   test('--dry-run prints absolute CLI path with HOME, GSTACK_STATE_ROOT, and --extra; refuses external /Volumes paths', () => {
     const mock = makeMockEnv({ initialExclusions: [] });
     const extraDir = path.join(mock.base, 'extra-noise');
@@ -665,7 +756,7 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
 
     const dry = runCli(['--dry-run', '--extra', extraDir], mock);
     expect(dry.status, dry.stderr).toBe(0);
-    expect(dry.stdout).toContain(`sudo env HOME=${mock.home} GSTACK_STATE_ROOT=${mock.state} ${CLI_BIN_PATH} --apply --extra ${extraDir}`);
+    expect(dry.stdout).toContain(`sudo env HOME=${mock.home} GSTACK_STATE_ROOT=${mock.state} ${resolveBunInvocation()} --apply --extra ${extraDir}`);
 
     const ext = runCli(['--dry-run', '--extra', '/Volumes/ExternalDrive/cache', '--json'], mock);
     expect(ext.status).toBe(2);

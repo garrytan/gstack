@@ -10,6 +10,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { bunIsolationArgs } from './bun-isolation';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -306,9 +307,19 @@ function shellQuote(arg: string): string {
   return /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
 }
 
-export function buildRevertCommand(backupPath: string, plistPath: string = DEFAULT_SPOTLIGHT_PLIST): string {
+export function resolveBunInvocation(bunExec: string = process.execPath): string {
+  const resolved = path.isAbsolute(bunExec) ? bunExec : path.resolve(bunExec);
+  const isoFlags = bunIsolationArgs('darwin').map(shellQuote).join(' ');
+  return `${shellQuote(resolved)} ${isoFlags} ${shellQuote(CLI_BIN_PATH)}`;
+}
+
+export function buildRevertCommand(
+  backupPath: string,
+  plistPath: string = DEFAULT_SPOTLIGHT_PLIST,
+  bunExec: string = process.execPath,
+): string {
   const prefix = plistPath === DEFAULT_SPOTLIGHT_PLIST ? 'sudo ' : '';
-  return `${prefix}${shellQuote(CLI_BIN_PATH)} --revert ${shellQuote(backupPath)}`;
+  return `${prefix}${resolveBunInvocation(bunExec)} --revert ${shellQuote(backupPath)}`;
 }
 
 function findExecutableOnPath(name: string, env: NodeJS.ProcessEnv): string | null {
@@ -687,8 +698,9 @@ function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv, targe
     }
     const extraFlags = extras.map((e) => ` --extra ${shellQuote(e)}`).join('');
     const homeArg = targetHome ? `HOME=${shellQuote(targetHome)} ` : '';
+    const stateEnv = targetHome ? { ...env, HOME: targetHome } : env;
     lines.push(report.toAdd.length > 0
-      ? `To apply ${report.toAdd.length} exclusion(s): sudo env ${homeArg}GSTACK_STATE_ROOT=${shellQuote(resolveStateRoot(env))} ${shellQuote(CLI_BIN_PATH)} --apply${extraFlags}`
+      ? `To apply ${report.toAdd.length} exclusion(s): sudo env ${homeArg}GSTACK_STATE_ROOT=${shellQuote(resolveStateRoot(stateEnv))} ${resolveBunInvocation()} --apply${extraFlags}`
       : 'All detected high-noise folders are already excluded.');
     return `${lines.join('\n')}\n`;
   }
@@ -717,11 +729,33 @@ function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv, targe
   return `${lines.join('\n')}\n`;
 }
 
+function resolveStateEnvForSudo(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; error: string | null } {
+  const explicitOverride =
+    resolveStateRoot({ ...env, HOME: '/__gstack_probe_a__' }) ===
+    resolveStateRoot({ ...env, HOME: '/__gstack_probe_b__' });
+  if (explicitOverride) return { env, error: null };
+  const resolvedHome = resolveTargetHome(env);
+  if (resolvedHome.error) return { env, error: resolvedHome.error };
+  if (resolvedHome.home && resolvedHome.home !== env.HOME) {
+    return { env: { ...env, HOME: resolvedHome.home }, error: null };
+  }
+  return { env, error: null };
+}
+
 function runRevert(parsed: ParsedArgs, osName: string, plistPath: string, env: NodeJS.ProcessEnv): { exitCode: number; report: SpotlightReport } {
   const report = emptyReport('revert', osName, true, plistPath);
-  const targetBackup = parsed.revertPath ?? findLatestBackup(env);
+  let backupEnv = env;
+  if (!parsed.revertPath) {
+    const stateRes = resolveStateEnvForSudo(env);
+    if (stateRes.error) {
+      report.error = stateRes.error;
+      return { exitCode: 1, report };
+    }
+    backupEnv = stateRes.env;
+  }
+  const targetBackup = parsed.revertPath ?? findLatestBackup(backupEnv);
   if (!targetBackup) {
-    report.error = `no Spotlight backups found under ${backupDirFor(env)}`;
+    report.error = `no Spotlight backups found under ${backupDirFor(backupEnv)}`;
     return { exitCode: 1, report };
   }
   const absBackup = path.resolve(targetBackup);
@@ -891,7 +925,8 @@ export function runSpotlightPrivacy(argv: readonly string[], options: RunOptions
   }
 
   if (parsed.mode === 'dry-run') return finish(report, 0);
-  return finish(report, applyExclusions(report, plistBuddyBin, hasExclusionsKey, home, env));
+  const applyEnv = home && home !== env.HOME ? { ...env, HOME: home } : env;
+  return finish(report, applyExclusions(report, plistBuddyBin, hasExclusionsKey, home, applyEnv));
 }
 
 export function main(argv: readonly string[]): number {
