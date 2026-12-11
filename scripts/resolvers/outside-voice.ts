@@ -67,9 +67,10 @@ export function outsideVoicePreflight(ctx: TemplateContext, opts: { disabledBeha
   // The send binaries enforce codex_reviews (consent_missing); this read only spares a doomed call.
   // An unreadable config exits 2 with its fix on stderr and reads as disabled.
   const config = `if ! _OUTSIDE_CFG=$("${bin}/gstack-config" get --stored codex_reviews) || [ "$_OUTSIDE_CFG" = disabled ]; then`;
+  const offlineBranch = !opts.role && opts.disabledBehavior !== 'opt-in' ? `if [ "\${GSTACK_OFFLINE:-0}" = "1" ]; then echo 'CODEX_MODE: offline'; elif ` : 'if ';
   const readiness = `elif ( ${outsideVoiceGuard(ctx)}
 ); then
-  if ${probe}; then echo 'CODEX_MODE: ready'; else echo 'CODEX_MODE: not_installed'; fi
+  ${offlineBranch}${probe}; then echo 'CODEX_MODE: ready'; else echo 'CODEX_MODE: not_installed'; fi
 else
   echo 'CODEX_MODE: under_current_harness'
 fi`;

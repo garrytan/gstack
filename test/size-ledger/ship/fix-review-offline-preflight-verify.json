@@ -1,0 +1,4 @@
+{
+  "bytes": 257,
+  "why": "Add GSTACK_OFFLINE=1 short-circuit (CODEX_MODE: offline) to shared codexPreflight"
+}
