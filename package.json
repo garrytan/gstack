@@ -64,6 +64,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.78.0",
+    "@babel/parser": "^8.1.7",
     "@huggingface/transformers": "^4.3.2",
     "@ngrok/ngrok": "^1.8.1",
     "cross-spawn": "7.1.2",

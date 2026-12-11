@@ -1,8 +1,8 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-
-
+import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
+export type { DismissalRecord, StaleInvalidation, SuppressedFinding } from './review-dismissal-memory';
 export const REVIEW_SKILL_TOKEN_BUDGET = 2_000;
 export const REVIEW_SKILL_BYTE_BUDGET = 8_000;
 export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 8_000;
@@ -15,11 +15,7 @@ export const GATE_JSONL_SCHEMA_HINT =
   'Schema (1 JSON object per line): ' + GATE_JSONL_SCHEMA_EXAMPLE;
 
 export const ALWAYS_BLOCKING_VERIFIED_CLASSES = [
-  'data_loss',
-  'trust_boundary_bypass',
-  'uncapped_spend',
-  'silent_safety_or_upgrade_gate_bypass',
-  'broken_cli_contract',
+  'data_loss', 'trust_boundary_bypass', 'uncapped_spend', 'silent_safety_or_upgrade_gate_bypass', 'broken_cli_contract',
 ] as const;
 export type AlwaysBlockingVerifiedClass = (typeof ALWAYS_BLOCKING_VERIFIED_CLASSES)[number];
 
@@ -79,14 +75,16 @@ export interface DroppedFinding { finding: CandidateFindingInput; reasons: Block
 export interface MergedDuplicate { absorbed: CandidateFinding; intoRootCauseKey: string; intoAnchor: string }
 
 export interface PrecisionFilterOptions {
-  readFile?: (relativePath: string) => string | null;
-  preImageReadFile?: (relativePath: string) => string | null;
+  readFile?: (relativePath: string) => string | null; preImageReadFile?: (relativePath: string) => string | null;
   repoRoot?: string; sandboxReadOnly?: boolean; lineWindow?: number; dedupLineProximity?: number;
+  dismissals?: DismissalRecord[]; dismissalPath?: string; diffBase?: string; diffText?: string;
+  now?: Date | string | number; pythonBin?: string;
 }
 
 export interface PrecisionFilterResult {
   acceptedBlockers: CanonicalFinding[]; needsEvidence: CanonicalFinding[];
   nonBlocking: CanonicalFinding[]; dropped: DroppedFinding[]; mergedDuplicates: MergedDuplicate[];
+  suppressed?: SuppressedFinding[]; stale_invalidations?: StaleInvalidation[];
 }
 
 export const FOCUSED_SPECIALISTS = [
@@ -859,7 +857,9 @@ export function verifyAndDeduplicateFindings(
   const acceptedBlockers = canonicals.filter((f) => f.blocking).sort(byOrder);
   const needsEvidence = canonicals.filter((f) => !f.blocking && f.severity === 'CRITICAL').sort(byOrder);
   const nonBlocking = canonicals.filter((f) => !f.blocking && f.severity === 'INFORMATIONAL').sort(byOrder);
-
+  if (opts.dismissals !== undefined || opts.dismissalPath !== undefined) {
+    return { ...applyDismissalMemory({ acceptedBlockers, needsEvidence, nonBlocking }, opts), dropped, mergedDuplicates };
+  }
   return { acceptedBlockers, needsEvidence, nonBlocking, dropped, mergedDuplicates };
 }
 
