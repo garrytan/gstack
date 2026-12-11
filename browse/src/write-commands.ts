@@ -365,10 +365,11 @@ export async function handleWriteCommand(
         });
       } catch (err: any) {
         // Enhanced error guidance: clicking <option> elements always fails (not visible / timeout)
+        const optionCheckTimeoutMs = 500;
         const isOption = 'locator' in resolved
-          ? await resolved.locator.evaluate(el => el.tagName === 'OPTION', undefined, { timeout: 500 }).catch(() => false)
+          ? await resolved.locator.evaluate(el => el.tagName === 'OPTION', undefined, { timeout: optionCheckTimeoutMs }).catch(() => false)
           : await target.locator(resolved.selector).evaluate(
-              el => el.tagName === 'OPTION', undefined, { timeout: 500 },
+              el => el.tagName === 'OPTION', undefined, { timeout: optionCheckTimeoutMs },
             ).catch(() => false);
         if (isOption) {
           throw new Error(

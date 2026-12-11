@@ -276,8 +276,8 @@ beforeAll(async () => {
               <option value="us">United States</option>
               <option value="ca">Canada</option>
             </select>
-            <div id="draft-editor" contenteditable="true" data-placeholder="Draft Notes">TOP SECRET USER DRAFT 99812</div>
-            <div id="unlabeled-draft" contenteditable="true">CONFIDENTIAL PRIVATE MESSAGE 77441</div>
+            <div id="draft-editor" contenteditable="true" data-placeholder="Draft Notes">PRIVATE USER DRAFT 99812</div>
+            <div id="unlabeled-draft" contenteditable="true">UNLABELED USER DRAFT BODY 77441</div>
             <button id="hidden-submit" style="display:none">Hidden Submit Order</button>
             <button id="zero-size" style="width:0;height:0;padding:0;border:0">Zero Size</button>
           </body></html>`,
@@ -332,24 +332,28 @@ describe('Fast post-action settling (polling / SSE apps)', () => {
     const tClick = Date.now();
     await handleWriteCommand('click', ['#inc-btn'], bm);
     const clickMs = Date.now() - tClick;
+    // gstack-timing-ok: contract proves click avoids 2,000ms networkidle stall
     expect(clickMs).toBeLessThan(800);
     expect(await handleReadCommand('js', ['document.getElementById("counter").textContent'], bm)).toBe('1');
 
     const tFill = Date.now();
     await handleWriteCommand('fill', ['#note-input', 'fast-fill'], bm);
     const fillMs = Date.now() - tFill;
+    // gstack-timing-ok: contract proves fill avoids 2,000ms networkidle stall
     expect(fillMs).toBeLessThan(800);
     expect(await handleReadCommand('js', ['document.getElementById("change-flag").textContent'], bm)).toBe('changed:fast-fill');
 
     const tSelect = Date.now();
     await handleWriteCommand('select', ['#plan-select', 'pro'], bm);
     const selectMs = Date.now() - tSelect;
+    // gstack-timing-ok: contract proves select avoids 2,000ms networkidle stall
     expect(selectMs).toBeLessThan(800);
     expect(await handleReadCommand('js', ['document.getElementById("plan-select").value'], bm)).toBe('pro');
 
     // Clicking a button that initiates a new streaming text/event-stream fetch also avoids 2s stall
     const tStream = Date.now();
     await handleWriteCommand('click', ['#open-stream-btn'], bm);
+    // gstack-timing-ok: contract proves SSE fetch avoids 2,000ms stall
     expect(Date.now() - tStream).toBeLessThan(800);
   });
 
@@ -357,6 +361,7 @@ describe('Fast post-action settling (polling / SSE apps)', () => {
     await handleWriteCommand('goto', [`${baseUrl}/polling-sse.html`], bm);
     const t0 = Date.now();
     await handleWriteCommand('click', ['#xhr-btn'], bm);
+    // gstack-timing-ok: contract proves action settle avoids 2,000ms networkidle stall
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(await handleReadCommand('js', ['document.getElementById("xhr-out").textContent'], bm)).toBe('loaded-ok');
   });
@@ -365,6 +370,7 @@ describe('Fast post-action settling (polling / SSE apps)', () => {
     await handleWriteCommand('goto', [baseUrl + '/polling-sse.html'], bm);
     const t0 = Date.now();
     const out = await handleWriteCommand('click', ['#spa-link'], bm);
+    // gstack-timing-ok: contract proves action settle avoids 2,000ms networkidle stall
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(out).toContain('/spa-detail');
     expect(await handleReadCommand('js', ['document.getElementById("spa-out").textContent'], bm)).toBe('loaded-ok');
@@ -395,6 +401,7 @@ describe('Fast post-action settling (polling / SSE apps)', () => {
     await handleWriteCommand('click', ['#enter-input'], bm);
     const t0 = Date.now();
     await handleWriteCommand('press', ['Enter'], bm);
+    // gstack-timing-ok: contract proves action settle avoids 2,000ms networkidle stall
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(await handleReadCommand('js', ['document.getElementById("enter-out").textContent'], bm)).toBe('loaded-ok');
   });
@@ -410,6 +417,7 @@ describe('Fast post-action settling (polling / SSE apps)', () => {
       null,
       { executeCommand: makeDiagnosticChainExecute(bm) },
     );
+    // gstack-timing-ok: contract proves action settle avoids 2,000ms networkidle stall
     expect(Date.now() - t0).toBeLessThan(1200);
     expect(out).toContain('[click]');
     expect(out).toContain('[fill]');
@@ -686,6 +694,7 @@ describe('Rich failure diagnostics (wrapError + formatErrorWithDiagnostics)', ()
       target: hangingTarget,
       timeoutMs: 60,
     });
+    // gstack-timing-ok: contract proves diagnostic probe timeout cap
     expect(Date.now() - t0).toBeLessThan(300);
     expect(outTimeout).toContain('Element not found or not interactable within timeout.');
 
@@ -1006,6 +1015,7 @@ describe('server.ts handleCommandInternal end-to-end diagnostics & chain', () =>
       session: hangingSession,
       timeoutMs: 80,
     });
+    // gstack-timing-ok: contract proves resolveRef timeout cap
     expect(Date.now() - t0).toBeLessThan(800);
     expect(diagTimed).toContain('blocked by an intercepting overlay');
 
@@ -1013,8 +1023,8 @@ describe('server.ts handleCommandInternal end-to-end diagnostics & chain', () =>
     await dispatch('goto', [baseUrl + '/controls.html']);
     const ceMiss = await dispatch('click', ['#draft-missing-btn']);
     expect(ceMiss.status).toBe(500);
-    expect(ceMiss.result).not.toContain('TOP SECRET USER DRAFT 99812');
-    expect(ceMiss.result).not.toContain('CONFIDENTIAL PRIVATE MESSAGE 77441');
+    expect(ceMiss.result).not.toContain('PRIVATE USER DRAFT 99812');
+    expect(ceMiss.result).not.toContain('UNLABELED USER DRAFT BODY 77441');
 
     // 5. Redirected 302 fetch settles on final response (not leg-1 redirect) on polling+SSE page
     await dispatch('goto', [baseUrl + '/polling-sse.html']);
@@ -1022,6 +1032,7 @@ describe('server.ts handleCommandInternal end-to-end diagnostics & chain', () =>
     const redirClick = await dispatch('click', ['#redirect-xhr-btn']);
     const redirElapsed = Date.now() - tRedir;
     expect(redirClick.status).toBe(200);
+    // gstack-timing-ok: contract proves 302 fetch settle avoids 2,000ms stall
     expect(redirElapsed).toBeLessThan(1200);
     const redirText = await dispatch('js', ["document.getElementById('redirect-xhr-out').textContent"]);
     expect(redirText.result).toBe('redirected-ok');
@@ -1030,12 +1041,14 @@ describe('server.ts handleCommandInternal end-to-end diagnostics & chain', () =>
     const tHover = Date.now();
     const hoverChain = await dispatch('chain', [JSON.stringify([['hover', '#hover-fetch-btn']])]);
     expect(hoverChain.status).toBe(200);
+    // gstack-timing-ok: contract proves hover chain settle avoids 2,000ms stall
     expect(Date.now() - tHover).toBeLessThan(1200);
     expect((await dispatch('js', ["document.getElementById('hover-fetch-out').textContent"])).result).toBe('menu:loaded-ok');
 
     const tType = Date.now();
     const typeChain = await dispatch('chain', [JSON.stringify([['type', '--selector', '#type-search-input', 'ab']])]);
     expect(typeChain.status).toBe(200);
+    // gstack-timing-ok: contract proves type chain settle avoids 2,000ms stall
     expect(Date.now() - tType).toBeLessThan(1200);
     expect((await dispatch('js', ["document.getElementById('type-search-out').textContent"])).result).toBe('search:loaded-ok');
 
