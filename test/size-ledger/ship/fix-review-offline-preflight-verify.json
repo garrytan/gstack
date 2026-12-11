@@ -1,4 +1,4 @@
 {
-  "bytes": 589,
-  "why": "Normalize GSTACK_OFFLINE check across outsideVoicePreflight and codexPreflight in ship adversarial/review-army sections"
+  "bytes": 667,
+  "why": "Share GSTACK_OFFLINE_SHELL_COND with multiline trim and offline coverage message in ship preflights"
 }

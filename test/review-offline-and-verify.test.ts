@@ -72,7 +72,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
         timeout: 15_000,
       });
 
-    for (const offlineVal of ['1', 'true', 'TRUE', 'yes', ' 1 ']) {
+    for (const offlineVal of ['1', 'true', 'TRUE', 'yes', ' 1 ', '\n1\n', 'false\ntrue']) {
       const offline = run({ GSTACK_OFFLINE: offlineVal });
       expect(offline.status, offlineVal).toBe(0);
       expect(offline.stdout.trim(), offlineVal).toBe('CODEX_MODE: offline');
@@ -88,7 +88,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
     expect(run({ GSTACK_OFFLINE: '1', CODEX_THREAD_ID: 'tid-1' }).stdout.trim()).toBe('CODEX_MODE: under_codex');
 
     // Positive control: explicit falsy values stay online, probe auth, and record codex_auth_failed telemetry
-    for (const onlineVal of ['0', 'false', 'off', 'no', '  ']) {
+    for (const onlineVal of ['0', 'false', 'off', 'no', '  ', '\nfalse\n', '\n\t0\r\n', '\n  \n']) {
       const online = run({ GSTACK_OFFLINE: onlineVal });
       expect(online.status, onlineVal).toBe(0);
       expect(online.stdout.trim(), onlineVal).toBe('CODEX_MODE: not_authed');
@@ -152,7 +152,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
     const syntaxCheck = spawnSync('bash', ['-n', '-c', bashBlock], { encoding: 'utf8', timeout: 5_000 });
     expect(syntaxCheck.status).toBe(0);
 
-    for (const offlineVal of ['1', 'true', 'yes', ' 1 ']) {
+    for (const offlineVal of ['1', 'true', 'yes', ' 1 ', '\n1\n', 'false\ntrue']) {
       const res = spawnSync('bash', ['-c', `set +e\n${bashBlock}`], {
         cwd: ROOT,
         env: cleanEnv({
@@ -163,9 +163,23 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
         encoding: 'utf8',
         timeout: 10_000,
       });
-      expect(res.stdout, offlineVal).toContain('CODEX_MODE: offline');
+      expect(res.stdout, JSON.stringify(offlineVal)).toContain('CODEX_MODE: offline');
     }
     expect(fs.existsSync(probeLog)).toBe(false);
+    // Multiline falsy values stay online (matching isOfflineEnv and bin/gstack-codex-probe)
+    for (const onlineVal of ['0', 'false', '\nfalse\n', '\n\t0\r\n', '\n  \n']) {
+      const res = spawnSync('bash', ['-c', `set +e\n${bashBlock}`], {
+        cwd: ROOT,
+        env: cleanEnv({
+          PATH: '/usr/bin:/bin',
+          HOME: fakeHome,
+          GSTACK_OFFLINE: onlineVal,
+        }),
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      expect(res.stdout, JSON.stringify(onlineVal)).not.toContain('CODEX_MODE: offline');
+    }
 
     // Codex-host outsideVoicePreflight (including plan-review and opt-in callers) honors normalized GSTACK_OFFLINE
     const codexSkillDir = path.join(fakeHome, '.codex', 'skills', 'gstack');
@@ -186,7 +200,7 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
       const ovFence = codexOv.match(/```bash\n([\s\S]*?)\n```/)?.[1];
       expect(ovFence).toBeDefined();
       expect(spawnSync('bash', ['-n', '-c', ovFence!], { encoding: 'utf8', timeout: 5_000 }).status).toBe(0);
-      for (const offlineVal of ['1', 'true', 'yes', ' 1 ']) {
+      for (const offlineVal of ['1', 'true', 'yes', ' 1 ', '\n1\n', 'false\ntrue']) {
         const out = spawnSync('bash', ['-c', ovFence!], {
           cwd: ROOT,
           env: cleanEnv({
@@ -200,7 +214,23 @@ describe('GSTACK_OFFLINE=1 short-circuits Codex preflight to CODEX_MODE: offline
           encoding: 'utf8',
           timeout: 10_000,
         });
-        expect(out.stdout, `${opts.disabledBehavior}/${offlineVal}`).toContain('CODEX_MODE: offline');
+        expect(out.stdout, `${opts.disabledBehavior}/${JSON.stringify(offlineVal)}`).toContain('CODEX_MODE: offline');
+      }
+      for (const onlineVal of ['0', 'false', '\nfalse\n', '\n  \n']) {
+        const out = spawnSync('bash', ['-c', ovFence!], {
+          cwd: ROOT,
+          env: cleanEnv({
+            PATH: '/usr/bin:/bin',
+            HOME: fakeHome,
+            CODEX_HOME: path.join(fakeHome, '.codex'),
+            GSTACK_ACTIVE_HOST: 'codex',
+            CODEX_THREAD_ID: 'tid-1',
+            GSTACK_OFFLINE: onlineVal,
+          }),
+          encoding: 'utf8',
+          timeout: 10_000,
+        });
+        expect(out.stdout, `${opts.disabledBehavior}/${JSON.stringify(onlineVal)}`).not.toContain('CODEX_MODE: offline');
       }
     }
   });
@@ -277,8 +307,9 @@ describe('generated /review docs, checklist, and Gemini overlay carry pre-clean 
       expect(doc, label).toContain('widened guards');
       expect(doc, label).toContain('concrete bugs only');
       expect(doc, label).toContain('1 shell call before reading diff/code');
-      expect(doc, label).toContain(`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"completed":<B>,"converged":<B>}' --finish <tok>`);
-      expect(doc, label).toContain('`clean` iff 0 defects & `completed:true`');
+      expect(doc, label).toContain(`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"completed":<B>,"converged":<B>}' --finish <tok>`);
+      expect(doc, label).toContain('--findings');
+      expect(doc, label).toContain('`clean` iff 0 defects+`completed:true`');
       expect(doc, label).not.toContain('"status":"clean","critical":0,"completed":true,"converged":true');
       // Unconditional contributor-mode detection precedes the default inline branch
       expect(doc.indexOf('gstack-contributor-mode detect'), label).toBeLessThan(doc.indexOf('**Default inline**'));

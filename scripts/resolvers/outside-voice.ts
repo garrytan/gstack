@@ -2,7 +2,7 @@
  * Callers own prompts, opt-in rules, timeouts, gates, and native fallbacks.
  */
 import { toShellPath, type TemplateContext } from './types';
-import { CODEX_MODEL_CONFIG_FLAG, CODEX_SANDBOX_REF, CODEX_WEB_SEARCH_FLAG, codexPreflight, codexSelect } from './constants';
+import { CODEX_MODEL_CONFIG_FLAG, CODEX_SANDBOX_REF, CODEX_WEB_SEARCH_FLAG, GSTACK_OFFLINE_SHELL_COND, codexPreflight, codexSelect } from './constants';
 import { runtimeRootPrelude } from './runtime-root';
 
 export function outsideVoiceFor(ctx: Pick<TemplateContext, 'host'>) {
@@ -67,10 +67,9 @@ export function outsideVoicePreflight(ctx: TemplateContext, opts: { disabledBeha
   // The send binaries enforce codex_reviews (consent_missing); this read only spares a doomed call.
   // An unreadable config exits 2 with its fix on stderr and reads as disabled.
   const config = `if ! _OUTSIDE_CFG=$("${bin}/gstack-config" get --stored codex_reviews) || [ "$_OUTSIDE_CFG" = disabled ]; then`;
-  const offlineCond = `case "$(printf '%s' "\${GSTACK_OFFLINE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" in ""|0|false|off|no) false ;; *) true ;; esac`;
   const readiness = `elif ( ${outsideVoiceGuard(ctx)}
 ); then
-  if ${offlineCond}; then echo 'CODEX_MODE: offline'; elif ${probe}; then echo 'CODEX_MODE: ready'; else echo 'CODEX_MODE: not_installed'; fi
+  if ${GSTACK_OFFLINE_SHELL_COND}; then echo 'CODEX_MODE: offline'; elif ${probe}; then echo 'CODEX_MODE: ready'; else echo 'CODEX_MODE: not_installed'; fi
 else
   echo 'CODEX_MODE: under_current_harness'
 fi`;
