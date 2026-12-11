@@ -1381,7 +1381,7 @@ describe("concurrent VERSION fetches (W2-A3)", () => {
 
 describe("unusable --base refuses with exit 2", () => {
   test("a dash-leading base never reaches git log", () => {
-    const proc = Bun.spawnSync(["bun", "run", join(import.meta.dir, "..", "bin", "gstack-next-version"), "--base", "-evil", "--bump", "patch"], { cwd: tmpdir(), encoding: "utf8", timeout: 30_000 });
+    const proc = Bun.spawnSync(["bun", "run", join(import.meta.dir, "..", "bin", "gstack-next-version"), "--base", "-evil", "--bump", "patch"], { cwd: tmpdir(), timeout: 30_000 });
     expect(proc.exitCode).toBe(2);
     expect(proc.stderr.toString()).toContain("usable branch name");
   });
