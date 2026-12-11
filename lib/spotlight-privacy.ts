@@ -282,31 +282,36 @@ function findExecutableOnPath(name: string, env: NodeJS.ProcessEnv): string | nu
   return null;
 }
 
+function isEffectiveRoot(env: NodeJS.ProcessEnv): boolean {
+  const explicitUid = env.GSTACK_SPOTLIGHT_EUID;
+  if (explicitUid !== undefined && /^\d+$/.test(explicitUid)) return Number(explicitUid) === 0;
+  return typeof process.geteuid === 'function' && process.geteuid() === 0;
+}
+
 export function detectUname(env: NodeJS.ProcessEnv = process.env): string {
-  const r = spawnSync('uname', ['-s'], { encoding: 'utf8', timeout: UNAME_TIMEOUT_MS, env });
+  const unameBin = env.GSTACK_SPOTLIGHT_UNAME_BIN || (isEffectiveRoot(env) && fs.existsSync('/usr/bin/uname') ? '/usr/bin/uname' : 'uname');
+  const r = spawnSync(unameBin, ['-s'], { encoding: 'utf8', timeout: UNAME_TIMEOUT_MS, env });
   if (r.status === 0 && typeof r.stdout === 'string' && r.stdout.trim()) return r.stdout.trim();
   return process.platform === 'darwin' ? 'Darwin' : process.platform;
 }
 
 function resolvePlistBuddyBin(env: NodeJS.ProcessEnv): string {
   if (env.GSTACK_SPOTLIGHT_PLISTBUDDY_BIN) return env.GSTACK_SPOTLIGHT_PLISTBUDDY_BIN;
+  if (isEffectiveRoot(env)) return DEFAULT_PLISTBUDDY_BIN;
   return findExecutableOnPath('PlistBuddy', env) ?? DEFAULT_PLISTBUDDY_BIN;
 }
 
-function resolveMdfindTimeoutMs(env: NodeJS.ProcessEnv): number {
-  const raw = env.GSTACK_SPOTLIGHT_MDFIND_TIMEOUT_MS;
-  if (raw && /^\d+$/.test(raw)) {
-    const n = Number(raw);
-    if (n >= 200 && n <= 60_000) return n;
-  }
-  return DEFAULT_MDFIND_TIMEOUT_MS;
+function boundedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (!raw || !/^\d+$/.test(raw)) return fallback;
+  const n = Number(raw);
+  return n >= min && n <= max ? n : fallback;
 }
 
 export function countIndexedFiles(dir: string, env: NodeJS.ProcessEnv = process.env): number | null {
-  const mdfindBin = env.GSTACK_SPOTLIGHT_MDFIND_BIN || 'mdfind';
+  const mdfindBin = env.GSTACK_SPOTLIGHT_MDFIND_BIN || (isEffectiveRoot(env) ? '/usr/bin/mdfind' : 'mdfind');
   const r = spawnSync(mdfindBin, ['-onlyin', dir, '-count', MDFIND_COUNT_QUERY], {
     encoding: 'utf8',
-    timeout: resolveMdfindTimeoutMs(env),
+    timeout: boundedInt(env.GSTACK_SPOTLIGHT_MDFIND_TIMEOUT_MS, DEFAULT_MDFIND_TIMEOUT_MS, 200, 60_000),
     env,
   });
   if (r.status !== 0 || typeof r.stdout !== 'string') return null;
@@ -442,25 +447,45 @@ function backupDirFor(env: NodeJS.ProcessEnv): string {
   return path.join(resolveStateRoot(env), 'backups', 'spotlight-privacy');
 }
 
+function chownToSudoInvoker(targetPath: string, env: NodeJS.ProcessEnv): void {
+  if (typeof process.geteuid !== 'function' || process.geteuid() !== 0) return;
+  const uid = env.SUDO_UID && /^\d+$/.test(env.SUDO_UID) ? Number(env.SUDO_UID) : null;
+  const gid = env.SUDO_GID && /^\d+$/.test(env.SUDO_GID) ? Number(env.SUDO_GID) : null;
+  if (uid === null || gid === null) return;
+  try { fs.chownSync(targetPath, uid, gid); } catch { /* best effort */ }
+}
+
 export function savePlistBackup(plistPath: string, env: NodeJS.ProcessEnv): string {
   const dir = backupDirFor(env);
+  const backupsParent = path.dirname(dir);
+  const existedParent = fs.existsSync(backupsParent);
+  const existedDir = fs.existsSync(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
+  if (!existedParent) chownToSudoInvoker(backupsParent, env);
+  if (!existedDir) chownToSudoInvoker(dir, env);
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
-  let backupPath = path.join(dir, `VolumeConfiguration-${stamp}.plist`);
-  for (let seq = 1; fs.existsSync(backupPath); seq += 1) {
-    backupPath = path.join(dir, `VolumeConfiguration-${stamp}-${seq}.plist`);
+  let seq = 0;
+  let backupPath = path.join(dir, `VolumeConfiguration-${stamp}-${String(seq).padStart(3, '0')}.plist`);
+  while (fs.existsSync(backupPath)) {
+    seq += 1;
+    backupPath = path.join(dir, `VolumeConfiguration-${stamp}-${String(seq).padStart(3, '0')}.plist`);
   }
   fs.writeFileSync(backupPath, fs.readFileSync(plistPath), { mode: 0o600 });
   fs.chmodSync(backupPath, 0o600);
+  chownToSudoInvoker(backupPath, env);
   return backupPath;
 }
 
 export function findLatestBackup(env: NodeJS.ProcessEnv): string | null {
   const dir = backupDirFor(env);
   if (!isExistingDir(dir)) return null;
-  const files = fs.readdirSync(dir).filter((f) => /^VolumeConfiguration-.*\.plist$/.test(f)).sort();
-  return files.length > 0 ? path.join(dir, files[files.length - 1]!) : null;
+  try {
+    const files = fs.readdirSync(dir).filter((f) => /^VolumeConfiguration-.*\.plist$/.test(f)).sort();
+    return files.length > 0 ? path.join(dir, files[files.length - 1]!) : null;
+  } catch {
+    return null;
+  }
 }
 
 function checkWritePrivilege(plistPath: string, env: NodeJS.ProcessEnv, allowMissingTarget = false): string | null {
@@ -492,11 +517,14 @@ function checkWritePrivilege(plistPath: string, env: NodeJS.ProcessEnv, allowMis
 }
 
 export function restartMds(env: NodeJS.ProcessEnv): MdsRestartResult {
-  const kick = spawnSync(env.GSTACK_SPOTLIGHT_LAUNCHCTL_BIN || 'launchctl', ['kickstart', '-k', 'system/com.apple.metadata.mds'], {
+  const root = isEffectiveRoot(env);
+  const launchctlBin = env.GSTACK_SPOTLIGHT_LAUNCHCTL_BIN || (root ? '/bin/launchctl' : 'launchctl');
+  const kick = spawnSync(launchctlBin, ['kickstart', '-k', 'system/com.apple.metadata.mds'], {
     encoding: 'utf8', timeout: MDS_RESTART_TIMEOUT_MS, env,
   });
   if (kick.status === 0) return { ok: true, method: 'launchctl' };
-  const fallback = spawnSync(env.GSTACK_SPOTLIGHT_KILLALL_BIN || 'killall', ['mds'], {
+  const killallBin = env.GSTACK_SPOTLIGHT_KILLALL_BIN || (root ? '/usr/bin/killall' : 'killall');
+  const fallback = spawnSync(killallBin, ['mds'], {
     encoding: 'utf8', timeout: MDS_RESTART_TIMEOUT_MS, env,
   });
   if (fallback.status === 0) return { ok: true, method: 'killall' };
@@ -505,9 +533,20 @@ export function restartMds(env: NodeJS.ProcessEnv): MdsRestartResult {
   return { ok: false, method: 'none', error: detail || 'failed to restart mds' };
 }
 
+function sleepSyncMs(ms: number): void {
+  if (ms <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function verifyPostApply(checked: CandidateEntry[], env: NodeJS.ProcessEnv): VerificationResult {
   const applicationsDir = env.GSTACK_SPOTLIGHT_APPLICATIONS_DIR || DEFAULT_APPLICATIONS_DIR;
-  const applicationsCount = countIndexedFiles(applicationsDir, env);
+  const maxAttempts = boundedInt(env.GSTACK_SPOTLIGHT_VERIFY_ATTEMPTS, 3, 1, 10);
+  const retryDelayMs = boundedInt(env.GSTACK_SPOTLIGHT_VERIFY_DELAY_MS, 500, 0, 5_000);
+  let applicationsCount = countIndexedFiles(applicationsDir, env);
+  for (let attempt = 1; attempt < maxAttempts && (applicationsCount === null || applicationsCount <= 0); attempt += 1) {
+    sleepSyncMs(retryDelayMs);
+    applicationsCount = countIndexedFiles(applicationsDir, env);
+  }
   const applicationsSearchable = applicationsCount !== null && applicationsCount > 0;
   const excludedChecks = checked.map((entry) => {
     const count = countIndexedFiles(entry.fsPath, env);
@@ -548,7 +587,7 @@ function addExclusionsWithPlistBuddy(
   return null;
 }
 
-function formatTextReport(report: SpotlightReport): string {
+function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv): string {
   const lines: string[] = [];
   if (!report.supported) return `gstack-spotlight-privacy: macOS only (detected ${report.os}); no changes made.\n`;
   if (report.mode === 'revert') {
@@ -578,7 +617,7 @@ function formatTextReport(report: SpotlightReport): string {
       lines.push(`Skipped protected paths: ${report.skippedProtected.map((s) => `${s.path} (${s.reason})`).join(', ')}`);
     }
     lines.push(report.toAdd.length > 0
-      ? `To apply ${report.toAdd.length} exclusion(s): sudo bin/gstack-spotlight-privacy --apply`
+      ? `To apply ${report.toAdd.length} exclusion(s): sudo env GSTACK_STATE_ROOT=${shellQuote(resolveStateRoot(env))} bin/gstack-spotlight-privacy --apply`
       : 'All detected high-noise folders are already excluded.');
     return `${lines.join('\n')}\n`;
   }
@@ -624,6 +663,15 @@ function runRevert(parsed: ParsedArgs, osName: string, plistPath: string, env: N
 
   const privErr = checkWritePrivilege(plistPath, env, true);
   if (privErr) { report.error = privErr; return { exitCode: 1, report }; }
+
+  const plistBuddyBin = resolvePlistBuddyBin(env);
+  const validate = spawnSync(plistBuddyBin, ['-c', 'Print', absBackup], {
+    encoding: 'utf8', timeout: PLISTBUDDY_TIMEOUT_MS, env,
+  });
+  if (validate.status !== 0) {
+    report.error = `backup file is not a readable plist (${absBackup}): ${String(validate.stderr || validate.stdout || '').trim()}`;
+    return { exitCode: 1, report };
+  }
 
   try {
     fs.copyFileSync(absBackup, plistPath);
@@ -689,7 +737,7 @@ export function runSpotlightPrivacy(argv: readonly string[], options: RunOptions
   const errOut = options.stderr ?? ((s: string) => process.stderr.write(s));
   const parsed = parseArgs(argv);
   const finish = (report: SpotlightReport, exitCode: number) => {
-    out(parsed.json ? `${JSON.stringify(report, null, 2)}\n` : formatTextReport(report));
+    out(parsed.json ? `${JSON.stringify(report, null, 2)}\n` : formatTextReport(report, env));
     return { exitCode, report };
   };
 

@@ -103,7 +103,18 @@ function makeMockEnv(opts: {
     plistBuddyHelper,
     `import * as fs from 'node:fs';
 const [cmd, file] = process.argv.slice(2);
-const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+let data;
+try {
+  data = JSON.parse(fs.readFileSync(file, 'utf8'));
+} catch {
+  console.error('File Does Not Exist or Invalid Plist');
+  process.exit(1);
+}
+if (cmd === 'Print') {
+  console.log('Dict {');
+  console.log('}');
+  process.exit(0);
+}
 if (cmd === 'Print :Exclusions') {
   if (!Array.isArray(data.Exclusions)) { console.error('Print: Entry, ":Exclusions", Does Not Exist'); process.exit(1); }
   console.log('Array {');
@@ -119,6 +130,17 @@ if (cmd === 'Add :Exclusions array') {
 }
 if (cmd.startsWith('Add :Exclusions: string ')) {
   if (!Array.isArray(data.Exclusions)) { console.error('Add: ":Exclusions" Does Not Exist'); process.exit(1); }
+  const failAt = Number(process.env.MOCK_PLISTBUDDY_FAIL_ON_ADD_N || '0');
+  if (failAt > 0) {
+    const countFile = process.env.MOCK_PLISTBUDDY_ADD_COUNT_FILE;
+    const prev = countFile && fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, 'utf8').trim() || '0') : 0;
+    const next = prev + 1;
+    if (countFile) fs.writeFileSync(countFile, String(next));
+    if (next === failAt) {
+      console.error('Simulated partial PlistBuddy write failure on add #' + next);
+      process.exit(1);
+    }
+  }
   let val = cmd.slice('Add :Exclusions: string '.length);
   if (val.startsWith('"') && val.endsWith('"')) {
     val = val.slice(1, -1).replace(/\\\\"/g, '"').replace(/\\\\\\\\/g, '\\\\');
@@ -533,10 +555,45 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     const mock = makeMockEnv({ initialExclusions: [], appsCount: 0 });
     fs.mkdirSync(path.join(mock.home, '.gstack'), { recursive: true });
 
-    const r = runCli(['--apply'], mock);
+    const r = runCli(['--apply'], mock, { GSTACK_SPOTLIGHT_VERIFY_DELAY_MS: '10', GSTACK_SPOTLIGHT_VERIFY_ATTEMPTS: '2' });
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('verification failed');
     expect(r.stdout).toContain('bin/gstack-spotlight-privacy --revert ');
+  });
+
+  test('--apply partial PlistBuddy failure reports backup + revert without restarting mds, and --revert restores', () => {
+    const mock = makeMockEnv({ initialExclusions: ['/Users/keep-me'] });
+    fs.mkdirSync(path.join(mock.home, '.bun'), { recursive: true });
+    fs.mkdirSync(path.join(mock.home, '.cache'), { recursive: true });
+    const originalBytes = fs.readFileSync(mock.plistPath, 'utf8');
+    const addCountFile = path.join(mock.base, 'pb-add-count.txt');
+
+    const failed = runCli(['--apply'], mock, {
+      MOCK_PLISTBUDDY_FAIL_ON_ADD_N: '2',
+      MOCK_PLISTBUDDY_ADD_COUNT_FILE: addCountFile,
+    });
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toContain('Backup (0600):');
+    expect(failed.stdout).toContain('Revert: bin/gstack-spotlight-privacy --revert ');
+    expect(fs.existsSync(mock.launchctlLog)).toBe(false);
+    expect(fs.existsSync(mock.killallLog)).toBe(false);
+
+    const restored = runCli(['--revert'], mock);
+    expect(restored.status, restored.stdout + restored.stderr).toBe(0);
+    expect(fs.readFileSync(mock.plistPath, 'utf8')).toBe(originalBytes);
+  });
+
+  test('--revert refuses corrupted non-plist backup without overwriting target plist', () => {
+    const mock = makeMockEnv({ initialExclusions: ['/Users/keep-me'] });
+    const originalBytes = fs.readFileSync(mock.plistPath, 'utf8');
+    const badBackup = path.join(mock.base, 'corrupt.plist');
+    fs.writeFileSync(badBackup, 'not a valid plist', { mode: 0o600 });
+
+    const r = runCli(['--revert', badBackup], mock);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('not a readable plist');
+    expect(fs.readFileSync(mock.plistPath, 'utf8')).toBe(originalBytes);
+    expect(fs.existsSync(mock.launchctlLog)).toBe(false);
   });
 });
 
