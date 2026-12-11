@@ -203,6 +203,14 @@ export function receiptRun(r: ShipReceipt): ReceiptRun {
 /** Every receipt and runs block with the blank lines after it. */
 const STRIP_RE = /```gstack-(?:ship-receipt|receipt-runs)[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*/g;
 
+/** Whether a replacement receipt retries the same run at the same head (in-place update, not a new run). */
+function sameRunRetry(prior: ShipReceipt, receipt: ShipReceipt): boolean {
+  if (JSON.stringify(orderReceipt(prior)) === JSON.stringify(orderReceipt(receipt))) return true;
+  if (prior.head !== receipt.head) return false;
+  if (prior.head_tree && receipt.head_tree && prior.head_tree !== receipt.head_tree) return false;
+  return !prior.carry && !receipt.carry && prior.run !== undefined && receipt.run !== undefined && sameRun(prior.run, receipt.run);
+}
+
 /**
  * The receipt and its runs block go at the end of the body's Agent notes section, which is created when the body has
  * none; the section's other content stays above them. The section's old receipt and runs blocks and a legacy block
@@ -212,15 +220,6 @@ const STRIP_RE = /```gstack-(?:ship-receipt|receipt-runs)[ \t]*\r?\n[\s\S]*?\r?\
  * replaced in place at the top, because its Plan and issue lines sit in the readable part and a new section holding
  * only the receipt would hide them from the readers that prefer the section (a carry on an open PR, GST-1825).
  */
-/** Whether a replacement receipt retries the same run at the same head (in-place update, not a new run). */
-function sameRunRetry(prior: ShipReceipt, receipt: ShipReceipt): boolean {
-  if (prior.head !== receipt.head) return false;
-  if (prior.head_tree && receipt.head_tree && prior.head_tree !== receipt.head_tree) return false;
-  if (JSON.stringify(prior) === JSON.stringify(receipt)) return true;
-  if (!prior.carry && !receipt.carry && receipt.run !== undefined && sameRun(prior.run, receipt.run)) return true;
-  return JSON.stringify(receiptRun(prior)) === JSON.stringify(receiptRun(receipt));
-}
-
 export function placeReceipt(body: string, receipt: ShipReceipt): string {
   const ex = extractReceipt(body);
   const prior = ex.receipt;

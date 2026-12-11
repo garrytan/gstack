@@ -145,6 +145,51 @@ describe('ready refuses a READY note that never reached origin', () => {
     expect(remoteNotes(fx)).not.toBe(tipAfterRestore);
     expect(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).ready_at).toBe('2026-10-18T12:00:00.000Z');
   }, 120_000);
+
+  test('retrying original READY A after a rejected local READY B reconciles local notes so a later unrelated persist cannot overwrite origin with B', () => {
+    const fx = trainFixture();
+    fixtures.push(fx);
+    const head1 = openPr(fx, '1', { file: 'a.txt', text: 'pr 1\n' });
+    const head2 = openPr(fx, '2', { file: 'b.txt', text: 'pr 2\n' });
+    fx.repo.git('checkout', '-q', 'pr-1');
+    const tree1 = runBin(fx.repo, 'gstack-wtree', []).out.trim();
+    const pregate1 = path.join(fx.repo.root, 'pregate-1.json');
+    fs.writeFileSync(pregate1, JSON.stringify({ schema_version: 1, tree: tree1, head: head1, verdict: 'pass', checks: FULL_CHECKS }));
+    fx.write(d => { d.ci[head1] = [{ status: 'completed', conclusion: 'success' }]; d.ci[head2] = [{ status: 'completed', conclusion: 'success' }]; });
+
+    // 1. Push READY A (no-screen) for PR #1 to origin.
+    const rA = queue(fx, ['ready', '--pr', '1', '--pregate', pregate1, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T13:00:00Z' });
+    expect(rA.status, rA.err).toBe(EXIT.ok);
+
+    // 2. Write a changed READY B (screen='ok') for PR #1 while origin rejects pushes (leaves B on local notes tip).
+    const hook = path.join(fx.repo.origin, 'hooks', 'pre-receive');
+    fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const rB = queue(fx, ['ready', '--pr', '1', '--pregate', pregate1, '--screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T13:05:00Z' });
+    expect(rB.status).toBe(EXIT.refused);
+    expect(rB.err).toContain('QUEUE_READY_NOTE_UNPUSHED');
+    fs.unlinkSync(hook);
+
+    // 3. Retry READY A (--no-screen) for PR #1: must reconcile the stale local note (not skip with B left locally).
+    const rRetryA = queue(fx, ['ready', '--pr', '1', '--pregate', pregate1, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T13:10:00Z' });
+    expect(rRetryA.status, rRetryA.err).toBe(EXIT.ok);
+
+    // 4. Persist an unrelated READY for PR #2: origin must hold PR #1 = A (skipped) and PR #2 (never reverted to B).
+    fx.repo.git('checkout', '-q', 'pr-2');
+    const tree2 = runBin(fx.repo, 'gstack-wtree', []).out.trim();
+    const pregate2 = path.join(fx.repo.root, 'pregate-2.json');
+    fs.writeFileSync(pregate2, JSON.stringify({ schema_version: 1, tree: tree2, head: head2, verdict: 'pass', checks: FULL_CHECKS }));
+    const r2 = queue(fx, ['ready', '--pr', '2', '--pregate', pregate2, '--no-screen'], { GSTACK_SHIP_QUEUE_NOW: '2026-10-18T13:15:00Z' });
+    expect(r2.status, r2.err).toBe(EXIT.ok);
+
+    const originNotes = fx.repo.git('--git-dir', fx.repo.origin, 'notes', `--ref=${NOTES}`, 'list');
+    const notesText = originNotes.trim().split('\n').map(l => fx.repo.git('--git-dir', fx.repo.origin, 'cat-file', 'blob', l.split(' ')[0]));
+    const parsed = notesText.map(t => JSON.parse(t));
+    const pr1 = parsed.find((n: any) => n.kind === 'ready' && n.pr === '1' && n.head === head1);
+    const pr2 = parsed.find((n: any) => n.kind === 'ready' && n.pr === '2' && n.head === head2);
+    expect(pr1?.screen?.choice).toBe('no-screen');
+    expect(pr1?.ready_at).toBe('2026-10-18T13:00:00.000Z');
+    expect(pr2?.screen?.choice).toBe('no-screen');
+  }, 120_000);
 });
 
 describe('ready under a train policy trial-merges non-ASCII paths (GST-3200 follow-up)', () => {
