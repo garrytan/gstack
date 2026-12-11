@@ -375,7 +375,7 @@ function route(cwd: string, base: string, reviewed: string, reviewedBase: Review
   if (!/^[0-9a-f]{40,64}$/.test(now)) { r.stop('gstack-wtree printed no tree; the stage 2 comparison is blocked'); return null; }
   const changedSet = touchedPaths(cwd, reviewed, now);
   if (!changedSet) { r.stop(`the reviewed tree ${reviewed} is unreadable: a missing snapshot blocks stage 2`); return null; }
-  const baseRef = `origin/${base.replace(/^origin\//, '')}`;
+  const baseRef = `origin/${base}`;
   let sides: PatchSides | undefined;
   let touched = new Set<string>();
   let shipped = new Set<string>();
@@ -507,7 +507,7 @@ function docsFresh(cwd: string, base: string, postFile: string, moved: readonly 
       return false;
     }
   }
-  const baseRef = `origin/${base.replace(/^origin\//, '')}`;
+  const baseRef = `origin/${base}`;
   const nul = (out: string) => out.split('\0').filter(Boolean);
   const auditBase = patchBase(cwd, baseRef, record.head, parent);
   const nowBase = git(cwd, ['merge-base', baseRef, 'HEAD']).stdout.trim();
@@ -609,9 +609,9 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
   const mechanical: MechanicalConstant[] = Array.isArray(policy?.mechanical_retake) ? policy!.mechanical_retake : [];
   const reviewedBaseArg = flag('--reviewed-base');
   const fragments = typeof policy?.changelog_fragments?.dir === 'string' ? [`:(top,exclude,glob)${policy.changelog_fragments.dir.replace(/\/+$/, '')}/*.md`] : [];
-  const reviewedBase = reviewedBaseArg === undefined ? undefined : reviewedBaseCommit(cwd, `origin/${base.replace(/^origin\//, '')}`, reviewedBaseArg, [...releasePaths(policy, cwd, flag('--reviewed-tree')!, base, true).map(p => `:(top,exclude,literal)${p}`), ...fragments], r);
+  const reviewedBase = reviewedBaseArg === undefined ? undefined : reviewedBaseCommit(cwd, `origin/${base}`, reviewedBaseArg, [...releasePaths(policy, cwd, flag('--reviewed-tree')!, base, true).map(p => `:(top,exclude,literal)${p}`), ...fragments], r);
   if (reviewedBase === null) return r;
-  const baseRelease = reviewedBase?.parent ? releasePaths(policy, cwd, git(cwd, ['merge-base', `origin/${base.replace(/^origin\//, '')}`, 'HEAD']).stdout.trim(), base, true) : undefined;
+  const baseRelease = reviewedBase?.parent ? releasePaths(policy, cwd, git(cwd, ['merge-base', `origin/${base}`, 'HEAD']).stdout.trim(), base, true) : undefined;
   const routed = route(cwd, base, flag('--reviewed-tree')!, reviewedBase, release, { docsRechecked: has('--docs-rechecked'), contextReviewed: flag('--context-reviewed'), loop, audited, bookkeeping, mechanical, testCode: globs('test_code'), excluded: [...globs('review_exclude_paths'), ...forbidden], baseRelease }, r);
   if (!routed) return r;
   if (!docsFresh(cwd, base, flag('--docs-post')!, [...routed.base, ...routed.context, ...routed.mechanical, ...stampedFiles(policy, cwd, flag('--reviewed-tree')!, base)], all('--docs-requested'), flag('--docs-result'), loop ? routed.accepted : undefined, reviewedBase?.parent ? reviewedBase.commit : undefined, globs('test_code'), r)) return r;
@@ -797,6 +797,7 @@ export function push(argv: readonly string[], cwd: string): Report {
   try { if (!remote.stdout.trim()) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return r.stop(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
   if (plain.length) return r.add(`BRANCH: refused ${plain.map(f => `"${f.match}"`).join(', ')}`).stop(`the branch name ${branch} is not plain words (docs/ship-policy.md#plain-titles): rename it with git branch -m <plain words>[-<issue code>], then rerun push --branch <new name>`);
+  if (!usableBase(branch)) return r.stop(`the branch name ${branch} is not a usable branch name; an option-like branch name would be parsed by git push, so rename it with git branch -m <plain words>, then rerun push`);
   const p = git(cwd, ['push', '-u', 'origin', branch], 600_000);
   if (p.status !== 0) {
     const nff = /non-fast-forward|fetch first|rejected/.test(p.stderr);
@@ -810,8 +811,8 @@ export async function release(argv: readonly string[], cwd: string): Promise<{ t
   const normalized: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
-    if (a === '--base' && argv[i + 1] !== undefined) normalized.push(a, argv[++i]!.replace(/^origin\//, ''));
-    else if (a.startsWith('--base=')) normalized.push(`--base=${a.slice(7).replace(/^origin\//, '')}`);
+    if (a === '--base' && argv[i + 1] !== undefined) normalized.push(a, argv[++i]!.trim().replace(/^origin\//, ''));
+    else if (a.startsWith('--base=')) normalized.push('--base', a.slice(7).trim().replace(/^origin\//, ''));
     else normalized.push(a);
   }
   const [cmd, ...rest] = normalized;

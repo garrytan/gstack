@@ -460,6 +460,7 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--base") { base = argv[++i] ?? ""; explicitBase = true; }
+    else if (a.startsWith("--base=")) { base = a.slice(7); explicitBase = true; }
     else if (a === "--bump") bump = (argv[++i] ?? "") as Bump;
     else if (a === "--current-version") current = argv[++i] ?? "";
     else if (a === "--workspace-root") workspaceRoot = argv[++i];
@@ -503,7 +504,6 @@ function parseArgs(argv: string[]): { base: string; bump: Bump; current: string;
     console.error(`Error: --base must be a usable branch name (got ${JSON.stringify(base)})`);
     process.exit(2);
   }
-  if (!usableBase(base)) base = "main";
   if (!bump) {
     console.error("Error: --bump is required (major|minor|patch|micro)");
     process.exit(2);
@@ -551,7 +551,7 @@ function fetchGitClaimed(
   warnings: string[],
 ): ClaimedPR[] {
   const claims: ClaimedPR[] = [];
-  const baseShort = base.replace(/^origin\//, "");
+  const baseShort = base;
 
   // 1. The version-claim branches. FIRST try `git ls-remote --heads origin`:
   //    fresh remote data, zero local mutation. This scopes claims to branches

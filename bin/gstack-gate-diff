@@ -82,7 +82,6 @@ function parseArgs(argv: string[]): Args | string {
       args.commit = v;
     } else if (a.startsWith('-')) return `unknown option ${a}`;
     else if (a === '') return 'empty base argument';
-    else if (a === '') return 'empty base argument';
     else if (args.base !== undefined) return `unexpected extra argument ${a}`;
     else args.base = a;
   }

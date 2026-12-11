@@ -881,7 +881,8 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
 function cmdCarried(argv: string[]): number {
   const at = argv.indexOf("--base");
   if (at >= 0 && !argv[at + 1]) { console.error("usage: gstack-evidence carried [--base <branch>] [--json]"); return 2; }
-  const policyRef = `origin/${(at >= 0 ? argv[at + 1]! : resolveBaseBranch(git(["rev-parse", "--show-toplevel"]) ?? process.cwd())).replace(/^origin\//, "")}@`;
+  let policyRef: string;
+  try { policyRef = `origin/${resolveBaseBranch(git(["rev-parse", "--show-toplevel"]) ?? process.cwd(), at >= 0 ? argv[at + 1]! : undefined)}@`; } catch (e) { console.error(`gstack-evidence carried: ${e instanceof Error ? e.message : String(e)}`); return 2; }
   let records: EvidenceRecord[] = [];
   try {
     records = readJsonl<EvidenceRecord>(ledgerPath().file);

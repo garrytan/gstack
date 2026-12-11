@@ -1523,3 +1523,15 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
   }, 240_000);
 });
 const briefDirOf = (h: ReturnType<typeof host>, title: string) => briefDir(h.creates.find(c => c.title === title)?.prompt ?? '');
+
+describe('review-dispatch pass resume base mismatch', () => {
+  test('resuming a manifest built for another base refuses', () => {
+    const { dir, env } = repo();
+    const out = path.join(dir, '.state/run/resume1');
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, 'pass-manifest.json'), JSON.stringify({ version: 1, pass: 'r1p1', base: 'main', plan_lines: [], readers: [] }));
+    const r = spawnSync(path.join(BIN, 'gstack-review-dispatch'), ['pass', '--base', 'other', '--out', out, '--pass', 'r1p1'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('was built for base main, not other');
+  });
+});

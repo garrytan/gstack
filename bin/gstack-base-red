@@ -13,7 +13,7 @@
  * paused cases, 3 on timeout or an expired pause. Logic: lib/base-red.ts.
  */
 import * as fs from 'node:fs';
-import { classifyBaseRed, classifyLines, parseEvidence, readPause, waitBaseGreen, writePause } from '../lib/base-red';
+import { clean,  classifyBaseRed, classifyLines, parseEvidence, readPause, waitBaseGreen, writePause } from '../lib/base-red';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { resultLineWithDocs } from '../lib/result-codes';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
@@ -68,12 +68,12 @@ function wait(args: string[], json: boolean, repoRoot: string): number {
   const pause = readPause(file);
   if (typeof pause === 'string') { process.stderr.write(`gstack-base-red wait: ${pause}\n`); return EXIT.usage; }
   const policy = policyFor(repoRoot, pause.base, 'gstack-base-red wait');
-  if (!policy || policy === 'unavailable') { process.stderr.write(resultLineWithDocs('gstack-base-red wait', 'BASE_RED_UNCONFIGURED', `origin/${pause.base} no longer declares a usable base_red`) + '\n'); return EXIT.refused; }
+  if (!policy || policy === 'unavailable') { process.stderr.write(resultLineWithDocs('gstack-base-red wait', 'BASE_RED_UNCONFIGURED', `origin/${clean(pause.base)} no longer declares a usable base_red`) + '\n'); return EXIT.refused; }
   const timeoutSec = Number(flag(args, '--timeout') ?? 21600);
   const pollSec = Number(flag(args, '--poll') ?? 120);
   if (!(timeoutSec > 0) || !(pollSec >= 5)) { process.stderr.write('gstack-base-red wait: --timeout must be > 0 and --poll >= 5 seconds\n'); return EXIT.usage; }
   const r = waitBaseGreen({ repoRoot, pause, policy, timeoutSec, pollSec });
-  if (r.code === 'BASE_GREEN') { say(json, [`BASE_GREEN: origin/${pause.base} ${r.sha} passes ${pause.cases.length} paused case(s) after ${r.checked} base head(s); resume with /ship --resume <record>`], r); return EXIT.ok; }
+  if (r.code === 'BASE_GREEN') { say(json, [`BASE_GREEN: origin/${clean(pause.base)} ${r.sha} passes ${pause.cases.length} paused case(s) after ${r.checked} base head(s); resume with /ship --resume <record>`], r); return EXIT.ok; }
   process.stderr.write(resultLineWithDocs('gstack-base-red wait', r.code, r.detail) + '\n');
   say(json, [`BASE_RED_WAIT: ${r.code} last base ${r.sha.slice(0, 12)} (${r.checked} head(s) checked)`], r);
   return EXIT.refused;

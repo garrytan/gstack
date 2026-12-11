@@ -685,9 +685,9 @@ export function finish(rawText: string | null, source: PolicySource): LoadedPoli
  * UNAVAILABLE); the caller must never fall back to the working tree silently.
  */
 export function loadPolicyFromBase(repoRoot: string, base: string): PolicyLoad {
-  const ref = `origin/${base.replace(/^origin\//, '')}`;
+  const ref = `origin/${base}`;
   const sha = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
-  if (!sha.ok || !sha.out) return { unavailable: true, base: base.replace(/^origin\//, ''), detail: `${ref} is not a resolvable commit` };
+  if (!sha.ok || !sha.out) return { unavailable: true, base, detail: `${ref} is not a resolvable commit` };
   const source: PolicySource = { kind: 'base', ref, sha: sha.out, label: `${ref}@${sha.out.slice(0, 12)}:${SHIP_POLICY_PATH}` };
   const exists = git(repoRoot, ['cat-file', '-e', `${sha.out}:${SHIP_POLICY_PATH}`]);
   if (!exists.ok) return finish(null, { ...source, kind: 'none', label: `${ref}@${sha.out.slice(0, 12)} (no ${SHIP_POLICY_PATH})` });
