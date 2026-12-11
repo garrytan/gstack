@@ -433,6 +433,23 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
       fs.utimesSync(deadLock, past, past);
       expect(initBreaker({ runId: 'dead-lock-run', env }).exitCode).toBe(EXIT_OK);
       expect(fs.existsSync(deadLock)).toBe(false);
+      expect(fs.existsSync(`${deadLock}.reap`)).toBe(false);
+
+      // Reaping is serialized by <lock>.reap: a live reap guard blocks a concurrent reaper from touching <lock>,
+      // while a stale dead reap guard is cleared so reaping recovers cleanly.
+      const guardState = breakerStatePath('reap-guard-run', env);
+      const guardLock = `${guardState}.lock`;
+      const guardFile = `${guardLock}.reap`;
+      fs.writeFileSync(guardLock, JSON.stringify({ pid: 999_999_999, token: 'dead-guard-tok', createdAt: 1 }));
+      fs.utimesSync(guardLock, past, past);
+      fs.writeFileSync(guardFile, JSON.stringify({ pid: process.pid, token: 'active-reaper', createdAt: Date.now() }));
+      expect(() => initBreaker({ runId: 'reap-guard-run', env })).toThrow(/Breaker state is locked/);
+      expect(fs.existsSync(guardLock)).toBe(true);
+      fs.writeFileSync(guardFile, JSON.stringify({ pid: 999_999_998, token: 'crashed-reaper', createdAt: 1 }));
+      fs.utimesSync(guardFile, past, past);
+      expect(initBreaker({ runId: 'reap-guard-run', env }).exitCode).toBe(EXIT_OK);
+      expect(fs.existsSync(guardLock)).toBe(false);
+      expect(fs.existsSync(guardFile)).toBe(false);
 
       const liveState = breakerStatePath('live-lock-run', env);
       const liveLock = `${liveState}.lock`;
@@ -442,6 +459,26 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
       expect(JSON.parse(fs.readFileSync(liveLock, 'utf8')).token).toBe('live-tok');
       fs.rmSync(liveLock, { force: true });
     }
+  });
+
+  test('bin/gstack-breaker drains large piped JSON stdout without truncation', () => {
+    const env = makeEnv();
+    expect(initBreaker({ runId: 'large-json-drain', maxMutations: 50, env }).exitCode).toBe(EXIT_OK);
+    const bigReason = 'r'.repeat(12_000);
+    for (let i = 0; i < 16; i++) {
+      expect(recordBreaker({ runId: 'large-json-drain', kind: 'mutation', reason: bigReason, env }).exitCode).toBe(EXIT_OK);
+    }
+
+    const rec = runBin(BREAKER_BIN, ['record', '--run', 'large-json-drain', '--kind', 'mutation', '--reason', bigReason, '--json']);
+    expect(rec.status).toBe(EXIT_OK);
+    expect(rec.stdout.length).toBeGreaterThan(180_000);
+    const parsedRec = JSON.parse(rec.stdout);
+    expect(parsedRec.state.history).toHaveLength(17);
+
+    const st = runBin(BREAKER_BIN, ['status', '--run', 'large-json-drain']);
+    expect(st.status).toBe(EXIT_OK);
+    const parsedSt = JSON.parse(st.stdout);
+    expect(parsedSt.counts.mutations).toBe(17);
   });
 });
 

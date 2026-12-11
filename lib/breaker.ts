@@ -194,15 +194,41 @@ function readLockOwner(lockFile: string): { pid: number; token: string } | null 
 }
 
 function tryReapDeadLock(lockFile: string): boolean {
+  const reapGuard = `${lockFile}.reap`;
   try {
     const st = fs.lstatSync(lockFile);
     if (st.isSymbolicLink() || Date.now() - st.mtimeMs <= LOCK_STALE_MS) return false;
     const owner = readLockOwner(lockFile);
     if (!owner || isPidAlive(owner.pid)) return false;
-    const reaped = `${lockFile}.reap.${process.pid}.${randomBytes(4).toString('hex')}`;
-    fs.renameSync(lockFile, reaped);
-    try { fs.rmSync(reaped, { force: true }); } catch { /* ignore cleanup */ }
-    return true;
+    const guardToken = randomBytes(8).toString('hex');
+    const guardPayload = JSON.stringify({ pid: process.pid, token: guardToken, createdAt: Date.now() });
+    try {
+      fs.writeFileSync(reapGuard, guardPayload, { flag: 'wx', mode: 0o600 });
+      if (process.platform !== 'win32') { try { fs.chmodSync(reapGuard, 0o600); } catch { /* ignore */ } }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') return false;
+      try {
+        const gst = fs.lstatSync(reapGuard);
+        const gOwner = readLockOwner(reapGuard);
+        if (!gst.isSymbolicLink() && Date.now() - gst.mtimeMs > LOCK_STALE_MS && (!gOwner || !isPidAlive(gOwner.pid))) {
+          fs.rmSync(reapGuard, { force: true });
+        }
+      } catch { /* ignore stale reap guard inspection */ }
+      return false;
+    }
+    try {
+      const st2 = fs.lstatSync(lockFile);
+      if (st2.isSymbolicLink() || Date.now() - st2.mtimeMs <= LOCK_STALE_MS) return false;
+      const owner2 = readLockOwner(lockFile);
+      if (!owner2 || owner2.pid !== owner.pid || owner2.token !== owner.token || isPidAlive(owner2.pid)) return false;
+      fs.unlinkSync(lockFile);
+      return true;
+    } finally {
+      const gCur = readLockOwner(reapGuard);
+      if (gCur && gCur.pid === process.pid && gCur.token === guardToken) {
+        try { fs.rmSync(reapGuard, { force: true }); } catch { /* ignore cleanup */ }
+      }
+    }
   } catch {
     return false;
   }

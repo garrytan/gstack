@@ -229,11 +229,12 @@ function run(argv: string[]): number {
 }
 
 try {
-  process.exit(run(process.argv.slice(2)));
+  process.exitCode = run(process.argv.slice(2));
 } catch (error) {
   if (error instanceof BreakerUsageError) {
     process.stderr.write(`gstack-breaker: ${error.message}\n`);
-    process.exit(error.exitCode);
+    process.exitCode = error.exitCode;
+  } else {
+    throw error;
   }
-  throw error;
 }
