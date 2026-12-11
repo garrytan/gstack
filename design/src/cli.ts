@@ -328,7 +328,7 @@ async function main(): Promise<void> {
       if (flags["no-daemon"]) {
         await serve({
           html: flags.html as string,
-          timeout: flags.timeout ? parseInt(flags.timeout as string) : 600,
+          timeout: normalizeIntFlag(flags.timeout, { name: "timeout", def: 600, min: 1 }),
         });
       } else {
         await publishToDaemon({

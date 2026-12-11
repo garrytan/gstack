@@ -114,15 +114,27 @@ export function isSingleParenOrIifeExpression(code: string): boolean {
   return true;
 }
 
-/** Detect whether code needs a block wrapper {…} vs expression wrapper (…) inside an async IIFE. */
+function canParseJs(source: string): boolean {
+  try {
+    // Compile without invoking: parses JS identically in Bun and the Windows Node server-node.mjs bundle.
+    new Function('return ' + source);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Detect whether code needs a block wrapper {…} vs expression wrapper (…) inside an async IIFE.
+ * Parses the candidate inside both `(…)` and `[…]` so unbalanced `)` or `]` cannot break out
+ * of the wrapper and masquerade as a single expression.
+ */
 export function needsBlockWrapper(code: string): boolean {
-  const trimmed = code.trim();
-  if (isSingleParenOrIifeExpression(trimmed)) return false;
-  const clean = trimmed.replace(/;+\s*$/, '');
-  if (clean.split('\n').length > 1) return true;
-  if (/\b(const|let|var|function|class|return|throw|if|for|while|switch|try)\b/.test(clean)) return true;
-  if (clean.includes(';')) return true;
-  return false;
+  const clean = code.trim().replace(/;+\s*$/, '');
+  return !(
+    canParseJs(`(async()=>(\n${clean}\n))()`) &&
+    canParseJs(`(async()=>[\n${clean}\n])()`)
+  );
 }
 
 /** Wrap code for page.evaluate(), using async IIFE with block or expression body as needed. */
@@ -130,9 +142,11 @@ export function wrapForEvaluate(code: string): string {
   if (!hasAwait(code)) return code;
   const trimmed = code.trim();
   const cleanExpr = trimmed.replace(/;+\s*$/, '');
-  return needsBlockWrapper(trimmed)
-    ? `(async()=>{\n${code}\n})()`
-    : `(async()=>(${cleanExpr}))()`;
+  if (needsBlockWrapper(trimmed)) {
+    return `(async()=>{\n${code}\n})()`;
+  }
+  const oneLine = `(async()=>(${cleanExpr}))()`;
+  return canParseJs(oneLine) ? oneLine : `(async()=>(${cleanExpr}\n))()`;
 }
 
 /** Flags split out of `js`/`eval` args by parseOutArgs. */

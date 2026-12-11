@@ -215,4 +215,46 @@ describe('default mode (no args → latest)', () => {
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
   });
+
+  test('picks and imports the newest rollout when sessions dir and filename contain spaces', () => {
+    const sessionsDir = path.join(stateRoot, 'Jane Doe', 'codex sessions', '2026-01-01');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const writeRollout = (name: string, qid: string, mtimeIso: string) => {
+      const filePath = path.join(sessionsDir, name);
+      const meta = {
+        timestamp: mtimeIso,
+        type: 'session_meta',
+        payload: { id: qid, cwd: fixtureCwd },
+      };
+      const lines = [
+        JSON.stringify(meta),
+        JSON.stringify(agentMessage(`D1 — Choice <gstack-qid:${qid}>\nA) Keep (recommended)\nB) Drop`)),
+        JSON.stringify(userMessage('A')),
+      ];
+      fs.writeFileSync(filePath, lines.join('\n') + '\n');
+      const d = new Date(mtimeIso);
+      fs.utimesSync(filePath, d, d);
+      return filePath;
+    };
+
+    writeRollout('rollout-older session.jsonl', 'older-q', '2026-01-01T00:00:00Z');
+    writeRollout('rollout-newest session.jsonl', 'newest-q', '2026-01-02T00:00:00Z');
+
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) env[k] = v;
+    }
+    env.GSTACK_STATE_ROOT = stateRoot;
+    env.GSTACK_QUESTION_LOG_NO_DERIVE = '1';
+    delete env.GSTACK_HOME;
+    env.CODEX_SESSIONS_ROOT = path.join(stateRoot, 'Jane Doe', 'codex sessions');
+
+    const res = spawnSync(BIN, [], { env, encoding: 'utf-8', cwd: ROOT, timeout: 30_000 });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).not.toMatch(/NO_SESSIONS/);
+    expect(res.stdout).toContain('IMPORTED: 1');
+    const events = readImportedEvents();
+    expect(events.length).toBe(1);
+    expect(events[0].question_id).toBe('newest-q');
+  });
 });
