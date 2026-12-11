@@ -285,7 +285,7 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     );
   });
 
-  test('extractDescription stops at hyphenated and block YAML keys', () => {
+  test('extractDescription parses YAML scalars and stops at hyphenated and block keys', () => {
     const inlineMd = [
       '---',
       'name: sample',
@@ -303,12 +303,12 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       '---',
       '# Body',
     ].join('\n');
-    expect(extractDescription(inlineMd)).toBe('"Short inline description. (gstack)"');
+    expect(extractDescription(inlineMd)).toBe('Short inline description. (gstack)');
 
     const blockMd = [
       '---',
       'name: sample',
-      'description: |',
+      'description: |+',
       '  First line of block description.',
       '  Second line of block description. (gstack)',
       'allowed-tools:',
@@ -319,6 +319,18 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       '# Body',
     ].join('\n');
     expect(extractDescription(blockMd)).toBe('First line of block description.\nSecond line of block description. (gstack)');
+
+    const foldedPlainMd = [
+      '---',
+      'name: sample',
+      'description: First line',
+      '  continued on second line. (gstack)',
+      'allowed-tools:',
+      '  - Read',
+      '---',
+      '# Body',
+    ].join('\n');
+    expect(extractDescription(foldedPlainMd)).toBe('First line continued on second line. (gstack)');
   });
 
   test('catalog token estimate stays compressed around true descriptions (target ≤ 2300)', () => {

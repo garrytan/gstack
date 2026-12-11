@@ -18,8 +18,8 @@
  */
 
 const TRIGGER_SENTENCE = /^Use (when|whenever|to|for|after|before|on|if)\b/;
-const BOUNDARY_SENTENCE = /^(?:Not for|Skip for|Report-only|Recommendations only|For [^.!?;]{1,60},\s+use \/[a-z0-9-]+|Deploying is \/[a-z0-9-]+)\b/i;
-const HAS_BOUNDARY_CLAUSE = /\b(?:not for|skip for|report-only|recommendations only|use \/[a-z0-9-]+|deploying is \/[a-z0-9-]+)\b/i;
+const BOUNDARY_SENTENCE = /^(?:Not for|Skip for|Report-only|Recommendations only|For [^.!?;]{1,60},\s+use \/[a-z0-9-]+|Deploying is \/[a-z0-9-]+)(?![a-z0-9-])/i;
+const HAS_BOUNDARY_CLAUSE = /\b(?:not for|skip for|report-only|recommendations only|deploying is \/[a-z0-9-]+|(?:for|to)\s+[^.!?;]{1,60},\s*use \/[a-z0-9-]+)(?![a-z0-9-])/i;
 
 export const normalizeDescription = (description: string) => description.replace(/\s*\(gstack\)\s*$/, '').replace(/\s+/g, ' ').trim();
 

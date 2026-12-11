@@ -409,21 +409,23 @@ const CATALOG_DESCRIPTION_MAX = 160;
 
 /** Build the catalog-trimmed `description:` block: the lead, a short scope/negative-trigger boundary when it fits without starving triggers, then the when-to-use clause. */
 export function buildTrimmedDescription(parts: CatalogParts, triggers: string[] = []): string {
-  let lead = parts.lead.trim();
+  const originalLead = parts.lead.trim();
+  let lead = originalLead;
   const suffix = parts.hasGstackTag ? ' (gstack)' : '';
-  const sentence = triggerSentence(`${lead} ${parts.routingProse}`);
+  const sentence = triggerSentence(`${originalLead} ${parts.routingProse}`);
+  const extraTriggerSentence = sentence && sentence !== originalLead ? sentence : '';
   if (!hasBoundaryClause(lead)) {
     const boundary = boundarySentence(parts.routingProse);
     if (boundary && boundary !== lead) {
       const combined = `${lead} ${boundary}`;
       const firstTrigger = triggers.length ? triggerList(triggers.slice(0, 1), CATALOG_WHEN_MAX) : '';
-      const minWhenRoom = firstTrigger ? Math.max(20, firstTrigger.length) : (sentence && sentence !== lead ? 20 : 0);
+      const minWhenRoom = firstTrigger ? Math.max(20, firstTrigger.length) : (extraTriggerSentence ? 20 : 0);
       const rem = CATALOG_DESCRIPTION_MAX - combined.length - suffix.length - (minWhenRoom > 0 ? 1 : 0);
       if (rem >= minWhenRoom) lead = combined;
     }
   }
   const room = Math.min(CATALOG_WHEN_MAX, CATALOG_DESCRIPTION_MAX - lead.length - suffix.length - 1);
-  const when = room < 20 ? '' : triggerList(triggers, room) || (sentence && sentence !== lead ? cutWords(sentence, room) : '');
+  const when = room < 20 ? '' : triggerList(triggers, room) || (extraTriggerSentence ? cutWords(extraTriggerSentence, room) : '');
   return when ? `${lead} ${when}${suffix}` : `${lead}${suffix}`;
 }
 

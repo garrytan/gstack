@@ -283,6 +283,11 @@ describe('buildTrimmedDescription', () => {
     expect(out).toBe(`${lead} Use for: ship it, create a pr, push to main. (gstack)`);
     expect(out.length).toBeLessThanOrEqual(160);
   });
+
+  test('does not repeat a trigger-sentence lead after appending a boundary sentence', () => {
+    const out = buildTrimmedDescription(parts('Use when testing.', 'Not for deployment.'));
+    expect(out).toBe('Use when testing. Not for deployment. (gstack)');
+  });
 });
 
 describe('applyCatalogTrim', () => {
