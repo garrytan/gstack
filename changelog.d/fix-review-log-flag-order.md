@@ -1,0 +1,1 @@
+- **Order-independent flags in `gstack-review-log`:** `--finish TOKEN`, `--findings FILE`, `--payload JSON`, `--`, and the positional JSON payload now work in any argument order, `--start` accepts `--fix-range` and `--reservation ID` in any order after `--start`, and `--help` / `-h` prints usage to stdout and exits 0.
