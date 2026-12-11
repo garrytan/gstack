@@ -608,18 +608,20 @@ export async function handleMetaCommand(
       const originalViewport = page.viewportSize();
       const results: string[] = [];
 
-      for (const vp of viewports) {
-        await page.setViewportSize({ width: vp.width, height: vp.height });
-        const screenshotPath = `${prefix}-${vp.name}.png`;
-        validateOutputPath(screenshotPath);
-        await page.screenshot({ path: screenshotPath, fullPage: true });
-        await guardScreenshotPath(screenshotPath);
-        results.push(`${vp.name} (${vp.width}x${vp.height}): ${screenshotPath}`);
-      }
-
-      // Restore original viewport
-      if (originalViewport) {
-        await page.setViewportSize(originalViewport);
+      try {
+        for (const vp of viewports) {
+          await page.setViewportSize({ width: vp.width, height: vp.height });
+          const screenshotPath = `${prefix}-${vp.name}.png`;
+          validateOutputPath(screenshotPath);
+          await page.screenshot({ path: screenshotPath, fullPage: true });
+          await guardScreenshotPath(screenshotPath);
+          results.push(`${vp.name} (${vp.width}x${vp.height}): ${screenshotPath}`);
+        }
+      } finally {
+        // Always restore original viewport even if a screenshot throws mid-loop
+        if (originalViewport) {
+          await page.setViewportSize(originalViewport).catch(() => {});
+        }
       }
 
       return results.join('\n');

@@ -2,12 +2,15 @@
  * Actionable error diagnostics and retry-safety classification for browse commands.
  *
  * Responsibilities:
- *   1. wrapError(err): synchronous Playwright error translation (including
- *      click-interception call-log extraction).
+ *   1. wrapError(err): synchronous Playwright error translation (enveloping any
+ *      page-controlled call-log snippet as untrusted content).
  *   2. formatErrorWithDiagnostics(err, ctx): bounded, fault-tolerant live page
  *      diagnostics:
  *        - Missed locator/ref lookup -> up to 5 similar visible interactive controls
  *        - Intercepted/blocked click -> intercepting overlay element descriptor
+ *      All page-derived values are type-checked, length-capped, and sanitized on
+ *      the Node side, then wrapped as untrusted content (and content-filtered
+ *      for scoped tokens).
  *   3. Retry-safety proofs for fail-fast chain execution:
  *        - isProvablyReadOnlyCommand(command, args)
  *        - didErrorNotReachPage(err)
@@ -16,6 +19,9 @@
 
 import type { Frame, Locator, Page } from 'playwright';
 import type { TabSession } from './tab-session';
+import type { TokenInfo } from './token-registry';
+import { wrapUntrustedContent } from './commands';
+import { runContentFilters, wrapUntrustedPageContent } from './content-security';
 
 const MAX_SIMILAR_CONTROLS = 5;
 const MAX_DOM_SCAN = 200;
@@ -48,13 +54,15 @@ export interface ErrorDiagnosticContext {
   args?: string[];
   session?: TabSession | null;
   target?: Page | Frame | null;
+  tokenInfo?: TokenInfo | null;
+  originUrl?: string;
   timeoutMs?: number;
 }
 
 const PURE_READ_COMMANDS = new Set([
   'text', 'html', 'links', 'forms', 'accessibility',
   'css', 'attrs', 'perf', 'is', 'media', 'data', 'cookies',
-  'url', 'tabs', 'status', 'snapshot', 'screenshot', 'pdf', 'responsive',
+  'url', 'tabs', 'status', 'snapshot', 'screenshot', 'pdf',
   'inspect', 'wait', 'ux-audit',
 ]);
 
@@ -68,16 +76,21 @@ const REF_STALE_RE = /^Ref (@[ec]\d+) \(([^)]+)\) is stale\b/;
  * Strip control characters, collapse whitespace, and truncate so diagnostic
  * snippets stay single-line and low-token.
  */
-export function sanitizeSnippet(raw: string, maxLen: number): string {
+export function sanitizeSnippet(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
   const cleaned = raw.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (cleaned.length <= maxLen) return cleaned;
   return cleaned.slice(0, Math.max(0, maxLen - 1)).trimEnd() + '…';
 }
 
+function sanitizeIdent(raw: unknown, maxLen: number): string {
+  return sanitizeSnippet(raw, maxLen).replace(/\s+/g, '');
+}
+
 /**
  * Whether a command invocation is provably read-only (cannot mutate page state).
  * Excludes js/eval (arbitrary JS can mutate DOM or send POST requests),
- * storage set/clear, --clear flags on buffers, and --out disk writes.
+ * responsive (changes viewport sizes), storage set/clear, --clear flags, and --out.
  */
 export function isProvablyReadOnlyCommand(command: string, args: string[] = []): boolean {
   if (args.some(a => a === '--out' || a.startsWith('--out='))) return false;
@@ -157,7 +170,7 @@ export function didCommandResultNotReachPage(
     // plain text error
   }
   if (didErrorNotReachPage({ message: errMsg })) return true;
-  if (/was blocked by an intercepting overlay:/i.test(errMsg)) return true;
+  if (/was blocked by an intercepting overlay/i.test(errMsg)) return true;
   if (/^Selector matched multiple elements\./.test(errMsg)) return true;
   return false;
 }
@@ -178,16 +191,17 @@ export function extractInterceptingOverlayFromError(msg: string): string | null 
 
 /**
  * Synchronous Playwright error translation into actionable messages for AI agents.
+ * Any page-controlled call-log snippet is wrapped as untrusted content (or omitted
+ * in scoped fallback mode where content filters cannot run).
  */
-export function wrapError(err: any): string {
+export function wrapError(err: any, opts?: { isScoped?: boolean }): string {
   const msg = err?.message || String(err);
 
   const intercepted = extractInterceptingOverlayFromError(msg);
   if (intercepted) {
-    return (
-      `Action was blocked by an intercepting overlay: ${intercepted}\n` +
-      `Dismiss or bypass the overlay before retrying.`
-    );
+    const base = 'Action was blocked by an intercepting overlay. Dismiss or bypass the overlay before retrying.';
+    if (opts?.isScoped) return base;
+    return `${base}\n${wrapUntrustedContent(`Intercepting overlay: ${intercepted}`, 'playwright-call-log')}`;
   }
 
   if (err?.name === 'TimeoutError' || msg.includes('Timeout') || msg.includes('timeout')) {
@@ -207,15 +221,81 @@ export function wrapError(err: any): string {
   return msg;
 }
 
+/**
+ * Validate and normalize an overlay descriptor returned from untrusted page-world JS.
+ */
+export function normalizeOverlayDescriptor(raw: unknown): OverlayDescriptor | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const tag = sanitizeIdent(r.tag, 24).replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'element';
+  const id = sanitizeIdent(r.id, 40) || undefined;
+  const classes = Array.isArray(r.classes)
+    ? r.classes
+        .filter((c): c is string => typeof c === 'string')
+        .slice(0, 3)
+        .map(c => sanitizeIdent(c, 32))
+        .filter(Boolean)
+    : [];
+  const role = sanitizeSnippet(r.role, 24) || undefined;
+  const ariaModal = r.ariaModal === true ? true : undefined;
+  const text = sanitizeSnippet(r.text, 80) || undefined;
+  const dismissHint = sanitizeSnippet(r.dismissHint, 60) || undefined;
+  return {
+    tag,
+    id,
+    classes: classes.length > 0 ? classes : undefined,
+    role,
+    ariaModal,
+    text,
+    dismissHint,
+  };
+}
+
+/**
+ * Validate and normalize visible-control entries returned from untrusted page-world JS.
+ */
+export function normalizeVisibleControls(raw: unknown): VisibleControl[] {
+  if (!Array.isArray(raw)) return [];
+  const out: VisibleControl[] = [];
+  const limit = Math.min(raw.length, MAX_DOM_SCAN);
+  for (let i = 0; i < limit; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const r = item as Record<string, unknown>;
+    const tag = sanitizeIdent(r.tag, 24).replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'element';
+    const role = sanitizeSnippet(r.role, 24) || tag;
+    const name = sanitizeSnippet(r.name, 50);
+    const id = sanitizeIdent(r.id, 40) || undefined;
+    const selectorHint = sanitizeSnippet(r.selectorHint, 50) || tag;
+    const classes = sanitizeSnippet(r.classes, 60) || undefined;
+    const inputName = sanitizeSnippet(r.inputName, 40) || undefined;
+    const placeholder = sanitizeSnippet(r.placeholder, 40) || undefined;
+    out.push({
+      tag,
+      role,
+      name,
+      id,
+      selectorHint,
+      inViewport: Boolean(r.inViewport),
+      classes,
+      inputName,
+      placeholder,
+    });
+  }
+  return out;
+}
+
 export function formatOverlayDescriptor(o: OverlayDescriptor): string {
-  let desc = `<${o.tag}`;
-  if (o.id) desc += `#${o.id}`;
-  if (o.classes && o.classes.length > 0) desc += `.${o.classes.slice(0, 3).join('.')}`;
-  if (o.role) desc += ` role="${o.role}"`;
-  if (o.ariaModal) desc += ' aria-modal="true"';
+  const safe = normalizeOverlayDescriptor(o);
+  if (!safe) return '<element>';
+  let desc = `<${safe.tag}`;
+  if (safe.id) desc += `#${safe.id}`;
+  if (safe.classes && safe.classes.length > 0) desc += `.${safe.classes.slice(0, 3).join('.')}`;
+  if (safe.role) desc += ` role="${safe.role}"`;
+  if (safe.ariaModal) desc += ' aria-modal="true"';
   desc += '>';
-  if (o.text) desc += ` "${o.text}"`;
-  if (o.dismissHint) desc += ` (dismiss: ${o.dismissHint})`;
+  if (safe.text) desc += ` "${safe.text}"`;
+  if (safe.dismissHint) desc += ` (dismiss: ${safe.dismissHint})`;
   return desc;
 }
 
@@ -315,11 +395,38 @@ export function rankSimilarControls(
 export function formatSimilarControls(controls: VisibleControl[]): string {
   if (controls.length === 0) return '';
   const lines = controls.slice(0, MAX_SIMILAR_CONTROLS).map((c) => {
+    const role = sanitizeSnippet(c.role || c.tag, 24) || 'element';
     const label = c.name ? ` "${sanitizeSnippet(c.name, 50)}"` : '';
     const hint = c.selectorHint ? ` (${sanitizeSnippet(c.selectorHint, 50)})` : '';
-    return `  - ${c.role || c.tag}${label}${hint}`;
+    return `  - ${role}${label}${hint}`;
   });
   return `Similar visible controls (${lines.length}):\n${lines.join('\n')}`;
+}
+
+function wrapDiagnosticContent(
+  diagText: string,
+  ctx?: ErrorDiagnosticContext,
+): string | null {
+  const isScoped = Boolean(ctx?.tokenInfo && ctx.tokenInfo.clientId !== 'root');
+  let origin = ctx?.originUrl || '';
+  if (!origin && ctx?.session) {
+    try { origin = ctx.session.getPage().url(); } catch { origin = ''; }
+  }
+  if (!origin) origin = 'active-page';
+
+  if (isScoped) {
+    const filterResult = runContentFilters(diagText, origin, ctx?.command || 'error');
+    if (filterResult.blocked) {
+      return null;
+    }
+    const label = ctx?.command ? `${ctx.command} diagnostic` : 'error diagnostic';
+    return wrapUntrustedPageContent(
+      diagText,
+      label,
+      filterResult.warnings.length > 0 ? filterResult.warnings : undefined,
+    );
+  }
+  return wrapUntrustedContent(diagText, origin);
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
@@ -370,7 +477,7 @@ async function probeInterceptingOverlay(
 
   let refPoint: { cx: number; cy: number } | null = null;
   if (refLocator) {
-    refPoint = await withTimeout(
+    const rawPt = await withTimeout(
       refLocator.evaluate((el) => {
         const r = el.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) return null;
@@ -378,12 +485,15 @@ async function probeInterceptingOverlay(
       }),
       timeoutMs,
     );
+    if (rawPt && typeof rawPt.cx === 'number' && typeof rawPt.cy === 'number' && Number.isFinite(rawPt.cx) && Number.isFinite(rawPt.cy)) {
+      refPoint = rawPt;
+    }
   }
 
-  return withTimeout(
+  const rawOverlay = await withTimeout(
     target.evaluate(({ sel, point }) => {
       const clean = (s: string, max: number) => s.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
-      const describe = (chosen: Element): OverlayDescriptor => {
+      const describe = (chosen: Element) => {
         const classes = typeof (chosen as HTMLElement).className === 'string'
           ? (chosen as HTMLElement).className.trim().split(/\s+/).filter(Boolean).slice(0, 3)
           : [];
@@ -401,7 +511,7 @@ async function probeInterceptingOverlay(
             /close|dismiss/i.test(btn.id || '') ||
             /close|dismiss/i.test(bCls)
           ) {
-            const bSel = btn.id ? `#${btn.id}` : btn.tagName.toLowerCase();
+            const bSel = btn.id ? `#${clean(btn.id, 40)}` : btn.tagName.toLowerCase();
             dismissHint = bLabel ? `"${bLabel}" (${bSel})` : bSel;
             break;
           }
@@ -470,6 +580,8 @@ async function probeInterceptingOverlay(
     }, { sel: selector || '', point: refPoint }),
     timeoutMs,
   );
+
+  return normalizeOverlayDescriptor(rawOverlay);
 }
 
 async function collectVisibleControls(
@@ -577,84 +689,94 @@ async function collectVisibleControls(
     timeoutMs,
   );
 
-  return collected ?? [];
+  return normalizeVisibleControls(collected);
 }
 
 /**
  * Translate Playwright/browse errors and enrich with bounded live DOM
  * diagnostics for intercepted clicks and missed locator/ref lookups.
- * Always fails gracefully if page inspection throws or times out.
+ * All page-derived diagnostics are Node-sanitized and wrapped as untrusted
+ * content (and content-filtered for scoped tokens). Always fails gracefully.
  */
 export async function formatErrorWithDiagnostics(
   err: any,
   ctx?: ErrorDiagnosticContext,
 ): Promise<string> {
-  const msg = err?.message || String(err);
-  const timeoutMs = ctx?.timeoutMs ?? DEFAULT_DIAG_TIMEOUT_MS;
-  const selector = extractTargetSelector(ctx?.command, ctx?.args);
+  const isScoped = Boolean(ctx?.tokenInfo && ctx.tokenInfo.clientId !== 'root');
+  try {
+    const msg = err?.message || String(err);
+    const timeoutMs = ctx?.timeoutMs ?? DEFAULT_DIAG_TIMEOUT_MS;
+    const selector = extractTargetSelector(ctx?.command, ctx?.args);
 
-  let target: Page | Frame | null = ctx?.target ?? null;
-  if (!target && ctx?.session) {
-    try {
-      target = ctx.session.getActiveFrameOrPage();
-    } catch {
-      target = null;
-    }
-  }
-
-  // 1. Intercepted / blocked click or pointer action
-  if (/intercepts pointer events/i.test(msg)) {
-    let refLocator: Locator | null = null;
-    if (selector && (selector.startsWith('@e') || selector.startsWith('@c')) && ctx?.session) {
+    let target: Page | Frame | null = ctx?.target ?? null;
+    if (!target && ctx?.session) {
       try {
-        const resolved = await ctx.session.resolveRef(selector);
-        if ('locator' in resolved) refLocator = resolved.locator;
+        target = ctx.session.getActiveFrameOrPage();
       } catch {
-        refLocator = null;
+        target = null;
       }
     }
 
-    const liveOverlay = target
-      ? await probeInterceptingOverlay(target, selector, refLocator, timeoutMs)
-      : null;
-    const callLogOverlay = extractInterceptingOverlayFromError(msg);
-    const overlaySummary = liveOverlay
-      ? formatOverlayDescriptor(liveOverlay)
-      : callLogOverlay || '(unknown overlay element)';
+    // 1. Intercepted / blocked click or pointer action
+    if (/intercepts pointer events/i.test(msg)) {
+      let refLocator: Locator | null = null;
+      if (selector && (selector.startsWith('@e') || selector.startsWith('@c')) && ctx?.session) {
+        try {
+          const resolved = await ctx.session.resolveRef(selector);
+          if ('locator' in resolved) refLocator = resolved.locator;
+        } catch {
+          refLocator = null;
+        }
+      }
 
-    const actionPrefix = ctx?.command === 'click'
-      ? (selector ? `Click on "${selector}"` : 'Click')
-      : (selector ? `Action (${ctx?.command || 'interact'}) on "${selector}"` : 'Action');
-    return (
-      `${actionPrefix} was blocked by an intercepting overlay: ${overlaySummary}\n` +
-      `Dismiss or bypass the overlay before retrying.`
-    );
-  }
+      const liveOverlay = target
+        ? await probeInterceptingOverlay(target, selector, refLocator, timeoutMs)
+        : null;
+      const callLogOverlay = extractInterceptingOverlayFromError(msg);
+      const overlaySummary = liveOverlay
+        ? formatOverlayDescriptor(liveOverlay)
+        : callLogOverlay;
 
-  // 2. Missed locator / ref lookup (ref not found, stale ref, or locator timeout)
-  const baseMsg = wrapError(err);
-  const staleMatch = msg.match(REF_STALE_RE);
-  const isRefMiss = REF_NOT_FOUND_RE.test(msg) || Boolean(staleMatch);
-  const isLocatorTimeout =
-    (err?.name === 'TimeoutError' || /timeout/i.test(msg)) &&
-    LOCATOR_TIMEOUT_RE.test(msg);
+      const actionPrefix = ctx?.command === 'click'
+        ? (selector ? `Click on "${selector}"` : 'Click')
+        : (selector ? `Action (${ctx?.command || 'interact'}) on "${selector}"` : 'Action');
+      const base = `${actionPrefix} was blocked by an intercepting overlay. Dismiss or bypass the overlay before retrying.`;
 
-  if ((isRefMiss || isLocatorTimeout) && target) {
-    const controls = await collectVisibleControls(target, timeoutMs);
-    if (controls.length > 0) {
-      const similar = rankSimilarControls(
-        controls,
-        {
-          selector,
-          command: ctx?.command,
-          staleHint: staleMatch?.[2],
-        },
-        MAX_SIMILAR_CONTROLS,
-      );
-      const block = formatSimilarControls(similar);
-      if (block) return `${baseMsg}\n${block}`;
+      if (!overlaySummary) return base;
+      const wrapped = wrapDiagnosticContent(`Intercepting overlay: ${overlaySummary}`, ctx);
+      return wrapped ? `${base}\n${wrapped}` : base;
     }
-  }
 
-  return baseMsg;
+    // 2. Missed locator / ref lookup (ref not found, stale ref, or locator timeout)
+    const baseMsg = wrapError(err, { isScoped });
+    const staleMatch = msg.match(REF_STALE_RE);
+    const isRefMiss = REF_NOT_FOUND_RE.test(msg) || Boolean(staleMatch);
+    const isLocatorTimeout =
+      (err?.name === 'TimeoutError' || /timeout/i.test(msg)) &&
+      LOCATOR_TIMEOUT_RE.test(msg);
+
+    if ((isRefMiss || isLocatorTimeout) && target) {
+      const controls = await collectVisibleControls(target, timeoutMs);
+      if (controls.length > 0) {
+        const similar = rankSimilarControls(
+          controls,
+          {
+            selector,
+            command: ctx?.command,
+            staleHint: staleMatch?.[2],
+          },
+          MAX_SIMILAR_CONTROLS,
+        );
+        const block = formatSimilarControls(similar);
+        if (block) {
+          const wrapped = wrapDiagnosticContent(block, ctx);
+          if (wrapped) return `${baseMsg}\n${wrapped}`;
+        }
+      }
+    }
+
+    return baseMsg;
+  } catch {
+    return wrapError(err, { isScoped });
+  }
 }

@@ -24,16 +24,8 @@ export interface SettleAfterActionOptions {
   navTimeoutMs?: number;
 }
 
-const DEFAULT_REQUEST_CAP_MS = 400;
+const DEFAULT_REQUEST_CAP_MS = 600;
 const DEFAULT_NAV_TIMEOUT_MS = 2000;
-
-function safeUrl(page: Page): string {
-  try {
-    return page.url();
-  } catch {
-    return '';
-  }
-}
 
 function isClosed(page: Page): boolean {
   try {
@@ -111,11 +103,10 @@ export async function settleAfterAction(
 
   const requestCapMs = opts?.requestCapMs ?? DEFAULT_REQUEST_CAP_MS;
   const navTimeoutMs = opts?.navTimeoutMs ?? DEFAULT_NAV_TIMEOUT_MS;
-  const urlBefore = safeUrl(page);
   const mainFrame = typeof page.mainFrame === 'function' ? page.mainFrame() : null;
 
   let acceptingNewRequests = true;
-  let navStarted = false;
+  let fullDocNavStarted = false;
   let mainFrameNavigated = false;
   let pendingNavRequest: Request | null = null;
   let navRequestDone = false;
@@ -128,7 +119,7 @@ export async function settleAfterAction(
   const navCommitPromise = new Promise<void>((resolve) => { resolveNavCommit = resolve; });
 
   const checkDrained = () => {
-    if (pendingTriggered.size === 0 || navStarted) {
+    if (pendingTriggered.size === 0 || fullDocNavStarted) {
       resolveDrained?.();
     }
   };
@@ -136,7 +127,7 @@ export async function settleAfterAction(
   const onRequest = (req: Request) => {
     const isMainNav = req.isNavigationRequest() && (!mainFrame || req.frame() === mainFrame);
     if (isMainNav) {
-      navStarted = true;
+      fullDocNavStarted = true;
       pendingNavRequest = req;
       navRequestDone = false;
       resolveDrained?.();
@@ -172,8 +163,11 @@ export async function settleAfterAction(
   };
 
   const onFrameNavigated = (frame: Frame) => {
-    if (!mainFrame || frame === mainFrame) {
-      navStarted = true;
+    // Only treat framenavigated as a full-document commit when a main-frame
+    // navigation request was actually issued; same-document SPA pushState/hash
+    // navigations must still drain any XHR/fetch requests they triggered.
+    if ((!mainFrame || frame === mainFrame) && (pendingNavRequest !== null || fullDocNavStarted)) {
+      fullDocNavStarted = true;
       mainFrameNavigated = true;
       resolveNavCommit?.();
       resolveDrained?.();
@@ -192,18 +186,14 @@ export async function settleAfterAction(
 
     // Give click/change handlers one page macrotask to kick off synchronous or
     // microtask-queued fetch()/location changes before closing the capture window.
-    if (!navStarted) {
+    if (!fullDocNavStarted) {
       const flushStatus = await flushPageMacrotask(page);
-      if (flushStatus === 'navigated') navStarted = true;
+      if (flushStatus === 'navigated') fullDocNavStarted = true;
     }
 
     // Freeze the tracked set so background polling loops firing after the action
     // never keep extending the settle wait.
     acceptingNewRequests = false;
-
-    if (!navStarted && safeUrl(page) !== urlBefore) {
-      navStarted = true;
-    }
 
     const waitForTriggeredNav = async () => {
       const navStart = Date.now();
@@ -217,7 +207,7 @@ export async function settleAfterAction(
       }
     };
 
-    if (navStarted) {
+    if (fullDocNavStarted) {
       await waitForTriggeredNav();
       return;
     }
@@ -225,13 +215,13 @@ export async function settleAfterAction(
     if (pendingTriggered.size > 0) {
       const drained = await waitWithCap(drainedPromise, requestCapMs);
       if (isClosed(page)) return;
-      if (navStarted) {
+      if (fullDocNavStarted) {
         await waitForTriggeredNav();
         return;
       }
       if (drained) {
         const postFlush = await flushPageMacrotask(page);
-        if (postFlush === 'navigated' || navStarted || safeUrl(page) !== urlBefore) {
+        if (postFlush === 'navigated' || fullDocNavStarted) {
           await waitForTriggeredNav();
         }
       }

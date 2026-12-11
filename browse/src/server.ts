@@ -42,7 +42,7 @@ import { detachSession } from './cdp-inspector';
 // Bun.spawn used instead of child_process.spawn (compiled bun binaries
 // fail posix_spawn on all executables including /bin/bash)
 import { safeUnlink, safeUnlinkQuiet, safeKill } from './error-handling';
-import { didErrorNotReachPage, formatErrorWithDiagnostics } from './error-diagnostics';
+import { didErrorNotReachPage, formatErrorWithDiagnostics, wrapError } from './error-diagnostics';
 import {
   findAvailablePort, formatExplicitPortUnavailableError, formatRandomPortUnavailableError,
 } from './port-allocator';
@@ -1298,10 +1298,15 @@ async function handleCommandInternalImpl(
     const didNotReachPage = didErrorNotReachPage(err);
     let activeSession = null;
     try { activeSession = browserManager.getActiveSession(); } catch { activeSession = null; }
-    let errorMsg = withRefusal(
-      await formatErrorWithDiagnostics(err, { command, args, session: activeSession }),
-      startTime,
-    );
+    let diagMsg: string;
+    try {
+      diagMsg = await formatErrorWithDiagnostics(err, {
+        command, args, session: activeSession, tokenInfo, originUrl: browserManager.getCurrentUrl(),
+      });
+    } catch {
+      diagMsg = wrapError(err, { isScoped: Boolean(tokenInfo && tokenInfo.clientId !== 'root') });
+    }
+    let errorMsg = withRefusal(diagMsg, startTime);
     const hint = browserManager.getFailureHint();
     if (hint) errorMsg += '\n' + hint;
     return { status: 500, result: JSON.stringify({ error: errorMsg }), json: true, didNotReachPage };
