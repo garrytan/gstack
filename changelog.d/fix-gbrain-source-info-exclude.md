@@ -1,0 +1,1 @@
+- **Keep consumer `.gitignore` files clean during `/sync-gbrain`:** `gstack-gbrain-sync` now writes `.gbrain-source` to the repository's local `git rev-parse --git-path info/exclude` (covering the main checkout, subdirectories, and linked worktrees through the common gitdir) instead of modifying or creating a tracked `.gitignore`.
