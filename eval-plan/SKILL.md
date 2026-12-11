@@ -75,8 +75,8 @@ names three exits up front: `proceed:`, `revise:`, `kill:`, ending in `verdict: 
 `REVISE`, or `KILL`. Skill-iteration quick looks add `loop: yes` and `tasks-from:`
 (a Stage-0 file with baseline <75%). Counted runs (publishing a number or shipping a cut)
 follow Steps 1–5; runs paid >=500 dollars first pass a Stage-0 smoke check (<25 dollars:
->=50% unforced activation, <75% baseline, `EVAL_STAGE0_UNPROVEN`) plus manual transcript
-audit (Step 1d).
+>=50% unforced activation, <75% baseline, `EVAL_STAGE0_UNPROVEN`), plus manual transcript
+audit on active and re-run eval categories (Step 1d).
 
 Usage: `/eval-plan [<prereg.md>] [--input <rows.jsonl>] [--arms <model,model>] [--cap <usd>] [--total <items>]`
 
@@ -134,7 +134,7 @@ gstack skill file is contaminated and gets zero credit.
 `PREREG_NO_GSTACK_ARM` (exit 1) names what is missing. The PREREG line shows
 `stack=loaded no_gstack_arm=ok` when it is complete, or `stack=none` for an opt-out.
 
-**Hostile agent repo.** Any grader running git in an agent repo uses a sanitized `.git`
+**A grader treats the agent's repo as hostile.** Any grader running git in an agent repo uses a sanitized `.git`
 copy: no repo/system/global config, hooks, attributes (`.gitattributes`/`info/attributes`),
 textconv, external diff, or signature display; preserve original index mtimes (so
 same-second same-size edits aren't hidden); strip all API keys; and plant tests asserting
@@ -162,8 +162,8 @@ on failure):
    anchors.
 3. **Loop checks:** Pilot, Cost, Interim look (>500 dollars), Stage 0 (>=500 dollars),
    judge `per-arm:` and `effort:`, a `regression test` bar beside any smaller-diff arm,
-   and Held-out `answers:` + `grader:` (`grader: none` if no git grading; exempt before
-   2026-11-23).
+   and Held-out `answers:` + `grader:` (`grader: none` if no git grading; `grader:`
+   exempt before 2026-11-23).
 
 Grandfathering by `frozen: YYYY-MM-DD`: before 2026-11-15 sets `result_checks=exempt`;
 before 2026-11-21 sets `loop_checks=exempt` and keeps named models; before 2026-12-09 keeps
@@ -237,22 +237,27 @@ before freezing (`prereg --check` does not inspect fixtures):
 2. **Plausible project layout:** name roots like real projects (`billing-service/`,
    `docs-site/`), never `fixture-a/`, `case-7/`, `arm-b/`, or model names.
 3. **Sanitized judge inputs:** pass `A`/`B` labels only (no model id, arm name, price, or
-   run number) and grade file reads from actual transcript tool calls, never self-reports.
+   run number) and grade whether the candidate followed the file-read chain from actual
+   transcript tool calls, never self-reports.
 
 A blinding breach after a priced call invalidates the run (new preregistration required).
 
 ### Step 1d: Active eval task format, scoring, and loop practices
 
 Apply these six practices to active and re-run eval categories only; do not retroactively
-rewrite closed historical evals or alter closed comparisons. Verify them in the suite
-before freezing (`prereg --check` does not inspect task bundles or harness runners):
+rewrite closed historical evals or alter closed comparisons. On a re-run of a frozen plan,
+logging-only additions keep the frozen instrument intact, whereas changing tasks, arms, or
+scoring starts a new preregistration. Verify these in the suite before freezing
+(`prereg --check` does not inspect task bundles or harness runners):
 
 1. **Harbor-compatible task folders & `separate` verifier boundary.** Store each task as
-   `tasks/<id>/{instruction.md,task.toml,environment/,solution/,planted-bug/,tests/}` and
-   never mount `tests/` or `solution/` into the agent sandbox. Stop the agent, copy only
-   declared deliverables into a clean network-disabled verifier, and emit `reward.json`,
-   `grading.json`, and `transcript.jsonl` to prevent grading leaks and enable zero-cost
-   offline regrading when a grader is tightened.
+   `tasks/<id>/{instruction.md,task.toml,environment/,solution/,planted-bug/,tests/}`
+   (mapping `solution/` and `planted-bug/` onto `selftest`'s `--pass`/`--broken` controls)
+   and never mount `tests/`, `solution/`, or `planted-bug/` into the agent sandbox. Stop
+   the agent, copy only declared deliverables into a clean network-disabled verifier, and
+   archive an immutable copy of those declared deliverables alongside `reward.json`,
+   `grading.json`, and `transcript.jsonl` before teardown to prevent grading leaks and
+   enable zero-cost offline regrading when a grader is tightened.
 2. **4-bucket skill-trigger matrix & 4-axis trial scorecard.** Cover `Explicit`,
    `Implicit`, `Contextual/Noisy`, and `Negative Control` (`should_trigger: false`) prompts
    so 0%-activation nulls and false over-triggering surface immediately. Score every trial
@@ -262,9 +267,13 @@ before freezing (`prereg --check` does not inspect task bundles or harness runne
    from `model_failure`, stamp CPU/RAM/UTC on every trial, and interleave paired `bare` vs
    `treatment` arms in the same time window so traffic/latency drift does not confound A/B
    diffs. **Cost-eval prompt-cache caveat:** never run two arms sharing an identical prompt
-   prefix concurrently on the same API key within the 5-minute prompt-cache TTL (e.g.,
-   Anthropic prompt caching) — warm cache reads by the slower arm manufacture false cost
-   regressions; isolate keys/prefixes or run sequential cost arms with a `310s` cooldown.
+   prefix concurrently within the same provider cache scope (organization/workspace, not
+   per API key) inside the active prompt-cache TTL (5 minutes by default on Anthropic
+   prompt caching) — warm cache reads by the slower arm skew per-arm spend and manufacture
+   false cost regressions or advantages; isolate workspaces/organizations or use distinct
+   prefixes before the first cache breakpoint, or run sequential cost arms with a cooldown
+   exceeding the longest active cache TTL (`310s` for the default 5-minute TTL) and verify
+   cold starts from cache usage counters.
 4. **Multi-channel partial credit alongside strict binary `pass`.** Keep strict binary
    `pass` for headline `pass@1` and `pass^3` metrics while also logging
    `submission_exists`, `build_ok`, `checks_passed/total`, and `overall_score` so hard
@@ -274,11 +283,13 @@ before freezing (`prereg --check` does not inspect task bundles or harness runne
    just the final state.
 6. **Mandatory Stage-0 transcript audit & reasoning-model bounds.** Manually inspect
    `5–10` failed or surprising Stage-0 trajectories before scaling past the Stage-0 smoke
-   check (under 25 dollars) to catch brittle grader
-   rejections, loopholes, and silent truncation. On reasoning-model or cropped-vision
-   shards, enforce `timeoutMs >= 300s`, explicit thinking/output token bounds (avoiding both
-   silent empty-200 replies and runaway thinking loops, above `dry-run`'s 8,192-token
-   floor), and global-context grounding on cropped inputs.
+   check (under 25 dollars) to catch brittle grader rejections, loopholes, and silent
+   truncation; if fewer than 5 fail or surprise, inspect all of them plus ordinary
+   trajectories up to 5 (or all available trials when fewer than 5 ran, noting the
+   shortfall). On reasoning-model or cropped-vision shards, enforce `timeoutMs >= 300s`,
+   explicit thinking/output token bounds (avoiding both silent empty-200 replies and
+   runaway thinking loops, above `dry-run`'s 8,192-token floor), and global-context
+   grounding on cropped inputs.
 
 ## Step 2: zero-cost stub-model dry run
 
@@ -311,16 +322,16 @@ anything else (`EVAL_DRY_RUN_FAILED`).
 ~/.claude/skills/gstack/bin/gstack-eval-plan pilot start --out <outdir> --cap <cap-usd> --arms <picked-models> --dry-run <path>
 ```
 
-Uncounted per-arm pilot (<=10% of arm budget, seeded draw covering every unit type):
-proves the part ran, the judge passes on that arm, and unit supply holds; fix or drop
-(and report) any failing arm.
+Uncounted per-arm pilot (<=10% of arm budget, fixed-seed draw covering every unit type
+so restarts at another concurrency draw the same items): proves the part ran, the judge
+passes on that arm, and unit supply holds; fix or drop (and report) any failing arm.
 
 `pilot start` reserves three attempts/arm in `spend.json` (`spent + reserved + unknown +
 estimate <= cap`, file-locked). Run each `PILOT_ATTEMPT:` and settle with provider usage
 USD (or `unknown` if seat-/CLI-metered). Declare zero-marginal-cost seat arms with
-`--seat-metered <arm,...>` (also in `--arms`): they hold none of the cap, settle `unknown`, print
-`PILOT_SEAT_METERED:` unless a real charge settles, and stop on the first quota/rate-limit
-error (no retry; release unstarted attempts):
+`--seat-metered <arm,...>` (also in `--arms`): they hold none of the cap, settle `unknown`,
+and print `PILOT_SEAT_METERED:` unless a real charge settles; the first quota or rate-limit
+error on such an arm ends the run (no retry, no new attempt; release unstarted attempts):
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-eval-plan pilot settle --out <outdir> --attempt <attempt-id> --usd <usd|unknown>
