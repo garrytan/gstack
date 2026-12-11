@@ -547,6 +547,19 @@ describe('bin/gstack-test-knockout end-to-end (TS/JS)', () => {
     expect(topOnlyReport.files).toEqual(['src/five.ts']);
     expect(topOnlyReport.results).toEqual([]);
     expect(topOnlyReport.summary.total).toBe(0);
+
+    // 5. Files marked -diff in .gitattributes and unrelated large non-source files do not drop targets or bloat diff output
+    git(['checkout', '--', 'src/five.ts']);
+    fs.writeFileSync(path.join(dir, '.gitattributes'), '*.js -diff\n');
+    fs.writeFileSync(path.join(dir, 'src', 'attr.js'), 'export function untouched() { return 1; }\n\nexport function edited() { return 2; }\n');
+    fs.writeFileSync(path.join(dir, 'data.csv'), 'header\n');
+    git(['add', '.gitattributes', 'src/attr.js', 'data.csv']);
+    git(['commit', '-q', '-m', 'add gitattributes and data']);
+    fs.writeFileSync(path.join(dir, 'src', 'attr.js'), 'export function untouched() { return 1; }\n\nexport function edited() { return 3; }\n');
+    fs.writeFileSync(path.join(dir, 'data.csv'), 'x'.repeat(200_000) + '\n');
+    const attrHunks = resolveDiffHunks(dir, 'HEAD');
+    expect([...attrHunks.keys()]).toEqual(['src/attr.js']);
+    expect(attrHunks.get('src/attr.js')).toEqual([{ start: 3, end: 3 }]);
   });
 });
 
