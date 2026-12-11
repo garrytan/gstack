@@ -1,0 +1,1 @@
+- `bun run analytics` no longer crashes with `TypeError ... localeCompare` once `skill-usage.jsonl` holds skill-end or telemetry rows, and it counts each skill run once instead of up to three times. Contributed by @Barack-zero-to-one
