@@ -1446,6 +1446,51 @@ checked-out HEAD, when the receipt records `gstack_version` without
 `class` one of the four no-stop defaults. /gstack-ship passes the branch's
 `gstack-no-stop` ledger here ([review-policy.md#no-stop](review-policy.md#no-stop)).
 
+<a id="run-manifest"></a>
+**`run_manifest`.** Optional traceability record linking a session, commit,
+pull request, issue, prompt digest, model, and spend into eval regression
+suites (`lib/run-manifest.ts`). Populated on `gstack-ship-receipt write`
+whenever any of `--prompt-sha <sha>` (or `--skill-file <path>` plus
+repeatable `--overlay <path>` and optional `--root <dir>`),
+`--resolved-model <model>`, `--base-sha <sha>`, `--cost-usd <n>`,
+`--issue-id <id>`, or `--session-id <id>` is passed. `--spend-usd` remains
+intact on top-level `spend_usd` and also serves as the fallback for
+`run_manifest.cost_usd` when `--cost-usd` is omitted. Every `run_manifest`
+carries `manifest_sha`, an unkeyed SHA-256 integrity checksum over the sorted
+canonical JSON of its other fields, plus PR and head binding checked by
+`validateReceipt` and `gstack-ship-receipt verify` (carried receipts keep the
+original reviewed head in `carry.from` while still rejecting manifests copied
+from unrelated PRs or commits). Because `manifest_sha` is an unkeyed digest
+stored alongside the fields, it catches accidental edits, drift, and
+single-field changes without recomputation rather than replacing a keyed
+signature against an actor who can rewrite both fields and digest together.
+`prompt_sha` hashes the exact bytes of `SKILL.md` and sorted active overlays
+using null- and length-prefixed framing (`gstack-prompt-sha\0v1\0<count>\0`
+plus `v1\0<role>\0<relpath>\0<bytes>\0<raw>\0`), so a 1-byte edit to any
+file changes the digest deterministically; pass the same `--root` (or omit it
+consistently) across `manifest-hash`, `write`, and `verify` so relative paths
+frame identically. Use `gstack-ship-receipt manifest-hash --skill-file <path>
+[--overlay <path>...] [--root <dir>] [--expected <sha>] [--json]` to compute
+or check `prompt_sha` with zero side effects, and `gstack-ship-receipt verify
+(--pr <n> | --body <file>) [--skill-file <path> [--overlay <path>...] [--root
+<dir>]] [--json]` to check manifest integrity, PR/head binding (when `--pr` is
+passed, also verifying PR number presence and the PR's live `headRefOid`), and
+optional on-disk prompt bytes; legacy receipts without `run_manifest` pass
+`verify` cleanly. `gstack-telemetry-log` accepts the matching optional flags
+(`--prompt-sha`, `--resolved-model`, `--base-sha`, `--cost-usd`,
+`--issue-id`, `--pr`, `--head`), keeps `skill-usage.jsonl` strictly
+anonymous (none of those 7 fields are written to `skill-usage.jsonl`), and when
+telemetry is enabled (tier is not `off`) appends the verified local-only
+manifest record (`session_id`, `skill`, `ts`, valid manifest fields, and
+`manifest_sha`) to the regular file `$ANALYTICS_DIR/run-manifests.jsonl`
+(enforcing mode `0600` on the open descriptor, refusing symlinks, never synced
+to Supabase) whenever any manifest flag is supplied. On public repositories
+with anonymous telemetry enabled, omit `--session-id` from
+`gstack-ship-receipt write` if you want uploaded `skill-usage.jsonl` rows
+unlinkable to public PR receipts; the local `run-manifests.jsonl` sidecar still
+joins `skill-usage.jsonl` via `session_id` and the PR receipt via `head`, `pr`,
+and `prompt_sha`.
+
 **`review_loop_exception`.** Removed in GST-3562 part 4. `write --review-loop-exception`
 refuses with [`REVIEW_LOOP_EXCEPTION_INVALID`](../crew/docs/troubleshooting.md#review-loop-exception-invalid)
 and writes nothing: an open finding at the round cap ships only as a

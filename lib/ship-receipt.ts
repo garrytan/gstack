@@ -20,6 +20,7 @@ import { rerunMarker } from './run-evidence';
 import { stampFileKind, versionStampOnly } from './pregate/stamp-only';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { outsideVoiceProblem } from './outside-voice-record';
+import { validateRunManifest, verifyReceiptManifestBinding, type RunManifest } from './run-manifest';
 
 export const RECEIPT_FENCE = 'gstack-ship-receipt';
 
@@ -56,15 +57,15 @@ export function publicReceiptLeaks(receipt: unknown): string[] {
   return out;
 }
 
-const KEY_ORDER: Array<keyof ShipReceipt | 'docs'> = [
+const KEY_ORDER: Array<keyof ShipReceipt | 'docs' | 'run_manifest'> = [
   'schema_version', 'pr', 'head', 'version', 'base', 'gated_tree', 'predecessor', 'tree', 'gate_reuse', 'gate', 'ci', 'ci_carried', 'spend_usd', 'calls',
   'session_kind', 'artifacts_consumed', 'run', 'thread', 'policy', 'queue_mode', 'preregistration', 'history',
   'head_tree', 'product_patch_id', 'gstack_version', 'review_depth', 'pregate', 'requires_remote', 'issues', 'approval', 'docs', 'review_loop',
-  'cleared_by_trailer', 'cleared_by_review', 'ruled_notes', 'gate_dispositions', 'mechanical', 'review_targeted', 'outside_voice', 'design', 'review_exclude', 'review_exclude_fallback', 'docs_audit_read', 'carry', 'base_red', 'flaky_exception', 'no_stop',
+  'cleared_by_trailer', 'cleared_by_review', 'ruled_notes', 'gate_dispositions', 'mechanical', 'review_targeted', 'outside_voice', 'design', 'review_exclude', 'review_exclude_fallback', 'docs_audit_read', 'carry', 'base_red', 'flaky_exception', 'no_stop', 'run_manifest',
 ];
 
 /** Keys in the fixed order so identifiers lead; undefined values are dropped. */
-export function orderReceipt(input: Partial<ShipReceipt> & { docs?: unknown }): ShipReceipt {
+export function orderReceipt(input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest }): ShipReceipt {
   const out: Record<string, unknown> = {};
   for (const key of KEY_ORDER) if ((input as Record<string, unknown>)[key] !== undefined) out[key] = (input as Record<string, unknown>)[key];
   for (const key of Object.keys(input)) if (!(key in out) && (input as any)[key] !== undefined) out[key] = (input as any)[key];
@@ -77,6 +78,15 @@ export function validateReceipt(receipt: unknown): ValidationError[] {
   const voice = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).outside_voice : undefined;
   const problem = voice === undefined || errors.some(e => e.path.includes('outside_voice')) ? undefined : outsideVoiceProblem(voice);
   if (problem) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.outside_voice', message: problem });
+  const manifest = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).run_manifest : undefined;
+  if (manifest !== undefined) {
+    for (const msg of validateRunManifest(manifest).errors) {
+      errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.run_manifest', message: msg });
+    }
+    for (const m of verifyReceiptManifestBinding(receipt as Record<string, unknown>)) {
+      errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.run_manifest', message: m.reason });
+    }
+  }
   return errors;
 }
 

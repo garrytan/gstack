@@ -60,6 +60,9 @@ NO_SWEEP=""
 # Next-telemetry fields (docs/privacy.md): fixed lists, a random session id, versions.
 HOST=""; MODEL_FAMILY=""; INVOKED=""; EXIT_REASON=""; CHECKS=""; ROUTING=""
 HARNESS_SESSION=""; FROM_VERSION=""; UPGRADE_ERROR=""
+# Optional local-only run-manifest fields (written to run-manifests.jsonl, never skill-usage.jsonl)
+HAS_MANIFEST_FLAG=""
+PROMPT_SHA=""; RESOLVED_MODEL=""; BASE_SHA=""; COST_USD=""; ISSUE_ID=""; PR_NUM=""; HEAD_SHA=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -89,6 +92,13 @@ while [ $# -gt 0 ]; do
     --harness-session) HARNESS_SESSION="$2"; shift 2 ;;
     --from-version)    FROM_VERSION="$2"; shift 2 ;;
     --upgrade-error)   UPGRADE_ERROR="$2"; shift 2 ;;
+    --prompt-sha)      HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then PROMPT_SHA="$2"; shift 2; else shift; fi ;;
+    --resolved-model)  HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then RESOLVED_MODEL="$2"; shift 2; else shift; fi ;;
+    --base-sha)        HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then BASE_SHA="$2"; shift 2; else shift; fi ;;
+    --cost-usd)        HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then COST_USD="$2"; shift 2; else shift; fi ;;
+    --issue-id)        HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then ISSUE_ID="$2"; shift 2; else shift; fi ;;
+    --pr)              HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then PR_NUM="$2"; shift 2; else shift; fi ;;
+    --head)            HAS_MANIFEST_FLAG=1; if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then HEAD_SHA="$2"; shift 2; else shift; fi ;;
     *) shift ;;
   esac
 done
@@ -394,6 +404,31 @@ printf '{"v":1,"ts":"%s","event_type":"%s","skill":"%s","session_id":"%s","gstac
   "$HOST_FIELD" "$MODEL_FIELD" "$INVOKED_FIELD" "$EXIT_FIELD" "$CHECKS_FIELD" "$ROUTING_FIELD" \
   "$HSESS_FIELD" "$FROM_FIELD" "$UPGRADE_ERR_FIELD" \
   "$REPO_SLUG" "$BRANCH" >> "$JSONL_FILE" 2>/dev/null || true
+
+# Local-only run-manifest sidecar (0600, never read or uploaded by gstack-telemetry-sync).
+# Joins locally to skill-usage.jsonl via session_id and to gstack-ship-receipt via
+# head/pr/prompt_sha/manifest_sha using the shared lib/run-manifest.ts contract.
+if [ -n "$HAS_MANIFEST_FLAG" ]; then
+  MANIFEST_FILE="$ANALYTICS_DIR/run-manifests.jsonl"
+  printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s' \
+    "$TS" "$SKILL" "$SESSION_ID" "$PROMPT_SHA" "$RESOLVED_MODEL" "$BASE_SHA" "$COST_USD" "$ISSUE_ID" "$PR_NUM" "$HEAD_SHA" \
+    | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_MANIFEST_FILE="$MANIFEST_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+const { appendTelemetryRunManifest } = await import(process.env.GSTACK_LIB_DIR + "/run-manifest.ts");
+const parts = (await Bun.stdin.text()).split("\0");
+appendTelemetryRunManifest(process.env.GSTACK_MANIFEST_FILE!, {
+  ts: parts[0] ?? "",
+  skill: parts[1] ?? "",
+  session_id: parts[2] || undefined,
+  prompt_sha: parts[3] || undefined,
+  resolved_model: parts[4] || undefined,
+  base_sha: parts[5] || undefined,
+  cost_usd: parts[6] || undefined,
+  issue_id: parts[7] || undefined,
+  pr: parts[8] || undefined,
+  head: parts[9] || undefined,
+});
+' 2>/dev/null || true
+fi
 
 # ─── Trigger sync if tier is not off ─────────────────────────
 SYNC_CMD="$GSTACK_DIR/bin/gstack-telemetry-sync"

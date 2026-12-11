@@ -76,6 +76,7 @@ import { hasReceiptFooter, isReceiptFooterEnabled, removeReceiptFooter, syncRece
 import { readMechanicalLines } from '../lib/ship-mechanical';
 import { patchId, productPatchAgainstBase, productRules, productSpec, verifiedOutputs } from '../lib/ship-receipt-patch';
 import { runCalls } from '../lib/ship-clock';
+import { computePromptSha, findMissingFlagOperands, runManifestFromCli, verifyReceiptManifestBinding, verifyRunManifest, type RunManifest } from '../lib/run-manifest';
 
 const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block (docs/ship-policy.md#ship-receipt)
 
@@ -128,6 +129,12 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
   docs-caps [--base <ref>]            /ship Step 14.5: one DOCS_CAP: <path> <bytes>/<max> ok|over line per docs.caps entry of the
                                       reviewed policy (origin/<base>'s .gstack/ship-policy.json; --policy <file> reads that file
                                       instead); any over (or absent) file exits 1 (DOCS_AUDIT_BLOCKED)
+  verify --pr <n> [--repo <r>] | --body <file> [--skill-file <path> [--overlay <path>...] [--root <dir>]] [--json]
+                                      verify receipt schema, PR/head binding, and (when present) run_manifest integrity checksum
+                                      (manifest_sha, plus prompt_sha against disk when --skill-file is supplied; pass the same --root
+                                      used at write/manifest-hash); legacy receipts without run_manifest pass cleanly
+  manifest-hash --skill-file <path> [--overlay <path>...] [--root <dir>] [--expected <sha>] [--json]
+                                      compute deterministic prompt_sha over SKILL.md and sorted active overlay files (zero side effects)
 
 write flags: --pr --head --base --version --gated-tree --predecessor --gate <json|@file> --ci <json|@file> --spend-usd
   --calls <n> | --budget-record <rec> (calls=: the run's calls from the call log since gstack-ship-budget start; lib/ship-clock.ts)
@@ -182,6 +189,8 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   targeted verdict does (#3859) (RECEIPT_INVALID, RECEIPT_CARRY_REFUSED).
   --approval-run <autoplan run dir> (repeatable; resolves plan-sha citations) (W2: a class declared in origin/<base>'s
   .gstack/approval-classes.json with hits needs a citation that resolves and binds to its effects: APPROVAL_CITATION_MISSING)
+  --prompt-sha <sha> | --skill-file <path> [--overlay <path>...] [--root <dir>] --resolved-model <model> --base-sha <sha>
+  --cost-usd <n> --issue-id <id> --session-id <id> (all optional; attach canonical run_manifest with manifest_sha integrity checksum)
   --out <file> --body <pr-body.md>. Defaults: head=HEAD, base=origin/HEAD's branch, version=the
   version source at HEAD ("none" when HEAD has no version source, no policy stamp file and no CHANGELOG), session_kind=$GSTACK_SESSION_KIND (gstack-session-kind), tree/gate_reuse/gated_tree/predecessor
   from --receipt when given.
@@ -407,7 +416,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     return EXIT.fail;
   }
   if (approval.kind === 'ok' && approval.note) process.stderr.write(approval.note + '\n');
-  let input: Partial<ShipReceipt> & { docs?: unknown };
+  let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest };
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
     const loopRaw = jsonArg(flag(rest, '--review-loop'));
@@ -428,13 +437,38 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     for (const t of byReview) process.stderr.write(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const open = ruledOpen.filter(id => !byTrailer.some(t => t.id === id) && !byReview.some(t => t.id === id));
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }
+    const prRaw = flag(rest, '--pr');
+    const prVal = prRaw !== undefined ? Number(prRaw) : undefined;
+    const spendRaw = flag(rest, '--spend-usd');
+    const spendVal = spendRaw !== undefined ? (Number.isFinite(Number(spendRaw)) ? Number(spendRaw) : spendRaw) : undefined;
+    const missingManifestOperands = findMissingFlagOperands(rest, [
+      '--prompt-sha', '--skill-file', '--overlay', '--root', '--resolved-model', '--base-sha', '--cost-usd', '--issue-id', '--session-id',
+    ]);
+    if (missingManifestOperands.length > 0) {
+      throw new Error(`${missingManifestOperands.join(', ')} requires a value`);
+    }
+    const resolvedHead = headSha ?? head;
+    const runManifest = runManifestFromCli({
+      promptSha: flag(rest, '--prompt-sha'),
+      skillFile: flag(rest, '--skill-file'),
+      overlays: flags(rest, '--overlay'),
+      rootDir: flag(rest, '--root'),
+      resolvedModel: flag(rest, '--resolved-model'),
+      baseSha: flag(rest, '--base-sha'),
+      costUsdRaw: flag(rest, '--cost-usd'),
+      fallbackSpendUsd: spendVal,
+      issueId: flag(rest, '--issue-id'),
+      sessionId: flag(rest, '--session-id'),
+      pr: typeof prVal === 'number' && Number.isInteger(prVal) && prVal >= 1 ? prVal : undefined,
+      head: resolvedHead,
+    });
     input = {
-      schema_version: 1, pr: flag(rest, '--pr') !== undefined ? Number(flag(rest, '--pr')) : undefined, head,
+      schema_version: 1, pr: prVal, head: resolvedHead,
       version: flag(rest, '--version') ?? receiptVersion(repoRoot, head, base), base,
       gated_tree: flag(rest, '--gated-tree') ?? tree?.gated_tree, predecessor: flag(rest, '--predecessor') ?? tree?.predecessor?.recorded_head ?? undefined,
       tree: tree?.tree, gate_reuse: tree ? `${tree.gate_reuse} (${tree.gate_reuse_reason})` : undefined,
       gate: jsonArg(flag(rest, '--gate')), ci: jsonArg(flag(rest, '--ci')), ci_carried: carried,
-      spend_usd: flag(rest, '--spend-usd') !== undefined ? (Number.isFinite(Number(flag(rest, '--spend-usd'))) ? Number(flag(rest, '--spend-usd')) : flag(rest, '--spend-usd')) : undefined,
+      spend_usd: spendVal,
       calls: callsArg(rest),
       session_kind: sessionKind, artifacts_consumed: flag(rest, '--artifacts-consumed'), run: runFlag(rest), thread: flag(rest, '--thread'),
       policy: flag(rest, '--policy') ?? tree?.policy, queue_mode: flag(rest, '--queue-mode'), preregistration: flag(rest, '--preregistration'), history: flag(rest, '--history'),
@@ -448,6 +482,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       docs_audit_read: excludeBound.read,
       no_stop: noStopArg(flag(rest, '--no-stop')),
       outside_voice: outsideVoiceArg(flag(rest, '--outside-voice')),
+      ...(runManifest ? { run_manifest: runManifest } : {}),
     };
   } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: ${e.message}\n`); return EXIT.usage; }
   if (input.pr !== undefined && !Number.isInteger(input.pr)) { process.stderr.write('gstack-ship-receipt write: --pr must be an integer\n'); return EXIT.usage; }
@@ -1471,12 +1506,171 @@ function cmdAbandoned(rest: string[]): number {
   return EXIT.ok;
 }
 
+function cmdManifestHash(rest: string[], json: boolean): number {
+  const missing = findMissingFlagOperands(rest, ['--skill-file', '--overlay', '--root', '--expected']);
+  if (missing.length > 0) {
+    process.stderr.write(`gstack-ship-receipt manifest-hash: ${missing.join(', ')} requires a value\n`);
+    return EXIT.usage;
+  }
+  const skillFile = flag(rest, '--skill-file');
+  if (!skillFile) {
+    process.stderr.write('gstack-ship-receipt manifest-hash: --skill-file <path> is required\n');
+    return EXIT.usage;
+  }
+  const overlays = flags(rest, '--overlay');
+  const rootDir = flag(rest, '--root');
+  const expected = flag(rest, '--expected');
+  let res: ReturnType<typeof computePromptSha>;
+  try {
+    res = computePromptSha({ skillPath: skillFile, overlayPaths: overlays, rootDir });
+  } catch (e: any) {
+    process.stderr.write(`gstack-ship-receipt manifest-hash: ${e?.message ?? String(e)}\n`);
+    return EXIT.fail;
+  }
+  const ok = expected === undefined || res.prompt_sha === expected;
+  if (json) {
+    process.stdout.write(JSON.stringify({ ok, ...(expected !== undefined ? { expected } : {}), ...res }) + '\n');
+  } else {
+    process.stdout.write(`${res.prompt_sha}\n`);
+  }
+  if (!ok) {
+    process.stderr.write(`gstack-ship-receipt manifest-hash: prompt_sha mismatch (expected ${expected}, computed ${res.prompt_sha})\n`);
+    return EXIT.fail;
+  }
+  return EXIT.ok;
+}
+
+function cmdVerify(rest: string[], json: boolean): number {
+  const missing = findMissingFlagOperands(rest, ['--body', '--pr', '--repo', '--skill-file', '--overlay', '--root']);
+  if (missing.length > 0) {
+    process.stderr.write(`gstack-ship-receipt verify: ${missing.join(', ')} requires a value\n`);
+    return EXIT.usage;
+  }
+  const skillFile = flag(rest, '--skill-file');
+  const overlays = flags(rest, '--overlay');
+  if (overlays.length > 0 && !skillFile) {
+    process.stderr.write('gstack-ship-receipt verify: --overlay requires --skill-file\n');
+    return EXIT.usage;
+  }
+  const rootDir = flag(rest, '--root');
+  const bodyFile = flag(rest, '--body');
+  const prArg = flag(rest, '--pr');
+  if (bodyFile !== undefined && prArg !== undefined) {
+    process.stderr.write('gstack-ship-receipt verify: pass --pr <n> or --body <file>, not both\n');
+    return EXIT.usage;
+  }
+  let body: string;
+  let requestedPr: number | undefined;
+  let liveHead: string | undefined;
+  if (bodyFile !== undefined) {
+    try { body = fs.readFileSync(bodyFile, 'utf8'); } catch (e: any) {
+      process.stderr.write(`gstack-ship-receipt verify: ${bodyFile} is unreadable (${e?.message?.split('\n')[0] ?? String(e)}); fix: pass a readable --body file\n`);
+      return EXIT.fail;
+    }
+  } else if (prArg !== undefined && /^[1-9]\d*$/.test(prArg)) {
+    requestedPr = Number(prArg);
+    const repo = flag(rest, '--repo');
+    const r = gh(['pr', 'view', prArg, ...(repo ? ['--repo', repo] : []), '--json', 'body,headRefOid']);
+    if (!r.ok) {
+      process.stderr.write(`gstack-ship-receipt verify: gh pr view ${prArg} failed: ${r.err.split('\n')[0]}\n`);
+      return EXIT.fail;
+    }
+    try {
+      const parsed = JSON.parse(r.out);
+      body = String(parsed.body ?? '');
+      if (typeof parsed.headRefOid !== 'string' || !/^[0-9a-f]{12,64}$/i.test(parsed.headRefOid)) {
+        process.stderr.write(`gstack-ship-receipt verify: gh pr view returned no headRefOid for PR #${prArg}\n`);
+        return EXIT.fail;
+      }
+      liveHead = parsed.headRefOid.toLowerCase();
+    } catch {
+      process.stderr.write('gstack-ship-receipt verify: gh returned no JSON body\n');
+      return EXIT.fail;
+    }
+  } else {
+    process.stderr.write('gstack-ship-receipt verify: --pr <n> or --body <file> is required\n');
+    return EXIT.usage;
+  }
+  const ex = extractReceipt(body);
+  if (!ex.found) {
+    process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_MISSING', requestedPr !== undefined ? `PR #${requestedPr}` : (bodyFile ?? 'body')) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, found: false, legacy: false, mismatches: [], errors: [] }) + '\n');
+    return EXIT.fail;
+  }
+  if (!ex.receipt) {
+    for (const e of ex.errors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, mismatches: [], errors: ex.errors }) + '\n');
+    return EXIT.fail;
+  }
+  const receiptObj = ex.receipt as unknown as Record<string, unknown>;
+  const manifest = receiptObj.run_manifest;
+  const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
+  const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
+  if (liveHead !== undefined) {
+    const recHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
+    const matchesLive = recHead === liveHead || (recHead.length >= 12 && liveHead.startsWith(recHead));
+    if (!matchesLive) {
+      liveHeadMismatch.push({
+        field: 'head',
+        expected: liveHead,
+        actual: receiptObj.head,
+        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match PR #${requestedPr} live head (${liveHead.slice(0, 12)})`,
+      });
+    }
+  }
+  if (manifest === undefined) {
+    if (nonManifestErrors.length > 0) {
+      for (const e of nonManifestErrors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
+      if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, mismatches: [], errors: nonManifestErrors }) + '\n');
+      return EXIT.fail;
+    }
+    const legacyMismatches = [...liveHeadMismatch];
+    if (requestedPr !== undefined && (typeof receiptObj.pr !== 'number' || receiptObj.pr !== requestedPr)) {
+      legacyMismatches.push({
+        field: 'pr',
+        expected: requestedPr,
+        actual: receiptObj.pr,
+        reason: receiptObj.pr === undefined
+          ? `receipt is missing pr; cannot bind to requested PR #${requestedPr}`
+          : `receipt.pr (${receiptObj.pr}) does not match requested PR #${requestedPr}`,
+      });
+    }
+    if (skillFile !== undefined) {
+      legacyMismatches.push({ field: 'run_manifest', expected: 'present', actual: undefined, reason: 'receipt has no run_manifest to verify against --skill-file' });
+    }
+    if (legacyMismatches.length > 0) {
+      for (const m of legacyMismatches) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${m.field}: ${m.reason}`) + '\n');
+      if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, receipt: ex.receipt, mismatches: legacyMismatches, errors: [] }) + '\n');
+      return EXIT.fail;
+    }
+    process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: true, receipt: ex.receipt, mismatches: [] }) + '\n' : 'MANIFEST_VERIFY: legacy (no run_manifest)\n');
+    return EXIT.ok;
+  }
+  const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
+  const bindingMismatches = verifyReceiptManifestBinding(receiptObj, { pr: requestedPr });
+  const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch];
+  const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;
+  if (!ok) {
+    for (const e of nonManifestErrors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
+    for (const m of allMismatches) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${m.field}: ${m.reason}`) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, mismatches: allMismatches, errors: ex.errors, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}) }) + '\n');
+    return EXIT.fail;
+  }
+  const m = manifest as RunManifest;
+  const parts = [`manifest_sha=${m.manifest_sha.slice(0, 12)}`];
+  if (m.prompt_sha) parts.push(`prompt_sha=${m.prompt_sha.slice(0, 12)}`);
+  process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: false, receipt: ex.receipt, run_manifest: m, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}), mismatches: [] }) + '\n' : `MANIFEST_VERIFY: ok ${parts.join(' ')}\n`);
+  return EXIT.ok;
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   if (cmd === 'write') return cmdWrite(rest, json);
   if (cmd === 'read') return cmdRead(rest, json);
+  if (cmd === 'verify') return cmdVerify(rest, json);
+  if (cmd === 'manifest-hash') return cmdManifestHash(rest, json);
   if (cmd === 'result') return cmdResult(rest, json);
   if (cmd === 'census') return cmdCensus(rest, json);
   if (cmd === 'carry') return cmdCarry(rest, json);
