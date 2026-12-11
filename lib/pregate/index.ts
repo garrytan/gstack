@@ -25,6 +25,7 @@ import { policyFloorCheck } from './checks/policy-floor';
 import { regenCheck } from './checks/regen';
 import { secretsCheck } from './checks/secrets';
 import { straysCheck } from './checks/strays';
+import { diffGuardCheck } from './checks/diff-guard';
 import { timingCheck } from './checks/timing';
 import { NON_DOWNGRADABLE, PREGATE_CONFIG_PATH, userPolicyAbsent } from './config';
 import { sha256, withFingerprint } from './context';
@@ -36,7 +37,7 @@ import { parseRunReceipt, parseRunRef, runChanged, runReceiptFields, skipRefusal
 import type { CheckDef, CheckResult, PregateContext, Stage } from './types';
 import { displayNamePattern, workflowCallers } from './workflows';
 
-export const CHECKS: readonly CheckDef[] = [regenCheck, secretsCheck, straysCheck, literalsCheck, policyFloorCheck, timingCheck, guardsCheck, lanesCheck];
+export const CHECKS: readonly CheckDef[] = [regenCheck, secretsCheck, straysCheck, literalsCheck, policyFloorCheck, timingCheck, diffGuardCheck, guardsCheck, lanesCheck];
 export const CHECK_IDS = CHECKS.map(c => c.id);
 export const PREGATE_OUT_REL = '.gstack/tmp/pregate.json';
 /** Where `--stage guards` (the pre-push housekeeping guards) writes by default, so it never replaces the full run's file. */
@@ -264,6 +265,11 @@ export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: Wtre
   if (recordedBase && recordedBase !== shipBase) return { ok: false, code: 'PREGATE_STALE', message: `pregate.json was recorded against origin/${recordedBase}, but this ships against origin/${shipBase}; its checks and clears used origin/${recordedBase}'s policy and run profiles`, current: false, uncleared };
   const policyChange = userPolicyChange(file);
   if (policyChange) return { ok: false, code: 'PREGATE_STALE', message: policyChange, current: false, uncleared };
+  const dgWaivedHead = file.checks.find(c => c.id === 'diff-guard')?.inputs?.trailers_head;
+  if (dgWaivedHead) {
+    const headNow = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', timeout: 10_000 }).stdout?.trim();
+    if (headNow !== dgWaivedHead) return { ok: false, code: 'PREGATE_STALE', message: `diff-guard relied on a commit-trailer waiver at ${dgWaivedHead.slice(0, 12)}, but HEAD is now ${(headNow || 'unknown').slice(0, 12)}; rerun gstack-pregate`, current: false, uncleared };
+  }
   const current = true;
   const failed = file.checks.filter(c => c.status === 'fail');
   if (failed.length) return { ok: false, code: 'PREGATE_LANE_FAILED', message: `${failed.length} check(s) failed: ${failed.map(c => c.id).join(', ')}`, current, uncleared };

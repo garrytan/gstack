@@ -9,8 +9,10 @@
  * PREGATE_HEAD_POLICY_LOOSENS. A branch behind its base is compared with the
  * copy at its merge base and runs the base tip's policy plus its additions, so
  * a lane the base gained later never reads as a removal. With no trusted policy
- * at all, the head file is a bootstrap and runs as written. `sealed` is not
- * compared: its guard reads the base branch's copy itself.
+ * at all, the head file is a bootstrap and runs as written, except `diff_guard`
+ * and `warn` entries for `diff-guard` which keep trusted defaults until the
+ * policy lands on base. `sealed` is not compared: its guard reads the base
+ * branch's copy itself.
  */
 import { spawnSync } from '../spawn-sync';
 import * as fs from 'node:fs';
@@ -20,7 +22,7 @@ import { PREGATE_CONFIG_PATH, loadConfigFromHead, parseConfig, type ConfigLoad, 
 
 type Loaded = Exclude<ConfigLoad, { unavailable: true }>;
 
-const FROZEN = ['runner', 'empty_lanes', 'selection', 'warn', 'strays', 'local', 'local_skip', 'guards', 'serial_patterns', 'price_file', 'stall_timeout_s', 'timeout_s', 'remote_gate', 'allowlist'] as const;
+const FROZEN = ['runner', 'empty_lanes', 'selection', 'warn', 'strays', 'diff_guard', 'local', 'local_skip', 'guards', 'serial_patterns', 'price_file', 'stall_timeout_s', 'timeout_s', 'remote_gate', 'allowlist'] as const;
 
 const canonical = (v: unknown): unknown => {
   if (Array.isArray(v)) return v.map(canonical).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -60,7 +62,17 @@ function forkCopy(repoRoot: string, mergeBase: string, knownChecks: readonly str
 /** The policy a `--policy-from head` run uses over `trusted`, or what the head file loosens. */
 export function headPolicy(repoRoot: string, trusted: Loaded, mergeBase: string, base: string, knownChecks: readonly string[]): { load: Loaded; explain: string[] } | { loosens: string[] } {
   const head = loadConfigFromHead(repoRoot, knownChecks) as Loaded;
-  if (trusted.kind === 'none' || head.errors.length) return { load: head, explain: [] };
+  if (head.errors.length) return { load: head, explain: [] };
+  if (trusted.kind === 'none') {
+    if (head.kind === 'none') return { load: head, explain: [] };
+    const warn = head.config.warn.filter(w => w !== 'diff-guard');
+    const overridden = !same(trusted.config.diff_guard, head.config.diff_guard) || warn.length !== head.config.warn.length;
+    if (!overridden) return { load: head, explain: [] };
+    return {
+      load: { ...head, config: { ...head.config, diff_guard: trusted.config.diff_guard, warn } },
+      explain: [`head bootstrap: diff_guard and warn['diff-guard'] keep trusted defaults until ${PREGATE_CONFIG_PATH} lands on ${base}`],
+    };
+  }
   if (head.kind === 'none') return { loosens: [`${PREGATE_CONFIG_PATH} is absent at head while ${trusted.label} declares a policy`] };
   const ref = (trusted.kind === 'base' && forkCopy(repoRoot, mergeBase, knownChecks)) || trusted.config;
   const { loosens, adds } = headPolicyDiff(ref, head.config, base);

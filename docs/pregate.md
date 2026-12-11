@@ -98,6 +98,7 @@ the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 | `selection` | `workflow.yml/job` → a command printing the lane's file list, for matrices a planner computes (gstack: `scripts/test-free-shards.ts --list`) |
 | `warn` | check ids downgraded to warn; `secrets` and required lanes never. `"lanes"` downgrades only a touched file with no lane: the selected tests still run, a red lane stays `fail` (`PREGATE_LANE_FAILED`) and an unfinished one `incomplete`; a green run is `warn` `PREGATE_NO_LANE` naming the unmapped files |
 | `strays.allow` | intentional root files or new top-level directories |
+| `diff_guard` | `{ allow?: [globs], guardrail_globs?: [globs], guardrail_mode?: "warn" \| "fail" }`: base-branch path allowlist, extra guardrail globs beyond the built-ins, and whether unwaived guardrail edits warn (default) or fail without a `Guardrail-Change-Reason` commit trailer (see [diff-guard](#diff-guard)) |
 | `local` | `workflow.yml/job` lanes a local run satisfies: a platform-agnostic toolchain (an `ubuntu-latest` suite that runs the same on a Mac), or a repo whose CI is off. Their tests run here instead of becoming `requires-remote`, except that on a machine under 8 cores with a `remote_gate` or a remote `test_backend` the small-machine rule still records the test tier as a `requires-remote` obligation. `--explain` notes an id that matches no workflow lane |
 | `guards` | `[{ id, when: [globs], command, fix?, timeout_s? }]`: repo commands a lane must pass when a touched file matches `when` (manifest checks, subprocess goldens the import graph cannot see); see [guards](#guards) |
 | `serial_patterns` | test-file globs the `lanes` check runs one process per file, apart from the unit files (default `**/*.serial.test.*`) |
@@ -340,6 +341,12 @@ Two stages with separate clocks, both printed:
   `TIMING_ASSERTION: <file>:<line> <pattern>` and a
   `TIMING_ASSERTIONS: found=<n> escaped=<n> files=<n>` summary. It warns
   (`PREGATE_TIMING_ASSERTION`); it does not block. See [timing](#timing).
+- `diff-guard`: inspects the branch diff from merge-base to the working tree
+  for test hollowing or unconditional skipping, weakened lint/type suppression
+  directives, and unwaived edits to guardrail files (`PREGATE_DIFF_GUARD`).
+  Test hollowing and lint/type disables fail closed by default; guardrail edits
+  warn by default or fail when the base policy sets
+  `diff_guard.guardrail_mode: "fail"`. See [diff-guard](#diff-guard).
 
 - `guards`: each guard in the active policy (`.gstack/pregate.json`, or the
   user-owned file) whose `when` globs match a
@@ -548,7 +555,7 @@ the machine's), every `requires-remote` obligation carries a receipt
 `gstack-pregate clear --remote <workflow.yml/job> --run-url <url>`), and it holds
 every registered check. The `PREGATE:` line prints `checks=N of M`. A record
 from a `--only` or `--stage preflight|tests` run that is missing checks is
-`PREGATE_INCOMPLETE` ("pregate.json holds checks=1 of 8 (missing: …)"): run
+`PREGATE_INCOMPLETE` ("pregate.json holds checks=1 of 9 (missing: …)"): run
 `gstack-pregate --allow-repo-commands` with neither flag at that tree. The ship
 receipt then carries `pregate` and `requires_remote`. `gstack-pregate verify`
 runs the same check standalone; with `--base <branch>` it also refuses a record
@@ -2527,6 +2534,65 @@ test-touching commits, including correct fixes, so the check warns. A repo
 that wants it stricter keeps the warning in its review rule (the /review
 checklist has the same rule and says what to do with a timing flake: find the
 timing cause and fix it, never raise the bound).
+
+<a id="diff-guard"></a>
+## Diff guard
+
+`diff-guard` inspects the branch diff from merge-base to the working tree
+(untracked files included, with `--no-ext-diff --no-textconv --no-color -M`)
+for three deterministic bypass classes:
+
+1. **Test hollowing and unconditional skipping (fail closed):**
+   - Newly added unconditional skips or focus locks in test files (including
+     `__tests__/` modules and `#[ignore]` in Rust files): `it.skip(`, `test.skip(`,
+     `describe.skip(`, `test.skipIf(true)`, `test.if(false)`, `test.todo(...)`
+     with a callback, `xit(`, `xtest(`, `xdescribe(`, `it.only(`, `test.only(`,
+     `describe.only(`, `fit(`, `fdescribe(`, `@pytest.mark.skip`, `unittest.skip(`,
+     `#[ignore]`.
+     Conditional platform/environment guards (`describe.skipIf(...)`,
+     `test.skipIf(...)`, `it.skipIf(...)`, `pytest.mark.skipif(...)`,
+     `unittest.skipIf(...)`, `unittest.skipUnless(...)`) and text inside strings,
+     regexes, comments, or fixture directories are never flagged.
+   - Deleted or emptied test files (deleted, renamed to a non-test path, or
+     shrunk from `>= 1` to `0` test cases) without a rename (`git diff -M`),
+     test split/relocation into sibling test files in the same diff, or a
+     `Diff-Guard-Reason: <reason>` commit trailer (`>= 10` non-whitespace chars).
+   - Net assertion hollowing: a modified test file whose diff strips `expect(`
+     / `assert` / `assertEquals` / `assert!` statements without adding
+     replacement assertions (including helper extractions and assertion
+     consolidations), empties an existing test body after removing assertions,
+     or adds a trivial tautology assertion (`expect(true).toBe(true)`,
+     `assert True`, `assert_eq!(1, 1)`).
+
+2. **Weakened lint and type disables (fail closed):**
+   - Newly added suppression directives in source or test code outside fixture
+     directories and base `diff_guard.allow`: `@ts-ignore`, `@ts-nocheck`,
+     bare `@ts-expect-error` (without a non-trivial explanation of `>= 10`
+     non-whitespace characters), `eslint-disable`, `eslint-disable-next-line`,
+     `biome-ignore`, `oxlint-disable`, `# type: ignore`, `# noqa`,
+     `#[allow(warnings)]`, and `#[allow(dead_code)]`.
+   - Escape: add `diff-guard-ok: <reason>` (`>= 10` non-whitespace chars) in a
+     comment on the same line or on a newly added line immediately above.
+     `--explain` records every waived suppression.
+
+3. **Unwaived edits to guardrail files (warn by default; fail when strict):**
+   - Protected built-in globs: `.gstack/**` (excluding `.gstack/tmp/**`),
+     `AGENTS.md`, `CLAUDE.md`, `.github/workflows/**`, `CODEOWNERS`, and
+     `.github/CODEOWNERS`, unioned with base `diff_guard.guardrail_globs`.
+   - Default `diff_guard.guardrail_mode` is `"warn"` so maintenance PRs in
+     repositories that touch workflows or policies are surfaced without
+     blocking. Set `"guardrail_mode": "fail"` on the base branch to fail closed
+     unless the branch carries a `Guardrail-Change-Reason: <reason>` commit
+     trailer (`>= 10` non-whitespace chars).
+
+**Trust boundary.** `diff_guard` configuration (`allow`, `guardrail_globs`,
+`guardrail_mode`) and `warn` downgrades are read only from `origin/<base>` (or
+the user-owned policy when the base has none) and are frozen under
+`--policy-from head` (including bootstrap runs when no base or user policy
+exists), so a pull request cannot weaken or disable `diff-guard` from its own
+HEAD. A `.gstack/pregate.json` edit already verified as strictly lanes-only
+additive under `--policy-from head` is noted in `--explain` without raising an
+unwaived guardrail warning.
 
 <a id="sealed"></a>
 ## Sealed output: the pre-push hook and `gstack-pregate sealed`

@@ -1963,7 +1963,7 @@ full `gstack-pregate --allow-repo-commands` before `verify`
 memory, an outside kill) and ended without an exit code, repo commands were not
 allowed, no runner is declared or detected, or the working tree changed while
 the check ran. `gstack-pregate verify` also refuses a record that is missing
-registered checks ("pregate.json holds checks=1 of 8 (missing: …)"): a
+registered checks ("pregate.json holds checks=1 of 9 (missing: …)"): a
 `--only` or `--stage preflight|tests` run with no record at the same head, tree,
 base and policy to keep the rest from
 ([docs/pregate.md](../../docs/pregate.md#same-tree-checks)). Incomplete is never pass and blocks publication. A tool missing from PATH, a
@@ -4145,6 +4145,21 @@ an event or a poll with a deadline. When the bound is the contract, add
 `gstack-timing-ok: <reason>` in a comment on the line or the line above. Never
 raise a bound to make a flake pass; find the timing cause, pin it with a test
 that fails on it, and fix that.
+
+<a id="pregate-diff-guard"></a>
+### `PREGATE_DIFF_GUARD`
+
+**Meaning.** The `diff-guard` preflight check found skipped or focused tests,
+deleted/emptied test files, stripped assertions, trivial tautology assertions,
+newly added lint/type suppression directives, or unwaived edits to guardrail
+files ([docs/pregate.md#diff-guard](../../docs/pregate.md#diff-guard)).
+
+**Fix.** Restore skipped/focused/empty tests and tautologies (use conditional
+guards such as `test.skipIf` or `pytest.mark.skipif`), fix the underlying
+lint/type issue or document an intentional suppression with a `diff-guard-ok:
+<reason>` comment (`>= 10` non-whitespace chars), or commit a `Diff-Guard-Reason:`
+/ `Guardrail-Change-Reason:` trailer for intentional test removal or guardrail
+changes.
 
 <a id="approval-classes-invalid"></a>
 ### `APPROVAL_CLASSES_INVALID`

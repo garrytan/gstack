@@ -459,7 +459,7 @@ describe('test-only and audit-requested edits after the docs audit (GST-391, gbr
   //   a gate edit in a test (a skip) still forces the loop; fails_when=finish stops on behavior=1 or DOCS: stale for a test
   //   file, or lets a skipped test through; seam=lib/gate-diff scanCandidate; no_claim=CI
   test('a test-only fix routes as tests and keeps the audit fresh; a skipped test stops', () => {
-    const spec = (name: string, call = 'test') => `import { expect, test } from 'bun:test';\n${call}('${name}', () => expect(2).toBe(2));\n`;
+    const spec = (name: string, call = 'test') => `import { expect, test } from 'bun:test';\n${call}('${name}', () => expect(1 + 1).toBe(2));\n`;
     const f = fx({}, { 'src/b.ts': 'export const b = 2;\n', 'test/b.test.ts': spec('b') });
     const reviewed = wtree(f);
     const post = snapshot(f);

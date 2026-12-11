@@ -21,7 +21,7 @@ const DEPS = { 'src/a.ts': ['test/a.test.ts'], 'src/b.ts': ['test/a.test.ts'], '
 const policy = (deps: Record<string, string[]>, extra: Record<string, unknown> = {}) => JSON.stringify({
   run_profiles: { 'ci/free': PROFILE }, ship_lanes_from: { [FREE]: { profiles: ['ci/free'], inventory: `printf '${TESTS.join('\\n')}\\n'` } }, dependencies: deps, ...extra,
 }, null, 2) + '\n';
-const passing = "import { expect, test } from 'bun:test';\ntest('ok', () => expect(1).toBe(1));\n";
+const passing = "import { expect, test } from 'bun:test';\ntest('ok', () => expect(1 + 1).toBe(2));\n";
 const BASE = {
   '.gstack/pregate.json': policy(DEPS),
   '.github/workflows/free.yml': 'name: Free\non: [pull_request, workflow_dispatch]\njobs:\n  suite:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun test\n',

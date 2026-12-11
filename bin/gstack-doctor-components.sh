@@ -316,6 +316,7 @@ gstack_result_anchor() {
     QUEUE_SCREEN_RED) printf '%s' 'queue-screen-red' ;;
     READY_SCREEN_CHOICE_REQUIRED) printf '%s' 'ready-screen-choice-required' ;;
     PREGATE_TIMING_ASSERTION) printf '%s' 'pregate-timing-assertion' ;;
+    PREGATE_DIFF_GUARD) printf '%s' 'pregate-diff-guard' ;;
     PREGATE_NO_POLICY) printf '%s' 'pregate-no-policy' ;;
     PREGATE_ENVIRONMENT) printf '%s' 'pregate-environment' ;;
     APPROVAL_CLASSES_INVALID) printf '%s' 'approval-classes-invalid' ;;
@@ -790,6 +791,7 @@ gstack_result_doc() {
     QUEUE_SCREEN_RED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     READY_SCREEN_CHOICE_REQUIRED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_TIMING_ASSERTION) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    PREGATE_DIFF_GUARD) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_NO_POLICY) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_ENVIRONMENT) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_CLASSES_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;

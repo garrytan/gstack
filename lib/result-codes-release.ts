@@ -340,6 +340,11 @@ export const RELEASE_RESULT_CODES = {
     summary: 'an added or changed test line compares an elapsed wall-clock or CPU time against a bound, or sleeps and then asserts (a warning, not a block)',
     fix: 'assert on the outcome, an injected clock or a forced deadline instead; when the bound is the contract, add `gstack-timing-ok: <reason>` in a comment on the line or the line above',
   },
+  PREGATE_DIFF_GUARD: {
+    anchor: 'pregate-diff-guard', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the branch diff introduces skipped/focused/hollowed tests, newly added lint/type disables, or unwaived guardrail edits',
+    fix: 'restore skipped/deleted tests and stripped assertions, remove newly added lint/type disables (or add diff-guard-ok: <reason> >=10 chars), or document intentional test removal / guardrail edits with Diff-Guard-Reason: / Guardrail-Change-Reason: commit trailers',
+  },
   // Lane D (GSTA-112): the no-policy warning and the environment-cause verdict.
   PREGATE_NO_POLICY: {
     anchor: 'pregate-no-policy', doc: 'crew/docs/troubleshooting.md',
