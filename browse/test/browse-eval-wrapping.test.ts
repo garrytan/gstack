@@ -161,6 +161,23 @@ describe('browse js / eval wrapping with strings, templates, regexes, and commen
     expect(needsBlockWrapper(propInDivision)).toBe(true);
     expect(await evalWrapped(propInDivision)).toBe(2);
 
+    // Division immediately before a regex literal holding a quote must still recognize the regex.
+    const divisionThenRegexQuote = "await Promise.resolve(10) / /'/.source.length; return 7";
+    expect(needsBlockWrapper(divisionThenRegexQuote)).toBe(true);
+    expect(await evalWrapped(divisionThenRegexQuote)).toBe(7);
+
+    const divisionThenRegexExpr = "await Promise.resolve(12) / /for|if/.source.length";
+    expect(needsBlockWrapper(divisionThenRegexExpr)).toBe(false);
+    expect(await evalWrapped(divisionThenRegexExpr)).toBe(2);
+
+    // Contextual identifiers like `of` followed by division must not swallow the rest of the line.
+    const ofDivisionStmt = "const of = 10; await Promise.resolve(of / 2); return of / 2 / 5";
+    expect(needsBlockWrapper(ofDivisionStmt)).toBe(true);
+    expect(await evalWrapped(ofDivisionStmt)).toBe(1);
+
+    const unclosedSlashStmt = "await Promise.resolve(1) + (of / 2); return 'kept'";
+    expect(needsBlockWrapper(unclosedSlashStmt)).toBe(true);
+
     // Block comment holding an apostrophe/keyword must not break wrapping.
     const blockCommentExpr = "/* don't; return */ await Promise.resolve('ok')";
     expect(needsBlockWrapper(blockCommentExpr)).toBe(false);

@@ -115,9 +115,9 @@ export function isSingleParenOrIifeExpression(code: string): boolean {
 }
 
 const REGEX_AFTER_WORD = new Set([
-  'return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await',
+  'return', 'typeof', 'case', 'do', 'else', 'in', 'new', 'delete', 'void', 'throw', 'await',
 ]);
-const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*%<>~^';
+const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*/%<>~^';
 
 /**
  * Strip string literals, template literals (including `${...}` expressions),
@@ -197,25 +197,25 @@ function maskNonCode(source: string): string {
       continue;
     }
     if (ch === '/' && canRegex) {
+      let j = i + 1;
       let inClass = false;
-      i += 1;
-      while (i < source.length && source[i] !== '\n' && (inClass || source[i] !== '/')) {
-        if (source[i] === '\\') {
-          i += source[i + 1] === '\n' ? 1 : 2;
+      while (j < source.length && source[j] !== '\n' && source[j] !== '\r' && (inClass || source[j] !== '/')) {
+        if (source[j] === '\\') {
+          j += source[j + 1] === '\n' || source[j + 1] === '\r' ? 1 : 2;
         } else {
-          if (source[i] === '[') inClass = true;
-          else if (source[i] === ']') inClass = false;
-          i += 1;
+          if (source[j] === '[') inClass = true;
+          else if (source[j] === ']') inClass = false;
+          j += 1;
         }
       }
-      if (i < source.length && source[i] === '/') {
-        i += 1;
+      if (j < source.length && source[j] === '/') {
+        i = j + 1;
         while (i < source.length && /[a-z]/i.test(source[i])) i += 1;
+        emit('""');
+        canRegex = false;
+        prevWasDot = false;
+        continue;
       }
-      emit('""');
-      canRegex = false;
-      prevWasDot = false;
-      continue;
     }
     if (tplStack.length > 0) {
       if (ch === '{') {
