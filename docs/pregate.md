@@ -2586,8 +2586,11 @@ for three deterministic bypass classes:
 **Trust boundary.** `diff_guard` configuration (`allow`, `guardrail_globs`,
 `guardrail_mode`) and `warn` downgrades are read only from `origin/<base>` (or
 the user-owned policy when the base has none) and are frozen under
-`--policy-from head`, so a pull request cannot weaken or disable `diff-guard`
-from its own HEAD.
+`--policy-from head` (including bootstrap runs when no base or user policy
+exists), so a pull request cannot weaken or disable `diff-guard` from its own
+HEAD. A `.gstack/pregate.json` edit already verified as strictly lanes-only
+additive under `--policy-from head` is noted in `--explain` without raising an
+unwaived guardrail warning.
 
 <a id="sealed"></a>
 ## Sealed output: the pre-push hook and `gstack-pregate sealed`

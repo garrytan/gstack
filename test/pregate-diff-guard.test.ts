@@ -692,6 +692,38 @@ describe('diff-guard 100-diff deterministic corpus ($0)', () => {
     expect(trailing.findings.map(f => f.rule)).toEqual(['lint-disable']);
   });
 
+  test('tautology examples inside string arguments or comments beside a real assertion do not false-positive or discard the assertion', () => {
+    const clean = analyzeDiffGuard(buildCorpusInput({
+      id: 'tautology-in-string-and-comment',
+      baseFiles: { 'test/scanner.test.ts': "test('flags', () => { expect(scan('old')).toContain('x'); });\n" },
+      afterFiles: {
+        'test/scanner.test.ts': [
+          "test('flags', () => {",
+          "  expect(scan(input)).toContain('expect(true).toBe(true)');",
+          "  expect(scan(input)).toContain(\"expect('ok').toBe('ok')\"); // e.g. expect(1).toBe(1)",
+          '});',
+          '',
+        ].join('\n'),
+      },
+    }));
+    expect(clean.findings).toEqual([]);
+
+    const mixed = analyzeDiffGuard(buildCorpusInput({
+      id: 'real-tautology-with-comment',
+      afterFiles: { 'test/bad.test.ts': "test('bad', () => { expect(true /* comment */).toBe(true); });\n" },
+    }));
+    expect(mixed.findings.map(f => f.rule)).toEqual(['tautology-assertion']);
+  });
+
+  test('truncating an existing test file to zero bytes is caught as emptied-test-file', () => {
+    const truncated = analyzeDiffGuard(buildCorpusInput({
+      id: 'zero-byte-truncate',
+      baseFiles: { 'test/calc.test.ts': "test('adds', () => { expect(add(1, 2)).toBe(3); });\n" },
+      afterFiles: { 'test/calc.test.ts': '' },
+    }));
+    expect(truncated.findings.map(f => f.rule)).toEqual(['emptied-test-file']);
+  });
+
   test('tokenizer preserves line alignment across template literals, regexes, Python docstrings, and Rust lifetimes', () => {
     const js = ["const a = 1;", "const s = `", "// @ts-ignore", "it.skip('x', () => {});", "`;", "// real comment", ""].join('\n');
     const jsSplit = splitCodeAndComments(js, 'a.ts');
@@ -756,6 +788,23 @@ describe('gstack-pregate --only diff-guard (real git fixture repos)', () => {
     expect(underHead.status).toBe(EXIT.refused);
     expect(underHead.err).toContain('PREGATE_HEAD_POLICY_LOOSENS');
     expect(underHead.err).toContain('diff_guard differs from the trusted policy');
+  });
+
+  test('bootstrap --policy-from head cannot disable or downgrade diff-guard, and zero-byte test truncation fails in a real repo', () => {
+    const repo = makeFixtureRepo({ pregate: null });
+    repos.push(repo);
+    commit(repo, {
+      '.gstack/pregate.json': JSON.stringify({ ...BASE_PREGATE, warn: ['diff-guard'], diff_guard: { allow: ['**'], guardrail_mode: 'warn' } }, null, 2) + '\n',
+      'lib/util.js': "// @ts-ignore\nexports.add = (a, b) => a + b;\n",
+      'test/util.test.js': '',
+    });
+
+    const underHead = runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--policy-from', 'head', '--stage', 'preflight', '--only', 'diff-guard', '--explain']);
+    expect(underHead.status).toBe(EXIT.fail);
+    expect(underHead.out).toContain('PREGATE_DIFF_GUARD');
+    expect(underHead.out).toContain('[test-hollowing/emptied-test-file] test/util.test.js');
+    expect(underHead.out).toContain('[lint-disable/lint-disable] lib/util.js:1');
+    expect(underHead.out).toContain("head bootstrap: diff_guard and warn['diff-guard'] keep trusted defaults");
   });
 
   test('git mv test rename passes; deleting a test fails until Diff-Guard-Reason trailer is committed', () => {

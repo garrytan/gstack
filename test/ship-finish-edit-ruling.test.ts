@@ -20,9 +20,9 @@ const ships: ShipFx[] = [];
 const dirs: string[] = [];
 afterEach(() => { while (ships.length) ships.pop()!.cleanup(); while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
 
-const TEST_V1 = "import { expect, test } from 'bun:test';\ntest('a', () => { expect(2).toBe(2); });\n";
-const TEST_V2 = "import { expect, test } from 'bun:test';\ntest('a', () => { expect(2).toBe(2); }, 1_000);\n";
-const TEST_V3 = "import { expect, test } from 'bun:test';\ntest('a', () => { expect(2).toBe(2); }, 2_000);\n";
+const TEST_V1 = "import { expect, test } from 'bun:test';\ntest('a', () => { expect(1 + 1).toBe(2); });\n";
+const TEST_V2 = "import { expect, test } from 'bun:test';\ntest('a', () => { expect(1 + 1).toBe(2); }, 1_000);\n";
+const TEST_V3 = "import { expect, test } from 'bun:test';\ntest('a', () => { expect(1 + 1).toBe(2); }, 2_000);\n";
 const STOPPED = 'STOP: behavior, tests or build inputs changed since review';
 
 const run = (f: ShipFx, bin: string, args: string[]) => f.run(path.join(BIN, '..', bin), args, { GSTACK_APPROVALS_MIRROR: '0' });

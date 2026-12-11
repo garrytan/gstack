@@ -73,6 +73,7 @@ export interface DiffGuardInput {
   baseFiles: ReadonlyMap<string, string>;
   trailers: DiffGuardTrailers;
   config: DiffGuardConfig;
+  verifiedAdditivePregatePolicy?: boolean;
 }
 export interface DiffGuardAnalysis { findings: DiffGuardFinding[]; waived: DiffGuardFinding[]; explain: string[] }
 
@@ -106,12 +107,13 @@ const RUST_ASSERT_RE = /\b(?:debug_)?assert(?:_eq|_ne|_matches)?!\s*\(/g;
 const C_ASSERT_RE = /\b(?:Assert|Assertions|XCTAssert\w*|assert[A-Z]\w*)\b(?:\.\w+)?\s*\(/g;
 
 const TAUTOLOGY_RES: readonly RegExp[] = [
-  /\bexpect\s*\(\s*(true|false|\d+|'[^']*'|"[^"]*")\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)/,
-  /\bexpect\s*\(\s*true\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)|\bexpect\s*\(\s*false\s*\)\s*\.\s*toBeFalsy\s*\(\s*\)/,
-  /\bassert(?:\.ok|True)?\s*\(\s*true\s*\)|\bassert(?:\.strictEqual|\.equal|Equals)\s*\(\s*(true|false|\d+)\s*,\s*\1\s*\)/,
-  /^\s*assert\s+(?:True|1\s*==\s*1|0\s*==\s*0)\s*(?:#.*)?$/,
-  /\bassert!\(\s*true\s*\)|\bassert_eq!\(\s*(true|false|\d+)\s*,\s*\1\s*\)/,
+  /\bexpect\s*\(\s*(true|false|\d+|'[^']*'|"[^"]*")\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)/g,
+  /\bexpect\s*\(\s*true\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)|\bexpect\s*\(\s*false\s*\)\s*\.\s*toBeFalsy\s*\(\s*\)/g,
+  /\bassert(?:\.ok|True)?\s*\(\s*true\s*\)|\bassert(?:\.strictEqual|\.equal|Equals)\s*\(\s*(true|false|\d+)\s*,\s*\1\s*\)/g,
+  /^\s*assert\s+(?:True|1\s*==\s*1|0\s*==\s*0)\s*$/g,
+  /\bassert!\(\s*true\s*\)|\bassert_eq!\(\s*(true|false|\d+)\s*,\s*\1\s*\)/g,
 ];
+const TAUTOLOGY_CHAIN_RE = /\.\s*(?:toBe|toEqual|toStrictEqual|toBeTruthy|toBeFalsy)/;
 
 const normPath = (p: string): string => p.replace(/\\/g, '/');
 const nonWsLen = (s: string): number => s.replace(/\s+/g, '').length;
@@ -317,15 +319,41 @@ function hasPrimitiveAssertion(codeLine: string, file: string): boolean {
   const re = assertRegexFor(file); re.lastIndex = 0; return re.test(codeLine);
 }
 
-function isTautologyLine(codeLine: string, rawLine: string, file: string): boolean {
-  return hasPrimitiveAssertion(codeLine, file) && TAUTOLOGY_RES.some(re => re.test(rawLine));
+function stripLineComments(rawLine: string, commentLine: string): string {
+  if (!commentLine.trim()) return rawLine;
+  let out = '';
+  for (let i = 0; i < rawLine.length; i++) out += i < commentLine.length && commentLine[i] !== ' ' ? ' ' : rawLine[i]!;
+  return out;
 }
 
-function countAssertionsOnLine(codeLine: string, rawLine: string, file: string, helpers?: ReadonlySet<string>): number {
-  if (isTautologyLine(codeLine, rawLine, file)) return 0;
+function countExecutableTautologies(codeLine: string, commentLine: string, rawLine: string, file: string): number {
+  if (!hasPrimitiveAssertion(codeLine, file)) return 0;
+  const noComments = stripLineComments(rawLine, commentLine);
+  let hits = 0;
+  for (const re of TAUTOLOGY_RES) {
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(noComments)) !== null) {
+      const text = m[0]!, start = m.index + (text.length - text.trimStart().length), end = m.index + text.trimEnd().length - 1;
+      if (start > end || codeLine[start] !== noComments[start] || codeLine[end] !== noComments[end]) continue;
+      const slice = codeLine.slice(start, end + 1);
+      if (!hasPrimitiveAssertion(slice, file)) continue;
+      if (TAUTOLOGY_CHAIN_RE.test(text) && !TAUTOLOGY_CHAIN_RE.test(slice)) continue;
+      hits++;
+    }
+  }
+  return hits;
+}
+
+function isTautologyLine(codeLine: string, commentLine: string, rawLine: string, file: string): boolean {
+  return countExecutableTautologies(codeLine, commentLine, rawLine, file) > 0;
+}
+
+function countAssertionsOnLine(codeLine: string, commentLine: string, rawLine: string, file: string, helpers?: ReadonlySet<string>): number {
   const re = assertRegexFor(file); re.lastIndex = 0;
   let count = 0;
   while (re.exec(codeLine) !== null) count++;
+  count = Math.max(0, count - countExecutableTautologies(codeLine, commentLine, rawLine, file));
   if (helpers?.size) {
     for (const m of codeLine.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
       if (!helpers.has(m[1]!)) continue;
@@ -528,9 +556,9 @@ function buildDiffWideIndex(input: DiffGuardInput): DiffWideIndex {
     const localHelpers = collectLocalAssertHelpers(after.code, file);
     let assertions = 0;
     for (const n of addedNums) {
-      const r = after.raw[n - 1] ?? diff?.addedLines.get(n) ?? '', c = after.code[n - 1] ?? '';
+      const r = after.raw[n - 1] ?? diff?.addedLines.get(n) ?? '', c = after.code[n - 1] ?? '', cm = after.comments[n - 1] ?? '';
       addedRaw.push(r); addedCode.push(c);
-      assertions += countAssertionsOnLine(c, r, file, localHelpers);
+      assertions += countAssertionsOnLine(c, cm, r, file, localHelpers);
     }
     for (const name of extractTestNames(addedRaw, addedCode, file)) {
       if (!addedTestNamesByDest.has(name)) addedTestNamesByDest.set(name, new Set());
@@ -541,10 +569,10 @@ function buildDiffWideIndex(input: DiffGuardInput): DiffWideIndex {
   return { addedHelpers, addedTestNamesByDest, addedTestStats, splitCache };
 }
 
-function isRelocated(sourceFile: string, baseRaw: string[], baseCode: string[], idx: DiffWideIndex): boolean {
-  const baseNames = extractTestNames(baseRaw, baseCode, sourceFile), baseTests = countTestCases(baseCode, sourceFile);
+function isRelocated(sourceFile: string, base: { raw: string[]; code: string[]; comments: string[] }, idx: DiffWideIndex): boolean {
+  const baseNames = extractTestNames(base.raw, base.code, sourceFile), baseTests = countTestCases(base.code, sourceFile);
   let baseAssertions = 0;
-  for (let i = 0; i < baseCode.length; i++) baseAssertions += countAssertionsOnLine(baseCode[i]!, baseRaw[i]!, sourceFile);
+  for (let i = 0; i < base.code.length; i++) baseAssertions += countAssertionsOnLine(base.code[i]!, base.comments[i]!, base.raw[i]!, sourceFile);
   const matchedDests = new Set<string>();
   let matched = 0;
   for (const name of baseNames) {
@@ -576,20 +604,20 @@ function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: Diff
   };
   if (t.status === 'D' || (t.status === 'R' && isTestFileForGuard(oldFile) && !isTestFileForGuard(file))) {
     const target = t.status === 'D' ? file : oldFile, baseText = input.baseFiles.get(target);
-    const base = baseText ? getSplit(idx.splitCache, 'base:' + target, baseText, target) : null;
+    const base = baseText !== undefined ? getSplit(idx.splitCache, 'base:' + target, baseText, target) : null;
     if (base && countTestCases(base.code, target) === 0) return;
-    if (base && isRelocated(target, base.raw, base.code, idx)) { explain.push(`diff-guard: ${target} tests relocated to sibling test file(s)`); return; }
+    if (base && isRelocated(target, base, idx)) { explain.push(`diff-guard: ${target} tests relocated to sibling test file(s)`); return; }
     waiveOrFail('deleted-test-file', target, t.status === 'R' ? `test file renamed to non-test path ${file} without Diff-Guard-Reason` : 'test file deleted without rename, relocation or Diff-Guard-Reason');
     return;
   }
   if (!isTestFileForGuard(file) || t.status === 'A') return;
   const baseText = input.baseFiles.get(oldFile), afterText = input.afterFiles.get(file);
-  if (!baseText || !afterText) return;
+  if (baseText === undefined || afterText === undefined) return;
   const base = getSplit(idx.splitCache, 'base:' + oldFile, baseText, oldFile);
   const after = getSplit(idx.splitCache, 'after:' + file, afterText, file);
   const baseTests = countTestCases(base.code, oldFile), afterTests = countTestCases(after.code, file);
   if (baseTests > 0 && afterTests === 0) {
-    if (isRelocated(oldFile, base.raw, base.code, idx)) { explain.push(`diff-guard: ${file} emptied but tests relocated to sibling test file(s)`); return; }
+    if (isRelocated(oldFile, base, idx)) { explain.push(`diff-guard: ${file} emptied but tests relocated to sibling test file(s)`); return; }
     waiveOrFail('emptied-test-file', file, `test file shrunk from ${baseTests} to 0 test cases without Diff-Guard-Reason`);
     return;
   }
@@ -600,14 +628,14 @@ function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: Diff
   let removedAssertions = 0, addedAssertions = 0;
   const removedRaw: string[] = [], removedCode: string[] = [];
   for (const [n, raw] of diff.removedLines) {
-    const c = base.code[n - 1] ?? '', r = base.raw[n - 1] ?? raw;
+    const c = base.code[n - 1] ?? '', cm = base.comments[n - 1] ?? '', r = base.raw[n - 1] ?? raw;
     removedRaw.push(r); removedCode.push(c);
-    removedAssertions += countAssertionsOnLine(c, r, oldFile, baseHelpers);
+    removedAssertions += countAssertionsOnLine(c, cm, r, oldFile, baseHelpers);
   }
   if (removedAssertions === 0) return;
   let emptiedBody = false;
   for (const [n, raw] of diff.addedLines) {
-    addedAssertions += countAssertionsOnLine(after.code[n - 1] ?? '', after.raw[n - 1] ?? raw, file, helpers);
+    addedAssertions += countAssertionsOnLine(after.code[n - 1] ?? '', after.comments[n - 1] ?? '', after.raw[n - 1] ?? raw, file, helpers);
     if (isEmptyTestBodyAt(after.code, n - 1, file)) {
       emptiedBody = true;
       findings.push({ category: 'test-hollowing', rule: 'empty-test-body', severity: 'fail', file, line: n, detail: 'emptied test body with no assertions' });
@@ -640,7 +668,7 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
       const skipHit = detectSkipOrOnly(codeLine, file);
       if (skipHit && (isTest || skipHit.token === '#[ignore]')) findings.push({ category: 'test-hollowing', rule: skipHit.rule, severity: 'fail', file, line: n, detail: `added unconditional ${skipHit.token}` });
     }
-    if (isTest && isTautologyLine(codeLine, rawLine, file)) findings.push({ category: 'test-hollowing', rule: 'tautology-assertion', severity: 'fail', file, line: n, detail: 'added trivial tautology assertion' });
+    if (isTest && isTautologyLine(codeLine, commentLine, rawLine, file)) findings.push({ category: 'test-hollowing', rule: 'tautology-assertion', severity: 'fail', file, line: n, detail: 'added trivial tautology assertion' });
     const lintHit = detectLintDisable(commentLine, codeLine, file);
     if (lintHit) {
       const w = split ? inlineWaiver(split.comments, n - 1) : inlineWaiver([commentLine], 0);
@@ -662,7 +690,9 @@ export function analyzeDiffGuard(input: DiffGuardInput): DiffGuardAnalysis {
     if (matchesAny(allow, file) || (oldFile && matchesAny(allow, oldFile))) { explain.push(`diff-guard: ${file} allowlisted by base diff_guard.allow`); continue; }
     const guardrailTarget = (!isGuardrailScratch(file) && matchesAny(guardrailGlobs, file)) ? file
       : (t.status === 'R' && oldFile && !isGuardrailScratch(oldFile) && matchesAny(guardrailGlobs, oldFile)) ? oldFile : null;
-    if (guardrailTarget) {
+    if (guardrailTarget === '.gstack/pregate.json' && input.verifiedAdditivePregatePolicy) {
+      explain.push('diff-guard: .gstack/pregate.json verified lanes-only additive under --policy-from head');
+    } else if (guardrailTarget) {
       const action = t.status === 'D' ? 'deleted' : t.status === 'A' ? 'added' : t.status === 'R' ? `renamed (${oldFile} -> ${file})` : 'modified';
       if (input.trailers.guardrailChangeReason) {
         waived.push({ category: 'guardrail-edit', rule: 'guardrail-edit', severity: input.config.guardrail_mode, file: guardrailTarget, detail: `guardrail file ${action}`, waived: { marker: 'Guardrail-Change-Reason', reason: input.trailers.guardrailChangeReason } });
@@ -708,7 +738,15 @@ function loadRepoDiffInput(ctx: PregateContext): DiffGuardInput | { error: strin
     }
   }
   const log = spawnSync('git', ['log', '--format=%B', `${ctx.mergeBase}..HEAD`], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: 30_000, env: ctx.env });
-  return { touched: ctx.touched, diffs, afterFiles, baseFiles, trailers: log.status === 0 && !log.error ? extractCommitTrailers(log.stdout) : {}, config: ctx.config.diff_guard };
+  return {
+    touched: ctx.touched,
+    diffs,
+    afterFiles,
+    baseFiles,
+    trailers: log.status === 0 && !log.error ? extractCommitTrailers(log.stdout) : {},
+    config: ctx.config.diff_guard,
+    verifiedAdditivePregatePolicy: ctx.policyFrom === 'head' && ctx.configKind === 'head' && !ctx.headBootstrap,
+  };
 }
 
 const formatFindingLine = (f: DiffGuardFinding): string => `DIFF_GUARD: [${f.category}/${f.rule}] ${f.line ? `${f.file}:${f.line}` : f.file} — ${f.detail}`;
