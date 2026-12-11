@@ -11,6 +11,7 @@ import {
   DEFAULT_DISMISSAL_TTL_DAYS,
   defaultDismissalStorePath,
   loadDismissalStore,
+  MAX_DISMISSAL_TTL_DAYS,
 } from '../lib/review-dismissal-memory';
 import {
   detectStateMachineInDiff,
@@ -43,11 +44,21 @@ function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
   process.exit(code);
 }
 
+function sanitizeTextField(raw: string): string {
+  return raw
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never {
   stream.write(
     'Usage:\n' +
       '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>]\n\n' +
       'Pipe JSONL candidate findings (1 JSON object per line) or NO FINDINGS on stdin.\n' +
+      'Pass --dismissals <path> to apply post-LLM dismissal memory, and pair with --diff-base <rev> to enable cross-function caller-change invalidation.\n' +
       GATE_JSONL_SCHEMA_HINT + '\n' +
       'Aliases: path (file, file_path, filePath); summary (claim, title, description, issue, message); ' +
       'quote (verbatim_quote, verbatimQuote, snippet, excerpt, code); ' +
@@ -63,7 +74,8 @@ function dismissHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): nev
       '  gstack-review-precision dismiss --file <path> --line <n> [--repo <dir>] [--reason <text>] [--expires-after-days <n>] [--dismissals <path>]\n' +
       '  gstack-review-precision dismiss --list [--repo <dir>] [--dismissals <path>]\n\n' +
       'Records or lists post-LLM dismissal entries keyed on (file_path, enclosing symbol AST body SHA-256, anchor line quote SHA-256).\n' +
-      'When --dismissals is omitted, stores entries under GSTACK_STATE_ROOT/review-dismissals/<repo>.jsonl.\n',
+      'When --dismissals is omitted, stores entries under GSTACK_STATE_ROOT/review-dismissals/<repo>.jsonl (pass that path to gate --dismissals <path> --diff-base <rev>).\n' +
+      `TTL defaults to ${DEFAULT_DISMISSAL_TTL_DAYS} days (max ${MAX_DISMISSAL_TTL_DAYS} days).\n`,
   );
   process.exit(code);
 }
@@ -204,6 +216,11 @@ async function runGate(args: string[]): Promise<void> {
     );
     process.exit(2);
   }
+  if (dismissalPath !== undefined && diffBase === undefined) {
+    process.stderr.write(
+      'gstack-review-precision: --dismissals used without --diff-base; cross-function caller-change invalidation is disabled (pass --diff-base <rev> to enable)\n',
+    );
+  }
   const result = verifyAndDeduplicateFindings(candidates, { repoRoot, sandboxReadOnly, dismissalPath, diffBase });
   const hasMalformedDrop = result.dropped.some((d) => d.reasons.includes('malformed_candidate'));
   const hasMissingCallerGuard = result.needsEvidence.some((f) =>
@@ -283,15 +300,19 @@ async function runGate(args: string[]): Promise<void> {
     if (result.suppressed && result.suppressed.length > 0) {
       process.stdout.write(`Suppressed: ${result.suppressed.length}\n`);
       for (const s of result.suppressed) {
-        const note = s.reason ? ` — ${s.reason}` : ` — ${s.finding.summary}`;
-        process.stdout.write(`  - [SUPPRESSED ${s.dismissal_id}] ${s.finding.path}:${s.finding.line} (${s.matched_symbol}, shift ${s.line_shift_delta >= 0 ? '+' : ''}${s.line_shift_delta})${note}\n`);
+        const note = ` — ${sanitizeTextField(s.reason ?? s.finding.summary)}`;
+        process.stdout.write(
+          `  - [SUPPRESSED ${sanitizeTextField(s.dismissal_id)}] ${sanitizeTextField(s.finding.path)}:${s.finding.line} (${sanitizeTextField(s.matched_symbol)}, shift ${s.line_shift_delta >= 0 ? '+' : ''}${s.line_shift_delta})${note}\n`,
+        );
       }
     }
     if (result.stale_invalidations && result.stale_invalidations.length > 0) {
       process.stdout.write(`Stale invalidations: ${result.stale_invalidations.length}\n`);
       for (const inv of result.stale_invalidations) {
-        const idTag = inv.dismissal_id ? ` ${inv.dismissal_id}` : '';
-        process.stdout.write(`  - [KEPT ${inv.reason}${idTag}] ${inv.finding_path}:${inv.finding_line} — ${inv.detail}\n`);
+        const idTag = inv.dismissal_id ? ` ${sanitizeTextField(inv.dismissal_id)}` : '';
+        process.stdout.write(
+          `  - [KEPT ${inv.reason}${idTag}] ${sanitizeTextField(inv.finding_path)}:${inv.finding_line} — ${sanitizeTextField(inv.detail)}\n`,
+        );
       }
     }
     return;
@@ -618,11 +639,11 @@ function runDismiss(args: string[]): void {
       reason = arg.slice('--reason='.length);
     } else if (arg === '--expires-after-days' && args[i + 1] !== undefined) {
       const val = Number(args[++i]!.trim());
-      if (!Number.isFinite(val) || val <= 0) dismissHelp(process.stderr, 2);
+      if (!Number.isFinite(val) || val <= 0 || val > MAX_DISMISSAL_TTL_DAYS) dismissHelp(process.stderr, 2);
       expiresAfterDays = val;
     } else if (arg.startsWith('--expires-after-days=')) {
       const val = Number(arg.slice('--expires-after-days='.length).trim());
-      if (!Number.isFinite(val) || val <= 0) dismissHelp(process.stderr, 2);
+      if (!Number.isFinite(val) || val <= 0 || val > MAX_DISMISSAL_TTL_DAYS) dismissHelp(process.stderr, 2);
       expiresAfterDays = val;
     } else {
       dismissHelp(process.stderr, 2);

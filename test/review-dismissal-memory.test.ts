@@ -51,7 +51,7 @@ function makeCanonical(overrides: Partial<CanonicalFinding> & { path: string; li
   return {
     path: overrides.path,
     line: overrides.line,
-    anchors: [{ path: overrides.path, line: overrides.line, role: 'primary' }],
+    anchors: overrides.anchors ?? [{ path: overrides.path, line: overrides.line, role: 'primary' }],
     severity: overrides.severity ?? 'CRITICAL',
     blocking: overrides.blocking ?? true,
     confidence: overrides.confidence ?? 9,
@@ -76,6 +76,7 @@ function makeCandidate(overrides: Partial<CandidateFindingInput> & { path: strin
     executionTrace: overrides.executionTrace ?? 'handler receives input -> passes directly to sink',
     caller_guard_checked: overrides.caller_guard_checked ?? true,
     confidence: overrides.confidence ?? 9,
+    ...(overrides.rootCauseKey !== undefined ? { rootCauseKey: overrides.rootCauseKey } : {}),
   };
 }
 
@@ -806,3 +807,290 @@ describe('verifyAndDeduplicateFindings integration and CLI (dismiss + gate)', ()
     expect(untrackedOut.stale_invalidations).toContainEqual(expect.objectContaining({ reason: 'caller_modified' }));
   });
 });
+describe('Round-1 review hardening regressions', () => {
+  test('invalidates when a caller is modified >3 lines away from the call site or via ES/CJS/local aliases', () => {
+    const fixedNow = '2026-12-11T12:00:00.000Z';
+    const calleeSrc = 'export async function fetchInternal(url: string) {\n  return fetch(url);\n}\n';
+    const distantCallerLines = [
+      'import { fetchInternal } from "../integrations/internal-fetch";',
+      'export async function testCallback(req: { url: string; authed: boolean }) {',
+      '  const target = req.url;',
+      ...Array.from({ length: 18 }, (_, i) => `  const step${i} = ${i};`),
+      '  return fetchInternal(target);',
+      '}',
+    ];
+    const distantCaller = distantCallerLines.join('\n') + '\n';
+    const rec = createDismissalRecord({
+      filePath: 'src/integrations/internal-fetch.ts',
+      line: 2,
+      readFile: makeReader({ 'src/integrations/internal-fetch.ts': calleeSrc }),
+      now: fixedNow,
+    });
+
+    // Guard removed at line 3 while fetchInternal(target) is at line 22 (outside 3-line hunk context)
+    const distantDiff = [
+      'diff --git a/src/routes/callback.ts b/src/routes/callback.ts',
+      '--- a/src/routes/callback.ts',
+      '+++ b/src/routes/callback.ts',
+      '@@ -1,5 +1,4 @@',
+      ' import { fetchInternal } from "../integrations/internal-fetch";',
+      ' export async function testCallback(req: { url: string; authed: boolean }) {',
+      '-  if (!req.authed) throw new Error("unauthorized");',
+      '   const target = req.url;',
+      '   const step0 = 0;',
+    ].join('\n') + '\n';
+
+    const distantOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/integrations/internal-fetch.ts', line: 2, quote: 'return fetch(url);' })], needsEvidence: [], nonBlocking: [] },
+      {
+        readFile: makeReader({ 'src/integrations/internal-fetch.ts': calleeSrc, 'src/routes/callback.ts': distantCaller }),
+        dismissals: [rec],
+        diffText: distantDiff,
+        now: fixedNow,
+      },
+    );
+    expect(distantOut.suppressed).toHaveLength(0);
+    expect(distantOut.acceptedBlockers).toHaveLength(1);
+    expect(distantOut.stale_invalidations).toContainEqual(expect.objectContaining({ reason: 'caller_modified' }));
+
+    // Aliased ES import, CJS require destructure, and local const alias
+    for (const [label, aliasFile, modLine] of [
+      [
+        'es-alias',
+        'import { fetchInternal as safeFetch } from "../integrations/internal-fetch";\nexport function run(u: string) {\n  return safeFetch(u);\n}\n',
+        '+  return safeFetch(u);',
+      ],
+      [
+        'cjs-alias',
+        'const { fetchInternal: runFetch } = require("../integrations/internal-fetch");\nfunction run(u) {\n  return runFetch(u);\n}\n',
+        '+  return runFetch(u);',
+      ],
+      [
+        'const-alias',
+        'import { fetchInternal } from "../integrations/internal-fetch";\nconst localFn = fetchInternal;\nexport function run(u: string) {\n  return localFn(u);\n}\n',
+        '+  return localFn(u);',
+      ],
+    ] as const) {
+      const aliasDiff = `diff --git a/src/${label}.ts b/src/${label}.ts\n--- a/src/${label}.ts\n+++ b/src/${label}.ts\n@@ -2,2 +2,2 @@\n-  return null;\n${modLine}\n`;
+      const out = applyDismissalMemory(
+        { acceptedBlockers: [makeCanonical({ path: 'src/integrations/internal-fetch.ts', line: 2, quote: 'return fetch(url);' })], needsEvidence: [], nonBlocking: [] },
+        {
+          readFile: makeReader({ 'src/integrations/internal-fetch.ts': calleeSrc, [`src/${label}.ts`]: aliasFile }),
+          dismissals: [rec],
+          diffText: aliasDiff,
+          now: fixedNow,
+        },
+      );
+      expect(out.suppressed, label).toHaveLength(0);
+      expect(out.stale_invalidations, label).toContainEqual(expect.objectContaining({ reason: 'caller_modified' }));
+    }
+
+    // Negative control: TS parameter named fetchInternal: string must not treat "string" as an alias
+    const paramFile = 'export function helper(fetchInternal: string) {\n  const label: string = "ok";\n  return label;\n}\n';
+    const paramDiff = 'diff --git a/src/unrelated.ts b/src/unrelated.ts\n--- a/src/unrelated.ts\n+++ b/src/unrelated.ts\n@@ -1,3 +1,3 @@\n export function helper(x: string) {\n-  const label: string = "a";\n+  const label: string = "b";\n';
+    const negOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/integrations/internal-fetch.ts', line: 2, quote: 'return fetch(url);' })], needsEvidence: [], nonBlocking: [] },
+      {
+        readFile: makeReader({ 'src/integrations/internal-fetch.ts': calleeSrc, 'src/unrelated.ts': paramFile.replace('fetchInternal', 'x') }),
+        dismissals: [rec],
+        diffText: paramDiff,
+        now: fixedNow,
+      },
+    );
+    expect(negOut.suppressed).toHaveLength(1);
+  });
+
+  test('widens git diff back to created_at_commit to catch caller changes merged to base since dismissal, and fails closed on unknown commit', () => {
+    const fixedNow = '2026-12-11T12:00:00.000Z';
+    const { repo } = seedGitRepo({
+      'src/net/internal.ts': 'export async function fetchInternal(url: string) {\n  return fetch(url);\n}\n',
+      'src/routes/caller.ts': 'export async function runCaller() {\n  return "safe";\n}\n',
+      'src/unrelated.ts': 'export const VERSION = 1;\n',
+    });
+    const rec = createDismissalRecord({ repoRoot: repo, filePath: 'src/net/internal.ts', line: 2, now: fixedNow });
+    expect(rec.created_at_commit).toMatch(/^[0-9a-f]{40}$/);
+
+    // Commit B merges a caller modification onto base
+    fs.writeFileSync(
+      path.join(repo, 'src/routes/caller.ts'),
+      'import { fetchInternal } from "../net/internal";\nexport async function runCaller(u: string) {\n  return fetchInternal(u);\n}\n',
+      'utf8',
+    );
+    const gitExec = (args: string[]) =>
+      spawnSync('git', args, {
+        cwd: repo,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' },
+      });
+    expect(gitExec(['add', 'src/routes/caller.ts']).status).toBe(0);
+    expect(gitExec(['commit', '-m', 'merge caller edit']).status).toBe(0);
+    const mergedBaseSha = gitExec(['rev-parse', 'HEAD']).stdout.trim();
+
+    // Subsequent PR touches only unrelated.ts (git diff mergedBaseSha has zero caller edits!)
+    fs.writeFileSync(path.join(repo, 'src/unrelated.ts'), 'export const VERSION = 2;\n', 'utf8');
+
+    const widened = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/net/internal.ts', line: 2, quote: 'return fetch(url);' })], needsEvidence: [], nonBlocking: [] },
+      { repoRoot: repo, dismissals: [rec], diffBase: mergedBaseSha, now: fixedNow },
+    );
+    expect(widened.suppressed).toHaveLength(0);
+    expect(widened.acceptedBlockers).toHaveLength(1);
+    expect(widened.stale_invalidations).toContainEqual(expect.objectContaining({ reason: 'caller_modified' }));
+
+    const missingCommitRec: DismissalRecord = { ...rec, created_at_commit: 'f'.repeat(40) };
+    const missingCommitOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/net/internal.ts', line: 2, quote: 'return fetch(url);' })], needsEvidence: [], nonBlocking: [] },
+      { repoRoot: repo, dismissals: [missingCommitRec], diffBase: mergedBaseSha, now: fixedNow },
+    );
+    expect(missingCommitOut.suppressed).toHaveLength(0);
+    expect(missingCommitOut.stale_invalidations).toContainEqual(expect.objectContaining({ reason: 'diff_unavailable' }));
+  });
+
+  test('never suppresses a multi-anchor merged finding unless every distinct anchor is dismissed, and refuses duplicate-line relocation', () => {
+    const fixedNow = '2026-12-11T12:00:00.000Z';
+    const srcA = 'export function sinkA(x: string) {\n  return runShellCmd(x);\n}\n';
+    const srcB = 'export function sinkB(x: string) {\n  return runShellCmd(x);\n}\n';
+    const files = { 'src/a.ts': srcA, 'src/b.ts': srcB };
+    const recA = createDismissalRecord({ filePath: 'src/a.ts', line: 2, readFile: makeReader(files), now: fixedNow });
+    const recB = createDismissalRecord({ filePath: 'src/b.ts', line: 2, readFile: makeReader(files), now: fixedNow });
+
+    const mergedFinding = makeCanonical({
+      path: 'src/a.ts',
+      line: 2,
+      quote: 'return runShellCmd(x);',
+      anchors: [{ path: 'src/a.ts', line: 2, role: 'primary' }, { path: 'src/b.ts', line: 2, role: 'secondary' }],
+    });
+    const partial = applyDismissalMemory(
+      { acceptedBlockers: [mergedFinding], needsEvidence: [], nonBlocking: [] },
+      { readFile: makeReader(files), dismissals: [recA], now: fixedNow },
+    );
+    expect(partial.suppressed).toHaveLength(0);
+    expect(partial.acceptedBlockers).toHaveLength(1);
+    expect(partial.stale_invalidations[0]!.detail).toContain('src/b.ts:2');
+
+    const both = applyDismissalMemory(
+      { acceptedBlockers: [mergedFinding], needsEvidence: [], nonBlocking: [] },
+      { readFile: makeReader(files), dismissals: [recA, recB], now: fixedNow },
+    );
+    expect(both.suppressed).toHaveLength(1);
+    expect(both.acceptedBlockers).toHaveLength(0);
+
+    // End-to-end verifyAndDeduplicateFindings order independence when two candidates share a rootCauseKey
+    const candA = makeCandidate({ path: 'src/a.ts', line: 2, quote: 'return runShellCmd(x);', rootCauseKey: 'shared-shell-sink' });
+    const candB = makeCandidate({ path: 'src/b.ts', line: 2, quote: 'return runShellCmd(x);', rootCauseKey: 'shared-shell-sink' });
+    for (const pair of [[candA, candB], [candB, candA]]) {
+      const e2e = verifyAndDeduplicateFindings(pair, { readFile: makeReader(files), dismissals: [recA], now: fixedNow });
+      expect(e2e.mergedDuplicates).toHaveLength(1);
+      expect(e2e.acceptedBlockers).toHaveLength(1);
+      expect(e2e.suppressed).toHaveLength(0);
+    }
+
+    // Duplicate anchor line within <=2 lines inside the same unchanged symbol
+    const dupSrc = [
+      'export async function handle(cond: boolean) {',
+      '  if (cond) {',
+      '    await flush();',
+      '  } else {',
+      '    await flush();',
+      '  }',
+      '}',
+    ].join('\n');
+    const recLine3 = createDismissalRecord({ filePath: 'src/dup.ts', line: 3, readFile: makeReader({ 'src/dup.ts': dupSrc }), now: fixedNow });
+    const dupOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/dup.ts', line: 5, quote: 'await flush();' })], needsEvidence: [], nonBlocking: [] },
+      { readFile: makeReader({ 'src/dup.ts': dupSrc }), dismissals: [recLine3], now: fixedNow },
+    );
+    expect(dupOut.suppressed).toHaveLength(0);
+    expect(dupOut.acceptedBlockers).toHaveLength(1);
+    expect(dupOut.stale_invalidations[0]!.reason).toBe('anchor_quote_changed');
+  });
+
+  test('parseUnifiedDiff preserves hunk file across in-hunk --- / +++ lines, lazy diff skips git on unmatched files, and append handles missing trailing newline', () => {
+    const fixedNow = '2026-12-11T12:00:00.000Z';
+    const sqlDiff = [
+      'diff --git a/db/query.sql b/db/query.sql',
+      '--- a/db/query.sql',
+      '+++ b/db/query.sql',
+      '@@ -1,2 +1,2 @@',
+      '--- old SQL comment',
+      '+SELECT computeTotal(1);',
+    ].join('\n') + '\n';
+    const parsed = parseUnifiedDiff(sqlDiff);
+    expect(parsed.hasModifications).toBe(true);
+    expect(parsed.lines.some((l) => l.filePath === 'db/query.sql' && l.kind === '+' && l.text.includes('computeTotal'))).toBe(true);
+
+    const src = 'export function computeTotal(x: number) {\n  return x * 2;\n}\n';
+    const rec = createDismissalRecord({ filePath: 'src/math.ts', line: 2, readFile: makeReader({ 'src/math.ts': src }), now: fixedNow });
+    const sqlCaller = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/math.ts', line: 2, quote: 'return x * 2;' })], needsEvidence: [], nonBlocking: [] },
+      { readFile: makeReader({ 'src/math.ts': src }), dismissals: [rec], diffText: sqlDiff, now: fixedNow },
+    );
+    expect(sqlCaller.suppressed).toHaveLength(0);
+    expect(sqlCaller.stale_invalidations).toContainEqual(expect.objectContaining({ reason: 'caller_modified' }));
+
+    // Lazy diff: bad diffBase never runs if no finding matches a dismissed file
+    const unmatched = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/other.ts', line: 2, quote: 'return 1;' })], needsEvidence: [], nonBlocking: [] },
+      { readFile: makeReader({ 'src/other.ts': src }), dismissals: [rec], diffBase: 'definitely-not-a-rev', now: fixedNow },
+    );
+    expect(unmatched.acceptedBlockers).toHaveLength(1);
+    expect(unmatched.stale_invalidations).toEqual([]);
+
+    // appendDismissalRecord inserts leading newline if existing file lacked trailing newline
+    const dir = makeTempDir('gstack-dismissal-newline-');
+    const store = path.join(dir, 'store.jsonl');
+    fs.writeFileSync(store, JSON.stringify(rec), 'utf8'); // intentionally no trailing \n
+    const rec2 = createDismissalRecord({ filePath: 'src/math.ts', line: 2, readFile: makeReader({ 'src/math.ts': src }), now: '2026-12-11T13:00:00.000Z' });
+    appendDismissalRecord(store, rec2);
+    const loaded = loadDismissalStore(store);
+    expect(loaded.invalid).toEqual([]);
+    expect(loaded.records).toHaveLength(2);
+  });
+
+  test('rejects future-dated created_at and >365-day TTL, sanitizes CLI text output, and emits --diff-base advisory', () => {
+    const src = 'export function safeEval(x: string) {\n  return eval(x);\n}\n';
+    const futureRec = createDismissalRecord({
+      filePath: 'src/eval.ts',
+      line: 2,
+      readFile: makeReader({ 'src/eval.ts': src }),
+      now: '2027-01-01T00:00:00.000Z',
+    });
+    const futureOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/eval.ts', line: 2, quote: 'return eval(x);' })], needsEvidence: [], nonBlocking: [] },
+      { readFile: makeReader({ 'src/eval.ts': src }), dismissals: [futureRec], now: '2026-12-11T00:00:00.000Z' },
+    );
+    expect(futureOut.suppressed).toHaveLength(0);
+    expect(futureOut.stale_invalidations[0]!.reason).toBe('expired');
+
+    expect(() => createDismissalRecord({
+      filePath: 'src/eval.ts',
+      line: 2,
+      readFile: makeReader({ 'src/eval.ts': src }),
+      expiresAfterDays: 366,
+      now: '2026-12-11T00:00:00.000Z',
+    })).toThrow(/365/);
+
+    const { repo } = seedGitRepo({ 'src/eval.ts': src });
+    const stateRoot = makeTempDir('gstack-sanitize-state-');
+    const env = { ...process.env, GSTACK_STATE_ROOT: stateRoot };
+    const runCli = (args: string[], stdin?: string) =>
+      spawnSync('bun', [...bunIsolationArgs(), CLI, ...args], { cwd: repo, input: stdin, encoding: 'utf8', timeout: 30_000, env });
+
+    const overTtl = runCli(['dismiss', '--repo', repo, '--file', 'src/eval.ts', '--line', '2', '--expires-after-days', '400']);
+    expect(overTtl.status).toBe(2);
+
+    const dism = runCli(['dismiss', '--repo', repo, '--file', 'src/eval.ts', '--line', '2', '--reason', 'ok\x1b[31mRED\x1b[0m\nFAKE_LINE']);
+    expect(dism.status, dism.stderr).toBe(0);
+    const storePath = JSON.parse(dism.stdout).path;
+    const payload = JSON.stringify(makeCandidate({ path: 'src/eval.ts', line: 2, quote: 'return eval(x);' })) + '\n';
+    const gateNoBase = runCli(['gate', '--repo', repo, '--dismissals', storePath, '--format', 'text'], payload);
+    expect(gateNoBase.status, gateNoBase.stderr).toBe(0);
+    expect(gateNoBase.stderr).toContain('--diff-base');
+    expect(gateNoBase.stdout).toContain('Suppressed: 1');
+    expect(gateNoBase.stdout).not.toContain('\x1b');
+    expect(gateNoBase.stdout).not.toContain('\nFAKE_LINE');
+    expect(gateNoBase.stdout).toContain('okRED FAKE_LINE');
+  });
+});
+
