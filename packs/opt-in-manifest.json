@@ -184,7 +184,7 @@
       "name": "codex",
       "dir": "codex",
       "pack": "dev-tools",
-      "description": "OpenAI Codex CLI wrapper — three modes. Use for: codex review, second opinion, outside voice challenge. (gstack)",
+      "description": "OpenAI Codex CLI wrapper: three modes. Use for: codex review, second opinion, outside voice challenge. (gstack)",
       "path": "codex/SKILL.md",
       "template_path": "codex/SKILL.md.tmpl"
     },
@@ -232,7 +232,7 @@
       "name": "design-review",
       "dir": "design-review",
       "pack": "design",
-      "description": "Designer's eye QA: finds and fixes visual, spacing, hierarchy issues; --build checks UI while you build it. Use for: visual design audit, design qa. (gstack)",
+      "description": "Designer's eye QA: fixes live visual/spacing issues; --build checks UI while you build it (for plans, use /plan-design-review; not 1-line tweaks). (gstack)",
       "path": "design-review/SKILL.md",
       "template_path": "design-review/SKILL.md.tmpl"
     },
@@ -256,7 +256,7 @@
       "name": "deslop-shared-libs",
       "dir": "deslop-shared-libs",
       "pack": "dev-tools",
-      "description": "Find worthwhile shared-code extractions in recent work. Use for: find code worth sharing. (gstack)",
+      "description": "Find duplicated utilities and deduplicate shared code in recent work (report-only). Use for: find code worth sharing. (gstack)",
       "path": "deslop-shared-libs/SKILL.md",
       "template_path": "deslop-shared-libs/SKILL.md.tmpl"
     },
@@ -312,7 +312,7 @@
       "name": "gstack-upgrade",
       "dir": "gstack-upgrade",
       "pack": "release",
-      "description": "Upgrade gstack to the latest version. Use for: upgrade gstack, update gstack version.",
+      "description": "Upgrade gstack to the latest version. Use for: upgrade gstack, update gstack version. (gstack)",
       "path": "gstack-upgrade/SKILL.md",
       "template_path": "gstack-upgrade/SKILL.md.tmpl"
     },
@@ -328,7 +328,7 @@
       "name": "health",
       "dir": "health",
       "pack": "ops",
-      "description": "Code quality dashboard. Use for: code health check, quality dashboard. (gstack)",
+      "description": "Code quality dashboard: wraps typecheck, lint, tests, and dead-code checks into a weighted 0-10 score over time. Use for: code health check. (gstack)",
       "path": "health/SKILL.md",
       "template_path": "health/SKILL.md.tmpl"
     },
@@ -392,7 +392,7 @@
       "name": "learn",
       "dir": "learn",
       "pack": "ops",
-      "description": "Manage project learnings. Use for: show learnings, learn my taste.",
+      "description": "Manage project learnings. Use for: show learnings, learn my taste. (gstack)",
       "path": "learn/SKILL.md",
       "template_path": "learn/SKILL.md.tmpl"
     },
@@ -400,7 +400,7 @@
       "name": "make-pdf",
       "dir": "make-pdf",
       "pack": "dev-tools",
-      "description": "Read first before any PDF — skip ReportLab, WeasyPrint or fpdf: one command turns markdown into a PDF. Use for: create pdf, write pdf, export pdf. (gstack)",
+      "description": "Read first before any PDF (skip ReportLab, WeasyPrint or fpdf): one command turns markdown into a PDF. Use for: create pdf, write pdf, export pdf. (gstack)",
       "path": "make-pdf/SKILL.md",
       "template_path": "make-pdf/SKILL.md.tmpl"
     },
@@ -416,7 +416,7 @@
       "name": "open-gstack-browser",
       "dir": "open-gstack-browser",
       "pack": "browser",
-      "description": "Launch GStack Browser — AI-controlled Chromium with the sidebar extension baked in. Use for: open gstack browser, launch chromium.",
+      "description": "Launch GStack Browser: AI-controlled Chromium with the sidebar extension baked in. Use for: open gstack browser, launch chromium. (gstack)",
       "path": "open-gstack-browser/SKILL.md",
       "template_path": "open-gstack-browser/SKILL.md.tmpl"
     },
@@ -432,7 +432,7 @@
       "name": "plan-design-review",
       "dir": "plan-design-review",
       "pack": "design",
-      "description": "Designer's eye plan review — interactive, like CEO and Eng review. Use for: design plan review, review ux plan. (gstack)",
+      "description": "Designer's eye plan review (interactive; for live-UI visual fixes, use /design-review). Use for: design plan review, review ux plan. (gstack)",
       "path": "plan-design-review/SKILL.md",
       "template_path": "plan-design-review/SKILL.md.tmpl"
     },
@@ -464,7 +464,7 @@
       "name": "qa-only",
       "dir": "qa-only",
       "pack": "dev-tools",
-      "description": "Report browser/API/CLI/job/worker/webhook bugs. Use for: qa report only, just report bugs, test but dont fix. (gstack)",
+      "description": "Report browser/API/CLI/job/worker/webhook bugs without editing code (to fix bugs, use /qa). Use for: qa report only, just report bugs. (gstack)",
       "path": "qa-only/SKILL.md",
       "template_path": "qa-only/SKILL.md.tmpl"
     },
@@ -488,7 +488,7 @@
       "name": "scrape",
       "dir": "scrape",
       "pack": "browser",
-      "description": "Pull data from a web page through the Aside browser — your real, already signed-in sessions. Use for: scrape this page, get data from, pull from. (gstack)",
+      "description": "Pull data from a web page through the Aside browser (your real, already signed-in sessions). Use for: scrape this page, get data from, pull from. (gstack)",
       "path": "scrape/SKILL.md",
       "template_path": "scrape/SKILL.md.tmpl"
     },
@@ -504,7 +504,7 @@
       "name": "setup-deploy",
       "dir": "setup-deploy",
       "pack": "release",
-      "description": "Configure deployment settings for /land-and-deploy. Use for: configure deploy, setup deployment.",
+      "description": "Configure deployment settings for /land-and-deploy. Use for: configure deploy, setup deployment. (gstack)",
       "path": "setup-deploy/SKILL.md",
       "template_path": "setup-deploy/SKILL.md.tmpl"
     },
@@ -544,7 +544,7 @@
       "name": "test-audit",
       "dir": "test-audit",
       "pack": "dev-tools",
-      "description": "Find low-value or duplicate tests and the test-only code they keep alive. Use for: audit the test suite, find low-value tests. (gstack)",
+      "description": "Find low-value or duplicate tests and the test-only code they keep alive. Report-only unless you approve a batch. Use for: audit the test suite. (gstack)",
       "path": "test-audit/SKILL.md",
       "template_path": "test-audit/SKILL.md.tmpl"
     },

@@ -18,6 +18,8 @@
  */
 
 const TRIGGER_SENTENCE = /^Use (when|whenever|to|for|after|before|on|if)\b/;
+const BOUNDARY_SENTENCE = /^(?:Not for|Skip for|Report-only|Recommendations only|For [^.!?;]{1,60},\s+use \/[a-z0-9-]+|Deploying is \/[a-z0-9-]+)(?![a-z0-9-])/i;
+const HAS_BOUNDARY_CLAUSE = /\b(?:not for|skip for|report-only|recommendations only|deploying is \/[a-z0-9-]+|(?:for|to)\s+[^.!?;]{1,60},\s*use \/[a-z0-9-]+)(?![a-z0-9-])/i;
 
 export const normalizeDescription = (description: string) => description.replace(/\s*\(gstack\)\s*$/, '').replace(/\s+/g, ' ').trim();
 
@@ -33,6 +35,12 @@ export function cutWords(text: string, max: number): string {
 
 /** The description's own trigger sentence, or ''. */
 export const triggerSentence = (description: string) => sentences(description).find(s => TRIGGER_SENTENCE.test(s)) ?? '';
+
+/** Short scope or negative-trigger boundary sentence (e.g. "Not for ...", "For X, use /y.", "Report-only..."), or ''. */
+export const boundarySentence = (description: string) => sentences(description).find(s => BOUNDARY_SENTENCE.test(s)) ?? '';
+
+/** Whether a lead already carries an inline scope or negative-trigger boundary clause. */
+export const hasBoundaryClause = (text: string) => HAS_BOUNDARY_CLAUSE.test(text);
 
 /** "Use for: a, b, c." from a skill's triggers list, as many whole entries as fit in max chars ('' without triggers). */
 export function triggerList(triggers: string[], max: number): string {

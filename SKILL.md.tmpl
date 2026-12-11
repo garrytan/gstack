@@ -80,10 +80,15 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to find code worth sharing, shared-code extractions, or duplication worth consolidating → invoke `/deslop-shared-libs`
 - User asks to audit, prune or find low-value tests in the existing suite → invoke `/test-audit`
 - User asks to write a skill, improve or slim a skill, or add a lesson to a named skill → invoke `/write-skill`
+- User asks to explore visual directions, generate AI design variants, or compare mockups → invoke `/design-shotgun`
+- User asks to animate a component or UI, or loop an approved design as MP4/GIF → invoke `/design-motion`
+- User asks to measure a URL or screenshot into a design taste specimen with verified tokens → invoke `/design-taste`
 - User asks about visual polish, design audit of a live site, "this looks off" → invoke `/design-review`
 - User asks to audit the live developer experience, time-to-hello-world → invoke `/devex-review`
 - User asks to run the checks, make the tests pass, "check my work" while building → invoke `/build-check`
 - User asks to ship, push, create a PR, "let's land this", "send it" → invoke `/gstack-ship` (deploying is `/land-and-deploy`, below)
+- User asks for a read-only ship queue, version queue, or landing status dashboard → invoke `/landing-report`
+- User asks to plan or run capped migration slices for a large rewrite → invoke `/port`
 - User asks to merge + deploy + verify as one flow → tell them to type `/land-and-deploy`; never merge or deploy by hand
 - User asks to rebase or revive an old PR, "modernize this PR", whether a stale PR is still worth landing → tell them to type `/modernize`
 - User asks to configure deployment for the project → invoke `/setup-deploy`
@@ -99,6 +104,7 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to save progress, checkpoint, "save my work" → invoke `/context-save`
 - User asks to resume, restore, "where was I" → invoke `/context-restore`
 - User asks to make a PDF, document, publication → invoke `/make-pdf`
+- User asks to draw or generate a diagram, flowchart, architecture sketch, or Excalidraw file → invoke `/diagram`
 - User asks to pull data off a web page, "grab the table from", "extract the prices" → invoke `/scrape`
 - User asks to launch a real browser for QA, "open the browser" → invoke `/open-gstack-browser` (fallback browser; on Aside the tabs are already visible)
 - User asks to import cookies for authenticated testing → invoke `/setup-browser-cookies` (fallback browser; Aside already has the sessions)
@@ -111,6 +117,9 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks what gstack has learned, "show learnings" → invoke `/learn`
 - User asks to tune question sensitivity, "stop asking me that" → invoke `/plan-tune`
 - User asks to mock external APIs, test webhooks, or build local service fakes → invoke `/digital-twin`
+- User asks why CI is slow, or to audit GitHub Actions speed, runner spend, cache, or concurrency → invoke `/ci-audit`
+- User asks to set up, install, or connect gbrain → invoke `/setup-gbrain`
+- User asks to sync, refresh, or reindex the repo into gbrain → invoke `/sync-gbrain`
 - User asks for code quality dashboard, "health check" → invoke `/health`{{VOICE_TRIGGER_ROUTING}}
 
 **Route only to skills in your available-skills list.** A rule above whose skill is

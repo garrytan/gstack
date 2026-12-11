@@ -3,16 +3,14 @@ name: office-hours
 preamble-tier: 3
 version: 2.0.0
 description: |
-  YC Office Hours — two modes. Startup mode: six forcing questions that expose
-  demand reality, status quo, desperate specificity, narrowest wedge, observation,
-  and future-fit. Builder mode: design thinking brainstorming for side projects,
-  hackathons, learning, and open source. Saves a design doc.
-  Use when asked to "brainstorm this", "I have an idea", "help me think through
-  this", "office hours", or "is this worth building".
-  Proactively invoke this skill (do NOT answer directly) when the user describes
-  a new product idea, asks whether something is worth building, wants to think
-  through design decisions for something that doesn't exist yet, or is exploring
-  a concept before any code is written.
+  YC Office Hours: Startup mode (product/demand validation) and Builder mode
+  (side-project/OSS ideation to design doc); not for narrow code/schema Q&A.
+  Startup mode runs six forcing questions on demand reality, status quo,
+  specificity, narrowest wedge, observation, and future-fit. Builder mode runs
+  design thinking for side projects, hackathons, learning, and open source, saving
+  a design doc. Use when the user says "I have an idea", "help me think through this",
+  "office hours", or "is this worth building". Proactively invoke when the user
+  describes a new product idea or explores a concept before code is written.
   Use before /plan-ceo-review or /plan-eng-review. (gstack)
 codex_default_prompt: "Use $office-hours to think this idea through before any code: challenge the premise, find the narrowest wedge, and save a design doc the later skills read."
 allowed-tools:
@@ -25,7 +23,6 @@ allowed-tools:
   - AskUserQuestion
   - WebSearch
 triggers:
-  - brainstorm this
   - is this worth building
   - help me think through
   - office hours

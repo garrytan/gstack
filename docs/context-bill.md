@@ -12,22 +12,22 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.5 KB (~2,180 tok) | 89.1 KB (~21,858 tok) | ~2,732 tok | ~2,756 tok (`/autoplan`) | 1.2 MB (~309,589 tok) | ~91,295 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 55 | 26.1 KB (~6,688 tok) | 1.1 MB (~281,461 tok) | ~4,421 tok | ~18,784 tok (`/design-review`) | 1.7 MB (~446,652 tok) | ~30,542 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 65 | 34.6 KB (~8,868 tok) | 1.2 MB (~303,319 tok) | ~3,600 tok | ~18,784 tok (`/design-review`) | 2.9 MB (~756,241 tok) | ~91,295 tok (`/gstack-ship` (`ship`)) |
+| **Core (`core`)** | 10 | 8.6 KB (~2,207 tok) | 89.2 KB (~21,870 tok) | ~2,732 tok | ~2,760 tok (`/office-hours`) | 1.2 MB (~309,599 tok) | ~91,295 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 55 | 26.2 KB (~6,736 tok) | 1.1 MB (~281,503 tok) | ~4,421 tok | ~18,783 tok (`/design-review`) | 1.7 MB (~446,692 tok) | ~30,542 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 65 | 34.8 KB (~8,943 tok) | 1.2 MB (~303,373 tok) | ~3,600 tok | ~18,783 tok (`/design-review`) | 2.9 MB (~756,291 tok) | ~91,295 tok (`/gstack-ship` (`ship`)) |
 
-Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 54 opt-in skills omitted), cutting passive session-start frontmatter by ~6,617 tok (75%) vs all 65 shipped top-level skills (pack membership alone: 10 core vs 65 total is ~6,688 tok, 75%).
+Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 54 opt-in skills omitted), cutting passive session-start frontmatter by ~6,662 tok (74%) vs all 65 shipped top-level skills (pack membership alone: 10 core vs 65 total is ~6,736 tok, 75%).
 
-Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 14.7 KB (~3,564 tok) body (tracked separately from the 65 top-level skills).
+Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 15.6 KB (~3,790 tok) body (tracked separately from the 65 top-level skills).
 
 ## Top 10 heaviest invoked bodies
 
 | Rank | Skill | Pack | `SKILL.md` | Forced preamble & refs | Invoked body | Full run | 10-turn re-read | 25-turn re-read |
 |---:|---|---|---:|---:|---:|---:|---:|---:|
-| 1 | `/design-review` | opt-in | 75.8 KB (~18,426 tok) | 1.4 KB (~358 tok) | 77.1 KB (~18,784 tok) | 117.7 KB (~29,437 tok) | ~187,840 tok | ~469,600 tok |
+| 1 | `/design-review` | opt-in | 75.8 KB (~18,425 tok) | 1.4 KB (~358 tok) | 77.1 KB (~18,783 tok) | 117.7 KB (~29,436 tok) | ~187,830 tok | ~469,575 tok |
 | 2 | `/devex-review` | opt-in | 52.6 KB (~12,801 tok) | 1.4 KB (~358 tok) | 54.0 KB (~13,159 tok) | 54.0 KB (~13,159 tok) | ~131,590 tok | ~328,975 tok |
 | 3 | `/retro` | opt-in | 48.4 KB (~11,775 tok) | 1.4 KB (~358 tok) | 49.8 KB (~12,133 tok) | 57.1 KB (~14,044 tok) | ~121,330 tok | ~303,325 tok |
-| 4 | `/plan-design-review` | opt-in | 47.9 KB (~11,662 tok) | 1.4 KB (~358 tok) | 49.3 KB (~12,019 tok) | 98.8 KB (~25,004 tok) | ~120,190 tok | ~300,475 tok |
+| 4 | `/plan-design-review` | opt-in | 48.0 KB (~11,666 tok) | 1.4 KB (~358 tok) | 49.3 KB (~12,024 tok) | 98.8 KB (~25,008 tok) | ~120,240 tok | ~300,600 tok |
 | 5 | `/plan-devex-review` | opt-in | 39.3 KB (~9,557 tok) | 1.4 KB (~358 tok) | 40.7 KB (~9,915 tok) | 119.2 KB (~30,542 tok) | ~99,150 tok | ~247,875 tok |
 | 6 | `/sync-gbrain` | opt-in | 35.4 KB (~8,600 tok) | 1.4 KB (~358 tok) | 36.7 KB (~8,957 tok) | 36.7 KB (~8,957 tok) | ~89,570 tok | ~223,925 tok |
 | 7 | `/design-consultation` | opt-in | 35.0 KB (~8,515 tok) | 1.4 KB (~358 tok) | 36.4 KB (~8,873 tok) | 78.8 KB (~20,001 tok) | ~88,730 tok | ~221,825 tok |
@@ -44,12 +44,12 @@ Ranked by full-run tokens descending: entry-file invoked body plus all remaining
 | 1 | `/gstack-ship` (`ship`) | core | 11.1 KB (~2,727 tok) | 337.3 KB (~88,568 tok) (20 files) | 348.4 KB (~91,295 tok) |
 | 2 | `/review` | core | 11.1 KB (~2,736 tok) | 221.1 KB (~57,912 tok) (21 files) | 232.2 KB (~60,648 tok) |
 | 3 | `/plan-ceo-review` | core | 11.1 KB (~2,716 tok) | 124.2 KB (~32,611 tok) (2 files) | 135.3 KB (~35,327 tok) |
-| 4 | `/office-hours` | core | 11.2 KB (~2,748 tok) | 115.4 KB (~30,304 tok) (11 files) | 126.6 KB (~33,052 tok) |
+| 4 | `/office-hours` | core | 11.2 KB (~2,760 tok) | 115.4 KB (~30,303 tok) (11 files) | 126.7 KB (~33,063 tok) |
 | 5 | `/plan-eng-review` | core | 11.1 KB (~2,738 tok) | 113.3 KB (~29,750 tok) (2 files) | 124.5 KB (~32,488 tok) |
-| 6 | `/autoplan` | core | 11.2 KB (~2,756 tok) | 108.9 KB (~28,598 tok) (11 files) | 120.1 KB (~31,354 tok) |
+| 6 | `/autoplan` | core | 11.2 KB (~2,755 tok) | 108.9 KB (~28,598 tok) (11 files) | 120.1 KB (~31,353 tok) |
 | 7 | `/plan-devex-review` | opt-in | 40.7 KB (~9,915 tok) | 78.6 KB (~20,627 tok) (3 files) | 119.2 KB (~30,542 tok) |
-| 8 | `/design-review` | opt-in | 77.1 KB (~18,784 tok) | 40.6 KB (~10,653 tok) (5 files) | 117.7 KB (~29,437 tok) |
-| 9 | `/plan-design-review` | opt-in | 49.3 KB (~12,019 tok) | 49.5 KB (~12,985 tok) (2 files) | 98.8 KB (~25,004 tok) |
+| 8 | `/design-review` | opt-in | 77.1 KB (~18,783 tok) | 40.6 KB (~10,653 tok) (5 files) | 117.7 KB (~29,436 tok) |
+| 9 | `/plan-design-review` | opt-in | 49.3 KB (~12,024 tok) | 49.5 KB (~12,984 tok) (2 files) | 98.8 KB (~25,008 tok) |
 | 10 | `/land-and-deploy` | opt-in | 27.8 KB (~6,799 tok) | 61.8 KB (~16,219 tok) (4 files) | 89.6 KB (~23,018 tok) |
 
 ## All shipped top-level skills
@@ -58,17 +58,17 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 
 | Skill | Pack | Passive frontmatter | Invoked body | Full run | 10-turn re-read | 25-turn re-read | Measured delta vs plain Opus |
 |---|---|---:|---:|---:|---:|---:|---|
-| `/design-review` | opt-in | 496 B (~124 tok) | 77.1 KB (~18,784 tok); +1.4 KB preamble | 117.7 KB (~29,437 tok); +5 sections | ~187,840 tok | ~469,600 tok | pending counted run |
+| `/design-review` | opt-in | 494 B (~124 tok) | 77.1 KB (~18,783 tok); +1.4 KB preamble | 117.7 KB (~29,436 tok); +5 sections | ~187,830 tok | ~469,575 tok | pending counted run |
 | `/devex-review` | opt-in | 405 B (~102 tok) | 54.0 KB (~13,159 tok); +1.4 KB preamble | 54.0 KB (~13,159 tok) | ~131,590 tok | ~328,975 tok | pending counted run |
 | `/retro` | opt-in | 1.0 KB (~259 tok) | 49.8 KB (~12,133 tok); +1.4 KB preamble | 57.1 KB (~14,044 tok); +1 section | ~121,330 tok | ~303,325 tok | pending counted run |
-| `/plan-design-review` | opt-in | 420 B (~105 tok) | 49.3 KB (~12,019 tok); +1.4 KB preamble | 98.8 KB (~25,004 tok); +2 sections | ~120,190 tok | ~300,475 tok | pending counted run |
+| `/plan-design-review` | opt-in | 439 B (~110 tok) | 49.3 KB (~12,024 tok); +1.4 KB preamble | 98.8 KB (~25,008 tok); +2 sections | ~120,240 tok | ~300,600 tok | pending counted run |
 | `/plan-devex-review` | opt-in | 432 B (~108 tok) | 40.7 KB (~9,915 tok); +1.4 KB preamble | 119.2 KB (~30,542 tok); +2 sections, +1 ref | ~99,150 tok | ~247,875 tok | pending counted run |
 | `/sync-gbrain` | opt-in | 459 B (~115 tok) | 36.7 KB (~8,957 tok); +1.4 KB preamble | 36.7 KB (~8,957 tok) | ~89,570 tok | ~223,925 tok | pending counted run |
 | `/design-consultation` | opt-in | 1.1 KB (~284 tok) | 36.4 KB (~8,873 tok); +1.4 KB preamble | 78.8 KB (~20,001 tok); +1 section | ~88,730 tok | ~221,825 tok | pending counted run |
 | `/setup-gbrain` | opt-in | 484 B (~121 tok) | 36.2 KB (~8,840 tok); +1.4 KB preamble | 84.4 KB (~21,479 tok); +5 sections, +1 ref | ~88,400 tok | ~221,000 tok | pending counted run |
 | `/design-shotgun` | opt-in | 1.1 KB (~277 tok) | 34.1 KB (~8,321 tok); +1.4 KB preamble | 48.7 KB (~12,147 tok); +2 sections | ~83,210 tok | ~208,025 tok | pending counted run |
 | `/plan-tune` | opt-in | 529 B (~133 tok) | 32.8 KB (~7,993 tok); +1.4 KB preamble | 32.8 KB (~7,993 tok) | ~79,930 tok | ~199,825 tok | pending counted run |
-| `/codex` | opt-in | 395 B (~99 tok) | 32.0 KB (~7,802 tok); +1.4 KB preamble | 69.1 KB (~17,563 tok); +3 sections | ~78,020 tok | ~195,050 tok | pending counted run |
+| `/codex` | opt-in | 392 B (~98 tok) | 32.0 KB (~7,801 tok); +1.4 KB preamble | 69.1 KB (~17,562 tok); +3 sections | ~78,010 tok | ~195,025 tok | pending counted run |
 | `/spec` | opt-in | 487 B (~122 tok) | 31.4 KB (~7,658 tok); +1.4 KB preamble | 64.8 KB (~16,445 tok); +1 section | ~76,580 tok | ~191,450 tok | pending counted run |
 | `/design-html` | opt-in | 449 B (~113 tok) | 30.1 KB (~7,343 tok); +1.4 KB preamble | 54.0 KB (~13,620 tok); +4 sections | ~73,430 tok | ~183,575 tok | pending counted run |
 | `/eval-plan` | opt-in | 487 B (~122 tok) | 30.0 KB (~7,333 tok); +1.4 KB preamble | 30.0 KB (~7,333 tok) | ~73,330 tok | ~183,325 tok | pending counted run |
@@ -77,26 +77,26 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/canary` | opt-in | 368 B (~92 tok) | 27.0 KB (~6,590 tok); +1.4 KB preamble | 27.0 KB (~6,590 tok) | ~65,900 tok | ~164,750 tok | pending counted run |
 | `/captain` | opt-in | 513 B (~129 tok) | 26.7 KB (~6,512 tok); +1.4 KB preamble | 68.9 KB (~17,589 tok); +14 refs | ~65,120 tok | ~162,800 tok | pending counted run |
 | `/benchmark` | opt-in | 402 B (~101 tok) | 25.6 KB (~6,219 tok) | 29.2 KB (~7,179 tok); +1 section | ~62,190 tok | ~155,475 tok | pending counted run |
-| `/gstack-upgrade` | opt-in | 285 B (~71 tok) | 23.5 KB (~5,726 tok) | 23.5 KB (~5,726 tok) | ~57,260 tok | ~143,150 tok | pending counted run |
-| `/scrape` | opt-in | 431 B (~108 tok) | 22.3 KB (~5,435 tok) | 22.3 KB (~5,435 tok) | ~54,350 tok | ~135,875 tok | pending counted run |
+| `/gstack-upgrade` | opt-in | 294 B (~74 tok) | 23.5 KB (~5,724 tok) | 23.5 KB (~5,724 tok) | ~57,240 tok | ~143,100 tok | pending counted run |
+| `/scrape` | opt-in | 429 B (~108 tok) | 22.3 KB (~5,435 tok) | 22.3 KB (~5,435 tok) | ~54,350 tok | ~135,875 tok | pending counted run |
 | `/document-generate` | opt-in | 554 B (~139 tok) | 20.5 KB (~5,014 tok); +1.4 KB preamble | 20.5 KB (~5,014 tok) | ~50,140 tok | ~125,350 tok | pending counted run |
 | `/skillify` | opt-in | 435 B (~109 tok) | 19.9 KB (~4,866 tok); +1.4 KB preamble | 19.9 KB (~4,866 tok) | ~48,660 tok | ~121,650 tok | pending counted run |
-| `/setup-deploy` | opt-in | 395 B (~99 tok) | 19.7 KB (~4,814 tok); +1.4 KB preamble | 19.7 KB (~4,814 tok) | ~48,140 tok | ~120,350 tok | pending counted run |
-| `/health` | opt-in | 378 B (~95 tok) | 18.8 KB (~4,592 tok); +1.4 KB preamble | 18.8 KB (~4,592 tok) | ~45,920 tok | ~114,800 tok | pending counted run |
-| `/qa-only` | opt-in | 395 B (~99 tok) | 18.3 KB (~4,469 tok); +1.4 KB preamble | 31.5 KB (~7,931 tok); +2 sections | ~44,690 tok | ~111,725 tok | pending counted run |
+| `/setup-deploy` | opt-in | 404 B (~101 tok) | 19.7 KB (~4,816 tok); +1.4 KB preamble | 19.7 KB (~4,816 tok) | ~48,160 tok | ~120,400 tok | pending counted run |
+| `/health` | opt-in | 448 B (~112 tok) | 18.8 KB (~4,609 tok); +1.4 KB preamble | 18.8 KB (~4,609 tok) | ~46,090 tok | ~115,225 tok | pending counted run |
+| `/qa-only` | opt-in | 420 B (~105 tok) | 18.3 KB (~4,475 tok); +1.4 KB preamble | 31.5 KB (~7,937 tok); +2 sections | ~44,750 tok | ~111,875 tok | pending counted run |
 | `/ios-qa` | opt-in | 453 B (~114 tok) | 18.2 KB (~4,464 tok); +1.4 KB preamble | 23.5 KB (~5,842 tok); +1 ref | ~44,640 tok | ~111,600 tok | pending counted run |
 | `/pair-agent` | opt-in | 359 B (~90 tok) | 18.1 KB (~4,421 tok); +1.4 KB preamble | 18.1 KB (~4,421 tok) | ~44,210 tok | ~110,525 tok | pending counted run |
-| `/test-audit` | opt-in | 440 B (~110 tok) | 16.1 KB (~3,951 tok); +1.4 KB preamble | 16.1 KB (~3,951 tok) | ~39,510 tok | ~98,775 tok | pending counted run |
+| `/test-audit` | opt-in | 458 B (~115 tok) | 16.2 KB (~3,956 tok); +1.4 KB preamble | 16.2 KB (~3,956 tok) | ~39,560 tok | ~98,900 tok | pending counted run |
 | `/design-motion` | opt-in | 479 B (~120 tok) | 15.5 KB (~3,808 tok); +1.4 KB preamble | 38.5 KB (~9,830 tok); +4 sections | ~38,080 tok | ~95,200 tok | pending counted run |
-| `/make-pdf` | opt-in | 393 B (~98 tok) | 15.2 KB (~3,688 tok) | 15.2 KB (~3,688 tok) | ~36,880 tok | ~92,200 tok | pending counted run |
+| `/make-pdf` | opt-in | 391 B (~98 tok) | 15.2 KB (~3,688 tok) | 15.2 KB (~3,688 tok) | ~36,880 tok | ~92,200 tok | pending counted run |
 | `/ubicloud` | opt-in | 403 B (~101 tok) | 14.9 KB (~3,641 tok); +1.4 KB preamble | 14.9 KB (~3,641 tok) | ~36,410 tok | ~91,025 tok | pending counted run |
 | `/document-release` | opt-in | 402 B (~101 tok) | 14.7 KB (~3,600 tok); +1.4 KB preamble | 61.3 KB (~15,848 tok); +2 sections | ~36,000 tok | ~90,000 tok | pending counted run |
-| `/open-gstack-browser` | opt-in | 404 B (~101 tok) | 13.1 KB (~3,178 tok) | 13.1 KB (~3,178 tok) | ~31,780 tok | ~79,450 tok | pending counted run |
-| `/deslop-shared-libs` | opt-in | 292 B (~73 tok) | 13.0 KB (~3,154 tok) | 13.0 KB (~3,154 tok) | ~31,540 tok | ~78,850 tok | pending counted run |
+| `/open-gstack-browser` | opt-in | 410 B (~103 tok) | 13.1 KB (~3,179 tok) | 13.1 KB (~3,179 tok) | ~31,790 tok | ~79,475 tok | pending counted run |
+| `/deslop-shared-libs` | opt-in | 320 B (~80 tok) | 13.0 KB (~3,161 tok) | 13.0 KB (~3,161 tok) | ~31,610 tok | ~79,025 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 12.5 KB (~3,074 tok); +1.4 KB preamble | 12.5 KB (~3,074 tok) | ~30,740 tok | ~76,850 tok | pending counted run |
-| `/autoplan` | core | 1.6 KB (~402 tok) | 11.2 KB (~2,756 tok); +1.4 KB preamble | 120.1 KB (~31,354 tok); +10 sections, +1 ref | ~27,560 tok | ~68,900 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 1](#measured-eval-notes)) |
-| `/office-hours` | core | 1.2 KB (~308 tok) | 11.2 KB (~2,748 tok); +1.4 KB preamble | 126.6 KB (~33,052 tok); +11 sections | ~27,480 tok | ~68,700 tok | pending counted run |
-| `/qa` | core | 432 B (~108 tok) | 11.2 KB (~2,747 tok); +1.4 KB preamble | 87.8 KB (~22,735 tok); +9 sections, +4 refs | ~27,470 tok | ~68,675 tok | pending counted run |
+| `/office-hours` | core | 1.2 KB (~320 tok) | 11.2 KB (~2,760 tok); +1.4 KB preamble | 126.7 KB (~33,063 tok); +11 sections | ~27,600 tok | ~69,000 tok | pending counted run |
+| `/autoplan` | core | 1.6 KB (~401 tok) | 11.2 KB (~2,755 tok); +1.4 KB preamble | 120.1 KB (~31,353 tok); +10 sections, +1 ref | ~27,550 tok | ~68,875 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 1](#measured-eval-notes)) |
+| `/qa` | core | 456 B (~114 tok) | 11.2 KB (~2,753 tok); +1.4 KB preamble | 87.9 KB (~22,740 tok); +9 sections, +4 refs | ~27,530 tok | ~68,825 tok | pending counted run |
 | `/landing-report` | opt-in | 396 B (~99 tok) | 11.2 KB (~2,744 tok); +1.4 KB preamble | 11.2 KB (~2,744 tok) | ~27,440 tok | ~68,600 tok | pending counted run |
 | `/plan-eng-review` | core | 494 B (~124 tok) | 11.1 KB (~2,738 tok); +1.4 KB preamble | 124.5 KB (~32,488 tok); +2 sections | ~27,380 tok | ~68,450 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 2](#measured-eval-notes)) |
 | `/review` | core | 1.1 KB (~270 tok) | 11.1 KB (~2,736 tok); +1.4 KB preamble | 232.2 KB (~60,648 tok); +5 sections, +16 refs | ~27,360 tok | ~68,400 tok | +33.33pp [+16.67, +50.00] Recall@minP>=0.5 (33.33% [10/30] vs 0.00% [0/30] two-pass plain Opus none-2x, sign-flip p=0.00199, McNemar p=0.00195), F1 +31.33pp [+16.67, +46.89] (31.33% vs 0.00%, p=0.00097; $2.95 vs $1.17/PR metered API cost, $1.26/PR ledger-committed); vs intact #5002 (n=29): 34.48% vs 13.79% (+20.69pp [-3.45, +41.38], NI p=0.00236), F1 32.41% vs 13.79% (+18.62pp [-1.84, +38.62], NI p=0.00140), -19.5% API cost/PR ($2.92 vs $3.63, p=0.00178), -70.7% $/grader-matched blocker ($7.70 vs $26.30), -36.0% specialists (110 vs 172) ([gstack-evals#535 @ fe84a7ba84aa](https://github.com/garrytan/gstack-evals/blob/fe84a7ba84aa23536609fe30ac16c8a4c0ba2889/wiki/board/2026-12-05-review-5088-heldout-confirmation-results/README.md); [note 3](#measured-eval-notes)) |
@@ -114,11 +114,11 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/ios-sync` | opt-in | 482 B (~121 tok) | 7.3 KB (~1,791 tok); +1.4 KB preamble | 7.3 KB (~1,791 tok) | ~17,910 tok | ~44,775 tok | pending counted run |
 | `/ci-audit` | opt-in | 445 B (~112 tok) | 7.4 KB (~1,790 tok) | 7.4 KB (~1,790 tok) | ~17,900 tok | ~44,750 tok | pending counted run |
 | `/ios-clean` | opt-in | 457 B (~115 tok) | 7.1 KB (~1,763 tok); +1.4 KB preamble | 7.1 KB (~1,763 tok) | ~17,630 tok | ~44,075 tok | pending counted run |
-| `/learn` | opt-in | 384 B (~96 tok) | 6.9 KB (~1,715 tok); +1.4 KB preamble | 17.8 KB (~4,572 tok); +1 section | ~17,150 tok | ~42,875 tok | pending counted run |
+| `/learn` | opt-in | 393 B (~98 tok) | 7.0 KB (~1,718 tok); +1.4 KB preamble | 17.8 KB (~4,574 tok); +1 section | ~17,180 tok | ~42,950 tok | pending counted run |
 | `/build-check` | opt-in | 472 B (~118 tok) | 7.0 KB (~1,713 tok) | 7.0 KB (~1,713 tok) | ~17,130 tok | ~42,825 tok | pending counted run |
 | `/write-skill` | opt-in | 487 B (~122 tok) | 6.9 KB (~1,700 tok); +1.4 KB preamble | 10.1 KB (~2,495 tok); +1 ref | ~17,000 tok | ~42,500 tok | pending counted run |
 | `/ios-fix` | opt-in | 384 B (~96 tok) | 6.6 KB (~1,637 tok); +1.4 KB preamble | 6.6 KB (~1,637 tok) | ~16,370 tok | ~40,925 tok | pending counted run |
-| `/careful` | core | 743 B (~186 tok) | 5.1 KB (~1,249 tok) | 5.1 KB (~1,249 tok) | ~12,490 tok | ~31,225 tok | pending counted run |
+| `/careful` | core | 781 B (~196 tok) | 5.1 KB (~1,244 tok) | 5.1 KB (~1,244 tok) | ~12,440 tok | ~31,100 tok | pending counted run |
 | `/context-save` | opt-in | 327 B (~82 tok) | 4.9 KB (~1,196 tok) | 4.9 KB (~1,196 tok) | ~11,960 tok | ~29,900 tok | pending counted run |
 | `/freeze` | core | 991 B (~248 tok) | 4.3 KB (~1,057 tok) | 4.3 KB (~1,057 tok) | ~10,570 tok | ~26,425 tok | pending counted run |
 | `/guard` | opt-in | 1.4 KB (~361 tok) | 3.8 KB (~930 tok) | 3.8 KB (~930 tok) | ~9,300 tok | ~23,250 tok | pending counted run |

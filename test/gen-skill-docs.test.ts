@@ -2,7 +2,8 @@ import { describe, test, expect, afterAll } from 'bun:test';
 import { assertSinglePreamble, extractCodexDefaultPrompt, generateOpenAIYaml } from '../scripts/gen-skill-docs';
 import { validateSkillFrontmatter } from '../scripts/skill-check';
 import { externalHostPathLeaks } from './helpers/skill-parser';
-import { RETIRED_SKILLS } from '../scripts/discover-skills';
+import { PREFIXED_SKILLS, RETIRED_SKILLS } from '../scripts/discover-skills';
+import { skillCensus } from './helpers/skill-census';
 import { COMMAND_DESCRIPTIONS } from '../browse/src/commands';
 import { SNAPSHOT_FLAGS } from '../browse/src/snapshot';
 import * as fs from 'fs';
@@ -4789,5 +4790,59 @@ describe('generated Claude skill bodies carry no $N token Claude Code rewrites (
   test('the tripwire pattern matches what Claude Code substitutes', () => {
     expect('awk \'{print $1}\' "$0" ~$0.05 $12'.match(CLAUDE_ARG_TOKEN)).toEqual(['$1', '$0', '$0', '$12']);
     expect('awk \'{print $(1)}\' "${1}" $ARGUMENTS $1a $_x'.match(CLAUDE_ARG_TOKEN)).toBeNull();
+  });
+});
+
+describe('catalog description hygiene and root SKILL.md router parity', () => {
+  function parseYamlDescription(filePath: string): { name: string; description: string } {
+    const content = fs.readFileSync(filePath, 'utf-8');
+    const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    if (!match) return { name: '', description: '' };
+    const parsed = Bun.YAML.parse(match[1]) as Record<string, unknown> | null;
+    const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
+    const description = typeof parsed?.description === 'string'
+      ? parsed.description.replace(/\s+/g, ' ').trim()
+      : '';
+    return { name, description };
+  }
+
+  test('every non-internal top-level live skill appears in root SKILL.md routing section', () => {
+    const rootSkill = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf-8');
+    const routingSection = between(rootSkill, '## Route first', '**Route only to skills');
+    const missing: string[] = [];
+    for (const skillDir of skillCensus(ROOT).authoredSkills) {
+      const { name } = parseYamlDescription(path.join(ROOT, skillDir, 'SKILL.md'));
+      const command = PREFIXED_SKILLS.includes(skillDir) ? `/${name}` : `/${skillDir}`;
+      const escaped = command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const commandRe = new RegExp(`${escaped}(?![a-z0-9-])`);
+      if (!commandRe.test(routingSection)) {
+        missing.push(`${skillDir} (${command})`);
+      }
+    }
+    expect(missing, `Live skills missing from root SKILL.md routing section: ${missing.join(', ')}`).toEqual([]);
+  });
+
+  test('generated YAML description fields contain zero em dashes across all live skills', () => {
+    const files = ['SKILL.md', ...skillCensus(ROOT).authoredSkills.map(s => path.join(s, 'SKILL.md'))];
+    const offenders: string[] = [];
+    for (const rel of files) {
+      const { description } = parseYamlDescription(path.join(ROOT, rel));
+      if (description.includes('—')) {
+        offenders.push(`${rel}: ${description}`);
+      }
+    }
+    expect(offenders, `Generated YAML descriptions containing em dashes:\n  ${offenders.join('\n  ')}`).toEqual([]);
+  });
+
+  test('every generated skill YAML description carries the (gstack) tag', () => {
+    const files = ['SKILL.md', ...skillCensus(ROOT).authoredSkills.map(s => path.join(s, 'SKILL.md'))];
+    const offenders: string[] = [];
+    for (const rel of files) {
+      const { description } = parseYamlDescription(path.join(ROOT, rel));
+      if (!description.includes('(gstack)')) {
+        offenders.push(`${rel}: ${description}`);
+      }
+    }
+    expect(offenders, `Generated YAML descriptions missing (gstack) tag:\n  ${offenders.join('\n  ')}`).toEqual([]);
   });
 });
