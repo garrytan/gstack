@@ -30,6 +30,7 @@
  * here cannot be diffed and is refused, never trusted.
  */
 import { spawnSync } from 'node:child_process';
+const clean = (s: unknown) => String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import { shellArg } from '../run-evidence';
 import type { PregateReceiptSubstitution } from '../headless-artifacts';
 import { parseUnifiedDiff, versionAtRef } from '../restamp';
@@ -120,5 +121,5 @@ export function substituteStampOnlyTree(repoRoot: string, base: string, gatedTre
 
 /** One line naming the substitution, for `clear`'s output and `verify`'s ok line. */
 export function describeSubstitution(s: StampOnlySubstitution): string {
-  return `gated tree ${s.gated_tree.slice(0, 12)} accepted for tree ${s.accepted_for.slice(0, 12)} under ${s.policy}; stamp-only: ${s.files.map(f => `${f.path} (${f.rule})`).join(', ')}`;
+  return `gated tree ${clean(s.gated_tree.slice(0, 12))} accepted for tree ${clean(s.accepted_for.slice(0, 12))} under ${clean(s.policy)}; stamp-only: ${s.files.map(f => `${clean(f.path)} (${clean(f.rule)})`).join(', ')}`;
 }

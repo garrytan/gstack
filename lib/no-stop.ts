@@ -174,7 +174,7 @@ export function ledgerPath(cwd: string): string | null {
 
 /** One well-formed ledger row: string class/reason/evidence, non-blank, no invisible characters. */
 export function isNoStopRecord(r: unknown): r is NoStopRecord {
-  return !!r && typeof r === 'object' && typeof (r as NoStopRecord).class === 'string' && typeof (r as NoStopRecord).reason === 'string' && typeof (r as NoStopRecord).evidence === 'string' && (r as NoStopRecord).reason.trim() !== '' && (r as NoStopRecord).evidence.trim() !== '' && !NO_STOP_INVISIBLE.test((r as NoStopRecord).reason) && !NO_STOP_INVISIBLE.test((r as NoStopRecord).evidence);
+  return !!r && typeof r === 'object' && typeof (r as NoStopRecord).class === 'string' && (r as NoStopRecord).class.trim() !== '' && !NO_STOP_INVISIBLE.test((r as NoStopRecord).class) && typeof (r as NoStopRecord).reason === 'string' && typeof (r as NoStopRecord).evidence === 'string' && (r as NoStopRecord).reason.trim() !== '' && (r as NoStopRecord).evidence.trim() !== '' && !NO_STOP_INVISIBLE.test((r as NoStopRecord).reason) && !NO_STOP_INVISIBLE.test((r as NoStopRecord).evidence);
 }
 
 export function readLedger(file: string | null, opts?: { lenient?: boolean }): NoStopRecord[] {

@@ -544,6 +544,25 @@ describe('uncommitted work is visible (#2299)', () => {
     expect(unknown.stdout.toString()).toContain('SCOPE_ERROR=no_head');
   });
 
+  // Value: protects=the --head=<sha> form scopes exactly like --head <sha>, --merged included, so every flag parser
+  // in the ship chain reads both spellings the same way; fails_when=the = form scopes the working tree or drops
+  // --merged and trips base_contains_head on an already-merged head; seam=none
+  test('--head=<sha> scopes the same range, and --merged after it answers the empty range', () => {
+    const dir = createRepo(['lib/auth.ts']);
+    const git = (args: string[]) => spawnSync('git', args, { cwd: dir, stdio: 'pipe' }).stdout.toString().trim();
+    const head = git(['rev-parse', 'HEAD']);
+    const base = git(['rev-parse', 'main']);
+    const scope = (args: string[]) => spawnSync('bash', [SCRIPT, 'main', ...args], { cwd: dir, stdio: 'pipe', timeout: 5000 });
+    const ranged = scope([`--head=${head}`]);
+    expect(ranged.status).toBe(0);
+    expect(ranged.stdout.toString()).toContain('SCOPE_AUTH=true');
+    const contained = scope([`--head=${base}`]);
+    expect(contained.status).toBe(2);
+    expect(contained.stdout.toString()).toContain('SCOPE_ERROR=base_contains_head');
+    const merged = scope([`--head=${base}`, '--merged']);
+    expect(merged.status).toBe(0);
+  });
+
   test('non-ASCII path still matches extension globs (NUL-safe file listing, #2526)', () => {
     const dir = createRepo(['docs/M2 — Notes.md']);
     const { vars, status } = runScopeFull(dir);

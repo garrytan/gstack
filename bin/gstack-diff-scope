@@ -56,7 +56,9 @@ fi
 HEAD_REF=""
 MERGED_HEAD=false
 if [ "${2:-}" = "--head" ]; then HEAD_REF="${3:-}"; fi
+case "${2:-}" in --head=*) HEAD_REF="${2#--head=}" ;; esac
 if [ -n "$HEAD_REF" ] && [ "${4:-}" = "--merged" ]; then MERGED_HEAD=true; fi
+case "${2:-}" in --head=*) if [ "${3:-}" = "--merged" ]; then MERGED_HEAD=true; fi ;; esac
 # A bare branch name reads origin's tracking branch, by its full ref, when that
 # shares history with HEAD: /ship merges against origin/<base>, and a linked
 # worktree or a Capy clone never moves the local branch, so a stale one widens

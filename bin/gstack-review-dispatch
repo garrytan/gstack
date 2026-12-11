@@ -209,6 +209,7 @@ function render(): number {
 function readersAt(root: string, baseFlag: string | undefined, normalized = false): EffectiveReaders {
   if (baseFlag !== undefined && typeof baseFlag !== 'string') throw new BriefError(`READERS: refused: --base ${shellArg(String(baseFlag))} is not a usable branch name (git check-ref-format refuses it)`);
   if (baseFlag !== undefined && !baseFlag.trim()) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} is not a usable branch name (git check-ref-format refuses it)`);
+  if (!normalized && baseFlag?.trim() && !baseFlag.trim().replace(/^origin\//, '')) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} is not a usable branch name (git check-ref-format refuses it)`);
   const base = (normalized ? baseFlag?.trim() : baseFlag?.trim().replace(/^origin\//, '')) || git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])?.trim().replace(/^origin\//, '');
   if (baseFlag?.trim() && !base) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} is not a usable branch name (git check-ref-format refuses it)`);
   if (!base) return effectiveReaders(READERS_POLICY_DEFAULT, null);

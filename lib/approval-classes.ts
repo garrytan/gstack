@@ -157,7 +157,7 @@ const NATIVE_DIFF = ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--n
  * Fails closed (`unreadable`) when the content diff cannot be read or its added lines disagree with git's numstat count.
  */
 export function changedFiles(repoRoot: string, diffBase: string, head?: string): ChangedFile[] | { error: string; unreadable: true } {
-  const usableRef = (r: string) => !!r && !r.startsWith('-') && !r.startsWith('+') && !r.startsWith('=') && !r.includes(':') && !r.includes('@{') && !/[~^]$/.test(r) && !/[\s\u0000-\u001f\u007f-\u009f]/.test(r);
+  const usableRef = (r: unknown): r is string => typeof r === 'string' && !!r && !r.startsWith('-') && !r.startsWith('+') && !r.startsWith('=') && !r.includes(':') && !r.includes('..') && !r.includes('@') && !/[~^]/.test(r) && !/[\s\u0000-\u001f\u007f-\u009f]/.test(r);
   if (!usableRef(diffBase) || (head !== undefined && !usableRef(head))) return { error: 'unusable diff base', unreadable: true };
   const range = head ? [diffBase, head] : [diffBase];
   const names = git(repoRoot, [...NATIVE_DIFF, '--name-status', '-z', ...range], 120_000);

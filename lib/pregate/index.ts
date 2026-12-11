@@ -250,9 +250,9 @@ export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: Wtre
   if (exception) return { ok: false, code: 'PREGATE_REMOTE_UNCLEARED', message: exception, current, uncleared: [] };
   const missing = CHECK_IDS.filter(id => !file.checks.some(c => c.id === id));
   if (missing.length) return { ok: false, code: 'PREGATE_INCOMPLETE', message: `pregate.json holds checks=${CHECK_IDS.length - missing.length} of ${CHECK_IDS.length} (missing: ${missing.join(', ')}); a --only or --stage run is not a full pass: run gstack-pregate --allow-repo-commands with neither at tree ${file.tree.slice(0, 12)}`, current, uncleared };
-  const substituted = (file.requires_remote ?? []).filter(r => r.substitution).map(r => `${r.lane}: ${describeSubstitution(r.substitution!)}`);
+  const substituted = (file.requires_remote ?? []).filter(r => r.substitution).map(r => `${clean(r.lane)}: ${describeSubstitution(r.substitution!)}`);
   const excepted = exceptionSummary(file);
-  return { ok: true, message: `pregate ${file.verdict} is current for tree ${file.tree.slice(0, 12)}${substituted.length ? `; ${substituted.join('; ')}` : ''}${excepted ? `; ${excepted}` : ''}`, current, uncleared };
+  return { ok: true, message: `pregate ${clean(file.verdict ?? '')} is current for tree ${file.tree.slice(0, 12)}${substituted.length ? `; ${substituted.join('; ')}` : ''}${excepted ? `; ${excepted}` : ''}`, current, uncleared };
 }
 
 /**
@@ -308,7 +308,7 @@ export type ClearDecision = { receipt: string; attested: boolean; substitution?:
 function baseMismatchRefusal(file: PregateFile, repoRoot: string, lane: string, detail: (recorded: string, base: string) => string): Extract<ClearDecision, { refused: string }> | null {
   const recorded = baseBranchOf(file.base);
   const base = resolveBaseBranch(repoRoot);
-  if (!((typeof file.base === 'string' && !recorded) || (recorded && recorded !== base))) return null;
+  if (!(!recorded || recorded !== base)) return null;
   return { refused: 'PREGATE_RECEIPT_INVALID', message: detail(clean(recorded ?? file.base ?? ''), base), fix: baseMismatchFix(repoRoot, base, recorded ?? '') };
 }
 
