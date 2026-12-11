@@ -152,7 +152,7 @@ function flag(args: string[], name: string): string | undefined {
   return i >= 0 ? args[i + 1] : undefined;
 }
 function flags(args: string[], name: string): string[] {
-  return args.flatMap((a, i) => (a === name && args[i + 1] !== undefined ? [args[i + 1]!] : []));
+  return args.flatMap((a, i) => (a.startsWith(`${name}=`) ? [a.slice(name.length + 1)] : a === name && args[i + 1] !== undefined ? [args[i + 1]!] : []));
 }
 function jsonArg(raw: string | undefined): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined;

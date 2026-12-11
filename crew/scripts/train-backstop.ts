@@ -282,7 +282,7 @@ Exit 0 when inert, superseded, covered, deferred to a freeze's own backstop, or 
 
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
-  const flag = (name: string) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };
+  const flag = (name: string) => { const eq = rest.find((a) => a.startsWith(`--${name}=`)); if (eq) return eq.slice(name.length + 3); const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };
   const minutes = (name: string, fallback: number) => Number(flag(name) ?? fallback) * 60_000;
   const [repo, branch, sha] = [flag('repo'), flag('branch'), flag('sha')];
   if (command !== 'run' || !repo || !branch || !sha) { console.error(USAGE); process.exit(2); }

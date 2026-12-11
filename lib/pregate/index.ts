@@ -304,13 +304,20 @@ export type ClearDecision = { receipt: string; attested: boolean; substitution?:
  * base declares remote_gate_runs. `flaky` (`--flaky-exception`) takes runs with failures the same way under an owner's
  * grant (lib/pregate/flaky-exception.ts).
  */
+/** The recorded-base refusal shared by every clear path: a present-but-unparseable recorded base, or one naming another branch than this repository's base, refuses. */
+function baseMismatchRefusal(file: PregateFile, repoRoot: string, lane: string, detail: (recorded: string, base: string) => string): Extract<ClearDecision, { refused: string }> | null {
+  const recorded = baseBranchOf(file.base);
+  const base = resolveBaseBranch(repoRoot);
+  if (!((typeof file.base === 'string' && !recorded) || (recorded && recorded !== base))) return null;
+  return { refused: 'PREGATE_RECEIPT_INVALID', message: detail(clean(recorded ?? file.base ?? ''), base), fix: baseMismatchFix(repoRoot, base, recorded ?? '') };
+}
+
 export function clearDecision(file: PregateFile, lane: string, input: ClearInput, repoRoot: string): ClearDecision {
   const list = file.requires_remote ?? [];
   const target = list.find(r => r.lane === lane);
   if (!target) return { refused: 'usage', message: `no requires-remote obligation named ${lane}; obligations: ${list.map(r => r.lane).join(', ') || '(none)'}` };
-  const recordedBase = baseBranchOf(file.base);
-  const repoBase = resolveBaseBranch(repoRoot);
-  if ((typeof file.base === 'string' && !recordedBase) || (recordedBase && recordedBase !== repoBase)) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${clean(recordedBase ?? file.base ?? '')}, but this repository's base is origin/${repoBase}; ${lane} stays uncleared`, fix: baseMismatchFix(repoRoot, repoBase, recordedBase ?? '') };
+  const entryMismatch = baseMismatchRefusal(file, repoRoot, lane, (rec, b) => `REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${rec}, but this repository's base is origin/${b}; ${lane} stays uncleared`);
+  if (entryMismatch) return entryMismatch;
   if (input.flaky) {
     const cases = parseCases(input.flaky.cases);
     if (!Array.isArray(cases)) return cases;
@@ -389,8 +396,8 @@ function treeSubstitution(file: PregateFile, gatedTree: string, lane: string, re
   if (gatedTree === file.tree) return {};
   // The stamp rule is the ship's own base branch's policy (origin/HEAD, as regate reads it), never a branch the artifact names.
   const base = resolveBaseBranch(repoRoot);
-  const recorded = baseBranchOf(file.base);
-  if ((typeof file.base === 'string' && file.base !== '' && !recorded) || (recorded && recorded !== base)) return { refused: 'PREGATE_RECEIPT_INVALID', message: `${treeMismatch(gatedTree, file.tree)}; pregate.json was recorded against origin/${clean(recorded ?? file.base ?? '')}, not this repository's base origin/${base}, so the stamp rule that would class the difference is not the base's; ${lane} stays uncleared`, fix: baseMismatchFix(repoRoot, base, recorded ?? '') };
+  const treeMismatchRefusal = baseMismatchRefusal(file, repoRoot, lane, (rec, b) => `${treeMismatch(gatedTree, file.tree)}; pregate.json was recorded against origin/${rec}, not this repository's base origin/${b}, so the stamp rule that would class the difference is not the base's; ${lane} stays uncleared`);
+  if (treeMismatchRefusal) return treeMismatchRefusal;
   const s = substituteStampOnlyTree(repoRoot, base, gatedTree, file.tree);
   if ('problem' in s) return { refused: 'PREGATE_RECEIPT_INVALID', message: `${s.problem}; ${lane} stays uncleared`, fix: s.fix };
   return { substitution: s.substitution };
@@ -413,8 +420,8 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
   if (new Set(ids).size !== ids.length) return { refused: 'usage', message: `${lane} needs a different run for each profile; got ${refs.join(', ')}` };
   // The profiles are the base branch's; a pregate.json recorded against another base names another authority.
   const base = resolveBaseBranch(repoRoot);
-  const recorded = baseBranchOf(file.base);
-  if ((typeof file.base === 'string' && file.base !== '' && !recorded) || (recorded && recorded !== base)) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${clean(recorded ?? file.base ?? '')}, but run profiles come from this repository's base origin/${base}; ${lane} stays uncleared`, fix: baseMismatchFix(repoRoot, base, recorded ?? '') };
+  const runsMismatch = baseMismatchRefusal(file, repoRoot, lane, (rec, b) => `REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${rec}, but run profiles come from this repository's base origin/${b}; ${lane} stays uncleared`);
+  if (runsMismatch) return runsMismatch;
   const verdicts = new Map<string, ReturnType<typeof verifyRun>>();
   const verdict = (name: string, ref: string) => {
     const key = `${name}\0${ref}`;

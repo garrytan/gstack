@@ -81,7 +81,7 @@ export async function dispatchCi(ctx: QueueContext, o: DispatchCiOptions): Promi
   const read = readPregateFile(pregateFile);
   if (!read.file) return { lines };
   const recordedBase = baseBranchOf(read.file.base);
-  if (typeof read.file.base === 'string' && (!recordedBase || recordedBase !== ctx.base)) return { lines, failure: { code: 'QUEUE_NOT_READY', message: `the pregate record was made against origin/${clean(recordedBase ?? read.file.base)} but the queue base is origin/${ctx.base}; rerun pregate on this base before clearing` } };
+  if (!recordedBase || recordedBase !== ctx.base) return { lines, failure: { code: 'QUEUE_NOT_READY', message: `the pregate record was made against origin/${clean(recordedBase ?? read.file.base ?? 'none')} but the queue base is origin/${ctx.base}; rerun pregate on this base before clearing` } };
   let file: PregateFile = read.file;
   let changed = false;
   for (const lane of (file.requires_remote ?? []).filter(l => !l.receipt && concluded.has(l.workflow))) {

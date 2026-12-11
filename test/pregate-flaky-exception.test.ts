@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import { EXIT, type PregateFile } from '../lib/headless-artifacts';
 import { buildContext } from '../lib/pregate/context';
 import { CHECK_IDS, clearDecision, clearObligation, runPregate, verifyPregate, type ClearDecision, type RunCheck } from '../lib/pregate/index';
-import { exceptionBinding, type FailureDeps, type GrantRow } from '../lib/pregate/flaky-exception';
+import { exceptionBinding, exceptionSummary, flakyExceptionLines, type FailureDeps, type GrantRow } from '../lib/pregate/flaky-exception';
 import type { ApiJob, ApiRun, RunDeps, RunProfile } from '../lib/run-evidence';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 import { cleanup as cleanupQueue, makeFixtureRepo as makeQueueRepo, makePr, runBin as runQueueBin } from './helpers/restamp-fixture';
@@ -314,4 +314,14 @@ describe.skipIf(process.platform === 'win32')('ready with a flaky exception', ()
     expect(moved.status).toBe(EXIT.refused);
     expect(moved.err).toContain('flaky exception grant a-1 is bound to PR #2');
   }, 120_000);
+});
+
+describe('flaky exception lines clean record fields', () => {
+  test('lane/cases/grant/by with newlines print on one line', () => {
+    const file = { exceptions: [{ lane: 'a\nb', cases: ['c\nd'], runs: ['400/1'], grant: 'g\nh', by: 'x\ny' }] } as unknown as PregateFile;
+    const lines = flakyExceptionLines(file);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('FLAKY_EXCEPTION: a b cases=c d run=400/1 grant=g h by=x y');
+    expect(exceptionSummary(file)).toBe('flaky exception c d (grant g h, by x y, run 400/1)');
+  });
 });

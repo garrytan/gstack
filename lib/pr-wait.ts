@@ -122,7 +122,8 @@ older than 6 hours is discarded. Stopping the watcher (Ctrl-C, kill) leaves its
 lock, which the next watcher for the PR takes over once the pid is gone.
 Docs: docs/troubleshooting.md#gstack-pr-wait`;
 
-export function parsePrWaitArgs(argv: string[]): PrWaitOptions | { help: true } | { error: string } {
+export function parsePrWaitArgs(argvIn: string[]): PrWaitOptions | { help: true } | { error: string } {
+  const argv = argvIn.flatMap((a) => { const m = /^(--(?:repo|until|interval|timeout|exclude))=(.*)$/.exec(a); return m ? [m[1]!, m[2]!] : [a]; });
   const opts: PrWaitOptions = { until: 'ready', interval: MIN_INTERVAL_SECONDS, timeout: DEFAULT_TIMEOUT_MINUTES, excludes: [] };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];

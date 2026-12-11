@@ -378,15 +378,15 @@ function admitSlots(env: TrainEnv, pins: Array<{ pr: string; sha: string }>, dry
     const read = screen.choice === 'screen' && screen.run ? (slug ? screenVerdict(ctx, slug, screen.run) : { kind: 'unknown' as const, detail: 'the repository slug is unreadable' }) : null;
     if (read && screen.run && recordVerdict(ready.screen, read) && !dryRun) { ready.updated_at = nowIso(); persist(ctx.repoRoot, [ready], { remote: env.remote }); }
     if (read?.kind === 'red') {
-      return outRefused({ code: 'QUEUE_SCREEN_RED', message: `#${p.pr}'s screen run ${screen.run} is RED on ${read.red.join(', ') || 'its gate binding'} (${read.detail}); a red head is not seated` },
+      return outRefused({ code: 'QUEUE_SCREEN_RED', message: `#${clean(String(p.pr))}'s screen run ${screen.run} is RED on ${read.red.map(clean).join(', ') || 'its gate binding'} (${clean(read.detail)}); a red head is not seated` },
         [...lines, ...verdictLines(p.pr, screen.run!, read)], without ? `${Q} train build --prs ${without}` : 'none', 'none');
     }
     const wave = checkWavePin(env, p.pr, info);
     if (wave && 'failure' in wave) return outRefused(wave.failure, lines, without ? `${Q} train build --prs ${without} (or rebuild the wave: ${Q} wave status)` : `${Q} wave status`, 'none');
     if (wave) lines.push(...wave.lines);
-    if (read?.kind === 'not-run' || read?.kind === 'incomplete') { lines.push(`SCREEN: #${p.pr} ${read.detail}; counted as not-run, the slot rides unscreened`); screen = { ...screen, choice: 'no-screen' }; }
-    else if (read?.kind === 'unknown') lines.push(`SCREEN: #${p.pr} ${read.detail}; counted as screened, unverified`);
-    else if (read?.kind === 'green') lines.push(`SCREEN: #${p.pr} run ${screen.run} GREEN${read.flaky.length ? ` (flaky: ${read.flaky.join(', ')})` : ''}`);
+    if (read?.kind === 'not-run' || read?.kind === 'incomplete') { lines.push(`SCREEN: #${clean(String(p.pr))} ${clean(read.detail)}; counted as not-run, the slot rides unscreened`); screen = { ...screen, choice: 'no-screen' }; }
+    else if (read?.kind === 'unknown') lines.push(`SCREEN: #${clean(String(p.pr))} ${clean(read.detail)}; counted as screened, unverified`);
+    else if (read?.kind === 'green') lines.push(`SCREEN: #${clean(String(p.pr))} run ${screen.run} GREEN${read.flaky.length ? ` (flaky: ${read.flaky.map(clean).join(', ')})` : ''}`);
     else if (read?.kind === 'pending') lines.push(`SCREEN: #${p.pr} run ${screen.run} still running; counted as screened`);
     slots.push({ pr: p.pr, head: info.headRefOid, ready_at: ready.ready_at, screen, ...(ready.base_red ? { base_red: ready.base_red } : {}), ...(ready.fixes_base_red ? { fixes_base_red: ready.fixes_base_red } : {}), ...(wave ? { wave: { nonce: wave.wave.nonce, constituents: wave.wave.constituents.map(c => c.pr) } } : {}) });
   }

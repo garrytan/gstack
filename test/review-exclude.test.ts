@@ -1160,3 +1160,13 @@ describe('the gate scan keeps code but not run data under a pattern (GST-2006)',
     expect(Buffer.byteLength(read.stdout)).toBeLessThan(2_000_000);
   }, 180_000);
 });
+
+describe('readSelection diff-base guard', () => {
+  test('option-like, blank, and non-string diff bases refuse before git runs', () => {
+    for (const bad of ['-x', '--output=/tmp/pwn', 'a b', '', '\t', 123, null, undefined] as unknown[]) {
+      const r = readSelection(process.cwd(), bad as string, ['*.ts']);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.stderr).toBe('unusable diff base');
+    }
+  });
+});
