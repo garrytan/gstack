@@ -175,7 +175,7 @@ describe("ensureGbrainSourceGitignored", () => {
     expect(readFileSync(excludePath, "utf-8")).toBe(originalExclude);
   });
 
-  it("leaves info/exclude untouched when info/exclude already ignores the pin (exact, wildcard, or whitespace)", () => {
+  it("leaves info/exclude untouched when it already ignores the pin, and fixes non-matching leading spaces", () => {
     initRepo();
     const excludePath = join(root, ".git", "info", "exclude");
 
@@ -191,14 +191,23 @@ describe("ensureGbrainSourceGitignored", () => {
     ensureGbrainSourceGitignored(root);
     expect(readFileSync(excludePath, "utf-8")).toBe(wildcard);
 
-    // Trimmed line with surrounding whitespace
-    const padded = "node_modules\n  .gbrain-source  \n";
-    writeFileSync(excludePath, padded);
+    // Trailing spaces are ignored by Git, so .gbrain-source is already ignored.
+    const trailingSpaces = "node_modules\n.gbrain-source   \n";
+    writeFileSync(excludePath, trailingSpaces);
+    expect(checkIgnored(root)).toBe(true);
     ensureGbrainSourceGitignored(root);
-    const hits = readFileSync(excludePath, "utf-8")
-      .split(/\r?\n/)
-      .filter((line) => line.trim() === ".gbrain-source");
-    expect(hits).toHaveLength(1);
+    expect(readFileSync(excludePath, "utf-8")).toBe(trailingSpaces);
+
+    // Leading spaces are literal in Git ignore rules (do not match .gbrain-source),
+    // so ensureGbrainSourceGitignored appends a real rule and becomes idempotent.
+    const leadingSpaces = "node_modules\n  .gbrain-source  \n";
+    writeFileSync(excludePath, leadingSpaces);
+    expect(checkIgnored(root)).toBe(false);
+    ensureGbrainSourceGitignored(root);
+    expect(readFileSync(excludePath, "utf-8")).toBe(leadingSpaces + ".gbrain-source\n");
+    expect(checkIgnored(root)).toBe(true);
+    ensureGbrainSourceGitignored(root);
+    expect(readFileSync(excludePath, "utf-8")).toBe(leadingSpaces + ".gbrain-source\n");
     expect(existsSync(join(root, ".gitignore"))).toBe(false);
   });
 
@@ -242,15 +251,24 @@ describe("ensureGbrainSourceGitignored", () => {
     ensureGbrainSourceGitignored(root);
     expect(readFileSync(excludePath, "utf-8")).toBe(".gbrain-source\n!.gbrain-source\n.gbrain-source\n");
 
-    // Negated pattern in tracked .gitignore -> leaves .gitignore untouched, writes info/exclude once idempotently.
+    // Negated pattern in tracked .gitignore -> leaves .gitignore untouched, warns about the override,
+    // and writes info/exclude once idempotently.
     writeFileSync(excludePath, "");
     writeFileSync(gitignorePath, "*\n!.gbrain-source\n");
     git("add", "-f", ".gitignore");
-    ensureGbrainSourceGitignored(root);
-    expect(readFileSync(gitignorePath, "utf-8")).toBe("*\n!.gbrain-source\n");
-    expect(readFileSync(excludePath, "utf-8")).toBe(".gbrain-source\n");
-    ensureGbrainSourceGitignored(root);
-    expect(readFileSync(excludePath, "utf-8")).toBe(".gbrain-source\n");
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      ensureGbrainSourceGitignored(root);
+      expect(readFileSync(gitignorePath, "utf-8")).toBe("*\n!.gbrain-source\n");
+      expect(readFileSync(excludePath, "utf-8")).toBe(".gbrain-source\n");
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0]?.[0] ?? "")).toContain(".gitignore");
+      expect(String(warnSpy.mock.calls[0]?.[0] ?? "")).toContain("!.gbrain-source");
+      ensureGbrainSourceGitignored(root);
+      expect(readFileSync(excludePath, "utf-8")).toBe(".gbrain-source\n");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("resolves common info/exclude for linked git worktrees and subdirectories", () => {
@@ -310,6 +328,38 @@ describe("ensureGbrainSourceGitignored", () => {
     expect(() => ensureGbrainSourceGitignored(nonGit)).not.toThrow();
     expect(existsSync(join(nonGit, ".gitignore"))).toBe(false);
     expect(existsSync(join(nonGit, ".git"))).toBe(false);
+  });
+
+  it("appends without corrupting existing non-UTF-8 bytes in info/exclude", () => {
+    initRepo();
+    const excludePath = join(root, ".git", "info", "exclude");
+    const rawPrefix = Buffer.from([0x23, 0x20, 0xff, 0xfe, 0x0a, 0x2a, 0x2e, 0x62, 0x61, 0x6b]);
+    writeFileSync(excludePath, rawPrefix);
+
+    ensureGbrainSourceGitignored(root);
+
+    const actual = readFileSync(excludePath);
+    const expected = Buffer.concat([rawPrefix, Buffer.from("\n.gbrain-source\n", "utf-8")]);
+    expect(Buffer.compare(actual, expected)).toBe(0);
+    expect(checkIgnored(root)).toBe(true);
+  });
+
+  it("handles repo paths with spaces and embedded newlines", () => {
+    const spacedRepo = join(base, "repo with spaces");
+    mkdirSync(spacedRepo, { recursive: true });
+    gitIn(spacedRepo, "init", "-q");
+    ensureGbrainSourceGitignored(spacedRepo);
+    expect(existsSync(join(spacedRepo, ".gitignore"))).toBe(false);
+    expect(checkIgnored(spacedRepo)).toBe(true);
+
+    if (process.platform !== "win32") {
+      const nlRepo = join(base, "repo\nwith-newline");
+      mkdirSync(nlRepo, { recursive: true });
+      gitIn(nlRepo, "init", "-q");
+      ensureGbrainSourceGitignored(nlRepo);
+      expect(existsSync(join(nlRepo, ".gitignore"))).toBe(false);
+      expect(checkIgnored(nlRepo)).toBe(true);
+    }
   });
 
   it("warns and does not throw when info/exclude is read-only", () => {

@@ -1894,7 +1894,11 @@ async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<Stage
   };
 }
 
-type RepoIgnoreState = "ignored" | "negated-in-exclude" | "not-ignored";
+type RepoIgnoreState =
+  | { kind: "ignored" }
+  | { kind: "negated-in-exclude" }
+  | { kind: "negated-in-gitignore"; source: string; pattern: string }
+  | { kind: "not-ignored" };
 
 function repoIgnoreStateForGbrainSource(toplevel: string, excludePath: string): RepoIgnoreState {
   const check = spawnSync(
@@ -1906,17 +1910,21 @@ function repoIgnoreStateForGbrainSource(toplevel: string, excludePath: string): 
       timeout: 5_000,
     },
   );
-  if (check.status !== 0) return "not-ignored";
+  if (check.status !== 0) return { kind: "not-ignored" };
   const [source = "", , pattern = ""] = check.stdout.split("\0");
-  if (!source) return "not-ignored";
+  if (!source) return { kind: "not-ignored" };
 
   const resolvedSource = isAbsolute(source) ? source : resolve(toplevel, source);
   if (samePath(resolvedSource, excludePath)) {
-    return pattern.startsWith("!") ? "negated-in-exclude" : "ignored";
+    return pattern.startsWith("!") ? { kind: "negated-in-exclude" } : { kind: "ignored" };
   }
 
-  if (pattern.startsWith("!") || basename(source) !== ".gitignore" || isAbsolute(source)) {
-    return "not-ignored";
+  if (basename(source) !== ".gitignore" || isAbsolute(source)) {
+    return { kind: "not-ignored" };
+  }
+
+  if (pattern.startsWith("!")) {
+    return { kind: "negated-in-gitignore", source, pattern };
   }
 
   const tracked = spawnSync(
@@ -1927,7 +1935,7 @@ function repoIgnoreStateForGbrainSource(toplevel: string, excludePath: string): 
       timeout: 5_000,
     },
   );
-  return tracked.status === 0 ? "ignored" : "not-ignored";
+  return tracked.status === 0 ? { kind: "ignored" } : { kind: "not-ignored" };
 }
 
 /**
@@ -1939,48 +1947,62 @@ function repoIgnoreStateForGbrainSource(toplevel: string, excludePath: string): 
  * subdirectories, and all linked worktrees). Skips writing when a tracked
  * `.gitignore` or `info/exclude` already ignores `.gbrain-source`, while
  * ignoring global `core.excludesFile` so repo-local ignore stays self-contained.
- * Idempotent, no-op outside a git worktree, and warns on write failure so
- * sync can continue.
+ * Appends with `appendFileSync` so existing entries and non-UTF-8 bytes in
+ * the shared exclude file are never truncated or rewritten. Idempotent, no-op
+ * outside a git worktree, and warns on write failure or winning `.gitignore`
+ * negation so sync can continue.
  */
 export function ensureGbrainSourceGitignored(root: string): void {
-  const revParse = spawnSync(
-    "git",
-    ["-C", root, "rev-parse", "--show-toplevel", "--git-path", "info/exclude"],
-    {
-      encoding: "utf-8",
-      timeout: 5_000,
-    },
-  );
-  if (revParse.status !== 0) return;
-  const lines = revParse.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
-  const [toplevel = "", rawExclude = ""] = lines;
-  if (lines.length !== 2 || !toplevel || !rawExclude) return;
+  const topRev = spawnSync("git", ["-C", root, "rev-parse", "--show-toplevel"], {
+    encoding: "utf-8",
+    timeout: 5_000,
+  });
+  if (topRev.status !== 0) return;
+  const toplevel = topRev.stdout.replace(/\r?\n$/, "");
+  if (!toplevel) return;
+
+  const excludeRev = spawnSync("git", ["-C", root, "rev-parse", "--git-path", "info/exclude"], {
+    encoding: "utf-8",
+    timeout: 5_000,
+  });
+  if (excludeRev.status !== 0) return;
+  const rawExclude = excludeRev.stdout.replace(/\r?\n$/, "");
+  if (!rawExclude) return;
 
   const excludePath = isAbsolute(rawExclude) ? rawExclude : resolve(root, rawExclude);
   try {
     const ignoreState = repoIgnoreStateForGbrainSource(toplevel, excludePath);
-    if (ignoreState === "ignored") {
+    if (ignoreState.kind === "ignored") {
       return;
     }
 
-    let existing = "";
+    if (ignoreState.kind === "negated-in-gitignore") {
+      console.warn(
+        `[sync:code] ${ignoreState.source} explicitly un-ignores .gbrain-source (${ignoreState.pattern}), which overrides ${excludePath}; remove or adjust that rule to keep .gbrain-source ignored`,
+      );
+    }
+
+    let existingBuf: Buffer = Buffer.alloc(0);
     try {
-      existing = readFileSync(excludePath, "utf-8");
+      existingBuf = readFileSync(excludePath);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
         throw err;
       }
     }
     const alreadyListed =
-      ignoreState !== "negated-in-exclude" &&
-      existing.split(/\r?\n/).some((line) => line.trim() === ".gbrain-source");
+      ignoreState.kind !== "negated-in-exclude" &&
+      existingBuf
+        .toString("latin1")
+        .split(/\r?\n/)
+        .some((line) => line.replace(/ +$/, "") === ".gbrain-source");
     if (alreadyListed) {
       return;
     }
 
     mkdirSync(dirname(excludePath), { recursive: true });
-    const sep = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-    writeFileSync(excludePath, existing + sep + ".gbrain-source\n");
+    const sep = existingBuf.length > 0 && existingBuf[existingBuf.length - 1] !== 0x0a ? "\n" : "";
+    appendFileSync(excludePath, sep + ".gbrain-source\n");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(
