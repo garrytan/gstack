@@ -17,7 +17,7 @@ import { parseUnifiedDiff } from '../lib/gate-diff/git';
 import { classifyPath, globToRegExp, languagesUnlisted } from '../lib/gate-diff/classify';
 import { detectRelaxation, gateKey, lineTags, snapshotOwnerChanged } from '../lib/gate-diff/tags';
 import { EXCERPT_LINE_MAX, secretExcerpt } from '../lib/review-secret-excerpt';
-import { renderJsonl, renderSummaryLine, renderTable } from '../lib/gate-diff/render';
+import { renderDiagnostics, renderJsonl, renderSummaryLine, renderTable } from '../lib/gate-diff/render';
 
 const FIXTURES = path.join(import.meta.dir, 'fixtures', 'gate-diff');
 
@@ -283,6 +283,42 @@ describe('gate-diff admission, identity, read cap and summary', () => {
     const objs = jsonl.slice(1).map((l) => JSON.parse(l));
     expect(Object.keys(objs[0])).toEqual(['id', 'path', 'level', 'tags', 'old', 'new', 'citation']);
     expect(objs.map((o) => o.level)).toEqual(['read', 'listed']);
+  });
+
+  test('renderDiagnostics suppresses unmatched paths by default, emits them when verbose, and always keeps unsupported and partial warnings', () => {
+    const files: FileDiff[] = [
+      { oldPath: 'test/fixtures/img.png', newPath: 'test/fixtures/img.png', status: 'modified', hunks: [], unsupported: 'binary' },
+      hunk('test/a.test.ts', ['  const a = 1;'], []),
+      hunk('test/b.test.ts', ['  const b = 1;'], []),
+      ...Array.from({ length: 52 }, (_, i) => hunk(`src/file${i}.ts`, [`const x = ${i};`], [`const x = ${i + 1};`])),
+    ];
+    const r = scanCandidate({ ...base, files, readCap: { hunks: 1, bytes: 200 * 1024 } });
+    expect(r.summary.unmatched).toBe(52);
+    expect(renderSummaryLine(r.summary)).toContain(' unmatched=52 ');
+
+    const quiet = renderDiagnostics(r);
+    expect(quiet).toEqual([
+      'gstack-gate-diff: unsupported (binary): test/fixtures/img.png',
+      'gstack-gate-diff: partial — 1 of 2 eligible hunks read (cap 1 reached)',
+    ]);
+    expect(renderDiagnostics(r, { verbose: false })).toEqual(quiet);
+
+    const verboseDefaultCap = renderDiagnostics(r, { verbose: true });
+    expect(verboseDefaultCap[0]).toBe('gstack-gate-diff: unsupported (binary): test/fixtures/img.png');
+    expect(verboseDefaultCap[1]).toBe('gstack-gate-diff: unmatched: src/file0.ts');
+    expect(verboseDefaultCap[50]).toBe('gstack-gate-diff: unmatched: src/file49.ts');
+    expect(verboseDefaultCap[51]).toBe('gstack-gate-diff: unmatched: … 2 more');
+    expect(verboseDefaultCap[52]).toBe('gstack-gate-diff: partial — 1 of 2 eligible hunks read (cap 1 reached)');
+    expect(verboseDefaultCap).toHaveLength(53);
+
+    const verboseSmallCap = renderDiagnostics(r, { verbose: true, cap: 2 });
+    expect(verboseSmallCap).toEqual([
+      'gstack-gate-diff: unsupported (binary): test/fixtures/img.png',
+      'gstack-gate-diff: unmatched: src/file0.ts',
+      'gstack-gate-diff: unmatched: src/file1.ts',
+      'gstack-gate-diff: unmatched: … 50 more',
+      'gstack-gate-diff: partial — 1 of 2 eligible hunks read (cap 1 reached)',
+    ]);
   });
 });
 

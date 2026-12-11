@@ -37,8 +37,8 @@ function repo(opts: Parameters<typeof buildGateDiffRepo>[0] = {}): string {
   return dir;
 }
 
-function run(cwd: string, args: string[]) {
-  return runBin(BIN, args, { cwd, gstackHome: home, env: { GSTACK_STATE_ROOT: undefined } });
+function run(cwd: string, args: string[], env: Record<string, string | undefined> = {}) {
+  return runBin(BIN, args, { cwd, gstackHome: home, env: { GSTACK_STATE_ROOT: undefined, GSTACK_GATE_DIFF_VERBOSE: undefined, ...env } });
 }
 
 function summary(stdout: string) {
@@ -51,7 +51,9 @@ describe('gstack-gate-diff arguments and exit contract', () => {
   test('--help exits 0 with usage on stdout', () => {
     const r = run(repo(), ['--help']);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain('usage: gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha> | --head <sha>] [--help]');
+    expect(r.stdout).toContain('usage: gstack-gate-diff [base-ref] [--format table|jsonl] [--commit <sha> | --head <sha>] [--verbose] [--help]');
+    expect(r.stdout).toContain('--verbose');
+    expect(r.stdout).toContain('GSTACK_GATE_DIFF_VERBOSE=1');
   });
 
   test('an unknown option or bad --format is a tool failure: GATE_ERROR=internal, exit 2', () => {
@@ -385,16 +387,46 @@ describe('gstack-gate-diff arguments and exit contract', () => {
     expect(r.stdout.trim().split('\n')).toHaveLength(1);
   });
 
-  test('a candidate of only unmatched product paths is exit 0 (unmatched is counted, never exit 2)', () => {
+  test('a candidate of only unmatched product paths is exit 0 (unmatched is counted, quiet on stderr by default)', () => {
     const r = run(repo({ fixture: 'rh4-placeholder' }), ['main']);
     expect(r.status).toBe(0);
     expect(summary(r.stdout).tagged).toBe('RH-4:1');
     const plain = repo();
     fs.writeFileSync(path.join(plain, 'src.ts'), 'export const a = 1;\n');
-    const u = run(plain, ['main']);
-    expect(u.status).toBe(0);
-    expect(summary(u.stdout)).toMatchObject({ listed: 0, unmatched: 1 });
-    expect(u.stderr).toContain('unmatched: src.ts');
+    fs.writeFileSync(path.join(plain, 'docs.md'), '# note\n');
+
+    const quiet = run(plain, ['main']);
+    expect(quiet.status).toBe(0);
+    expect(summary(quiet.stdout)).toMatchObject({ listed: 0, unmatched: 2 });
+    expect(quiet.stderr).not.toContain('unmatched:');
+
+    const envOff = run(plain, ['main'], { GSTACK_GATE_DIFF_VERBOSE: '0' });
+    expect(envOff.status).toBe(0);
+    expect(summary(envOff.stdout)).toMatchObject({ listed: 0, unmatched: 2 });
+    expect(envOff.stderr).not.toContain('unmatched:');
+  });
+
+  test('--verbose and GSTACK_GATE_DIFF_VERBOSE=1 emit unmatched paths on stderr without changing stdout', () => {
+    const plain = repo();
+    fs.writeFileSync(path.join(plain, 'src.ts'), 'export const a = 1;\n');
+    fs.writeFileSync(path.join(plain, 'docs.md'), '# note\n');
+
+    const quiet = run(plain, ['main']);
+    expect(quiet.status).toBe(0);
+    expect(summary(quiet.stdout)).toMatchObject({ listed: 0, unmatched: 2 });
+    expect(quiet.stderr).not.toContain('unmatched:');
+
+    const byFlag = run(plain, ['--verbose', 'main'], { GSTACK_GATE_DIFF_VERBOSE: '0' });
+    expect(byFlag.status).toBe(0);
+    expect(byFlag.stdout).toBe(quiet.stdout);
+    expect(byFlag.stderr).toContain('gstack-gate-diff: unmatched: docs.md');
+    expect(byFlag.stderr).toContain('gstack-gate-diff: unmatched: src.ts');
+
+    const byEnv = run(plain, ['main'], { GSTACK_GATE_DIFF_VERBOSE: '1' });
+    expect(byEnv.status).toBe(0);
+    expect(byEnv.stdout).toBe(quiet.stdout);
+    expect(byEnv.stderr).toContain('gstack-gate-diff: unmatched: docs.md');
+    expect(byEnv.stderr).toContain('gstack-gate-diff: unmatched: src.ts');
   });
 
   test('the template errexit block branches on the exit without swallowing it', () => {
@@ -410,10 +442,13 @@ else
 fi
 echo AFTER`;
     const dir = repo({ fixture: 'rh1-skip' });
+    fs.writeFileSync(path.join(dir, 'src/notes.ts'), 'export const note = 1;\n');
     const env = { ...process.env, GSTACK_HOME: home, GSTACK_STATE_DIR: home };
     delete (env as Record<string, string | undefined>).GSTACK_STATE_ROOT;
+    delete (env as Record<string, string | undefined>).GSTACK_GATE_DIFF_VERBOSE;
     const ok = spawnSync('bash', ['-c', block, 'x', 'main'], { cwd: dir, env, encoding: 'utf-8', timeout: 60_000 });
     expect(ok.stdout.split('\n')[0]).toStartWith('GATE_SUMMARY: ');
+    expect(ok.stdout).not.toContain('unmatched:');
     expect(ok.stdout).toContain('AFTER');
     const gone = spawnSync('bash', ['-c', block, 'x', 'nosuchbranch'], { cwd: dir, env, encoding: 'utf-8', timeout: 60_000 });
     expect(gone.stdout).toContain('Gate integrity: UNAVAILABLE — GATE_ERROR=no_base ref=nosuchbranch');
@@ -477,6 +512,7 @@ describe('gstack-gate-diff candidate model and output', () => {
 
   test('binary, symlink and submodule paths are named unsupported on stderr, never zero hunks', () => {
     const dir = repo({ fixture: 'rh1-skip' });
+    fs.writeFileSync(path.join(dir, 'src/plain.ts'), 'export const plain = 1;\n');
     fs.writeFileSync(path.join(dir, 'test/fixtures.bin'), Buffer.from([0, 1, 2, 255, 0, 7]));
     fs.symlinkSync('add.test.ts', path.join(dir, 'test/link.test.ts'));
     const dep = path.join(dir, 'vendor', 'dep');
@@ -488,9 +524,11 @@ describe('gstack-gate-diff candidate model and output', () => {
     gitIn(dir, ['-c', 'advice.addEmbeddedRepo=false', 'add', 'vendor/dep']);
     const r = run(dir, ['main', '--format', 'jsonl']);
     expect(r.status).toBe(0);
+    expect(summary(r.stdout).unmatched).toBe(1);
     expect(r.stderr).toContain('unsupported (binary): test/fixtures.bin');
     expect(r.stderr).toContain('unsupported (symlink): test/link.test.ts');
     expect(r.stderr).toContain('unsupported (submodule): vendor/dep');
+    expect(r.stderr).not.toContain('unmatched:');
     const rows = r.stdout.trim().split('\n').slice(1).map((l) => JSON.parse(l));
     expect(rows.filter((x) => x.unsupported).map((x) => [x.path, x.unsupported, x.level])).toEqual([
       ['test/fixtures.bin', 'binary', 'listed'],
