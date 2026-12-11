@@ -61,8 +61,8 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
 }
 
 export function flagReader(argv: readonly string[]) {
-  const all = (n: string) => argv.flatMap((a, i) => (a === n && argv[i + 1] !== undefined ? [argv[i + 1]!] : []));
-  return { all, flag: (n: string) => all(n).at(-1), has: (n: string) => argv.includes(n) };
+  const all = (n: string) => argv.flatMap((a, i) => (a === n && argv[i + 1] !== undefined ? [argv[i + 1]!] : a.startsWith(`${n}=`) ? [a.slice(n.length + 1)] : []));
+  return { all, flag: (n: string) => all(n).at(-1), has: (n: string) => argv.includes(n) || argv.some(a => a.startsWith(`${n}=`)) };
 }
 
 /** --lane <label>=<command> pairs (Step 5's labels and exact commands). */

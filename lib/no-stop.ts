@@ -183,8 +183,7 @@ export function readLedger(file: string | null, opts?: { lenient?: boolean }): N
   let rows: unknown;
   try { rows = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw unreadable(e instanceof Error ? e.message : String(e)); }
   if (!Array.isArray(rows)) { if (opts?.lenient) return []; throw unreadable('not a JSON array'); }
-  const ok = isNoStopRecord;
-  if (!rows.every(ok)) { if (opts?.lenient) return rows.filter(ok); throw unreadable('rows that are not {class, reason, evidence} records'); }
+  if (!rows.every(isNoStopRecord)) { if (opts?.lenient) return rows.filter(isNoStopRecord); throw unreadable('rows that are not {class, reason, evidence} records'); }
   return rows;
 }
 

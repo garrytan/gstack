@@ -94,9 +94,9 @@ export function baseRedAdmission(slots: TrainSlot[], generic: boolean, explicit:
   for (const s of conditional) {
     if (s === fixer) return { code: 'QUEUE_TRAIN_BASE_RED', message: `#${s.pr} is conditional and declares FIXES_BASE_RED; a fixer's own head must be green` };
     if (!fixer || s.base_red!.fixer !== fixer.pr) return { code: 'QUEUE_TRAIN_BASE_RED', message: `#${s.pr} is conditional on fixer #${s.base_red!.fixer}, which is not in this train at slot 1 with FIXES_BASE_RED` };
-    if (!(Date.parse(s.base_red!.expires_at) >= Date.parse(nowIso()))) return { code: 'QUEUE_TRAIN_BASE_RED', message: `#${s.pr}'s base-red condition expired at ${s.base_red!.expires_at}; its lane classifies again` };
+    if (!(Date.parse(s.base_red!.expires_at) >= Date.parse(nowIso()))) return { code: 'QUEUE_TRAIN_BASE_RED', message: `#${clean(String(s.pr))}'s base-red condition expired at ${clean(s.base_red!.expires_at)}; its lane classifies again` };
   }
-  return { slots: order, lines: [`BASE_RED: fixer #${fixer!.pr} at slot 1 (FIXES_BASE_RED: ${fixer!.fixes_base_red!.join(', ')}); conditional ${conditional.map(s => '#' + s.pr).join(', ') || '(none)'}; every prefix is gated with nothing excluded`] };
+  return { slots: order, lines: [`BASE_RED: fixer #${clean(String(fixer!.pr))} at slot 1 (FIXES_BASE_RED: ${fixer!.fixes_base_red!.map(clean).join(', ')}); conditional ${conditional.map(s => '#' + clean(String(s.pr))).join(', ') || '(none)'}; every prefix is gated with nothing excluded`] };
 }
 
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');

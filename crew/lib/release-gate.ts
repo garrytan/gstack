@@ -383,7 +383,7 @@ export function bisectRecord(env: GateEnv, c: Context, rec: ReleaseRecord, o: { 
     }) : `git push ${ref} failed: ${pushed.out.slice(0, 120)}`;
     if (failed) { round.run = { id: -1, url: '' }; env.git(['push', '-q', env.remote, '--delete', `refs/heads/${ref}`]); stop('unknown', `round ${b.rounds.length} dispatch failed: ${failed}`); }
   }
-  lines.push(`RELEASE: bisect ${b.state}: ${b.detail} (spent $${b.spent_usd.toFixed(2)} of $${cap.toFixed(2)})`);
+  lines.push(`RELEASE: bisect ${clean(b.state)}: ${clean(b.detail)} (spent $${b.spent_usd.toFixed(2)} of $${cap.toFixed(2)})`);
   if (!o.dryRun) save(env, rec, lines);
 }
 

@@ -551,7 +551,6 @@ function fetchGitClaimed(
   warnings: string[],
 ): ClaimedPR[] {
   const claims: ClaimedPR[] = [];
-  const baseShort = base;
 
   // 1. The version-claim branches. FIRST try `git ls-remote --heads origin`:
   //    fresh remote data, zero local mutation. This scopes claims to branches
@@ -603,7 +602,7 @@ function fetchGitClaimed(
   const candidates: { branch: string; sha?: string }[] = [];
   if (lsTrusted) {
     for (const m of parsedHeads) {
-      if (m[2] === baseShort) continue;
+      if (m[2] === base) continue;
       candidates.push({ branch: m[2], sha: m[1] });
     }
   } else {
@@ -626,7 +625,7 @@ function fetchGitClaimed(
       for (const ref of refs.stdout.split("\n").map((r) => r.trim()).filter(Boolean)) {
         if (ref.endsWith("/HEAD")) continue;
         const branch = ref.replace(/^origin\//, "");
-        if (branch === baseShort) continue;
+        if (branch === base) continue;
         candidates.push({ branch });
       }
     } else {

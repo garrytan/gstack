@@ -767,12 +767,14 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
     return 1;
   };
   const cwd = process.cwd();
-  const loaded = loadConfigFromBase(cwd, base);
+  let resolvedBase: string;
+  try { resolvedBase = resolveBaseBranch(cwd, base); } catch (e) { console.error(`gstack-evidence record-ci: ${e instanceof Error ? e.message : String(e)}`); return 2; }
+  const loaded = loadConfigFromBase(cwd, resolvedBase);
   if (isConfigUnavailable(loaded)) return none("config_unavailable", loaded.detail);
   if (loaded.errors.length) return none("config_invalid", loaded.errors.map((x) => `${x.path}: ${x.message}`).join("; "));
   const m = laneMapping(loaded.config.ship_lanes_from, command);
-  if (!m) return none("not_mapped", `the command is neither a key nor a declared alias in origin/${base}'s ship_lanes_from`);
-  const check = buildRunCheck(cwd, null, true, base);
+  if (!m) return none("not_mapped", `the command is neither a key nor a declared alias in origin/${resolvedBase}'s ship_lanes_from`);
+  const check = buildRunCheck(cwd, null, true, resolvedBase);
   if ("error" in check) return none("profiles_unavailable", check.error);
   const head = git(["rev-parse", "HEAD"]);
   const tree = git(["rev-parse", "HEAD^{tree}"]);
@@ -784,7 +786,7 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
   const elsewhere = grants.filter((g) => g.head !== head).map((g) => `${g.approval} at ${g.head.slice(0, 12)}`);
   if (!v.ok && v.reason === "inventory_failed" && standIn) {
     const { remoteGateStandIn } = await import("../lib/remote-gate-stand-in");
-    const gate = remoteGateStandIn(git(["rev-parse", "--show-toplevel"]) ?? cwd, tree, base);
+    const gate = remoteGateStandIn(git(["rev-parse", "--show-toplevel"]) ?? cwd, tree, resolvedBase);
     if (!gate.ok) return none(v.reason, v.detail, [`no cleared pregate.json/remote_gate stands in: ${gate.why}`]);
     let gatePaths: ReturnType<typeof ledgerPath>;
     try {

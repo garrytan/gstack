@@ -73,6 +73,8 @@ export const TRAIN_HELP = `  train build --prs <n>@<sha>[,...] [--order <n>,...]
   Merge trains need a "train" block in the base revision's ship policy (docs/ship-policy.md#run-a-merge-train).`;
 
 function flag(args: string[], name: string): string | undefined {
+  const eq = args.find(a => a.startsWith(`${name}=`));
+  if (eq) return eq.slice(name.length + 1);
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 }

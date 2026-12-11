@@ -130,7 +130,7 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
 ${exitTableHelp()}`;
 
 const args = process.argv.slice(2);
-const flag = (n: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const flag = (n: string) => { const eq = args.find(a => a.startsWith(`${n}=`)); if (eq) return eq.slice(n.length + 1); const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
 const readFile = (f: string | undefined, what: string) => {
   if (!f) return undefined;
   try { return fs.readFileSync(f, 'utf8'); } catch { throw new BriefError(`cannot read ${what} file ${f}`); }
@@ -206,8 +206,10 @@ function render(): number {
  * The readers policy at the base's commit plus what HEAD adds; with no --base and no origin/HEAD, the default rule. A --base that
  * resolves to no commit, or a base policy that cannot be read or is invalid, refuses. Without --base the base is origin/HEAD's branch as recorded locally (no network lookup).
  */
-function readersAt(root: string, baseFlag: string | undefined): EffectiveReaders {
-  const base = baseFlag?.trim().replace(/^origin\//, '') || git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])?.trim().replace(/^origin\//, '');
+function readersAt(root: string, baseFlag: string | undefined, normalized = false): EffectiveReaders {
+  if (baseFlag !== undefined && !normalized && !baseFlag.trim()) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} is not a usable branch name (git check-ref-format refuses it)`);
+  const base = (normalized ? baseFlag?.trim() : baseFlag?.trim().replace(/^origin\//, '')) || git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])?.trim().replace(/^origin\//, '');
+  if (baseFlag?.trim() && !base) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} is not a usable branch name (git check-ref-format refuses it)`);
   if (!base) return effectiveReaders(READERS_POLICY_DEFAULT, null);
   if (!usableBase(base)) {
     if (baseFlag?.trim()) throw new BriefError(`READERS: refused: --base ${shellArg(baseFlag)} is not a usable branch name (git check-ref-format refuses it)`);
@@ -233,7 +235,7 @@ function auditFetch(): number {
   }
   const file = flag('--manifest');
   const m = file ? readManifest(file) : null;
-  const readers = m?.fetch_policy ?? readersAt(checkoutRoot(), flag('--base') ?? m?.base);
+  const readers = m?.fetch_policy ?? readersAt(checkoutRoot(), flag('--base') ?? m?.base, flag('--base') === undefined && m?.base !== undefined);
   const hits = scanEvents(parsed, readers, checkoutRoot());
   const verdict = auditVerdict(hits);
   const audit = { policy_digest: readers.digest, events: parsed.length, events_sha256: eventsDigest(text), hits, verdict, enforced: false };
@@ -396,7 +398,7 @@ function pass(): number {
     renderStage(m, 'first', t, branchDiff);
     renderStage(m, 'specialists', t, branchDiff);
     writeManifest(file, m);
-    process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} audit-only`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
+    process.stdout.write([...m.plan_lines.map(cleanLine), `MANIFEST: file=${file} pass=${cleanLine(id)} readers=${m.readers.length} audit-only`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
   const timeoutMs = reviewPlanTimeoutMs();
@@ -404,7 +406,7 @@ function pass(): number {
   const stopped = (r: ReturnType<typeof plan>, json: boolean) => {
     if (r.status !== null || (!r.signal && !r.error)) return false;
     const reason = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'timeout' : r.signal ? 'signal' : 'spawn';
-    process.stderr.write(`${r.stderr ?? ''}${resultLine('gstack-review-dispatch pass', 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${base.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ').replace(/([\\"$`])/g, '\\$1')}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}\n`);
+    process.stderr.write(`${r.stderr ?? ''}${resultLine('gstack-review-dispatch pass', 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${cleanLine(base).replace(/([\\"$`])/g, '\\$1')}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}\n`);
     return true;
   };
   const text = plan(false);
@@ -441,7 +443,7 @@ function pass(): number {
   renderStage(m, 'specialists', t, branchDiff);
   writeManifest(file, m);
   const count = (s: string) => m.readers.filter(r => r.stage === s).length;
-  process.stdout.write([...planLines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} first=${count('first')} specialists=${count('specialists')} red-team=${count('red-team')} voices=${count('voices')}`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
+  process.stdout.write([...planLines.map(cleanLine), `MANIFEST: file=${file} pass=${cleanLine(id)} readers=${m.readers.length} first=${count('first')} specialists=${count('specialists')} red-team=${count('red-team')} voices=${count('voices')}`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
   return EXIT.ok;
 }
 

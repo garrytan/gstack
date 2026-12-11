@@ -23,7 +23,7 @@ type Released = { released: true; by: string; at: string };
 const isSha = (s: string | undefined) => /^[0-9a-f]{40,64}$/.test(s ?? '');
 /** How a lock names its owner in every message: `#<pr>`, or `train <nonce> slot <i> (#<pr>)`. */
 const clean = (s: unknown) => String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
-const tok = (s: unknown) => clean(s).replace(/\\s+/g, '_');
+const tok = (s: unknown) => clean(s).replace(/\s+/g, '_');
 export const lockLabel = (lock: LandLock): string => (lock.train ? `train ${tok(lock.train)} slot ${clean(String(lock.slot ?? ''))} (#${clean(String(lock.pr))})` : `#${clean(String(lock.pr))}`);
 /** The same owner kind, identity and journal: a resume of this run's journal, never just the same PR. */
 export const ownsLock = (lock: LandLock, owner: LockOwner, journal: string): boolean =>
@@ -50,7 +50,7 @@ export function readLock(root: string, remote = 'origin'): LockRead {
   let value: Partial<LandLock> & { released?: boolean };
   try { value = JSON.parse(body.out); } catch { return { state: 'unreadable', sha, detail: 'lock.json is not JSON' }; }
   if (value?.released === true) return { state: 'released', sha };
-  if (!/^\d+$/.test(String(value?.pr)) || typeof value.phase !== 'string' || (value.phase as string).length === 0 || typeof value.holder !== 'string' || (value.train !== undefined && typeof value.train !== 'string') || typeof (value.phase_at ?? value.started_at) !== 'string' || !Number.isFinite(Date.parse(value.phase_at ?? value.started_at ?? ''))) return { state: 'unreadable', sha, detail: 'lock.json names no PR, holder, phase and phase time' };
+  if (!/^\d+$/.test(String(value?.pr)) || !['stamping', 'pushing', 'waiting', 'merging', 'drift', 'between', 'freeze'].includes(value.phase as string) || typeof value.holder !== 'string' || value.holder === '' || (value.journal !== undefined && typeof value.journal !== 'string') || (value.slot !== undefined && typeof value.slot !== 'number') || (value.train !== undefined && (typeof value.train !== 'string' || value.train === '')) || typeof (value.phase_at ?? value.started_at) !== 'string' || !Number.isFinite(Date.parse(value.phase_at ?? value.started_at ?? ''))) return { state: 'unreadable', sha, detail: 'lock.json names no PR, holder, phase and phase time' };
   return { state: 'held', sha, lock: value as LandLock };
 }
 

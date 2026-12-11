@@ -31,8 +31,7 @@ export function policySelection(x: ExcludeSource, readers: Pick<EffectiveReaders
 /** Whether <base>'s policy may exclude anything: false only when it reads cleanly and declares no review_exclude_paths (an unreadable one goes to the plan, which refuses). */
 export function mayExclude(root: string, base: string): boolean {
   const rev = (r: string) => spawnSync('git', ['rev-parse', '--verify', '-q', `${r}^{commit}`], { cwd: root, encoding: 'utf8', timeout: 30_000 }).stdout?.trim() || null;
-  const b = base.replace(/^origin\//, '');
-  const ref = rev(`origin/${b}`) ? `origin/${b}` : b;
+  const ref = rev(`origin/${base}`) ? `origin/${base}` : base;
   const sha = rev(ref);
   if (!sha) return false;
   const load = loadPolicyAt(root, sha, ref);

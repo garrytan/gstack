@@ -44,7 +44,7 @@ const HELP = `gstack-no-stop — record one of the five no-stop defaults (docs/r
 
 ${exitTableHelp()}`;
 
-const flag = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+const flag = (args: string[], name: string) => { const eq = args.find(a => a.startsWith(`${name}=`)); if (eq) return eq.slice(name.length + 1); const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const git = (args: string[]) => spawnSync('git', args, { cwd: process.cwd(), encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
 const NEEDS_RANGE = ['scoped-fix-check', 'test-timeout-fix', 'stamp-only-carry'];
 const K1_BY = 'gstack no-stop default (K1)';

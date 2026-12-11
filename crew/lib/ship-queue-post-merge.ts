@@ -44,9 +44,9 @@ export async function verifyPostMerge(ctx: QueueContext, o: PostMergeOptions): P
         `read the red run, repair on a new PR or roll back; ${Q} train status names the freeze if the backstop filed one`, 'none');
     }
     if (Date.now() >= deadline) {
-      const pending = ci.checks.filter(c => c.status !== 'completed').map(c => c.name);
+      const pending = ci.checks.filter(c => c.status !== 'completed').map(c => clean(c.name));
       const message = ci.line.startsWith('unknown') ? `the check runs at ${at} are unreadable (${ci.line.replace(/^unknown at [0-9a-f]+ /, '')})`
-        : ci.none ? `no check run has attached to ${at} yet` : settled ? `the post-merge checks the train gate names never ran at ${at}: ${absent.join(', ')}` : `main's push workflows at ${at} have not settled at the timeout: ${pending.join(', ') || 'a commit status'} still running`;
+        : ci.none ? `no check run has attached to ${at} yet` : settled ? `the post-merge checks the train gate names never ran at ${at}: ${absent.map(clean).join(', ')}` : `main's push workflows at ${at} have not settled at the timeout: ${pending.join(', ') || 'a commit status'} still running`;
       return outPending({ code: 'QUEUE_TRAIN_PENDING', message }, lines, again, 'none');
     }
     await sleep(pollDelayMs(o.pollMs));

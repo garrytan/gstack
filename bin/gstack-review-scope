@@ -57,6 +57,8 @@ Defaults: --policy from the base branch's .gstack/ship-policy.json review_scope 
 ${exitTableHelp()}`;
 
 function flag(args: string[], name: string): string | undefined {
+  const eq = args.find(a => a.startsWith(`${name}=`));
+  if (eq) return eq.slice(name.length + 1);
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 }
@@ -126,7 +128,7 @@ function cmdClassify(rest: string[], json: boolean): number {
   }
   let findings: ScopeFinding[];
   try { findings = readFindings(flag(rest, '--findings'), 'findings'); } catch (e: any) { return refuse('classify', 'REVIEW_SCOPE_INPUT', e.message); }
-  const baseRef = /^[0-9a-f]{7,64}$/i.test(base) ? base : `origin/${base.replace(/^origin\//, '')}`;
+  const baseRef = /^[0-9a-f]{7,64}$/i.test(base) ? base : `origin/${base}`;
   const mergeBase = git(['merge-base', baseRef, 'HEAD'], repoRoot);
   if (!mergeBase.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `cannot resolve the merge base of ${baseRef} and HEAD: ${mergeBase.err}`);
   // Prefixes pinned as lib/pregate/checks/secrets.ts pins them: diff.mnemonicPrefix would print c/ and w/ and nothing would match a finding.

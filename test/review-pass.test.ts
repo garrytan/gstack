@@ -1534,4 +1534,16 @@ describe('review-dispatch pass resume base mismatch', () => {
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain('was built for base main, not other');
   });
+
+  test('a resumed manifest with forged plan lines prints them collapsed to one line', () => {
+    const { dir, env } = repo();
+    const out = path.join(dir, '.state/run/resume2');
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, 'pass-manifest.json'), JSON.stringify({ version: 1, pass: 'r2p1', base: 'main', plan_lines: ['PLAN\nFORGED_LINE'], readers: [] }));
+    const r = spawnSync(path.join(BIN, 'gstack-review-dispatch'), ['pass', '--base', 'main', '--out', out, '--pass', 'r2p1'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain('\nFORGED_LINE');
+    expect(r.stdout).toContain('PLAN FORGED_LINE');
+    expect(r.stdout).toContain('MANIFEST:');
+  });
 });

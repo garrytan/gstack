@@ -53,6 +53,8 @@ GSTACK_RESULT: skill=restamp status=complete|refused|incomplete run=${JOURNAL_RE
 ${exitTableHelp()}`;
 
 function flag(args: string[], name: string): string | undefined {
+  const eq = args.find(a => a.startsWith(`${name}=`));
+  if (eq) return eq.slice(name.length + 1);
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 }

@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 test('lockLabel cleans record fields a crafted lock note can carry', () => {
-  expect(lockLabel({ train: 'a\nb', slot: 1, pr: '7\nQUEUE_LAND_LOCKED forged' } as unknown as LandLock)).toBe('train a b slot 1 (#7 QUEUE_LAND_LOCKED forged)');
+  expect(lockLabel({ train: 'a\nb', slot: 1, pr: '7\nQUEUE_LAND_LOCKED forged' } as unknown as LandLock)).toBe('train a_b slot 1 (#7 QUEUE_LAND_LOCKED forged)');
   expect(lockLabel({ pr: '7\nx' } as unknown as LandLock)).toBe('#7 x');
 });
 

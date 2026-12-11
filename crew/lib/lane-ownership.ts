@@ -102,7 +102,7 @@ export function renderLaneCheck(c: LaneCheck): string {
   const lines: string[] = [];
   for (const lane of c.lanes) {
     const id = lane.lane.pr !== null ? `PR #${lane.lane.pr} (${lane.lane.branch})` : lane.lane.branch;
-    lines.push(lane.error ? `LANE: ${id} unresolved: ${lane.error}` : `LANE: ${id} head=${lane.head!.slice(0, 12)} files=${lane.files.length}`);
+    lines.push(lane.error ? `LANE: ${clean(id)} unresolved: ${clean(lane.error)}` : `LANE: ${clean(id)} head=${clean(lane.head!.slice(0, 12))} files=${lane.files.length}`);
   }
   for (const x of c.intersections) {
     const id = x.lane.pr !== null ? `PR #${x.lane.pr} (${x.lane.branch})` : x.lane.branch;

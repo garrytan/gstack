@@ -13,6 +13,7 @@
  * head and returns once they pass there, and `/ship --resume` re-runs Step 5.
  */
 import * as fs from 'node:fs';
+import { usableBase } from './default-base';
 export const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]+/g, ' ');
 import * as path from 'node:path';
 import type { ShipReceipt } from './headless-artifacts';
@@ -150,7 +151,7 @@ export function readPause(file: string): PauseRecord | string {
   let raw: unknown;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e: any) { return `cannot read ${file}: ${e.message}`; }
   const p = raw as PauseRecord;
-  if (p?.kind !== 'base-red-pause' || p.schema_version !== 1 || !Array.isArray(p.cases) || !p.cases.length || typeof p.base_sha !== 'string' || typeof p.expires_at !== 'string') return `${file} is not a base-red pause record`;
+  if (p?.kind !== 'base-red-pause' || p.schema_version !== 1 || !Array.isArray(p.cases) || !p.cases.length || typeof p.base_sha !== 'string' || typeof p.base !== 'string' || !usableBase(p.base.replace(/^origin\//, '')) || typeof p.expires_at !== 'string' || !Number.isFinite(Date.parse(p.expires_at))) return `${file} is not a base-red pause record`;
   return p;
 }
 

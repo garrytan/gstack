@@ -86,6 +86,8 @@ refs/notes/gstack-land lock), ready under changelog_fragments (its READY receipt
 ${exitTableHelp()}`;
 
 function flag(args: string[], name: string): string | undefined {
+  const eq = args.find(a => a.startsWith(`${name}=`));
+  if (eq) return eq.slice(name.length + 1);
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 }
@@ -113,7 +115,7 @@ function gateAhead(ctx: QueueContext, args: string[]): number {
   if (!pr) return usage('gate-ahead needs --pr <n> (records are keyed by PR)');
   if (args.includes('--list')) {
     const all = listAttempts(ctx.repoRoot, pr);
-    for (const a of all) process.stdout.write(`ATTEMPT: ${clean(String(a.attempt))} state=${clean(a.state)} gated_tree=${clean(a.gated_tree)} predecessor=#${clean(String(a.predecessor_pr))}@${clean(a.predecessor_head.slice(0, 12))}${a.result ? ` exit=${a.result.exit}` : ''}${a === all.at(-1) ? ' current' : ''}\n`);
+    for (const a of all) process.stdout.write(`ATTEMPT: ${clean(String(a.attempt))} state=${clean(a.state)} gated_tree=${clean(a.gated_tree)} predecessor=#${clean(String(a.predecessor_pr))}@${clean(a.predecessor_head.slice(0, 12))}${a.result ? ` exit=${clean(String(a.result.exit))}` : ''}${a === all.at(-1) ? ' current' : ''}\n`);
     if (!all.length) process.stdout.write(`ATTEMPT: none for #${pr}\n`);
     return EXIT.ok;
   }
