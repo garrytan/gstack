@@ -1,0 +1,1 @@
+- Updated `docs/skills.md` and `docs/troubleshooting.md` for `gstack-checks` local-manifest fallback (`READY_LOCAL`), `GSTACK_OFFLINE=1` (`CODEX_MODE: offline`), hunk-scoped `gstack-test-knockout --diff` / `--diff-base` discovery, and the `"careful mode"` trigger wording.
