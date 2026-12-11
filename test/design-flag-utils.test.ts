@@ -14,6 +14,8 @@
 
 import { describe, test, expect } from "bun:test";
 import { spawnSync } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { parseIntFlag } from "../design/src/flag-utils";
 
@@ -113,5 +115,59 @@ describe("normalizeIntFlag CLI wrapper (exit-1 semantics)", () => {
     const r = runWrapper('"99"', '{ name: "count", def: 3, min: 1, max: 7 }');
     expect(r.status).toBe(0);
     expect(r.stderr).toContain("exceeds the maximum");
+  });
+});
+
+describe("$D serve --no-daemon --timeout validation", () => {
+  const CLI_PATH = path.join(ROOT, "design", "src", "cli.ts");
+
+  function runServeNoDaemon(timeoutArgs: string[]): { status: number; stdout: string; stderr: string } {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-serve-timeout-"));
+    try {
+      const htmlPath = path.join(tmp, "board.html");
+      fs.writeFileSync(htmlPath, "<html><body>board</body></html>");
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v !== undefined) env[k] = v;
+      }
+      if (process.platform !== "win32") {
+        const binDir = path.join(tmp, "bin");
+        fs.mkdirSync(binDir);
+        for (const opener of ["xdg-open", "open"]) {
+          fs.writeFileSync(path.join(binDir, opener), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        }
+        env.PATH = `${binDir}${path.delimiter}${env.PATH ?? ""}`;
+      }
+      const res = spawnSync(
+        process.execPath,
+        [CLI_PATH, "serve", "--html", htmlPath, "--no-daemon", ...timeoutArgs],
+        { encoding: "utf-8", cwd: ROOT, env, timeout: 15_000 },
+      );
+      return { status: res.status ?? -1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  for (const [label, args, pattern] of [
+    ["non-numeric string (abc)", ["--timeout", "abc"], /Invalid --timeout: "abc" is not an integer/],
+    ["suffixed duration (10m)", ["--timeout", "10m"], /Invalid --timeout: "10m" is not an integer/],
+    ["zero (0)", ["--timeout", "0"], /Invalid --timeout: 0 is below the minimum of 1/],
+    ["negative (-5)", ["--timeout", "-5"], /Invalid --timeout: -5 is below the minimum of 1/],
+    ["bare flag (--timeout)", ["--timeout"], /--timeout requires a value/],
+  ] as const) {
+    test(`rejects ${label} before starting the server`, () => {
+      const r = runServeNoDaemon([...args]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(pattern);
+      expect(r.stderr).not.toContain("SERVE_STARTED");
+    });
+  }
+
+  test("valid integer --timeout still reaches serve() and times out after 1s", () => {
+    const r = runServeNoDaemon(["--timeout", "1"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("SERVE_STARTED:");
+    expect(r.stderr).toContain("SERVE_TIMEOUT: after=1s");
   });
 });

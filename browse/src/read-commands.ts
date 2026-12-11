@@ -114,14 +114,173 @@ export function isSingleParenOrIifeExpression(code: string): boolean {
   return true;
 }
 
+const REGEX_AFTER_WORD = new Set([
+  'return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await',
+]);
+const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*%<>~^';
+
+/**
+ * Strip string literals, template literals (including `${...}` expressions),
+ * regex literals, and comments so `needsBlockWrapper` only sees top-level code.
+ * Literals become `""` to preserve word boundaries and operand context.
+ */
+function maskNonCode(source: string): string {
+  const out: string[] = [];
+  const tplStack: number[] = [];
+  let canRegex = true;
+  let prevWasDot = false;
+  let i = 0;
+
+  const emit = (s: string) => {
+    if (tplStack.length === 0) out.push(s);
+  };
+
+  while (i < source.length) {
+    if (tplStack.length > 0 && tplStack[tplStack.length - 1] === -1) {
+      if (source[i] === '\\') {
+        i += source[i + 1] === '\r' && source[i + 2] === '\n' ? 3 : 2;
+        continue;
+      }
+      if (source[i] === '`') {
+        tplStack.pop();
+        canRegex = false;
+        prevWasDot = false;
+        i += 1;
+        continue;
+      }
+      if (source[i] === '$' && source[i + 1] === '{') {
+        tplStack[tplStack.length - 1] = 0;
+        canRegex = true;
+        prevWasDot = false;
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === '/' && next === '/') {
+      const nl = source.indexOf('\n', i + 2);
+      emit('\n');
+      i = nl < 0 ? source.length : nl + 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const slice = end < 0 ? source.slice(i + 2) : source.slice(i + 2, end);
+      emit(slice.includes('\n') ? '\n' : ' ');
+      i = end < 0 ? source.length : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      i += 1;
+      while (i < source.length && source[i] !== ch && source[i] !== '\n') {
+        if (source[i] === '\\') {
+          i += source[i + 1] === '\r' && source[i + 2] === '\n' ? 3 : 2;
+        } else {
+          i += 1;
+        }
+      }
+      if (i < source.length && source[i] === ch) i += 1;
+      emit('""');
+      canRegex = false;
+      prevWasDot = false;
+      continue;
+    }
+    if (ch === '`') {
+      emit('""');
+      tplStack.push(-1);
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && canRegex) {
+      let inClass = false;
+      i += 1;
+      while (i < source.length && source[i] !== '\n' && (inClass || source[i] !== '/')) {
+        if (source[i] === '\\') {
+          i += source[i + 1] === '\n' ? 1 : 2;
+        } else {
+          if (source[i] === '[') inClass = true;
+          else if (source[i] === ']') inClass = false;
+          i += 1;
+        }
+      }
+      if (i < source.length && source[i] === '/') {
+        i += 1;
+        while (i < source.length && /[a-z]/i.test(source[i])) i += 1;
+      }
+      emit('""');
+      canRegex = false;
+      prevWasDot = false;
+      continue;
+    }
+    if (tplStack.length > 0) {
+      if (ch === '{') {
+        tplStack[tplStack.length - 1] += 1;
+        canRegex = true;
+        prevWasDot = false;
+        i += 1;
+        continue;
+      }
+      if (ch === '}') {
+        if (tplStack[tplStack.length - 1] === 0) {
+          tplStack[tplStack.length - 1] = -1;
+          i += 1;
+          continue;
+        }
+        tplStack[tplStack.length - 1] -= 1;
+        canRegex = false;
+        prevWasDot = false;
+        i += 1;
+        continue;
+      }
+    }
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      emit(ch + next);
+      canRegex = false;
+      prevWasDot = false;
+      i += 2;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      while (i < source.length && /[\w$]/.test(source[i])) i += 1;
+      const word = source.slice(start, i);
+      emit(word);
+      canRegex = !prevWasDot && REGEX_AFTER_WORD.has(word);
+      prevWasDot = false;
+      continue;
+    }
+    if (/\d/.test(ch)) {
+      const start = i;
+      while (i < source.length && /[\w.]/.test(source[i])) i += 1;
+      emit(source.slice(start, i));
+      canRegex = false;
+      prevWasDot = false;
+      continue;
+    }
+    emit(ch);
+    if (!/\s/.test(ch)) {
+      canRegex = REGEX_AFTER_PUNCT.includes(ch);
+      prevWasDot = ch === '.';
+    }
+    i += 1;
+  }
+  return out.join('');
+}
+
 /** Detect whether code needs a block wrapper {…} vs expression wrapper (…) inside an async IIFE. */
 export function needsBlockWrapper(code: string): boolean {
   const trimmed = code.trim();
   if (isSingleParenOrIifeExpression(trimmed)) return false;
   const clean = trimmed.replace(/;+\s*$/, '');
-  if (clean.split('\n').length > 1) return true;
-  if (/\b(const|let|var|function|class|return|throw|if|for|while|switch|try)\b/.test(clean)) return true;
-  if (clean.includes(';')) return true;
+  const masked = maskNonCode(clean);
+  if (masked.split('\n').length > 1) return true;
+  if (/\b(const|let|var|function|class|return|throw|if|for|while|switch|try)\b/.test(masked)) return true;
+  if (masked.includes(';')) return true;
   return false;
 }
 

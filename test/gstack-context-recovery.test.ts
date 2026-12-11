@@ -65,4 +65,53 @@ describe('gstack-context-recovery', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test('lists artifacts and latest checkpoint when state dir and filenames have spaces, quotes, or leading dashes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-'));
+    try {
+      const stateDir = path.join(tmp, "Jane Doe's Home", '.gstack');
+      const proj = path.join(stateDir, 'projects', 'proj');
+      fs.mkdirSync(path.join(proj, 'checkpoints'), { recursive: true });
+      fs.mkdirSync(path.join(proj, 'ceo-plans'), { recursive: true });
+
+      const olderCp = path.join(proj, 'checkpoints', 'older checkpoint.md');
+      const plan = path.join(proj, 'ceo-plans', 'my plan.md');
+      const newestCp = path.join(proj, 'checkpoints', '-newest checkpoint.md');
+      fs.writeFileSync(olderCp, '# older\n');
+      fs.writeFileSync(plan, '# plan\n');
+      fs.writeFileSync(newestCp, '# newest\n');
+      fs.utimesSync(olderCp, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+      fs.utimesSync(plan, new Date('2026-01-02T00:00:00Z'), new Date('2026-01-02T00:00:00Z'));
+      fs.utimesSync(newestCp, new Date('2026-01-03T00:00:00Z'), new Date('2026-01-03T00:00:00Z'));
+
+      const result = recover(tmp, { HOME: tmp, GSTACK_HOME: stateDir, GSTACK_PROJECT_SLUG: 'proj' });
+      expect(result.status, result.stderr).toBe(0);
+      const lines = result.stdout.trim().split('\n');
+      expect(lines[0]).toBe('--- RECENT ARTIFACTS ---');
+      expect(lines.slice(1, 4)).toEqual([newestCp, plan, olderCp]);
+      expect(result.stdout).toContain(`LATEST_CHECKPOINT: ${newestCp}`);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  if (process.platform !== 'win32') {
+    test('preserves literal backslashes in POSIX state paths', () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-cr-'));
+      try {
+        const stateDir = path.join(tmp, 'dir with \\ backslash', '.gstack');
+        const proj = path.join(stateDir, 'projects', 'proj');
+        fs.mkdirSync(path.join(proj, 'checkpoints'), { recursive: true });
+        const cp = path.join(proj, 'checkpoints', 'saved state.md');
+        fs.writeFileSync(cp, '# saved\n');
+
+        const result = recover(tmp, { HOME: tmp, GSTACK_HOME: stateDir, GSTACK_PROJECT_SLUG: 'proj' });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain(cp);
+        expect(result.stdout).toContain(`LATEST_CHECKPOINT: ${cp}`);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+  }
 });

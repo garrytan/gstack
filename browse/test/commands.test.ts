@@ -277,6 +277,15 @@ describe('Inspection', () => {
     expect(result).toBe('42');
   });
 
+  test('js returns await expression values when strings hold keywords or semicolons', async () => {
+    const result = await handleReadCommand(
+      'js',
+      ["await fetch('/basic.html?for=you;try').then(r => r.status)"],
+      bm,
+    );
+    expect(result).toBe('200');
+  });
+
   test('js does not false-positive on await substring', async () => {
     const result = await handleReadCommand('js', ['(() => { const awaitable = 5; return awaitable })()'], bm);
     expect(result).toBe('5');
