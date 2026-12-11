@@ -722,7 +722,7 @@ check_spotlight() {
   local threshold="${GSTACK_SPOTLIGHT_WARN_THRESHOLD:-50000}"
   local per_dir_timeout="${GSTACK_SPOTLIGHT_TIMEOUT_S:-2}"
   local budget="${GSTACK_SPOTLIGHT_BUDGET_S:-5}"
-  local start_s="$SECONDS" total=0 checked=0 timed_out=0 seen="" rel dir n rc
+  local start_s="$SECONDS" total=0 checked=0 timed_out=0 errors=0 seen="" rel dir n rc
   case "$threshold" in ''|*[!0-9]*) threshold=50000 ;; esac
   case "$per_dir_timeout" in ''|*[!0-9]*|0) per_dir_timeout=2 ;; esac
   case "$budget" in ''|*[!0-9]*|0) budget=5 ;; esac
@@ -750,12 +750,14 @@ check_spotlight() {
       checked=$((checked + 1))
     elif [ "$rc" -eq 124 ]; then
       timed_out=$((timed_out + 1))
+    else
+      errors=$((errors + 1))
     fi
   done
   if [ "$total" -ge "$threshold" ]; then
     row warn spotlight "$total indexed files across $checked high-noise toolchain/agent folder(s)" "$BIN/gstack-spotlight-privacy --dry-run"
-  elif [ "$timed_out" -gt 0 ]; then
-    row ok spotlight "$total indexed files across $checked folder(s) ($timed_out timed out)"
+  elif [ "$timed_out" -gt 0 ] || [ "$errors" -gt 0 ]; then
+    row ok spotlight "$total indexed files across $checked folder(s) ($timed_out timed out, $errors unreadable)"
   elif [ "$checked" -eq 0 ]; then
     row ok spotlight "no high-noise toolchain/agent folders found"
   else

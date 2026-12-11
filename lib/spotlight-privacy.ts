@@ -21,6 +21,7 @@ export const DEFAULT_MDFIND_TIMEOUT_MS = 5_000;
 const PLISTBUDDY_TIMEOUT_MS = 10_000;
 const MDS_RESTART_TIMEOUT_MS = 15_000;
 const UNAME_TIMEOUT_MS = 5_000;
+export const CLI_BIN_PATH = path.resolve(import.meta.dir, '..', 'bin', 'gstack-spotlight-privacy');
 
 export const HOME_NOISE_DIRS = [
   '.capy', '.gstack', '.gskills', '.bun', '.cache', '.npm',
@@ -199,9 +200,13 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 }
 
 export function toVolumeRelativePath(absPath: string): string {
-  const normalized = path.posix.normalize(absPath.replace(/\\/g, '/'));
+  const normalized = path.posix.normalize(absPath);
   const stripped = normalized.replace(/^\/System\/Volumes\/Data(?=\/|$)/, '') || '/';
   return stripped.length > 1 ? stripped.replace(/\/+$/, '') : stripped;
+}
+
+export function isExternalVolumePath(resolvedPath: string): boolean {
+  return /^\/Volumes(?:\/|$)/i.test(resolvedPath);
 }
 
 export function resolveDeepestRealpath(target: string): string {
@@ -221,9 +226,46 @@ export function resolveDeepestRealpath(target: string): string {
   }
 }
 
-function buildProtectedRoots(home: string): string[] {
+function lookupUserHome(username: string): string | null {
+  if (!/^[A-Za-z0-9._-]+$/.test(username)) return null;
+  try {
+    const passwd = fs.readFileSync('/etc/passwd', 'utf8');
+    for (const line of passwd.split('\n')) {
+      if (!line.startsWith(username + ':')) continue;
+      const parts = line.split(':');
+      if (parts.length >= 6 && parts[5]) return parts[5];
+    }
+  } catch { /* ignore */ }
+  const macHome = path.posix.join('/Users', username);
+  if (isExistingDir(macHome)) return macHome;
+  return null;
+}
+
+export function resolveTargetHome(env: NodeJS.ProcessEnv): { home: string; error: string | null } {
+  if (env.GSTACK_SPOTLIGHT_HOME) return { home: env.GSTACK_SPOTLIGHT_HOME, error: null };
+  const rawHome = env.HOME || os.homedir();
+  const rootHome = rawHome === '/var/root' || rawHome === '/root' || !rawHome;
+  if (isEffectiveRoot(env) && env.SUDO_USER && env.SUDO_USER !== 'root' && rootHome) {
+    const lookedUp = lookupUserHome(env.SUDO_USER);
+    if (lookedUp) return { home: lookedUp, error: null };
+    return { home: rawHome, error: `cannot determine target user home for SUDO_USER=${env.SUDO_USER} (HOME=${rawHome}); pass HOME=<user-home> or GSTACK_SPOTLIGHT_HOME=<user-home>` };
+  }
+  return { home: rawHome, error: null };
+}
+
+function buildProtectedRoots(home: string, env?: NodeJS.ProcessEnv): string[] {
   const roots = new Set<string>();
-  const rawRoots = [...PROTECTED_SYSTEM_DIRS, ...PROTECTED_HOME_REL_DIRS.map((rel) => path.join(home, rel))];
+  const homes = new Set<string>([home]);
+  const sudoUser = env?.SUDO_USER;
+  if (sudoUser && sudoUser !== 'root' && /^[A-Za-z0-9._-]+$/.test(sudoUser)) {
+    homes.add(path.posix.join('/Users', sudoUser));
+    const lookedUp = lookupUserHome(sudoUser);
+    if (lookedUp) homes.add(lookedUp);
+  }
+  const rawRoots: string[] = [...PROTECTED_SYSTEM_DIRS];
+  for (const h of homes) {
+    for (const rel of PROTECTED_HOME_REL_DIRS) rawRoots.push(path.join(h, rel));
+  }
   for (const raw of rawRoots) {
     roots.add(toVolumeRelativePath(path.resolve(raw)));
     roots.add(toVolumeRelativePath(resolveDeepestRealpath(raw)));
@@ -231,12 +273,12 @@ function buildProtectedRoots(home: string): string[] {
   return [...roots];
 }
 
-export function checkProtectedPath(candidatePath: string, home: string): string | null {
+export function checkProtectedPath(candidatePath: string, home: string, env?: NodeJS.ProcessEnv): string | null {
   if (/[\r\n\0]/.test(candidatePath)) return 'path contains unsupported control characters';
   const lexical = toVolumeRelativePath(path.resolve(candidatePath));
   const resolved = toVolumeRelativePath(resolveDeepestRealpath(candidatePath));
   const forms = lexical === resolved ? [lexical] : [lexical, resolved];
-  const protectedRoots = buildProtectedRoots(home);
+  const protectedRoots = buildProtectedRoots(home, env);
 
   for (const form of forms) {
     if (/(?:^|\/)[^/]+\.app(?:\/|$)/i.test(form)) {
@@ -264,8 +306,9 @@ function shellQuote(arg: string): string {
   return /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
 }
 
-export function buildRevertCommand(backupPath: string): string {
-  return `bin/gstack-spotlight-privacy --revert ${shellQuote(backupPath)}`;
+export function buildRevertCommand(backupPath: string, plistPath: string = DEFAULT_SPOTLIGHT_PLIST): string {
+  const prefix = plistPath === DEFAULT_SPOTLIGHT_PLIST ? 'sudo ' : '';
+  return `${prefix}${shellQuote(CLI_BIN_PATH)} --revert ${shellQuote(backupPath)}`;
 }
 
 function findExecutableOnPath(name: string, env: NodeJS.ProcessEnv): string | null {
@@ -410,7 +453,7 @@ export function discoverCandidates(
     const resolvedHome = toVolumeRelativePath(resolveDeepestRealpath(home));
     if (repoRoot) {
       const normRoot = toVolumeRelativePath(resolveDeepestRealpath(repoRoot));
-      if (normRoot !== '/' && normRoot !== resolvedHome && checkProtectedPath(repoRoot, home) === null) {
+      if (normRoot !== '/' && normRoot !== resolvedHome && checkProtectedPath(repoRoot, home, env) === null) {
         for (const rel of REPO_BUILD_NOISE_DIRS) {
           raw.push({ fsPath: path.join(repoRoot, rel), category: 'repo-build', explicit: false });
         }
@@ -428,15 +471,20 @@ export function discoverCandidates(
 
   for (const item of raw) {
     if (item.explicit) {
-      const reason = checkProtectedPath(item.fsPath, home);
+      const reason = checkProtectedPath(item.fsPath, home, env);
       if (reason) { rejectedExtras.push({ path: item.fsPath, reason }); continue; }
+      if (isExternalVolumePath(resolveDeepestRealpath(item.fsPath))) {
+        rejectedExtras.push({ path: item.fsPath, reason: 'path is on an external volume (/Volumes/...); only the startup Data volume plist is managed' });
+        continue;
+      }
       if (!isExistingDir(item.fsPath)) { rejectedExtras.push({ path: item.fsPath, reason: 'directory does not exist' }); continue; }
     } else {
       if (!isExistingDir(item.fsPath)) continue;
-      const reason = checkProtectedPath(item.fsPath, home);
+      const reason = checkProtectedPath(item.fsPath, home, env);
       if (reason) { skippedProtected.push({ path: item.fsPath, reason }); continue; }
     }
     const realFs = resolveDeepestRealpath(item.fsPath);
+    if (isExternalVolumePath(realFs)) continue;
     valid.push({ fsPath: realFs, plistPath: toVolumeRelativePath(realFs), category: item.category, indexedCount: null });
   }
 
@@ -447,34 +495,55 @@ function backupDirFor(env: NodeJS.ProcessEnv): string {
   return path.join(resolveStateRoot(env), 'backups', 'spotlight-privacy');
 }
 
-function chownToSudoInvoker(targetPath: string, env: NodeJS.ProcessEnv): void {
-  if (typeof process.geteuid !== 'function' || process.geteuid() !== 0) return;
+function assertNoSymlinkDir(targetDir: string): void {
+  let st: fs.Stats;
+  try { st = fs.lstatSync(targetDir); } catch { return; }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`refusing to use symlink or non-directory for Spotlight backups: ${targetDir}`);
+  }
+}
+
+function chownCreatedDirs(firstCreated: string | undefined, leafDir: string, env: NodeJS.ProcessEnv): void {
+  if (!firstCreated || typeof process.geteuid !== 'function' || process.geteuid() !== 0) return;
   const uid = env.SUDO_UID && /^\d+$/.test(env.SUDO_UID) ? Number(env.SUDO_UID) : null;
   const gid = env.SUDO_GID && /^\d+$/.test(env.SUDO_GID) ? Number(env.SUDO_GID) : null;
   if (uid === null || gid === null) return;
-  try { fs.chownSync(targetPath, uid, gid); } catch { /* best effort */ }
+  const start = path.resolve(firstCreated);
+  const dirs: string[] = [];
+  for (let cur = path.resolve(leafDir); ; cur = path.dirname(cur)) {
+    dirs.push(cur);
+    if (cur === start || path.dirname(cur) === cur) break;
+  }
+  for (const d of dirs.reverse()) {
+    try {
+      const st = fs.lstatSync(d);
+      if (!st.isSymbolicLink() && st.isDirectory()) fs.chownSync(d, uid, gid);
+    } catch { /* best effort */ }
+  }
 }
 
 export function savePlistBackup(plistPath: string, env: NodeJS.ProcessEnv): string {
+  const stateRoot = resolveStateRoot(env);
   const dir = backupDirFor(env);
-  const backupsParent = path.dirname(dir);
-  const existedParent = fs.existsSync(backupsParent);
-  const existedDir = fs.existsSync(dir);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const check of [stateRoot, path.dirname(dir), dir]) assertNoSymlinkDir(check);
+  const firstCreated = fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  assertNoSymlinkDir(dir);
   fs.chmodSync(dir, 0o700);
-  if (!existedParent) chownToSudoInvoker(backupsParent, env);
-  if (!existedDir) chownToSudoInvoker(dir, env);
+  chownCreatedDirs(firstCreated, dir, env);
+  const bytes = fs.readFileSync(plistPath);
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
-  let seq = 0;
-  let backupPath = path.join(dir, `VolumeConfiguration-${stamp}-${String(seq).padStart(3, '0')}.plist`);
-  while (fs.existsSync(backupPath)) {
-    seq += 1;
-    backupPath = path.join(dir, `VolumeConfiguration-${stamp}-${String(seq).padStart(3, '0')}.plist`);
+  const openFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+  for (let seq = 0; seq < 1000; seq += 1) {
+    const backupPath = path.join(dir, `VolumeConfiguration-${stamp}-${String(seq).padStart(3, '0')}.plist`);
+    let fd: number;
+    try { fd = fs.openSync(backupPath, openFlags, 0o600); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw err;
+    }
+    try { fs.writeFileSync(fd, bytes); fs.fchmodSync(fd, 0o600); } finally { fs.closeSync(fd); }
+    return backupPath;
   }
-  fs.writeFileSync(backupPath, fs.readFileSync(plistPath), { mode: 0o600 });
-  fs.chmodSync(backupPath, 0o600);
-  chownToSudoInvoker(backupPath, env);
-  return backupPath;
+  throw new Error(`unable to allocate unique backup filename under ${dir}`);
 }
 
 export function findLatestBackup(env: NodeJS.ProcessEnv): string | null {
@@ -575,7 +644,7 @@ function addExclusionsWithPlistBuddy(
     }
   }
   for (const entry of pathsToAdd) {
-    const guard = checkProtectedPath(entry, home);
+    const guard = checkProtectedPath(entry, home, env);
     if (guard) return `refused to write protected path to plist: ${entry} (${guard})`;
     const res = spawnSync(plistBuddyBin, ['-c', `Add :Exclusions: string ${formatPlistBuddyValue(entry)}`, plistPath], {
       encoding: 'utf8', timeout: PLISTBUDDY_TIMEOUT_MS, env,
@@ -587,7 +656,7 @@ function addExclusionsWithPlistBuddy(
   return null;
 }
 
-function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv): string {
+function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv, targetHome = '', extras: readonly string[] = []): string {
   const lines: string[] = [];
   if (!report.supported) return `gstack-spotlight-privacy: macOS only (detected ${report.os}); no changes made.\n`;
   if (report.mode === 'revert') {
@@ -616,8 +685,10 @@ function formatTextReport(report: SpotlightReport, env: NodeJS.ProcessEnv): stri
     if (report.skippedProtected.length > 0) {
       lines.push(`Skipped protected paths: ${report.skippedProtected.map((s) => `${s.path} (${s.reason})`).join(', ')}`);
     }
+    const extraFlags = extras.map((e) => ` --extra ${shellQuote(e)}`).join('');
+    const homeArg = targetHome ? `HOME=${shellQuote(targetHome)} ` : '';
     lines.push(report.toAdd.length > 0
-      ? `To apply ${report.toAdd.length} exclusion(s): sudo env GSTACK_STATE_ROOT=${shellQuote(resolveStateRoot(env))} bin/gstack-spotlight-privacy --apply`
+      ? `To apply ${report.toAdd.length} exclusion(s): sudo env ${homeArg}GSTACK_STATE_ROOT=${shellQuote(resolveStateRoot(env))} ${shellQuote(CLI_BIN_PATH)} --apply${extraFlags}`
       : 'All detected high-noise folders are already excluded.');
     return `${lines.join('\n')}\n`;
   }
@@ -654,12 +725,21 @@ function runRevert(parsed: ParsedArgs, osName: string, plistPath: string, env: N
     return { exitCode: 1, report };
   }
   const absBackup = path.resolve(targetBackup);
-  if (!fs.existsSync(absBackup) || !fs.statSync(absBackup).isFile()) {
+  let backupStat: fs.Stats;
+  try { backupStat = fs.lstatSync(absBackup); } catch {
     report.error = `backup file not found: ${absBackup}`;
     return { exitCode: 1, report };
   }
+  if (backupStat.isSymbolicLink() || !backupStat.isFile()) {
+    report.error = `refusing non-regular or symlinked backup file: ${absBackup}`;
+    return { exitCode: 1, report };
+  }
+  if (isEffectiveRoot(env) && (backupStat.mode & 0o022) !== 0) {
+    report.error = `refusing group/world-writable backup file under root: ${absBackup}`;
+    return { exitCode: 1, report };
+  }
   report.backupPath = absBackup;
-  report.revertCommand = buildRevertCommand(absBackup);
+  report.revertCommand = buildRevertCommand(absBackup, plistPath);
 
   const privErr = checkWritePrivilege(plistPath, env, true);
   if (privErr) { report.error = privErr; return { exitCode: 1, report }; }
@@ -697,8 +777,17 @@ function applyExclusions(
   if (report.toAdd.length === 0) {
     const latest = findLatestBackup(env);
     report.backupPath = latest;
-    report.revertCommand = latest ? buildRevertCommand(latest) : null;
-    report.mdsRestart = { ok: true, method: 'skipped' };
+    report.revertCommand = latest ? buildRevertCommand(latest, report.plistPath) : null;
+    const stillIndexed = report.candidates.some((c) => c.indexedCount !== null && c.indexedCount > 0);
+    if (stillIndexed) {
+      report.mdsRestart = restartMds(env);
+      if (!report.mdsRestart.ok) {
+        report.error = `exclusions already present, but failed to restart mds: ${report.mdsRestart.error ?? 'unknown error'}`;
+        return 1;
+      }
+    } else {
+      report.mdsRestart = { ok: true, method: 'skipped' };
+    }
     report.verification = verifyPostApply(report.candidates, env);
     if (!report.verification.applicationsSearchable) {
       report.error = `verification failed: ${report.verification.applicationsDir} returned ${report.verification.applicationsCount ?? 'no'} indexed items`;
@@ -707,9 +796,13 @@ function applyExclusions(
     return 0;
   }
 
-  const backupPath = savePlistBackup(report.plistPath, env);
+  let backupPath: string;
+  try { backupPath = savePlistBackup(report.plistPath, env); } catch (err) {
+    report.error = (err as Error).message;
+    return 1;
+  }
   report.backupPath = backupPath;
-  report.revertCommand = buildRevertCommand(backupPath);
+  report.revertCommand = buildRevertCommand(backupPath, report.plistPath);
 
   const addErr = addExclusionsWithPlistBuddy(report.plistPath, plistBuddyBin, hasExclusionsKey, report.toAdd, home, env);
   if (addErr) { report.error = addErr; return 1; }
@@ -736,8 +829,9 @@ export function runSpotlightPrivacy(argv: readonly string[], options: RunOptions
   const out = options.stdout ?? ((s: string) => process.stdout.write(s));
   const errOut = options.stderr ?? ((s: string) => process.stderr.write(s));
   const parsed = parseArgs(argv);
+  let targetHome = '';
   const finish = (report: SpotlightReport, exitCode: number) => {
-    out(parsed.json ? `${JSON.stringify(report, null, 2)}\n` : formatTextReport(report, env));
+    out(parsed.json ? `${JSON.stringify(report, null, 2)}\n` : formatTextReport(report, env, targetHome, parsed.extras));
     return { exitCode, report };
   };
 
@@ -752,7 +846,14 @@ export function runSpotlightPrivacy(argv: readonly string[], options: RunOptions
     return finish(res.report, res.exitCode);
   }
 
-  const home = env.HOME || os.homedir();
+  const resolvedHome = resolveTargetHome(env);
+  targetHome = resolvedHome.home;
+  if (resolvedHome.error) {
+    const errReport = emptyReport(parsed.mode, osName, true, plistPath);
+    errReport.error = resolvedHome.error;
+    return finish(errReport, 1);
+  }
+  const home = targetHome;
   const { candidates, skippedProtected, rejectedExtras } = discoverCandidates(home, cwd, parsed.extras, env);
   const report = emptyReport(parsed.mode, osName, true, plistPath);
   report.candidates = candidates;

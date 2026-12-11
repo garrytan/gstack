@@ -14,7 +14,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
+  CLI_BIN_PATH,
+  DEFAULT_SPOTLIGHT_PLIST,
   MDFIND_COUNT_QUERY,
+  buildRevertCommand,
   checkProtectedPath,
   formatPlistBuddyValue,
   parsePlistBuddyExclusions,
@@ -233,6 +236,7 @@ console.log(isExcl ? '0' : (process.env.MOCK_DIR_COUNT ?? '12000'));
     GSTACK_STATE_ROOT: state,
     GSTACK_SPOTLIGHT_PLIST: plistPath,
     GSTACK_SPOTLIGHT_PLISTBUDDY_BIN: path.join(stubDir, 'PlistBuddy'),
+    GSTACK_SPOTLIGHT_UNAME_BIN: path.join(stubDir, 'uname'),
     GSTACK_SPOTLIGHT_MDFIND_BIN: path.join(stubDir, 'mdfind'),
     GSTACK_SPOTLIGHT_LAUNCHCTL_BIN: path.join(stubDir, 'launchctl'),
     GSTACK_SPOTLIGHT_KILLALL_BIN: path.join(stubDir, 'killall'),
@@ -308,6 +312,8 @@ describe('lib/spotlight-privacy helpers', () => {
     expect(toVolumeRelativePath('/Users/alice/Library/Application Support/Cursor/Cache/')).toBe(
       '/Users/alice/Library/Application Support/Cursor/Cache',
     );
+    expect(toVolumeRelativePath('/Users/alice/my\\cache')).toBe('/Users/alice/my\\cache');
+    expect(buildRevertCommand('/tmp/bk.plist', DEFAULT_SPOTLIGHT_PLIST)).toBe(`sudo ${CLI_BIN_PATH} --revert /tmp/bk.plist`);
     expect(formatPlistBuddyValue('/Users/alice/.cache')).toBe('/Users/alice/.cache');
     expect(formatPlistBuddyValue('/Users/alice/Library/Application Support/Cursor/Cache')).toBe(
       '"/Users/alice/Library/Application Support/Cursor/Cache"',
@@ -495,7 +501,7 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     const first = runCli(['--apply', '--extra', extraDir], mock);
     expect(first.status, first.stdout + first.stderr).toBe(0);
     expect(first.stdout).toContain('Backup (0600):');
-    expect(first.stdout).toContain('Revert: bin/gstack-spotlight-privacy --revert ');
+    expect(first.stdout).toContain(`Revert: ${CLI_BIN_PATH} --revert `);
     expect(first.stdout).toContain('searchable=true (142 items)');
     expect(first.stdout).toContain('report 0 indexed items');
 
@@ -574,7 +580,7 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     });
     expect(failed.status).toBe(1);
     expect(failed.stdout).toContain('Backup (0600):');
-    expect(failed.stdout).toContain('Revert: bin/gstack-spotlight-privacy --revert ');
+    expect(failed.stdout).toContain(`Revert: ${CLI_BIN_PATH} --revert `);
     expect(fs.existsSync(mock.launchctlLog)).toBe(false);
     expect(fs.existsSync(mock.killallLog)).toBe(false);
 
@@ -594,6 +600,100 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     expect(r.stdout).toContain('not a readable plist');
     expect(fs.readFileSync(mock.plistPath, 'utf8')).toBe(originalBytes);
     expect(fs.existsSync(mock.launchctlLog)).toBe(false);
+  });
+
+  test('--apply under sudo with HOME=/var/root still refuses SUDO_USER protected folders and fails closed if user home unknown', () => {
+    const mock = makeMockEnv({ initialExclusions: [] });
+    const sudoHome = path.join(mock.base, 'real-user-home');
+    fs.mkdirSync(path.join(sudoHome, 'Documents'), { recursive: true });
+    const before = fs.readFileSync(mock.plistPath, 'utf8');
+
+    // Case 1: HOME=/var/root with unresolvable SUDO_USER refuses to silently target /var/root
+    const unresolved = runCli(['--apply', '--json'], mock, {
+      HOME: '/var/root',
+      SUDO_USER: 'nonexistent-sudo-user-xyz',
+      GSTACK_SPOTLIGHT_EUID: '0',
+    });
+    expect(unresolved.status).toBe(1);
+    expect(JSON.parse(unresolved.stdout).error).toContain('cannot determine target user home');
+    expect(fs.readFileSync(mock.plistPath, 'utf8')).toBe(before);
+
+    // Case 2: checkProtectedPath still protects /Users/<SUDO_USER>/Documents even when home is /var/root
+    expect(
+      checkProtectedPath('/Users/alice/Documents/secret', '/var/root', { SUDO_USER: 'alice' }),
+    ).toContain('protected path');
+
+    // Case 3: GSTACK_SPOTLIGHT_HOME resolves target user home and protects its Documents
+    const blocked = runCli(['--apply', '--extra', path.join(sudoHome, 'Documents'), '--json'], mock, {
+      HOME: '/var/root',
+      GSTACK_SPOTLIGHT_HOME: sudoHome,
+      GSTACK_SPOTLIGHT_EUID: '0',
+    });
+    expect(blocked.status).toBe(2);
+    expect(JSON.parse(blocked.stdout).rejectedExtras[0].reason).toContain('protected path');
+    expect(fs.readFileSync(mock.plistPath, 'utf8')).toBe(before);
+  });
+
+  test('--apply refuses symlinked backup directory and --revert refuses symlinked backup file', () => {
+    const mock = makeMockEnv({ initialExclusions: [] });
+    fs.mkdirSync(path.join(mock.home, '.cache'), { recursive: true });
+    const victimDir = path.join(mock.base, 'victim');
+    fs.mkdirSync(victimDir, { mode: 0o755 });
+    fs.mkdirSync(path.join(mock.state, 'backups'), { recursive: true });
+    fs.symlinkSync(victimDir, path.join(mock.state, 'backups', 'spotlight-privacy'));
+    const before = fs.readFileSync(mock.plistPath, 'utf8');
+
+    const applyRes = runCli(['--apply'], mock);
+    expect(applyRes.status).toBe(1);
+    expect(applyRes.stdout).toContain('symlink');
+    expect(fs.statSync(victimDir).mode & 0o777).toBe(0o755);
+    expect(fs.readFileSync(mock.plistPath, 'utf8')).toBe(before);
+
+    const realBackup = path.join(mock.base, 'real.plist');
+    fs.writeFileSync(realBackup, before, { mode: 0o600 });
+    const linkBackup = path.join(mock.base, 'link.plist');
+    fs.symlinkSync(realBackup, linkBackup);
+    const revRes = runCli(['--revert', linkBackup], mock);
+    expect(revRes.status).toBe(1);
+    expect(revRes.stdout).toContain('symlink');
+  });
+
+  test('--dry-run prints absolute CLI path with HOME, GSTACK_STATE_ROOT, and --extra; refuses external /Volumes paths', () => {
+    const mock = makeMockEnv({ initialExclusions: [] });
+    const extraDir = path.join(mock.base, 'extra-noise');
+    fs.mkdirSync(extraDir, { recursive: true });
+
+    const dry = runCli(['--dry-run', '--extra', extraDir], mock);
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain(`sudo env HOME=${mock.home} GSTACK_STATE_ROOT=${mock.state} ${CLI_BIN_PATH} --apply --extra ${extraDir}`);
+
+    const ext = runCli(['--dry-run', '--extra', '/Volumes/ExternalDrive/cache', '--json'], mock);
+    expect(ext.status).toBe(2);
+    expect(JSON.parse(ext.stdout).rejectedExtras[0].reason).toContain('external volume');
+  });
+
+  test('--apply retries mds restart when exclusions already exist but mdfind still reports indexed files', () => {
+    const mock = makeMockEnv({ initialExclusions: [] });
+    const cacheDir = path.join(mock.home, '.cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    // First apply to populate every discovered candidate (including state root & bun dir)
+    const seed = runCli(['--apply', '--json'], mock);
+    expect(seed.status, seed.stderr).toBe(0);
+    fs.rmSync(mock.launchctlLog, { force: true });
+    // Override mdfind to report > 0 on first call (pre-restart) and 0 on verification call (post-restart)
+    const counterFile = path.join(mock.base, 'mdfind-retry-calls.txt');
+    writeScript(path.join(mock.stubDir, 'mdfind'), [
+      `c=0; [ -f "${counterFile}" ] && c=$(cat "${counterFile}"); c=$((c + 1)); echo "$c" > "${counterFile}"`,
+      'for arg in "$@"; do if [ "$arg" = "/Applications" ]; then echo 142; exit 0; fi; done',
+      'if [ "$c" -le 3 ]; then echo 500; else echo 0; fi',
+    ]);
+
+    const r = runCli(['--apply', '--json'], mock);
+    expect(r.status, r.stderr).toBe(0);
+    const json = JSON.parse(r.stdout);
+    expect(json.added).toEqual([]);
+    expect(json.mdsRestart).toEqual({ ok: true, method: 'launchctl' });
+    expect(fs.readFileSync(mock.launchctlLog, 'utf8')).toContain('kickstart -k system/com.apple.metadata.mds');
   });
 });
 
@@ -670,6 +770,17 @@ describe('bin/gstack-doctor macOS spotlight row', () => {
     expect(elapsedMs).toBeLessThan(8_000);
     expect(res.row('spotlight').state).toBe('ok');
     expect(res.row('spotlight').detail).toContain('timed out');
+  });
+
+  test('reports unreadable folders instead of claiming none found when mdfind fails', () => {
+    const f = makeFixture();
+    fs.mkdirSync(path.join(f.home, '.cache'), { recursive: true });
+    writeFixtureFile(path.join(f.stub, 'mdfind'), '#!/usr/bin/env bash\nexit 2\n', 0o755);
+
+    const res = doctor(f, [], { GSTACK_DOCTOR_PLATFORM: 'darwin' });
+    expect(res.status, res.out).toBe(0);
+    expect(res.row('spotlight').detail).toContain('unreadable');
+    expect(res.row('spotlight').detail).not.toContain('no high-noise toolchain/agent folders found');
   });
 });
 
