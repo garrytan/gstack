@@ -300,7 +300,8 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     expect(uninitAfter.status).toBe(EXIT_BREAKER_TRIPPED);
     expect(uninitAfter.stdout).toContain('BREAKER_TRIPPED: kind=deadline');
 
-    // GSTACK_TIME_BUDGET=off disables env GSTACK_DEADLINE_EPOCH.
+    // GSTACK_TIME_BUDGET=off disables env GSTACK_DEADLINE_EPOCH, including on runs initialized under an env deadline.
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'dl-off'], { GSTACK_DEADLINE_EPOCH: expiredEpoch }).status).toBe(EXIT_OK);
     const budgetOff = runBin(BREAKER_BIN, ['check', '--run', 'dl-off'], {
       GSTACK_DEADLINE_EPOCH: expiredEpoch,
       GSTACK_TIME_BUDGET: 'off',
@@ -478,9 +479,13 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
     for (const [argv, expectedAction, expectedTarget] of [
       [['wave', 'build', '--wave', 'w1'], 'ship-queue:wave-build', 'w1'],
       [['wave', 'settle', '--wave', 'w1'], 'ship-queue:wave-settle', 'w1'],
+      [['train', 'status', '--train', 't1'], 'ship-queue:train-status', 't1'],
+      [['train', 'verdict', '--train', 't1'], 'ship-queue:train-verdict', 't1'],
       [['train', 'watch', '--train', 't1', '--land'], 'ship-queue:train-watch', 't1'],
       [['train', 'forget', '--train', 't1'], 'ship-queue:train-forget', 't1'],
       [['train', 'bisect', '--train', 't1'], 'ship-queue:train-bisect', 't1'],
+      [['verify', '--pr', '42', '--train', 't1'], 'ship-queue:verify', 'pr#42'],
+      [['verify', '--pr', '42', '--screen'], 'ship-queue:verify', 'pr#42'],
     ] as const) {
       const r = runBin(SHIP_QUEUE_BIN, [...argv], { ...shimEnv, GSTACK_DRY_RUN: '1' }, work);
       expect(r.status, argv.join(' ')).toBe(EXIT_DRY_RUN_BLOCKED);

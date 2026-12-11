@@ -379,7 +379,7 @@ export function initBreaker(opts: InitBreakerOptions): BreakerEvalResult {
   const runId = validateRunId(opts.runId);
   const nowMs = opts.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
+  parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
   let explicitDeadline: number | null | undefined;
   if (opts.deadlineEpoch !== undefined) {
     if (opts.deadlineEpoch === null) explicitDeadline = null;
@@ -408,7 +408,7 @@ export function initBreaker(opts: InitBreakerOptions): BreakerEvalResult {
         maxFixRounds: nextFix ?? state.caps.maxFixRounds,
         maxMutations: nextMut ?? state.caps.maxMutations,
         maxSpendUsd: nextSpend !== undefined ? nextSpend : state.caps.maxSpendUsd,
-        deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : (state.caps.deadlineEpoch ?? envDeadline),
+        deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : state.caps.deadlineEpoch,
       };
       state.updatedAt = nowIso;
       const trip = evaluateLimits(state, env, nowMs);
@@ -425,7 +425,7 @@ export function initBreaker(opts: InitBreakerOptions): BreakerEvalResult {
       maxFixRounds: nextFix ?? DEFAULT_BREAKER_CAPS.maxFixRounds,
       maxMutations: nextMut ?? DEFAULT_BREAKER_CAPS.maxMutations,
       maxSpendUsd: nextSpend !== undefined ? nextSpend : null,
-      deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : envDeadline,
+      deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : null,
     });
     writeAtomicJson(filePath, state);
     return okResult(state, env, filePath, true);
@@ -442,13 +442,13 @@ export function recordBreaker(opts: RecordBreakerOptions): BreakerEvalResult {
   }
   const costUsd = opts.costUsd !== undefined ? assertNonNegFinite(opts.costUsd, 'costUsd') : undefined;
   if (opts.kind === 'spend' && costUsd === undefined) throw new BreakerUsageError('record --kind spend requires --cost-usd <amount>');
-  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
+  parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
   const filePath = breakerStatePath(runId, env);
 
   return withFileLock(filePath, () => {
     const existing = readState(filePath, runId);
     if (existing.kind === 'corrupt') return corruptResult(filePath, existing.reason);
-    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso, { deadlineEpoch: envDeadline });
+    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso);
     if (state.tripped) return trippedResult(state.tripped, state, filePath);
 
     const preTrip = evaluateLimits(state, env, nowMs, opts.reason);
@@ -485,13 +485,13 @@ export function tripBreaker(opts: TripBreakerOptions): BreakerEvalResult {
   if (!(BREAKER_TRIP_KINDS as readonly string[]).includes(rawKind) || rawKind === 'corrupt') {
     throw new BreakerUsageError(`Invalid trip kind: ${rawKind}`);
   }
-  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
+  parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
   const filePath = breakerStatePath(runId, env);
 
   return withFileLock(filePath, () => {
     const existing = readState(filePath, runId);
     if (existing.kind === 'corrupt') return corruptResult(filePath, existing.reason);
-    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso, { deadlineEpoch: envDeadline });
+    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso);
     if (!state.tripped) {
       const reason = sanitizeReason(opts.reason || 'manually tripped');
       state.tripped = { kind, count: 1, max: 0, reason, trippedAt: nowIso };
@@ -509,13 +509,13 @@ export function checkBreaker(opts: CheckBreakerOptions): BreakerEvalResult {
   const runId = validateRunId(opts.runId);
   const nowMs = opts.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const envDeadline = parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
+  parseDeadlineEpoch(env.GSTACK_DEADLINE_EPOCH, env);
   const filePath = breakerStatePath(runId, env);
 
   const evalLocked = (): BreakerEvalResult => {
     const existing = readState(filePath, runId);
     if (existing.kind === 'corrupt') return corruptResult(filePath, existing.reason);
-    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso, { deadlineEpoch: envDeadline });
+    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso);
     const trip = evaluateLimits(state, env, nowMs);
     if (trip) {
       if (!state.tripped) {
@@ -535,7 +535,7 @@ export function checkBreaker(opts: CheckBreakerOptions): BreakerEvalResult {
   if (fs.existsSync(filePath)) return withFileLock(filePath, evalLocked);
   const probe = readState(filePath, runId);
   if (probe.kind === 'corrupt') return corruptResult(filePath, probe.reason);
-  const temp = defaultState(runId, nowIso, { deadlineEpoch: envDeadline });
+  const temp = defaultState(runId, nowIso);
   if (evaluateLimits(temp, env, nowMs)) return withFileLock(filePath, evalLocked);
   return evalLocked();
 }
@@ -578,7 +578,6 @@ export function resetBreaker(opts: ResetBreakerOptions): BreakerEvalResult {
   const nowMs = opts.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const nowEpoch = Math.floor(nowMs / 1000);
-  const envDeadline = safeEnvDeadline(env);
   const filePath = breakerStatePath(runId, env);
 
   return withFileLock(filePath, () => {
@@ -589,10 +588,10 @@ export function resetBreaker(opts: ResetBreakerOptions): BreakerEvalResult {
     }
     const savedDeadline = existing.kind === 'ok' && existing.state.caps.deadlineEpoch !== null && existing.state.caps.deadlineEpoch > nowEpoch
       ? existing.state.caps.deadlineEpoch
-      : envDeadline;
+      : null;
     const caps: BreakerCaps = existing.kind === 'ok'
       ? { ...existing.state.caps, deadlineEpoch: savedDeadline }
-      : { ...DEFAULT_BREAKER_CAPS, deadlineEpoch: envDeadline };
+      : { ...DEFAULT_BREAKER_CAPS };
     if (existing.kind === 'corrupt') fs.rmSync(filePath, { force: true });
     const fresh = defaultState(runId, nowIso, caps);
     writeAtomicJson(filePath, fresh);

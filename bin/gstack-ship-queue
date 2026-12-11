@@ -203,12 +203,13 @@ function landFormLine(repoRoot: string): string {
 
 function dryRunShipQueue(cmd: string, args: string[]): number | null {
   if (!isDryRun()) return null;
-  if (cmd === 'verify' || cmd === 'count') return null;
+  if (cmd === 'count') return null;
+  if (cmd === 'verify' && !args.includes('--screen') && !args.includes('--train')) return null;
   if (cmd === 'land' && args.includes('--census')) return null;
   if (cmd === 'gate-ahead' && args.includes('--list') && !args.includes('--record') && !args.includes('--after')) return null;
   if (cmd === 'train') {
     const sub = args[0];
-    if (!sub || sub.startsWith('-') || sub === 'status' || sub === 'verdict') return null;
+    if (!sub || sub.startsWith('-') || sub === 'doctor') return null;
     return guardSideEffect(`ship-queue:train-${sub}`, flag(args, '--train') ?? 'train').exitCode;
   }
   if (cmd === 'wave') {
