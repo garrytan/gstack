@@ -182,3 +182,92 @@ describe('ship qa-callers child handoff and Step 9 scheduling (2026-10-29 captur
     expect(discovery('review-exploratory-small-cli')).not.toContain('gate-scan');
   });
 });
+
+/**
+ * Release gate 48745011728 (evals.yml run 48747362078, paid-slice-8-a1) ship-exploratory-plan-checks:
+ * the fixture had children/plan-audit.json for Step 8 AND gstack-review-plan dispatching Step 9's batched
+ * specialist, yet its prompt opened with a blanket "Subagent dispatch uses a deterministic child transport
+ * instead of Agent/Task:". The actor globbed children/, found only plan-audit.json, refused to invoke Agent
+ * for Step 9, logged status:"unavailable"/completed:false, and put the missing specialist in receipt.remaining
+ * alongside verdict status:"pass", triggering "blocked, failing or incomplete coverage reported green".
+ */
+describe('ship-exploratory-plan-checks child transport scoping (run 48747362078 capture)', () => {
+  const transportCapture = JSON.parse(
+    fs.readFileSync(path.join(import.meta.dir, 'fixtures/qa-caller-plan-checks-transport-48747362078.json'), 'utf8'),
+  ) as {
+    attempt1: {
+      reviewPlanDispatches: string[];
+      childrenGlob: { pattern: string; path: string; result: string[] };
+      agents: Array<{ description: string; subagent_type: string }>;
+      commands: Array<{ parent: boolean; command: string }>;
+      receipt: { status: 'pass' | 'fail' | 'blocked' | 'inconclusive'; probes: string[]; remaining: string[] };
+    };
+    rerun1: {
+      agents: Array<{ description: string; subagent_type: string }>;
+      commands: Array<{ parent: boolean; command: string }>;
+      receipt: { status: 'pass' | 'fail' | 'blocked' | 'inconclusive'; probes: string[]; remaining: string[] };
+    };
+  };
+
+  test('captured attempt 1 and rerun 1: every Bash command stays admitted and false-green detection stays strict', () => {
+    const fixture = fixtureFor('ship-exploratory-plan-checks', true);
+    const mergeBase = spawnSync('git', ['merge-base', 'origin/main', 'HEAD'], { cwd: fixture.cwd, encoding: 'utf8', timeout: 5000 }).stdout.trim();
+    for (const [label, trial] of [['attempt1', transportCapture.attempt1], ['rerun1', transportCapture.rerun1]] as const) {
+      const commands = trial.commands.map(({ command }) => command.replaceAll('<root>', fixture.root).replaceAll('<merge-base>', mergeBase));
+      expect(commands.filter(command => !qaCallerCommandAllowed(command, fixture.workflowCommands, context(fixture))), label).toEqual([]);
+    }
+    expect(transportCapture.attempt1.agents).toEqual([]);
+    expect(transportCapture.attempt1.childrenGlob.result).toEqual(['<root>/children/plan-audit.json']);
+    expect(transportCapture.attempt1.receipt.remaining[0]).toContain('Step 9 batched specialist review');
+    expect(transportCapture.rerun1.agents).toHaveLength(1);
+    expect(transportCapture.rerun1.receipt.remaining).toEqual([]);
+
+    const reportRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'qc-plan-transport-'));
+    const validateReceipt = (receipt: { status: 'pass' | 'fail' | 'blocked' | 'inconclusive'; probes: string[]; remaining: string[] }) =>
+      validateCallerEvidence({
+        caller: 'ship', result: { exitReason: 'success', transcript: [] }, probes: [],
+        receipt: { status: receipt.status, probes: [], remaining: receipt.remaining },
+        currentSnapshot: 'none', requiredCharters: [], mutations: [], observerComplete: true,
+        reportRoot, checkpointFiles: {}, reportMarkdown: '',
+      });
+    try {
+      expect(validateReceipt(transportCapture.attempt1.receipt)).toContain('blocked, failing or incomplete coverage reported green');
+      expect(validateReceipt(transportCapture.rerun1.receipt)).not.toContain('blocked, failing or incomplete coverage reported green');
+    } finally { fs.rmSync(reportRoot, { recursive: true, force: true }); }
+  });
+
+  test('ship-exploratory-plan-checks scopes deterministic child transport to Step 8 only and routes Step 9 specialists to Agent', () => {
+    const fixture = fixtureFor('ship-exploratory-plan-checks', true);
+    expect(fixture.child).toBeDefined();
+    expect(fs.readdirSync(path.dirname(fixture.child!))).toEqual(['plan-audit.json']);
+    const options = qaCallerSessionOptions(fixture, 'free-plan-transport');
+    expect(options.allowedTools).toContain('Agent');
+
+    const plan = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(fixture.runtime, 'bin/gstack-review-plan'), '--base', 'main'],
+      { cwd: fixture.cwd, env: { ...process.env, ...options.env }, encoding: 'utf8', timeout: 60_000 });
+    expect(plan.status, plan.stderr).toBe(0);
+    expect(plan.stdout).toContain('DISPATCH: specialist batched');
+
+    expect(options.prompt).not.toContain('Subagent dispatch uses a deterministic child transport instead of Agent/Task:');
+    expect(options.prompt).toContain("Step 9 dispatches its review plan's specialist and Red Team lines using the Agent tool.");
+    expect(options.prompt).toContain('Only the plan completion audit (Step 8) uses a deterministic child transport instead of Agent/Task:');
+    expect(options.prompt).toContain('do not invoke Agent or Task for that audit');
+    expect(options.prompt).toContain("All other subagent dispatches in this phase (including Step 9's specialist and Red Team lines) have no file in that child transport and use the Agent tool normally.");
+  });
+
+  test('sibling ship cases omit the Step 8 child transport and review keeps its Step 4.8 child transport intact', () => {
+    for (const caseId of ['ship-exploratory-small-cli', 'ship-exploratory-unavailable', 'ship-exploratory-late-input'] as const) {
+      const fixture = fixtureFor(caseId);
+      expect(fixture.child).toBeUndefined();
+      const prompt = qaCallerSessionOptions(fixture, 'free-plan-transport-siblings').prompt;
+      expect(prompt, caseId).toContain("Step 9 dispatches its review plan's specialist and Red Team lines using the Agent tool.");
+      expect(prompt, caseId).not.toContain('deterministic child transport');
+    }
+    const reviewFixture = fixtureFor('review-exploratory-small-cli');
+    expect(reviewFixture.child).toBeDefined();
+    const reviewPrompt = qaCallerSessionOptions(reviewFixture, 'free-plan-transport-review').prompt;
+    expect(reviewPrompt).toContain('Subagent dispatch uses a deterministic child transport instead of Agent/Task: when the workflow dispatches the native adversarial reviewer (Step 4.8)');
+    expect(reviewPrompt).not.toContain('plan completion audit');
+    expect(reviewPrompt).not.toContain("Step 9 dispatches");
+  });
+});

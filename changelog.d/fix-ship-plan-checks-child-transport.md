@@ -1,0 +1,1 @@
+- Fixed the `ship-exploratory-plan-checks` eval fixture prompt so its deterministic child transport applies only to the Step 8 plan completion audit while Step 9 specialist and Red Team dispatches explicitly use the `Agent` tool.
