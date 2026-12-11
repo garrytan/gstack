@@ -19,8 +19,10 @@
  *   - The local ignore files, so a new file cannot be hidden by ignoring it.
  *
  * What it leaves out on purpose: files git ignores, and staging that only
- * mirrors what is on disk (git add, git add -N, git reset on a path). An
- * untracked .bun/ folder at the root is left out as gstack-wtree does.
+ * mirrors what is on disk (git add, git add -N, git reset on a path).
+ * Deterministic untracked cache artifacts (root .bun/, __pycache__/,
+ * .pytest_cache/, .mypy_cache/, .ruff_cache/, .DS_Store, Thumbs.db;
+ * lib/wtree-cache.ts) are left out as gstack-wtree does.
  *
  * It never writes to the repository. Every GIT_* variable is dropped before
  * git runs, and the caller can name the global ignore file (the Stop hook
@@ -33,6 +35,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
+import { isWtreeCachePath } from './wtree-cache';
 
 export const FINGERPRINT_LIMITS = { paths: 50_000, bytes: 512 * 1024 * 1024, depth: 3, deadlineMs: 2500 };
 
@@ -237,7 +240,7 @@ function fingerprintCheckout(root: string, budget: Budget, depth: number, transi
   try { resolvedTop = fs.realpathSync(top); } catch { /* compared below */ }
   if (resolvedTop !== root) throw new Unusable('not the top of a git checkout');
   const listed = repo.paths(['ls-files', '-t', '--cached', '--others', '--exclude-standard', '-z']);
-  const untracked = listed.filter(p => p.startsWith('? ')).map(p => p.slice(2).replace(/\/$/, '')).filter(p => p !== '.bun' && !p.startsWith('.bun/'));
+  const untracked = listed.filter(p => p.startsWith('? ')).map(p => p.slice(2).replace(/\/$/, '')).filter(p => !isWtreeCachePath(p));
   if (untracked.some(p => transientDirs.some(dir => under(dir, path.join(root, p)) || under(path.join(root, p), dir)))) {
     throw new Unusable('gstack keeps its own files inside this checkout');
   }

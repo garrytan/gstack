@@ -38,6 +38,7 @@ import { buildRunCheck } from './pregate/run-check';
 import { gitPath } from './git-path';
 import { receiptReviewAtHead } from './ship-receipt-depth';
 import { BIN_DIR } from './script-invocation';
+import { isWtreeCachePath } from './wtree-cache';
 import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, gh, git, hostedOrigin, laneLine, lanes, mappedLanes, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
 
 export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (ship/SKILL.md)
@@ -175,12 +176,48 @@ export function version(argv: readonly string[], cwd: string): Report {
 }
 
 function commitRelease(cwd: string, release: string[], trailer: string | undefined, r: Report): boolean {
-  const dirty = git(cwd, ['status', '--porcelain', '-z']).stdout.split('\0').filter(Boolean).map(l => l.slice(3));
-  const feature = dirty.filter(p => !release.includes(p));
-  if (feature.length) { r.stop(`uncommitted changes outside release metadata: ${short(feature, 8)}; commit them in bisectable chunks with their tests and docs (Step 15), then rerun`); return false; }
-  const meta = dirty.filter(p => release.includes(p));
+  const st = git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  if (st.status !== 0) {
+    r.stop(`git status failed while checking release metadata: ${firstLine(st.stderr || st.stdout) || `exit ${st.status}`}`);
+    return false;
+  }
+  const raw = st.stdout.split('\0');
+  const dirty: Array<{ xy: string; path: string; stageable: boolean }> = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!entry) continue;
+    const xy = entry.slice(0, 2);
+    const p = entry.slice(3);
+    const from = xy.includes('R') || xy.includes('C') ? raw[++i] : undefined;
+    if (xy === '!!') continue;
+    dirty.push({ xy, path: p, stageable: xy[1] !== ' ' });
+    if (xy.includes('R') && from) dirty.push({ xy: 'D ', path: from, stageable: xy[1] === 'R' });
+  }
+  const outside = dirty.filter(e => !release.includes(e.path));
+  const cache = outside.filter(e => e.xy === '??' && isWtreeCachePath(e.path)).map(e => e.path);
+  const feature = outside.filter(e => !(e.xy === '??' && isWtreeCachePath(e.path))).map(e => e.path);
+  if (feature.length && cache.length) {
+    r.stop(`uncommitted changes outside release metadata: ${short(feature, 8)}; commit them in bisectable chunks with their tests and docs (Step 15), and delete or add untracked cache artifacts (${short(cache, 4)}) to .git/info/exclude, then rerun`);
+    return false;
+  }
+  if (feature.length) {
+    r.stop(`uncommitted changes outside release metadata: ${short(feature, 8)}; commit them in bisectable chunks with their tests and docs (Step 15), then rerun`);
+    return false;
+  }
+  if (cache.length) {
+    r.stop(`uncommitted cache artifacts outside release metadata: ${short(cache, 8)}; delete them or add them to .git/info/exclude, then rerun (untracked cache paths are excluded from the gstack-wtree review fingerprint, so no new /gstack-ship review is needed)`);
+    return false;
+  }
+  const meta = [...new Set(dirty.filter(e => release.includes(e.path)).map(e => e.path))];
   if (!meta.length) { r.add('COMMIT: nothing left to commit'); return true; }
-  git(cwd, ['add', '--', ...meta]);
+  const toStage = [...new Set(dirty.filter(e => e.stageable && release.includes(e.path)).map(e => e.path))];
+  if (toStage.length) {
+    const add = git(cwd, ['add', '--', ...toStage]);
+    if (add.status !== 0) {
+      r.stop(`git add of release metadata failed: ${firstLine(add.stderr || add.stdout) || `exit ${add.status}`}`);
+      return false;
+    }
+  }
   const v = meta.includes('VERSION') && fs.existsSync(path.join(cwd, 'VERSION')) ? fs.readFileSync(path.join(cwd, 'VERSION'), 'utf8').trim() : null;
   const msg = `${v ? `chore: bump version and changelog (v${v})` : 'chore: changelog and TODOS'}${trailer ? `\n\n${trailer}` : ''}`;
   const c = git(cwd, ['commit', '-q', '-m', msg]);
@@ -422,7 +459,7 @@ function docsFresh(cwd: string, base: string, postFile: string, moved: readonly 
   const nowDiff = nowBase ? git(cwd, ['diff', '-z', '--name-only', '--no-renames', nowBase]) : null;
   if (!atAudit || (nowDiff && nowDiff.status !== 0)) { r.stop(`git could not list the paths the branch touched against ${baseRef}; documentation freshness is unknown (stage 3)`); return false; }
   const branchAtAudit = new Set([...atAudit, ...record.staged, ...record.unstaged, ...record.untracked]);
-  const branchNow = new Set([...(nowDiff ? nul(nowDiff.stdout) : []), ...nul(git(cwd, ['ls-files', '-z', '--others', '--exclude-standard']).stdout)]);
+  const branchNow = new Set([...(nowDiff ? nul(nowDiff.stdout) : []), ...nul(git(cwd, ['ls-files', '-z', '--others', '--exclude-standard']).stdout).filter(p => !isWtreeCachePath(p))]);
   const changelog = shipPolicy(cwd, base)?.changelog;
   const versionFile = versionAtRef(cwd, 'HEAD');
   const restamped = stale.filter(p => {

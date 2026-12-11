@@ -20,7 +20,8 @@ import { audit } from './ship-audit';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
 import { bindPreflightLedger, endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
-import { bin, binAsync, carryNoneLines, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, Report, runLanes, shipPolicy, short, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid, type StepBudget } from './ship-bin-common';
+import { bin, binAsync, carryNoneLines, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, shipPolicy, short, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid, type StepBudget } from './ship-bin-common';
+import { isWtreeCachePath } from './wtree-cache';
 
 export const PREFLIGHT_HELP = `gstack-ship-preflight — /ship Steps 1-3 and Step 5's pregate and lanes in one call (ship/SKILL.md)
 
@@ -48,7 +49,7 @@ export const PREFLIGHT_HELP = `gstack-ship-preflight — /ship Steps 1-3 and Ste
       a base that names no commit stops with SHIP_BASE_UNKNOWN instead of an empty diff
       (CONTEXT, TODOS, COVERAGE_MAP, Coverage, PLAN_*, READER: coverage=needed|none plan=needed|none)
 
-Prints at most 30 lines: BRANCH, STATUS, DIFF, PR/CARRY, APPLE, SCOPE, MERGE, DISTRIBUTION, POLICY,
+Prints at most 30 lines: BRANCH, STATUS, UNTRACKED_CACHE/UNTRACKED (when present), DIFF, PR/CARRY, APPLE, SCOPE, MERGE, DISTRIBUTION, POLICY,
 RUNTIME_LINES, PREGATE (with up to three PREGATE_DETAIL lines when it does not pass), LANES, CI_RECORD_TIMEOUT (when a lane is mapped), one LANE line per lane
 (a lane the base maps in .gstack/pregate.json ship_lanes_from is carried from a verified CI run at this exact clean tree:
 LANE: <label> carried run=<id>/<attempt> tests_ran=<n>, else CI_CARRY: none (<reason>) and STOP: SHIP_LANE_NOT_CARRIED, or with
@@ -96,6 +97,23 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   if (!shipRunClear(cwd, base, run, r)) return false;
   const status = git(cwd, ['status', '--porcelain']).stdout.split('\n').filter(Boolean);
   r.add(`STATUS: modified=${status.filter(l => !l.startsWith('??')).length} untracked=${status.filter(l => l.startsWith('??')).length} (uncommitted changes ship with this run)`);
+  const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (topRes.status !== 0) {
+    r.stop(`git rev-parse --show-toplevel failed: ${firstLine(topRes.stderr) || `exit ${topRes.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const top = topRes.stdout.replace(/\r?\n$/, '') || cwd;
+  const cacheLs = git(top, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name']);
+  if (cacheLs.status !== 0) {
+    r.stop(`git ls-files failed while scanning untracked files: ${firstLine(cacheLs.stderr) || `exit ${cacheLs.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const untrackedCache = cacheLs.stdout.split('\0').filter(p => p && isWtreeCachePath(p));
+  if (untrackedCache.length) {
+    r.add(`UNTRACKED_CACHE: ${short(untrackedCache, 8)}`);
+    r.stop(`untracked cache artifacts in the working tree (${short(untrackedCache, 8)}): Step 16 refuses uncommitted files outside release metadata; delete them, or add them to .gitignore or .git/info/exclude, then rerun`);
+    return false;
+  }
   const fetch = git(cwd, ['fetch', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], 300_000);
   if (fetch.status !== 0) { r.stop(`git fetch origin ${base} failed: ${firstLine(fetch.stderr)}; restore access first`); return false; }
   const remoteHead = git(cwd, ['ls-remote', '--symref', 'origin', 'HEAD'], 60_000);
@@ -205,6 +223,22 @@ function merge(cwd: string, base: string, r: Report): boolean {
       .next('Step 2: read each candidate (and manifests for new binaries or exports); a new distributable without a pipeline needs Step 2\'s question');
   }
   r.add(`POLICY: ${['bump', 'queue_mode', 'review_scope', 'history'].map(k => `${k}=${policy?.[k] ?? '?'}`).join(' ')} (binds Steps 12-16 and history)`);
+  const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (topRes.status !== 0) {
+    r.stop(`git rev-parse --show-toplevel failed: ${firstLine(topRes.stderr) || `exit ${topRes.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const top = topRes.stdout.replace(/\r?\n$/, '') || cwd;
+  const release = releasePaths(policy, top, 'HEAD', base);
+  const untrackedLs = git(top, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name']);
+  if (untrackedLs.status !== 0) {
+    r.stop(`git ls-files failed while listing untracked files: ${firstLine(untrackedLs.stderr) || `exit ${untrackedLs.status}`}; fix that, then rerun`);
+    return false;
+  }
+  const nonReleaseUntracked = untrackedLs.stdout.split('\0').filter(p => p && !isWtreeCachePath(p) && !release.includes(p));
+  if (nonReleaseUntracked.length) {
+    r.add(`UNTRACKED: ${short(nonReleaseUntracked, 8)} (non-ignored untracked file(s) outside release metadata: Step 9 binds them into the reviewed tree and Step 16 refuses uncommitted files; commit intended files in Step 15, or remove / add unintended ones to .gitignore or .git/info/exclude before Step 9)`);
+  }
   const planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preflight-plan-'));
   let runtime = 'unknown';
   try {
