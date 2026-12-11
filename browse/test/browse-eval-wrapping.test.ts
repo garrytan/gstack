@@ -187,10 +187,26 @@ describe('browse js / eval wrapping with strings, templates, regexes, and commen
     expect(needsBlockWrapper(blockCommentThenStmt)).toBe(true);
     expect(await evalWrapped(blockCommentThenStmt)).toBe('y');
 
-    // Trailing // comment on a single line must block-wrap so ))() is not commented out.
-    const lineComment = "await Promise.resolve(1) // note";
-    expect(needsBlockWrapper(lineComment)).toBe(true);
-    expect(() => new Function('return ' + wrapForEvaluate(lineComment))).not.toThrow();
+    // Trailing // comment on a single-line expression must keep expression wrapper
+    // (closing on a fresh line) and return its value instead of silently returning "".
+    const lineComment = "await Promise.resolve(42) // note";
+    expect(needsBlockWrapper(lineComment)).toBe(false);
+    expect(await evalWrapped(lineComment)).toBe(42);
+
+    // Object literal division followed by a second statement must block-wrap and return 2.
+    const objDivisionStmt = "await {} / 2; return 6 / 3";
+    expect(needsBlockWrapper(objDivisionStmt)).toBe(true);
+    expect(await evalWrapped(objDivisionStmt)).toBe(2);
+
+    // Regex holding a quote after `of` must still block-wrap and return 1.
+    const forOfRegexQuote = "for (const m of /'/.exec(\"'\")) { await Promise.resolve(m); } return 1";
+    expect(needsBlockWrapper(forOfRegexQuote)).toBe(true);
+    expect(await evalWrapped(forOfRegexQuote)).toBe(1);
+
+    // Delimiter-breakout inputs must not pass as single expressions.
+    expect(needsBlockWrapper("await 1); console.log(2); (3")).toBe(true);
+    expect(needsBlockWrapper("await 1)); console.log(2); ((3")).toBe(true);
+    expect(needsBlockWrapper("await 1]; console.log(2); [3")).toBe(true);
   });
 
   it('still block-wraps genuine statements (negative controls)', async () => {
@@ -223,12 +239,19 @@ describe('browse js / eval wrapping with strings, templates, regexes, and commen
     const expr = "await Promise.resolve('/api/for-you;try')";
     expect(await handleReadCommand('js', [expr], fakeSession, fakeBm)).toBe('/api/for-you;try');
 
+    const commentExpr = 'await Promise.resolve(42) // note';
+    expect(await handleReadCommand('js', [commentExpr], fakeSession, fakeBm)).toBe('42');
+
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-eval-wrap-'));
     try {
       const outPath = path.join(tmp, 'out.txt');
       const status = await handleReadCommand('js', [expr, '--out', outPath], fakeSession, fakeBm);
       expect(status).toContain(outPath);
       expect(fs.readFileSync(outPath, 'utf-8')).toBe('/api/for-you;try');
+
+      const commentOut = path.join(tmp, 'comment.txt');
+      await handleReadCommand('js', [commentExpr, '--out', commentOut], fakeSession, fakeBm);
+      expect(fs.readFileSync(commentOut, 'utf-8')).toBe('42');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
