@@ -18,12 +18,39 @@ import { resolveStateRoot } from '../lib/state-root';
 export interface AnalyticsEvent {
   skill: string;
   ts: string;
-  repo: string;
+  repo?: string;
   event?: string;
+  event_type?: string;
   pattern?: string;
+  outcome?: string;
+  duration_s?: string | number | null;
+  session?: string;
+  session_id?: string;
+  v?: number;
 }
 
 const ANALYTICS_FILE = path.join(resolveStateRoot(), 'analytics', 'skill-usage.jsonl');
+
+/**
+ * Return true for skill-start (and legacy single-row) invocation records.
+ * Excludes hook_fire/other auxiliary events, telemetry rows (event_type/v/session_id),
+ * skill-end rows (outcome/duration_s/session), and rows without a non-empty string skill.
+ */
+function isSkillStartEvent(e: AnalyticsEvent): boolean {
+  if (typeof e.skill !== 'string' || e.skill.trim().length === 0) return false;
+  if (e.event !== undefined) return false;
+  if (e.event_type !== undefined) return false;
+  if (
+    e.outcome !== undefined ||
+    e.duration_s !== undefined ||
+    e.session !== undefined ||
+    e.session_id !== undefined ||
+    e.v !== undefined
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Parse JSONL content into AnalyticsEvent[], skipping malformed lines.
@@ -35,7 +62,12 @@ export function parseJSONL(content: string): AnalyticsEvent[] {
     if (!trimmed) continue;
     try {
       const obj = JSON.parse(trimmed);
-      if (typeof obj === 'object' && obj !== null && typeof obj.ts === 'string') {
+      if (
+        typeof obj === 'object' &&
+        obj !== null &&
+        typeof obj.ts === 'string' &&
+        ((typeof obj.skill === 'string' && obj.skill.trim().length > 0) || obj.event === 'hook_fire')
+      ) {
         events.push(obj as AnalyticsEvent);
       }
     } catch {
@@ -67,7 +99,7 @@ export function filterByPeriod(events: AnalyticsEvent[], period: string): Analyt
  * Format a report string from a list of events.
  */
 export function formatReport(events: AnalyticsEvent[], period: string = 'all'): string {
-  const skillEvents = events.filter(e => e.event !== 'hook_fire');
+  const skillEvents = events.filter(isSkillStartEvent);
   const hookEvents = events.filter(e => e.event === 'hook_fire');
 
   const lines: string[] = [];
@@ -104,8 +136,9 @@ export function formatReport(events: AnalyticsEvent[], period: string = 'all'): 
   // By Repo
   const repoSkills = new Map<string, Map<string, number>>();
   for (const e of skillEvents) {
-    if (!repoSkills.has(e.repo)) repoSkills.set(e.repo, new Map());
-    const m = repoSkills.get(e.repo)!;
+    const repo = typeof e.repo === 'string' && e.repo.trim().length > 0 ? e.repo : 'unknown';
+    if (!repoSkills.has(repo)) repoSkills.set(repo, new Map());
+    const m = repoSkills.get(repo)!;
     m.set(e.skill, (m.get(e.skill) || 0) + 1);
   }
 
