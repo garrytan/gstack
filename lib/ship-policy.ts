@@ -12,10 +12,8 @@
  * resolved against a tree. Docs: docs/ship-policy.md. Callers: bin/gstack-
  * ship-policy, lib/restamp.ts, lib/tree-receipt.ts, lib/ship-receipt.ts.
  */
-import { spawnSync } from './spawn-sync';
-import { shellArg, CHECK_NAME, WORKFLOW_FILE_64 as WORKFLOW_FILE } from './run-evidence';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
+import { spawnSync } from './spawn-sync'; import { shellArg, CHECK_NAME, WORKFLOW_FILE_64 as WORKFLOW_FILE } from './run-evidence';
+import * as fs from 'node:fs'; import * as path from 'node:path';
 import { defaultBaseBranch, noDefaultBaseLine, usableBase } from './default-base';
 import { RELEASE_GATE_EXPLANATION, releaseGateErrors, type ReleaseGatePolicy } from './release-gate-policy';
 import { LAND_EXPLANATION, LAND_KEYS, landPolicyErrors, type LandPolicy } from './land-merged-checks';
@@ -382,7 +380,6 @@ function nameList(at: string, v: unknown, max: number, item: RegExp, out: Policy
   }
   return true;
 }
-
 const REQUIRED_JOB = new RegExp(`^${WORKFLOW_FILE.source.replace(/^\^/, '').replace(/\$$/, '')}/${CHECK_NAME.source.replace(/^\^/, '').replace(/\$$/, '')}$`);
 
 function workflowsGateErrors(o: Record<string, unknown>, at: string, out: PolicyError[]): void {
