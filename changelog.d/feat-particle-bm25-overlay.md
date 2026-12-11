@@ -1,0 +1,1 @@
+Added a zero-dependency calibrated BM25F lexical skill router in `lib/skill-router-bm25.ts` strictly gated to the Particle model family (`particle-1`), paired with a compact structured `/review` checklist in `model-overlays/particle.md` so Particle sessions reliably activate diff reviews without frontier overhead or turn-cap bloat.
