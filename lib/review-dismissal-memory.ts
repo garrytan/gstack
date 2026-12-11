@@ -40,7 +40,7 @@ export interface CreateDismissalInput {
 
 interface AstNode { type: string; start?: number | null; end?: number | null; loc?: { start: { line: number }; end: { line: number } } | null; [key: string]: unknown }
 interface DiffHunkLine { filePath: string; newLine: number | null; kind: '+' | '-' | ' '; text: string }
-type DiffState = { ok: true; lines: DiffHunkLine[]; hasModifications: boolean; topLevel?: string; baseSha?: string } | { ok: false; detail: string };
+type DiffState = { ok: true; lines: DiffHunkLine[]; hasModifications: boolean; deletedFiles: Set<string>; topLevel?: string; baseSha?: string; repoPrefix?: string } | { ok: false; detail: string };
 interface CachedFileInfo { source: string; lines: string[]; symbols: ReturnType<typeof indexFileSymbols> }
 interface EvalContext {
   byFile: Map<string, DismissalRecord[]>; nowMs: number | null; repoRoot: string;
@@ -144,8 +144,7 @@ export function extractCallerCheckIdentifiers(symbolName: string): string[] {
 export const isAnonymousSymbolName = (name: string): boolean => extractCallerCheckIdentifiers(name).length === 0;
 
 function defaultSafeRepoReader(repoRoot: string): (relativePath: string) => string | null {
-  let root: string;
-  try { root = fs.realpathSync(path.resolve(repoRoot)); } catch { root = path.resolve(repoRoot); }
+  const root = safeRealpath(path.resolve(repoRoot));
   return (relativePath: string): string | null => {
     const normalized = normalizeDismissalPath(relativePath);
     if (!normalized) return null;
@@ -398,8 +397,8 @@ export function findEnclosingSymbol(filePath: string, source: string, line: numb
   return best ? { ok: true, symbol: best } : { ok: false, reason: 'no_enclosing_symbol' };
 }
 
-export function parseUnifiedDiff(diffText: string, repoPrefix = ''): { lines: DiffHunkLine[]; hasModifications: boolean } {
-  const out: DiffHunkLine[] = [];
+export function parseUnifiedDiff(diffText: string, repoPrefix = ''): { lines: DiffHunkLine[]; hasModifications: boolean; deletedFiles: Set<string> } {
+  const out: DiffHunkLine[] = [], deletedFiles = new Set<string>();
   const pfx = repoPrefix ? `${repoPrefix.replace(/^\/+|\/+$/g, '')}/` : '';
   const mapPath = (raw: string): string | null => { const n = normalizeDismissalPath(raw); return n && pfx && n.startsWith(pfx) ? n.slice(pfx.length) : n; };
   let hasModifications = false, currentFile: string | null = null, oldFile: string | null = null, oldLeft = 0, newLeft = 0, newLine = 0;
@@ -420,18 +419,20 @@ export function parseUnifiedDiff(diffText: string, repoPrefix = ''): { lines: Di
     if (rawLine.startsWith('diff --git ')) {
       const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(rawLine);
       oldFile = m ? mapPath(m[1]!) : null; currentFile = m ? mapPath(m[2]!) : null;
+    } else if (/^(?:rename (?:from|to)|(?:new|deleted) file mode|Binary files|GIT binary patch)\b/.test(rawLine)) {
+      hasModifications = true;
     } else if (rawLine.startsWith('--- ')) {
       const raw = rawLine.slice(4).split('\t')[0]!.trim().replace(/^a\//, '');
       oldFile = raw === '/dev/null' ? null : mapPath(raw);
     } else if (rawLine.startsWith('+++ ')) {
       const raw = rawLine.slice(4).split('\t')[0]!.trim().replace(/^b\//, '');
-      currentFile = raw === '/dev/null' ? oldFile : mapPath(raw);
+      if (raw === '/dev/null') { currentFile = oldFile; if (oldFile) deletedFiles.add(oldFile); } else currentFile = mapPath(raw);
     } else {
       const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
       if (hunk) { oldLeft = hunk[2] !== undefined ? Number(hunk[2]) : 1; newLine = Number(hunk[3]); newLeft = hunk[4] !== undefined ? Number(hunk[4]) : 1; }
     }
   }
-  return { lines: out, hasModifications };
+  return { lines: out, hasModifications, deletedFiles };
 }
 
 function loadRepoDiff(repoRoot: string, diffBase: string): DiffState {
@@ -439,14 +440,11 @@ function loadRepoDiff(repoRoot: string, diffBase: string): DiffState {
   if (!trimmed || trimmed.startsWith('-')) return { ok: false, detail: `invalid diff-base revision: ${JSON.stringify(diffBase)}` };
   const topLevel = runGit(repoRoot, ['rev-parse', '--show-toplevel'])?.trim();
   if (!topLevel) return { ok: false, detail: 'git rev-parse --show-toplevel failed' };
-  let realTop = topLevel, realRepo = path.resolve(repoRoot);
-  try { realTop = fs.realpathSync(topLevel); } catch { /* ignore */ }
-  try { realRepo = fs.realpathSync(realRepo); } catch { /* ignore */ }
-  const rel = path.relative(realTop, realRepo).replace(/\\/g, '/');
+  const rel = path.relative(safeRealpath(topLevel), safeRealpath(path.resolve(repoRoot))).replace(/\\/g, '/');
   const repoPrefix = rel && !rel.startsWith('..') && rel !== '.' ? rel : '';
   const baseSha = runGit(topLevel, ['rev-parse', '--verify', `${trimmed}^{commit}`])?.trim();
   if (!baseSha) return { ok: false, detail: `unable to resolve diff-base ${trimmed}` };
-  const diffOut = runGit(topLevel, ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=3', '--no-color', baseSha, '--'], 30_000, 32 * 1024 * 1024);
+  const diffOut = runGit(topLevel, ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '--unified=3', '--no-color', baseSha, '--'], 30_000, 32 * 1024 * 1024);
   if (diffOut === null) return { ok: false, detail: `git diff failed for ${trimmed}` };
   const parsed = parseUnifiedDiff(diffOut, repoPrefix);
   const untracked = runGit(topLevel, ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard']);
@@ -471,19 +469,27 @@ function loadRepoDiff(repoRoot: string, diffBase: string): DiffState {
       if (fileLines.length > 0) parsed.hasModifications = true;
     } catch { return { ok: false, detail: `unable to read untracked file: ${norm}` }; }
   }
-  return { ok: true, lines: parsed.lines, hasModifications: parsed.hasModifications, topLevel, baseSha };
+  return { ok: true, lines: parsed.lines, hasModifications: parsed.hasModifications, deletedFiles: parsed.deletedFiles, topLevel, baseSha, repoPrefix };
 }
 
-function extractLocalAliases(source: string, idents: string[]): string[] {
+function extractLocalAliases(source: string, idents: string[], sourceFilePath?: string): string[] {
   const aliases = new Set<string>();
+  const addFrom = (re: RegExp, skip?: string) => { for (const m of source.matchAll(re)) if (m[1] && m[1] !== skip && !RESERVED_ALIAS.has(m[1])) aliases.add(m[1]); };
   for (const id of idents) {
     const esc = escapeRe(id);
-    for (const re of [
-      new RegExp(`import\\s*\\{[^}]*(?<![A-Za-z0-9_$])${esc}\\s+as\\s+([A-Za-z_$][A-Za-z0-9_$]*)`, 'g'),
-      new RegExp(`from\\s+\\S+\\s+import\\s+[^\\n]*(?<![A-Za-z0-9_$])${esc}\\s+as\\s+([A-Za-z_][A-Za-z0-9_]*)`, 'g'),
-      new RegExp(`\\{[^}]*(?<![A-Za-z0-9_$])${esc}\\s*:\\s*([A-Za-z_$][A-Za-z0-9_$]*)\\b[^}]*\\}\\s*=\\s*require\\s*\\(`, 'g'),
-      new RegExp(`(?:^|[\\n;])\\s*(?:export\\s+)?(?:(?:const|let|var)\\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)?${esc}(?![A-Za-z0-9_$])`, 'g'),
-    ]) for (const m of source.matchAll(re)) if (m[1] && m[1] !== id && !RESERVED_ALIAS.has(m[1])) aliases.add(m[1]);
+    addFrom(new RegExp(`import\\s*\\{[^}]*(?<![A-Za-z0-9_$])${esc}\\s+as\\s+([A-Za-z_$][A-Za-z0-9_$]*)`, 'g'), id);
+    addFrom(new RegExp(`from\\s+\\S+\\s+import\\s+[^\\n]*(?<![A-Za-z0-9_$])${esc}\\s+as\\s+([A-Za-z_][A-Za-z0-9_]*)`, 'g'), id);
+    addFrom(new RegExp(`\\{[^}]*(?<![A-Za-z0-9_$])${esc}\\s*:\\s*([A-Za-z_$][A-Za-z0-9_$]*)\\b[^}]*\\}\\s*=\\s*require\\s*\\(`, 'g'), id);
+    addFrom(new RegExp(`(?:^|[\\n;])\\s*(?:export\\s+)?(?:(?:const|let|var)\\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)?${esc}(?![A-Za-z0-9_$])`, 'g'), id);
+  }
+  if (sourceFilePath) {
+    const rawStem = path.posix.basename(sourceFilePath).replace(/\.[^.]+$/, '');
+    const stem = rawStem === 'index' ? path.posix.basename(path.posix.dirname(sourceFilePath)) : rawStem;
+    if (stem && /^[A-Za-z0-9._-]+$/.test(stem)) {
+      const escStem = escapeRe(stem);
+      addFrom(new RegExp(`import\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?:,\\s*\\{[^}]*\\}\\s*)?from\\s+['"][^'"]*(?:/|^)${escStem}(?:\\.[A-Za-z0-9]+)?['"]`, 'g'));
+      addFrom(new RegExp(`(?:const|let|var)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*require\\s*\\(\\s*['"][^'"]*(?:/|^)${escStem}(?:\\.[A-Za-z0-9]+)?['"]\\s*\\)`, 'g'));
+    }
   }
   return [...aliases];
 }
@@ -496,18 +502,25 @@ function checkCallerModified(record: DismissalRecord, headSymbol: EnclosingSymbo
   if (idents.length === 0) return { ok: false, reason: 'anonymous_symbol_with_diff', detail: `anonymous symbol "${record.enclosing_symbol_name}" cannot be verified against a non-empty diff` };
   const toPatterns = (names: string[]) => names.map((id) => ({ id, re: new RegExp(`(?<![A-Za-z0-9_$])${escapeRe(id)}(?![A-Za-z0-9_$])`) }));
   const basePatterns = toPatterns(idents), modifiedByFile = new Map<string, number[]>(), patCache = new Map<string, ReturnType<typeof toPatterns>>();
+  const topReader = diffState.topLevel ? defaultSafeRepoReader(diffState.topLevel) : null;
+  const resolveFileInfo = (fp: string): { source: string; info: CachedFileInfo | null } | null => {
+    const info = getFileInfo(fp);
+    if (info) return { source: info.source, info };
+    const topSrc = topReader ? topReader(fp) : null;
+    return topSrc !== null ? { source: topSrc, info: null } : null;
+  };
   const patternsForFile = (fp: string) => {
     let pats = patCache.get(fp);
     if (!pats) {
-      const info = getFileInfo(fp);
-      const aliases = info ? extractLocalAliases(info.source, idents) : [];
+      const resolved = resolveFileInfo(fp);
+      const aliases = resolved ? extractLocalAliases(resolved.source, idents, record.file_path) : [];
       pats = aliases.length > 0 ? toPatterns([...idents, ...aliases]) : basePatterns;
       patCache.set(fp, pats);
     }
     return pats;
   };
   for (const h of diffState.lines) {
-    if (h.kind === ' ' && h.filePath === record.file_path && h.newLine !== null && h.newLine >= headSymbol.startLine && h.newLine <= headSymbol.endLine) continue;
+    if (h.filePath === record.file_path && h.newLine !== null && h.newLine <= headSymbol.endLine && (h.kind === '-' ? h.newLine > headSymbol.startLine : h.newLine >= headSymbol.startLine)) continue;
     if ((h.kind === '+' || h.kind === '-') && h.newLine !== null) {
       const list = modifiedByFile.get(h.filePath) ?? [];
       list.push(h.newLine);
@@ -517,9 +530,17 @@ function checkCallerModified(record: DismissalRecord, headSymbol: EnclosingSymbo
     for (const { id, re } of patternsForFile(h.filePath)) if (re.test(h.text)) return { ok: false, reason: 'caller_modified', detail: `symbol "${id}" referenced in modified diff hunk at ${h.filePath}:${h.newLine ?? '?'}` };
   }
   for (const [fp, modLines] of modifiedByFile) {
-    const info = getFileInfo(fp);
-    if (!info || !info.symbols.ok) continue;
-    const checked = new Set<string>(), pats = patternsForFile(fp);
+    const resolved = resolveFileInfo(fp);
+    if (!resolved) {
+      if (diffState.topLevel && !diffState.deletedFiles.has(fp)) return { ok: false, reason: 'diff_unavailable', detail: `unable to inspect modified file ${fp} at HEAD` };
+      continue;
+    }
+    const pats = patternsForFile(fp), info = resolved.info;
+    if (!info || !info.symbols.ok) {
+      for (const { id, re } of pats) if (re.test(resolved.source)) return { ok: false, reason: 'caller_modified', detail: `symbol "${id}" referenced in modified unparsed file ${fp}` };
+      continue;
+    }
+    const checked = new Set<string>();
     let topLevelTouched = false;
     for (const ln of modLines) {
       const sym = selectNarrowestSymbol(info.symbols.symbols, Math.min(Math.max(1, ln), info.lines.length));
@@ -531,10 +552,10 @@ function checkCallerModified(record: DismissalRecord, headSymbol: EnclosingSymbo
       const body = info.lines.slice(sym.startLine - 1, sym.endLine).join('\n');
       for (const { id, re } of pats) if (re.test(body)) return { ok: false, reason: 'caller_modified', detail: `symbol "${id}" referenced in modified caller "${sym.name}" at ${fp}:${sym.startLine}` };
     }
-    if (topLevelTouched && fp !== record.file_path) {
+    if (topLevelTouched) {
       for (let i = 0; i < info.lines.length; i++) {
         const line = info.lines[i]!;
-        if (/^\s*(?:import|from)\b/.test(line) || selectNarrowestSymbol(info.symbols.symbols, i + 1)) continue;
+        if (/^\s*(?:import|from)\b|^\s*export\s+(?:type\s+)?\{|^\s*export\s+default\s+[A-Za-z_$][A-Za-z0-9_$]*\s*;?\s*$/.test(line) || selectNarrowestSymbol(info.symbols.symbols, i + 1)) continue;
         for (const { id, re } of pats) if (re.test(line)) return { ok: false, reason: 'caller_modified', detail: `symbol "${id}" referenced at modified top-level in ${fp}:${i + 1}` };
       }
     }
@@ -577,13 +598,18 @@ export function validateDismissalRecord(raw: unknown): { ok: true; record: Dismi
   return { ok: true, record: { schema_version: DISMISSAL_SCHEMA_VERSION, id, file_path: filePath, enclosing_symbol_name: symName.value.trim(), enclosing_symbol_body_sha256: bodyHash, anchor_line_quote_sha256: quoteHash.value.trim(), anchor_line: obj.anchor_line as number | undefined, symbol_relative_line: obj.symbol_relative_line as number | undefined, created_at_commit: typeof obj.created_at_commit === 'string' ? obj.created_at_commit.trim() : undefined, created_at: created.value.trim(), expires_after_days: ttl, reason: typeof obj.reason === 'string' && obj.reason.trim() ? obj.reason.trim() : undefined } };
 }
 
+const safeRealpath = (p: string): string => { try { return fs.realpathSync(p); } catch { return p; } };
+
 export function defaultDismissalStorePath(repoRoot: string, env: StateRootEnv = process.env): string {
-  const abs = path.resolve(repoRoot);
-  let canonical = abs;
-  try { canonical = fs.realpathSync(abs); } catch { /* ignore */ }
+  const canonical = safeRealpath(path.resolve(repoRoot));
   const common = runGit(canonical, ['rev-parse', '--git-common-dir'], 5_000)?.trim();
   let keySource = canonical;
-  if (common) { const g = path.resolve(canonical, common); try { keySource = fs.realpathSync(g); } catch { keySource = g; } }
+  if (common) {
+    keySource = safeRealpath(path.resolve(canonical, common));
+    const top = runGit(canonical, ['rev-parse', '--show-toplevel'], 5_000)?.trim();
+    const sub = top ? path.relative(safeRealpath(top), canonical).replace(/\\/g, '/') : '';
+    if (sub && sub !== '.' && !sub.startsWith('..')) keySource = `${keySource}\0${sub}`;
+  }
   const base = path.basename(canonical).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'repo';
   return path.join(resolveStateRoot(env), 'review-dismissals', `${base}-${sha256Hex(keySource).slice(0, 12)}.jsonl`);
 }
@@ -622,7 +648,8 @@ export function createDismissalRecord(input: CreateDismissalInput): DismissalRec
   if (!symRes.ok) throw new Error(`cannot dismiss ${filePath}:${input.line}: ${symRes.reason}`);
   const anchorHash = hashAnchorLineQuote(normalizeLineEndings(source).split('\n')[input.line - 1] ?? '');
   if (!anchorHash) throw new Error(`cannot dismiss blank anchor line at ${filePath}:${input.line}`);
-  const headSha = input.repoRoot && !input.readFile ? runGit(input.repoRoot, ['rev-parse', '--verify', 'HEAD'], 5_000)?.trim() : undefined;
+  const cleanTree = input.repoRoot && !input.readFile ? runGit(input.repoRoot, ['status', '--porcelain'], 5_000) : null;
+  const headSha = cleanTree !== null && cleanTree.trim() === '' ? runGit(input.repoRoot!, ['rev-parse', '--verify', 'HEAD'], 5_000)?.trim() : undefined;
   const createdAt = new Date(nowMs).toISOString();
   const id = input.id?.trim() || `dism_${sha256Hex(`${filePath}:${symRes.symbol.name}:${symRes.symbol.bodySha256}:${anchorHash}:${createdAt}`).slice(0, 12)}`;
   return { schema_version: DISMISSAL_SCHEMA_VERSION, id, file_path: filePath, enclosing_symbol_name: symRes.symbol.name, enclosing_symbol_body_sha256: symRes.symbol.bodySha256, anchor_line_quote_sha256: anchorHash, anchor_line: input.line, symbol_relative_line: input.line - symRes.symbol.startLine, created_at_commit: headSha && GIT_SHA_RE.test(headSha) ? headSha : undefined, created_at: createdAt, expires_after_days: ttl, reason: input.reason?.trim() ? input.reason.trim() : undefined };
@@ -632,16 +659,19 @@ export function appendDismissalRecord(storePath: string, record: DismissalRecord
   const checked = validateDismissalRecord(record);
   if (!checked.ok) throw new Error(`invalid dismissal record: ${checked.detail}`);
   fs.mkdirSync(path.dirname(storePath), { recursive: true, mode: 0o700 });
-  let lead = '';
+  if (!fs.constants.O_NOFOLLOW) { try { if (fs.lstatSync(storePath).isSymbolicLink()) throw new Error(`refusing to write symlink dismissal store: ${storePath}`); } catch (err) { if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err; } }
+  let fd: number;
+  try { fd = fs.openSync(storePath, fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW ?? 0), 0o600); } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ELOOP') throw new Error(`refusing to write symlink dismissal store: ${storePath}`);
+    throw err;
+  }
   try {
-    const st = fs.lstatSync(storePath);
-    if (!st.isFile() || st.isSymbolicLink()) throw new Error(`refusing to write non-regular or symlink dismissal store: ${storePath}`);
-    if (st.size > 0) {
-      const fd = fs.openSync(storePath, 'r');
-      try { const b = Buffer.alloc(1); if (fs.readSync(fd, b, 0, 1, st.size - 1) === 1 && b[0] !== 0x0a) lead = '\n'; } finally { fs.closeSync(fd); }
-    }
-  } catch (err) { if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err; }
-  fs.appendFileSync(storePath, lead + JSON.stringify(checked.record) + '\n', { encoding: 'utf8', mode: 0o600 });
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new Error(`refusing to write non-regular dismissal store: ${storePath}`);
+    let lead = '';
+    if (st.size > 0) { const b = Buffer.alloc(1); if (fs.readSync(fd, b, 0, 1, st.size - 1) === 1 && b[0] !== 0x0a) lead = '\n'; }
+    fs.writeSync(fd, lead + JSON.stringify(checked.record) + '\n', null, 'utf8');
+  } finally { fs.closeSync(fd); }
 }
 
 function findingQuoteMatchesLine(quote: string, sourceLine: string, expectedHash: string, requireExactHash: boolean): boolean {
@@ -657,17 +687,9 @@ function findingQuoteMatchesLine(quote: string, sourceLine: string, expectedHash
 
 function resolveDiffForRecord(record: DismissalRecord, ctx: EvalContext): DiffState | null {
   const base = ctx.getBaseDiff();
-  if (!base || !base.ok || !record.created_at_commit || !base.topLevel || !base.baseSha) return base;
-  const commit = record.created_at_commit;
-  if (commit === base.baseSha) return base;
-  const cached = ctx.commitDiffCache.get(commit);
-  if (cached) return cached;
-  let resolved: DiffState;
-  if (runGit(base.topLevel, ['rev-parse', '--verify', `${commit}^{commit}`], 10_000) === null) resolved = { ok: false, detail: `dismissal created_at_commit ${commit} unavailable in git history` };
-  else if (runGit(base.topLevel, ['merge-base', '--is-ancestor', commit, base.baseSha], 10_000) !== null) resolved = loadRepoDiff(ctx.repoRoot, commit);
-  else if (runGit(base.topLevel, ['merge-base', '--is-ancestor', base.baseSha, commit], 10_000) !== null) resolved = base;
-  else { const mb = runGit(base.topLevel, ['merge-base', base.baseSha, commit], 10_000)?.trim(); resolved = mb ? loadRepoDiff(ctx.repoRoot, mb) : { ok: false, detail: `cannot relate dismissal commit ${commit} to diff-base ${base.baseSha}` }; }
-  ctx.commitDiffCache.set(commit, resolved);
+  if (!base || !base.ok || !record.created_at_commit || !base.topLevel || !base.baseSha || record.created_at_commit === base.baseSha) return base;
+  let resolved = ctx.commitDiffCache.get(record.created_at_commit);
+  if (!resolved) { resolved = loadRepoDiff(ctx.repoRoot, record.created_at_commit); ctx.commitDiffCache.set(record.created_at_commit, resolved); }
   return resolved;
 }
 

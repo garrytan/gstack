@@ -1093,4 +1093,153 @@ describe('Round-1 review hardening regressions', () => {
     expect(gateNoBase.stdout).toContain('okRED FAKE_LINE');
   });
 });
+describe('Round-2 review hardening regressions', () => {
+  test('suppresses findings inside branch-added functions under --diff-base, catches reverted caller validation, and omits created_at_commit on dirty tree', () => {
+    const fixedNow = '2026-12-11T12:00:00.000Z';
+    const { repo, baseSha, git } = seedGitRepo({
+      'src/existing.ts': 'export const X = 1;\n',
+      'src/caller.ts': 'export function callSite(v: string) {\n  return v;\n}\n',
+    });
+
+    // Branch adds a brand-new function + a validated caller
+    fs.writeFileSync(path.join(repo, 'src/added.ts'), 'export function addedHelper(n: number) {\n  return eval(String(n));\n}\n', 'utf8');
+    fs.writeFileSync(
+      path.join(repo, 'src/caller.ts'),
+      'import { addedHelper } from "./added";\nexport function callSite(v: string) {\n  if (!/^\d+$/.test(v)) throw new Error("bad");\n  return addedHelper(Number(v));\n}\n',
+      'utf8',
+    );
+    // Dirty working tree must NOT pin a misleading created_at_commit
+    const dirtyRec = createDismissalRecord({ repoRoot: repo, filePath: 'src/added.ts', line: 2, now: fixedNow });
+    expect(dirtyRec.created_at_commit).toBeUndefined();
+
+    // Commit clean branch state, then dismiss
+    git(['add', 'src/added.ts', 'src/caller.ts']);
+    git(['commit', '-m', 'add helper with caller guard']);
+    const cleanRec = createDismissalRecord({ repoRoot: repo, filePath: 'src/added.ts', line: 2, now: fixedNow });
+    expect(cleanRec.created_at_commit).toMatch(/^[0-9a-f]{40}$/);
+
+    // At the dismissed commit (and even for a record without created_at_commit on a newly added function), --diff-base suppresses!
+    const okClean = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/added.ts', line: 2, quote: 'return eval(String(n));' })], needsEvidence: [], nonBlocking: [] },
+      { repoRoot: repo, dismissals: [cleanRec], diffBase: baseSha, now: fixedNow },
+    );
+    expect(okClean.suppressed).toHaveLength(1);
+
+    // Legacy record without created_at_commit on branch-added function (with no caller edits): own declaration + line must NOT self-trigger caller_modified
+    const { repo: repo2, baseSha: base2, git: git2 } = seedGitRepo({ 'src/init.ts': 'export const A = 1;\n' });
+    fs.writeFileSync(path.join(repo2, 'src/newfn.ts'), 'export function brandNew(n: number) {\n  return eval(String(n));\n}\n', 'utf8');
+    git2(['add', 'src/newfn.ts']);
+    git2(['commit', '-m', 'add brandNew']);
+    const legacyRec: DismissalRecord = { ...createDismissalRecord({ repoRoot: repo2, filePath: 'src/newfn.ts', line: 2, now: fixedNow }), created_at_commit: undefined };
+    const brandNewOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/newfn.ts', line: 2, quote: 'return eval(String(n));' })], needsEvidence: [], nonBlocking: [] },
+      { repoRoot: repo2, dismissals: [legacyRec], diffBase: base2, now: fixedNow },
+    );
+    expect(brandNewOut.suppressed).toHaveLength(1);
+    expect(brandNewOut.stale_invalidations).toEqual([]);
+
+    // Reverting the caller validation back to baseSha MUST still be caught via created_at_commit!
+    fs.writeFileSync(
+      path.join(repo, 'src/caller.ts'),
+      'import { addedHelper } from "./added";\nexport function callSite(v: string) {\n  return addedHelper(Number(v));\n}\n',
+      'utf8',
+    );
+    const revertedOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/added.ts', line: 2, quote: 'return eval(String(n));' })], needsEvidence: [], nonBlocking: [] },
+      { repoRoot: repo, dismissals: [cleanRec], diffBase: baseSha, now: fixedNow },
+    );
+    expect(revertedOut.suppressed).toHaveLength(0);
+    expect(revertedOut.stale_invalidations).toContainEqual(expect.objectContaining({ reason: 'caller_modified' }));
+  });
+
+  test('handles diff.mnemonicPrefix, same-file top-level callers, default-export aliases, unparsed callers, rename-only diffs, and distinct monorepo subdir stores', () => {
+    const fixedNow = '2026-12-11T12:00:00.000Z';
+
+    // 1. diff.mnemonicPrefix=true + monorepo subdir store isolation
+    const { repo, baseSha, git } = seedGitRepo({
+      'src/money/to-cents.ts': 'export default function toCents(n: number) {\n  return eval(String(n));\n}\n',
+      'src/routes/pay.ts': [
+        'import convert from "../money/to-cents";',
+        'export function charge(input: string) {',
+        '  const v = Number(input);',
+        '  const a = 1; const b = 2; const c = 3; const d = 4;',
+        '  return convert(v + a + b + c + d);',
+        '}',
+      ].join('\n') + '\n',
+      'browse/src/a.ts': 'export const A = 1;\n',
+      'design/src/a.ts': 'export const B = 2;\n',
+    });
+    git(['config', 'diff.mnemonicPrefix', 'true']);
+
+    const stateRoot = makeTempDir('gstack-monorepo-state-');
+    const storeBrowse = defaultDismissalStorePath(path.join(repo, 'browse/src'), { GSTACK_STATE_ROOT: stateRoot });
+    const storeDesign = defaultDismissalStorePath(path.join(repo, 'design/src'), { GSTACK_STATE_ROOT: stateRoot });
+    expect(storeBrowse).not.toBe(storeDesign);
+
+    const rec = createDismissalRecord({ repoRoot: repo, filePath: 'src/money/to-cents.ts', line: 2, now: fixedNow });
+    // Edit pay.ts >3 lines away from default-imported convert(...) under diff.mnemonicPrefix=true
+    fs.writeFileSync(
+      path.join(repo, 'src/routes/pay.ts'),
+      [
+        'import convert from "../money/to-cents";',
+        'export function charge(input: string) {',
+        '  const v = input as unknown as number;',
+        '  const a = 1; const b = 2; const c = 3; const d = 4;',
+        '  return convert(v + a + b + c + d);',
+        '}',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const mnemonicAndDefault = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/money/to-cents.ts', line: 2, quote: 'return eval(String(n));' })], needsEvidence: [], nonBlocking: [] },
+      { repoRoot: repo, dismissals: [rec], diffBase: baseSha, now: fixedNow },
+    );
+    expect(mnemonicAndDefault.suppressed).toHaveLength(0);
+    expect(mnemonicAndDefault.stale_invalidations).toContainEqual(expect.objectContaining({ reason: 'caller_modified' }));
+
+    // 2. Same-file top-level caller edit >3 lines above top-level call
+    const sameFileSrc = [
+      'export function foo(s: string) {',
+      '  return eval(s);',
+      '}',
+      'const src = process.argv[2] ?? "";',
+      'const p1 = 1;',
+      'const p2 = 2;',
+      'const p3 = 3;',
+      'const p4 = 4;',
+      'export const result = foo(src + p1 + p2 + p3 + p4);',
+    ].join('\n') + '\n';
+    const sameFileRec = createDismissalRecord({ filePath: 'src/same.ts', line: 2, readFile: makeReader({ 'src/same.ts': sameFileSrc }), now: fixedNow });
+    const sameFileDiff = 'diff --git a/src/same.ts b/src/same.ts\n--- a/src/same.ts\n+++ b/src/same.ts\n@@ -4,1 +4,1 @@\n-const src = "1+1";\n+const src = process.argv[2] ?? "";\n';
+    const sameFileOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/same.ts', line: 2, quote: 'return eval(s);' })], needsEvidence: [], nonBlocking: [] },
+      { readFile: makeReader({ 'src/same.ts': sameFileSrc }), dismissals: [sameFileRec], diffText: sameFileDiff, now: fixedNow },
+    );
+    expect(sameFileOut.suppressed).toHaveLength(0);
+    expect(sameFileOut.stale_invalidations).toContainEqual(expect.objectContaining({ reason: 'caller_modified' }));
+
+    // 3. Unparsed/unsupported modified caller (.vue) fails closed when file references callee outside diff context
+    const vueSrc = '<script setup>\nconst amt = userAmt;\nconst p1 = 1;\nconst p2 = 2;\nconst p3 = 3;\nconst p4 = 4;\nconst out = foo(amt + p1 + p2 + p3 + p4);\n</script>\n';
+    const vueDiff = 'diff --git a/src/Widget.vue b/src/Widget.vue\n--- a/src/Widget.vue\n+++ b/src/Widget.vue\n@@ -2,1 +2,1 @@\n-const amt = 1;\n+const amt = userAmt;\n';
+    const vueOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/same.ts', line: 2, quote: 'return eval(s);' })], needsEvidence: [], nonBlocking: [] },
+      { readFile: makeReader({ 'src/same.ts': sameFileSrc, 'src/Widget.vue': vueSrc }), dismissals: [sameFileRec], diffText: vueDiff, now: fixedNow },
+    );
+    expect(vueOut.suppressed).toHaveLength(0);
+    expect(vueOut.stale_invalidations).toContainEqual(expect.objectContaining({ reason: 'caller_modified' }));
+
+    // 4. Rename-only diff sets hasModifications = true so anonymous symbols fail closed
+    const renameDiff = 'diff --git a/src/old.ts b/src/new.ts\nsimilarity index 100%\nrename from src/old.ts\nrename to src/new.ts\n';
+    expect(parseUnifiedDiff(renameDiff).hasModifications).toBe(true);
+    const anonSrc = 'router.get("/admin", (req, res) => {\n  return runShellCmd(req.query.cmd);\n});\n';
+    const anonRec = createDismissalRecord({ filePath: 'src/admin.ts', line: 2, readFile: makeReader({ 'src/admin.ts': anonSrc }), now: fixedNow });
+    const anonRenameOut = applyDismissalMemory(
+      { acceptedBlockers: [makeCanonical({ path: 'src/admin.ts', line: 2, quote: 'return runShellCmd(req.query.cmd);' })], needsEvidence: [], nonBlocking: [] },
+      { readFile: makeReader({ 'src/admin.ts': anonSrc }), dismissals: [anonRec], diffText: renameDiff, now: fixedNow },
+    );
+    expect(anonRenameOut.suppressed).toHaveLength(0);
+    expect(anonRenameOut.stale_invalidations[0]!.reason).toBe('anonymous_symbol_with_diff');
+  });
+});
+
 
