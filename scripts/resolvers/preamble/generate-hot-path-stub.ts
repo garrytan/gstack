@@ -49,7 +49,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
 
   // Unpinned default renders stay strictly lean (no generic overlay bloat),
   // including default ./setup --host codex (explicitModel === false).
-  // Explicit model pins (--model gpt-6.2-sol, --model gpt-6.2-astra,
+  // Explicit model pins (--model gpt-6.2-sol, --model gpt-6.3-astra,
   // --claude-model claude-fable-5-2, or Codex config.toml pins) set
   // explicitModel === true and always append their requested overlay even when
   // the normalized family matches the host default (e.g. gpt-6.2-sol -> gpt).

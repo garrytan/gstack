@@ -233,7 +233,7 @@ gets its own pilot attempts; naming one identity twice is `EVAL_ARM_DUPLICATE`.
 
 Models under test are frontier models (`claude-opus-5-5`, `gemini-4-neon`, at most one named
 low-cost primary; historical frozen plans on `gpt-6.2-sol` or prior Sol pins keep their models); a Haiku or Sonnet arm only with a stated tier question
-(docs/TESTING_INTERNALS.md#frontier-models-under-test). Judges: `gpt-6.2-astra`
+(docs/TESTING_INTERNALS.md#frontier-models-under-test). Judges: `gpt-6.3-astra`
 for Claude and Gemini arms, `claude-opus-5-5` for Gemini-only or GPT arms (when `gemini-4-neon` is an arm, use another third family such as `xai/grok-4.7` or a blind 3+-family panel for `labels-by:`). No arm, judge, reader or
 simulator may be gpt-4o, a model `lib/pricing.ts` marks `superseded_by`, or an unpriced
 older generation of a priced family such as `claude-opus-4-5` (R116): `prereg

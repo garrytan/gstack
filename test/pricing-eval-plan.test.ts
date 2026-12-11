@@ -41,7 +41,7 @@ describe('lib/pricing', () => {
   });
 
   test('the default eval-arms tier (smart) is priced out of the box', () => {
-    for (const model of ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra']) expect(hasPricing(model)).toBe(true);
+    for (const model of ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra']) expect(hasPricing(model)).toBe(true);
   });
 
   test('claude-haiku-5-5, gpt-6-luna, gemini-4-argon, gemini-4-neon, gemini-4-carbon and third-family calibration models are priced', () => {

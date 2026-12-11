@@ -112,7 +112,7 @@ export function expandModelAlias(model: string): string {
   return trimmed;
 }
 
-/** Family from a model id (`openai/gpt-6.2-astra`, `claude-opus-5-5`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching; `unknown` when no rule matches. */
+/** Family from a model id (`openai/gpt-6.3-astra`, `claude-opus-5-5`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching; `unknown` when no rule matches. */
 export function modelFamily(model: string | undefined | null): ModelFamily {
   const id = (model ?? '').trim().toLowerCase();
   if (!id) return 'unknown';

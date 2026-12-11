@@ -104,4 +104,4 @@ bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-desi
 
 Report source, canvas path, `check` verdict, and `DESIGN.md` path if written.
 
-**Pre-handoff visual gate:** For first builds or major UI/UX milestones on `ios`, `android`, `web`, or `macos`, record `gstack-first-use visual-gate --run <dir>`: real target-form-factor screenshots, real reference benchmark (Appllama MCP or live reference), >=2 distinct non-builder visual judge families (`google/gemini-4-carbon` + `openai/gpt-6.2-astra` for Anthropic UI), and zero open P0/P1 visual/layout/truncation/taste defects (`docs/first-use-check.md`).
+**Pre-handoff visual gate:** For first builds or major UI/UX milestones on `ios`, `android`, `web`, or `macos`, record `gstack-first-use visual-gate --run <dir>`: real target-form-factor screenshots, real reference benchmark (Appllama MCP or live reference), >=2 distinct non-builder visual judge families (`google/gemini-4-carbon` + `openai/{{NEWEST_MODEL:astra}}` for Anthropic UI), and zero open P0/P1 visual/layout/truncation/taste defects (`docs/first-use-check.md`).
